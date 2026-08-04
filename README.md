@@ -64,6 +64,12 @@ Asterisk attached. Point it at a real switch by setting `ASTERISK_DRIVER=ami`
 
 ---
 
+## A guided tour
+
+`docs/demo.html` is a self-contained walkthrough of all three consoles — open it
+in any browser, filter by role, and click any screenshot to view it full size.
+Regenerate it after retaking screenshots with `node docs/build-demo.mjs`.
+
 ## Screens
 
 | Platform | Reseller | Customer |
