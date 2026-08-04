@@ -1,0 +1,15 @@
+node_modules/
+dist/
+server/data/
+server/.env
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+*.log
+
+# Visual Studio / .NET scaffold
+.vs/
+bin/
+obj/
+*.user

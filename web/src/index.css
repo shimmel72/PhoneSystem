@@ -1,0 +1,74 @@
+@import 'tailwindcss';
+
+/* Theme toggle wins over the OS setting in both directions. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'Cascadia Mono', Menlo, monospace;
+}
+
+/*
+ * Chart palette -- the validated reference instance (see docs). Series hues
+ * are stepped separately for the dark surface rather than flipped.
+ */
+:root {
+  --surface-1: #ffffff;
+  --surface-2: #f7f7f6;
+  --chart-grid: #e7e7e4;
+  --chart-ink: #0b0b0b;
+  --chart-ink-muted: #6b6a66;
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --status-good: #067647;
+  --status-warning: #b45309;
+  --status-critical: #b42318;
+}
+
+.dark {
+  --surface-1: #1a1a19;
+  --surface-2: #232322;
+  --chart-grid: #34342f;
+  --chart-ink: #ffffff;
+  --chart-ink-muted: #a3a29c;
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --status-good: #4ade80;
+  --status-warning: #fbbf24;
+  --status-critical: #f87171;
+}
+
+html {
+  color-scheme: light;
+}
+html.dark {
+  color-scheme: dark;
+}
+
+body {
+  @apply bg-slate-50 text-slate-900 antialiased dark:bg-neutral-950 dark:text-neutral-100;
+  font-family: var(--font-sans);
+}
+
+/* Tabular figures keep numeric columns from jittering as values update. */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+/* Plain CSS here: the dark: variant can't apply to a pseudo-element. */
+::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background-color: #cbd5e1;
+}
+.dark ::-webkit-scrollbar-thumb {
+  background-color: #404040;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}

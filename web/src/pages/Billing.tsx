@@ -1,0 +1,380 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { del, post, useAction } from '../lib/hooks';
+import { date, money, number } from '../lib/format';
+import { Meter, StatTile } from '../components/charts';
+import {
+  Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
+  PageHeader, Select, StatusDot, statusTone,
+} from '../components/ui';
+
+/** Customer-facing billing: what you owe, what you used, how you pay. */
+export function Billing() {
+  const { canEdit } = useAuth();
+  const [openInvoice, setOpenInvoice] = useState<number | null>(null);
+  const [addingCard, setAddingCard] = useState(false);
+
+  const { data: usage, isLoading } = useQuery({ queryKey: ['usage'], queryFn: () => api<any>('/billing/usage') });
+  const { data: invoices = [] } = useQuery({ queryKey: ['invoices'], queryFn: () => api<any[]>('/billing/invoices') });
+  const { data: cards = [] } = useQuery({
+    queryKey: ['payment-methods'],
+    queryFn: () => api<any[]>('/billing/payment-methods'),
+  });
+
+  const removeCard = useAction({
+    request: (c: any) => del(`/billing/payment-methods/${c.id}`),
+    invalidate: [['payment-methods']],
+    success: 'Payment method removed',
+  });
+
+  if (isLoading || !usage) return <LoadingBlock label="Loading billing" />;
+
+  const outstanding = invoices
+    .filter((i) => i.status === 'open' || i.status === 'overdue')
+    .reduce((s, i) => s + (i.total_cents - (i.paid_cents ?? 0)), 0);
+
+  return (
+    <>
+      <PageHeader title="Billing" subtitle="Your plan, usage this period, invoices and payment methods" />
+
+      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatTile label="Current estimate" value={money(usage.estimated_total_cents)} sub="Including tax, so far this period" />
+        <StatTile
+          label="Balance due"
+          value={money(outstanding)}
+          tone={outstanding > 0 ? 'warning' : 'good'}
+          sub={outstanding > 0 ? 'Pay from the invoice below' : 'Nothing outstanding'}
+        />
+        <StatTile label="Outbound minutes" value={number(usage.outbound_minutes)}
+          sub={usage.included_minutes ? `${number(usage.included_minutes)} included` : 'Metered plan'} />
+        <StatTile label="Service" value={usage.plan?.name ?? 'No plan'}
+          sub={`${usage.extensions} extensions · ${usage.dids} numbers`} />
+      </div>
+
+      <div className="mb-6 grid gap-4 lg:grid-cols-[1fr_1.4fr]">
+        <Card className="p-5">
+          <h3 className="mb-4 text-sm font-semibold text-slate-900 dark:text-neutral-100">This billing period</h3>
+          <div className="space-y-4">
+            <Meter
+              label="Outbound minutes"
+              value={usage.outbound_minutes}
+              max={usage.included_minutes}
+              formatValue={(n) => `${number(n)}`}
+              caption={
+                usage.overage_minutes
+                  ? `${number(usage.overage_minutes)} min over — billed at ${money(usage.plan?.overage_cents_per_min)}/min`
+                  : usage.included_minutes
+                    ? 'Within your included minutes'
+                    : 'Every minute is metered on this plan'
+              }
+            />
+            <dl className="space-y-1.5 border-t border-slate-200 pt-3 text-sm dark:border-neutral-800">
+              {[
+                ['Period', `${date(usage.period_start)} – ${date(usage.period_end)}`],
+                ['Plan base', money(usage.plan?.monthly_price_cents)],
+                [`Extensions (${usage.extensions})`, money((usage.plan?.extension_price_cents ?? 0) * usage.extensions)],
+                [`Phone numbers (${usage.dids})`, money((usage.plan?.did_price_cents ?? 0) * usage.dids)],
+                ['Inbound minutes', number(usage.inbound_minutes)],
+                ['Calls placed', number(usage.calls)],
+              ].map(([k, v]) => (
+                <div key={k} className="flex justify-between gap-2">
+                  <dt className="text-slate-500 dark:text-neutral-400">{k}</dt>
+                  <dd className="tnum">{v}</dd>
+                </div>
+              ))}
+              <div className="flex justify-between border-t border-slate-200 pt-2 dark:border-neutral-800">
+                <dt className="font-medium">Estimated total</dt>
+                <dd className="tnum font-semibold">{money(usage.estimated_total_cents)}</dd>
+              </div>
+            </dl>
+          </div>
+        </Card>
+
+        <Card>
+          <CardHeader title="Invoices" subtitle="Statements for the last twelve periods" />
+          <DataTable
+            rows={invoices}
+            rowKey={(i: any) => i.id}
+            dense
+            empty="No invoices yet"
+            columns={[
+              { key: 'num', header: 'Invoice', render: (i: any) => <span className="tnum font-medium">{i.number}</span> },
+              { key: 'period', header: 'Period', render: (i: any) => <span className="text-xs">{date(i.period_start)}</span> },
+              { key: 'due', header: 'Due', render: (i: any) => <span className="text-xs">{date(i.due_date)}</span> },
+              {
+                key: 'status', header: 'Status',
+                render: (i: any) => (
+                  <Badge tone={statusTone(i.status)}>
+                    <StatusDot tone={statusTone(i.status)} />
+                    {i.status}
+                  </Badge>
+                ),
+              },
+              { key: 'total', header: 'Total', align: 'right', render: (i: any) => <span className="tnum font-medium">{money(i.total_cents)}</span> },
+              {
+                key: 'act', header: '', align: 'right',
+                render: (i: any) => (
+                  <Button size="sm" onClick={() => setOpenInvoice(i.id)}>
+                    {i.status === 'open' || i.status === 'overdue' ? 'Pay' : 'View'}
+                  </Button>
+                ),
+              },
+            ]}
+          />
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader
+          title="Payment methods"
+          subtitle="Cards on file for automatic payment"
+          action={canEdit && <Button size="sm" onClick={() => setAddingCard(true)}>Add card</Button>}
+        />
+        <DataTable
+          rows={cards}
+          rowKey={(c: any) => c.id}
+          dense
+          empty="No payment method on file"
+          columns={[
+            {
+              key: 'brand', header: 'Card',
+              render: (c: any) => (
+                <span className="flex items-center gap-2">
+                  <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium uppercase dark:bg-neutral-800">
+                    {c.brand}
+                  </span>
+                  <span className="tnum">•••• {c.last4}</span>
+                  {c.is_default ? <Badge tone="good">default</Badge> : null}
+                </span>
+              ),
+            },
+            { key: 'holder', header: 'Holder', render: (c: any) => c.holder || '--' },
+            {
+              key: 'exp', header: 'Expires',
+              render: (c: any) => <span className="tnum">{String(c.exp_month).padStart(2, '0')}/{c.exp_year}</span>,
+            },
+            ...(canEdit
+              ? [
+                  {
+                    key: 'act', header: '', align: 'right' as const,
+                    render: (c: any) => (
+                      <Button size="sm" variant="ghost" onClick={() => confirm('Remove this card?') && removeCard.mutate(c)}>
+                        Remove
+                      </Button>
+                    ),
+                  },
+                ]
+              : []),
+          ]}
+        />
+      </Card>
+
+      {openInvoice && <InvoiceDetail invoiceId={openInvoice} onClose={() => setOpenInvoice(null)} />}
+      {addingCard && <AddCardModal onClose={() => setAddingCard(false)} />}
+    </>
+  );
+}
+
+export function InvoiceDetail({
+  invoiceId, onClose, adminView,
+}: { invoiceId: number; onClose: () => void; adminView?: boolean }) {
+  const { canEdit } = useAuth();
+  const { data: invoice, isLoading } = useQuery({
+    queryKey: ['invoice', invoiceId],
+    queryFn: () => api<any>(`/billing/invoices/${invoiceId}`),
+  });
+  const { data: cards = [] } = useQuery({
+    queryKey: ['payment-methods', invoice?.tenant_id],
+    queryFn: () => api<any[]>(`/billing/payment-methods${adminView ? `?tenantId=${invoice.tenant_id}` : ''}`),
+    enabled: !!invoice,
+  });
+
+  const pay = useAction({
+    request: () => post(`/billing/invoices/${invoiceId}/pay`, { payment_method_id: cards.find((c) => c.is_default)?.id }),
+    invalidate: [['invoices'], ['invoice', invoiceId], ['dashboard'], ['usage']],
+    success: 'Payment received -- thank you',
+    onDone: onClose,
+  });
+
+  const voidIt = useAction({
+    request: () => post(`/billing/invoices/${invoiceId}/void`),
+    invalidate: [['invoices'], ['invoice', invoiceId]],
+    success: 'Invoice voided',
+    onDone: onClose,
+  });
+
+  const payable = invoice && (invoice.status === 'open' || invoice.status === 'overdue');
+  const paid = invoice?.payments?.reduce((s: number, p: any) => s + p.amount_cents, 0) ?? 0;
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      wide
+      title={invoice ? `Invoice ${invoice.number}` : 'Invoice'}
+      description={invoice ? `${invoice.tenant.name} · ${date(invoice.period_start)} – ${date(invoice.period_end)}` : undefined}
+      footer={
+        <>
+          <Button onClick={onClose}>Close</Button>
+          {adminView && payable && (
+            <Button onClick={() => voidIt.mutate(undefined)} disabled={voidIt.isPending}>
+              Void
+            </Button>
+          )}
+          {payable && canEdit && (
+            <Button variant="primary" disabled={pay.isPending} onClick={() => pay.mutate(undefined)}>
+              {pay.isPending ? 'Processing...' : `Pay ${money(invoice.total_cents - paid)}`}
+            </Button>
+          )}
+        </>
+      }
+    >
+      {isLoading || !invoice ? (
+        <LoadingBlock />
+      ) : (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Badge tone={statusTone(invoice.status)}>
+              <StatusDot tone={statusTone(invoice.status)} />
+              {invoice.status}
+            </Badge>
+            <p className="text-xs text-slate-500 dark:text-neutral-400">
+              Issued {date(invoice.issued_at)} · due {date(invoice.due_date)}
+              {invoice.paid_at && ` · paid ${date(invoice.paid_at)}`}
+            </p>
+          </div>
+
+          <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-neutral-800">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-50 dark:bg-neutral-800/60">
+                <tr>
+                  <th className="px-4 py-2 text-left text-xs font-medium text-slate-500 uppercase dark:text-neutral-400">Description</th>
+                  <th className="px-4 py-2 text-right text-xs font-medium text-slate-500 uppercase dark:text-neutral-400">Qty</th>
+                  <th className="px-4 py-2 text-right text-xs font-medium text-slate-500 uppercase dark:text-neutral-400">Unit</th>
+                  <th className="px-4 py-2 text-right text-xs font-medium text-slate-500 uppercase dark:text-neutral-400">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-neutral-800">
+                {invoice.items.map((item: any) => (
+                  <tr key={item.id}>
+                    <td className="px-4 py-2.5">
+                      {item.description}
+                      <span className="ml-2 text-xs text-slate-400">{item.kind}</span>
+                    </td>
+                    <td className="tnum px-4 py-2.5 text-right">{number(item.quantity)}</td>
+                    <td className="tnum px-4 py-2.5 text-right">{money(item.unit_cents)}</td>
+                    <td className="tnum px-4 py-2.5 text-right font-medium">{money(item.amount_cents)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="border-t border-slate-200 dark:border-neutral-800">
+                {[
+                  ['Subtotal', invoice.subtotal_cents],
+                  ['Tax & surcharges', invoice.tax_cents],
+                ].map(([label, value]: any) => (
+                  <tr key={label}>
+                    <td colSpan={3} className="px-4 py-1.5 text-right text-slate-500 dark:text-neutral-400">{label}</td>
+                    <td className="tnum px-4 py-1.5 text-right">{money(value)}</td>
+                  </tr>
+                ))}
+                <tr>
+                  <td colSpan={3} className="px-4 py-2 text-right font-semibold">Total</td>
+                  <td className="tnum px-4 py-2 text-right font-semibold">{money(invoice.total_cents)}</td>
+                </tr>
+                {paid > 0 && (
+                  <tr>
+                    <td colSpan={3} className="px-4 py-1.5 text-right text-slate-500 dark:text-neutral-400">Paid</td>
+                    <td className="tnum px-4 py-1.5 text-right text-emerald-600 dark:text-emerald-400">-{money(paid)}</td>
+                  </tr>
+                )}
+              </tfoot>
+            </table>
+          </div>
+
+          {invoice.payments.length > 0 && (
+            <div>
+              <p className="mb-1.5 text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-neutral-400">
+                Payments
+              </p>
+              <ul className="space-y-1 text-sm">
+                {invoice.payments.map((p: any) => (
+                  <li key={p.id} className="flex justify-between text-slate-600 dark:text-neutral-300">
+                    <span>
+                      {date(p.created_at)} · {p.method} {p.reference && `· ${p.reference}`}
+                    </span>
+                    <span className="tnum">{money(p.amount_cents)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <ErrorNote error={pay.error ?? voidIt.error} />
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+function AddCardModal({ onClose }: { onClose: () => void }) {
+  const [form, setForm] = useState({
+    brand: 'visa',
+    last4: '',
+    exp_month: 12,
+    exp_year: new Date().getFullYear() + 2,
+    holder: '',
+    is_default: true,
+  });
+
+  const save = useAction({
+    request: () => post('/billing/payment-methods', form),
+    invalidate: [['payment-methods']],
+    success: 'Payment method added',
+    onDone: onClose,
+  });
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Add a payment method"
+      description="In production this form is replaced by your processor's hosted fields -- card numbers never touch this server."
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
+            Save card
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={save.error} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Card brand">
+            <Select value={form.brand} onChange={(e) => setForm((f) => ({ ...f, brand: e.target.value }))}>
+              <option value="visa">Visa</option>
+              <option value="mastercard">Mastercard</option>
+              <option value="amex">American Express</option>
+              <option value="discover">Discover</option>
+            </Select>
+          </Field>
+          <Field label="Last 4 digits">
+            <Input value={form.last4} maxLength={4} onChange={(e) => setForm((f) => ({ ...f, last4: e.target.value }))} placeholder="4242" />
+          </Field>
+          <Field label="Expiry month">
+            <Input type="number" min={1} max={12} value={form.exp_month} onChange={(e) => setForm((f) => ({ ...f, exp_month: Number(e.target.value) }))} />
+          </Field>
+          <Field label="Expiry year">
+            <Input type="number" value={form.exp_year} onChange={(e) => setForm((f) => ({ ...f, exp_year: Number(e.target.value) }))} />
+          </Field>
+        </div>
+        <Field label="Cardholder name">
+          <Input value={form.holder} onChange={(e) => setForm((f) => ({ ...f, holder: e.target.value }))} />
+        </Field>
+      </div>
+    </Modal>
+  );
+}

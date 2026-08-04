@@ -1,0 +1,237 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { db } from '../db/index.js';
+import { requireRole } from '../middleware/auth.js';
+import { HttpError, wrap, parse } from '../lib/http.js';
+import { audit } from '../lib/audit.js';
+import { rerateTenant } from '../services/rating.js';
+
+export const router = Router();
+
+// ----------------------------------------------------------------- trunks ---
+
+/** Carrier trunks: platform-owned, or a reseller bringing their own. */
+router.get(
+  '/trunks',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const s = req.scope;
+    const rows = s.isSuper
+      ? db.prepare('SELECT * FROM trunks ORDER BY name').all()
+      : db
+          .prepare(
+            `SELECT * FROM trunks
+              WHERE owner_type='platform' OR (owner_type='reseller' AND owner_id=?)
+              ORDER BY name`,
+          )
+          .all(s.resellerId);
+    // Never hand carrier passwords to a reseller console.
+    res.json({ data: rows.map((t) => ({ ...t, password: s.isSuper ? t.password : '********' })) });
+  }),
+);
+
+const trunkSchema = z.object({
+  name: z.string().min(2),
+  provider: z.string().optional(),
+  host: z.string().min(3, 'Carrier host is required'),
+  port: z.coerce.number().min(1).max(65535).optional(),
+  username: z.string().optional(),
+  password: z.string().optional(),
+  transport: z.enum(['transport-udp', 'transport-tcp', 'transport-tls']).optional(),
+  max_channels: z.coerce.number().min(1).optional(),
+  registration: z.coerce.boolean().optional(),
+  status: z.enum(['registered', 'offline', 'disabled']).optional(),
+  owner_type: z.enum(['platform', 'reseller']).optional(),
+  owner_id: z.coerce.number().nullable().optional(),
+});
+
+router.post(
+  '/trunks',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const body = parse(trunkSchema, req.body);
+    const ownerType = req.scope.isSuper ? (body.owner_type ?? 'platform') : 'reseller';
+    const ownerId = ownerType === 'reseller' ? (req.scope.isSuper ? body.owner_id : req.scope.resellerId) : null;
+    if (ownerType === 'reseller' && !ownerId) throw new HttpError(400, 'owner_id is required');
+
+    const info = db
+      .prepare(
+        `INSERT INTO trunks (owner_type, owner_id, name, provider, host, port, username, password,
+                             transport, max_channels, registration, status)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        ownerType,
+        ownerId,
+        body.name,
+        body.provider ?? '',
+        body.host,
+        body.port ?? 5060,
+        body.username ?? '',
+        body.password ?? '',
+        body.transport ?? 'transport-udp',
+        body.max_channels ?? 100,
+        body.registration === false ? 0 : 1,
+        body.status ?? 'registered',
+      );
+    audit(req, { action: 'trunk.created', entity: 'trunk', entityId: info.lastInsertRowid, detail: { name: body.name } });
+    res.status(201).json({ data: db.prepare('SELECT * FROM trunks WHERE id=?').get(info.lastInsertRowid) });
+  }),
+);
+
+router.patch(
+  '/trunks/:id',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const trunk = loadTrunk(req);
+    const body = parse(trunkSchema.partial(), req.body);
+    const sets = [];
+    const params = [];
+    for (const [k, v] of Object.entries(body)) {
+      if (v === undefined || ['owner_type', 'owner_id'].includes(k)) continue;
+      sets.push(`${k} = ?`);
+      params.push(typeof v === 'boolean' ? (v ? 1 : 0) : v);
+    }
+    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    params.push(trunk.id);
+    db.prepare(`UPDATE trunks SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    audit(req, { action: 'trunk.updated', entity: 'trunk', entityId: trunk.id, detail: body });
+    res.json({ data: db.prepare('SELECT * FROM trunks WHERE id=?').get(trunk.id) });
+  }),
+);
+
+router.delete(
+  '/trunks/:id',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const trunk = loadTrunk(req);
+    db.prepare('DELETE FROM trunks WHERE id = ?').run(trunk.id);
+    audit(req, { action: 'trunk.deleted', entity: 'trunk', entityId: trunk.id });
+    res.json({ ok: true });
+  }),
+);
+
+function loadTrunk(req) {
+  const trunk = db.prepare('SELECT * FROM trunks WHERE id = ?').get(Number(req.params.id));
+  if (!trunk) throw new HttpError(404, 'Trunk not found');
+  if (req.scope.isSuper) return trunk;
+  if (trunk.owner_type === 'reseller' && trunk.owner_id === req.scope.resellerId) return trunk;
+  throw new HttpError(403, 'Platform trunks can only be changed by the platform operator');
+}
+
+// ------------------------------------------------------------- rate decks ---
+
+router.get(
+  '/rate-decks',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const s = req.scope;
+    const rows = s.isSuper
+      ? db.prepare('SELECT * FROM rate_decks ORDER BY name').all()
+      : db
+          .prepare(
+            `SELECT * FROM rate_decks
+              WHERE owner_type='platform' OR (owner_type='reseller' AND owner_id=?) ORDER BY name`,
+          )
+          .all(s.resellerId);
+    const withCounts = rows.map((d) => ({
+      ...d,
+      rate_count: db.prepare('SELECT count(*) AS n FROM rates WHERE deck_id=?').get(d.id).n,
+      editable: s.isSuper || d.owner_type === 'reseller',
+    }));
+    res.json({ data: withCounts });
+  }),
+);
+
+router.get(
+  '/rate-decks/:id/rates',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const deck = loadDeck(req);
+    res.json({
+      data: db.prepare('SELECT * FROM rates WHERE deck_id = ? ORDER BY prefix').all(deck.id),
+    });
+  }),
+);
+
+const rateSchema = z.object({
+  prefix: z.string().regex(/^\d{1,7}$/, 'Prefix must be digits'),
+  description: z.string().optional(),
+  millicents_per_min: z.coerce.number().min(0),
+  connect_fee_millicents: z.coerce.number().min(0).optional(),
+  increment_sec: z.coerce.number().min(1).max(60).optional(),
+});
+
+router.post(
+  '/rate-decks/:id/rates',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const deck = loadDeck(req, { forWrite: true });
+    const body = parse(rateSchema, req.body);
+    const existing = db.prepare('SELECT id FROM rates WHERE deck_id=? AND prefix=?').get(deck.id, body.prefix);
+    if (existing) {
+      db.prepare(
+        `UPDATE rates SET description=?, millicents_per_min=?, connect_fee_millicents=?, increment_sec=?
+          WHERE id=?`,
+      ).run(
+        body.description ?? '',
+        body.millicents_per_min,
+        body.connect_fee_millicents ?? 0,
+        body.increment_sec ?? 6,
+        existing.id,
+      );
+    } else {
+      db.prepare(
+        `INSERT INTO rates (deck_id, prefix, description, millicents_per_min, connect_fee_millicents, increment_sec)
+         VALUES (?,?,?,?,?,?)`,
+      ).run(
+        deck.id,
+        body.prefix,
+        body.description ?? '',
+        body.millicents_per_min,
+        body.connect_fee_millicents ?? 0,
+        body.increment_sec ?? 6,
+      );
+    }
+    audit(req, { action: 'rate.upserted', entity: 'rate_deck', entityId: deck.id, detail: body });
+    res.status(201).json({ data: db.prepare('SELECT * FROM rates WHERE deck_id=? AND prefix=?').get(deck.id, body.prefix) });
+  }),
+);
+
+router.delete(
+  '/rate-decks/:id/rates/:rateId',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const deck = loadDeck(req, { forWrite: true });
+    db.prepare('DELETE FROM rates WHERE id = ? AND deck_id = ?').run(Number(req.params.rateId), deck.id);
+    audit(req, { action: 'rate.deleted', entity: 'rate_deck', entityId: deck.id });
+    res.json({ ok: true });
+  }),
+);
+
+/** Re-prices historical calls after a deck edit. */
+router.post(
+  '/rate-decks/:id/rerate',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    loadDeck(req, { forWrite: true });
+    const body = parse(
+      z.object({ tenant_id: z.coerce.number().optional(), from: z.string().optional(), to: z.string().optional() }),
+      req.body ?? {},
+    );
+    const targets = body.tenant_id ? [req.scope.assertTenant(body.tenant_id).id] : req.scope.tenantIds();
+    let total = 0;
+    for (const id of targets) total += rerateTenant(id, { from: body.from, to: body.to });
+    audit(req, { action: 'cdr.rerated', entity: 'rate_deck', entityId: req.params.id, detail: { calls: total } });
+    res.json({ data: { rerated_calls: total, tenants: targets.length } });
+  }),
+);
+
+function loadDeck(req, { forWrite = false } = {}) {
+  const deck = db.prepare('SELECT * FROM rate_decks WHERE id = ?').get(Number(req.params.id));
+  if (!deck) throw new HttpError(404, 'Rate deck not found');
+  if (req.scope.isSuper) return deck;
+  if (deck.owner_type === 'reseller' && deck.owner_id === req.scope.resellerId) return deck;
+  if (!forWrite && deck.owner_type === 'platform') return deck;
+  throw new HttpError(403, 'Platform rate decks can only be changed by the platform operator');
+}

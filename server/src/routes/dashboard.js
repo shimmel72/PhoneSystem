@@ -1,0 +1,255 @@
+import { Router } from 'express';
+import { db } from '../db/index.js';
+import { wrap } from '../lib/http.js';
+import { asterisk } from '../services/asterisk.js';
+import { usageSummary, monthStart, addMonths } from '../services/billing.js';
+
+export const router = Router();
+
+/**
+ * One endpoint, three answers. Each console asks for /dashboard and gets
+ * the aggregate that matches its role, already scoped.
+ */
+router.get(
+  '/',
+  wrap(async (req, res) => {
+    const s = req.scope;
+    if (s.isSuper) return res.json({ data: await platformDashboard() });
+    if (s.isReseller) return res.json({ data: await resellerDashboard(s.resellerId) });
+    return res.json({ data: await customerDashboard(s.tenantId) });
+  }),
+);
+
+async function platformDashboard() {
+  const totals = db
+    .prepare(
+      `SELECT
+        (SELECT count(*) FROM resellers WHERE status='active')  AS resellers,
+        (SELECT count(*) FROM tenants)                          AS tenants,
+        (SELECT count(*) FROM tenants WHERE status='active')    AS active_tenants,
+        (SELECT count(*) FROM extensions)                       AS extensions,
+        (SELECT count(*) FROM dids)                             AS dids,
+        (SELECT count(*) FROM dids WHERE tenant_id IS NULL)     AS unassigned_dids,
+        (SELECT count(*) FROM users)                            AS users,
+        (SELECT count(*) FROM trunks WHERE status='registered') AS trunks_up,
+        (SELECT count(*) FROM trunks)                           AS trunks`,
+    )
+    .get();
+
+  const mrr = db
+    .prepare(
+      `SELECT coalesce(sum(p.monthly_price_cents
+                + p.extension_price_cents * (SELECT count(*) FROM extensions e WHERE e.tenant_id = t.id)
+                + p.did_price_cents       * (SELECT count(*) FROM dids d WHERE d.tenant_id = t.id)), 0) AS mrr_cents
+         FROM tenants t JOIN plans p ON p.id = t.plan_id
+        WHERE t.status = 'active'`,
+    )
+    .get().mrr_cents;
+
+  const revenue = db
+    .prepare(
+      `SELECT substr(period_start,1,7) AS month,
+              sum(total_cents) AS billed_cents,
+              sum(CASE WHEN status='paid' THEN total_cents ELSE 0 END) AS collected_cents
+         FROM invoices GROUP BY month ORDER BY month DESC LIMIT 12`,
+    )
+    .all()
+    .reverse();
+
+  const byReseller = db
+    .prepare(
+      `SELECT r.id, r.name, r.brand_color,
+              count(t.id) AS tenants,
+              (SELECT count(*) FROM extensions e JOIN tenants t2 ON t2.id=e.tenant_id
+                WHERE t2.reseller_id = r.id) AS extensions,
+              (SELECT coalesce(sum(i.total_cents),0) FROM invoices i
+                WHERE i.reseller_id = r.id AND i.status='paid') AS revenue_cents
+         FROM resellers r LEFT JOIN tenants t ON t.reseller_id = r.id
+        GROUP BY r.id ORDER BY revenue_cents DESC`,
+    )
+    .all();
+
+  const calls = db
+    .prepare(
+      `SELECT date(calldate) AS day, count(*) AS calls, round(sum(billsec)/60.0,1) AS minutes
+         FROM cdrs WHERE calldate >= date('now','-30 days')
+        GROUP BY day ORDER BY day`,
+    )
+    .all();
+
+  const arrears = db
+    .prepare(
+      `SELECT t.id, t.name, r.name AS reseller_name,
+              sum(i.total_cents) AS due_cents, min(i.due_date) AS oldest_due
+         FROM invoices i JOIN tenants t ON t.id=i.tenant_id JOIN resellers r ON r.id=i.reseller_id
+        WHERE i.status IN ('open','overdue')
+        GROUP BY t.id ORDER BY due_cents DESC LIMIT 8`,
+    )
+    .all();
+
+  return {
+    scope: 'platform',
+    totals,
+    mrr_cents: mrr,
+    revenue,
+    resellers: byReseller,
+    calls,
+    arrears,
+    pbx: await asterisk().status(),
+    recent_tenants: db
+      .prepare(
+        `SELECT t.id, t.name, t.created_at, t.status, r.name AS reseller_name
+           FROM tenants t JOIN resellers r ON r.id=t.reseller_id
+          ORDER BY t.id DESC LIMIT 6`,
+      )
+      .all(),
+  };
+}
+
+async function resellerDashboard(resellerId) {
+  const reseller = db.prepare('SELECT * FROM resellers WHERE id = ?').get(resellerId);
+  const totals = db
+    .prepare(
+      `SELECT
+        (SELECT count(*) FROM tenants WHERE reseller_id = @id)                       AS tenants,
+        (SELECT count(*) FROM tenants WHERE reseller_id = @id AND status='active')   AS active_tenants,
+        (SELECT count(*) FROM tenants WHERE reseller_id = @id AND status='trial')    AS trials,
+        (SELECT count(*) FROM tenants WHERE reseller_id = @id AND status='suspended') AS suspended,
+        (SELECT count(*) FROM extensions e JOIN tenants t ON t.id=e.tenant_id
+          WHERE t.reseller_id = @id)                                                 AS extensions,
+        (SELECT count(*) FROM dids WHERE reseller_id = @id)                          AS dids,
+        (SELECT count(*) FROM dids WHERE reseller_id = @id AND tenant_id IS NULL)    AS spare_dids`,
+    )
+    .get({ id: resellerId });
+
+  const mrr = db
+    .prepare(
+      `SELECT coalesce(sum(p.monthly_price_cents
+                + p.extension_price_cents * (SELECT count(*) FROM extensions e WHERE e.tenant_id = t.id)
+                + p.did_price_cents       * (SELECT count(*) FROM dids d WHERE d.tenant_id = t.id)), 0) AS mrr_cents
+         FROM tenants t JOIN plans p ON p.id = t.plan_id
+        WHERE t.reseller_id = ? AND t.status = 'active'`,
+    )
+    .get(resellerId).mrr_cents;
+
+  const outstanding = db
+    .prepare(
+      `SELECT coalesce(sum(total_cents),0) AS cents, count(*) AS count
+         FROM invoices WHERE reseller_id = ? AND status IN ('open','overdue')`,
+    )
+    .get(resellerId);
+
+  const tenants = db
+    .prepare(
+      `SELECT t.id, t.name, t.status, p.name AS plan_name,
+              (SELECT count(*) FROM extensions e WHERE e.tenant_id=t.id) AS extensions,
+              (SELECT count(*) FROM cdrs c WHERE c.tenant_id=t.id
+                 AND c.calldate >= date('now','-30 days')) AS calls_30d,
+              (SELECT coalesce(round(sum(c.billsec)/60.0,0),0) FROM cdrs c
+                WHERE c.tenant_id=t.id AND c.calldate >= date('now','-30 days')) AS minutes_30d,
+              (SELECT coalesce(sum(i.total_cents),0) FROM invoices i
+                WHERE i.tenant_id=t.id AND i.status IN ('open','overdue')) AS due_cents
+         FROM tenants t LEFT JOIN plans p ON p.id=t.plan_id
+        WHERE t.reseller_id = ? ORDER BY minutes_30d DESC`,
+    )
+    .all(resellerId);
+
+  const calls = db
+    .prepare(
+      `SELECT date(c.calldate) AS day, count(*) AS calls, round(sum(c.billsec)/60.0,1) AS minutes
+         FROM cdrs c JOIN tenants t ON t.id=c.tenant_id
+        WHERE t.reseller_id = ? AND c.calldate >= date('now','-30 days')
+        GROUP BY day ORDER BY day`,
+    )
+    .all(resellerId);
+
+  const revenue = db
+    .prepare(
+      `SELECT substr(period_start,1,7) AS month, sum(total_cents) AS billed_cents,
+              sum(CASE WHEN status='paid' THEN total_cents ELSE 0 END) AS collected_cents
+         FROM invoices WHERE reseller_id = ? GROUP BY month ORDER BY month DESC LIMIT 12`,
+    )
+    .all(resellerId)
+    .reverse();
+
+  return {
+    scope: 'reseller',
+    reseller,
+    totals,
+    mrr_cents: mrr,
+    // What the reseller keeps after the platform's wholesale cut.
+    margin_cents: Math.round((mrr * reseller.wholesale_discount_pct) / 100),
+    outstanding,
+    tenants,
+    calls,
+    revenue,
+    pbx: await asterisk().status(),
+  };
+}
+
+async function customerDashboard(tenantId) {
+  const tenant = db
+    .prepare(
+      `SELECT t.*, p.name AS plan_name, p.included_minutes, p.monthly_price_cents,
+              r.brand_name, r.brand_color, r.support_email, r.support_phone
+         FROM tenants t LEFT JOIN plans p ON p.id=t.plan_id JOIN resellers r ON r.id=t.reseller_id
+        WHERE t.id = ?`,
+    )
+    .get(tenantId);
+
+  const start = monthStart();
+  const usage = usageSummary(tenantId, start, addMonths(start, 1));
+
+  const today = db
+    .prepare(
+      `SELECT count(*) AS calls,
+              coalesce(sum(CASE WHEN direction='inbound' THEN 1 ELSE 0 END),0) AS inbound,
+              coalesce(sum(CASE WHEN direction='outbound' THEN 1 ELSE 0 END),0) AS outbound,
+              coalesce(sum(CASE WHEN disposition<>'ANSWERED' THEN 1 ELSE 0 END),0) AS missed,
+              coalesce(round(sum(billsec)/60.0,1),0) AS minutes
+         FROM cdrs WHERE tenant_id = ? AND date(calldate) = date('now')`,
+    )
+    .get(tenantId);
+
+  const calls = db
+    .prepare(
+      `SELECT date(calldate) AS day, count(*) AS calls,
+              sum(CASE WHEN direction='inbound' THEN 1 ELSE 0 END)  AS inbound,
+              sum(CASE WHEN direction='outbound' THEN 1 ELSE 0 END) AS outbound,
+              sum(CASE WHEN disposition<>'ANSWERED' THEN 1 ELSE 0 END) AS missed
+         FROM cdrs WHERE tenant_id = ? AND calldate >= date('now','-30 days')
+        GROUP BY day ORDER BY day`,
+    )
+    .all(tenantId);
+
+  const registrations = await asterisk().listRegistrations([tenantId]);
+  const openInvoices = db
+    .prepare(
+      `SELECT * FROM invoices WHERE tenant_id = ? AND status IN ('open','overdue')
+        ORDER BY due_date LIMIT 5`,
+    )
+    .all(tenantId);
+
+  return {
+    scope: 'customer',
+    tenant,
+    usage,
+    today,
+    calls,
+    counts: {
+      // Provisioned, not billable: this matches the endpoint list and the
+      // Extensions page. usage.extensions counts only active seats.
+      extensions: db.prepare('SELECT count(*) AS n FROM extensions WHERE tenant_id=?').get(tenantId).n,
+      dids: usage.dids,
+      registered: registrations.filter((r) => r.state === 'Reachable').length,
+      total_endpoints: registrations.length,
+      ring_groups: db.prepare('SELECT count(*) AS n FROM ring_groups WHERE tenant_id=?').get(tenantId).n,
+      queues: db.prepare('SELECT count(*) AS n FROM queues WHERE tenant_id=?').get(tenantId).n,
+      ivrs: db.prepare('SELECT count(*) AS n FROM ivrs WHERE tenant_id=?').get(tenantId).n,
+    },
+    open_invoices: openInvoices,
+    recent_calls: db
+      .prepare('SELECT * FROM cdrs WHERE tenant_id = ? ORDER BY calldate DESC LIMIT 8')
+      .all(tenantId),
+  };
+}

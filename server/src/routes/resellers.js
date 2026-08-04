@@ -1,0 +1,153 @@
+import { Router } from 'express';
+import bcrypt from 'bcryptjs';
+import { z } from 'zod';
+import { db } from '../db/index.js';
+import { requireRole } from '../middleware/auth.js';
+import { HttpError, wrap, parse } from '../lib/http.js';
+import { audit } from '../lib/audit.js';
+import { slugify } from '../lib/slug.js';
+
+export const router = Router();
+
+/** Super admins see every reseller; a reseller admin sees only their own. */
+router.get(
+  '/',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const { sql, params } = req.scope.resellerFilter('r.id');
+    const rows = db
+      .prepare(
+        `SELECT r.*,
+                (SELECT count(*) FROM tenants t WHERE t.reseller_id = r.id)                    AS tenant_count,
+                (SELECT count(*) FROM tenants t WHERE t.reseller_id = r.id AND t.status='active') AS active_tenants,
+                (SELECT count(*) FROM extensions e
+                   JOIN tenants t ON t.id = e.tenant_id WHERE t.reseller_id = r.id)            AS extension_count,
+                (SELECT count(*) FROM dids d WHERE d.reseller_id = r.id)                       AS did_count,
+                (SELECT coalesce(sum(i.total_cents),0) FROM invoices i
+                   WHERE i.reseller_id = r.id AND i.status='paid')                             AS revenue_cents
+           FROM resellers r
+          WHERE ${sql}
+          ORDER BY r.name`,
+      )
+      .all(...params);
+    res.json({ data: rows });
+  }),
+);
+
+router.get(
+  '/:id',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const reseller = req.scope.assertReseller(req.params.id);
+    const tenants = db
+      .prepare('SELECT * FROM tenants WHERE reseller_id = ? ORDER BY name')
+      .all(reseller.id);
+    res.json({ data: { ...reseller, tenants } });
+  }),
+);
+
+const resellerSchema = z.object({
+  name: z.string().min(2, 'Name is required'),
+  slug: z.string().optional(),
+  brand_name: z.string().optional(),
+  brand_color: z.string().optional(),
+  support_email: z.string().email().or(z.literal('')).optional(),
+  support_phone: z.string().optional(),
+  wholesale_discount_pct: z.coerce.number().min(0).max(90).optional(),
+  status: z.enum(['active', 'suspended']).optional(),
+  // Optional owner login created alongside the reseller.
+  admin_email: z.string().email().or(z.literal('')).optional(),
+  admin_name: z.string().optional(),
+  admin_password: z.string().min(8).or(z.literal('')).optional(),
+});
+
+router.post(
+  '/',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const body = parse(resellerSchema, req.body);
+    const slug = slugify(body.slug || body.name);
+    if (db.prepare('SELECT 1 FROM resellers WHERE slug = ?').get(slug)) {
+      throw new HttpError(409, `The slug "${slug}" is already taken`);
+    }
+
+    const create = db.transaction(() => {
+      const info = db
+        .prepare(
+          `INSERT INTO resellers (name, slug, brand_name, brand_color, support_email,
+                                  support_phone, wholesale_discount_pct, status)
+           VALUES (?,?,?,?,?,?,?,?)`,
+        )
+        .run(
+          body.name,
+          slug,
+          body.brand_name ?? body.name,
+          body.brand_color ?? '#4f46e5',
+          body.support_email ?? '',
+          body.support_phone ?? '',
+          body.wholesale_discount_pct ?? 30,
+          body.status ?? 'active',
+        );
+      const id = info.lastInsertRowid;
+      if (body.admin_email) {
+        db.prepare(
+          `INSERT INTO users (email, name, password_hash, role, reseller_id)
+           VALUES (?,?,?,'reseller_admin',?)`,
+        ).run(
+          body.admin_email,
+          body.admin_name || body.name + ' Admin',
+          bcrypt.hashSync(body.admin_password || 'changeme123', 10),
+          id,
+        );
+      }
+      return id;
+    });
+
+    const id = create();
+    audit(req, { action: 'reseller.created', entity: 'reseller', entityId: id, detail: { name: body.name } });
+    res.status(201).json({ data: db.prepare('SELECT * FROM resellers WHERE id=?').get(id) });
+  }),
+);
+
+router.patch(
+  '/:id',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const reseller = req.scope.assertReseller(req.params.id);
+    const body = parse(resellerSchema.partial(), req.body);
+
+    // A reseller admin may rebrand, but not change their own commercial terms.
+    const allowed = req.scope.isSuper
+      ? ['name', 'brand_name', 'brand_color', 'support_email', 'support_phone', 'wholesale_discount_pct', 'status']
+      : ['brand_name', 'brand_color', 'support_email', 'support_phone'];
+
+    const sets = [];
+    const params = [];
+    for (const key of allowed) {
+      if (body[key] !== undefined) (sets.push(`${key} = ?`), params.push(body[key]));
+    }
+    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    params.push(reseller.id);
+    db.prepare(`UPDATE resellers SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+
+    audit(req, { action: 'reseller.updated', entity: 'reseller', entityId: reseller.id, detail: body });
+    res.json({ data: db.prepare('SELECT * FROM resellers WHERE id=?').get(reseller.id) });
+  }),
+);
+
+router.delete(
+  '/:id',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const reseller = req.scope.assertReseller(req.params.id);
+    const tenants = db
+      .prepare('SELECT count(*) AS n FROM tenants WHERE reseller_id = ?')
+      .get(reseller.id).n;
+    if (tenants) {
+      throw new HttpError(409, `Move or delete this reseller's ${tenants} customer account(s) first`);
+    }
+    db.prepare('DELETE FROM resellers WHERE id = ?').run(reseller.id);
+    audit(req, { action: 'reseller.deleted', entity: 'reseller', entityId: reseller.id });
+    res.json({ ok: true });
+  }),
+);

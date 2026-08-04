@@ -1,0 +1,18 @@
+{
+  "name": "phonesystem",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Multi-tenant Asterisk portal: platform operator, resellers and customer self-service",
+  "workspaces": ["server", "web"],
+  "scripts": {
+    "setup": "npm install && npm run seed",
+    "seed": "npm run seed --workspace @phonesystem/server",
+    "reset": "npm run reset --workspace @phonesystem/server",
+    "dev": "npm run dev --workspace @phonesystem/server & npm run dev --workspace @phonesystem/web",
+    "build": "npm run build --workspace @phonesystem/web",
+    "start": "npm run start --workspace @phonesystem/server",
+    "demo": "npm run build && npm run start",
+    "test": "npm test --workspace @phonesystem/server"
+  },
+  "engines": { "node": ">=20" }
+}

@@ -1,0 +1,75 @@
+import { Navigate, Route, Routes } from 'react-router-dom';
+import { useAuth } from './lib/auth';
+import { Layout } from './components/Layout';
+import { LoadingBlock } from './components/ui';
+
+import { Login } from './pages/Login';
+import { Dashboard } from './pages/Dashboard';
+import { Resellers } from './pages/Resellers';
+import { Customers } from './pages/Customers';
+import { Extensions } from './pages/Extensions';
+import { Numbers } from './pages/Numbers';
+import { Routing } from './pages/Routing';
+import { LiveCalls } from './pages/LiveCalls';
+import { CallHistory } from './pages/CallHistory';
+import { Plans } from './pages/Plans';
+import { Invoices } from './pages/Invoices';
+import { Billing } from './pages/Billing';
+import { Trunks } from './pages/Trunks';
+import { RateDecks } from './pages/RateDecks';
+import { Users } from './pages/Users';
+import { AuditLog } from './pages/AuditLog';
+import { Settings } from './pages/Settings';
+
+export function App() {
+  const { user, loading } = useAuth();
+
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center">
+        <LoadingBlock label="Starting portal" />
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <Routes>
+        <Route path="/login" element={<Login />} />
+        <Route path="*" element={<Navigate to="/login" replace />} />
+      </Routes>
+    );
+  }
+
+  const isAdmin = user.role === 'super_admin' || user.role === 'reseller_admin';
+
+  return (
+    <Routes>
+      <Route path="/login" element={<Navigate to="/" replace />} />
+      <Route element={<Layout />}>
+        <Route index element={<Dashboard />} />
+        <Route path="extensions" element={<Extensions />} />
+        <Route path="numbers" element={<Numbers />} />
+        <Route path="routing" element={<Routing />} />
+        <Route path="live" element={<LiveCalls />} />
+        <Route path="calls" element={<CallHistory />} />
+        <Route path="users" element={<Users />} />
+        <Route path="audit" element={<AuditLog />} />
+        <Route path="settings" element={<Settings />} />
+
+        {/* Customer-only billing self-service */}
+        {!isAdmin && <Route path="billing" element={<Billing />} />}
+
+        {/* Admin-only areas: the API enforces this too. */}
+        {isAdmin && <Route path="customers" element={<Customers />} />}
+        {isAdmin && <Route path="plans" element={<Plans />} />}
+        {isAdmin && <Route path="invoices" element={<Invoices />} />}
+        {isAdmin && <Route path="trunks" element={<Trunks />} />}
+        {isAdmin && <Route path="rates" element={<RateDecks />} />}
+        {user.role === 'super_admin' && <Route path="resellers" element={<Resellers />} />}
+
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Route>
+    </Routes>
+  );
+}

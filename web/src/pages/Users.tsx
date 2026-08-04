@@ -1,0 +1,245 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '../lib/api';
+import { useAuth, ROLE_LABEL, type Role } from '../lib/auth';
+import { useTenant } from '../lib/tenant';
+import { del, patch, post, useAction } from '../lib/hooks';
+import { relative } from '../lib/format';
+import {
+  Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
+  PageHeader, Select, StatusDot, statusTone,
+} from '../components/ui';
+
+type PortalUser = {
+  id: number;
+  email: string;
+  name: string;
+  role: Role;
+  status: string;
+  tenant_id: number | null;
+  tenant_name: string | null;
+  reseller_name: string | null;
+  last_login_at: string | null;
+};
+
+const RANK: Record<string, number> = { customer_user: 1, customer_admin: 2, reseller_admin: 3, super_admin: 4 };
+
+export function Users() {
+  const { user, isSuper, isCustomer, canEdit } = useAuth();
+  const { tenants } = useTenant();
+  const [editing, setEditing] = useState<PortalUser | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [resetting, setResetting] = useState<PortalUser | null>(null);
+
+  const { data: users = [], isLoading } = useQuery({ queryKey: ['users'], queryFn: () => api<PortalUser[]>('/users') });
+
+  const remove = useAction({
+    request: (u: PortalUser) => del(`/users/${u.id}`),
+    invalidate: [['users']],
+    success: 'User removed',
+  });
+
+  const manageable = (u: PortalUser) => canEdit && RANK[u.role] <= RANK[user!.role];
+
+  const columns: Column<PortalUser>[] = [
+    {
+      key: 'name',
+      header: 'User',
+      render: (u) => (
+        <div>
+          <p className="font-medium text-slate-900 dark:text-neutral-100">
+            {u.name}
+            {u.id === user?.id && <span className="ml-2 text-xs text-slate-400">you</span>}
+          </p>
+          <p className="text-xs text-slate-500 dark:text-neutral-400">{u.email}</p>
+        </div>
+      ),
+    },
+    { key: 'role', header: 'Access', render: (u) => <Badge tone={u.role.startsWith('super') ? 'info' : 'neutral'}>{ROLE_LABEL[u.role]}</Badge> },
+    ...(!isCustomer
+      ? [{ key: 'scope', header: 'Scope', render: (u: PortalUser) => <span className="text-xs">{u.tenant_name ?? u.reseller_name ?? 'Platform'}</span> } as Column<PortalUser>]
+      : []),
+    {
+      key: 'status', header: 'Status',
+      render: (u) => (
+        <Badge tone={statusTone(u.status)}>
+          <StatusDot tone={statusTone(u.status)} />
+          {u.status}
+        </Badge>
+      ),
+    },
+    { key: 'seen', header: 'Last sign-in', render: (u) => <span className="text-xs">{relative(u.last_login_at)}</span> },
+    {
+      key: 'act', header: '', align: 'right',
+      render: (u) =>
+        manageable(u) && (
+          <div className="flex justify-end gap-1.5">
+            <Button size="sm" onClick={() => setEditing(u)}>Edit</Button>
+            <Button size="sm" onClick={() => setResetting(u)}>Reset password</Button>
+            {u.id !== user?.id && (
+              <Button size="sm" variant="ghost" onClick={() => confirm(`Remove ${u.email}?`) && remove.mutate(u)}>
+                Delete
+              </Button>
+            )}
+          </div>
+        ),
+    },
+  ];
+
+  return (
+    <>
+      <PageHeader
+        title="Portal users"
+        subtitle={
+          isSuper
+            ? 'Every login on the platform'
+            : isCustomer
+              ? 'People who can sign in to your account'
+              : 'Your staff logins and your customers’ administrators'
+        }
+        actions={canEdit && <Button variant="primary" onClick={() => setCreating(true)}>Invite user</Button>}
+      />
+
+      <Card>
+        {isLoading ? <LoadingBlock /> : <DataTable columns={columns} rows={users} rowKey={(u) => u.id} empty="No users" />}
+      </Card>
+
+      {(creating || editing) && (
+        <UserModal
+          target={editing}
+          tenants={tenants}
+          onClose={() => {
+            setCreating(false);
+            setEditing(null);
+          }}
+        />
+      )}
+      {resetting && <ResetModal target={resetting} onClose={() => setResetting(null)} />}
+    </>
+  );
+}
+
+function UserModal({ target, tenants, onClose }: { target: PortalUser | null; tenants: any[]; onClose: () => void }) {
+  const { user, isCustomer } = useAuth();
+  const [form, setForm] = useState<any>(
+    target ?? {
+      name: '',
+      email: '',
+      password: '',
+      role: isCustomer ? 'customer_user' : 'customer_admin',
+      tenant_id: '',
+      status: 'active',
+    },
+  );
+  const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+
+  const save = useAction({
+    request: (body: any) =>
+      target
+        ? patch(`/users/${target.id}`, { name: body.name, email: body.email, role: body.role, status: body.status })
+        : post('/users', { ...body, tenant_id: body.tenant_id || undefined }),
+    invalidate: [['users']],
+    success: target ? 'User updated' : 'User invited',
+    onDone: onClose,
+  });
+
+  // You can only hand out access you already have.
+  const roles = (['customer_user', 'customer_admin', 'reseller_admin', 'super_admin'] as Role[]).filter(
+    (r) => RANK[r] <= RANK[user!.role],
+  );
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={target ? `Edit ${target.name}` : 'Invite a user'}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={save.error} />
+        <Field label="Full name">
+          <Input value={form.name} onChange={(e) => set({ name: e.target.value })} />
+        </Field>
+        <Field label="Email">
+          <Input type="email" value={form.email} onChange={(e) => set({ email: e.target.value })} />
+        </Field>
+        {!target && (
+          <Field label="Temporary password" hint="At least 8 characters -- they should change it after signing in">
+            <Input value={form.password} onChange={(e) => set({ password: e.target.value })} />
+          </Field>
+        )}
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Access level">
+            <Select value={form.role} onChange={(e) => set({ role: e.target.value })}>
+              {roles.map((r) => (
+                <option key={r} value={r}>
+                  {ROLE_LABEL[r]}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          {target && (
+            <Field label="Status">
+              <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>
+                <option value="active">Active</option>
+                <option value="disabled">Disabled</option>
+              </Select>
+            </Field>
+          )}
+          {!target && !isCustomer && form.role.startsWith('customer') && (
+            <Field label="Customer account">
+              <Select value={form.tenant_id} onChange={(e) => set({ tenant_id: Number(e.target.value) })}>
+                <option value="">Choose account...</option>
+                {tenants.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function ResetModal({ target, onClose }: { target: PortalUser; onClose: () => void }) {
+  const [password, setPassword] = useState('');
+  const save = useAction({
+    request: () => post(`/users/${target.id}/reset-password`, { password }),
+    success: 'Password reset',
+    onDone: onClose,
+  });
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Reset password for ${target.name}`}
+      description="Share the new password over a channel other than email where you can."
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={save.isPending || password.length < 8} onClick={() => save.mutate(undefined)}>
+            Reset password
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={save.error} />
+        <Field label="New password" hint="At least 8 characters">
+          <Input value={password} onChange={(e) => setPassword(e.target.value)} />
+        </Field>
+      </div>
+    </Modal>
+  );
+}

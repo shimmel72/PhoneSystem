@@ -1,0 +1,187 @@
+import { Router } from 'express';
+import bcrypt from 'bcryptjs';
+import { z } from 'zod';
+import { db } from '../db/index.js';
+import { requireRole } from '../middleware/auth.js';
+import { HttpError, wrap, parse } from '../lib/http.js';
+import { audit } from '../lib/audit.js';
+import { slugify } from '../lib/slug.js';
+
+export const router = Router();
+
+/**
+ * Customer accounts. Super admin sees all, reseller sees their book of
+ * business, a customer sees only itself.
+ */
+router.get(
+  '/',
+  wrap(async (req, res) => {
+    const { sql, params } = req.scope.tenantFilter('t.id');
+    const search = req.query.q ? `%${req.query.q}%` : null;
+    const rows = db
+      .prepare(
+        `SELECT t.*, r.name AS reseller_name, r.brand_color, p.name AS plan_name,
+                p.monthly_price_cents,
+                (SELECT count(*) FROM extensions e WHERE e.tenant_id = t.id) AS extension_count,
+                (SELECT count(*) FROM dids d WHERE d.tenant_id = t.id)       AS did_count,
+                (SELECT count(*) FROM users u WHERE u.tenant_id = t.id)      AS user_count,
+                (SELECT coalesce(sum(i.total_cents),0) FROM invoices i
+                   WHERE i.tenant_id = t.id AND i.status IN ('open','overdue')) AS balance_due_cents
+           FROM tenants t
+           JOIN resellers r ON r.id = t.reseller_id
+           LEFT JOIN plans p ON p.id = t.plan_id
+          WHERE ${sql} ${search ? 'AND (t.name LIKE ? OR t.slug LIKE ?)' : ''}
+          ORDER BY t.name`,
+      )
+      .all(...params, ...(search ? [search, search] : []));
+    res.json({ data: rows });
+  }),
+);
+
+router.get(
+  '/:id',
+  wrap(async (req, res) => {
+    const tenant = req.scope.assertTenant(req.params.id);
+    const detail = db
+      .prepare(
+        `SELECT t.*, r.name AS reseller_name, r.brand_name, r.brand_color, r.support_email,
+                r.support_phone, p.name AS plan_name, p.monthly_price_cents,
+                p.extension_price_cents, p.did_price_cents, p.included_minutes,
+                p.overage_cents_per_min, p.max_extensions
+           FROM tenants t
+           JOIN resellers r ON r.id = t.reseller_id
+           LEFT JOIN plans p ON p.id = t.plan_id
+          WHERE t.id = ?`,
+      )
+      .get(tenant.id);
+    res.json({ data: detail });
+  }),
+);
+
+const tenantSchema = z.object({
+  name: z.string().min(2, 'Company name is required'),
+  slug: z.string().optional(),
+  reseller_id: z.coerce.number().optional(),
+  plan_id: z.coerce.number().nullable().optional(),
+  billing_email: z.string().email().or(z.literal('')).optional(),
+  phone: z.string().optional(),
+  address: z.string().optional(),
+  timezone: z.string().optional(),
+  status: z.enum(['active', 'suspended', 'trial']).optional(),
+  max_channels: z.coerce.number().min(1).max(1000).optional(),
+  admin_email: z.string().email().or(z.literal('')).optional(),
+  admin_name: z.string().optional(),
+  admin_password: z.string().min(8).or(z.literal('')).optional(),
+});
+
+router.post(
+  '/',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const body = parse(tenantSchema, req.body);
+
+    // Resellers always create inside their own book; only super admin picks.
+    const resellerId = req.scope.isSuper ? body.reseller_id : req.scope.resellerId;
+    if (!resellerId) throw new HttpError(400, 'reseller_id is required');
+    req.scope.assertReseller(resellerId);
+
+    const slug = slugify(body.slug || body.name);
+    if (db.prepare('SELECT 1 FROM tenants WHERE slug = ?').get(slug)) {
+      throw new HttpError(409, `The slug "${slug}" is already in use`);
+    }
+    if (body.plan_id) assertPlanUsable(body.plan_id, resellerId);
+
+    const create = db.transaction(() => {
+      const info = db
+        .prepare(
+          `INSERT INTO tenants (reseller_id, plan_id, name, slug, sip_domain, billing_email,
+                                phone, address, timezone, status, max_channels)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        )
+        .run(
+          resellerId,
+          body.plan_id ?? null,
+          body.name,
+          slug,
+          `${slug}.${process.env.SIP_ROOT_DOMAIN || 'sip.example.com'}`,
+          body.billing_email ?? '',
+          body.phone ?? '',
+          body.address ?? '',
+          body.timezone ?? 'America/New_York',
+          body.status ?? 'active',
+          body.max_channels ?? 20,
+        );
+      const id = info.lastInsertRowid;
+      if (body.admin_email) {
+        db.prepare(
+          `INSERT INTO users (email, name, password_hash, role, reseller_id, tenant_id)
+           VALUES (?,?,?,'customer_admin',?,?)`,
+        ).run(
+          body.admin_email,
+          body.admin_name || `${body.name} Admin`,
+          bcrypt.hashSync(body.admin_password || 'changeme123', 10),
+          resellerId,
+          id,
+        );
+      }
+      return id;
+    });
+
+    const id = create();
+    audit(req, { action: 'tenant.created', entity: 'tenant', entityId: id, tenantId: id, detail: { name: body.name } });
+    res.status(201).json({ data: db.prepare('SELECT * FROM tenants WHERE id=?').get(id) });
+  }),
+);
+
+router.patch(
+  '/:id',
+  wrap(async (req, res) => {
+    const tenant = req.scope.assertTenant(req.params.id);
+    const body = parse(tenantSchema.partial(), req.body);
+
+    // Customers may correct their own contact details; commercial fields
+    // (plan, status, channel cap, which reseller owns them) stay upstream.
+    const allowed = req.scope.isCustomer
+      ? ['billing_email', 'phone', 'address', 'timezone']
+      : ['name', 'billing_email', 'phone', 'address', 'timezone', 'status', 'max_channels', 'plan_id'];
+    if (req.scope.isCustomer && req.user.role !== 'customer_admin') {
+      throw new HttpError(403, 'Only account administrators can change company settings');
+    }
+    if (body.plan_id !== undefined && body.plan_id !== null) {
+      assertPlanUsable(body.plan_id, tenant.reseller_id);
+    }
+
+    const sets = [];
+    const params = [];
+    for (const key of allowed) {
+      if (body[key] !== undefined) (sets.push(`${key} = ?`), params.push(body[key]));
+    }
+    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    params.push(tenant.id);
+    db.prepare(`UPDATE tenants SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+
+    audit(req, { action: 'tenant.updated', entity: 'tenant', entityId: tenant.id, tenantId: tenant.id, detail: body });
+    res.json({ data: db.prepare('SELECT * FROM tenants WHERE id=?').get(tenant.id) });
+  }),
+);
+
+router.delete(
+  '/:id',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const tenant = req.scope.assertTenant(req.params.id);
+    db.prepare('DELETE FROM tenants WHERE id = ?').run(tenant.id);
+    audit(req, { action: 'tenant.deleted', entity: 'tenant', entityId: tenant.id, detail: { name: tenant.name } });
+    res.json({ ok: true });
+  }),
+);
+
+/** A plan must be either platform-wide or owned by the tenant's reseller. */
+function assertPlanUsable(planId, resellerId) {
+  const plan = db.prepare('SELECT * FROM plans WHERE id = ?').get(planId);
+  if (!plan) throw new HttpError(404, 'Plan not found');
+  if (plan.reseller_id && plan.reseller_id !== resellerId) {
+    throw new HttpError(403, 'That plan belongs to a different reseller');
+  }
+  return plan;
+}

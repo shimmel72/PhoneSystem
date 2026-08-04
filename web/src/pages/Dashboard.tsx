@@ -1,0 +1,333 @@
+import { Link } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { money, moneyShort, number, percent, minutes, dateTime, phone } from '../lib/format';
+import { BarChart, LineChart, Meter, StatTile } from '../components/charts';
+import {
+  Badge, Card, CardHeader, Column, DataTable, LoadingBlock, PageHeader, StatusDot, statusTone,
+} from '../components/ui';
+
+const shortDay = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+const shortMonth = (m: string) => new Date(m + '-01T00:00:00').toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
+
+export function Dashboard() {
+  const { data, isLoading } = useQuery({
+    queryKey: ['dashboard'],
+    queryFn: () => api<any>('/dashboard'),
+    refetchInterval: 20_000,
+  });
+
+  if (isLoading || !data) return <LoadingBlock label="Loading dashboard" />;
+  if (data.scope === 'platform') return <PlatformView d={data} />;
+  if (data.scope === 'reseller') return <ResellerView d={data} />;
+  return <CustomerView d={data} />;
+}
+
+// ------------------------------------------------------------- super admin ---
+
+function PlatformView({ d }: { d: any }) {
+  const resellerColumns: Column<any>[] = [
+    {
+      key: 'name',
+      header: 'Reseller',
+      render: (r) => (
+        <span className="flex items-center gap-2 font-medium text-slate-900 dark:text-neutral-100">
+          <span className="h-2 w-2 rounded-full" style={{ background: r.brand_color }} />
+          {r.name}
+        </span>
+      ),
+    },
+    { key: 'tenants', header: 'Customers', align: 'right', render: (r) => <span className="tnum">{r.tenants}</span> },
+    { key: 'ext', header: 'Seats', align: 'right', render: (r) => <span className="tnum">{number(r.extensions)}</span> },
+    {
+      key: 'rev', header: 'Collected', align: 'right',
+      render: (r) => <span className="tnum font-medium">{money(r.revenue_cents)}</span>,
+    },
+  ];
+
+  return (
+    <>
+      <PageHeader
+        title="Platform overview"
+        subtitle="Every reseller and customer account on the switch"
+        actions={
+          <Badge tone={d.pbx.connected ? 'good' : 'critical'}>
+            <StatusDot tone={d.pbx.connected ? 'good' : 'critical'} />
+            {d.pbx.version ?? 'Asterisk'} · {d.pbx.active_channels} channels up
+          </Badge>
+        }
+      />
+
+      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatTile label="Monthly recurring" value={moneyShort(d.mrr_cents)} sub={`${d.totals.active_tenants} active accounts`} />
+        <StatTile label="Resellers" value={number(d.totals.resellers)} sub={`${number(d.totals.tenants)} customers total`} />
+        <StatTile label="Extensions" value={number(d.totals.extensions)} sub={`${number(d.totals.users)} portal logins`} />
+        <StatTile
+          label="Numbers"
+          value={number(d.totals.dids)}
+          sub={`${number(d.totals.unassigned_dids)} unassigned in inventory`}
+        />
+      </div>
+
+      <div className="mb-6 grid gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader title="Billed vs collected" subtitle="Last 12 invoice periods" />
+          <BarChart
+            data={d.revenue}
+            x="month"
+            series={[
+              { key: 'billed_cents', label: 'Billed' },
+              { key: 'collected_cents', label: 'Collected' },
+            ]}
+            formatValue={(n) => moneyShort(n)}
+            formatX={shortMonth}
+          />
+        </Card>
+        <Card>
+          <CardHeader title="Call volume" subtitle="All tenants, last 30 days" />
+          <LineChart data={d.calls} x="day" series={[{ key: 'calls', label: 'Calls' }]} formatX={shortDay} />
+        </Card>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader title="Resellers by revenue" action={<Link to="/resellers" className="text-xs text-indigo-600 hover:underline dark:text-indigo-400">Manage</Link>} />
+          <DataTable columns={resellerColumns} rows={d.resellers} rowKey={(r) => r.id} dense />
+        </Card>
+        <Card>
+          <CardHeader title="Outstanding balances" subtitle="Open and overdue invoices by account" />
+          <DataTable
+            rows={d.arrears}
+            rowKey={(r) => r.id}
+            dense
+            empty="Everything is paid up"
+            columns={[
+              { key: 'name', header: 'Account', render: (r) => <span className="font-medium text-slate-900 dark:text-neutral-100">{r.name}</span> },
+              { key: 'reseller', header: 'Reseller', render: (r) => <span className="text-xs">{r.reseller_name}</span> },
+              { key: 'due', header: 'Due', align: 'right', render: (r) => <span className="tnum font-medium">{money(r.due_cents)}</span> },
+            ]}
+          />
+        </Card>
+      </div>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- reseller ---
+
+function ResellerView({ d }: { d: any }) {
+  return (
+    <>
+      <PageHeader
+        title={`${d.reseller.brand_name || d.reseller.name} overview`}
+        subtitle="Your customer base and what it earns"
+        actions={
+          <Badge tone={d.pbx.connected ? 'good' : 'critical'}>
+            <StatusDot tone={d.pbx.connected ? 'good' : 'critical'} />
+            Platform {d.pbx.connected ? 'healthy' : 'unreachable'}
+          </Badge>
+        }
+      />
+
+      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatTile label="Customers" value={number(d.totals.tenants)}
+          sub={`${d.totals.active_tenants} active · ${d.totals.trials} trial · ${d.totals.suspended} suspended`} />
+        <StatTile label="Monthly recurring" value={moneyShort(d.mrr_cents)} sub={`Your margin ≈ ${moneyShort(d.margin_cents)}`} />
+        <StatTile label="Seats sold" value={number(d.totals.extensions)}
+          sub={`${number(d.totals.dids)} numbers · ${d.totals.spare_dids} spare`} />
+        <StatTile
+          label="Outstanding"
+          value={moneyShort(d.outstanding.cents)}
+          sub={`${d.outstanding.count} open invoice(s)`}
+          tone={d.outstanding.cents > 0 ? 'warning' : undefined}
+        />
+      </div>
+
+      <div className="mb-6 grid gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader title="Call volume" subtitle="Across your customers, last 30 days" />
+          <LineChart data={d.calls} x="day" series={[{ key: 'calls', label: 'Calls' }]} formatX={shortDay} />
+        </Card>
+        <Card>
+          <CardHeader title="Billed vs collected" subtitle="Your book of business" />
+          <BarChart
+            data={d.revenue}
+            x="month"
+            series={[
+              { key: 'billed_cents', label: 'Billed' },
+              { key: 'collected_cents', label: 'Collected' },
+            ]}
+            formatValue={(n) => moneyShort(n)}
+            formatX={shortMonth}
+          />
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader
+          title="Customer accounts"
+          subtitle="Ranked by usage over the last 30 days"
+          action={<Link to="/customers" className="text-xs text-indigo-600 hover:underline dark:text-indigo-400">Manage accounts</Link>}
+        />
+        <DataTable
+          rows={d.tenants}
+          rowKey={(t) => t.id}
+          dense
+          empty="No customers yet -- create your first account"
+          columns={[
+            { key: 'name', header: 'Account', render: (t) => <span className="font-medium text-slate-900 dark:text-neutral-100">{t.name}</span> },
+            { key: 'status', header: 'Status', render: (t) => <Badge tone={statusTone(t.status)}><StatusDot tone={statusTone(t.status)} />{t.status}</Badge> },
+            { key: 'plan', header: 'Plan', render: (t) => t.plan_name ?? '--' },
+            { key: 'ext', header: 'Seats', align: 'right', render: (t) => <span className="tnum">{t.extensions}</span> },
+            { key: 'calls', header: 'Calls 30d', align: 'right', render: (t) => <span className="tnum">{number(t.calls_30d)}</span> },
+            { key: 'min', header: 'Minutes', align: 'right', render: (t) => <span className="tnum">{number(t.minutes_30d)}</span> },
+            {
+              key: 'due', header: 'Balance', align: 'right',
+              render: (t) =>
+                t.due_cents ? (
+                  <span className="tnum font-medium text-amber-700 dark:text-amber-400">{money(t.due_cents)}</span>
+                ) : (
+                  <span className="text-xs text-slate-400">paid</span>
+                ),
+            },
+          ]}
+        />
+      </Card>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- customer ---
+
+function CustomerView({ d }: { d: any }) {
+  const { user } = useAuth();
+  const u = d.usage;
+  const registeredTone = d.counts.registered === d.counts.total_endpoints ? 'good' : 'warning';
+
+  return (
+    <>
+      <PageHeader
+        title={`Welcome back, ${user?.name.split(' ')[0]}`}
+        subtitle={`${d.tenant.name} · ${d.tenant.plan_name ?? 'no plan'} · support ${d.tenant.support_phone || d.tenant.support_email}`}
+      />
+
+      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatTile label="Calls today" value={number(d.today.calls)}
+          sub={`${d.today.inbound} in · ${d.today.outbound} out · ${minutes(d.today.minutes * 60)}`} />
+        <StatTile label="Missed today" value={number(d.today.missed)}
+          tone={d.today.missed > 0 ? 'warning' : undefined}
+          sub={d.today.calls ? `${percent(d.today.missed, d.today.calls)} of today's calls` : 'No calls yet today'} />
+        <StatTile label="Phones online" value={`${d.counts.registered}/${d.counts.total_endpoints}`}
+          tone={registeredTone === 'good' ? 'good' : 'warning'}
+          sub={`${d.counts.extensions} extensions · ${d.counts.dids} numbers`} />
+        <StatTile label="This month" value={money(u.estimated_total_cents)}
+          sub={`Estimated total incl. tax`} />
+      </div>
+
+      <div className="mb-6 grid gap-4 lg:grid-cols-[2fr_1fr]">
+        <Card>
+          <CardHeader title="Your call activity" subtitle="Last 30 days" />
+          <LineChart
+            data={d.calls}
+            x="day"
+            series={[
+              { key: 'inbound', label: 'Inbound' },
+              { key: 'outbound', label: 'Outbound' },
+            ]}
+            formatX={shortDay}
+          />
+        </Card>
+
+        <Card className="p-5">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-neutral-100">Current billing period</h3>
+          <div className="mt-4 space-y-4">
+            <Meter
+              label="Included minutes"
+              value={u.outbound_minutes}
+              max={u.included_minutes}
+              formatValue={(n) => `${number(n)} min`}
+              caption={
+                u.included_minutes === 0
+                  ? 'Pay-as-you-go plan -- every minute is metered'
+                  : u.overage_minutes
+                    ? `${number(u.overage_minutes)} minutes over the allowance`
+                    : 'Within your allowance'
+              }
+            />
+            <Meter label="Extensions" value={u.extensions} max={u.plan?.max_extensions ?? u.extensions}
+              formatValue={(n) => `${n} seats`} />
+            <dl className="space-y-1.5 border-t border-slate-200 pt-3 text-sm dark:border-neutral-800">
+              <div className="flex justify-between">
+                <dt className="text-slate-500 dark:text-neutral-400">Plan</dt>
+                <dd className="font-medium">{u.plan?.name ?? '--'}</dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-slate-500 dark:text-neutral-400">Metered calling</dt>
+                <dd className="tnum">{money(u.usage_cost_cents)}</dd>
+              </div>
+              <div className="flex justify-between border-t border-slate-200 pt-1.5 dark:border-neutral-800">
+                <dt className="font-medium">Estimated total</dt>
+                <dd className="tnum font-semibold">{money(u.estimated_total_cents)}</dd>
+              </div>
+            </dl>
+            <Link to="/billing" className="block text-xs text-indigo-600 hover:underline dark:text-indigo-400">
+              View invoices and payment methods →
+            </Link>
+          </div>
+        </Card>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader title="Recent calls" action={<Link to="/calls" className="text-xs text-indigo-600 hover:underline dark:text-indigo-400">Full history</Link>} />
+          <DataTable
+            rows={d.recent_calls}
+            rowKey={(c) => c.id}
+            dense
+            empty="No calls recorded yet"
+            columns={[
+              {
+                key: 'dir', header: '', render: (c) => (
+                  <span className="text-xs text-slate-400" title={c.direction}>
+                    {c.direction === 'inbound' ? '↓' : c.direction === 'outbound' ? '↑' : '↔'}
+                  </span>
+                ),
+              },
+              { key: 'from', header: 'From', render: (c) => <span className="tnum text-xs">{phone(c.src)}</span> },
+              { key: 'to', header: 'To', render: (c) => <span className="tnum text-xs">{phone(c.dst)}</span> },
+              { key: 'when', header: 'When', render: (c) => <span className="text-xs">{dateTime(c.calldate)}</span> },
+              {
+                key: 'status', header: 'Result', align: 'right',
+                render: (c) => <Badge tone={statusTone(c.disposition)}>{c.disposition.toLowerCase()}</Badge>,
+              },
+            ]}
+          />
+        </Card>
+
+        <Card>
+          <CardHeader title="Your phone system" subtitle="What's configured on this account" />
+          <div className="grid grid-cols-2 gap-px overflow-hidden bg-slate-200 sm:grid-cols-3 dark:bg-neutral-800">
+            {[
+              { label: 'Extensions', value: d.counts.extensions, to: '/extensions' },
+              { label: 'Phone numbers', value: d.counts.dids, to: '/numbers' },
+              { label: 'Ring groups', value: d.counts.ring_groups, to: '/routing' },
+              { label: 'Queues', value: d.counts.queues, to: '/routing' },
+              { label: 'IVR menus', value: d.counts.ivrs, to: '/routing' },
+              { label: 'Open invoices', value: d.open_invoices.length, to: '/billing' },
+            ].map((item) => (
+              <Link
+                key={item.label}
+                to={item.to}
+                className="bg-white px-4 py-5 transition hover:bg-slate-50 dark:bg-neutral-900 dark:hover:bg-neutral-800"
+              >
+                <p className="tnum text-xl font-semibold text-slate-900 dark:text-neutral-50">{item.value}</p>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">{item.label}</p>
+              </Link>
+            ))}
+          </div>
+        </Card>
+      </div>
+    </>
+  );
+}

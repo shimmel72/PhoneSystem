@@ -1,0 +1,291 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { useTenant } from '../lib/tenant';
+import { patch, post, useAction } from '../lib/hooks';
+import { money, number } from '../lib/format';
+import {
+  Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
+  PageHeader, Select, StatusDot, statusTone, useToast,
+} from '../components/ui';
+
+type Tenant = {
+  id: number;
+  name: string;
+  slug: string;
+  status: string;
+  reseller_id: number;
+  reseller_name: string;
+  plan_id: number | null;
+  plan_name: string | null;
+  extension_count: number;
+  did_count: number;
+  user_count: number;
+  balance_due_cents: number;
+  billing_email: string;
+  phone: string;
+  address: string;
+  max_channels: number;
+};
+
+export function Customers() {
+  const { isSuper } = useAuth();
+  const { setTenantId } = useTenant();
+  const toast = useToast();
+  const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<Tenant | null>(null);
+  const [search, setSearch] = useState('');
+
+  const { data: tenants = [], isLoading } = useQuery({
+    queryKey: ['tenants'],
+    queryFn: () => api<Tenant[]>('/tenants'),
+  });
+
+  const rows = tenants.filter((t) => !search || t.name.toLowerCase().includes(search.toLowerCase()));
+
+  const columns: Column<Tenant>[] = [
+    {
+      key: 'name',
+      header: 'Account',
+      render: (t) => (
+        <div>
+          <p className="font-medium text-slate-900 dark:text-neutral-100">{t.name}</p>
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            {t.slug}
+            {isSuper && ` · ${t.reseller_name}`}
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (t) => (
+        <Badge tone={statusTone(t.status)}>
+          <StatusDot tone={statusTone(t.status)} />
+          {t.status}
+        </Badge>
+      ),
+    },
+    { key: 'plan', header: 'Plan', render: (t) => t.plan_name ?? <span className="text-xs text-amber-600">no plan</span> },
+    { key: 'ext', header: 'Seats', align: 'right', render: (t) => <span className="tnum">{t.extension_count}</span> },
+    { key: 'did', header: 'Numbers', align: 'right', render: (t) => <span className="tnum">{t.did_count}</span> },
+    { key: 'users', header: 'Logins', align: 'right', render: (t) => <span className="tnum">{t.user_count}</span> },
+    {
+      key: 'due',
+      header: 'Balance',
+      align: 'right',
+      render: (t) =>
+        t.balance_due_cents ? (
+          <span className="tnum font-medium text-amber-700 dark:text-amber-400">{money(t.balance_due_cents)}</span>
+        ) : (
+          <span className="text-xs text-slate-400">paid</span>
+        ),
+    },
+    {
+      key: 'actions',
+      header: '',
+      align: 'right',
+      render: (t) => (
+        <div className="flex justify-end gap-1.5">
+          <Button
+            size="sm"
+            onClick={() => {
+              setTenantId(t.id);
+              toast(`Now managing ${t.name}`, 'info');
+            }}
+          >
+            Manage PBX
+          </Button>
+          <Button size="sm" onClick={() => setEditing(t)}>
+            Edit
+          </Button>
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <>
+      <PageHeader
+        title="Customer accounts"
+        subtitle={isSuper ? 'Every account on the platform, across all resellers' : 'The customers you sold and support'}
+        actions={
+          <>
+            <Input placeholder="Search accounts" value={search} onChange={(e) => setSearch(e.target.value)} className="w-56" />
+            <Button variant="primary" onClick={() => setCreating(true)}>
+              New customer
+            </Button>
+          </>
+        }
+      />
+
+      <div className="mb-6 grid gap-4 sm:grid-cols-4">
+        {[
+          { label: 'Accounts', value: number(tenants.length) },
+          { label: 'Active', value: number(tenants.filter((t) => t.status === 'active').length) },
+          { label: 'Seats sold', value: number(tenants.reduce((s, t) => s + t.extension_count, 0)) },
+          {
+            label: 'Owed to you',
+            value: money(tenants.reduce((s, t) => s + (t.balance_due_cents ?? 0), 0)),
+          },
+        ].map((s) => (
+          <Card key={s.label} className="px-4 py-3">
+            <p className="text-xs text-slate-500 dark:text-neutral-400">{s.label}</p>
+            <p className="tnum mt-1 text-xl font-semibold text-slate-900 dark:text-neutral-50">{s.value}</p>
+          </Card>
+        ))}
+      </div>
+
+      <Card>
+        {isLoading ? (
+          <LoadingBlock />
+        ) : (
+          <DataTable columns={columns} rows={rows} rowKey={(t) => t.id} empty="No customer accounts yet" />
+        )}
+      </Card>
+
+      {(creating || editing) && (
+        <CustomerModal
+          tenant={editing}
+          onClose={() => {
+            setCreating(false);
+            setEditing(null);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: () => void }) {
+  const { isSuper } = useAuth();
+  const [form, setForm] = useState<any>(
+    tenant ?? {
+      name: '',
+      slug: '',
+      status: 'active',
+      plan_id: '',
+      billing_email: '',
+      phone: '',
+      address: '',
+      max_channels: 20,
+      admin_email: '',
+      admin_name: '',
+      admin_password: '',
+    },
+  );
+  const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+
+  const { data: plans = [] } = useQuery({ queryKey: ['plans'], queryFn: () => api<any[]>('/billing/plans') });
+  const { data: resellers = [] } = useQuery({
+    queryKey: ['resellers'],
+    queryFn: () => api<any[]>('/resellers'),
+    enabled: isSuper,
+  });
+
+  const save = useAction({
+    request: (body: any) =>
+      tenant
+        ? patch(`/tenants/${tenant.id}`, body)
+        : post('/tenants', { ...body, plan_id: body.plan_id || null }),
+    invalidate: [['tenants'], ['dashboard']],
+    success: tenant ? 'Account updated' : 'Customer account created',
+    onDone: onClose,
+  });
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      wide
+      title={tenant ? `Edit ${tenant.name}` : 'New customer account'}
+      description={tenant ? undefined : 'Creates the account and, optionally, its first administrator login'}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
+            {save.isPending ? 'Saving...' : tenant ? 'Save changes' : 'Create account'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={save.error} />
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Company name">
+            <Input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Acme Manufacturing" />
+          </Field>
+          {!tenant && (
+            <Field label="Slug" hint="Used for the SIP domain and endpoint names">
+              <Input value={form.slug} onChange={(e) => set({ slug: e.target.value })} placeholder="acme" />
+            </Field>
+          )}
+          {isSuper && !tenant && (
+            <Field label="Reseller">
+              <Select value={form.reseller_id ?? ''} onChange={(e) => set({ reseller_id: Number(e.target.value) })}>
+                <option value="">Choose reseller...</option>
+                {resellers.map((r: any) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
+          <Field label="Plan">
+            <Select value={form.plan_id ?? ''} onChange={(e) => set({ plan_id: e.target.value ? Number(e.target.value) : null })}>
+              <option value="">No plan</option>
+              {plans.map((p: any) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} — {money(p.monthly_price_cents)}/mo + {money(p.extension_price_cents)}/seat
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Status">
+            <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>
+              <option value="active">Active</option>
+              <option value="trial">Trial</option>
+              <option value="suspended">Suspended</option>
+            </Select>
+          </Field>
+          <Field label="Concurrent call limit">
+            <Input type="number" value={form.max_channels} onChange={(e) => set({ max_channels: Number(e.target.value) })} />
+          </Field>
+          <Field label="Billing email">
+            <Input type="email" value={form.billing_email} onChange={(e) => set({ billing_email: e.target.value })} />
+          </Field>
+          <Field label="Phone">
+            <Input value={form.phone} onChange={(e) => set({ phone: e.target.value })} />
+          </Field>
+        </div>
+
+        <Field label="Address">
+          <Input value={form.address} onChange={(e) => set({ address: e.target.value })} />
+        </Field>
+
+        {!tenant && (
+          <div className="space-y-4 border-t border-slate-200 pt-4 dark:border-neutral-800">
+            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-neutral-400">
+              First administrator (optional)
+            </p>
+            <div className="grid gap-4 sm:grid-cols-3">
+              <Field label="Name">
+                <Input value={form.admin_name} onChange={(e) => set({ admin_name: e.target.value })} />
+              </Field>
+              <Field label="Email">
+                <Input type="email" value={form.admin_email} onChange={(e) => set({ admin_email: e.target.value })} />
+              </Field>
+              <Field label="Temporary password" hint="At least 8 characters">
+                <Input value={form.admin_password} onChange={(e) => set({ admin_password: e.target.value })} />
+              </Field>
+            </div>
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
