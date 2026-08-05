@@ -1,0 +1,181 @@
+import { Router } from 'express';
+import bcrypt from 'bcryptjs';
+import { z } from 'zod';
+import { db } from '../db/index.js';
+import { HttpError, wrap, parse } from '../lib/http.js';
+import { audit } from '../lib/audit.js';
+
+export const router = Router();
+
+const RANK = { customer_user: 1, customer_admin: 2, reseller_admin: 3, super_admin: 4 };
+
+/** Portal logins, filtered to what the caller administers. */
+router.get(
+  '/',
+  wrap(async (req, res) => {
+    const s = req.scope;
+    let sql = `SELECT u.id, u.email, u.name, u.role, u.status, u.reseller_id, u.tenant_id,
+                      u.last_login_at, u.created_at, t.name AS tenant_name, r.name AS reseller_name
+                 FROM users u
+                 LEFT JOIN tenants t   ON t.id = u.tenant_id
+                 LEFT JOIN resellers r ON r.id = u.reseller_id`;
+    let params = [];
+
+    if (s.isReseller) {
+      sql += ` WHERE u.reseller_id = ?`;
+      params = [s.resellerId];
+    } else if (s.isCustomer) {
+      if (req.user.role !== 'customer_admin') {
+        // A plain user only ever sees themselves.
+        sql += ` WHERE u.id = ?`;
+        params = [req.user.id];
+      } else {
+        sql += ` WHERE u.tenant_id = ?`;
+        params = [s.tenantId];
+      }
+    }
+    if (req.query.tenantId) {
+      s.assertTenant(req.query.tenantId);
+      sql += `${params.length ? ' AND' : ' WHERE'} u.tenant_id = ?`;
+      params.push(Number(req.query.tenantId));
+    }
+    res.json({ data: db.prepare(sql + ' ORDER BY u.role DESC, u.name').all(...params) });
+  }),
+);
+
+const userSchema = z.object({
+  email: z.string().email('Enter a valid email address'),
+  name: z.string().min(2, 'Name is required'),
+  password: z.string().min(8, 'Use at least 8 characters'),
+  role: z.enum(['super_admin', 'reseller_admin', 'customer_admin', 'customer_user']),
+  reseller_id: z.coerce.number().nullable().optional(),
+  tenant_id: z.coerce.number().nullable().optional(),
+  status: z.enum(['active', 'disabled']).optional(),
+});
+
+router.post(
+  '/',
+  wrap(async (req, res) => {
+    const body = parse(userSchema, req.body);
+    const s = req.scope;
+
+    // Nobody may mint a login more powerful than their own.
+    if (RANK[body.role] > RANK[req.user.role]) {
+      throw new HttpError(403, 'You cannot create a user with more access than your own');
+    }
+    if (db.prepare('SELECT 1 FROM users WHERE lower(email)=lower(?)').get(body.email)) {
+      throw new HttpError(409, 'That email address already has an account');
+    }
+
+    let { reseller_id = null, tenant_id = null } = body;
+    if (body.role === 'reseller_admin') {
+      reseller_id = s.isSuper ? reseller_id : s.resellerId;
+      if (!reseller_id) throw new HttpError(400, 'reseller_id is required for a reseller admin');
+      s.assertReseller(reseller_id);
+      tenant_id = null;
+    } else if (body.role.startsWith('customer')) {
+      tenant_id = s.isCustomer ? s.tenantId : tenant_id;
+      if (!tenant_id) throw new HttpError(400, 'tenant_id is required for a customer user');
+      const tenant = s.assertTenant(tenant_id);
+      reseller_id = tenant.reseller_id;
+    } else {
+      reseller_id = null;
+      tenant_id = null;
+    }
+
+    const info = db
+      .prepare(
+        `INSERT INTO users (email, name, password_hash, role, reseller_id, tenant_id, status)
+         VALUES (?,?,?,?,?,?,?)`,
+      )
+      .run(
+        body.email,
+        body.name,
+        bcrypt.hashSync(body.password, 10),
+        body.role,
+        reseller_id,
+        tenant_id,
+        body.status ?? 'active',
+      );
+
+    audit(req, {
+      action: 'user.created',
+      entity: 'user',
+      entityId: info.lastInsertRowid,
+      tenantId: tenant_id,
+      detail: { email: body.email, role: body.role },
+    });
+    res.status(201).json({
+      data: db
+        .prepare('SELECT id,email,name,role,status,reseller_id,tenant_id FROM users WHERE id=?')
+        .get(info.lastInsertRowid),
+    });
+  }),
+);
+
+router.patch(
+  '/:id',
+  wrap(async (req, res) => {
+    const target = assertManageable(req, req.params.id);
+    const body = parse(userSchema.partial().omit({ password: true }), req.body);
+
+    const sets = [];
+    const params = [];
+    for (const key of ['email', 'name', 'status']) {
+      if (body[key] !== undefined) (sets.push(`${key} = ?`), params.push(body[key]));
+    }
+    if (body.role !== undefined) {
+      if (RANK[body.role] > RANK[req.user.role]) {
+        throw new HttpError(403, 'You cannot grant more access than your own');
+      }
+      sets.push('role = ?');
+      params.push(body.role);
+    }
+    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    params.push(target.id);
+    db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+
+    audit(req, { action: 'user.updated', entity: 'user', entityId: target.id, detail: body });
+    res.json({ data: db.prepare('SELECT id,email,name,role,status FROM users WHERE id=?').get(target.id) });
+  }),
+);
+
+router.post(
+  '/:id/reset-password',
+  wrap(async (req, res) => {
+    const target = assertManageable(req, req.params.id);
+    const { password } = parse(z.object({ password: z.string().min(8) }), req.body);
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
+      bcrypt.hashSync(password, 10),
+      target.id,
+    );
+    audit(req, { action: 'user.password_reset', entity: 'user', entityId: target.id });
+    res.json({ ok: true });
+  }),
+);
+
+router.delete(
+  '/:id',
+  wrap(async (req, res) => {
+    const target = assertManageable(req, req.params.id);
+    if (target.id === req.user.id) throw new HttpError(400, 'You cannot delete your own account');
+    db.prepare('DELETE FROM users WHERE id = ?').run(target.id);
+    audit(req, { action: 'user.deleted', entity: 'user', entityId: target.id, detail: { email: target.email } });
+    res.json({ ok: true });
+  }),
+);
+
+/** Loads a user and confirms the caller may administer them. */
+function assertManageable(req, id) {
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(id));
+  const denied = new HttpError(404, 'User not found');
+  if (!user) throw denied;
+  const s = req.scope;
+
+  if (s.isSuper) return user;
+  if (RANK[user.role] > RANK[req.user.role]) throw denied;
+  if (s.isReseller && user.reseller_id === s.resellerId) return user;
+  if (s.isCustomer && req.user.role === 'customer_admin' && user.tenant_id === s.tenantId) return user;
+  if (user.id === req.user.id) return user;
+  throw denied;
+}

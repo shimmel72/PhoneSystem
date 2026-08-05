@@ -1,0 +1,231 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { useAuth, ROLE_LABEL } from '../lib/auth';
+import { useTenant } from '../lib/tenant';
+import { Badge, Button, cx, Select, StatusDot } from './ui';
+
+type NavItem = { to: string; label: string; icon: string; roles?: string[] };
+
+const NAV: { section: string; items: NavItem[] }[] = [
+  {
+    section: 'Overview',
+    items: [{ to: '/', label: 'Dashboard', icon: 'grid' }],
+  },
+  {
+    section: 'Platform',
+    items: [
+      { to: '/resellers', label: 'Resellers', icon: 'building', roles: ['super_admin'] },
+      { to: '/trunks', label: 'SIP trunks', icon: 'link', roles: ['super_admin', 'reseller_admin'] },
+      { to: '/rates', label: 'Rate decks', icon: 'tag', roles: ['super_admin', 'reseller_admin'] },
+    ],
+  },
+  {
+    section: 'Customers',
+    items: [
+      { to: '/customers', label: 'Accounts', icon: 'users', roles: ['super_admin', 'reseller_admin'] },
+      { to: '/plans', label: 'Plans', icon: 'layers', roles: ['super_admin', 'reseller_admin'] },
+      { to: '/invoices', label: 'Invoices', icon: 'receipt', roles: ['super_admin', 'reseller_admin'] },
+    ],
+  },
+  {
+    section: 'Phone system',
+    items: [
+      { to: '/extensions', label: 'Extensions', icon: 'phone' },
+      { to: '/numbers', label: 'Phone numbers', icon: 'hash' },
+      { to: '/routing', label: 'Call routing', icon: 'shuffle' },
+      { to: '/live', label: 'Live calls', icon: 'activity' },
+      { to: '/calls', label: 'Call history', icon: 'clock' },
+    ],
+  },
+  {
+    section: 'Account',
+    items: [
+      { to: '/billing', label: 'Billing', icon: 'card', roles: ['customer_admin', 'customer_user'] },
+      { to: '/users', label: 'Portal users', icon: 'user' },
+      { to: '/audit', label: 'Activity log', icon: 'list' },
+      { to: '/settings', label: 'Settings', icon: 'cog' },
+    ],
+  },
+];
+
+const ICONS: Record<string, ReactNode> = {
+  grid: <path d="M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z" />,
+  building: <path d="M3 21h18M5 21V5a2 2 0 012-2h10a2 2 0 012 2v16M9 7h2M13 7h2M9 11h2M13 11h2M9 15h2M13 15h2" />,
+  users: <path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75" />,
+  user: <path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2M12 11a4 4 0 100-8 4 4 0 000 8z" />,
+  phone: <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6A19.79 19.79 0 012.12 4.18 2 2 0 014.11 2h3a2 2 0 012 1.72c.13.96.36 1.9.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.9.34 1.85.57 2.81.7A2 2 0 0122 16.92z" />,
+  hash: <path d="M4 9h16M4 15h16M10 3L8 21M16 3l-2 18" />,
+  shuffle: <path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5" />,
+  activity: <path d="M22 12h-4l-3 9L9 3l-3 9H2" />,
+  clock: <path d="M12 22a10 10 0 100-20 10 10 0 000 20zM12 6v6l4 2" />,
+  card: <path d="M2 5h20v14H2zM2 10h20" />,
+  receipt: <path d="M4 2v20l3-2 3 2 3-2 3 2 3-2V2l-3 2-3-2-3 2-3-2zM8 8h8M8 12h8M8 16h5" />,
+  layers: <path d="M12 2L2 7l10 5 10-5zM2 17l10 5 10-5M2 12l10 5 10-5" />,
+  link: <path d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71" />,
+  tag: <path d="M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82zM7 7h.01" />,
+  list: <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />,
+  cog: <path d="M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.6h.09A1.65 1.65 0 0010 3.09V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06A1.65 1.65 0 0019.4 9v.09a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z" />,
+};
+
+const Icon = ({ name }: { name: string }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round"
+    strokeLinejoin="round" className="h-4 w-4 shrink-0">
+    {ICONS[name]}
+  </svg>
+);
+
+function useTheme() {
+  const [dark, setDark] = useState(() => {
+    const saved = localStorage.getItem('phonesystem.theme');
+    if (saved) return saved === 'dark';
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', dark);
+    localStorage.setItem('phonesystem.theme', dark ? 'dark' : 'light');
+  }, [dark]);
+  return [dark, setDark] as const;
+}
+
+export function Layout() {
+  const { user, logout } = useAuth();
+  const tenant = useTenant();
+  const navigate = useNavigate();
+  const [dark, setDark] = useTheme();
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  if (!user) return null;
+
+  const brand = user.reseller?.brand_name || 'PhoneSystem';
+  const brandColor = user.reseller?.brand_color || '#4f46e5';
+
+  const sections = NAV.map((s) => ({
+    ...s,
+    items: s.items.filter((i) => !i.roles || i.roles.includes(user.role)),
+  })).filter((s) => s.items.length);
+
+  return (
+    <div className="flex min-h-screen">
+      {/* ------------------------------------------------------- sidebar --- */}
+      <aside
+        className={cx(
+          'fixed inset-y-0 left-0 z-40 w-60 shrink-0 overflow-y-auto border-r border-slate-200 bg-white',
+          'transition-transform lg:static lg:translate-x-0',
+          'dark:border-neutral-800 dark:bg-neutral-900',
+          mobileOpen ? 'translate-x-0' : '-translate-x-full',
+        )}
+      >
+        <div className="flex items-center gap-2.5 px-5 py-4">
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg text-sm font-bold text-white"
+            style={{ background: brandColor }}>
+            {brand.slice(0, 1)}
+          </span>
+          <div className="min-w-0">
+            <p className="truncate text-sm font-semibold text-slate-900 dark:text-neutral-50">{brand}</p>
+            <p className="truncate text-[11px] text-slate-500 dark:text-neutral-400">{ROLE_LABEL[user.role]}</p>
+          </div>
+        </div>
+
+        <nav className="px-3 pb-6">
+          {sections.map((section) => (
+            <div key={section.section} className="mb-4">
+              <p className="px-2 pb-1 text-[10px] font-semibold tracking-wider text-slate-400 uppercase dark:text-neutral-500">
+                {section.section}
+              </p>
+              {section.items.map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.to === '/'}
+                  onClick={() => setMobileOpen(false)}
+                  className={({ isActive }) =>
+                    cx(
+                      'mb-0.5 flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm transition',
+                      isActive
+                        ? 'bg-indigo-50 font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                        : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-400 dark:hover:bg-neutral-800',
+                    )
+                  }
+                >
+                  <Icon name={item.icon} />
+                  {item.label}
+                </NavLink>
+              ))}
+            </div>
+          ))}
+        </nav>
+      </aside>
+
+      {mobileOpen && (
+        <div className="fixed inset-0 z-30 bg-slate-900/40 lg:hidden" onClick={() => setMobileOpen(false)} />
+      )}
+
+      {/* ---------------------------------------------------------- main --- */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-slate-200 bg-white/90 px-4 py-2.5 backdrop-blur dark:border-neutral-800 dark:bg-neutral-900/90">
+          <Button variant="ghost" size="sm" className="lg:hidden" onClick={() => setMobileOpen(true)}
+            aria-label="Open navigation">
+            <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2}>
+              <path d="M3 6h18M3 12h18M3 18h18" />
+            </svg>
+          </Button>
+
+          {/* Admins act inside one customer at a time. */}
+          {tenant.switchable && (
+            <label className="flex min-w-0 items-center gap-2">
+              <span className="hidden text-xs text-slate-500 sm:inline dark:text-neutral-400">Viewing</span>
+              <Select
+                value={tenant.tenantId ?? ''}
+                onChange={(e) => tenant.setTenantId(e.target.value ? Number(e.target.value) : null)}
+                className="max-w-56 py-1.5 text-xs"
+              >
+                {!tenant.tenants.length && <option value="">No customers yet</option>}
+                {tenant.tenants.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          )}
+
+          {!tenant.switchable && user.tenant && (
+            <div className="flex items-center gap-2 text-sm">
+              <span className="font-medium text-slate-800 dark:text-neutral-100">{user.tenant.name}</span>
+              <Badge tone={user.tenant.status === 'active' ? 'good' : 'warning'}>
+                <StatusDot tone={user.tenant.status === 'active' ? 'good' : 'warning'} />
+                {user.tenant.status}
+              </Badge>
+            </div>
+          )}
+
+          <div className="ml-auto flex items-center gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setDark(!dark)}
+              aria-label={dark ? 'Switch to light theme' : 'Switch to dark theme'}>
+              {dark ? '☀' : '☾'}
+            </Button>
+            <div className="hidden text-right sm:block">
+              <p className="text-xs font-medium text-slate-800 dark:text-neutral-100">{user.name}</p>
+              <p className="text-[11px] text-slate-500 dark:text-neutral-400">{user.email}</p>
+            </div>
+            <Button
+              size="sm"
+              onClick={() => {
+                logout();
+                navigate('/login');
+              }}
+            >
+              Sign out
+            </Button>
+          </div>
+        </header>
+
+        <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          <div className="mx-auto max-w-7xl">
+            <Outlet />
+          </div>
+        </main>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,202 @@
+# PhoneSystem — multi-tenant Asterisk portal
+
+A React front end and Node/SQLite back end for running an Asterisk-based phone
+service as a **wholesale platform**: you operate the switch, resellers sell it
+under their own brand, and their customers administer their own PBX and pay
+their own bills.
+
+Three consoles, one codebase, one API — each role sees a different slice of the
+same data:
+
+| Console | Who signs in | What they see |
+|---|---|---|
+| **Platform** | `super_admin` | Every reseller, every customer account, the whole switch, rate decks, trunks, platform-wide billing |
+| **Reseller** | `reseller_admin` | Only the customers *they* sold: accounts, DID inventory, their own plans and branding, their invoice book |
+| **Customer** | `customer_admin` / `customer_user` | One account: extensions, phone numbers, call routing, call history, invoices and payment methods |
+
+![Platform overview](docs/screenshots/02-superadmin-dashboard.png)
+
+---
+
+## Run the demo
+
+```bash
+npm install          # installs both workspaces
+npm run seed         # loads demo data (3 resellers, 8 customers, ~21k CDRs)
+npm run demo         # builds the SPA and serves everything on :4000
+```
+
+Open <http://localhost:4000>. The sign-in page has **one-click demo logins** for
+each role. Every demo account uses the password `demo1234`:
+
+| Role | Email | Scope |
+|---|---|---|
+| Platform admin | `super@platform.demo.com` | Everything |
+| Reseller admin | `admin@northwind.demo.com` | Northwind's 4 customers |
+| Reseller admin | `admin@beacon.demo.com` | Beacon's 3 customers |
+| Customer admin | `admin@acme.demo.com` | Acme Manufacturing only |
+| Customer user | `user@acme.demo.com` | Acme, self-service only |
+
+Sign in as the reseller and then as the platform admin to see the same screens
+narrow and widen — that contrast *is* the demo.
+
+For development with hot reload:
+
+```bash
+npm run dev          # API on :4000, Vite on :5173 with a proxy
+```
+
+`npm run reset` rebuilds the demo database from scratch.
+
+---
+
+## What's in the demo data
+
+Deliberately not uniform, so the dashboards show something real: an overdue
+invoice, a suspended account, a trial, a reseller whose trunk is offline, spare
+DIDs sitting in inventory, and 90 days of call records with weekday/weekend
+shape and a growth trend.
+
+Out of the box the PBX driver is **simulated** — calls start and end on their
+own, so "Live calls" moves and CDRs accumulate while you watch, with no
+Asterisk attached. Point it at a real switch by setting `ASTERISK_DRIVER=ami`
+(see [docs/asterisk-integration.md](docs/asterisk-integration.md)).
+
+---
+
+## A guided tour
+
+`docs/demo.html` is a self-contained walkthrough of all three consoles — open it
+in any browser, filter by role, and click any screenshot to view it full size.
+Regenerate it after retaking screenshots with `node docs/build-demo.mjs`.
+
+## Screens
+
+| Platform | Reseller | Customer |
+|---|---|---|
+| ![](docs/screenshots/03-superadmin-resellers.png) | ![](docs/screenshots/10-reseller-customers.png) | ![](docs/screenshots/14-customer-extensions.png) |
+| Resellers and their revenue | The reseller's own book | Extensions and SIP setup |
+| ![](docs/screenshots/05-superadmin-live-calls.png) | ![](docs/screenshots/12-reseller-plans.png) | ![](docs/screenshots/17-customer-billing.png) |
+| Live channels and registrations | Plans they can sell | Usage, invoices, payment |
+
+---
+
+## Architecture
+
+```
+web/     React 18 + Vite + TypeScript + Tailwind v4 + TanStack Query
+server/  Node 20 + Express + SQLite (better-sqlite3), JWT auth, zod validation
+```
+
+No build step on the server, no ORM, no external services. The API serves the
+built SPA, so production is one process and one file on disk.
+
+### Tenancy model
+
+```
+platform  ──<  reseller  ──<  tenant (customer)  ──<  users
+                    │              ├──< extensions, DIDs, ring groups, queues, IVRs
+                    │              ├──< CDRs
+                    └──< plans     └──< invoices, payments
+```
+
+Isolation is enforced in **one place** — `server/src/middleware/scope.js` —
+which attaches a `req.scope` describing what the caller may touch. Routes ask
+the scope for a SQL predicate or call `assertTenant()`; they never re-derive
+the "which rows are mine" rule:
+
+```js
+super_admin     -> every tenant
+reseller_admin  -> tenants where reseller_id = theirs
+customer_*      -> exactly their own tenant
+```
+
+Two details that matter:
+
+- A customer passing `?tenantId=` for someone else's account is **ignored**,
+  not rejected — they are pinned to their own tenant.
+- Cross-tenant reads return **404, not 403**, so the API never confirms which
+  tenant ids exist.
+
+### Billing
+
+Money is integer cents; call rates are integer *millicents per minute* so
+sub-cent pricing survives arithmetic and is rounded exactly once, on the
+invoice. Rating does longest-prefix matching against a rate deck (platform
+decks, or a reseller's own marked-up deck) and applies carrier-style billing
+increments. Invoice generation is idempotent per `(tenant, period)`.
+
+---
+
+## Tests
+
+```bash
+npm test
+```
+
+28 tests run against the real HTTP surface with a throwaway database. They
+cover the things that would be expensive to get wrong: cross-tenant reads,
+privilege escalation, the shared numbering space, idempotent invoicing, double
+payment, and the generated Asterisk config. Two genuine bugs were caught by
+this suite while it was being written.
+
+---
+
+## API
+
+Everything the UI does is a call to `/api`, authenticated with a bearer token
+and scoped by role — there is no privileged back channel.
+
+```bash
+TOKEN=$(curl -s localhost:4000/api/auth/login \
+  -H 'content-type: application/json' \
+  -d '{"email":"admin@acme.demo.com","password":"demo1234"}' | jq -r .token)
+
+curl localhost:4000/api/dashboard   -H "Authorization: Bearer $TOKEN"
+curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
+```
+
+| Area | Endpoints |
+|---|---|
+| Auth | `POST /auth/login`, `GET /auth/me`, `POST /auth/change-password` |
+| Overview | `GET /dashboard` (returns the aggregate matching your role) |
+| Resellers | `GET/POST/PATCH/DELETE /resellers` |
+| Accounts | `GET/POST/PATCH/DELETE /tenants` |
+| PBX | `/extensions`, `/dids`, `/routing/{ring-groups,queues,ivrs}` |
+| Calls | `/cdrs`, `/cdrs/summary`, `/cdrs/timeseries`, `/cdrs/top-extensions` |
+| Billing | `/billing/{plans,invoices,usage,payment-methods,payments}` |
+| Carrier | `/platform/{trunks,rate-decks}` |
+| Switch | `/system/{status,channels,registrations,originate,reload,config,audit}` |
+
+---
+
+## Production notes
+
+This is a working system, not a hardened deployment. Before putting it in front
+of real customers:
+
+- Set a real `JWT_SECRET` and `DEMO_MODE=false`.
+- Move SIP secrets out of plaintext — they are stored as-is so the portal can
+  show them for device provisioning; use a KMS or per-tenant encryption.
+- Swap SQLite for Postgres if you expect more than a few hundred tenants. The
+  queries are plain SQL; the schema ports directly.
+- Replace the demo card form with your processor's hosted fields — card numbers
+  should never reach this server.
+- Put TLS in front of it, and rate-limit `/auth/login`.
+
+## Layout
+
+```
+server/src/
+  db/schema.sql      tables + the ps_endpoints/ps_auths/ps_aors realtime views
+  db/seed.js         demo data generator
+  middleware/        auth (JWT + RBAC), scope (tenancy)
+  services/          asterisk (AMI + simulator), rating, billing
+  routes/            one file per resource area
+web/src/
+  lib/               api client, auth + tenant context, formatters
+  components/        UI kit, charts, layout
+  pages/             one file per screen; Dashboard branches by role
+docs/                Asterisk integration guide, screenshots
+deploy/              Dockerfile, compose, sample Asterisk config
+```

@@ -1,0 +1,451 @@
+import 'dotenv/config';
+import bcrypt from 'bcryptjs';
+import { db, migrate, DB_PATH } from './index.js';
+import { generateInvoice, payInvoice, monthStart, addMonths } from '../services/billing.js';
+import { rateCall, defaultDeckFor } from '../services/rating.js';
+import { sipSecret } from '../lib/slug.js';
+
+/**
+ * Demo data loader. Builds a believable multi-tenant platform: two
+ * resellers plus a house account, eight customers, real-looking call
+ * history, and three months of invoices.
+ *
+ *   npm run seed          -- only if the database is empty
+ *   npm run seed -- --force  -- wipe and rebuild
+ */
+
+const FORCE = process.argv.includes('--force');
+const PASSWORD = process.env.DEMO_PASSWORD || 'demo1234';
+const hash = bcrypt.hashSync(PASSWORD, 10);
+
+// Deterministic PRNG so every demo run tells the same story.
+let seed = 1337;
+const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
+const between = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
+
+migrate();
+
+const existing = db.prepare('SELECT count(*) AS n FROM users').get().n;
+if (existing && !FORCE) {
+  console.log(`[seed] ${existing} users already exist -- pass --force to rebuild`);
+  process.exit(0);
+}
+
+if (FORCE) {
+  const tables = [
+    'audit_log', 'payments', 'payment_methods', 'invoice_items', 'invoices', 'cdrs',
+    'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'dids', 'extensions',
+    'trunks', 'users', 'tenants', 'plans', 'resellers',
+  ];
+  db.exec('PRAGMA foreign_keys = OFF');
+  for (const t of tables) db.exec(`DELETE FROM ${t}; DELETE FROM sqlite_sequence WHERE name='${t}';`);
+  db.exec('PRAGMA foreign_keys = ON');
+  console.log('[seed] cleared existing data');
+}
+
+const insert = (sql) => db.prepare(sql);
+
+// ------------------------------------------------------------- rate decks ---
+
+const platformDeck = insert(
+  `INSERT INTO rate_decks (owner_type, owner_id, name) VALUES ('platform', NULL, ?)`,
+).run('Platform Wholesale US/CA').lastInsertRowid;
+
+const RATES = [
+  ['1', 'US & Canada', 850, 6],
+  ['1800', 'US Toll-Free (inbound paid)', 0, 6],
+  ['1888', 'US Toll-Free (inbound paid)', 0, 6],
+  ['1900', 'US Premium', 9500, 60],
+  ['44', 'United Kingdom', 1400, 6],
+  ['52', 'Mexico', 2100, 6],
+  ['91', 'India', 1600, 6],
+  ['61', 'Australia', 1900, 6],
+  ['49', 'Germany', 1500, 6],
+  ['33', 'France', 1500, 6],
+];
+const rateStmt = insert(
+  `INSERT INTO rates (deck_id, prefix, description, millicents_per_min, increment_sec) VALUES (?,?,?,?,?)`,
+);
+for (const [prefix, desc, price, inc] of RATES) rateStmt.run(platformDeck, prefix, desc, price, inc);
+
+// --------------------------------------------------------------- resellers ---
+
+const resellerStmt = insert(
+  `INSERT INTO resellers (name, slug, brand_name, brand_color, support_email, support_phone,
+                          wholesale_discount_pct, status)
+   VALUES (?,?,?,?,?,?,?,?)`,
+);
+
+const resellers = [
+  {
+    name: 'Northwind Communications',
+    slug: 'northwind',
+    brand: 'Northwind Voice',
+    color: '#0f766e',
+    email: 'support@northwindvoice.com',
+    phone: '+18005550142',
+    discount: 35,
+  },
+  {
+    name: 'Beacon Telecom Partners',
+    slug: 'beacon',
+    brand: 'Beacon Cloud PBX',
+    color: '#b45309',
+    email: 'help@beacontel.com',
+    phone: '+18005550188',
+    discount: 28,
+  },
+  {
+    name: 'House Accounts (Direct)',
+    slug: 'direct',
+    brand: 'PhoneSystem Direct',
+    color: '#4f46e5',
+    email: 'support@phonesystem.example',
+    phone: '+18005550100',
+    discount: 0,
+  },
+];
+for (const r of resellers) {
+  r.id = resellerStmt.run(r.name, r.slug, r.brand, r.color, r.email, r.phone, r.discount, 'active')
+    .lastInsertRowid;
+  // Each reseller marks up the platform deck for their own customers.
+  const deckId = insert(`INSERT INTO rate_decks (owner_type, owner_id, name) VALUES ('reseller', ?, ?)`)
+    .run(r.id, `${r.brand} Retail Rates`).lastInsertRowid;
+  for (const [prefix, desc, price, inc] of RATES) {
+    rateStmt.run(deckId, prefix, desc, Math.round(price * 1.6), inc);
+  }
+}
+
+// ------------------------------------------------------------------- plans ---
+
+const planStmt = insert(
+  `INSERT INTO plans (reseller_id, name, description, monthly_price_cents, extension_price_cents,
+                      did_price_cents, included_minutes, overage_cents_per_min, max_extensions)
+   VALUES (?,?,?,?,?,?,?,?,?)`,
+);
+const plans = {
+  starter: planStmt.run(null, 'Starter', 'Small teams, pay-as-you-go minutes', 0, 1495, 100, 0, 3, 10)
+    .lastInsertRowid,
+  business: planStmt.run(null, 'Business', 'Unlimited US/CA calling per seat', 4900, 2495, 100, 5000, 2, 50)
+    .lastInsertRowid,
+  enterprise: planStmt.run(null, 'Enterprise', 'Contact center features and SLA', 19900, 3495, 75, 25000, 1, 500)
+    .lastInsertRowid,
+  northwindPro: planStmt.run(resellers[0].id, 'Northwind Pro', 'Northwind bundled seat', 9900, 2195, 100, 10000, 2, 100)
+    .lastInsertRowid,
+};
+
+// ------------------------------------------------------------------ trunks ---
+
+const trunkStmt = insert(
+  `INSERT INTO trunks (owner_type, owner_id, name, provider, host, port, username, password,
+                       max_channels, status)
+   VALUES (?,?,?,?,?,?,?,?,?,?)`,
+);
+trunkStmt.run('platform', null, 'Bandwidth Primary', 'Bandwidth', 'sip.bandwidth.example', 5060, 'ps-primary', sipSecret(), 500, 'registered');
+trunkStmt.run('platform', null, 'Telnyx Failover', 'Telnyx', 'sip.telnyx.example', 5060, 'ps-backup', sipSecret(), 250, 'registered');
+trunkStmt.run('reseller', resellers[1].id, 'Beacon Direct SIP', 'Level3', 'sbc.beacontel.example', 5060, 'beacon01', sipSecret(), 120, 'offline');
+
+// ----------------------------------------------------------------- tenants ---
+
+const tenantStmt = insert(
+  `INSERT INTO tenants (reseller_id, plan_id, name, slug, sip_domain, billing_email, phone,
+                        address, timezone, status, max_channels)
+   VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+);
+
+const TENANTS = [
+  { r: 0, plan: plans.business,    name: 'Acme Manufacturing',    slug: 'acme',      exts: 24, city: 'Cleveland, OH',  status: 'active' },
+  { r: 0, plan: plans.northwindPro,name: 'Sunrise Dental Group',  slug: 'sunrise',   exts: 12, city: 'Columbus, OH',   status: 'active' },
+  { r: 0, plan: plans.starter,     name: 'Vertex Legal LLP',      slug: 'vertex',    exts: 6,  city: 'Toledo, OH',     status: 'active' },
+  { r: 0, plan: plans.enterprise,  name: 'Lakeshore Logistics',   slug: 'lakeshore', exts: 48, city: 'Detroit, MI',    status: 'active' },
+  { r: 1, plan: plans.business,    name: 'Copper Ridge Realty',   slug: 'copper',    exts: 15, city: 'Austin, TX',     status: 'active' },
+  { r: 1, plan: plans.starter,     name: 'Bluebird Cafe Group',   slug: 'bluebird',  exts: 8,  city: 'Nashville, TN',  status: 'trial'  },
+  { r: 1, plan: plans.business,    name: 'Fairview Property Mgmt',slug: 'fairview',  exts: 10, city: 'Dallas, TX',     status: 'suspended' },
+  { r: 2, plan: plans.enterprise,  name: 'Orion Health Partners', slug: 'orion',     exts: 36, city: 'Boston, MA',     status: 'active' },
+];
+
+const userStmt = insert(
+  `INSERT INTO users (email, name, password_hash, role, reseller_id, tenant_id, status, last_login_at)
+   VALUES (?,?,?,?,?,?,?, datetime('now', ?))`,
+);
+const extStmt = insert(
+  `INSERT INTO extensions (tenant_id, number, display_name, email, sip_username, sip_password,
+                           codecs, outbound_cid, voicemail_enabled, voicemail_pin, call_recording, status)
+   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+);
+const didStmt = insert(
+  `INSERT INTO dids (reseller_id, tenant_id, e164, label, destination_type, destination_id,
+                     monthly_price_cents, cnam_enabled, e911_address, status)
+   VALUES (?,?,?,?,?,?,?,?,?,?)`,
+);
+
+const FIRST = ['Dana', 'Marcus', 'Priya', 'Owen', 'Sofia', 'Ellis', 'Naomi', 'Grant', 'Reyna', 'Theo',
+  'Camila', 'Jonah', 'Aisha', 'Felix', 'Maya', 'Desmond', 'Lena', 'Rafael', 'Iris', 'Kwame',
+  'Nadia', 'Simon', 'Talia', 'Victor'];
+const LAST = ['Whitfield', 'Okoro', 'Nakamura', 'Delgado', 'Brennan', 'Castellano', 'Vaughn', 'Adeyemi',
+  'Lindqvist', 'Moreau', 'Barros', 'Hollis'];
+const DEPTS = ['Sales', 'Support', 'Billing', 'Operations', 'Front Desk', 'Dispatch', 'Clinical', 'Legal'];
+
+let didCounter = 100;
+const tenants = [];
+
+for (const t of TENANTS) {
+  const reseller = resellers[t.r];
+  const tenantId = tenantStmt.run(
+    reseller.id,
+    t.plan,
+    t.name,
+    t.slug,
+    `${t.slug}.sip.phonesystem.example`,
+    `billing@${t.slug}.example`,
+    `+1${between(200, 989)}555${String(between(100, 999)).padStart(4, '0')}`,
+    t.city,
+    'America/New_York',
+    t.status,
+    Math.max(10, Math.ceil(t.exts / 2)),
+  ).lastInsertRowid;
+
+  // --- extensions
+  const extensions = [];
+  for (let i = 0; i < t.exts; i++) {
+    const number = String(1001 + i);
+    const name = `${pick(FIRST)} ${pick(LAST)}`;
+    const id = extStmt.run(
+      tenantId,
+      number,
+      name,
+      `${name.split(' ')[0].toLowerCase()}@${t.slug}.example`,
+      `${t.slug}-${number}`,
+      sipSecret(),
+      'ulaw,alaw,opus',
+      '',
+      1,
+      String(between(1000, 9999)),
+      rnd() < 0.2 ? 'all' : 'off',
+      rnd() < 0.05 ? 'disabled' : 'active',
+    ).lastInsertRowid;
+    extensions.push({ id, number, name });
+  }
+
+  // --- ring groups, queue, IVR
+  const salesGroup = insert(
+    `INSERT INTO ring_groups (tenant_id, name, number, strategy, ring_time, members)
+     VALUES (?,?,?,?,?,?)`,
+  ).run(
+    tenantId, 'Sales Team', '600', 'ringall', 25,
+    JSON.stringify(extensions.slice(0, Math.min(4, extensions.length)).map((e) => e.number)),
+  ).lastInsertRowid;
+
+  const supportGroup = insert(
+    `INSERT INTO ring_groups (tenant_id, name, number, strategy, ring_time, members)
+     VALUES (?,?,?,?,?,?)`,
+  ).run(
+    tenantId, 'Support Team', '601', 'hunt', 20,
+    JSON.stringify(extensions.slice(2, Math.min(7, extensions.length)).map((e) => e.number)),
+  ).lastInsertRowid;
+
+  let queueId = null;
+  if (t.exts >= 12) {
+    queueId = insert(
+      `INSERT INTO queues (tenant_id, name, number, strategy, timeout, max_wait, members)
+       VALUES (?,?,?,?,?,?,?)`,
+    ).run(
+      tenantId, `${pick(DEPTS)} Queue`, '700', 'leastrecent', 30, 600,
+      JSON.stringify(extensions.slice(0, Math.min(8, extensions.length)).map((e) => e.number)),
+    ).lastInsertRowid;
+  }
+
+  const ivrId = insert(
+    `INSERT INTO ivrs (tenant_id, name, number, greeting, timeout, options) VALUES (?,?,?,?,?,?)`,
+  ).run(
+    tenantId, 'Main Menu', '500', `custom/${t.slug}-welcome`, 8,
+    JSON.stringify([
+      { digit: '1', dest_type: 'ring_group', dest_id: salesGroup, label: 'Sales' },
+      { digit: '2', dest_type: 'ring_group', dest_id: supportGroup, label: 'Support' },
+      ...(queueId ? [{ digit: '3', dest_type: 'queue', dest_id: queueId, label: 'Billing queue' }] : []),
+      { digit: '0', dest_type: 'extension', dest_id: extensions[0].id, label: 'Operator' },
+    ]),
+  ).lastInsertRowid;
+
+  // --- DIDs: a main number on the IVR, a couple of direct lines
+  const mainNumber = `+1216555${String(didCounter++).padStart(4, '0')}`;
+  didStmt.run(reseller.id, tenantId, mainNumber, `${t.name} main line`, 'ivr', ivrId, 100, 1, t.city, 'active');
+  for (let i = 0; i < Math.min(3, Math.ceil(t.exts / 8)); i++) {
+    const ext = extensions[i];
+    didStmt.run(
+      reseller.id, tenantId, `+1216555${String(didCounter++).padStart(4, '0')}`,
+      `Direct - ${ext.name}`, 'extension', ext.id, 100, 0, t.city, 'active',
+    );
+  }
+
+  // --- portal logins
+  userStmt.run(
+    `admin@${t.slug}.demo.com`, `${extensions[0].name}`, hash, 'customer_admin',
+    reseller.id, tenantId, 'active', `-${between(0, 5)} hours`,
+  );
+  userStmt.run(
+    `user@${t.slug}.demo.com`, `${extensions[1]?.name ?? 'Staff User'}`, hash, 'customer_user',
+    reseller.id, tenantId, 'active', `-${between(1, 20)} hours`,
+  );
+
+  tenants.push({ ...t, id: tenantId, resellerId: reseller.id, extensions, mainNumber });
+}
+
+// Spare inventory each reseller can assign to a new customer.
+for (const r of resellers.slice(0, 2)) {
+  for (let i = 0; i < 6; i++) {
+    didStmt.run(r.id, null, `+1216555${String(didCounter++).padStart(4, '0')}`, 'Available inventory',
+      'unrouted', null, 100, 0, '', 'active');
+  }
+}
+
+// ------------------------------------------------------------ admin logins ---
+
+userStmt.run('super@platform.demo.com', 'Alex Rivera', hash, 'super_admin', null, null, 'active', '-2 hours');
+userStmt.run('admin@northwind.demo.com', 'Jamie Chen', hash, 'reseller_admin', resellers[0].id, null, 'active', '-6 hours');
+userStmt.run('admin@beacon.demo.com', 'Priya Raman', hash, 'reseller_admin', resellers[1].id, null, 'active', '-1 days');
+
+// -------------------------------------------------------------------- CDRs ---
+
+const cdrStmt = insert(
+  `INSERT INTO cdrs (tenant_id, uniqueid, calldate, clid, src, dst, direction, channel,
+                     disposition, duration, billsec, rate_millicents, cost_cents)
+   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+);
+
+const DAYS = 90;
+const now = Date.now();
+const areaCodes = [212, 312, 415, 469, 512, 615, 617, 702, 813, 917, 216, 440];
+
+const writeCdrs = db.transaction(() => {
+  for (const t of tenants) {
+    const tenantRow = db.prepare('SELECT * FROM tenants WHERE id=?').get(t.id);
+    const deck = defaultDeckFor(tenantRow);
+    for (let d = DAYS; d >= 0; d--) {
+      const date = new Date(now - d * 86400000);
+      const dow = date.getUTCDay();
+      // Business phones: quiet weekends, and a growth trend over the quarter.
+      const weekday = dow === 0 || dow === 6 ? 0.12 : 1;
+      const growth = 1 + (DAYS - d) / (DAYS * 2.5);
+      const volume = Math.round(t.exts * 1.6 * weekday * growth * (0.7 + rnd() * 0.6));
+
+      for (let c = 0; c < volume; c++) {
+        const ext = pick(t.extensions);
+        const roll = rnd();
+        const direction = roll < 0.45 ? 'inbound' : roll < 0.85 ? 'outbound' : 'internal';
+        const answered = rnd() < (direction === 'inbound' ? 0.78 : 0.86);
+        const hour = 8 + Math.floor(rnd() * 10);
+        const calldate = new Date(
+          Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), hour, between(0, 59), between(0, 59)),
+        );
+        const billsec = answered ? between(15, 900) : 0;
+        const duration = billsec + between(4, 25);
+
+        const external = `1${pick(areaCodes)}${String(between(2000000, 9999999))}`;
+        const src = direction === 'inbound' ? external : ext.number;
+        const dst =
+          direction === 'inbound' ? t.mainNumber
+          : direction === 'internal' ? pick(t.extensions).number
+          : rnd() < 0.06 ? `${pick(['44', '52', '91', '61'])}${between(1000000, 9999999)}`
+          : external;
+
+        const priced = deck ? rateCall({ deckId: deck.id, dialed: dst, billsec, direction }) : { millicentsPerMin: 0, costCents: 0 };
+        cdrStmt.run(
+          t.id,
+          `${t.slug}-${d}-${c}-${between(1000, 9999)}`,
+          calldate.toISOString().replace('T', ' ').slice(0, 19),
+          `"${src}" <${src}>`,
+          src,
+          dst,
+          direction,
+          `PJSIP/${t.slug}-${ext.number}-${between(100000, 999999).toString(16)}`,
+          answered ? 'ANSWERED' : pick(['NO ANSWER', 'BUSY', 'NO ANSWER']),
+          duration,
+          billsec,
+          priced.millicentsPerMin,
+          priced.costCents,
+        );
+      }
+    }
+  }
+});
+writeCdrs();
+
+// ---------------------------------------------------------------- invoices ---
+
+const cardStmt = insert(
+  `INSERT INTO payment_methods (tenant_id, brand, last4, exp_month, exp_year, holder, is_default)
+   VALUES (?,?,?,?,?,?,1)`,
+);
+
+const thisMonth = monthStart();
+for (const t of tenants) {
+  cardStmt.run(
+    t.id, pick(['visa', 'mastercard', 'amex']), String(between(1000, 9999)),
+    between(1, 12), new Date().getFullYear() + between(1, 4), `${t.name} AP`,
+  );
+
+  // Three closed months, then the open current one.
+  for (const offset of [-3, -2, -1, 0]) {
+    const period = addMonths(thisMonth, offset);
+    try {
+      const invoice = generateInvoice(t.id, period, { status: offset === 0 ? 'draft' : 'open' });
+      if (offset < -1 || (offset === -1 && t.status === 'active' && rnd() < 0.75)) {
+        payInvoice(invoice.id, { method: 'card', reference: 'card ****' + between(1000, 9999) });
+      } else if (offset === -1) {
+        db.prepare(`UPDATE invoices SET status='overdue' WHERE id=?`).run(invoice.id);
+      }
+    } catch (err) {
+      console.warn(`[seed] invoice skipped for ${t.name} ${period}: ${err.message}`);
+    }
+  }
+}
+
+// --------------------------------------------------------------- audit log ---
+
+const auditStmt = insert(
+  `INSERT INTO audit_log (actor_id, actor_email, actor_role, reseller_id, tenant_id, action, entity,
+                          entity_id, detail, ip, created_at)
+   VALUES (?,?,?,?,?,?,?,?,?,?, datetime('now', ?))`,
+);
+const SAMPLE_EVENTS = [
+  ['tenant.created', 'tenant'], ['extension.created', 'extension'], ['did.updated', 'did'],
+  ['invoice.paid', 'invoice'], ['user.created', 'user'], ['extension.secret_rotated', 'extension'],
+  ['plan.updated', 'plan'], ['auth.login', 'user'],
+];
+for (let i = 0; i < 60; i++) {
+  const t = pick(tenants);
+  const [action, entity] = pick(SAMPLE_EVENTS);
+  auditStmt.run(
+    null, pick([`admin@${t.slug}.demo.com`, 'super@platform.demo.com', 'admin@northwind.demo.com']),
+    pick(['customer_admin', 'super_admin', 'reseller_admin']),
+    t.resellerId, t.id, action, entity, String(between(1, 40)), '{}', `203.0.113.${between(2, 250)}`,
+    `-${between(1, 720)} hours`,
+  );
+}
+
+// ------------------------------------------------------------------ report ---
+
+const counts = {
+  resellers: db.prepare('SELECT count(*) AS n FROM resellers').get().n,
+  tenants: db.prepare('SELECT count(*) AS n FROM tenants').get().n,
+  users: db.prepare('SELECT count(*) AS n FROM users').get().n,
+  extensions: db.prepare('SELECT count(*) AS n FROM extensions').get().n,
+  dids: db.prepare('SELECT count(*) AS n FROM dids').get().n,
+  cdrs: db.prepare('SELECT count(*) AS n FROM cdrs').get().n,
+  invoices: db.prepare('SELECT count(*) AS n FROM invoices').get().n,
+};
+
+console.log(`\n[seed] demo data written to ${DB_PATH}`);
+console.table(counts);
+console.log(`\nSign in with password: ${PASSWORD}\n`);
+console.table([
+  { role: 'Super admin', email: 'super@platform.demo.com', sees: 'the entire platform' },
+  { role: 'Reseller admin', email: 'admin@northwind.demo.com', sees: 'Northwind: 4 customers' },
+  { role: 'Reseller admin', email: 'admin@beacon.demo.com', sees: 'Beacon: 3 customers' },
+  { role: 'Customer admin', email: 'admin@acme.demo.com', sees: 'Acme Manufacturing only' },
+  { role: 'Customer user', email: 'user@acme.demo.com', sees: 'Acme, read-mostly' },
+]);
+
+db.close();

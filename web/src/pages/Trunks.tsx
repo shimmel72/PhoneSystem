@@ -1,0 +1,188 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { del, patch, post, useAction } from '../lib/hooks';
+import {
+  Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
+  PageHeader, Select, StatusDot, statusTone,
+} from '../components/ui';
+
+type Trunk = {
+  id: number;
+  owner_type: string;
+  owner_id: number | null;
+  name: string;
+  provider: string;
+  host: string;
+  port: number;
+  username: string;
+  transport: string;
+  max_channels: number;
+  registration: number;
+  status: string;
+};
+
+export function Trunks() {
+  const { isSuper, user } = useAuth();
+  const [editing, setEditing] = useState<Trunk | null>(null);
+  const [creating, setCreating] = useState(false);
+
+  const { data: trunks = [], isLoading } = useQuery({
+    queryKey: ['trunks'],
+    queryFn: () => api<Trunk[]>('/platform/trunks'),
+  });
+
+  const remove = useAction({
+    request: (t: Trunk) => del(`/platform/trunks/${t.id}`),
+    invalidate: [['trunks']],
+    success: 'Trunk removed',
+  });
+
+  const mine = (t: Trunk) => isSuper || (t.owner_type === 'reseller' && t.owner_id === user?.reseller_id);
+
+  const columns: Column<Trunk>[] = [
+    {
+      key: 'name',
+      header: 'Trunk',
+      render: (t) => (
+        <div>
+          <p className="font-medium text-slate-900 dark:text-neutral-100">{t.name}</p>
+          <p className="text-xs text-slate-500 dark:text-neutral-400">{t.provider || 'carrier not set'}</p>
+        </div>
+      ),
+    },
+    { key: 'owner', header: 'Owner', render: (t) => <Badge tone={t.owner_type === 'platform' ? 'neutral' : 'info'}>{t.owner_type}</Badge> },
+    {
+      key: 'host', header: 'SIP host',
+      render: (t) => <code className="text-xs">{t.host}:{t.port}</code>,
+    },
+    { key: 'auth', header: 'Auth user', render: (t) => <span className="tnum text-xs">{t.username || '--'}</span> },
+    { key: 'reg', header: 'Registers', render: (t) => (t.registration ? 'Yes' : 'IP auth') },
+    { key: 'cap', header: 'Channels', align: 'right', render: (t) => <span className="tnum">{t.max_channels}</span> },
+    {
+      key: 'status', header: 'Status',
+      render: (t) => (
+        <Badge tone={statusTone(t.status)}>
+          <StatusDot tone={statusTone(t.status)} />
+          {t.status}
+        </Badge>
+      ),
+    },
+    {
+      key: 'act', header: '', align: 'right',
+      render: (t) =>
+        mine(t) ? (
+          <div className="flex justify-end gap-1.5">
+            <Button size="sm" onClick={() => setEditing(t)}>Edit</Button>
+            <Button size="sm" variant="ghost" onClick={() => confirm(`Delete trunk ${t.name}?`) && remove.mutate(t)}>
+              Delete
+            </Button>
+          </div>
+        ) : (
+          <span className="text-xs text-slate-400">platform-managed</span>
+        ),
+    },
+  ];
+
+  return (
+    <>
+      <PageHeader
+        title="SIP trunks"
+        subtitle="Carrier connections that carry calls to and from the PSTN"
+        actions={<Button variant="primary" onClick={() => setCreating(true)}>Add trunk</Button>}
+      />
+
+      <Card>
+        {isLoading ? <LoadingBlock /> : <DataTable columns={columns} rows={trunks} rowKey={(t) => t.id} empty="No trunks configured" />}
+      </Card>
+
+      {(creating || editing) && (
+        <TrunkModal trunk={editing} onClose={() => { setCreating(false); setEditing(null); }} />
+      )}
+    </>
+  );
+}
+
+function TrunkModal({ trunk, onClose }: { trunk: Trunk | null; onClose: () => void }) {
+  const { isSuper } = useAuth();
+  const [form, setForm] = useState<any>(
+    trunk ?? {
+      name: '', provider: '', host: '', port: 5060, username: '', password: '',
+      transport: 'transport-udp', max_channels: 100, registration: true, status: 'registered',
+      owner_type: isSuper ? 'platform' : 'reseller',
+    },
+  );
+  const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+
+  const save = useAction({
+    request: (body: any) => (trunk ? patch(`/platform/trunks/${trunk.id}`, body) : post('/platform/trunks', body)),
+    invalidate: [['trunks']],
+    success: trunk ? 'Trunk updated' : 'Trunk added',
+    onDone: onClose,
+  });
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      wide
+      title={trunk ? `Edit ${trunk.name}` : 'Add SIP trunk'}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>Save</Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={save.error} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Trunk name">
+            <Input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Bandwidth Primary" />
+          </Field>
+          <Field label="Carrier">
+            <Input value={form.provider} onChange={(e) => set({ provider: e.target.value })} placeholder="Bandwidth" />
+          </Field>
+          <Field label="SIP host">
+            <Input value={form.host} onChange={(e) => set({ host: e.target.value })} placeholder="sip.carrier.com" />
+          </Field>
+          <Field label="Port">
+            <Input type="number" value={form.port} onChange={(e) => set({ port: Number(e.target.value) })} />
+          </Field>
+          <Field label="Auth username">
+            <Input value={form.username} onChange={(e) => set({ username: e.target.value })} />
+          </Field>
+          <Field label="Auth password">
+            <Input type="password" value={form.password ?? ''} onChange={(e) => set({ password: e.target.value })} placeholder={trunk ? 'unchanged' : ''} />
+          </Field>
+          <Field label="Transport">
+            <Select value={form.transport} onChange={(e) => set({ transport: e.target.value })}>
+              <option value="transport-udp">UDP</option>
+              <option value="transport-tcp">TCP</option>
+              <option value="transport-tls">TLS</option>
+            </Select>
+          </Field>
+          <Field label="Concurrent channels">
+            <Input type="number" value={form.max_channels} onChange={(e) => set({ max_channels: Number(e.target.value) })} />
+          </Field>
+          {isSuper && !trunk && (
+            <Field label="Owner">
+              <Select value={form.owner_type} onChange={(e) => set({ owner_type: e.target.value })}>
+                <option value="platform">Platform (shared)</option>
+                <option value="reseller">Specific reseller</option>
+              </Select>
+            </Field>
+          )}
+          <Field label="Status">
+            <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>
+              <option value="registered">Registered</option>
+              <option value="offline">Offline</option>
+              <option value="disabled">Disabled</option>
+            </Select>
+          </Field>
+        </div>
+      </div>
+    </Modal>
+  );
+}

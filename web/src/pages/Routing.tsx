@@ -1,0 +1,376 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { api, qs } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { useTenant, useTenantParam } from '../lib/tenant';
+import { del, patch, post, useAction } from '../lib/hooks';
+import {
+  Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
+  PageHeader, Select, cx,
+} from '../components/ui';
+
+type Tab = 'ring-groups' | 'queues' | 'ivrs';
+
+const TABS: { id: Tab; label: string; blurb: string }[] = [
+  { id: 'ring-groups', label: 'Ring groups', blurb: 'Ring several phones at once for a department' },
+  { id: 'queues', label: 'Call queues', blurb: 'Hold callers in line and distribute to agents' },
+  { id: 'ivrs', label: 'IVR menus', blurb: '"Press 1 for sales" auto-attendant menus' },
+];
+
+export function Routing() {
+  const { canEdit } = useAuth();
+  const { current, switchable } = useTenant();
+  const params = useTenantParam();
+  const [tab, setTab] = useState<Tab>('ring-groups');
+  const [editing, setEditing] = useState<any | null>(null);
+  const [creating, setCreating] = useState(false);
+
+  const key = [tab, params];
+  const { data: rows = [], isLoading } = useQuery({
+    queryKey: key,
+    queryFn: () => api<any[]>(`/routing/${tab}${qs(params)}`),
+  });
+  const { data: extensions = [] } = useQuery({
+    queryKey: ['extensions', params],
+    queryFn: () => api<any[]>(`/extensions${qs(params)}`),
+  });
+
+  const remove = useAction({
+    request: (row: any) => del(`/routing/${tab}/${row.id}`),
+    invalidate: [key, ['dashboard']],
+    success: 'Deleted',
+  });
+
+  if (switchable && !current) {
+    return <PageHeader title="Call routing" subtitle="Pick a customer account in the top bar" />;
+  }
+
+  const columns = {
+    'ring-groups': [
+      { key: 'num', header: 'Dial', render: (r: any) => <span className="tnum font-medium">{r.number}</span> },
+      { key: 'name', header: 'Group', render: (r: any) => r.name },
+      { key: 'strategy', header: 'Strategy', render: (r: any) => <Badge>{r.strategy}</Badge> },
+      {
+        key: 'members', header: 'Members',
+        render: (r: any) => <span className="text-xs">{r.members.join(', ') || 'none'}</span>,
+      },
+      { key: 'ring', header: 'Rings for', align: 'right' as const, render: (r: any) => `${r.ring_time}s` },
+    ],
+    queues: [
+      { key: 'num', header: 'Dial', render: (r: any) => <span className="tnum font-medium">{r.number}</span> },
+      { key: 'name', header: 'Queue', render: (r: any) => r.name },
+      { key: 'strategy', header: 'Strategy', render: (r: any) => <Badge>{r.strategy}</Badge> },
+      {
+        key: 'members', header: 'Agents',
+        render: (r: any) => <span className="text-xs">{r.members.join(', ') || 'none'}</span>,
+      },
+      { key: 'wait', header: 'Max wait', align: 'right' as const, render: (r: any) => `${Math.round(r.max_wait / 60)}m` },
+    ],
+    ivrs: [
+      { key: 'num', header: 'Dial', render: (r: any) => <span className="tnum font-medium">{r.number}</span> },
+      { key: 'name', header: 'Menu', render: (r: any) => r.name },
+      { key: 'greeting', header: 'Greeting', render: (r: any) => <code className="text-xs">{r.greeting}</code> },
+      {
+        key: 'options', header: 'Options',
+        render: (r: any) => (
+          <div className="flex flex-wrap gap-1">
+            {r.options.map((o: any) => (
+              <Badge key={o.digit} tone="info">
+                {o.digit} → {o.label || o.dest_type}
+              </Badge>
+            ))}
+          </div>
+        ),
+      },
+    ],
+  }[tab];
+
+  const allColumns = [
+    ...columns,
+    {
+      key: 'actions',
+      header: '',
+      align: 'right' as const,
+      render: (r: any) =>
+        canEdit && (
+          <div className="flex justify-end gap-1.5">
+            <Button size="sm" onClick={() => setEditing(r)}>
+              Edit
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => confirm(`Delete ${r.name}?`) && remove.mutate(r)}>
+              Delete
+            </Button>
+          </div>
+        ),
+    },
+  ];
+
+  return (
+    <>
+      <PageHeader
+        title="Call routing"
+        subtitle={switchable ? `Inbound call flow for ${current?.name}` : 'How inbound calls find the right person'}
+        actions={
+          canEdit && (
+            <Button variant="primary" onClick={() => setCreating(true)}>
+              New {TABS.find((t) => t.id === tab)!.label.replace(/s$/, '').toLowerCase()}
+            </Button>
+          )
+        }
+      />
+
+      <div className="mb-4 flex flex-wrap gap-1 rounded-lg border border-slate-200 bg-white p-1 dark:border-neutral-800 dark:bg-neutral-900">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setTab(t.id)}
+            className={cx(
+              'rounded-md px-3 py-1.5 text-sm font-medium transition',
+              tab === t.id
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-400 dark:hover:bg-neutral-800',
+            )}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      <Card>
+        <CardHeader title={TABS.find((t) => t.id === tab)!.label} subtitle={TABS.find((t) => t.id === tab)!.blurb} />
+        {isLoading ? (
+          <LoadingBlock />
+        ) : (
+          <DataTable columns={allColumns} rows={rows} rowKey={(r: any) => r.id} empty="Nothing configured yet" />
+        )}
+      </Card>
+
+      {(creating || editing) && (
+        <RoutingForm
+          tab={tab}
+          row={editing}
+          extensions={extensions}
+          params={params}
+          invalidate={key}
+          onClose={() => {
+            setCreating(false);
+            setEditing(null);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function RoutingForm({
+  tab, row, extensions, params, invalidate, onClose,
+}: {
+  tab: Tab;
+  row: any | null;
+  extensions: any[];
+  params: any;
+  invalidate: any[];
+  onClose: () => void;
+}) {
+  const defaults =
+    tab === 'ring-groups'
+      ? { name: '', number: '', strategy: 'ringall', ring_time: 20, members: [] }
+      : tab === 'queues'
+        ? { name: '', number: '', strategy: 'leastrecent', timeout: 30, max_wait: 300, members: [] }
+        : { name: '', number: '', greeting: 'custom/welcome', timeout: 8, options: [] };
+
+  const [form, setForm] = useState<any>(row ?? defaults);
+  const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+
+  const save = useAction({
+    request: (body: any) =>
+      row ? patch(`/routing/${tab}/${row.id}`, body) : post(`/routing/${tab}${qs(params)}`, body),
+    invalidate: [invalidate, ['dashboard']],
+    success: row ? 'Saved' : 'Created',
+    onDone: onClose,
+  });
+
+  const toggleMember = (number: string) =>
+    set({
+      members: form.members.includes(number)
+        ? form.members.filter((m: string) => m !== number)
+        : [...form.members, number],
+    });
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      wide
+      title={row ? `Edit ${row.name}` : `New ${TABS.find((t) => t.id === tab)!.label.replace(/s$/, '').toLowerCase()}`}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
+            {save.isPending ? 'Saving...' : 'Save'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={save.error} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Name">
+            <Input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Sales Team" />
+          </Field>
+          <Field label="Dial number" hint="Internal number staff and IVRs use to reach it">
+            <Input value={form.number} onChange={(e) => set({ number: e.target.value })} placeholder="600" />
+          </Field>
+        </div>
+
+        {tab === 'ring-groups' && (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Ring strategy">
+              <Select value={form.strategy} onChange={(e) => set({ strategy: e.target.value })}>
+                <option value="ringall">Ring all at once</option>
+                <option value="hunt">Hunt (one after another)</option>
+                <option value="memoryhunt">Memory hunt (adds each phone)</option>
+              </Select>
+            </Field>
+            <Field label="Ring time (seconds)">
+              <Input type="number" value={form.ring_time} onChange={(e) => set({ ring_time: Number(e.target.value) })} />
+            </Field>
+          </div>
+        )}
+
+        {tab === 'queues' && (
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label="Distribution">
+              <Select value={form.strategy} onChange={(e) => set({ strategy: e.target.value })}>
+                <option value="leastrecent">Least recently called</option>
+                <option value="fewestcalls">Fewest calls</option>
+                <option value="ringall">Ring all agents</option>
+                <option value="rrmemory">Round robin</option>
+                <option value="random">Random</option>
+              </Select>
+            </Field>
+            <Field label="Agent timeout (s)">
+              <Input type="number" value={form.timeout} onChange={(e) => set({ timeout: Number(e.target.value) })} />
+            </Field>
+            <Field label="Max wait (s)">
+              <Input type="number" value={form.max_wait} onChange={(e) => set({ max_wait: Number(e.target.value) })} />
+            </Field>
+          </div>
+        )}
+
+        {tab === 'ivrs' ? (
+          <IvrOptions form={form} set={set} extensions={extensions} params={params} />
+        ) : (
+          <Field label={tab === 'queues' ? 'Agents' : 'Members'} hint="Extensions that ring when this is called">
+            <div className="mt-1 grid max-h-56 gap-1 overflow-y-auto rounded-lg border border-slate-200 p-2 sm:grid-cols-2 dark:border-neutral-800">
+              {extensions.map((e) => (
+                <label
+                  key={e.id}
+                  className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-slate-50 dark:hover:bg-neutral-800"
+                >
+                  <input
+                    type="checkbox"
+                    checked={form.members.includes(e.number)}
+                    onChange={() => toggleMember(e.number)}
+                    className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                  />
+                  <span className="tnum text-xs text-slate-500">{e.number}</span>
+                  <span className="truncate">{e.display_name}</span>
+                </label>
+              ))}
+            </div>
+          </Field>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+/** The "press N for ..." table. */
+function IvrOptions({ form, set, extensions, params }: { form: any; set: (p: any) => void; extensions: any[]; params: any }) {
+  const { data: groups = [] } = useQuery({
+    queryKey: ['ring-groups', params],
+    queryFn: () => api<any[]>(`/routing/ring-groups${qs(params)}`),
+  });
+  const { data: queues = [] } = useQuery({
+    queryKey: ['queues', params],
+    queryFn: () => api<any[]>(`/routing/queues${qs(params)}`),
+  });
+
+  const targets = (type: string) =>
+    type === 'extension'
+      ? extensions.map((e) => ({ id: e.id, label: `${e.number} ${e.display_name}` }))
+      : type === 'ring_group'
+        ? groups.map((g) => ({ id: g.id, label: `${g.number} ${g.name}` }))
+        : queues.map((q) => ({ id: q.id, label: `${q.number} ${q.name}` }));
+
+  const update = (i: number, patchObj: any) =>
+    set({ options: form.options.map((o: any, idx: number) => (idx === i ? { ...o, ...patchObj } : o)) });
+
+  return (
+    <div>
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-xs font-medium text-slate-700 dark:text-neutral-300">Menu options</span>
+        <Button
+          size="sm"
+          onClick={() =>
+            set({ options: [...form.options, { digit: '', dest_type: 'extension', dest_id: null, label: '' }] })
+          }
+        >
+          Add option
+        </Button>
+      </div>
+
+      <div className="space-y-2">
+        {form.options.map((o: any, i: number) => (
+          <div key={i} className="grid items-end gap-2 sm:grid-cols-[70px_1fr_1fr_1fr_auto]">
+            <Field label={i === 0 ? 'Digit' : undefined}>
+              <Input value={o.digit} maxLength={1} onChange={(e) => update(i, { digit: e.target.value })} />
+            </Field>
+            <Field label={i === 0 ? 'Goes to' : undefined}>
+              <Select value={o.dest_type} onChange={(e) => update(i, { dest_type: e.target.value, dest_id: null })}>
+                <option value="extension">Extension</option>
+                <option value="ring_group">Ring group</option>
+                <option value="queue">Queue</option>
+              </Select>
+            </Field>
+            <Field label={i === 0 ? 'Destination' : undefined}>
+              <Select value={o.dest_id ?? ''} onChange={(e) => update(i, { dest_id: Number(e.target.value) })}>
+                <option value="">Choose...</option>
+                {targets(o.dest_type).map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.label}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label={i === 0 ? 'Caller hears' : undefined}>
+              <Input value={o.label ?? ''} onChange={(e) => update(i, { label: e.target.value })} placeholder="Sales" />
+            </Field>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => set({ options: form.options.filter((_: any, idx: number) => idx !== i) })}
+            >
+              Remove
+            </Button>
+          </div>
+        ))}
+        {!form.options.length && (
+          <p className="rounded-lg border border-dashed border-slate-300 px-4 py-6 text-center text-sm text-slate-500 dark:border-neutral-700 dark:text-neutral-400">
+            No options yet -- callers would hear the greeting and then be hung up on.
+          </p>
+        )}
+      </div>
+
+      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+        <Field label="Greeting file" hint="Asterisk sound file, without extension">
+          <Input value={form.greeting} onChange={(e) => set({ greeting: e.target.value })} />
+        </Field>
+        <Field label="Wait for input (seconds)">
+          <Input type="number" value={form.timeout} onChange={(e) => set({ timeout: Number(e.target.value) })} />
+        </Field>
+      </div>
+    </div>
+  );
+}

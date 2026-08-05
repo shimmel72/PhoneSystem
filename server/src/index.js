@@ -1,0 +1,92 @@
+import 'dotenv/config';
+import express from 'express';
+import cors from 'cors';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+import { db, migrate, isEmpty, DB_PATH } from './db/index.js';
+import { authenticate } from './middleware/auth.js';
+import { attachScope } from './middleware/scope.js';
+import { errorHandler, HttpError } from './lib/http.js';
+import { asterisk } from './services/asterisk.js';
+
+import { router as authRoutes } from './routes/auth.js';
+import { router as dashboardRoutes } from './routes/dashboard.js';
+import { router as resellerRoutes } from './routes/resellers.js';
+import { router as tenantRoutes } from './routes/tenants.js';
+import { router as userRoutes } from './routes/users.js';
+import { router as extensionRoutes } from './routes/extensions.js';
+import { router as didRoutes } from './routes/dids.js';
+import { router as routingRoutes } from './routes/routing.js';
+import { router as cdrRoutes } from './routes/cdrs.js';
+import { router as billingRoutes } from './routes/billing.js';
+import { router as platformRoutes } from './routes/platform.js';
+import { router as systemRoutes } from './routes/system.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT || 4000);
+
+migrate();
+if (isEmpty()) {
+  console.log('[db] no users found -- run `npm run seed` to load demo data');
+}
+
+const app = express();
+app.set('trust proxy', true);
+app.use(cors({ origin: process.env.CORS_ORIGIN || true }));
+app.use(express.json({ limit: '1mb' }));
+
+app.get('/api/health', (_req, res) =>
+  res.json({
+    ok: true,
+    service: 'phonesystem-api',
+    database: path.basename(DB_PATH),
+    asterisk_driver: process.env.ASTERISK_DRIVER || 'mock',
+    demo_mode: process.env.DEMO_MODE === 'true',
+    uptime_seconds: Math.round(process.uptime()),
+  }),
+);
+
+app.use('/api/auth', authRoutes);
+
+// Everything below requires a session and carries a tenancy scope.
+const secured = express.Router();
+secured.use(authenticate, attachScope);
+secured.use('/dashboard', dashboardRoutes);
+secured.use('/resellers', resellerRoutes);
+secured.use('/tenants', tenantRoutes);
+secured.use('/users', userRoutes);
+secured.use('/extensions', extensionRoutes);
+secured.use('/dids', didRoutes);
+secured.use('/routing', routingRoutes);
+secured.use('/cdrs', cdrRoutes);
+secured.use('/billing', billingRoutes);
+secured.use('/platform', platformRoutes);
+secured.use('/system', systemRoutes);
+app.use('/api', secured);
+
+// Serve the built SPA when it exists, so one process can host everything.
+const webDist = path.join(__dirname, '..', '..', 'web', 'dist');
+if (fs.existsSync(webDist)) {
+  app.use(express.static(webDist));
+  app.get(/^(?!\/api).*/, (_req, res) => res.sendFile(path.join(webDist, 'index.html')));
+}
+
+app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Endpoint not found')));
+app.use(errorHandler);
+
+const server = app.listen(PORT, () => {
+  console.log(`[api] listening on http://localhost:${PORT}`);
+  console.log(`[api] database ${DB_PATH}`);
+  asterisk(); // start the PBX driver (and the demo call simulator)
+});
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    server.close(() => {
+      db.close();
+      process.exit(0);
+    });
+  });
+}

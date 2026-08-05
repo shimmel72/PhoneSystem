@@ -1,0 +1,34 @@
+services:
+  portal:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    ports:
+      - '4000:4000'
+    environment:
+      PORT: '4000'
+      DB_PATH: /data/phonesystem.db
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET before starting}
+      DEMO_MODE: ${DEMO_MODE:-false}
+      # Point at the Asterisk container below, or leave as mock to run standalone
+      ASTERISK_DRIVER: ${ASTERISK_DRIVER:-mock}
+      AMI_HOST: asterisk
+      AMI_PORT: '5038'
+      AMI_USER: portal
+      AMI_PASSWORD: ${AMI_PASSWORD:-}
+      SIP_ROOT_DOMAIN: ${SIP_ROOT_DOMAIN:-sip.example.com}
+    volumes:
+      - portal-data:/data
+    restart: unless-stopped
+
+  # Optional: bring your own Asterisk. Config samples live in deploy/asterisk/.
+  asterisk:
+    image: andrius/asterisk:20
+    profiles: ['pbx']
+    network_mode: host
+    volumes:
+      - ./asterisk:/etc/asterisk/portal.d:ro
+    restart: unless-stopped
+
+volumes:
+  portal-data:

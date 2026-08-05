@@ -1,0 +1,300 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { api, getToken, qs } from '../lib/api';
+import { useAuth, ROLE_LABEL } from '../lib/auth';
+import { useTenant, useTenantParam } from '../lib/tenant';
+import { patch, post, useAction } from '../lib/hooks';
+import {
+  Button, Card, CardHeader, ErrorNote, Field, Input, LoadingBlock, PageHeader, Select, useToast,
+} from '../components/ui';
+
+export function Settings() {
+  const { user, isCustomer, isReseller, canEdit } = useAuth();
+  const { current, switchable } = useTenant();
+  const params = useTenantParam();
+  const toast = useToast();
+  const [configKind, setConfigKind] = useState<'pjsip' | 'dialplan'>('dialplan');
+
+  const tenantId = isCustomer ? user?.tenant_id : current?.id;
+
+  const { data: tenant } = useQuery({
+    queryKey: ['tenant', tenantId],
+    queryFn: () => api<any>(`/tenants/${tenantId}`),
+    enabled: !!tenantId,
+  });
+
+  const { data: config, isLoading: configLoading } = useQuery({
+    queryKey: ['config', configKind, params],
+    queryFn: () => api<string>(`/system/config/${configKind}${qs(params)}`, { raw: true }),
+    enabled: !!tenantId && user?.role !== 'customer_user',
+  });
+
+  return (
+    <>
+      <PageHeader title="Settings" subtitle="Your profile, account details and generated Asterisk configuration" />
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <ProfileCard />
+        <PasswordCard />
+
+        {tenant && (
+          <Card className="lg:col-span-2">
+            <CardHeader
+              title="Account details"
+              subtitle={
+                isCustomer
+                  ? 'Contact information we use for billing and support'
+                  : `Company record for ${tenant.name}`
+              }
+            />
+            <AccountForm tenant={tenant} canEdit={canEdit} />
+          </Card>
+        )}
+
+        {isReseller && <BrandingCard />}
+
+        {tenantId && user?.role !== 'customer_user' && (
+          <Card className="lg:col-span-2">
+            <CardHeader
+              title="Generated Asterisk configuration"
+              subtitle="What your settings produce on the switch -- read-only"
+              action={
+                <div className="flex gap-2">
+                  <Select value={configKind} onChange={(e) => setConfigKind(e.target.value as any)} className="py-1.5 text-xs">
+                    <option value="dialplan">extensions.conf</option>
+                    <option value="pjsip">pjsip.conf</option>
+                  </Select>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(config ?? '');
+                      toast('Configuration copied to clipboard', 'info');
+                    }}
+                  >
+                    Copy
+                  </Button>
+                </div>
+              }
+            />
+            {configLoading ? (
+              <LoadingBlock />
+            ) : (
+              <pre className="max-h-96 overflow-auto bg-slate-50 p-4 font-mono text-[11px] leading-relaxed text-slate-700 dark:bg-neutral-950 dark:text-neutral-300">
+                {config}
+              </pre>
+            )}
+          </Card>
+        )}
+
+        <Card className="lg:col-span-2">
+          <CardHeader title="API access" subtitle="The portal talks to the same REST API you can automate against" />
+          <div className="space-y-3 p-5 text-sm text-slate-600 dark:text-neutral-400">
+            <p>
+              Every screen here is a client of <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs dark:bg-neutral-800">/api</code>,
+              authenticated with a bearer token and scoped by your role ({ROLE_LABEL[user!.role]}).
+            </p>
+            <pre className="overflow-x-auto rounded-lg bg-slate-900 p-4 font-mono text-[11px] text-slate-100">
+{`curl ${location.origin}/api/dashboard \\
+  -H "Authorization: Bearer ${(getToken() ?? '').slice(0, 24)}..."`}
+            </pre>
+          </div>
+        </Card>
+      </div>
+    </>
+  );
+}
+
+function ProfileCard() {
+  const { user } = useAuth();
+  return (
+    <Card>
+      <CardHeader title="Your profile" />
+      <dl className="divide-y divide-slate-100 px-5 text-sm dark:divide-neutral-800">
+        {[
+          ['Name', user?.name],
+          ['Email', user?.email],
+          ['Access level', ROLE_LABEL[user!.role]],
+          ['Reseller', user?.reseller?.name ?? 'Platform'],
+          ['Account', user?.tenant?.name ?? '--'],
+        ].map(([k, v]) => (
+          <div key={k as string} className="flex justify-between gap-4 py-3">
+            <dt className="text-slate-500 dark:text-neutral-400">{k}</dt>
+            <dd className="text-slate-900 dark:text-neutral-100">{v}</dd>
+          </div>
+        ))}
+      </dl>
+    </Card>
+  );
+}
+
+function PasswordCard() {
+  const [form, setForm] = useState({ current_password: '', new_password: '' });
+  const change = useAction({
+    request: () => post('/auth/change-password', form),
+    success: 'Password changed',
+    onDone: () => setForm({ current_password: '', new_password: '' }),
+  });
+
+  return (
+    <Card>
+      <CardHeader title="Change password" />
+      <div className="space-y-4 p-5">
+        <ErrorNote error={change.error} />
+        <Field label="Current password">
+          <Input
+            type="password"
+            value={form.current_password}
+            onChange={(e) => setForm((f) => ({ ...f, current_password: e.target.value }))}
+          />
+        </Field>
+        <Field label="New password" hint="At least 8 characters">
+          <Input
+            type="password"
+            value={form.new_password}
+            onChange={(e) => setForm((f) => ({ ...f, new_password: e.target.value }))}
+          />
+        </Field>
+        <Button
+          variant="primary"
+          disabled={change.isPending || form.new_password.length < 8}
+          onClick={() => change.mutate(undefined)}
+        >
+          Update password
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
+  const [form, setForm] = useState({
+    billing_email: tenant.billing_email,
+    phone: tenant.phone,
+    address: tenant.address,
+    timezone: tenant.timezone,
+  });
+
+  const save = useAction({
+    request: () => patch(`/tenants/${tenant.id}`, form),
+    invalidate: [['tenant', tenant.id], ['tenants']],
+    success: 'Account details saved',
+  });
+
+  return (
+    <div className="space-y-4 p-5">
+      <ErrorNote error={save.error} />
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Billing email">
+          <Input
+            type="email"
+            value={form.billing_email}
+            disabled={!canEdit}
+            onChange={(e) => setForm((f) => ({ ...f, billing_email: e.target.value }))}
+          />
+        </Field>
+        <Field label="Main phone">
+          <Input value={form.phone} disabled={!canEdit} onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} />
+        </Field>
+        <Field label="Address">
+          <Input value={form.address} disabled={!canEdit} onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))} />
+        </Field>
+        <Field label="Time zone">
+          <Select
+            value={form.timezone}
+            disabled={!canEdit}
+            onChange={(e) => setForm((f) => ({ ...f, timezone: e.target.value }))}
+          >
+            {['America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'UTC'].map((tz) => (
+              <option key={tz} value={tz}>
+                {tz}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      </div>
+
+      <dl className="grid gap-3 border-t border-slate-200 pt-4 text-sm sm:grid-cols-3 dark:border-neutral-800">
+        {[
+          ['SIP domain', tenant.sip_domain],
+          ['Plan', tenant.plan_name ?? 'None'],
+          ['Concurrent calls', tenant.max_channels],
+          ['Support email', tenant.support_email],
+          ['Support phone', tenant.support_phone],
+          ['Provider', tenant.brand_name ?? tenant.reseller_name],
+        ].map(([k, v]) => (
+          <div key={k as string}>
+            <dt className="text-xs text-slate-500 dark:text-neutral-400">{k}</dt>
+            <dd className="text-slate-900 dark:text-neutral-100">{v || '--'}</dd>
+          </div>
+        ))}
+      </dl>
+
+      {canEdit && (
+        <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
+          {save.isPending ? 'Saving...' : 'Save account details'}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** Resellers control how the portal looks to their own customers. */
+function BrandingCard() {
+  const { user } = useAuth();
+  const { data: reseller } = useQuery({
+    queryKey: ['reseller', user?.reseller_id],
+    queryFn: () => api<any>(`/resellers/${user!.reseller_id}`),
+    enabled: !!user?.reseller_id,
+  });
+  const [form, setForm] = useState<any>(null);
+  const values = form ?? reseller ?? {};
+
+  const save = useAction({
+    request: () =>
+      patch(`/resellers/${user!.reseller_id}`, {
+        brand_name: values.brand_name,
+        brand_color: values.brand_color,
+        support_email: values.support_email,
+        support_phone: values.support_phone,
+      }),
+    invalidate: [['reseller', user?.reseller_id]],
+    success: 'Branding updated -- your customers see this immediately',
+  });
+
+  if (!reseller) return null;
+  const set = (p: any) => setForm({ ...values, ...p });
+
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader title="Your branding" subtitle="What your customers see when they sign in to the portal" />
+      <div className="space-y-4 p-5">
+        <ErrorNote error={save.error} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Brand name">
+            <Input value={values.brand_name ?? ''} onChange={(e) => set({ brand_name: e.target.value })} />
+          </Field>
+          <Field label="Brand colour">
+            <div className="flex gap-2">
+              <input
+                type="color"
+                value={values.brand_color ?? '#4f46e5'}
+                onChange={(e) => set({ brand_color: e.target.value })}
+                className="h-9.5 w-12 rounded-lg border border-slate-300 dark:border-neutral-700"
+              />
+              <Input value={values.brand_color ?? ''} onChange={(e) => set({ brand_color: e.target.value })} />
+            </div>
+          </Field>
+          <Field label="Support email">
+            <Input value={values.support_email ?? ''} onChange={(e) => set({ support_email: e.target.value })} />
+          </Field>
+          <Field label="Support phone">
+            <Input value={values.support_phone ?? ''} onChange={(e) => set({ support_phone: e.target.value })} />
+          </Field>
+        </div>
+        <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
+          Save branding
+        </Button>
+      </div>
+    </Card>
+  );
+}

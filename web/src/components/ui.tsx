@@ -1,0 +1,386 @@
+import {
+  createContext, useContext, useEffect, useState,
+  type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes,
+} from 'react';
+
+export const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(' ');
+
+// ------------------------------------------------------------------ shell ---
+
+export function Card({ className, children }: { className?: string; children: ReactNode }) {
+  return (
+    <div
+      className={cx(
+        'rounded-xl border border-slate-200 bg-white shadow-sm',
+        'dark:border-neutral-800 dark:bg-neutral-900',
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+export function CardHeader({
+  title, subtitle, action,
+}: { title: ReactNode; subtitle?: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-neutral-800">
+      <div className="min-w-0">
+        <h3 className="truncate text-sm font-semibold text-slate-900 dark:text-neutral-100">{title}</h3>
+        {subtitle && <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">{subtitle}</p>}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+export function PageHeader({
+  title, subtitle, actions,
+}: { title: string; subtitle?: ReactNode; actions?: ReactNode }) {
+  return (
+    <header className="mb-6 flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-neutral-50">{title}</h1>
+        {subtitle && <p className="mt-1 text-sm text-slate-500 dark:text-neutral-400">{subtitle}</p>}
+      </div>
+      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+    </header>
+  );
+}
+
+// ---------------------------------------------------------------- controls ---
+
+type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
+  size?: 'sm' | 'md';
+};
+
+export function Button({ variant = 'secondary', size = 'md', className, ...props }: ButtonProps) {
+  const variants = {
+    primary: 'bg-indigo-600 text-white hover:bg-indigo-500 disabled:bg-indigo-400',
+    secondary:
+      'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800',
+    ghost: 'text-slate-600 hover:bg-slate-100 dark:text-neutral-300 dark:hover:bg-neutral-800',
+    danger: 'bg-red-600 text-white hover:bg-red-500',
+  };
+  return (
+    <button
+      {...props}
+      className={cx(
+        'inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition',
+        'focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1',
+        'disabled:cursor-not-allowed disabled:opacity-60 dark:focus-visible:ring-offset-neutral-900',
+        size === 'sm' ? 'px-2.5 py-1.5 text-xs' : 'px-3.5 py-2 text-sm',
+        variants[variant],
+        className,
+      )}
+    />
+  );
+}
+
+const fieldClass =
+  'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm ' +
+  'placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 ' +
+  'disabled:bg-slate-50 disabled:text-slate-500 ' +
+  'dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 dark:placeholder:text-neutral-500 dark:disabled:bg-neutral-900';
+
+export function Field({
+  label, error, hint, children, className,
+}: { label?: string; error?: string; hint?: string; children: ReactNode; className?: string }) {
+  return (
+    <label className={cx('block', className)}>
+      {label && (
+        <span className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-neutral-300">{label}</span>
+      )}
+      {children}
+      {error ? (
+        <span className="mt-1 block text-xs text-red-600 dark:text-red-400">{error}</span>
+      ) : hint ? (
+        <span className="mt-1 block text-xs text-slate-500 dark:text-neutral-400">{hint}</span>
+      ) : null}
+    </label>
+  );
+}
+
+export const Input = (p: InputHTMLAttributes<HTMLInputElement>) => (
+  <input {...p} className={cx(fieldClass, p.className)} />
+);
+
+export const Select = (p: SelectHTMLAttributes<HTMLSelectElement>) => (
+  <select {...p} className={cx(fieldClass, 'pr-8', p.className)} />
+);
+
+export function Toggle({
+  checked, onChange, label, disabled,
+}: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className="flex items-center gap-2.5 text-sm text-slate-700 disabled:opacity-60 dark:text-neutral-300"
+    >
+      <span
+        className={cx(
+          'relative h-5 w-9 shrink-0 rounded-full transition',
+          checked ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-neutral-700',
+        )}
+      >
+        <span
+          className={cx(
+            'absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all',
+            checked ? 'left-4.5' : 'left-0.5',
+          )}
+        />
+      </span>
+      {label}
+    </button>
+  );
+}
+
+// ------------------------------------------------------------------ status ---
+
+const TONES = {
+  neutral: 'bg-slate-100 text-slate-700 dark:bg-neutral-800 dark:text-neutral-300',
+  good: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300',
+  warning: 'bg-amber-50 text-amber-800 dark:bg-amber-950 dark:text-amber-300',
+  critical: 'bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300',
+  info: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300',
+};
+
+export type Tone = keyof typeof TONES;
+
+/** Status always pairs colour with a word -- never colour alone. */
+export function Badge({ tone = 'neutral', children }: { tone?: Tone; children: ReactNode }) {
+  return (
+    <span
+      className={cx(
+        'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap',
+        TONES[tone],
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+export function StatusDot({ tone = 'neutral' }: { tone?: Tone }) {
+  const colors = {
+    neutral: 'bg-slate-400',
+    good: 'bg-emerald-500',
+    warning: 'bg-amber-500',
+    critical: 'bg-red-500',
+    info: 'bg-indigo-500',
+  };
+  return <span className={cx('inline-block h-1.5 w-1.5 shrink-0 rounded-full', colors[tone])} />;
+}
+
+export const statusTone = (status: string): Tone =>
+  ({
+    active: 'good', registered: 'good', paid: 'good', Reachable: 'good', ANSWERED: 'good',
+    trial: 'info', draft: 'info', open: 'info', Up: 'good', Ring: 'info',
+    suspended: 'warning', overdue: 'critical', offline: 'critical', disabled: 'neutral',
+    void: 'neutral', Unreachable: 'critical', BUSY: 'warning', 'NO ANSWER': 'warning', FAILED: 'critical',
+  })[status] ?? 'neutral';
+
+// ------------------------------------------------------------------ tables ---
+
+export type Column<T> = {
+  key: string;
+  header: ReactNode;
+  render: (row: T) => ReactNode;
+  align?: 'left' | 'right' | 'center';
+  className?: string;
+};
+
+export function DataTable<T>({
+  columns, rows, empty = 'Nothing here yet', rowKey, onRowClick, dense,
+}: {
+  columns: Column<T>[];
+  rows: T[];
+  empty?: ReactNode;
+  rowKey: (row: T, i: number) => string | number;
+  onRowClick?: (row: T) => void;
+  dense?: boolean;
+}) {
+  if (!rows.length) {
+    return (
+      <div className="px-5 py-12 text-center text-sm text-slate-500 dark:text-neutral-400">{empty}</div>
+    );
+  }
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-b border-slate-200 text-left dark:border-neutral-800">
+            {columns.map((c) => (
+              <th
+                key={c.key}
+                className={cx(
+                  'px-4 py-2.5 text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-neutral-400',
+                  c.align === 'right' && 'text-right',
+                  c.align === 'center' && 'text-center',
+                )}
+              >
+                {c.header}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100 dark:divide-neutral-800">
+          {rows.map((row, i) => (
+            <tr
+              key={rowKey(row, i)}
+              onClick={onRowClick ? () => onRowClick(row) : undefined}
+              className={cx(
+                'transition-colors',
+                onRowClick && 'cursor-pointer hover:bg-slate-50 dark:hover:bg-neutral-800/60',
+              )}
+            >
+              {columns.map((c) => (
+                <td
+                  key={c.key}
+                  className={cx(
+                    dense ? 'px-4 py-2' : 'px-4 py-3',
+                    'text-slate-700 dark:text-neutral-300',
+                    c.align === 'right' && 'text-right',
+                    c.align === 'center' && 'text-center',
+                    c.className,
+                  )}
+                >
+                  {c.render(row)}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ modals ---
+
+export function Modal({
+  open, onClose, title, description, children, footer, wide,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  description?: string;
+  children: ReactNode;
+  footer?: ReactNode;
+  wide?: boolean;
+}) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    document.addEventListener('keydown', onKey);
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.style.overflow = '';
+    };
+  }, [open, onClose]);
+
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/40 p-4 backdrop-blur-sm sm:p-8">
+      <div
+        className={cx(
+          'my-auto w-full rounded-xl border border-slate-200 bg-white shadow-xl',
+          'dark:border-neutral-800 dark:bg-neutral-900',
+          wide ? 'max-w-3xl' : 'max-w-lg',
+        )}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+      >
+        <div className="border-b border-slate-200 px-5 py-4 dark:border-neutral-800">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-neutral-50">{title}</h2>
+          {description && <p className="mt-1 text-sm text-slate-500 dark:text-neutral-400">{description}</p>}
+        </div>
+        <div className="max-h-[65vh] overflow-y-auto px-5 py-4">{children}</div>
+        {footer && (
+          <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3 dark:border-neutral-800">
+            {footer}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ErrorNote({ error }: { error: unknown }) {
+  if (!error) return null;
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
+      {message}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ toasts ---
+
+type Toast = { id: number; message: string; tone: Tone };
+const ToastContext = createContext<(message: string, tone?: Tone) => void>(() => {});
+export const useToast = () => useContext(ToastContext);
+
+export function ToastProvider({ children }: { children: ReactNode }) {
+  const [toasts, setToasts] = useState<Toast[]>([]);
+
+  const push = (message: string, tone: Tone = 'good') => {
+    const id = Date.now() + Math.random();
+    setToasts((t) => [...t, { id, message, tone }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4000);
+  };
+
+  return (
+    <ToastContext.Provider value={push}>
+      {children}
+      <div className="pointer-events-none fixed right-4 bottom-4 z-100 flex flex-col gap-2">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={cx(
+              'pointer-events-auto flex items-center gap-2 rounded-lg border px-4 py-2.5 text-sm shadow-lg',
+              'border-slate-200 bg-white text-slate-800 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100',
+            )}
+          >
+            <StatusDot tone={t.tone} />
+            {t.message}
+          </div>
+        ))}
+      </div>
+    </ToastContext.Provider>
+  );
+}
+
+// ---------------------------------------------------------------- loading ---
+
+export function Skeleton({ className }: { className?: string }) {
+  return <div className={cx('animate-pulse rounded-md bg-slate-200 dark:bg-neutral-800', className)} />;
+}
+
+export function LoadingBlock({ label = 'Loading' }: { label?: string }) {
+  return (
+    <div className="flex items-center justify-center gap-2 px-5 py-12 text-sm text-slate-500 dark:text-neutral-400">
+      <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-slate-300 border-t-indigo-600" />
+      {label}...
+    </div>
+  );
+}
+
+export function EmptyState({ title, hint, action }: { title: string; hint?: string; action?: ReactNode }) {
+  return (
+    <div className="px-5 py-14 text-center">
+      <p className="text-sm font-medium text-slate-700 dark:text-neutral-200">{title}</p>
+      {hint && <p className="mx-auto mt-1 max-w-md text-sm text-slate-500 dark:text-neutral-400">{hint}</p>}
+      {action && <div className="mt-4 flex justify-center">{action}</div>}
+    </div>
+  );
+}

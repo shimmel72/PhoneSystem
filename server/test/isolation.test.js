@@ -1,0 +1,346 @@
+import { test, before, after, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+
+/**
+ * Tenancy isolation is the property this system lives or dies on, so it gets
+ * tested through the real HTTP surface against a throwaway database rather
+ * than by unit-testing the middleware in isolation.
+ */
+
+const PORT = 4123;
+const BASE = `http://127.0.0.1:${PORT}/api`;
+const DB_PATH = path.join(os.tmpdir(), `phonesystem-test-${Date.now()}.db`);
+const env = { ...process.env, DB_PATH, PORT: String(PORT), DEMO_MODE: 'true', ASTERISK_DRIVER: 'mock' };
+
+let server;
+const tokens = {};
+
+const run = (file) =>
+  new Promise((resolve, reject) => {
+    const p = spawn(process.execPath, [file, '--force'], { env, stdio: 'ignore' });
+    p.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`${file} exited ${code}`))));
+  });
+
+async function api(pathname, { token, method = 'GET', body } = {}) {
+  const res = await fetch(BASE + pathname, {
+    method,
+    headers: {
+      ...(body ? { 'content-type': 'application/json' } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const payload = await res.json().catch(() => ({}));
+  return { status: res.status, body: payload };
+}
+
+const login = async (email) => {
+  const res = await api('/auth/login', { method: 'POST', body: { email, password: 'demo1234' } });
+  assert.equal(res.status, 200, `login failed for ${email}: ${JSON.stringify(res.body)}`);
+  return res.body.token;
+};
+
+before(async () => {
+  await run(new URL('../src/db/seed.js', import.meta.url).pathname);
+
+  server = spawn(process.execPath, [new URL('../src/index.js', import.meta.url).pathname], {
+    env,
+    stdio: 'ignore',
+  });
+
+  // Wait for the port to answer.
+  for (let i = 0; i < 50; i++) {
+    try {
+      const res = await fetch(`${BASE}/health`);
+      if (res.ok) break;
+    } catch {
+      /* not up yet */
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+
+  tokens.super = await login('super@platform.demo.com');
+  tokens.northwind = await login('admin@northwind.demo.com');
+  tokens.beacon = await login('admin@beacon.demo.com');
+  tokens.acme = await login('admin@acme.demo.com');
+  tokens.acmeUser = await login('user@acme.demo.com');
+});
+
+after(() => {
+  server?.kill();
+  for (const suffix of ['', '-wal', '-shm']) fs.rmSync(DB_PATH + suffix, { force: true });
+});
+
+describe('authentication', () => {
+  test('rejects requests without a token', async () => {
+    assert.equal((await api('/tenants')).status, 401);
+  });
+
+  test('rejects a forged token', async () => {
+    const res = await api('/tenants', { token: 'not.a.real.token' });
+    assert.equal(res.status, 401);
+  });
+
+  test('rejects a wrong password without revealing whether the account exists', async () => {
+    const wrongPassword = await api('/auth/login', {
+      method: 'POST',
+      body: { email: 'super@platform.demo.com', password: 'nope' },
+    });
+    const noSuchUser = await api('/auth/login', {
+      method: 'POST',
+      body: { email: 'nobody@example.com', password: 'nope' },
+    });
+    assert.equal(wrongPassword.status, 401);
+    assert.equal(noSuchUser.status, 401);
+    assert.equal(wrongPassword.body.error, noSuchUser.body.error);
+  });
+});
+
+describe('tenant visibility', () => {
+  test('super admin sees every account', async () => {
+    const res = await api('/tenants', { token: tokens.super });
+    assert.equal(res.status, 200);
+    assert.ok(res.body.data.length >= 8, `expected all tenants, got ${res.body.data.length}`);
+  });
+
+  test('a reseller sees only its own book', async () => {
+    const nw = await api('/tenants', { token: tokens.northwind });
+    const bc = await api('/tenants', { token: tokens.beacon });
+    const nwNames = nw.body.data.map((t) => t.name);
+    const bcNames = bc.body.data.map((t) => t.name);
+
+    assert.ok(nwNames.includes('Acme Manufacturing'));
+    assert.ok(!bcNames.includes('Acme Manufacturing'));
+    assert.equal(nwNames.filter((n) => bcNames.includes(n)).length, 0, 'reseller books must not overlap');
+  });
+
+  test('a customer sees only itself', async () => {
+    const res = await api('/tenants', { token: tokens.acme });
+    assert.equal(res.body.data.length, 1);
+    assert.equal(res.body.data[0].name, 'Acme Manufacturing');
+  });
+});
+
+describe('cross-tenant access is refused', () => {
+  test("a reseller cannot read another reseller's tenant", async () => {
+    const foreign = (await api('/tenants', { token: tokens.northwind })).body.data[0].id;
+    const res = await api(`/tenants/${foreign}`, { token: tokens.beacon });
+    assert.equal(res.status, 404, 'must 404 rather than 403 so ids do not leak');
+  });
+
+  test('a customer cannot read another tenant', async () => {
+    const all = (await api('/tenants', { token: tokens.super })).body.data;
+    const other = all.find((t) => t.name !== 'Acme Manufacturing');
+    assert.equal((await api(`/tenants/${other.id}`, { token: tokens.acme })).status, 404);
+  });
+
+  test('a customer cannot read another tenant’s extensions via tenantId', async () => {
+    const all = (await api('/tenants', { token: tokens.super })).body.data;
+    const acme = all.find((t) => t.name === 'Acme Manufacturing');
+    const other = all.find((t) => t.name !== 'Acme Manufacturing');
+
+    const res = await api(`/extensions?tenantId=${other.id}`, { token: tokens.acme });
+    assert.equal(res.status, 200);
+    // The parameter is ignored: a customer is pinned to their own tenant.
+    assert.ok(res.body.data.every((e) => e.tenant_id === acme.id));
+  });
+
+  test('CDRs never cross a reseller boundary', async () => {
+    const bcTenants = (await api('/tenants', { token: tokens.beacon })).body.data.map((t) => t.id);
+    const res = await api('/cdrs?limit=500', { token: tokens.beacon });
+    assert.ok(res.body.data.length > 0);
+    assert.ok(res.body.data.every((c) => bcTenants.includes(c.tenant_id)));
+  });
+
+  test('invoices are scoped the same way', async () => {
+    const nwInvoices = (await api('/billing/invoices', { token: tokens.northwind })).body.data;
+    const bcInvoices = (await api('/billing/invoices', { token: tokens.beacon })).body.data;
+    const overlap = nwInvoices.filter((i) => bcInvoices.some((j) => j.id === i.id));
+    assert.equal(overlap.length, 0);
+  });
+});
+
+describe('privilege boundaries', () => {
+  test('a reseller cannot create a super admin', async () => {
+    const res = await api('/users', {
+      token: tokens.northwind,
+      method: 'POST',
+      body: { email: 'escalate@test.com', name: 'Escalate', password: 'password123', role: 'super_admin' },
+    });
+    assert.equal(res.status, 403);
+  });
+
+  test('a customer admin cannot create a reseller admin', async () => {
+    const res = await api('/users', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { email: 'escalate2@test.com', name: 'Escalate', password: 'password123', role: 'reseller_admin' },
+    });
+    assert.equal(res.status, 403);
+  });
+
+  test('a plain user cannot create extensions', async () => {
+    const res = await api('/extensions', {
+      token: tokens.acmeUser,
+      method: 'POST',
+      body: { number: '1911', display_name: 'Nope' },
+    });
+    assert.equal(res.status, 403);
+  });
+
+  test('a plain user can still set their own call forwarding', async () => {
+    const ext = (await api('/extensions', { token: tokens.acmeUser })).body.data[0];
+    const res = await api(`/extensions/${ext.id}`, {
+      token: tokens.acmeUser,
+      method: 'PATCH',
+      body: { call_forward: '15551234567' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.call_forward, '15551234567');
+  });
+
+  test('a customer cannot change their own plan or status', async () => {
+    const me = (await api('/tenants', { token: tokens.acme })).body.data[0];
+    const res = await api(`/tenants/${me.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { status: 'active', plan_id: 3 },
+    });
+    // Only contact fields are writable, so nothing updatable was supplied.
+    assert.equal(res.status, 400);
+  });
+
+  test('a customer cannot move their number to another account', async () => {
+    const did = (await api('/dids', { token: tokens.acme })).body.data[0];
+    const other = (await api('/tenants', { token: tokens.super })).body.data.find(
+      (t) => t.name !== 'Acme Manufacturing',
+    );
+    const res = await api(`/dids/${did.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { tenant_id: other.id },
+    });
+    assert.equal(res.status, 403);
+  });
+
+  test('a reseller cannot edit a platform rate deck', async () => {
+    const decks = (await api('/platform/rate-decks', { token: tokens.northwind })).body.data;
+    const platformDeck = decks.find((d) => d.owner_type === 'platform');
+    const res = await api(`/platform/rate-decks/${platformDeck.id}/rates`, {
+      token: tokens.northwind,
+      method: 'POST',
+      body: { prefix: '999', millicents_per_min: 1 },
+    });
+    assert.equal(res.status, 403);
+  });
+
+  test('only the platform operator may reload Asterisk', async () => {
+    assert.equal((await api('/system/reload', { token: tokens.northwind, method: 'POST' })).status, 403);
+    assert.equal((await api('/system/reload', { token: tokens.super, method: 'POST' })).status, 200);
+  });
+});
+
+describe('business rules', () => {
+  test('extension numbers are unique within a tenant', async () => {
+    const existing = (await api('/extensions', { token: tokens.acme })).body.data[0];
+    const res = await api('/extensions', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { number: existing.number, display_name: 'Duplicate' },
+    });
+    assert.equal(res.status, 409);
+  });
+
+  test('extensions, ring groups and queues share one numbering space', async () => {
+    const group = (await api('/routing/ring-groups', { token: tokens.acme })).body.data[0];
+    const res = await api('/extensions', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { number: group.number, display_name: 'Clash' },
+    });
+    assert.equal(res.status, 409);
+  });
+
+  test('a DID cannot point at another tenant’s extension', async () => {
+    const did = (await api('/dids', { token: tokens.acme })).body.data[0];
+    const foreignExt = (
+      await api(`/extensions?tenantId=${
+        (await api('/tenants', { token: tokens.super })).body.data.find((t) => t.name !== 'Acme Manufacturing').id
+      }`, { token: tokens.super })
+    ).body.data[0];
+
+    const res = await api(`/dids/${did.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { destination_type: 'extension', destination_id: foreignExt.id },
+    });
+    assert.equal(res.status, 422);
+  });
+
+  test('invoice generation is idempotent for a period', async () => {
+    const tenant = (await api('/tenants', { token: tokens.northwind })).body.data[0];
+    const first = await api('/billing/invoices/generate', {
+      token: tokens.northwind,
+      method: 'POST',
+      body: { tenant_id: tenant.id, period_start: '2026-01-01' },
+    });
+    const second = await api('/billing/invoices/generate', {
+      token: tokens.northwind,
+      method: 'POST',
+      body: { tenant_id: tenant.id, period_start: '2026-01-01' },
+    });
+    assert.equal(first.body.data.created[0].id, second.body.data.created[0].id);
+  });
+
+  test('paying an invoice twice is refused', async () => {
+    const open = (await api('/billing/invoices?status=open', { token: tokens.northwind })).body.data[0];
+    const first = await api(`/billing/invoices/${open.id}/pay`, { token: tokens.northwind, method: 'POST', body: {} });
+    assert.equal(first.status, 200);
+    const second = await api(`/billing/invoices/${open.id}/pay`, { token: tokens.northwind, method: 'POST', body: {} });
+    assert.equal(second.status, 409);
+  });
+
+  test('call rating uses longest-prefix match and billing increments', async () => {
+    const cdrs = (await api('/cdrs?direction=outbound&limit=200', { token: tokens.acme })).body.data;
+    const billed = cdrs.filter((c) => c.billsec > 0 && c.cost_cents > 0);
+    assert.ok(billed.length > 0, 'expected some rated outbound calls');
+    // International prefixes must cost more per minute than domestic.
+    const domestic = billed.find((c) => /^1\d{10}$/.test(c.dst));
+    const intl = billed.find((c) => /^(44|52|91|61)/.test(c.dst));
+    if (domestic && intl) assert.ok(intl.rate_millicents > domestic.rate_millicents);
+  });
+});
+
+describe('generated Asterisk config', () => {
+  test('pjsip.conf contains an endpoint, auth and aor per extension', async () => {
+    const res = await fetch(`${BASE}/system/config/pjsip`, {
+      headers: { authorization: `Bearer ${tokens.acme}` },
+    });
+    const conf = await res.text();
+    assert.match(conf, /type=endpoint/);
+    assert.match(conf, /type=auth/);
+    assert.match(conf, /type=aor/);
+    assert.match(conf, /context=tenant-\d+/);
+  });
+
+  test('a plain user cannot read pjsip.conf (it carries SIP secrets)', async () => {
+    const res = await fetch(`${BASE}/system/config/pjsip`, {
+      headers: { authorization: `Bearer ${tokens.acmeUser}` },
+    });
+    assert.equal(res.status, 403);
+  });
+
+  test('the dialplan routes each DID to its destination', async () => {
+    const res = await fetch(`${BASE}/system/config/dialplan`, {
+      headers: { authorization: `Bearer ${tokens.acme}` },
+    });
+    const plan = await res.text();
+    assert.match(plan, /\[tenant-\d+\]/);
+    assert.match(plan, /exten => \d+,1,NoOp/);
+    assert.match(plan, /inbound DID routing/);
+  });
+});

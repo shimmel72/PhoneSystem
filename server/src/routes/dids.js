@@ -1,0 +1,199 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { db } from '../db/index.js';
+import { requireRole } from '../middleware/auth.js';
+import { HttpError, wrap, parse } from '../lib/http.js';
+import { audit } from '../lib/audit.js';
+import { requireCustomerAdmin } from './extensions.js';
+
+export const router = Router();
+
+const DEST_TABLES = {
+  extension: 'extensions',
+  ivr: 'ivrs',
+  ring_group: 'ring_groups',
+  queue: 'queues',
+};
+
+/**
+ * Phone numbers. Resellers hold inventory (tenant_id NULL = unassigned);
+ * customers see and route only the numbers assigned to them.
+ */
+router.get(
+  '/',
+  wrap(async (req, res) => {
+    const s = req.scope;
+    let sql = `SELECT d.*, t.name AS tenant_name, r.name AS reseller_name
+                 FROM dids d
+                 LEFT JOIN tenants t   ON t.id = d.tenant_id
+                 LEFT JOIN resellers r ON r.id = d.reseller_id`;
+    const params = [];
+
+    if (s.isCustomer) {
+      sql += ' WHERE d.tenant_id = ?';
+      params.push(s.tenantId);
+    } else {
+      const f = s.resellerFilter('d.reseller_id');
+      sql += ` WHERE ${f.sql}`;
+      params.push(...f.params);
+      if (req.query.tenantId) {
+        s.assertTenant(req.query.tenantId);
+        sql += ' AND d.tenant_id = ?';
+        params.push(Number(req.query.tenantId));
+      }
+      if (req.query.unassigned === 'true') sql += ' AND d.tenant_id IS NULL';
+    }
+
+    const rows = db.prepare(sql + ' ORDER BY d.e164').all(...params);
+    res.json({ data: rows.map(withDestinationLabel) });
+  }),
+);
+
+const didSchema = z.object({
+  e164: z.string().regex(/^\+?\d{7,15}$/, 'Enter a number in E.164 form, e.g. +12125550100'),
+  label: z.string().optional(),
+  reseller_id: z.coerce.number().optional(),
+  tenant_id: z.coerce.number().nullable().optional(),
+  monthly_price_cents: z.coerce.number().min(0).optional(),
+  cnam_enabled: z.coerce.boolean().optional(),
+  e911_address: z.string().optional(),
+  status: z.enum(['active', 'suspended']).optional(),
+});
+
+/** Adding numbers to inventory is a reseller/platform action. */
+router.post(
+  '/',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const body = parse(didSchema, req.body);
+    const resellerId = req.scope.isSuper ? (body.reseller_id ?? null) : req.scope.resellerId;
+    if (!resellerId) throw new HttpError(400, 'reseller_id is required');
+    req.scope.assertReseller(resellerId);
+    if (body.tenant_id) req.scope.assertTenant(body.tenant_id);
+
+    const e164 = body.e164.startsWith('+') ? body.e164 : `+${body.e164}`;
+    if (db.prepare('SELECT 1 FROM dids WHERE e164 = ?').get(e164)) {
+      throw new HttpError(409, `${e164} is already in the inventory`);
+    }
+
+    const info = db
+      .prepare(
+        `INSERT INTO dids (reseller_id, tenant_id, e164, label, monthly_price_cents,
+                           cnam_enabled, e911_address, status)
+         VALUES (?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        resellerId,
+        body.tenant_id ?? null,
+        e164,
+        body.label ?? '',
+        body.monthly_price_cents ?? 100,
+        body.cnam_enabled ? 1 : 0,
+        body.e911_address ?? '',
+        body.status ?? 'active',
+      );
+    audit(req, { action: 'did.created', entity: 'did', entityId: info.lastInsertRowid, detail: { e164 } });
+    res.status(201).json({ data: db.prepare('SELECT * FROM dids WHERE id=?').get(info.lastInsertRowid) });
+  }),
+);
+
+const routeSchema = z.object({
+  destination_type: z.enum(['extension', 'ivr', 'ring_group', 'queue', 'voicemail', 'unrouted']),
+  destination_id: z.coerce.number().nullable().optional(),
+  label: z.string().optional(),
+  cnam_enabled: z.coerce.boolean().optional(),
+  e911_address: z.string().optional(),
+  tenant_id: z.coerce.number().nullable().optional(),
+  monthly_price_cents: z.coerce.number().min(0).optional(),
+  status: z.enum(['active', 'suspended']).optional(),
+});
+
+router.patch(
+  '/:id',
+  wrap(async (req, res) => {
+    const did = loadDid(req);
+    const body = parse(routeSchema.partial(), req.body);
+
+    // Reassigning a number between tenants is an upstream action; the
+    // customer can only change where their own number rings. Echoing back
+    // the unchanged tenant_id is fine -- only a real move is refused.
+    const movingTenant = body.tenant_id !== undefined && body.tenant_id !== did.tenant_id;
+    if (req.scope.isCustomer) {
+      if (movingTenant) throw new HttpError(403, 'Contact your provider to move this number');
+      requireCustomerAdmin(req);
+    } else if (movingTenant && body.tenant_id !== null) {
+      req.scope.assertTenant(body.tenant_id);
+    }
+
+    if (body.destination_type && body.destination_type !== 'unrouted' && body.destination_type !== 'voicemail') {
+      const table = DEST_TABLES[body.destination_type];
+      const target = db
+        .prepare(`SELECT id FROM ${table} WHERE id = ? AND tenant_id = ?`)
+        .get(body.destination_id, did.tenant_id);
+      if (!target) throw new HttpError(422, 'That destination does not exist for this account');
+    }
+
+    const fields = [
+      'destination_type', 'destination_id', 'label', 'cnam_enabled',
+      'e911_address', 'tenant_id', 'monthly_price_cents', 'status',
+    ];
+    const sets = [];
+    const params = [];
+    for (const key of fields) {
+      if (body[key] === undefined) continue;
+      if (req.scope.isCustomer && ['tenant_id', 'monthly_price_cents', 'status'].includes(key)) continue;
+      sets.push(`${key} = ?`);
+      params.push(typeof body[key] === 'boolean' ? (body[key] ? 1 : 0) : body[key]);
+    }
+    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    params.push(did.id);
+    db.prepare(`UPDATE dids SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+
+    audit(req, {
+      action: 'did.updated',
+      entity: 'did',
+      entityId: did.id,
+      tenantId: did.tenant_id,
+      detail: body,
+    });
+    res.json({ data: withDestinationLabel(db.prepare('SELECT * FROM dids WHERE id=?').get(did.id)) });
+  }),
+);
+
+router.delete(
+  '/:id',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const did = loadDid(req);
+    db.prepare('DELETE FROM dids WHERE id = ?').run(did.id);
+    audit(req, { action: 'did.deleted', entity: 'did', entityId: did.id, detail: { e164: did.e164 } });
+    res.json({ ok: true });
+  }),
+);
+
+function loadDid(req) {
+  const did = db.prepare('SELECT * FROM dids WHERE id = ?').get(Number(req.params.id));
+  if (!did) throw new HttpError(404, 'Number not found');
+  if (req.scope.isCustomer) {
+    if (did.tenant_id !== req.scope.tenantId) throw new HttpError(404, 'Number not found');
+  } else {
+    req.scope.assertReseller(did.reseller_id);
+  }
+  return did;
+}
+
+/** Resolves destination_id into something a UI can print. */
+function withDestinationLabel(did) {
+  if (!did) return did;
+  const table = DEST_TABLES[did.destination_type];
+  if (!table || !did.destination_id) {
+    return { ...did, destination_label: did.destination_type === 'voicemail' ? 'Voicemail' : 'Not routed' };
+  }
+  const row = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(did.destination_id);
+  const label = row
+    ? did.destination_type === 'extension'
+      ? `${row.number} - ${row.display_name}`
+      : `${row.number} - ${row.name}`
+    : 'Missing destination';
+  return { ...did, destination_label: label };
+}
