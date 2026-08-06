@@ -171,3 +171,5 @@ its extension, ring group, queue or IVR.
 - [ ] `max_channels` per tenant enforced on the switch as well as in the portal
 - [ ] Rate decks reviewed — the seeded ones are illustrative, not real carrier
       pricing
+- [ ] `npm run doctor` green on the target host — in particular that
+      `better-sqlite3` loads on the Node the service actually runs under

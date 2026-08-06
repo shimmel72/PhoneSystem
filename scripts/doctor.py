@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Check that this machine can build and run PhoneSystem.
+
+The failure this exists to catch: better-sqlite3 is a native module, so it is
+compiled against one Node ABI. Install it on Node 22 (ABI 127), then run it on
+Node 24 (ABI 137), and it fails at require() time with a message that does not
+mention Node versions at all. When no prebuilt binary matches your platform,
+npm falls back to node-gyp, which needs Python 3 -- which is why this project
+depends on a Python 3 interpreter even though it ships no Python application
+code.
+
+    npm run doctor          check the toolchain
+    npm run doctor -- --json    machine-readable, for CI
+
+Exits non-zero if anything would stop the project from building or running.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# Kept in step with package.json "engines" and .nvmrc; verified below.
+MIN_NODE = (24, 0, 0)
+MIN_NPM = (11, 0, 0)
+MIN_PYTHON = (3, 9)  # node-gyp >= 10 refuses anything older
+
+RESET, BOLD, DIM = "\033[0m", "\033[1m", "\033[2m"
+GREEN, YELLOW, RED = "\033[32m", "\033[33m", "\033[31m"
+
+
+def colour(text: str, code: str) -> str:
+    if os.environ.get("NO_COLOR") or not sys.stdout.isatty():
+        return text
+    return f"{code}{text}{RESET}"
+
+
+class Report:
+    """Collects check results so every problem is reported, not just the first."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict] = []
+
+    def add(self, name: str, status: str, detail: str, fix: str = "") -> None:
+        self.rows.append({"check": name, "status": status, "detail": detail, "fix": fix})
+
+    def ok(self, name, detail):
+        self.add(name, "ok", detail)
+
+    def warn(self, name, detail, fix=""):
+        self.add(name, "warn", detail, fix)
+
+    def fail(self, name, detail, fix=""):
+        self.add(name, "fail", detail, fix)
+
+    @property
+    def failed(self) -> bool:
+        return any(r["status"] == "fail" for r in self.rows)
+
+    def render(self) -> None:
+        width = max(len(r["check"]) for r in self.rows) + 2
+        marks = {
+            "ok": colour("  ok  ", GREEN),
+            "warn": colour(" warn ", YELLOW),
+            "fail": colour(" fail ", RED),
+        }
+        print()
+        print(colour("PhoneSystem toolchain check", BOLD))
+        print(colour(f"{platform.system()} {platform.machine()}  ·  {ROOT}", DIM))
+        print()
+        for r in self.rows:
+            print(f"[{marks[r['status']]}] {r['check']:<{width}} {r['detail']}")
+            if r["fix"]:
+                print(f"          {colour('→ ' + r['fix'], DIM)}")
+        print()
+
+
+def run(cmd: list[str]) -> str | None:
+    """Runs a command, returning stripped stdout or None if it cannot run."""
+    exe = shutil.which(cmd[0])
+    if not exe:
+        return None
+    try:
+        out = subprocess.run(
+            [exe, *cmd[1:]], capture_output=True, text=True, timeout=60, check=False
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if out.returncode != 0:
+        return None
+    return out.stdout.strip()
+
+
+def parse_version(text: str) -> tuple[int, ...]:
+    match = re.search(r"(\d+)\.(\d+)\.(\d+)", text or "")
+    return tuple(int(g) for g in match.groups()) if match else ()
+
+
+def fmt(version: tuple[int, ...]) -> str:
+    return ".".join(str(n) for n in version)
+
+
+# --------------------------------------------------------------------- checks
+
+
+def check_python(report: Report) -> None:
+    actual = sys.version_info[:3]
+    detail = f"{fmt(actual)} at {sys.executable}"
+    if actual[:2] < MIN_PYTHON:
+        report.fail(
+            "Python",
+            f"{detail} — node-gyp needs {fmt(MIN_PYTHON)}+",
+            "Install a newer Python 3 and re-run, or set PYTHON=/path/to/python3",
+        )
+        return
+    report.ok("Python", detail)
+
+    # node-gyp resolves an interpreter in this order; a `python` that is missing
+    # or points at Python 2 breaks source builds even when python3 is fine.
+    override = os.environ.get("PYTHON")
+    if override:
+        version = parse_version(run([override, "--version"]) or "")
+        if version and version[:2] >= MIN_PYTHON:
+            report.ok("node-gyp interpreter", f"PYTHON={override} ({fmt(version)})")
+        else:
+            report.fail(
+                "node-gyp interpreter",
+                f"PYTHON={override} is not a usable Python 3",
+                "Unset PYTHON or point it at a Python 3.9+ interpreter",
+            )
+        return
+
+    found = run(["python3", "--version"]) or run(["python", "--version"])
+    version = parse_version(found or "")
+    if version and version[:2] >= MIN_PYTHON:
+        report.ok("node-gyp interpreter", f"{found} on PATH")
+    else:
+        report.warn(
+            "node-gyp interpreter",
+            "no python3 on PATH",
+            "Native rebuilds will fail; install python3 or set PYTHON=",
+        )
+
+
+def check_node(report: Report) -> tuple[int, ...]:
+    raw = run(["node", "--version"])
+    if raw is None:
+        report.fail("Node.js", "not found on PATH", f"Install Node {fmt(MIN_NODE)}+ (see .nvmrc)")
+        return ()
+    version = parse_version(raw)
+    if version < MIN_NODE:
+        report.fail(
+            "Node.js",
+            f"{raw} — this project requires {fmt(MIN_NODE)}+",
+            "nvm install $(cat .nvmrc) && nvm use",
+        )
+    else:
+        report.ok("Node.js", f"{raw} (LTS line 24)")
+    return version
+
+
+def check_npm(report: Report) -> None:
+    raw = run(["npm", "--version"])
+    if raw is None:
+        report.fail("npm", "not found on PATH", "Reinstall Node, which bundles npm")
+        return
+    version = parse_version(raw)
+    if version < MIN_NPM:
+        report.fail(
+            "npm",
+            f"{raw} — requires {fmt(MIN_NPM)}+",
+            "npm install -g npm@latest",
+        )
+    else:
+        report.ok("npm", raw)
+
+
+def check_pins(report: Report) -> None:
+    """.nvmrc, package.json engines and this script must agree."""
+    nvmrc = ROOT / ".nvmrc"
+    if not nvmrc.exists():
+        report.warn(".nvmrc", "missing", "Create one pinning the Node version")
+        return
+    pinned = parse_version(nvmrc.read_text())
+    engines = json.loads((ROOT / "package.json").read_text()).get("engines", {})
+    declared = parse_version(engines.get("node", ""))
+
+    if pinned and declared and pinned >= declared and pinned[0] == MIN_NODE[0]:
+        report.ok("Version pins", f".nvmrc {fmt(pinned)} matches engines {engines.get('node')}")
+    else:
+        report.fail(
+            "Version pins",
+            f".nvmrc says {fmt(pinned)}, package.json engines say {engines.get('node')}",
+            "Make .nvmrc and package.json engines agree",
+        )
+
+
+def check_install(report: Report) -> None:
+    if not (ROOT / "node_modules").is_dir():
+        report.fail("Dependencies", "node_modules is missing", "npm ci")
+        return
+    report.ok("Dependencies", "node_modules present")
+
+
+def check_native_abi(report: Report, node_version: tuple[int, ...]) -> None:
+    """The check that matters: does the compiled binary match this Node?"""
+    if not (ROOT / "node_modules").is_dir():
+        return
+    probe = (
+        "try{"
+        "const D=require('better-sqlite3');"
+        "const d=new D(':memory:');d.exec('create table t(a)');"
+        "console.log(JSON.stringify({ok:true,abi:process.versions.modules}));"
+        "}catch(e){console.log(JSON.stringify({ok:false,abi:process.versions.modules,error:e.message}));}"
+    )
+    node = shutil.which("node")
+    if not node:
+        return
+    out = subprocess.run(
+        [node, "-e", probe], capture_output=True, text=True, cwd=ROOT / "server", check=False
+    )
+    try:
+        result = json.loads(out.stdout.strip() or "{}")
+    except json.JSONDecodeError:
+        result = {}
+
+    if result.get("ok"):
+        report.ok("better-sqlite3", f"loads on Node ABI {result['abi']}")
+    else:
+        message = (result.get("error") or out.stderr or "did not load").splitlines()[0]
+        report.fail(
+            "better-sqlite3",
+            f"ABI {result.get('abi', '?')}: {message[:90]}",
+            "rm -rf node_modules && npm ci   (rebuilds against the current Node)",
+        )
+
+
+def check_seeded(report: Report) -> None:
+    db = Path(os.environ.get("DB_PATH") or ROOT / "server" / "data" / "phonesystem.db")
+    if db.exists() and db.stat().st_size > 0:
+        report.ok("Demo database", f"{db.name} ({db.stat().st_size // 1024} KB)")
+    else:
+        report.warn("Demo database", "not seeded yet", "npm run seed")
+
+
+def main() -> int:
+    as_json = "--json" in sys.argv
+    report = Report()
+
+    check_python(report)
+    node_version = check_node(report)
+    check_npm(report)
+    check_pins(report)
+    check_install(report)
+    check_native_abi(report, node_version)
+    check_seeded(report)
+
+    if as_json:
+        print(json.dumps({"ok": not report.failed, "checks": report.rows}, indent=2))
+    else:
+        report.render()
+        if report.failed:
+            print(colour("Not ready — fix the failures above, then re-run.", RED))
+        else:
+            warned = sum(1 for r in report.rows if r["status"] == "warn")
+            tail = f" ({warned} warning{'s' if warned != 1 else ''})" if warned else ""
+            print(colour(f"Ready to build and run{tail}.", GREEN))
+        print()
+
+    return 1 if report.failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
