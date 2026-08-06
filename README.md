@@ -22,7 +22,7 @@ same data:
 
 | Tool | Version | Why |
 |---|---|---|
-| **Node.js** | **24 LTS** (pinned in `.nvmrc`) | Runtime for the API and the build. `engine-strict` is on, so a wrong version fails the install instead of surfacing later as a native-module error. |
+| **Node.js** | **24 LTS** (pinned in `.nvmrc`) | Runtime for the API and the build. Another version only warns — npm prints `EBADENGINE` and carries on. |
 | **npm** | 11+ | Ships with Node 24. Install scripts are approved explicitly via `allowScripts` in `package.json`. |
 | **Python 3** | 3.9+ | `better-sqlite3` is a native module. A prebuilt binary is used where one exists; otherwise npm falls back to node-gyp, which requires Python 3. Also runs `npm run doctor`. |
 
@@ -31,10 +31,18 @@ nvm use              # picks up .nvmrc (24.19.0)
 npm run doctor       # checks node, npm, python and the native module's ABI
 ```
 
-`npm run doctor` is the first thing to run when something is off. It catches the
-failure mode this stack is prone to: `better-sqlite3` compiled against one Node
-ABI and then loaded on another, which otherwise reports an error that never
-mentions Node versions.
+`npm run doctor` is the first thing to run when something is off. It separates
+two things that are easy to confuse:
+
+- **Warnings** — you're off the pinned Node or npm. Advisory: the project is
+  tested on 24, but it does still install, test and build on Node 22.
+- **Failures** — something is actually broken right now. The one this stack is
+  prone to: `better-sqlite3` compiled against one Node ABI and then loaded on
+  another, which otherwise reports an error that never mentions Node versions.
+
+Add `--strict` to treat version drift as a failure too — CI uses it, since a
+mismatch there means the pin has slipped rather than that a contributor is on a
+different machine.
 
 ---
 

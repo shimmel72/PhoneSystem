@@ -27,8 +27,11 @@ jobs:
 
       # Verifies the Node/npm/Python versions and, critically, that the
       # compiled better-sqlite3 binary matches this runner's Node ABI.
+      # --strict because CI pins its own runner: version drift here means the
+      # pin has slipped, which should break the build even though it is only a
+      # warning on a contributor's machine.
       - name: Toolchain check
-        run: npm run doctor
+        run: npm run doctor -- --strict
 
       - run: npm test
       - run: npm run build

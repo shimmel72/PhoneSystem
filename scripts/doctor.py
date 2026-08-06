@@ -9,10 +9,14 @@ npm falls back to node-gyp, which needs Python 3 -- which is why this project
 depends on a Python 3 interpreter even though it ships no Python application
 code.
 
-    npm run doctor          check the toolchain
-    npm run doctor -- --json    machine-readable, for CI
+    npm run doctor              check the toolchain
+    npm run doctor -- --strict  treat version drift as a failure too (CI)
+    npm run doctor -- --json    machine-readable
 
-Exits non-zero if anything would stop the project from building or running.
+Being off the pinned Node is a warning, matching npm's own engine-strict=false
+behaviour -- an older LTS usually still runs the project. What fails hard is
+breakage that is already real: a missing interpreter, or a compiled binary that
+will not load on the Node in use.
 """
 
 from __future__ import annotations
@@ -46,24 +50,36 @@ def colour(text: str, code: str) -> str:
 class Report:
     """Collects check results so every problem is reported, not just the first."""
 
-    def __init__(self) -> None:
+    def __init__(self, strict: bool = False) -> None:
         self.rows: list[dict] = []
+        # In strict mode (CI) an advisory warning is treated as a failure, so
+        # the pinned version cannot quietly drift.
+        self.strict = strict
 
-    def add(self, name: str, status: str, detail: str, fix: str = "") -> None:
-        self.rows.append({"check": name, "status": status, "detail": detail, "fix": fix})
+    def add(self, name, status, detail, fix="", advisory=False) -> None:
+        self.rows.append(
+            {"check": name, "status": status, "detail": detail, "fix": fix, "advisory": advisory}
+        )
 
     def ok(self, name, detail):
         self.add(name, "ok", detail)
 
-    def warn(self, name, detail, fix=""):
-        self.add(name, "warn", detail, fix)
+    def warn(self, name, detail, fix="", advisory=False):
+        """advisory=True marks a warning about workspace state rather than the
+        toolchain, so --strict does not promote it to a failure."""
+        self.add(name, "warn", detail, fix, advisory)
 
     def fail(self, name, detail, fix=""):
         self.add(name, "fail", detail, fix)
 
     @property
     def failed(self) -> bool:
-        return any(r["status"] == "fail" for r in self.rows)
+        for r in self.rows:
+            if r["status"] == "fail":
+                return True
+            if self.strict and r["status"] == "warn" and not r["advisory"]:
+                return True
+        return False
 
     def render(self) -> None:
         width = max(len(r["check"]) for r in self.rows) + 2
@@ -157,9 +173,9 @@ def check_node(report: Report) -> tuple[int, ...]:
         return ()
     version = parse_version(raw)
     if version < MIN_NODE:
-        report.fail(
+        report.warn(
             "Node.js",
-            f"{raw} — this project requires {fmt(MIN_NODE)}+",
+            f"{raw} — the project targets {fmt(MIN_NODE)}+ (untested below it)",
             "nvm install $(cat .nvmrc) && nvm use",
         )
     else:
@@ -174,9 +190,9 @@ def check_npm(report: Report) -> None:
         return
     version = parse_version(raw)
     if version < MIN_NPM:
-        report.fail(
+        report.warn(
             "npm",
-            f"{raw} — requires {fmt(MIN_NPM)}+",
+            f"{raw} — the project targets {fmt(MIN_NPM)}+",
             "npm install -g npm@latest",
         )
     else:
@@ -196,7 +212,7 @@ def check_pins(report: Report) -> None:
     if pinned and declared and pinned >= declared and pinned[0] == MIN_NODE[0]:
         report.ok("Version pins", f".nvmrc {fmt(pinned)} matches engines {engines.get('node')}")
     else:
-        report.fail(
+        report.warn(
             "Version pins",
             f".nvmrc says {fmt(pinned)}, package.json engines say {engines.get('node')}",
             "Make .nvmrc and package.json engines agree",
@@ -248,12 +264,13 @@ def check_seeded(report: Report) -> None:
     if db.exists() and db.stat().st_size > 0:
         report.ok("Demo database", f"{db.name} ({db.stat().st_size // 1024} KB)")
     else:
-        report.warn("Demo database", "not seeded yet", "npm run seed")
+        report.warn("Demo database", "not seeded yet", "npm run seed", advisory=True)
 
 
 def main() -> int:
     as_json = "--json" in sys.argv
-    report = Report()
+    strict = "--strict" in sys.argv
+    report = Report(strict=strict)
 
     check_python(report)
     node_version = check_node(report)
@@ -263,16 +280,28 @@ def main() -> int:
     check_native_abi(report, node_version)
     check_seeded(report)
 
+    warned = sum(1 for r in report.rows if r["status"] == "warn")
+    blocking = sum(1 for r in report.rows if r["status"] == "warn" and not r["advisory"])
+    broke = sum(1 for r in report.rows if r["status"] == "fail")
+
     if as_json:
-        print(json.dumps({"ok": not report.failed, "checks": report.rows}, indent=2))
+        print(
+            json.dumps(
+                {"ok": not report.failed, "strict": strict, "checks": report.rows}, indent=2
+            )
+        )
     else:
         report.render()
-        if report.failed:
+        if broke:
             print(colour("Not ready — fix the failures above, then re-run.", RED))
+        elif blocking and strict:
+            print(colour(f"{blocking} toolchain warning(s), failing because --strict.", RED))
+        elif warned:
+            plural = "s" if warned != 1 else ""
+            print(colour(f"Ready to build and run ({warned} warning{plural}).", GREEN))
+            print(colour("Warnings are advisory — the project should still run.", DIM))
         else:
-            warned = sum(1 for r in report.rows if r["status"] == "warn")
-            tail = f" ({warned} warning{'s' if warned != 1 else ''})" if warned else ""
-            print(colour(f"Ready to build and run{tail}.", GREEN))
+            print(colour("Ready to build and run.", GREEN))
         print()
 
     return 1 if report.failed else 0
