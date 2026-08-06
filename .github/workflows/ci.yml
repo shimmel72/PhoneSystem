@@ -4,6 +4,11 @@ on:
   push:
     branches: ['**']
   pull_request:
+  # Lets a run be started by hand from the Actions tab or the API. Worth having
+  # for its own sake, and the reason it was added: a run wedged in "Set up job"
+  # cannot be re-run until GitHub retires it, and without this trigger the only
+  # way to get a fresh run is to push another commit.
+  workflow_dispatch:
 
 jobs:
   test:
