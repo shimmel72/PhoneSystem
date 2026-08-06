@@ -1,11 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const SHOTS = '/home/user/PhoneSystem/docs/screenshots';
-const OUT = '/home/user/PhoneSystem/docs/demo.html';
+// Resolved from this file, so the script works from any checkout and any cwd.
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SHOTS = path.join(HERE, 'screenshots');
+const OUT = path.join(HERE, 'demo.html');
 
 const STANDALONE = process.argv.includes('--standalone');
-const OUT_FILE = STANDALONE ? process.argv[process.argv.indexOf('--out') + 1] : OUT;
+const outFlag = process.argv.indexOf('--out');
+if (STANDALONE && outFlag === -1) {
+  console.error('--standalone requires --out <path> for the single-file copy');
+  process.exit(1);
+}
+const OUT_FILE = STANDALONE ? path.resolve(process.argv[outFlag + 1]) : OUT;
 
 // The repo copy links screenshots relatively; the shareable copy inlines them
 // so the page works as a single file with no directory beside it.
