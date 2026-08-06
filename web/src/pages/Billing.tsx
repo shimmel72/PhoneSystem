@@ -4,7 +4,7 @@ import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { del, post, useAction } from '../lib/hooks';
 import { date, money, number } from '../lib/format';
-import { Meter, StatTile } from '../components/charts';
+import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, StatusDot, statusTone,
@@ -37,7 +37,7 @@ export function Billing() {
 
   return (
     <>
-      <PageHeader title="Billing" subtitle="Your plan, usage this period, invoices and payment methods" />
+      <PageHeader title="Billing" subtitle="Who is subscribed, what it costs, invoices and payment methods" />
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatTile label="Current estimate" value={money(usage.estimated_total_cents)} sub="Including tax, so far this period" />
@@ -47,48 +47,54 @@ export function Billing() {
           tone={outstanding > 0 ? 'warning' : 'good'}
           sub={outstanding > 0 ? 'Pay from the invoice below' : 'Nothing outstanding'}
         />
-        <StatTile label="Outbound minutes" value={number(usage.outbound_minutes)}
-          sub={usage.included_minutes ? `${number(usage.included_minutes)} included` : 'Metered plan'} />
-        <StatTile label="Service" value={usage.plan?.name ?? 'No plan'}
-          sub={`${usage.extensions} extensions · ${usage.dids} numbers`} />
+        <StatTile label="Outbound minutes" value={number(usage.outbound_minutes)} sub="Unlimited — never billed" />
+        <StatTile
+          label="Subscriptions"
+          value={`${number(usage.seats)} user${usage.seats === 1 ? '' : 's'}`}
+          sub={`${usage.extensions} extensions · ${usage.dids} numbers`}
+        />
       </div>
 
       <div className="mb-6 grid gap-4 lg:grid-cols-[1fr_1.4fr]">
         <Card className="p-5">
           <h3 className="mb-4 text-sm font-semibold text-slate-900 dark:text-neutral-100">This billing period</h3>
           <div className="space-y-4">
-            <Meter
-              label="Outbound minutes"
-              value={usage.outbound_minutes}
-              max={usage.included_minutes}
-              formatValue={(n) => `${number(n)}`}
-              caption={
-                usage.overage_minutes
-                  ? `${number(usage.overage_minutes)} min over — billed at ${money(usage.plan?.overage_cents_per_min)}/min`
-                  : usage.included_minutes
-                    ? 'Within your included minutes'
-                    : 'Every minute is metered on this plan'
-              }
-            />
-            <dl className="space-y-1.5 border-t border-slate-200 pt-3 text-sm dark:border-neutral-800">
-              {[
-                ['Period', `${date(usage.period_start)} – ${date(usage.period_end)}`],
-                ['Plan base', money(usage.plan?.monthly_price_cents)],
-                [`Extensions (${usage.extensions})`, money((usage.plan?.extension_price_cents ?? 0) * usage.extensions)],
-                [`Phone numbers (${usage.dids})`, money((usage.plan?.did_price_cents ?? 0) * usage.dids)],
-                ['Inbound minutes', number(usage.inbound_minutes)],
-                ['Calls placed', number(usage.calls)],
-              ].map(([k, v]) => (
-                <div key={k} className="flex justify-between gap-2">
-                  <dt className="text-slate-500 dark:text-neutral-400">{k}</dt>
-                  <dd className="tnum">{v}</dd>
+            {/* A subscription is per person, so the bill is a list of people
+                on plans -- there is no meter to show and no allowance to
+                run down. */}
+            <dl className="space-y-1.5 text-sm">
+              <div className="flex justify-between gap-2">
+                <dt className="text-slate-500 dark:text-neutral-400">Period</dt>
+                <dd className="tnum">{`${date(usage.period_start)} – ${date(usage.period_end)}`}</dd>
+              </div>
+              {usage.plans.map((p: any) => (
+                <div key={p.plan_id} className="flex justify-between gap-2">
+                  <dt className="text-slate-500 dark:text-neutral-400">
+                    {p.plan_name} × {p.seats} {p.seats === 1 ? 'user' : 'users'}
+                  </dt>
+                  <dd className="tnum">{money(p.seats * p.monthly_price_cents)}</dd>
                 </div>
               ))}
+              {!usage.plans.length && (
+                <p className="text-xs text-slate-500 dark:text-neutral-400">
+                  Nobody on this account is subscribed to a plan yet.
+                </p>
+              )}
+              <div className="flex justify-between gap-2 border-t border-slate-200 pt-2 dark:border-neutral-800">
+                <dt className="text-slate-500 dark:text-neutral-400">Tax</dt>
+                <dd className="tnum">{money(usage.tax_cents)}</dd>
+              </div>
               <div className="flex justify-between border-t border-slate-200 pt-2 dark:border-neutral-800">
                 <dt className="font-medium">Estimated total</dt>
                 <dd className="tnum font-semibold">{money(usage.estimated_total_cents)}</dd>
               </div>
             </dl>
+
+            <div className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
+              <span className="font-medium text-slate-800 dark:text-neutral-200">Calling is included.</span>{' '}
+              {number(usage.calls)} calls and {number(usage.outbound_minutes + usage.inbound_minutes)} minutes
+              this period, none of them billed — your plans have no minute cap.
+            </div>
           </div>
         </Card>
 

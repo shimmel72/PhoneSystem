@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
+import { assertPlanUsable } from '../lib/plans.js';
 
 export const router = Router();
 
@@ -15,10 +16,12 @@ router.get(
   wrap(async (req, res) => {
     const s = req.scope;
     let sql = `SELECT u.id, u.email, u.name, u.role, u.status, u.reseller_id, u.tenant_id,
-                      u.last_login_at, u.created_at, t.name AS tenant_name, r.name AS reseller_name
+                      u.last_login_at, u.created_at, t.name AS tenant_name, r.name AS reseller_name,
+                      u.plan_id, p.name AS plan_name, p.monthly_price_cents, p.max_extensions
                  FROM users u
                  LEFT JOIN tenants t   ON t.id = u.tenant_id
-                 LEFT JOIN resellers r ON r.id = u.reseller_id`;
+                 LEFT JOIN resellers r ON r.id = u.reseller_id
+                 LEFT JOIN plans p     ON p.id = u.plan_id`;
     let params = [];
 
     if (s.isReseller) {
@@ -39,7 +42,29 @@ router.get(
       sql += `${params.length ? ' AND' : ' WHERE'} u.tenant_id = ?`;
       params.push(Number(req.query.tenantId));
     }
-    res.json({ data: db.prepare(sql + ' ORDER BY u.role DESC, u.name').all(...params) });
+    const users = db.prepare(sql + ' ORDER BY u.role DESC, u.name').all(...params);
+
+    // The Users page is a directory of people and the lines they hold, so
+    // extensions come back with the user rather than as a second request.
+    // Restricted to the users actually being returned -- never a blanket read
+    // of every extension on the platform.
+    const ids = users.map((u) => u.id);
+    const lines = ids.length
+      ? db
+          .prepare(
+            `SELECT id, user_id, number, display_name, status, dnd, call_forward
+               FROM extensions
+              WHERE user_id IN (${ids.map(() => '?').join(',')})
+              ORDER BY number`,
+          )
+          .all(...ids)
+      : [];
+    const byUser = new Map();
+    for (const line of lines) {
+      if (!byUser.has(line.user_id)) byUser.set(line.user_id, []);
+      byUser.get(line.user_id).push(line);
+    }
+    res.json({ data: users.map((u) => ({ ...u, extensions: byUser.get(u.id) ?? [] })) });
   }),
 );
 
@@ -50,8 +75,25 @@ const userSchema = z.object({
   role: z.enum(['super_admin', 'reseller_admin', 'customer_admin', 'customer_user']),
   reseller_id: z.coerce.number().nullable().optional(),
   tenant_id: z.coerce.number().nullable().optional(),
+  // The subscription this person is on. null = no seat, nothing billed.
+  plan_id: z.coerce.number().nullable().optional(),
   status: z.enum(['active', 'disabled']).optional(),
 });
+
+/**
+ * Resolves the plan a customer user is being put on. Assigning a plan is a
+ * billing decision: it is what the account gets invoiced for, so a plain
+ * user may never set their own.
+ */
+function resolvePlan(req, { requested, tenant, current = null }) {
+  if (requested === undefined) return current;
+  if (req.user.role === 'customer_user') {
+    throw new HttpError(403, 'Only an administrator can change a subscription');
+  }
+  if (requested === null) return null;
+  assertPlanUsable(requested, tenant.reseller_id);
+  return Number(requested);
+}
 
 router.post(
   '/',
@@ -68,6 +110,9 @@ router.post(
     }
 
     let { reseller_id = null, tenant_id = null } = body;
+    // Only a customer login holds a subscription; staff of a reseller or the
+    // platform are not seats and are never billed.
+    let plan_id = null;
     if (body.role === 'reseller_admin') {
       reseller_id = s.isSuper ? reseller_id : s.resellerId;
       if (!reseller_id) throw new HttpError(400, 'reseller_id is required for a reseller admin');
@@ -78,6 +123,9 @@ router.post(
       if (!tenant_id) throw new HttpError(400, 'tenant_id is required for a customer user');
       const tenant = s.assertTenant(tenant_id);
       reseller_id = tenant.reseller_id;
+      // Falls back to the account's default plan, so adding a colleague
+      // subscribes them the same way as everyone else without extra clicks.
+      plan_id = resolvePlan(req, { requested: body.plan_id, tenant, current: tenant.plan_id });
     } else {
       reseller_id = null;
       tenant_id = null;
@@ -85,8 +133,8 @@ router.post(
 
     const info = db
       .prepare(
-        `INSERT INTO users (email, name, password_hash, role, reseller_id, tenant_id, status)
-         VALUES (?,?,?,?,?,?,?)`,
+        `INSERT INTO users (email, name, password_hash, role, reseller_id, tenant_id, plan_id, status)
+         VALUES (?,?,?,?,?,?,?,?)`,
       )
       .run(
         body.email,
@@ -95,6 +143,7 @@ router.post(
         body.role,
         reseller_id,
         tenant_id,
+        plan_id,
         body.status ?? 'active',
       );
 
@@ -107,7 +156,7 @@ router.post(
     });
     res.status(201).json({
       data: db
-        .prepare('SELECT id,email,name,role,status,reseller_id,tenant_id FROM users WHERE id=?')
+        .prepare('SELECT id,email,name,role,status,reseller_id,tenant_id,plan_id FROM users WHERE id=?')
         .get(info.lastInsertRowid),
     });
   }),
@@ -131,12 +180,25 @@ router.patch(
       sets.push('role = ?');
       params.push(body.role);
     }
+
+    // Echoing the current plan back is not a subscription change -- the edit
+    // form submits the whole record, so only a different value is a change.
+    const requested = body.plan_id === undefined ? undefined : (body.plan_id ?? null);
+    if (requested !== undefined && requested !== (target.plan_id ?? null)) {
+      if (!target.tenant_id) throw new HttpError(400, 'Only a customer login can hold a subscription');
+      const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(target.tenant_id);
+      sets.push('plan_id = ?');
+      params.push(resolvePlan(req, { requested, tenant, current: target.plan_id }));
+    }
+
     if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
     params.push(target.id);
     db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 
     audit(req, { action: 'user.updated', entity: 'user', entityId: target.id, detail: body });
-    res.json({ data: db.prepare('SELECT id,email,name,role,status FROM users WHERE id=?').get(target.id) });
+    res.json({
+      data: db.prepare('SELECT id,email,name,role,status,plan_id FROM users WHERE id=?').get(target.id),
+    });
   }),
 );
 
@@ -159,9 +221,22 @@ router.delete(
   wrap(async (req, res) => {
     const target = assertManageable(req, req.params.id);
     if (target.id === req.user.id) throw new HttpError(400, 'You cannot delete your own account');
+
+    // Their extensions survive as unassigned lines rather than disappearing
+    // with them -- the phone on the desk still exists. ON DELETE SET NULL does
+    // this at the schema level; count them so the response says what happened.
+    const released = db
+      .prepare('SELECT count(*) AS n FROM extensions WHERE user_id = ?')
+      .get(target.id).n;
+
     db.prepare('DELETE FROM users WHERE id = ?').run(target.id);
-    audit(req, { action: 'user.deleted', entity: 'user', entityId: target.id, detail: { email: target.email } });
-    res.json({ ok: true });
+    audit(req, {
+      action: 'user.deleted',
+      entity: 'user',
+      entityId: target.id,
+      detail: { email: target.email, extensions_released: released },
+    });
+    res.json({ ok: true, extensions_released: released });
   }),
 );
 

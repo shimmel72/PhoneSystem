@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { db } from '../db/index.js';
 import { wrap } from '../lib/http.js';
 import { asterisk } from '../services/asterisk.js';
-import { usageSummary, monthStart, addMonths } from '../services/billing.js';
+import { usageSummary, resellerEarnings, monthStart, addMonths } from '../services/billing.js';
 
 export const router = Router();
 
@@ -36,15 +36,19 @@ async function platformDashboard() {
     )
     .get();
 
+  // Recurring revenue is the sum of what every subscribed person pays: a
+  // plan is per user, so seats -- not accounts -- are what move it.
   const mrr = db
     .prepare(
-      `SELECT coalesce(sum(p.monthly_price_cents
-                + p.extension_price_cents * (SELECT count(*) FROM extensions e WHERE e.tenant_id = t.id)
-                + p.did_price_cents       * (SELECT count(*) FROM dids d WHERE d.tenant_id = t.id)), 0) AS mrr_cents
-         FROM tenants t JOIN plans p ON p.id = t.plan_id
-        WHERE t.status = 'active'`,
+      `SELECT coalesce(sum(p.monthly_price_cents), 0)   AS mrr_cents,
+              coalesce(sum(p.wholesale_price_cents), 0) AS wholesale_cents,
+              count(*)                                  AS seats
+         FROM users u
+         JOIN plans p   ON p.id = u.plan_id
+         JOIN tenants t ON t.id = u.tenant_id
+        WHERE t.status = 'active' AND u.status = 'active'`,
     )
-    .get().mrr_cents;
+    .get();
 
   const revenue = db
     .prepare(
@@ -58,13 +62,20 @@ async function platformDashboard() {
 
   const byReseller = db
     .prepare(
-      `SELECT r.id, r.name, r.brand_color,
+      `SELECT r.id, r.name, r.brand_color, rp.name AS agreement_name, rp.model AS agreement_model,
               count(t.id) AS tenants,
               (SELECT count(*) FROM extensions e JOIN tenants t2 ON t2.id=e.tenant_id
                 WHERE t2.reseller_id = r.id) AS extensions,
+              -- Same active-only rule as mrr above, so the seat totals on this
+              -- page add up to the platform figure beside them.
+              (SELECT count(*) FROM users u JOIN tenants t2 ON t2.id=u.tenant_id
+                WHERE t2.reseller_id = r.id AND u.plan_id IS NOT NULL
+                  AND u.status='active' AND t2.status='active') AS seats,
               (SELECT coalesce(sum(i.total_cents),0) FROM invoices i
                 WHERE i.reseller_id = r.id AND i.status='paid') AS revenue_cents
-         FROM resellers r LEFT JOIN tenants t ON t.reseller_id = r.id
+         FROM resellers r
+         LEFT JOIN tenants t ON t.reseller_id = r.id
+         LEFT JOIN reseller_plans rp ON rp.id = r.reseller_plan_id
         GROUP BY r.id ORDER BY revenue_cents DESC`,
     )
     .all();
@@ -90,7 +101,10 @@ async function platformDashboard() {
   return {
     scope: 'platform',
     totals,
-    mrr_cents: mrr,
+    mrr_cents: mrr.mrr_cents,
+    // What the platform keeps of that after the resellers' share.
+    wholesale_cents: mrr.wholesale_cents,
+    seats: mrr.seats,
     revenue,
     resellers: byReseller,
     calls,
@@ -122,15 +136,9 @@ async function resellerDashboard(resellerId) {
     )
     .get({ id: resellerId });
 
-  const mrr = db
-    .prepare(
-      `SELECT coalesce(sum(p.monthly_price_cents
-                + p.extension_price_cents * (SELECT count(*) FROM extensions e WHERE e.tenant_id = t.id)
-                + p.did_price_cents       * (SELECT count(*) FROM dids d WHERE d.tenant_id = t.id)), 0) AS mrr_cents
-         FROM tenants t JOIN plans p ON p.id = t.plan_id
-        WHERE t.reseller_id = ? AND t.status = 'active'`,
-    )
-    .get(resellerId).mrr_cents;
+  // Retail, wholesale and what the reseller actually keeps, under whichever
+  // earning model they are on.
+  const earnings = resellerEarnings(resellerId);
 
   const outstanding = db
     .prepare(
@@ -141,7 +149,12 @@ async function resellerDashboard(resellerId) {
 
   const tenants = db
     .prepare(
-      `SELECT t.id, t.name, t.status, p.name AS plan_name,
+      `SELECT t.id, t.name, t.status, p.name AS default_plan_name,
+              (SELECT count(*) FROM users u WHERE u.tenant_id=t.id AND u.plan_id IS NOT NULL
+                 AND u.status='active') AS seats,
+              (SELECT coalesce(sum(p2.monthly_price_cents),0) FROM users u
+                 JOIN plans p2 ON p2.id=u.plan_id
+                WHERE u.tenant_id=t.id AND u.status='active') AS mrr_cents,
               (SELECT count(*) FROM extensions e WHERE e.tenant_id=t.id) AS extensions,
               (SELECT count(*) FROM cdrs c WHERE c.tenant_id=t.id
                  AND c.calldate >= date('now','-30 days')) AS calls_30d,
@@ -176,9 +189,10 @@ async function resellerDashboard(resellerId) {
     scope: 'reseller',
     reseller,
     totals,
-    mrr_cents: mrr,
-    // What the reseller keeps after the platform's wholesale cut.
-    margin_cents: Math.round((mrr * reseller.wholesale_discount_pct) / 100),
+    mrr_cents: earnings.mrr_cents,
+    // What the reseller keeps, and the agreement that decides it.
+    margin_cents: earnings.earnings_cents,
+    earnings,
     outstanding,
     tenants,
     calls,
@@ -190,7 +204,7 @@ async function resellerDashboard(resellerId) {
 async function customerDashboard(tenantId) {
   const tenant = db
     .prepare(
-      `SELECT t.*, p.name AS plan_name, p.included_minutes, p.monthly_price_cents,
+      `SELECT t.*, p.name AS default_plan_name, p.monthly_price_cents AS default_plan_price_cents,
               r.brand_name, r.brand_color, r.support_email, r.support_phone
          FROM tenants t LEFT JOIN plans p ON p.id=t.plan_id JOIN resellers r ON r.id=t.reseller_id
         WHERE t.id = ?`,

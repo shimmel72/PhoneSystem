@@ -12,6 +12,28 @@
 
 PRAGMA foreign_keys = ON;
 
+-- ---------------------------------------------------------- reseller plans
+-- How a reseller chooses to earn. A reseller picks one of these when they
+-- sign up, and it decides what the platform bills them and what they keep.
+-- This is the reseller's own commercial agreement -- not something a
+-- customer is ever on, and not the same thing as a `plans` row.
+--
+--   markup       they set retail freely; they keep retail - wholesale
+--   discount     they pay list price minus rate%, and keep the difference
+--   fixed_margin they keep a flat amount per subscribed user, any plan
+--   revshare     they keep rate% of what is actually collected
+CREATE TABLE IF NOT EXISTS reseller_plans (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  name        TEXT    NOT NULL,
+  model       TEXT    NOT NULL,  -- markup | discount | fixed_margin | revshare
+  description TEXT    NOT NULL DEFAULT '',
+  -- percent for discount/revshare, cents per user for fixed_margin,
+  -- ignored for markup
+  rate        REAL    NOT NULL DEFAULT 0,
+  status      TEXT    NOT NULL DEFAULT 'active',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
 -- ---------------------------------------------------------------- resellers
 CREATE TABLE IF NOT EXISTS resellers (
   id                    INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -21,25 +43,34 @@ CREATE TABLE IF NOT EXISTS resellers (
   brand_color           TEXT    NOT NULL DEFAULT '#4f46e5',
   support_email         TEXT    NOT NULL DEFAULT '',
   support_phone         TEXT    NOT NULL DEFAULT '',
-  -- what the reseller pays the platform, as a discount off list price
+  -- which earning model they are on
+  reseller_plan_id      INTEGER REFERENCES reseller_plans(id) ON DELETE SET NULL,
+  -- Fallback for a reseller with no reseller_plan_id yet: treated as a
+  -- `discount` agreement at this percentage. Every seeded reseller has a
+  -- plan, so this only covers rows predating reseller_plans.
   wholesale_discount_pct REAL   NOT NULL DEFAULT 30,
   status                TEXT    NOT NULL DEFAULT 'active',  -- active | suspended
   created_at            TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
 -- -------------------------------------------------------------------- plans
+-- A subscription one *user* holds -- not an account-wide package. It is
+-- all-inclusive: the monthly price covers that person, every line they hold
+-- and their calling. There is no minute allowance, no overage and no minute
+-- cap; minutes are never billed to a customer.
+--
 -- reseller_id NULL => platform-wide plan, offerable by any reseller.
 CREATE TABLE IF NOT EXISTS plans (
   id                    INTEGER PRIMARY KEY AUTOINCREMENT,
   reseller_id           INTEGER REFERENCES resellers(id) ON DELETE CASCADE,
   name                  TEXT    NOT NULL,
   description           TEXT    NOT NULL DEFAULT '',
-  monthly_price_cents   INTEGER NOT NULL DEFAULT 0,   -- base platform fee
-  extension_price_cents INTEGER NOT NULL DEFAULT 0,   -- per seat / month
-  did_price_cents       INTEGER NOT NULL DEFAULT 100, -- per number / month
-  included_minutes      INTEGER NOT NULL DEFAULT 0,   -- pooled outbound minutes
-  overage_cents_per_min INTEGER NOT NULL DEFAULT 2,
-  max_extensions        INTEGER NOT NULL DEFAULT 100,
+  -- what the end customer pays for one user, per month
+  monthly_price_cents   INTEGER NOT NULL DEFAULT 0,
+  -- what the reseller pays the platform for that user
+  wholesale_price_cents INTEGER NOT NULL DEFAULT 0,
+  -- how many lines one user on this plan may hold (desk phone + softphone...)
+  max_extensions        INTEGER NOT NULL DEFAULT 3,
   status                TEXT    NOT NULL DEFAULT 'active',
   created_at            TEXT    NOT NULL DEFAULT (datetime('now'))
 );
@@ -48,6 +79,8 @@ CREATE TABLE IF NOT EXISTS plans (
 CREATE TABLE IF NOT EXISTS tenants (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
   reseller_id     INTEGER NOT NULL REFERENCES resellers(id) ON DELETE CASCADE,
+  -- The account's *default* plan: what a newly added user is put on. The
+  -- subscription that gets billed lives on users.plan_id, one per person.
   plan_id         INTEGER REFERENCES plans(id) ON DELETE SET NULL,
   name            TEXT    NOT NULL,
   slug            TEXT    NOT NULL UNIQUE,
@@ -73,6 +106,9 @@ CREATE TABLE IF NOT EXISTS users (
   role          TEXT    NOT NULL,
   reseller_id   INTEGER REFERENCES resellers(id) ON DELETE CASCADE,
   tenant_id     INTEGER REFERENCES tenants(id)   ON DELETE CASCADE,
+  -- The subscription this person holds. NULL = a login that is not billed:
+  -- staff of the reseller or platform, or a customer login with no seat yet.
+  plan_id       INTEGER REFERENCES plans(id) ON DELETE SET NULL,
   status        TEXT    NOT NULL DEFAULT 'active',
   last_login_at TEXT,
   created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
@@ -84,6 +120,10 @@ CREATE INDEX IF NOT EXISTS idx_users_reseller ON users(reseller_id);
 CREATE TABLE IF NOT EXISTS extensions (
   id                 INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id          INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  -- Who this line belongs to. NULL = a shared line (lobby, conference room)
+  -- that no single person owns. One user may hold several extensions -- a
+  -- desk phone and a softphone are two lines, one person.
+  user_id            INTEGER REFERENCES users(id) ON DELETE SET NULL,
   number             TEXT    NOT NULL,
   display_name       TEXT    NOT NULL,
   email              TEXT    NOT NULL DEFAULT '',
@@ -104,6 +144,9 @@ CREATE TABLE IF NOT EXISTS extensions (
   UNIQUE (tenant_id, number)
 );
 CREATE INDEX IF NOT EXISTS idx_ext_tenant ON extensions(tenant_id);
+-- idx_ext_user (and idx_users_plan) are created in migrate() instead: on a
+-- database predating those columns, this file runs before the ALTER that
+-- adds them.
 
 -- --------------------------------------------------------------------- DIDs
 -- A number lives in a reseller's inventory; tenant_id NULL = unassigned.

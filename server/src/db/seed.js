@@ -36,7 +36,7 @@ if (FORCE) {
   const tables = [
     'audit_log', 'payments', 'payment_methods', 'invoice_items', 'invoices', 'cdrs',
     'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'dids', 'extensions',
-    'trunks', 'users', 'tenants', 'plans', 'resellers',
+    'trunks', 'users', 'tenants', 'plans', 'resellers', 'reseller_plans',
   ];
   db.exec('PRAGMA foreign_keys = OFF');
   for (const t of tables) db.exec(`DELETE FROM ${t}; DELETE FROM sqlite_sequence WHERE name='${t}';`);
@@ -69,12 +69,48 @@ const rateStmt = insert(
 );
 for (const [prefix, desc, price, inc] of RATES) rateStmt.run(platformDeck, prefix, desc, price, inc);
 
+// --------------------------------------------------- reseller agreements ---
+//
+// The catalogue a reseller picks from when they sign up: four different ways
+// to earn, not four price points. Flat margin is left unsubscribed on
+// purpose -- it is an option on the shelf, not one anybody took.
+
+const resellerPlanStmt = insert(
+  `INSERT INTO reseller_plans (name, model, description, rate) VALUES (?,?,?,?)`,
+);
+const agreements = {
+  discount: resellerPlanStmt.run(
+    'Wholesale Discount',
+    'discount',
+    'Buy every plan at 35% off list and keep the difference. Predictable, and the reseller sets no prices.',
+    35,
+  ).lastInsertRowid,
+  markup: resellerPlanStmt.run(
+    'Retail Markup',
+    'markup',
+    'Pay the plan wholesale and charge whatever you like. The whole spread is yours, and so is the pricing risk.',
+    0,
+  ).lastInsertRowid,
+  fixedMargin: resellerPlanStmt.run(
+    'Flat Margin',
+    'fixed_margin',
+    '$9.00 per subscribed user per month, whichever plan they are on. Simplest to forecast for a large seat count.',
+    900,
+  ).lastInsertRowid,
+  revshare: resellerPlanStmt.run(
+    'Revenue Share',
+    'revshare',
+    '20% of what is actually collected. Nothing is owed on an invoice the customer never paid.',
+    20,
+  ).lastInsertRowid,
+};
+
 // --------------------------------------------------------------- resellers ---
 
 const resellerStmt = insert(
   `INSERT INTO resellers (name, slug, brand_name, brand_color, support_email, support_phone,
-                          wholesale_discount_pct, status)
-   VALUES (?,?,?,?,?,?,?,?)`,
+                          reseller_plan_id, wholesale_discount_pct, status)
+   VALUES (?,?,?,?,?,?,?,?,?)`,
 );
 
 const resellers = [
@@ -85,6 +121,7 @@ const resellers = [
     color: '#0f766e',
     email: 'support@northwindvoice.com',
     phone: '+18005550142',
+    agreement: agreements.discount,
     discount: 35,
   },
   {
@@ -94,6 +131,8 @@ const resellers = [
     color: '#b45309',
     email: 'help@beacontel.com',
     phone: '+18005550188',
+    // Beacon prices its own book, so it earns the spread rather than a cut.
+    agreement: agreements.markup,
     discount: 28,
   },
   {
@@ -103,12 +142,14 @@ const resellers = [
     color: '#4f46e5',
     email: 'support@phonesystem.example',
     phone: '+18005550100',
+    agreement: agreements.revshare,
     discount: 0,
   },
 ];
 for (const r of resellers) {
-  r.id = resellerStmt.run(r.name, r.slug, r.brand, r.color, r.email, r.phone, r.discount, 'active')
-    .lastInsertRowid;
+  r.id = resellerStmt.run(
+    r.name, r.slug, r.brand, r.color, r.email, r.phone, r.agreement, r.discount, 'active',
+  ).lastInsertRowid;
   // Each reseller marks up the platform deck for their own customers.
   const deckId = insert(`INSERT INTO rate_decks (owner_type, owner_id, name) VALUES ('reseller', ?, ?)`)
     .run(r.id, `${r.brand} Retail Rates`).lastInsertRowid;
@@ -118,21 +159,29 @@ for (const r of resellers) {
 }
 
 // ------------------------------------------------------------------- plans ---
+//
+// One price per user per month, covering that person, their lines and their
+// calling. No minute allowance and no cap: minutes are a platform cost, not
+// a customer charge.
 
 const planStmt = insert(
-  `INSERT INTO plans (reseller_id, name, description, monthly_price_cents, extension_price_cents,
-                      did_price_cents, included_minutes, overage_cents_per_min, max_extensions)
-   VALUES (?,?,?,?,?,?,?,?,?)`,
+  `INSERT INTO plans (reseller_id, name, description, monthly_price_cents,
+                      wholesale_price_cents, max_extensions)
+   VALUES (?,?,?,?,?,?)`,
 );
 const plans = {
-  starter: planStmt.run(null, 'Starter', 'Small teams, pay-as-you-go minutes', 0, 1495, 100, 0, 3, 10)
-    .lastInsertRowid,
-  business: planStmt.run(null, 'Business', 'Unlimited US/CA calling per seat', 4900, 2495, 100, 5000, 2, 50)
-    .lastInsertRowid,
-  enterprise: planStmt.run(null, 'Enterprise', 'Contact center features and SLA', 19900, 3495, 75, 25000, 1, 500)
-    .lastInsertRowid,
-  northwindPro: planStmt.run(resellers[0].id, 'Northwind Pro', 'Northwind bundled seat', 9900, 2195, 100, 10000, 2, 100)
-    .lastInsertRowid,
+  starter: planStmt.run(
+    null, 'Starter', 'Two devices, unlimited US & Canada calling, voicemail to email', 1995, 1200, 2,
+  ).lastInsertRowid,
+  business: planStmt.run(
+    null, 'Business', 'Desk phone and softphone, unlimited calling, call recording', 2995, 1800, 3,
+  ).lastInsertRowid,
+  enterprise: planStmt.run(
+    null, 'Enterprise', 'Up to five devices, contact centre features, SLA', 4495, 2600, 5,
+  ).lastInsertRowid,
+  northwindPro: planStmt.run(
+    resellers[0].id, 'Northwind Pro', 'Northwind bundled seat, unlimited calling', 3495, 2100, 4,
+  ).lastInsertRowid,
 };
 
 // ------------------------------------------------------------------ trunks ---
@@ -168,8 +217,9 @@ const TENANTS = [
 ];
 
 const userStmt = insert(
-  `INSERT INTO users (email, name, password_hash, role, reseller_id, tenant_id, status, last_login_at)
-   VALUES (?,?,?,?,?,?,?, datetime('now', ?))`,
+  `INSERT INTO users (email, name, password_hash, role, reseller_id, tenant_id, plan_id,
+                      status, last_login_at)
+   VALUES (?,?,?,?,?,?,?,?, datetime('now', ?))`,
 );
 const extStmt = insert(
   `INSERT INTO extensions (tenant_id, number, display_name, email, sip_username, sip_password,
@@ -281,15 +331,66 @@ for (const t of TENANTS) {
     );
   }
 
-  // --- portal logins
-  userStmt.run(
+  // --- portal logins, each owning the line they answer
+  //
+  // Not every extension gets an owner: the leftovers stand in for shared
+  // lines (lobby, conference room) that no single person is responsible for.
+  const assign = db.prepare('UPDATE extensions SET user_id = ? WHERE id = ?');
+
+  const adminId = userStmt.run(
     `admin@${t.slug}.demo.com`, `${extensions[0].name}`, hash, 'customer_admin',
-    reseller.id, tenantId, 'active', `-${between(0, 5)} hours`,
-  );
-  userStmt.run(
+    reseller.id, tenantId, t.plan, 'active', `-${between(0, 5)} hours`,
+  ).lastInsertRowid;
+  assign.run(adminId, extensions[0].id);
+
+  const staffId = userStmt.run(
     `user@${t.slug}.demo.com`, `${extensions[1]?.name ?? 'Staff User'}`, hash, 'customer_user',
-    reseller.id, tenantId, 'active', `-${between(1, 20)} hours`,
-  );
+    reseller.id, tenantId, t.plan, 'active', `-${between(1, 20)} hours`,
+  ).lastInsertRowid;
+  if (extensions[1]) assign.run(staffId, extensions[1].id);
+
+  // A second line for the same person -- a desk phone and a softphone are two
+  // extensions, one user. The Users page should show both.
+  if (extensions[2]) assign.run(staffId, extensions[2].id);
+
+  // A few more colleagues, so the directory is not just two rows. Most are on
+  // the account's default plan; a couple sit on Starter, because a mixed bill
+  // is what a real account looks like and the invoice should show both lines.
+  for (let i = 3; i < Math.min(8, extensions.length); i++) {
+    const person = extensions[i];
+    const handle = person.name.toLowerCase().replace(/[^a-z]+/g, '.');
+    const id = userStmt.run(
+      `${handle}.${person.number}@${t.slug}.example`, person.name, hash, 'customer_user',
+      reseller.id, tenantId, rnd() < 0.3 ? plans.starter : t.plan,
+      rnd() < 0.1 ? 'disabled' : 'active', `-${between(1, 200)} hours`,
+    ).lastInsertRowid;
+    assign.run(id, person.id);
+  }
+
+  // Caller ID follows the holder, so an assigned line shows the name of the
+  // person who answers it -- including a second device for the same person.
+  db.prepare(
+    `UPDATE extensions
+        SET display_name = (SELECT u.name FROM users u WHERE u.id = extensions.user_id)
+      WHERE tenant_id = ? AND user_id IS NOT NULL`,
+  ).run(tenantId);
+  db.prepare(
+    `UPDATE extensions SET display_name = display_name || ' (softphone)'
+      WHERE tenant_id = ? AND id = ?`,
+  ).run(tenantId, extensions[2]?.id ?? -1);
+
+  // Lines nobody owns are shared handsets, not people.
+  const SHARED = ['Conference Room', 'Front Desk', 'Break Room', 'Warehouse',
+    'Loading Dock', 'Reception', 'Boardroom', 'Kitchen', 'Workshop', 'Stockroom'];
+  const orphans = db
+    .prepare('SELECT id FROM extensions WHERE tenant_id = ? AND user_id IS NULL ORDER BY number')
+    .all(tenantId);
+  const rename = db.prepare('UPDATE extensions SET display_name = ?, email = ? WHERE id = ?');
+  orphans.forEach((row, i) => {
+    const label = SHARED[i % SHARED.length];
+    const suffix = i >= SHARED.length ? ` ${Math.floor(i / SHARED.length) + 1}` : '';
+    rename.run(`${label}${suffix}`, '', row.id);
+  });
 
   tenants.push({ ...t, id: tenantId, resellerId: reseller.id, extensions, mainNumber });
 }
@@ -304,9 +405,11 @@ for (const r of resellers.slice(0, 2)) {
 
 // ------------------------------------------------------------ admin logins ---
 
-userStmt.run('super@platform.demo.com', 'Alex Rivera', hash, 'super_admin', null, null, 'active', '-2 hours');
-userStmt.run('admin@northwind.demo.com', 'Jamie Chen', hash, 'reseller_admin', resellers[0].id, null, 'active', '-6 hours');
-userStmt.run('admin@beacon.demo.com', 'Priya Raman', hash, 'reseller_admin', resellers[1].id, null, 'active', '-1 days');
+// Staff of the platform and of a reseller hold no subscription -- they are
+// logins, not seats, and nothing is billed for them.
+userStmt.run('super@platform.demo.com', 'Alex Rivera', hash, 'super_admin', null, null, null, 'active', '-2 hours');
+userStmt.run('admin@northwind.demo.com', 'Jamie Chen', hash, 'reseller_admin', resellers[0].id, null, null, 'active', '-6 hours');
+userStmt.run('admin@beacon.demo.com', 'Priya Raman', hash, 'reseller_admin', resellers[1].id, null, null, 'active', '-1 days');
 
 // -------------------------------------------------------------------- CDRs ---
 

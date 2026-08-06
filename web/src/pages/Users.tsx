@@ -4,11 +4,20 @@ import { api } from '../lib/api';
 import { useAuth, ROLE_LABEL, type Role } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
 import { del, patch, post, useAction } from '../lib/hooks';
-import { relative } from '../lib/format';
+import { money, relative } from '../lib/format';
 import {
   Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, StatusDot, statusTone,
 } from '../components/ui';
+
+type UserExtension = {
+  id: number;
+  number: string;
+  display_name: string;
+  status: string;
+  dnd: number;
+  call_forward: string;
+};
 
 type PortalUser = {
   id: number;
@@ -20,7 +29,13 @@ type PortalUser = {
   tenant_name: string | null;
   reseller_name: string | null;
   last_login_at: string | null;
+  plan_id: number | null;
+  plan_name: string | null;
+  monthly_price_cents: number | null;
+  extensions: UserExtension[];
 };
+
+type Plan = { id: number; name: string; monthly_price_cents: number; max_extensions: number };
 
 const RANK: Record<string, number> = { customer_user: 1, customer_admin: 2, reseller_admin: 3, super_admin: 4 };
 
@@ -56,6 +71,47 @@ export function Users() {
       ),
     },
     { key: 'role', header: 'Access', render: (u) => <Badge tone={u.role.startsWith('super') ? 'info' : 'neutral'}>{ROLE_LABEL[u.role]}</Badge> },
+    {
+      key: 'extensions',
+      header: 'Extensions',
+      render: (u) =>
+        u.extensions.length ? (
+          <div className="flex flex-wrap gap-1">
+            {u.extensions.map((e) => (
+              <span
+                key={e.id}
+                title={`${e.display_name}${e.dnd ? ' — do not disturb' : ''}${e.call_forward ? ` — forwards to ${e.call_forward}` : ''}`}
+                className="tnum inline-flex items-center gap-1 rounded-md bg-slate-100 px-1.5 py-0.5 text-xs dark:bg-neutral-800"
+              >
+                {e.number}
+                {e.dnd ? <span className="text-amber-600 dark:text-amber-400">DND</span> : null}
+                {e.call_forward ? <span className="text-indigo-600 dark:text-indigo-400">↪</span> : null}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <span className="text-xs text-slate-400 dark:text-neutral-500">no line</span>
+        ),
+    },
+    {
+      key: 'plan',
+      header: 'Subscription',
+      // The plan is per person now, so this column is what the account is
+      // actually billed for -- one row per payer.
+      render: (u) =>
+        u.plan_name ? (
+          <div>
+            <p className="text-xs font-medium text-slate-800 dark:text-neutral-200">{u.plan_name}</p>
+            <p className="tnum text-xs text-slate-500 dark:text-neutral-400">
+              {money(u.monthly_price_cents)}/mo · unlimited calling
+            </p>
+          </div>
+        ) : (
+          <span className="text-xs text-slate-400 dark:text-neutral-500">
+            {u.tenant_id ? 'no plan' : 'not billed'}
+          </span>
+        ),
+    },
     ...(!isCustomer
       ? [{ key: 'scope', header: 'Scope', render: (u: PortalUser) => <span className="text-xs">{u.tenant_name ?? u.reseller_name ?? 'Platform'}</span> } as Column<PortalUser>]
       : []),
@@ -89,12 +145,12 @@ export function Users() {
   return (
     <>
       <PageHeader
-        title="Portal users"
+        title="Users"
         subtitle={
           isSuper
-            ? 'Every login on the platform'
+            ? 'Every login on the platform, and the extensions each one holds'
             : isCustomer
-              ? 'People who can sign in to your account'
+              ? 'People on your account and the extensions they answer'
               : 'Your staff logins and your customers’ administrators'
         }
         actions={canEdit && <Button variant="primary" onClick={() => setCreating(true)}>Invite user</Button>}
@@ -128,16 +184,33 @@ function UserModal({ target, tenants, onClose }: { target: PortalUser | null; te
       password: '',
       role: isCustomer ? 'customer_user' : 'customer_admin',
       tenant_id: '',
+      plan_id: '',
       status: 'active',
     },
   );
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
 
+  const { data: plans = [] } = useQuery({ queryKey: ['plans'], queryFn: () => api<Plan[]>('/billing/plans') });
+
+  // A plain user is not allowed to change a subscription, so their own edit
+  // form must not send one -- see the reassignment rule on extensions.
+  const canSubscribe = user!.role !== 'customer_user';
+
   const save = useAction({
     request: (body: any) =>
       target
-        ? patch(`/users/${target.id}`, { name: body.name, email: body.email, role: body.role, status: body.status })
-        : post('/users', { ...body, tenant_id: body.tenant_id || undefined }),
+        ? patch(`/users/${target.id}`, {
+            name: body.name,
+            email: body.email,
+            role: body.role,
+            status: body.status,
+            ...(canSubscribe ? { plan_id: body.plan_id === '' ? null : Number(body.plan_id) } : {}),
+          })
+        : post('/users', {
+            ...body,
+            tenant_id: body.tenant_id || undefined,
+            plan_id: body.plan_id === '' ? undefined : Number(body.plan_id),
+          }),
     invalidate: [['users']],
     success: target ? 'User updated' : 'User invited',
     onDone: onClose,
@@ -200,6 +273,24 @@ function UserModal({ target, tenants, onClose }: { target: PortalUser | null; te
                 {tenants.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
+          {canSubscribe && form.role.startsWith('customer') && (
+            <Field
+              label="Subscription"
+              className="sm:col-span-2"
+              hint="Billed monthly to the account. Every plan includes unlimited calling."
+            >
+              <Select value={form.plan_id ?? ''} onChange={(e) => set({ plan_id: e.target.value })}>
+                <option value="">
+                  {target ? 'No plan — not billed' : 'Use the account’s default plan'}
+                </option>
+                {plans.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} — {money(p.monthly_price_cents)}/mo, up to {p.max_extensions} lines
                   </option>
                 ))}
               </Select>

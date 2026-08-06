@@ -307,7 +307,7 @@
           </button>
           <figcaption>
             <h4>Resellers</h4>
-            <p>Each partner’s customer count, seats sold, wholesale discount and collected revenue. Deleting a reseller is refused while they still have customers.</p>
+            <p>Each partner’s customer count, subscribed users, the agreement they earn under and what they have collected. Deleting a reseller is refused while they still have customers.</p>
           </figcaption>
         </figure>
         <figure class="shot" data-key="platform">
@@ -365,7 +365,7 @@
           <p class="lede">The same application, narrowed to the accounts this partner sold. Northwind cannot see Beacon’s customers, their numbers, their calls or their invoices — and the API returns 404 rather than 403, so it never even confirms those accounts exist.</p>
           <ul class="scope">
             <li>4 customer accounts</li>
-            <li>90 seats sold</li>
+            <li>26 subscribed users</li>
             <li>19 numbers, 6 spare</li>
             <li>Own branding + own plans</li>
           </ul>
@@ -378,7 +378,7 @@
           </button>
           <figcaption>
             <h4>Reseller overview</h4>
-            <p>Their book only. Monthly recurring revenue with the margin the wholesale discount leaves them, and customers ranked by usage.</p>
+            <p>Their book only. Monthly recurring revenue with what their own earning agreement leaves them, and customers ranked by usage.</p>
           </figcaption>
         </figure>
         <figure class="shot" data-key="reseller">
@@ -387,7 +387,7 @@
           </button>
           <figcaption>
             <h4>Their customers</h4>
-            <p>Create an account, assign a plan, set a concurrent-call cap, and create the customer’s first administrator in the same step.</p>
+            <p>Create an account, pick the plan new users default onto, set a concurrent-call cap, and create the customer’s first administrator in the same step.</p>
           </figcaption>
         </figure>
         <figure class="shot" data-key="reseller">
@@ -400,12 +400,12 @@
           </figcaption>
         </figure>
         <figure class="shot" data-key="reseller">
-          <button class="shot-frame" type="button" data-title="Plans">
-            <img src="screenshots/12-reseller-plans.png" alt="Plans" loading="lazy" />
+          <button class="shot-frame" type="button" data-title="Plans and how they earn">
+            <img src="screenshots/12-reseller-plans.png" alt="Plans and how they earn" loading="lazy" />
           </button>
           <figcaption>
-            <h4>Plans</h4>
-            <p>Platform plans they may resell as-is, plus their own packages. The card marks which is which — a reseller can price their own, not the platform’s.</p>
+            <h4>Plans and how they earn</h4>
+            <p>Two different things on one page. Above: the per-user subscriptions they sell — platform plans they may resell as-is, plus their own, each one all-inclusive with no minute cap. Below: the agreement deciding what they keep — a discount off list, a markup they set, a flat margin per user, or a share of what is collected.</p>
           </figcaption>
         </figure>
         </div>
@@ -467,7 +467,7 @@
           </button>
           <figcaption>
             <h4>Billing</h4>
-            <p>Usage against the plan allowance, statements, and paying the overdue one with the card on file.</p>
+            <p>What the bill is made of — one line per plan, priced by how many people hold it — plus statements, and paying the overdue one with the card on file. Minutes are shown but never charged.</p>
           </figcaption>
         </figure>
         <figure class="shot" data-key="customer">
@@ -546,6 +546,11 @@ tenantFilter(column) {
           <h3>Money in integers</h3>
           <p>Cents for balances, millicents per minute for call rates, so sub-cent pricing survives the
              arithmetic and rounds exactly once — on the invoice.</p>
+        </div>
+        <div>
+          <h3>A plan belongs to a person</h3>
+          <p>Each user holds one all-inclusive subscription; the account's bill is the sum of them. No
+             minute allowance, no overage, no cap — a usage line never reaches an invoice.</p>
         </div>
         <div>
           <h3>Nobody promotes themselves</h3>

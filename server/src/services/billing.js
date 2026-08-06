@@ -4,16 +4,44 @@ import { HttpError } from '../lib/http.js';
 const TAX_RATE = Number(process.env.TAX_RATE ?? 0.07); // demo: flat telecom tax
 
 /**
+ * The subscriptions an account is paying for: one row per plan, with the
+ * number of users on it. This -- not the account, not the extension count --
+ * is what the bill is made of.
+ *
+ * Retail only. What the reseller pays the platform for those seats is their
+ * business, and this feeds a screen the customer reads.
+ */
+export function subscriptions(tenantId) {
+  return db
+    .prepare(
+      `SELECT p.id           AS plan_id,
+              p.name         AS plan_name,
+              p.monthly_price_cents,
+              count(*)       AS seats
+         FROM users u
+         JOIN plans p ON p.id = u.plan_id
+        WHERE u.tenant_id = ? AND u.status = 'active'
+        GROUP BY p.id
+        ORDER BY p.monthly_price_cents DESC, p.name`,
+    )
+    .all(tenantId);
+}
+
+/**
  * Usage + subscription rollup for a billing period. This is what the
  * customer portal shows as "current usage" and what an invoice is built
  * from, so both views always agree.
+ *
+ * Minutes appear here because customers want to see them, not because they
+ * are charged: a plan is all-inclusive, with no allowance and no cap. The
+ * cost of carrying those minutes is a platform cost, reported for margin --
+ * it never reaches a customer's invoice.
  */
 export function usageSummary(tenantId, periodStart, periodEnd) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
   if (!tenant) throw new HttpError(404, 'Tenant not found');
-  const plan = tenant.plan_id
-    ? db.prepare('SELECT * FROM plans WHERE id = ?').get(tenant.plan_id)
-    : null;
+
+  const plans = subscriptions(tenantId);
 
   const calls = db
     .prepare(
@@ -35,36 +63,34 @@ export function usageSummary(tenantId, periodStart, periodEnd) {
     .prepare(`SELECT count(*) AS n FROM dids WHERE tenant_id = ? AND status='active'`)
     .get(tenantId).n;
 
-  const includedMinutes = plan?.included_minutes ?? 0;
-  const usedMinutes = Math.ceil(calls.outbound_sec / 60);
-  const overageMinutes = Math.max(0, usedMinutes - includedMinutes);
+  const seats = plans.reduce((n, p) => n + p.seats, 0);
+  const subtotal = subscriptionTotal(plans);
 
   return {
     tenant_id: tenantId,
     period_start: periodStart,
     period_end: periodEnd,
-    plan,
+    plans,
+    seats,
     calls: calls.calls,
     billsec: calls.billsec,
     inbound_minutes: Math.ceil(calls.inbound_sec / 60),
-    outbound_minutes: usedMinutes,
-    included_minutes: includedMinutes,
-    overage_minutes: overageMinutes,
+    outbound_minutes: Math.ceil(calls.outbound_sec / 60),
+    // Every plan includes calling outright; nothing here is metered.
+    unlimited_minutes: true,
     extensions,
     dids,
-    usage_cost_cents: Math.round(calls.cost_cents),
-    estimated_total_cents: estimateTotal({ plan, extensions, dids, overageMinutes }),
+    subscription_cents: subtotal,
+    // What those minutes cost the platform to carry. Margin reporting only --
+    // this is never billed on.
+    carrier_cost_cents: Math.round(calls.cost_cents),
+    tax_cents: Math.round(subtotal * TAX_RATE),
+    estimated_total_cents: subtotal + Math.round(subtotal * TAX_RATE),
   };
 }
 
-function estimateTotal({ plan, extensions, dids, overageMinutes }) {
-  if (!plan) return 0;
-  const subtotal =
-    plan.monthly_price_cents +
-    plan.extension_price_cents * extensions +
-    plan.did_price_cents * dids +
-    plan.overage_cents_per_min * overageMinutes;
-  return Math.round(subtotal * (1 + TAX_RATE));
+function subscriptionTotal(plans) {
+  return plans.reduce((t, p) => t + p.seats * p.monthly_price_cents, 0);
 }
 
 /** First day of the month containing `date`, as YYYY-MM-DD. */
@@ -80,8 +106,11 @@ export function addMonths(isoDate, n) {
 }
 
 /**
- * Builds an invoice for one tenant + period: recurring plan lines, per-seat,
- * per-DID, then metered overage. Idempotent per (tenant, period).
+ * Builds an invoice for one tenant + period: one recurring line per plan the
+ * account's users are on, and nothing else. No per-extension line, no DID
+ * line, no minutes -- the subscription covers all of it.
+ *
+ * Idempotent per (tenant, period).
  */
 export function generateInvoice(tenantId, periodStart, { status = 'open' } = {}) {
   const periodEnd = addMonths(periodStart, 1);
@@ -93,51 +122,17 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
     .get(tenantId, periodStart);
   if (existing) return existing;
 
-  const s = usageSummary(tenantId, periodStart, periodEnd);
-  const plan = s.plan;
-  if (!plan) throw new HttpError(400, `${tenant.name} has no plan assigned`);
+  const plans = subscriptions(tenantId);
+  if (!plans.length) throw new HttpError(400, `Nobody at ${tenant.name} is on a plan`);
 
-  const items = [];
-  if (plan.monthly_price_cents) {
-    items.push({
+  const items = plans
+    .filter((p) => p.monthly_price_cents)
+    .map((p) => ({
       kind: 'recurring',
-      description: `${plan.name} plan - monthly service`,
-      quantity: 1,
-      unit_cents: plan.monthly_price_cents,
-    });
-  }
-  if (s.extensions && plan.extension_price_cents) {
-    items.push({
-      kind: 'recurring',
-      description: 'User extensions',
-      quantity: s.extensions,
-      unit_cents: plan.extension_price_cents,
-    });
-  }
-  if (s.dids && plan.did_price_cents) {
-    items.push({
-      kind: 'recurring',
-      description: 'Phone numbers (DID)',
-      quantity: s.dids,
-      unit_cents: plan.did_price_cents,
-    });
-  }
-  if (s.overage_minutes) {
-    items.push({
-      kind: 'usage',
-      description: `Outbound minutes over ${plan.included_minutes} included`,
-      quantity: s.overage_minutes,
-      unit_cents: plan.overage_cents_per_min,
-    });
-  }
-  if (s.usage_cost_cents && !plan.included_minutes) {
-    items.push({
-      kind: 'usage',
-      description: 'Metered outbound calling',
-      quantity: 1,
-      unit_cents: s.usage_cost_cents,
-    });
-  }
+      description: `${p.plan_name} - ${p.seats} user${p.seats === 1 ? '' : 's'}, all inclusive`,
+      quantity: p.seats,
+      unit_cents: p.monthly_price_cents,
+    }));
 
   const subtotal = Math.round(items.reduce((t, i) => t + i.quantity * i.unit_cents, 0));
   const tax = Math.round(subtotal * TAX_RATE);
@@ -181,6 +176,97 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
 
   const id = create();
   return db.prepare('SELECT * FROM invoices WHERE id = ?').get(id);
+}
+
+// ------------------------------------------------------------ reseller pay --
+
+/**
+ * The reseller's own commercial terms, from their reseller_plan. A reseller
+ * with none yet is read as the discount agreement their old
+ * wholesale_discount_pct described, so nobody's earnings drop to zero on
+ * upgrade.
+ */
+export function resellerAgreement(reseller) {
+  if (reseller.reseller_plan_id) {
+    const plan = db
+      .prepare('SELECT * FROM reseller_plans WHERE id = ?')
+      .get(reseller.reseller_plan_id);
+    if (plan) return plan;
+  }
+  return {
+    id: null,
+    name: 'Wholesale discount',
+    model: 'discount',
+    description: 'Legacy terms carried over from wholesale_discount_pct',
+    rate: reseller.wholesale_discount_pct,
+  };
+}
+
+/**
+ * What a reseller bills and what they keep this month, under whichever
+ * earning model they chose.
+ *
+ *   markup       retail is theirs to set; they keep retail - wholesale
+ *   discount     they pay list minus rate%, so they keep rate% of retail
+ *   fixed_margin a flat rate cents per subscribed user
+ *   revshare     rate% of what was actually collected, not merely billed
+ *
+ * Retail and wholesale both come from the plans their customers' users are
+ * on, so this moves with subscriptions rather than with account count.
+ */
+export function resellerEarnings(resellerId) {
+  const reseller = db.prepare('SELECT * FROM resellers WHERE id = ?').get(resellerId);
+  if (!reseller) throw new HttpError(404, 'Reseller not found');
+  const agreement = resellerAgreement(reseller);
+
+  const book = db
+    .prepare(
+      `SELECT coalesce(sum(p.monthly_price_cents), 0)   AS retail_cents,
+              coalesce(sum(p.wholesale_price_cents), 0) AS wholesale_cents,
+              count(*)                                  AS seats
+         FROM users u
+         JOIN plans p   ON p.id = u.plan_id
+         JOIN tenants t ON t.id = u.tenant_id
+        WHERE t.reseller_id = ? AND t.status = 'active' AND u.status = 'active'`,
+    )
+    .get(resellerId);
+
+  const collected = db
+    .prepare(
+      `SELECT coalesce(sum(pay.amount_cents), 0) AS cents
+         FROM payments pay
+         JOIN tenants t ON t.id = pay.tenant_id
+        WHERE t.reseller_id = ? AND pay.status = 'succeeded'
+          AND date(pay.created_at) >= date(?)`,
+    )
+    .get(resellerId, monthStart()).cents;
+
+  let earnings;
+  switch (agreement.model) {
+    case 'markup':
+      earnings = book.retail_cents - book.wholesale_cents;
+      break;
+    case 'fixed_margin':
+      earnings = agreement.rate * book.seats;
+      break;
+    case 'revshare':
+      earnings = (collected * agreement.rate) / 100;
+      break;
+    case 'discount':
+    default:
+      earnings = (book.retail_cents * agreement.rate) / 100;
+  }
+
+  return {
+    agreement,
+    seats: book.seats,
+    mrr_cents: book.retail_cents,
+    wholesale_cents: book.wholesale_cents,
+    collected_cents: collected,
+    // Never negative: a reseller who prices below wholesale eats the
+    // difference, but the dashboard shouldn't report it as income.
+    earnings_cents: Math.max(0, Math.round(earnings)),
+  };
 }
 
 /** Applies a payment and flips the invoice to paid when fully covered. */

@@ -38,8 +38,12 @@ function PlatformView({ d }: { d: any }) {
         </span>
       ),
     },
+    {
+      key: 'agreement', header: 'Earns by',
+      render: (r) => <span className="text-xs">{r.agreement_name ?? 'Legacy discount'}</span>,
+    },
     { key: 'tenants', header: 'Customers', align: 'right', render: (r) => <span className="tnum">{r.tenants}</span> },
-    { key: 'ext', header: 'Seats', align: 'right', render: (r) => <span className="tnum">{number(r.extensions)}</span> },
+    { key: 'seats', header: 'Subscribers', align: 'right', render: (r) => <span className="tnum">{number(r.seats)}</span> },
     {
       key: 'rev', header: 'Collected', align: 'right',
       render: (r) => <span className="tnum font-medium">{money(r.revenue_cents)}</span>,
@@ -60,7 +64,11 @@ function PlatformView({ d }: { d: any }) {
       />
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatTile label="Monthly recurring" value={moneyShort(d.mrr_cents)} sub={`${d.totals.active_tenants} active accounts`} />
+        <StatTile
+          label="Monthly recurring"
+          value={moneyShort(d.mrr_cents)}
+          sub={`${number(d.seats)} subscribed users across ${d.totals.active_tenants} accounts`}
+        />
         <StatTile label="Resellers" value={number(d.totals.resellers)} sub={`${number(d.totals.tenants)} customers total`} />
         <StatTile label="Extensions" value={number(d.totals.extensions)} sub={`${number(d.totals.users)} portal logins`} />
         <StatTile
@@ -133,9 +141,13 @@ function ResellerView({ d }: { d: any }) {
       <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatTile label="Customers" value={number(d.totals.tenants)}
           sub={`${d.totals.active_tenants} active · ${d.totals.trials} trial · ${d.totals.suspended} suspended`} />
-        <StatTile label="Monthly recurring" value={moneyShort(d.mrr_cents)} sub={`Your margin ≈ ${moneyShort(d.margin_cents)}`} />
-        <StatTile label="Seats sold" value={number(d.totals.extensions)}
-          sub={`${number(d.totals.dids)} numbers · ${d.totals.spare_dids} spare`} />
+        <StatTile
+          label="Monthly recurring"
+          value={moneyShort(d.mrr_cents)}
+          sub={`You keep ≈ ${moneyShort(d.margin_cents)} · ${d.earnings.agreement.name}`}
+        />
+        <StatTile label="Subscribed users" value={number(d.earnings.seats)}
+          sub={`${number(d.totals.extensions)} lines · ${number(d.totals.dids)} numbers`} />
         <StatTile
           label="Outstanding"
           value={moneyShort(d.outstanding.cents)}
@@ -178,8 +190,12 @@ function ResellerView({ d }: { d: any }) {
           columns={[
             { key: 'name', header: 'Account', render: (t) => <span className="font-medium text-slate-900 dark:text-neutral-100">{t.name}</span> },
             { key: 'status', header: 'Status', render: (t) => <Badge tone={statusTone(t.status)}><StatusDot tone={statusTone(t.status)} />{t.status}</Badge> },
-            { key: 'plan', header: 'Plan', render: (t) => t.plan_name ?? '--' },
-            { key: 'ext', header: 'Seats', align: 'right', render: (t) => <span className="tnum">{t.extensions}</span> },
+            { key: 'plan', header: 'Default plan', render: (t) => t.default_plan_name ?? '--' },
+            {
+              key: 'seats', header: 'Subscribers', align: 'right',
+              render: (t) => <span className="tnum">{number(t.seats)}</span>,
+            },
+            { key: 'mrr', header: 'MRR', align: 'right', render: (t) => <span className="tnum">{money(t.mrr_cents)}</span> },
             { key: 'calls', header: 'Calls 30d', align: 'right', render: (t) => <span className="tnum">{number(t.calls_30d)}</span> },
             { key: 'min', header: 'Minutes', align: 'right', render: (t) => <span className="tnum">{number(t.minutes_30d)}</span> },
             {
@@ -209,7 +225,7 @@ function CustomerView({ d }: { d: any }) {
     <>
       <PageHeader
         title={`Welcome back, ${user?.name.split(' ')[0]}`}
-        subtitle={`${d.tenant.name} · ${d.tenant.plan_name ?? 'no plan'} · support ${d.tenant.support_phone || d.tenant.support_email}`}
+        subtitle={`${d.tenant.name} · ${number(u.seats)} subscribed users · support ${d.tenant.support_phone || d.tenant.support_email}`}
       />
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -242,29 +258,27 @@ function CustomerView({ d }: { d: any }) {
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-900 dark:text-neutral-100">Current billing period</h3>
           <div className="mt-4 space-y-4">
-            <Meter
-              label="Included minutes"
-              value={u.outbound_minutes}
-              max={u.included_minutes}
-              formatValue={(n) => `${number(n)} min`}
-              caption={
-                u.included_minutes === 0
-                  ? 'Pay-as-you-go plan -- every minute is metered'
-                  : u.overage_minutes
-                    ? `${number(u.overage_minutes)} minutes over the allowance`
-                    : 'Within your allowance'
-              }
-            />
-            <Meter label="Extensions" value={u.extensions} max={u.plan?.max_extensions ?? u.extensions}
-              formatValue={(n) => `${n} seats`} />
-            <dl className="space-y-1.5 border-t border-slate-200 pt-3 text-sm dark:border-neutral-800">
-              <div className="flex justify-between">
-                <dt className="text-slate-500 dark:text-neutral-400">Plan</dt>
-                <dd className="font-medium">{u.plan?.name ?? '--'}</dd>
+            {/* Nothing to meter: plans are all-inclusive, so this is a list
+                of who is subscribed to what. */}
+            <dl className="space-y-1.5 text-sm">
+              {u.plans.map((p: any) => (
+                <div key={p.plan_id} className="flex justify-between gap-2">
+                  <dt className="text-slate-500 dark:text-neutral-400">
+                    {p.plan_name} × {p.seats}
+                  </dt>
+                  <dd className="tnum">{money(p.seats * p.monthly_price_cents)}</dd>
+                </div>
+              ))}
+              {!u.plans.length && (
+                <p className="text-xs text-slate-500 dark:text-neutral-400">Nobody is subscribed yet.</p>
+              )}
+              <div className="flex justify-between border-t border-slate-200 pt-1.5 dark:border-neutral-800">
+                <dt className="text-slate-500 dark:text-neutral-400">Calling</dt>
+                <dd className="font-medium">Unlimited</dd>
               </div>
               <div className="flex justify-between">
-                <dt className="text-slate-500 dark:text-neutral-400">Metered calling</dt>
-                <dd className="tnum">{money(u.usage_cost_cents)}</dd>
+                <dt className="text-slate-500 dark:text-neutral-400">Tax</dt>
+                <dd className="tnum">{money(u.tax_cents)}</dd>
               </div>
               <div className="flex justify-between border-t border-slate-200 pt-1.5 dark:border-neutral-800">
                 <dt className="font-medium">Estimated total</dt>

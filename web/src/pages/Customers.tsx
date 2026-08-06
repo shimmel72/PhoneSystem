@@ -18,10 +18,12 @@ type Tenant = {
   reseller_id: number;
   reseller_name: string;
   plan_id: number | null;
-  plan_name: string | null;
+  default_plan_name: string | null;
   extension_count: number;
   did_count: number;
   user_count: number;
+  subscribed_users: number;
+  mrr_cents: number;
   balance_due_cents: number;
   billing_email: string;
   phone: string;
@@ -68,10 +70,22 @@ export function Customers() {
         </Badge>
       ),
     },
-    { key: 'plan', header: 'Plan', render: (t) => t.plan_name ?? <span className="text-xs text-amber-600">no plan</span> },
-    { key: 'ext', header: 'Seats', align: 'right', render: (t) => <span className="tnum">{t.extension_count}</span> },
+    {
+      key: 'plan', header: 'Default plan',
+      render: (t) => t.default_plan_name ?? <span className="text-xs text-slate-400">none set</span>,
+    },
+    {
+      key: 'subs', header: 'Subscribers', align: 'right',
+      render: (t) =>
+        t.subscribed_users ? (
+          <span className="tnum">{t.subscribed_users}</span>
+        ) : (
+          <span className="text-xs text-amber-600 dark:text-amber-400">nobody</span>
+        ),
+    },
+    { key: 'mrr', header: 'MRR', align: 'right', render: (t) => <span className="tnum">{money(t.mrr_cents)}</span> },
+    { key: 'ext', header: 'Lines', align: 'right', render: (t) => <span className="tnum">{t.extension_count}</span> },
     { key: 'did', header: 'Numbers', align: 'right', render: (t) => <span className="tnum">{t.did_count}</span> },
-    { key: 'users', header: 'Logins', align: 'right', render: (t) => <span className="tnum">{t.user_count}</span> },
     {
       key: 'due',
       header: 'Balance',
@@ -125,7 +139,7 @@ export function Customers() {
         {[
           { label: 'Accounts', value: number(tenants.length) },
           { label: 'Active', value: number(tenants.filter((t) => t.status === 'active').length) },
-          { label: 'Seats sold', value: number(tenants.reduce((s, t) => s + t.extension_count, 0)) },
+          { label: 'Subscribed users', value: number(tenants.reduce((s, t) => s + (t.subscribed_users ?? 0), 0)) },
           {
             label: 'Owed to you',
             value: money(tenants.reduce((s, t) => s + (t.balance_due_cents ?? 0), 0)),
@@ -235,12 +249,12 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
               </Select>
             </Field>
           )}
-          <Field label="Plan">
+          <Field label="Default plan" hint="What a newly added user is subscribed to. Each user is billed individually.">
             <Select value={form.plan_id ?? ''} onChange={(e) => set({ plan_id: e.target.value ? Number(e.target.value) : null })}>
-              <option value="">No plan</option>
+              <option value="">No default</option>
               {plans.map((p: any) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} — {money(p.monthly_price_cents)}/mo + {money(p.extension_price_cents)}/seat
+                  {p.name} — {money(p.monthly_price_cents)}/user/mo
                 </option>
               ))}
             </Select>

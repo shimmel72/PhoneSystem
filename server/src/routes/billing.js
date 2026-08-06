@@ -4,37 +4,62 @@ import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
-import { generateInvoice, payInvoice, usageSummary, monthStart, addMonths } from '../services/billing.js';
+import {
+  generateInvoice,
+  payInvoice,
+  usageSummary,
+  resellerEarnings,
+  monthStart,
+  addMonths,
+} from '../services/billing.js';
 import { requireCustomerAdmin } from './extensions.js';
 
 export const router = Router();
 
 // ------------------------------------------------------------------ plans ---
 
-/** Plans a caller may sell or be on: platform plans + their reseller's. */
+/**
+ * Subscription plans a caller may sell or be on: platform plans + their
+ * reseller's. `user_count` is how many people hold the plan -- a plan is a
+ * per-person subscription, so that is the number that matters.
+ */
 router.get(
   '/plans',
   wrap(async (req, res) => {
     const s = req.scope;
     let where = '1=1';
     const params = [];
+    // How many people are on the plan -- counted over the caller's own book,
+    // never platform-wide. A customer learning how many seats every other
+    // account runs is a cross-tenant read by another name.
+    let subscribers = 'SELECT count(*) FROM users u WHERE u.plan_id = p.id';
+    const countParams = [];
     if (s.isReseller) {
-      where = 'p.reseller_id IS NULL OR p.reseller_id = ?';
+      where = '(p.reseller_id IS NULL OR p.reseller_id = ?)';
       params.push(s.resellerId);
+      subscribers += ` AND u.tenant_id IN (SELECT id FROM tenants WHERE reseller_id = ?)`;
+      countParams.push(s.resellerId);
     } else if (s.isCustomer) {
-      where = 'p.reseller_id IS NULL OR p.reseller_id = (SELECT reseller_id FROM tenants WHERE id = ?)';
+      where = '(p.reseller_id IS NULL OR p.reseller_id = (SELECT reseller_id FROM tenants WHERE id = ?))';
       params.push(s.tenantId);
+      subscribers += ' AND u.tenant_id = ?';
+      countParams.push(s.tenantId);
     }
+    // Wholesale is what the reseller pays the platform: their cost, not
+    // something a customer gets to see.
+    const cost = s.isCustomer ? '' : 'p.wholesale_price_cents,';
     const rows = db
       .prepare(
-        `SELECT p.*, r.name AS reseller_name,
-                (SELECT count(*) FROM tenants t WHERE t.plan_id = p.id) AS tenant_count
+        `SELECT p.id, p.reseller_id, p.name, p.description, p.monthly_price_cents,
+                ${cost} p.max_extensions, p.status, p.created_at,
+                r.name AS reseller_name,
+                (${subscribers}) AS user_count
            FROM plans p
            LEFT JOIN resellers r ON r.id = p.reseller_id
           WHERE ${where}
           ORDER BY p.monthly_price_cents`,
       )
-      .all(...params);
+      .all(...countParams, ...params);
     res.json({ data: rows });
   }),
 );
@@ -42,11 +67,10 @@ router.get(
 const planSchema = z.object({
   name: z.string().min(2, 'Plan name is required'),
   description: z.string().optional(),
+  // One all-inclusive price per user per month. Calling is included with no
+  // allowance and no cap, so there is nothing metered to price here.
   monthly_price_cents: z.coerce.number().min(0),
-  extension_price_cents: z.coerce.number().min(0),
-  did_price_cents: z.coerce.number().min(0),
-  included_minutes: z.coerce.number().min(0),
-  overage_cents_per_min: z.coerce.number().min(0),
+  wholesale_price_cents: z.coerce.number().min(0).optional(),
   max_extensions: z.coerce.number().min(1),
   reseller_id: z.coerce.number().nullable().optional(),
   status: z.enum(['active', 'retired']).optional(),
@@ -59,21 +83,21 @@ router.post(
     const body = parse(planSchema, req.body);
     // Only the platform publishes plans everyone can sell.
     const resellerId = req.scope.isSuper ? (body.reseller_id ?? null) : req.scope.resellerId;
+    // A reseller writes retail; what they pay the platform is not theirs
+    // to set, so it stays at the plan's wholesale until the platform says so.
+    const wholesale = req.scope.isSuper ? (body.wholesale_price_cents ?? 0) : 0;
     const info = db
       .prepare(
-        `INSERT INTO plans (reseller_id, name, description, monthly_price_cents, extension_price_cents,
-                            did_price_cents, included_minutes, overage_cents_per_min, max_extensions, status)
-         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO plans (reseller_id, name, description, monthly_price_cents,
+                            wholesale_price_cents, max_extensions, status)
+         VALUES (?,?,?,?,?,?,?)`,
       )
       .run(
         resellerId,
         body.name,
         body.description ?? '',
         body.monthly_price_cents,
-        body.extension_price_cents,
-        body.did_price_cents,
-        body.included_minutes,
-        body.overage_cents_per_min,
+        wholesale,
         body.max_extensions,
         body.status ?? 'active',
       );
@@ -92,6 +116,7 @@ router.patch(
     const params = [];
     for (const [k, v] of Object.entries(body)) {
       if (v === undefined || k === 'reseller_id') continue;
+      if (k === 'wholesale_price_cents' && !req.scope.isSuper) continue;
       sets.push(`${k} = ?`);
       params.push(v);
     }
@@ -108,8 +133,8 @@ router.delete(
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
     const plan = loadPlan(req);
-    const inUse = db.prepare('SELECT count(*) AS n FROM tenants WHERE plan_id = ?').get(plan.id).n;
-    if (inUse) throw new HttpError(409, `${inUse} account(s) are still on this plan`);
+    const inUse = db.prepare('SELECT count(*) AS n FROM users WHERE plan_id = ?').get(plan.id).n;
+    if (inUse) throw new HttpError(409, `${inUse} user(s) are still subscribed to this plan`);
     db.prepare('DELETE FROM plans WHERE id = ?').run(plan.id);
     audit(req, { action: 'plan.deleted', entity: 'plan', entityId: plan.id });
     res.json({ ok: true });
@@ -122,6 +147,120 @@ function loadPlan(req) {
   if (req.scope.isSuper) return plan;
   if (plan.reseller_id === req.scope.resellerId) return plan;
   throw new HttpError(403, 'Platform plans can only be changed by the platform operator');
+}
+
+// -------------------------------------------------------- reseller plans ---
+
+/**
+ * The agreements a reseller can be on -- how they earn, not what they sell.
+ * Resellers may read the catalogue (they need to see their own terms); only
+ * the platform writes it.
+ */
+router.get(
+  '/reseller-plans',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const rows = db
+      .prepare(
+        `SELECT rp.*, (SELECT count(*) FROM resellers r WHERE r.reseller_plan_id = rp.id) AS reseller_count
+           FROM reseller_plans rp
+          ORDER BY rp.model, rp.name`,
+      )
+      .all();
+    res.json({ data: rows });
+  }),
+);
+
+/** What this reseller is on and what it earns them this month. */
+router.get(
+  '/reseller-earnings',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const id = req.scope.isSuper && req.query.resellerId ? Number(req.query.resellerId) : req.scope.resellerId;
+    if (!id) throw new HttpError(400, 'resellerId is required');
+    req.scope.assertReseller(id);
+    res.json({ data: resellerEarnings(id) });
+  }),
+);
+
+const resellerPlanSchema = z.object({
+  name: z.string().min(2, 'Name is required'),
+  model: z.enum(['markup', 'discount', 'fixed_margin', 'revshare']),
+  description: z.string().optional(),
+  // percent for discount/revshare, cents per user for fixed_margin
+  rate: z.coerce.number().min(0),
+  status: z.enum(['active', 'retired']).optional(),
+});
+
+router.post(
+  '/reseller-plans',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const body = parse(resellerPlanSchema, req.body);
+    assertRateInRange(body.model, body.rate);
+    const info = db
+      .prepare(
+        `INSERT INTO reseller_plans (name, model, description, rate, status) VALUES (?,?,?,?,?)`,
+      )
+      .run(body.name, body.model, body.description ?? '', body.rate, body.status ?? 'active');
+    audit(req, {
+      action: 'reseller_plan.created',
+      entity: 'reseller_plan',
+      entityId: info.lastInsertRowid,
+      detail: body,
+    });
+    res
+      .status(201)
+      .json({ data: db.prepare('SELECT * FROM reseller_plans WHERE id=?').get(info.lastInsertRowid) });
+  }),
+);
+
+router.patch(
+  '/reseller-plans/:id',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const plan = db.prepare('SELECT * FROM reseller_plans WHERE id = ?').get(Number(req.params.id));
+    if (!plan) throw new HttpError(404, 'Reseller plan not found');
+    const body = parse(resellerPlanSchema.partial(), req.body);
+    assertRateInRange(body.model ?? plan.model, body.rate ?? plan.rate);
+
+    const sets = [];
+    const params = [];
+    for (const [k, v] of Object.entries(body)) {
+      if (v === undefined) continue;
+      sets.push(`${k} = ?`);
+      params.push(v);
+    }
+    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    params.push(plan.id);
+    db.prepare(`UPDATE reseller_plans SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    audit(req, { action: 'reseller_plan.updated', entity: 'reseller_plan', entityId: plan.id, detail: body });
+    res.json({ data: db.prepare('SELECT * FROM reseller_plans WHERE id=?').get(plan.id) });
+  }),
+);
+
+router.delete(
+  '/reseller-plans/:id',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!db.prepare('SELECT 1 FROM reseller_plans WHERE id = ?').get(id)) {
+      throw new HttpError(404, 'Reseller plan not found');
+    }
+    const inUse = db.prepare('SELECT count(*) AS n FROM resellers WHERE reseller_plan_id = ?').get(id).n;
+    if (inUse) throw new HttpError(409, `${inUse} reseller(s) are still on this agreement`);
+    db.prepare('DELETE FROM reseller_plans WHERE id = ?').run(id);
+    audit(req, { action: 'reseller_plan.deleted', entity: 'reseller_plan', entityId: id });
+    res.json({ ok: true });
+  }),
+);
+
+/** A percentage is a percentage; a flat margin is cents and has no ceiling. */
+function assertRateInRange(model, rate) {
+  if (model === 'markup') return;
+  if ((model === 'discount' || model === 'revshare') && rate > 100) {
+    throw new HttpError(400, 'A percentage cannot be above 100');
+  }
 }
 
 // --------------------------------------------------------------- invoices ---
