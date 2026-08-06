@@ -483,3 +483,158 @@ describe('extension ownership', () => {
     assert.ok(users.some((u) => u.extensions.length > 1), 'seed should show one person holding two lines');
   });
 });
+
+describe('per-user subscriptions', () => {
+  // A plan is held by a person, not by the account, and covers everything
+  // that person uses -- including every minute they talk for.
+  test('a bill is one line per plan, priced by how many users hold it', async () => {
+    const usage = (await api('/billing/usage', { token: tokens.acme })).body.data;
+    assert.ok(usage.plans.length >= 1, 'expected at least one subscribed plan');
+    assert.equal(
+      usage.subscription_cents,
+      usage.plans.reduce((t, p) => t + p.seats * p.monthly_price_cents, 0),
+    );
+    assert.equal(usage.seats, usage.plans.reduce((t, p) => t + p.seats, 0));
+  });
+
+  test('nothing on an invoice is metered, and minutes are never a line', async () => {
+    const list = (await api('/billing/invoices', { token: tokens.acme })).body.data;
+    const invoice = (await api(`/billing/invoices/${list[0].id}`, { token: tokens.acme })).body.data;
+    assert.ok(invoice.items.length > 0);
+    assert.ok(
+      invoice.items.every((i) => i.kind === 'recurring'),
+      'a usage line means minutes leaked back into the bill',
+    );
+    assert.ok(!invoice.items.some((i) => /minute|overage/i.test(i.description)));
+    // Every line is seats x plan price, so the subtotal is exactly that sum.
+    assert.equal(
+      invoice.subtotal_cents,
+      invoice.items.reduce((t, i) => t + i.quantity * i.unit_cents, 0),
+    );
+  });
+
+  test('usage reports minutes but bills none of them', async () => {
+    const usage = (await api('/billing/usage', { token: tokens.acme })).body.data;
+    assert.equal(usage.unlimited_minutes, true);
+    assert.ok(usage.outbound_minutes > 0, 'the seed should have call history');
+    assert.equal(usage.estimated_total_cents, usage.subscription_cents + usage.tax_cents);
+  });
+
+  test('a customer is never shown what the reseller pays the platform', async () => {
+    const plans = (await api('/billing/plans', { token: tokens.acme })).body.data;
+    assert.ok(plans.length > 0);
+    assert.ok(
+      plans.every((p) => p.wholesale_price_cents === undefined),
+      'wholesale price is the reseller’s cost, not the customer’s business',
+    );
+    const usage = (await api('/billing/usage', { token: tokens.acme })).body.data;
+    assert.ok(usage.plans.every((p) => p.wholesale_price_cents === undefined));
+  });
+
+  test('a plain user cannot put themselves on a different plan', async () => {
+    const me = (await api('/users', { token: tokens.acmeUser })).body.data[0];
+    const other = (await api('/billing/plans', { token: tokens.acme })).body.data.find(
+      (p) => p.id !== me.plan_id,
+    );
+    const res = await api(`/users/${me.id}`, {
+      token: tokens.acmeUser,
+      method: 'PATCH',
+      body: { name: me.name, plan_id: other.id },
+    });
+    assert.equal(res.status, 403);
+  });
+
+  test('a plain user may still save their profile with the plan echoed back', async () => {
+    // Same trap as extension ownership: the form round-trips the whole record,
+    // so refusing on plan_id being present would break self-service.
+    const me = (await api('/users', { token: tokens.acmeUser })).body.data[0];
+    const res = await api(`/users/${me.id}`, {
+      token: tokens.acmeUser,
+      method: 'PATCH',
+      body: { name: me.name, plan_id: me.plan_id },
+    });
+    assert.equal(res.status, 200);
+  });
+
+  test('an admin can move someone onto another plan and the bill follows', async () => {
+    const before = (await api('/billing/usage', { token: tokens.acme })).body.data;
+    const users = (await api('/users', { token: tokens.acme })).body.data;
+    const target = users.find((u) => u.plan_id && u.status === 'active');
+    const plans = (await api('/billing/plans', { token: tokens.acme })).body.data;
+    const dearer = plans.find((p) => p.monthly_price_cents > target.monthly_price_cents);
+
+    const res = await api(`/users/${target.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { plan_id: dearer.id },
+    });
+    assert.equal(res.status, 200);
+
+    const after = (await api('/billing/usage', { token: tokens.acme })).body.data;
+    assert.equal(
+      after.subscription_cents,
+      before.subscription_cents - target.monthly_price_cents + dearer.monthly_price_cents,
+    );
+
+    await api(`/users/${target.id}`, { token: tokens.acme, method: 'PATCH', body: { plan_id: target.plan_id } });
+  });
+
+  test('a customer cannot subscribe to another reseller’s plan', async () => {
+    const foreign = (await api('/billing/plans', { token: tokens.beacon })).body.data.find(
+      (p) => p.reseller_id,
+    );
+    if (!foreign) return; // no reseller-owned plan on the other side to try
+    const me = (await api('/users', { token: tokens.acme })).body.data[0];
+    const res = await api(`/users/${me.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { plan_id: foreign.id },
+    });
+    assert.equal(res.status, 403);
+  });
+});
+
+describe('reseller earning models', () => {
+  // Each reseller picks how they get paid; the number on their dashboard has
+  // to be the one their own agreement produces, not a single hard-coded rule.
+  const earnings = async (token) => (await api('/billing/reseller-earnings', { token })).body.data;
+
+  test('a discount agreement pays a percentage of retail', async () => {
+    const e = await earnings(tokens.northwind);
+    assert.equal(e.agreement.model, 'discount');
+    assert.equal(e.earnings_cents, Math.round((e.mrr_cents * e.agreement.rate) / 100));
+  });
+
+  test('a markup agreement pays the spread over wholesale', async () => {
+    const e = await earnings(tokens.beacon);
+    assert.equal(e.agreement.model, 'markup');
+    assert.equal(e.earnings_cents, e.mrr_cents - e.wholesale_cents);
+  });
+
+  test('earnings are counted over subscribed users, not accounts', async () => {
+    const e = await earnings(tokens.northwind);
+    const tenants = (await api('/tenants', { token: tokens.northwind })).body.data;
+    assert.ok(e.seats > tenants.length, 'seats should outnumber accounts');
+  });
+
+  test('a reseller cannot move themselves onto a better agreement', async () => {
+    const me = (await api('/resellers', { token: tokens.northwind })).body.data[0];
+    const other = (await api('/billing/reseller-plans', { token: tokens.northwind })).body.data.find(
+      (a) => a.id !== me.reseller_plan_id,
+    );
+    const res = await api(`/resellers/${me.id}`, {
+      token: tokens.northwind,
+      method: 'PATCH',
+      body: { reseller_plan_id: other.id },
+    });
+    // The field is silently not updatable by a reseller, so either it is
+    // refused outright or it is ignored -- what must not happen is a change.
+    const after = (await api('/resellers', { token: tokens.northwind })).body.data[0];
+    assert.equal(after.reseller_plan_id, me.reseller_plan_id, `agreement changed (status ${res.status})`);
+  });
+
+  test('a customer cannot see the reseller agreement catalogue', async () => {
+    assert.equal((await api('/billing/reseller-plans', { token: tokens.acme })).status, 403);
+    assert.equal((await api('/billing/reseller-earnings', { token: tokens.acme })).status, 403);
+  });
+});

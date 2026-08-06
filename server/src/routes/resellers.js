@@ -6,6 +6,7 @@ import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { slugify } from '../lib/slug.js';
+import { resellerAgreement, resellerEarnings } from '../services/billing.js';
 
 export const router = Router();
 
@@ -17,15 +18,19 @@ router.get(
     const { sql, params } = req.scope.resellerFilter('r.id');
     const rows = db
       .prepare(
-        `SELECT r.*,
+        `SELECT r.*, rp.name AS agreement_name, rp.model AS agreement_model, rp.rate AS agreement_rate,
                 (SELECT count(*) FROM tenants t WHERE t.reseller_id = r.id)                    AS tenant_count,
                 (SELECT count(*) FROM tenants t WHERE t.reseller_id = r.id AND t.status='active') AS active_tenants,
                 (SELECT count(*) FROM extensions e
                    JOIN tenants t ON t.id = e.tenant_id WHERE t.reseller_id = r.id)            AS extension_count,
                 (SELECT count(*) FROM dids d WHERE d.reseller_id = r.id)                       AS did_count,
                 (SELECT coalesce(sum(i.total_cents),0) FROM invoices i
-                   WHERE i.reseller_id = r.id AND i.status='paid')                             AS revenue_cents
+                   WHERE i.reseller_id = r.id AND i.status='paid')                             AS revenue_cents,
+                (SELECT count(*) FROM users u JOIN tenants t ON t.id = u.tenant_id
+                   WHERE t.reseller_id = r.id AND u.plan_id IS NOT NULL
+                     AND u.status='active' AND t.status='active')                              AS seat_count
            FROM resellers r
+           LEFT JOIN reseller_plans rp ON rp.id = r.reseller_plan_id
           WHERE ${sql}
           ORDER BY r.name`,
       )
@@ -42,7 +47,9 @@ router.get(
     const tenants = db
       .prepare('SELECT * FROM tenants WHERE reseller_id = ? ORDER BY name')
       .all(reseller.id);
-    res.json({ data: { ...reseller, tenants } });
+    res.json({
+      data: { ...reseller, tenants, agreement: resellerAgreement(reseller), earnings: resellerEarnings(reseller.id) },
+    });
   }),
 );
 
@@ -53,6 +60,8 @@ const resellerSchema = z.object({
   brand_color: z.string().optional(),
   support_email: z.string().email().or(z.literal('')).optional(),
   support_phone: z.string().optional(),
+  // How they earn. The platform picks this with them; it is not self-serve.
+  reseller_plan_id: z.coerce.number().nullable().optional(),
   wholesale_discount_pct: z.coerce.number().min(0).max(90).optional(),
   status: z.enum(['active', 'suspended']).optional(),
   // Optional owner login created alongside the reseller.
@@ -72,11 +81,12 @@ router.post(
     }
 
     const create = db.transaction(() => {
+      if (body.reseller_plan_id) assertAgreementExists(body.reseller_plan_id);
       const info = db
         .prepare(
           `INSERT INTO resellers (name, slug, brand_name, brand_color, support_email,
-                                  support_phone, wholesale_discount_pct, status)
-           VALUES (?,?,?,?,?,?,?,?)`,
+                                  support_phone, reseller_plan_id, wholesale_discount_pct, status)
+           VALUES (?,?,?,?,?,?,?,?,?)`,
         )
         .run(
           body.name,
@@ -85,6 +95,7 @@ router.post(
           body.brand_color ?? '#4f46e5',
           body.support_email ?? '',
           body.support_phone ?? '',
+          body.reseller_plan_id ?? null,
           body.wholesale_discount_pct ?? 30,
           body.status ?? 'active',
         );
@@ -116,10 +127,13 @@ router.patch(
     const reseller = req.scope.assertReseller(req.params.id);
     const body = parse(resellerSchema.partial(), req.body);
 
-    // A reseller admin may rebrand, but not change their own commercial terms.
+    // A reseller admin may rebrand, but not change their own commercial terms
+    // -- picking your own earning model would be marking your own homework.
     const allowed = req.scope.isSuper
-      ? ['name', 'brand_name', 'brand_color', 'support_email', 'support_phone', 'wholesale_discount_pct', 'status']
+      ? ['name', 'brand_name', 'brand_color', 'support_email', 'support_phone',
+         'reseller_plan_id', 'wholesale_discount_pct', 'status']
       : ['brand_name', 'brand_color', 'support_email', 'support_phone'];
+    if (body.reseller_plan_id) assertAgreementExists(body.reseller_plan_id);
 
     const sets = [];
     const params = [];
@@ -151,3 +165,9 @@ router.delete(
     res.json({ ok: true });
   }),
 );
+
+function assertAgreementExists(id) {
+  if (!db.prepare('SELECT 1 FROM reseller_plans WHERE id = ?').get(Number(id))) {
+    throw new HttpError(404, 'Reseller plan not found');
+  }
+}

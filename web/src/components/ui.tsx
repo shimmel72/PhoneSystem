@@ -36,10 +36,10 @@ export function CardHeader({
 }
 
 export function PageHeader({
-  title, subtitle, actions,
-}: { title: string; subtitle?: ReactNode; actions?: ReactNode }) {
+  title, subtitle, actions, className,
+}: { title: string; subtitle?: ReactNode; actions?: ReactNode; className?: string }) {
   return (
-    <header className="mb-6 flex flex-wrap items-end justify-between gap-3">
+    <header className={cx('mb-6 flex flex-wrap items-end justify-between gap-3', className)}>
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-neutral-50">{title}</h1>
         {subtitle && <p className="mt-1 text-sm text-slate-500 dark:text-neutral-400">{subtitle}</p>}

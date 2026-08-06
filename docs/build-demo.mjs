@@ -34,7 +34,7 @@ const CONSOLES = [
     login: 'super@platform.demo.com',
     shots: [
       ['02-superadmin-dashboard.png', 'Platform overview', 'Recurring revenue, billed-versus-collected across twelve periods, call volume for the whole switch, and which accounts are in arrears.'],
-      ['03-superadmin-resellers.png', 'Resellers', 'Each partner’s customer count, seats sold, wholesale discount and collected revenue. Deleting a reseller is refused while they still have customers.'],
+      ['03-superadmin-resellers.png', 'Resellers', 'Each partner’s customer count, subscribed users, the agreement they earn under and what they have collected. Deleting a reseller is refused while they still have customers.'],
       ['04-superadmin-customers.png', 'Every customer account', 'The full book across all resellers. “Manage PBX” drops you inside that account’s extensions and routing without changing who you are.'],
       ['05-superadmin-live-calls.png', 'Live calls', 'Channels currently up, refreshed every three seconds, with endpoint registration state and device type. Hang up a channel or reload PJSIP from here.'],
       ['06-superadmin-rates.png', 'Rate decks', 'Per-minute pricing by dialled prefix, longest match wins. Editing a deck can re-price historical calls in place.'],
@@ -49,13 +49,13 @@ const CONSOLES = [
     name: 'Reseller',
     lede:
       'The same application, narrowed to the accounts this partner sold. Northwind cannot see Beacon’s customers, their numbers, their calls or their invoices — and the API returns 404 rather than 403, so it never even confirms those accounts exist.',
-    scope: ['4 customer accounts', '90 seats sold', '19 numbers, 6 spare', 'Own branding + own plans'],
+    scope: ['4 customer accounts', '26 subscribed users', '19 numbers, 6 spare', 'Own branding + own plans'],
     login: 'admin@northwind.demo.com',
     shots: [
-      ['09-reseller-dashboard.png', 'Reseller overview', 'Their book only. Monthly recurring revenue with the margin the wholesale discount leaves them, and customers ranked by usage.'],
-      ['10-reseller-customers.png', 'Their customers', 'Create an account, assign a plan, set a concurrent-call cap, and create the customer’s first administrator in the same step.'],
+      ['09-reseller-dashboard.png', 'Reseller overview', 'Their book only. Monthly recurring revenue with what their own earning agreement leaves them, and customers ranked by usage.'],
+      ['10-reseller-customers.png', 'Their customers', 'Create an account, pick the plan new users default onto, set a concurrent-call cap, and create the customer’s first administrator in the same step.'],
       ['11-reseller-numbers.png', 'DID inventory', 'Numbers they hold, assigned or spare. Assigning a number to a customer is a reseller action; where it rings afterwards is the customer’s.'],
-      ['12-reseller-plans.png', 'Plans', 'Platform plans they may resell as-is, plus their own packages. The card marks which is which — a reseller can price their own, not the platform’s.'],
+      ['12-reseller-plans.png', 'Plans and how they earn', 'Two different things on one page. Above: the per-user subscriptions they sell — platform plans they may resell as-is, plus their own, each one all-inclusive with no minute cap. Below: the agreement deciding what they keep — a discount off list, a markup they set, a flat margin per user, or a share of what is collected.'],
     ],
   },
   {
@@ -72,7 +72,7 @@ const CONSOLES = [
       ['14-customer-extensions.png', 'Extensions', 'Add a seat, set call forwarding and do-not-disturb, and pull the SIP credentials for provisioning a handset — a separate, audited fetch that never appears in the list view.'],
       ['15-customer-routing.png', 'Call routing', 'Ring groups, queues and the “press 1 for sales” menu builder. Extensions, groups, queues and IVRs share one numbering space, so nothing can silently shadow anything else.'],
       ['16-customer-call-history.png', 'Call history', 'Every CDR they are entitled to, filterable, with answer rate and cost per call.'],
-      ['17-customer-billing.png', 'Billing', 'Usage against the plan allowance, statements, and paying the overdue one with the card on file.'],
+      ['17-customer-billing.png', 'Billing', 'What the bill is made of — one line per plan, priced by how many people hold it — plus statements, and paying the overdue one with the card on file. Minutes are shown but never charged.'],
       ['18-customer-settings.png', 'Settings', 'Including the Asterisk configuration their clicks actually generate — the real pjsip.conf and dialplan, read-only.'],
     ],
   },
@@ -436,6 +436,11 @@ tenantFilter(column) {
           <h3>Money in integers</h3>
           <p>Cents for balances, millicents per minute for call rates, so sub-cent pricing survives the
              arithmetic and rounds exactly once — on the invoice.</p>
+        </div>
+        <div>
+          <h3>A plan belongs to a person</h3>
+          <p>Each user holds one all-inclusive subscription; the account's bill is the sum of them. No
+             minute allowance, no overage, no cap — a usage line never reaches an invoice.</p>
         </div>
         <div>
           <h3>Nobody promotes themselves</h3>

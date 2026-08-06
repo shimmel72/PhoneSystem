@@ -125,9 +125,10 @@ built SPA, so production is one process and one file on disk.
 
 ```
 platform  ──<  reseller  ──<  tenant (customer)  ──<  users ──< extensions
-                    │              ├──< DIDs, ring groups, queues, IVRs
-                    │              ├──< CDRs
-                    └──< plans     └──< invoices, payments
+                    │              ├──< DIDs, ring groups, queues, IVRs      │
+                    │              ├──< CDRs                                 │
+                    └──< plans  >──┴──< invoices, payments                   │
+                                                        plan (subscription) ─┘
 ```
 
 **Users and extensions are separate.** A user is a login; an extension is a SIP
@@ -161,11 +162,38 @@ Two details that matter:
 
 ### Billing
 
+**A plan belongs to a person, not to an account.** Each user holds one
+subscription, and the account's invoice is the sum of them — one line per
+plan, priced by how many users are on it. A login with no plan (reseller and
+platform staff, or a customer who has not been given a seat) is not billed.
+The account's own `plan_id` is only a default: what a newly added user is put
+on.
+
+**Subscriptions are all-inclusive.** One monthly price covers the person,
+every line they hold and their calling. There is no minute allowance, no
+overage rate and no minute cap — an invoice never carries a usage line. Calls
+are still rated, because carrying those minutes costs the platform money, but
+that number is reported as margin and never billed on to a customer.
+
+**A reseller chooses how they earn.** Separate from the plans they sell, each
+reseller signs up to one `reseller_plans` agreement:
+
+| Model | What the reseller keeps |
+|---|---|
+| `markup` | They set retail freely and keep retail − wholesale |
+| `discount` | A percentage off list price |
+| `fixed_margin` | A flat amount per subscribed user, whatever the plan |
+| `revshare` | A percentage of what is actually collected |
+
+Only the platform assigns an agreement — picking your own would be marking
+your own homework. A reseller with none yet is read as a `discount` deal at
+their old `wholesale_discount_pct`.
+
 Money is integer cents; call rates are integer *millicents per minute* so
-sub-cent pricing survives arithmetic and is rounded exactly once, on the
-invoice. Rating does longest-prefix matching against a rate deck (platform
-decks, or a reseller's own marked-up deck) and applies carrier-style billing
-increments. Invoice generation is idempotent per `(tenant, period)`.
+sub-cent pricing survives arithmetic and is rounded exactly once. Rating does
+longest-prefix matching against a rate deck (platform decks, or a reseller's
+own marked-up deck) and applies carrier-style billing increments. Invoice
+generation is idempotent per `(tenant, period)`.
 
 ---
 
@@ -179,9 +207,11 @@ npm test
 npm run doctor       # toolchain: node, npm, python, native ABI
 ```
 
-39 tests run against the real HTTP surface with a throwaway database. They
+52 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
-privilege escalation, extension ownership, the shared numbering space,
+privilege escalation, extension ownership, per-user subscriptions (including
+that no minute ever reaches an invoice, and that wholesale cost never reaches
+a customer), each reseller earning model, the shared numbering space,
 idempotent invoicing, double payment, and the generated Asterisk config.
 
 ---
@@ -208,7 +238,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Accounts | `GET/POST/PATCH/DELETE /tenants` |
 | PBX | `/extensions`, `/dids`, `/routing/{ring-groups,queues,ivrs}` |
 | Calls | `/cdrs`, `/cdrs/summary`, `/cdrs/timeseries`, `/cdrs/top-extensions` |
-| Billing | `/billing/{plans,invoices,usage,payment-methods,payments}` |
+| Billing | `/billing/{plans,reseller-plans,reseller-earnings,invoices,usage,payment-methods,payments}` |
 | Carrier | `/platform/{trunks,rate-decks}` |
 | Switch | `/system/{status,channels,registrations,originate,reload,config,audit}` |
 

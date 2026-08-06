@@ -16,14 +16,29 @@ type Reseller = {
   brand_color: string;
   support_email: string;
   support_phone: string;
+  reseller_plan_id: number | null;
+  agreement_name: string | null;
+  agreement_model: string | null;
+  agreement_rate: number | null;
   wholesale_discount_pct: number;
   status: string;
   tenant_count: number;
   active_tenants: number;
   extension_count: number;
+  seat_count: number;
   did_count: number;
   revenue_cents: number;
 };
+
+type Agreement = { id: number; name: string; model: string; rate: number; description: string };
+
+/** The rate means something different under each model, so spell it out. */
+function rateSummary(model: string | null, rate: number | null) {
+  if (rate === null || model === null) return '--';
+  if (model === 'markup') return 'retail − wholesale';
+  if (model === 'fixed_margin') return `${money(rate)}/user`;
+  return `${rate}%`;
+}
 
 export function Resellers() {
   const [editing, setEditing] = useState<Reseller | null>(null);
@@ -75,13 +90,21 @@ export function Resellers() {
         </span>
       ),
     },
-    { key: 'ext', header: 'Seats', align: 'right', render: (r) => <span className="tnum">{number(r.extension_count)}</span> },
+    { key: 'seats', header: 'Subscribers', align: 'right', render: (r) => <span className="tnum">{number(r.seat_count)}</span> },
     { key: 'did', header: 'Numbers', align: 'right', render: (r) => <span className="tnum">{number(r.did_count)}</span> },
     {
       key: 'margin',
-      header: 'Wholesale discount',
-      align: 'right',
-      render: (r) => <span className="tnum">{r.wholesale_discount_pct}%</span>,
+      header: 'Earns by',
+      render: (r) => (
+        <div>
+          <p className="text-xs font-medium text-slate-800 dark:text-neutral-200">
+            {r.agreement_name ?? 'Legacy discount'}
+          </p>
+          <p className="tnum text-xs text-slate-500 dark:text-neutral-400">
+            {r.agreement_name ? rateSummary(r.agreement_model, r.agreement_rate) : `${r.wholesale_discount_pct}%`}
+          </p>
+        </div>
+      ),
     },
     {
       key: 'rev',
@@ -152,6 +175,7 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
       brand_color: '#4f46e5',
       support_email: '',
       support_phone: '',
+      reseller_plan_id: '',
       wholesale_discount_pct: 30,
       status: 'active',
       admin_email: '',
@@ -160,6 +184,12 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
     },
   );
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+
+  const { data: agreements = [] } = useQuery({
+    queryKey: ['reseller-plans'],
+    queryFn: () => api<Agreement[]>('/billing/reseller-plans'),
+  });
+  const chosen = agreements.find((a) => a.id === Number(form.reseller_plan_id));
 
   const save = useAction({
     request: (body: any) => (reseller ? patch(`/resellers/${reseller.id}`, body) : post('/resellers', body)),
@@ -215,12 +245,22 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
           <Field label="Support phone">
             <Input value={form.support_phone} onChange={(e) => set({ support_phone: e.target.value })} />
           </Field>
-          <Field label="Wholesale discount %" hint="Their margin off list price">
-            <Input
-              type="number"
-              value={form.wholesale_discount_pct}
-              onChange={(e) => set({ wholesale_discount_pct: Number(e.target.value) })}
-            />
+          <Field
+            label="How they earn"
+            className="sm:col-span-2"
+            hint={chosen?.description ?? 'Their commercial agreement with the platform — set here, not by them'}
+          >
+            <Select
+              value={form.reseller_plan_id ?? ''}
+              onChange={(e) => set({ reseller_plan_id: e.target.value ? Number(e.target.value) : null })}
+            >
+              <option value="">Choose an agreement...</option>
+              {agreements.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name} — {rateSummary(a.model, a.rate)}
+                </option>
+              ))}
+            </Select>
           </Field>
           <Field label="Status">
             <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>

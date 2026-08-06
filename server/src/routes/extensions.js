@@ -92,16 +92,13 @@ router.post(
     // Shared numbering space: an extension may not shadow a ring group,
     // queue or IVR that already answers on that number.
     assertNumberFree(tenant.id, body.number);
-    // Seat count is a billable limit, so enforce it at write time.
-    const plan = tenant.plan_id ? db.prepare('SELECT * FROM plans WHERE id=?').get(tenant.plan_id) : null;
-    if (plan) {
-      const used = db.prepare('SELECT count(*) AS n FROM extensions WHERE tenant_id=?').get(tenant.id).n;
-      if (used >= plan.max_extensions) {
-        throw new HttpError(409, `The ${plan.name} plan is limited to ${plan.max_extensions} extensions`);
-      }
-    }
 
-    if (body.user_id) assertUserInTenant(body.user_id, tenant.id);
+    if (body.user_id) {
+      assertUserInTenant(body.user_id, tenant.id);
+      // How many lines a person may hold is a property of their own plan,
+      // since that plan is what covers them.
+      assertLineCapacity(body.user_id);
+    }
 
     const info = db
       .prepare(
@@ -158,7 +155,10 @@ router.patch(
       body.user_id !== undefined && (body.user_id ?? null) !== (ext.user_id ?? null);
     if (reassigning) {
       requireCustomerAdmin(req);
-      if (body.user_id !== null) assertUserInTenant(body.user_id, ext.tenant_id);
+      if (body.user_id !== null) {
+        assertUserInTenant(body.user_id, ext.tenant_id);
+        assertLineCapacity(body.user_id);
+      }
     }
 
     // A plain customer_user may only tweak their own call handling.
@@ -261,6 +261,25 @@ function assertUserInTenant(userId, tenantId) {
     throw new HttpError(422, 'That user is not on this account');
   }
   return user;
+}
+
+/**
+ * A subscription covers a person and the lines they hold -- a desk phone and
+ * a softphone, say -- up to the plan's limit. A user with no plan is not
+ * capped here; nothing is being paid for, so there is nothing to enforce.
+ */
+function assertLineCapacity(userId) {
+  const plan = db
+    .prepare('SELECT p.* FROM plans p JOIN users u ON u.plan_id = p.id WHERE u.id = ?')
+    .get(Number(userId));
+  if (!plan) return;
+  const held = db.prepare('SELECT count(*) AS n FROM extensions WHERE user_id = ?').get(Number(userId)).n;
+  if (held >= plan.max_extensions) {
+    throw new HttpError(
+      409,
+      `The ${plan.name} plan covers ${plan.max_extensions} line${plan.max_extensions === 1 ? '' : 's'} per user`,
+    );
+  }
 }
 
 export function requireCustomerAdmin(req) {

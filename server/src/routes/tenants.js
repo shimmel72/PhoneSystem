@@ -6,6 +6,7 @@ import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { slugify } from '../lib/slug.js';
+import { assertPlanUsable } from '../lib/plans.js';
 
 export const router = Router();
 
@@ -20,11 +21,15 @@ router.get(
     const search = req.query.q ? `%${req.query.q}%` : null;
     const rows = db
       .prepare(
-        `SELECT t.*, r.name AS reseller_name, r.brand_color, p.name AS plan_name,
-                p.monthly_price_cents,
+        `SELECT t.*, r.name AS reseller_name, r.brand_color, p.name AS default_plan_name,
                 (SELECT count(*) FROM extensions e WHERE e.tenant_id = t.id) AS extension_count,
                 (SELECT count(*) FROM dids d WHERE d.tenant_id = t.id)       AS did_count,
                 (SELECT count(*) FROM users u WHERE u.tenant_id = t.id)      AS user_count,
+                (SELECT count(*) FROM users u
+                   WHERE u.tenant_id = t.id AND u.plan_id IS NOT NULL AND u.status='active') AS subscribed_users,
+                (SELECT coalesce(sum(p2.monthly_price_cents),0) FROM users u
+                   JOIN plans p2 ON p2.id = u.plan_id
+                  WHERE u.tenant_id = t.id AND u.status='active')            AS mrr_cents,
                 (SELECT coalesce(sum(i.total_cents),0) FROM invoices i
                    WHERE i.tenant_id = t.id AND i.status IN ('open','overdue')) AS balance_due_cents
            FROM tenants t
@@ -45,9 +50,9 @@ router.get(
     const detail = db
       .prepare(
         `SELECT t.*, r.name AS reseller_name, r.brand_name, r.brand_color, r.support_email,
-                r.support_phone, p.name AS plan_name, p.monthly_price_cents,
-                p.extension_price_cents, p.did_price_cents, p.included_minutes,
-                p.overage_cents_per_min, p.max_extensions
+                r.support_phone,
+                p.name AS default_plan_name, p.monthly_price_cents AS default_plan_price_cents,
+                p.max_extensions
            FROM tenants t
            JOIN resellers r ON r.id = t.reseller_id
            LEFT JOIN plans p ON p.id = t.plan_id
@@ -62,6 +67,7 @@ const tenantSchema = z.object({
   name: z.string().min(2, 'Company name is required'),
   slug: z.string().optional(),
   reseller_id: z.coerce.number().optional(),
+  // The account's default plan for new users -- not a subscription itself.
   plan_id: z.coerce.number().nullable().optional(),
   billing_email: z.string().email().or(z.literal('')).optional(),
   phone: z.string().optional(),
@@ -113,15 +119,18 @@ router.post(
         );
       const id = info.lastInsertRowid;
       if (body.admin_email) {
+        // The first login starts on the account's default plan -- otherwise a
+        // brand new account has nobody subscribed and nothing to invoice.
         db.prepare(
-          `INSERT INTO users (email, name, password_hash, role, reseller_id, tenant_id)
-           VALUES (?,?,?,'customer_admin',?,?)`,
+          `INSERT INTO users (email, name, password_hash, role, reseller_id, tenant_id, plan_id)
+           VALUES (?,?,?,'customer_admin',?,?,?)`,
         ).run(
           body.admin_email,
           body.admin_name || `${body.name} Admin`,
           bcrypt.hashSync(body.admin_password || 'changeme123', 10),
           resellerId,
           id,
+          body.plan_id ?? null,
         );
       }
       return id;
@@ -175,13 +184,3 @@ router.delete(
     res.json({ ok: true });
   }),
 );
-
-/** A plan must be either platform-wide or owned by the tenant's reseller. */
-function assertPlanUsable(planId, resellerId) {
-  const plan = db.prepare('SELECT * FROM plans WHERE id = ?').get(planId);
-  if (!plan) throw new HttpError(404, 'Plan not found');
-  if (plan.reseller_id && plan.reseller_id !== resellerId) {
-    throw new HttpError(403, 'That plan belongs to a different reseller');
-  }
-  return plan;
-}
