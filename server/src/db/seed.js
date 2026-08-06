@@ -154,15 +154,17 @@ const tenantStmt = insert(
    VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 );
 
+// `arrears` decides whether last month's invoice is still owed, so the demo
+// tells the same story every run instead of depending on the calendar.
 const TENANTS = [
-  { r: 0, plan: plans.business,    name: 'Acme Manufacturing',    slug: 'acme',      exts: 24, city: 'Cleveland, OH',  status: 'active' },
-  { r: 0, plan: plans.northwindPro,name: 'Sunrise Dental Group',  slug: 'sunrise',   exts: 12, city: 'Columbus, OH',   status: 'active' },
-  { r: 0, plan: plans.starter,     name: 'Vertex Legal LLP',      slug: 'vertex',    exts: 6,  city: 'Toledo, OH',     status: 'active' },
-  { r: 0, plan: plans.enterprise,  name: 'Lakeshore Logistics',   slug: 'lakeshore', exts: 48, city: 'Detroit, MI',    status: 'active' },
-  { r: 1, plan: plans.business,    name: 'Copper Ridge Realty',   slug: 'copper',    exts: 15, city: 'Austin, TX',     status: 'active' },
-  { r: 1, plan: plans.starter,     name: 'Bluebird Cafe Group',   slug: 'bluebird',  exts: 8,  city: 'Nashville, TN',  status: 'trial'  },
-  { r: 1, plan: plans.business,    name: 'Fairview Property Mgmt',slug: 'fairview',  exts: 10, city: 'Dallas, TX',     status: 'suspended' },
-  { r: 2, plan: plans.enterprise,  name: 'Orion Health Partners', slug: 'orion',     exts: 36, city: 'Boston, MA',     status: 'active' },
+  { r: 0, plan: plans.business,    name: 'Acme Manufacturing',    slug: 'acme',      exts: 24, city: 'Cleveland, OH',  status: 'active',    arrears: true  },
+  { r: 0, plan: plans.northwindPro,name: 'Sunrise Dental Group',  slug: 'sunrise',   exts: 12, city: 'Columbus, OH',   status: 'active',    arrears: false },
+  { r: 0, plan: plans.starter,     name: 'Vertex Legal LLP',      slug: 'vertex',    exts: 6,  city: 'Toledo, OH',     status: 'active',    arrears: false },
+  { r: 0, plan: plans.enterprise,  name: 'Lakeshore Logistics',   slug: 'lakeshore', exts: 48, city: 'Detroit, MI',    status: 'active',    arrears: false },
+  { r: 1, plan: plans.business,    name: 'Copper Ridge Realty',   slug: 'copper',    exts: 15, city: 'Austin, TX',     status: 'active',    arrears: false },
+  { r: 1, plan: plans.starter,     name: 'Bluebird Cafe Group',   slug: 'bluebird',  exts: 8,  city: 'Nashville, TN',  status: 'trial',     arrears: true  },
+  { r: 1, plan: plans.business,    name: 'Fairview Property Mgmt',slug: 'fairview',  exts: 10, city: 'Dallas, TX',     status: 'suspended', arrears: true  },
+  { r: 2, plan: plans.enterprise,  name: 'Orion Health Partners', slug: 'orion',     exts: 36, city: 'Boston, MA',     status: 'active',    arrears: false },
 ];
 
 const userStmt = insert(
@@ -391,7 +393,11 @@ for (const t of tenants) {
     const period = addMonths(thisMonth, offset);
     try {
       const invoice = generateInvoice(t.id, period, { status: offset === 0 ? 'draft' : 'open' });
-      if (offset < -1 || (offset === -1 && t.status === 'active' && rnd() < 0.75)) {
+      // Older months are always settled. Whether last month is still owed is
+      // declared per tenant rather than drawn from the shared PRNG stream --
+      // call volume varies with the calendar, which would otherwise shift the
+      // stream and silently change which accounts look delinquent.
+      if (offset < -1 || (offset === -1 && !t.arrears)) {
         payInvoice(invoice.id, { method: 'card', reference: 'card ****' + between(1000, 9999) });
       } else if (offset === -1) {
         db.prepare(`UPDATE invoices SET status='overdue' WHERE id=?`).run(invoice.id);

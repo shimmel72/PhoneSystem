@@ -13,3 +13,7 @@ server/.env
 bin/
 obj/
 *.user
+
+# Python bytecode (scripts/doctor.py)
+__pycache__/
+*.py[cod]

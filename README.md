@@ -18,6 +18,34 @@ same data:
 
 ---
 
+## Requirements
+
+| Tool | Version | Why |
+|---|---|---|
+| **Node.js** | **24 LTS** (pinned in `.nvmrc`) | Runtime for the API and the build. Another version only warns — npm prints `EBADENGINE` and carries on. |
+| **npm** | 11+ | Ships with Node 24. Install scripts are approved explicitly via `allowScripts` in `package.json`. |
+| **Python 3** | 3.9+ | `better-sqlite3` is a native module. A prebuilt binary is used where one exists; otherwise npm falls back to node-gyp, which requires Python 3. Also runs `npm run doctor`. |
+
+```bash
+nvm use              # picks up .nvmrc (24.19.0)
+npm run doctor       # checks node, npm, python and the native module's ABI
+```
+
+`npm run doctor` is the first thing to run when something is off. It separates
+two things that are easy to confuse:
+
+- **Warnings** — you're off the pinned Node or npm. Advisory: the project is
+  tested on 24, but it does still install, test and build on Node 22.
+- **Failures** — something is actually broken right now. The one this stack is
+  prone to: `better-sqlite3` compiled against one Node ABI and then loaded on
+  another, which otherwise reports an error that never mentions Node versions.
+
+Add `--strict` to treat version drift as a failure too — CI uses it, since a
+mismatch there means the pin has slipped rather than that a contributor is on a
+different machine.
+
+---
+
 ## Run the demo
 
 ```bash
@@ -25,6 +53,8 @@ npm install          # installs both workspaces
 npm run seed         # loads demo data (3 resellers, 8 customers, ~21k CDRs)
 npm run demo         # builds the SPA and serves everything on :4000
 ```
+
+Or `npm run setup` to install, seed and check the toolchain in one go.
 
 Open <http://localhost:4000>. The sign-in page has **one-click demo logins** for
 each role. Every demo account uses the password `demo1234`:
@@ -84,8 +114,8 @@ Regenerate it after retaking screenshots with `node docs/build-demo.mjs`.
 ## Architecture
 
 ```
-web/     React 18 + Vite + TypeScript + Tailwind v4 + TanStack Query
-server/  Node 20 + Express + SQLite (better-sqlite3), JWT auth, zod validation
+web/     React 18 + Vite 8 + TypeScript + Tailwind v4 + TanStack Query
+server/  Node 24 + Express + SQLite (better-sqlite3), JWT auth, zod validation
 ```
 
 No build step on the server, no ORM, no external services. The API serves the
@@ -132,6 +162,10 @@ increments. Invoice generation is idempotent per `(tenant, period)`.
 
 ```bash
 npm test
+```
+
+```bash
+npm run doctor       # toolchain: node, npm, python, native ABI
 ```
 
 28 tests run against the real HTTP surface with a throwaway database. They
@@ -197,6 +231,8 @@ web/src/
   lib/               api client, auth + tenant context, formatters
   components/        UI kit, charts, layout
   pages/             one file per screen; Dashboard branches by role
+scripts/doctor.py    Python 3 toolchain check (versions + native ABI)
 docs/                Asterisk integration guide, screenshots
-deploy/              Dockerfile, compose, sample Asterisk config
+deploy/              Dockerfile (Node 24), compose, sample Asterisk config
+.github/workflows/   CI: Node 24 + Python 3, doctor, tests, build
 ```

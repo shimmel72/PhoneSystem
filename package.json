@@ -3,9 +3,13 @@
   "version": "1.0.0",
   "private": true,
   "description": "Multi-tenant Asterisk portal: platform operator, resellers and customer self-service",
-  "workspaces": ["server", "web"],
+  "workspaces": [
+    "server",
+    "web"
+  ],
   "scripts": {
-    "setup": "npm install && npm run seed",
+    "doctor": "python3 scripts/doctor.py",
+    "setup": "npm install && npm run seed && npm run doctor",
     "seed": "npm run seed --workspace @phonesystem/server",
     "reset": "npm run reset --workspace @phonesystem/server",
     "dev": "npm run dev --workspace @phonesystem/server & npm run dev --workspace @phonesystem/web",
@@ -14,5 +18,11 @@
     "demo": "npm run build && npm run start",
     "test": "npm test --workspace @phonesystem/server"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=24.0.0",
+    "npm": ">=11.0.0"
+  },
+  "allowScripts": {
+    "better-sqlite3@12.11.1": true
+  }
 }
