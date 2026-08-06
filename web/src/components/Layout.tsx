@@ -41,7 +41,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
     section: 'Account',
     items: [
       { to: '/billing', label: 'Billing', icon: 'card', roles: ['customer_admin', 'customer_user'] },
-      { to: '/users', label: 'Portal users', icon: 'user' },
+      { to: '/users', label: 'Users', icon: 'user' },
       { to: '/audit', label: 'Activity log', icon: 'list' },
       { to: '/settings', label: 'Settings', icon: 'cog' },
     ],

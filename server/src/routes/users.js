@@ -39,7 +39,29 @@ router.get(
       sql += `${params.length ? ' AND' : ' WHERE'} u.tenant_id = ?`;
       params.push(Number(req.query.tenantId));
     }
-    res.json({ data: db.prepare(sql + ' ORDER BY u.role DESC, u.name').all(...params) });
+    const users = db.prepare(sql + ' ORDER BY u.role DESC, u.name').all(...params);
+
+    // The Users page is a directory of people and the lines they hold, so
+    // extensions come back with the user rather than as a second request.
+    // Restricted to the users actually being returned -- never a blanket read
+    // of every extension on the platform.
+    const ids = users.map((u) => u.id);
+    const lines = ids.length
+      ? db
+          .prepare(
+            `SELECT id, user_id, number, display_name, status, dnd, call_forward
+               FROM extensions
+              WHERE user_id IN (${ids.map(() => '?').join(',')})
+              ORDER BY number`,
+          )
+          .all(...ids)
+      : [];
+    const byUser = new Map();
+    for (const line of lines) {
+      if (!byUser.has(line.user_id)) byUser.set(line.user_id, []);
+      byUser.get(line.user_id).push(line);
+    }
+    res.json({ data: users.map((u) => ({ ...u, extensions: byUser.get(u.id) ?? [] })) });
   }),
 );
 
@@ -159,9 +181,22 @@ router.delete(
   wrap(async (req, res) => {
     const target = assertManageable(req, req.params.id);
     if (target.id === req.user.id) throw new HttpError(400, 'You cannot delete your own account');
+
+    // Their extensions survive as unassigned lines rather than disappearing
+    // with them -- the phone on the desk still exists. ON DELETE SET NULL does
+    // this at the schema level; count them so the response says what happened.
+    const released = db
+      .prepare('SELECT count(*) AS n FROM extensions WHERE user_id = ?')
+      .get(target.id).n;
+
     db.prepare('DELETE FROM users WHERE id = ?').run(target.id);
-    audit(req, { action: 'user.deleted', entity: 'user', entityId: target.id, detail: { email: target.email } });
-    res.json({ ok: true });
+    audit(req, {
+      action: 'user.deleted',
+      entity: 'user',
+      entityId: target.id,
+      detail: { email: target.email, extensions_released: released },
+    });
+    res.json({ ok: true, extensions_released: released });
   }),
 );
 

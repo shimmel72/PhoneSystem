@@ -281,15 +281,63 @@ for (const t of TENANTS) {
     );
   }
 
-  // --- portal logins
-  userStmt.run(
+  // --- portal logins, each owning the line they answer
+  //
+  // Not every extension gets an owner: the leftovers stand in for shared
+  // lines (lobby, conference room) that no single person is responsible for.
+  const assign = db.prepare('UPDATE extensions SET user_id = ? WHERE id = ?');
+
+  const adminId = userStmt.run(
     `admin@${t.slug}.demo.com`, `${extensions[0].name}`, hash, 'customer_admin',
     reseller.id, tenantId, 'active', `-${between(0, 5)} hours`,
-  );
-  userStmt.run(
+  ).lastInsertRowid;
+  assign.run(adminId, extensions[0].id);
+
+  const staffId = userStmt.run(
     `user@${t.slug}.demo.com`, `${extensions[1]?.name ?? 'Staff User'}`, hash, 'customer_user',
     reseller.id, tenantId, 'active', `-${between(1, 20)} hours`,
-  );
+  ).lastInsertRowid;
+  if (extensions[1]) assign.run(staffId, extensions[1].id);
+
+  // A second line for the same person -- a desk phone and a softphone are two
+  // extensions, one user. The Users page should show both.
+  if (extensions[2]) assign.run(staffId, extensions[2].id);
+
+  // A few more colleagues, so the directory is not just two rows.
+  for (let i = 3; i < Math.min(8, extensions.length); i++) {
+    const person = extensions[i];
+    const handle = person.name.toLowerCase().replace(/[^a-z]+/g, '.');
+    const id = userStmt.run(
+      `${handle}.${person.number}@${t.slug}.example`, person.name, hash, 'customer_user',
+      reseller.id, tenantId, rnd() < 0.1 ? 'disabled' : 'active', `-${between(1, 200)} hours`,
+    ).lastInsertRowid;
+    assign.run(id, person.id);
+  }
+
+  // Caller ID follows the holder, so an assigned line shows the name of the
+  // person who answers it -- including a second device for the same person.
+  db.prepare(
+    `UPDATE extensions
+        SET display_name = (SELECT u.name FROM users u WHERE u.id = extensions.user_id)
+      WHERE tenant_id = ? AND user_id IS NOT NULL`,
+  ).run(tenantId);
+  db.prepare(
+    `UPDATE extensions SET display_name = display_name || ' (softphone)'
+      WHERE tenant_id = ? AND id = ?`,
+  ).run(tenantId, extensions[2]?.id ?? -1);
+
+  // Lines nobody owns are shared handsets, not people.
+  const SHARED = ['Conference Room', 'Front Desk', 'Break Room', 'Warehouse',
+    'Loading Dock', 'Reception', 'Boardroom', 'Kitchen', 'Workshop', 'Stockroom'];
+  const orphans = db
+    .prepare('SELECT id FROM extensions WHERE tenant_id = ? AND user_id IS NULL ORDER BY number')
+    .all(tenantId);
+  const rename = db.prepare('UPDATE extensions SET display_name = ?, email = ? WHERE id = ?');
+  orphans.forEach((row, i) => {
+    const label = SHARED[i % SHARED.length];
+    const suffix = i >= SHARED.length ? ` ${Math.floor(i / SHARED.length) + 1}` : '';
+    rename.run(`${label}${suffix}`, '', row.id);
+  });
 
   tenants.push({ ...t, id: tenantId, resellerId: reseller.id, extensions, mainNumber });
 }

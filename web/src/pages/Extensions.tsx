@@ -11,6 +11,10 @@ import {
 
 type Extension = {
   id: number;
+  user_id: number | null;
+  user_name: string | null;
+  user_email: string | null;
+  is_mine: boolean;
   number: string;
   display_name: string;
   email: string;
@@ -75,13 +79,29 @@ export function Extensions() {
     },
     {
       key: 'name',
-      header: 'User',
+      header: 'Caller ID',
       render: (e) => (
         <div>
           <p className="font-medium text-slate-800 dark:text-neutral-200">{e.display_name}</p>
           {e.email && <p className="text-xs text-slate-500 dark:text-neutral-400">{e.email}</p>}
         </div>
       ),
+    },
+    {
+      key: 'owner',
+      header: 'Assigned to',
+      render: (e) =>
+        e.user_id ? (
+          <div>
+            <p className="text-slate-800 dark:text-neutral-200">
+              {e.user_name}
+              {e.is_mine && <span className="ml-1.5 text-xs text-indigo-600 dark:text-indigo-400">you</span>}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-neutral-400">{e.user_email}</p>
+          </div>
+        ) : (
+          <Badge tone="info">shared line</Badge>
+        ),
     },
     {
       key: 'features',
@@ -111,12 +131,17 @@ export function Extensions() {
       align: 'right',
       render: (e) => (
         <div className="flex justify-end gap-1.5">
-          <Button size="sm" onClick={() => setCredentialsFor(e)}>
-            SIP setup
-          </Button>
-          <Button size="sm" onClick={() => setEditing(e)}>
-            Edit
-          </Button>
+          {/* Only the holder of a line may read its credentials or change it. */}
+          {(canEdit || e.is_mine) && (
+            <Button size="sm" onClick={() => setCredentialsFor(e)}>
+              SIP setup
+            </Button>
+          )}
+          {(canEdit || e.is_mine) && (
+            <Button size="sm" onClick={() => setEditing(e)}>
+              Edit
+            </Button>
+          )}
           {canEdit && (
             <Button
               size="sm"
@@ -182,6 +207,7 @@ export function Extensions() {
           initial={BLANK}
           invalidate={key}
           onClose={() => setCreating(false)}
+          params={params}
           submit={(body) => post(`/extensions${qs(params)}`, { ...body, ...params })}
         />
       )}
@@ -197,6 +223,7 @@ export function Extensions() {
           }}
           invalidate={key}
           editing
+          params={params}
           onClose={() => setEditing(null)}
           submit={(body) => patch(`/extensions/${editing.id}`, body)}
         />
@@ -210,7 +237,7 @@ export function Extensions() {
 }
 
 function ExtensionForm({
-  title, initial, submit, onClose, invalidate, editing,
+  title, initial, submit, onClose, invalidate, editing, params,
 }: {
   title: string;
   initial: any;
@@ -218,15 +245,23 @@ function ExtensionForm({
   onClose: () => void;
   invalidate: any[];
   editing?: boolean;
+  params?: any;
 }) {
   const { user } = useAuth();
   const [form, setForm] = useState<any>(initial);
   const set = (patchObj: any) => setForm((f: any) => ({ ...f, ...patchObj }));
   const selfServiceOnly = user?.role === 'customer_user';
 
+  // Candidates to hold this line: the logins on this account.
+  const { data: people = [] } = useQuery({
+    queryKey: ['users', params],
+    queryFn: () => api<any[]>(`/users${qs(params ?? {})}`),
+    enabled: !selfServiceOnly,
+  });
+
   const action = useAction({
     request: submit,
-    invalidate: [invalidate, ['dashboard']],
+    invalidate: [invalidate, ['dashboard'], ['users']],
     success: editing ? 'Extension updated' : 'Extension created',
     onDone: onClose,
   });
@@ -264,6 +299,22 @@ function ExtensionForm({
             </Field>
             <Field label="Email" hint="Voicemail-to-email is delivered here">
               <Input type="email" value={form.email ?? ''} onChange={(e) => set({ email: e.target.value })} />
+            </Field>
+            <Field
+              label="Assigned to"
+              hint="Leave unassigned for a shared line — a lobby or conference phone"
+            >
+              <Select
+                value={form.user_id ?? ''}
+                onChange={(e) => set({ user_id: e.target.value ? Number(e.target.value) : null })}
+              >
+                <option value="">Unassigned (shared line)</option>
+                {people.map((p: any) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} — {p.email}
+                  </option>
+                ))}
+              </Select>
             </Field>
             <Field label="Transport">
               <Select value={form.transport} onChange={(e) => set({ transport: e.target.value })}>

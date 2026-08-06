@@ -193,7 +193,10 @@ describe('privilege boundaries', () => {
   });
 
   test('a plain user can still set their own call forwarding', async () => {
-    const ext = (await api('/extensions', { token: tokens.acmeUser })).body.data[0];
+    // Must be a line they hold. data[0] used to pass here only because any
+    // extension in the tenant was writable -- the bug this suite now covers.
+    const ext = (await api('/extensions', { token: tokens.acmeUser })).body.data.find((e) => e.is_mine);
+    assert.ok(ext, 'the plain demo user should hold at least one line');
     const res = await api(`/extensions/${ext.id}`, {
       token: tokens.acmeUser,
       method: 'PATCH',
@@ -342,5 +345,141 @@ describe('generated Asterisk config', () => {
     assert.match(plan, /\[tenant-\d+\]/);
     assert.match(plan, /exten => \d+,1,NoOp/);
     assert.match(plan, /inbound DID routing/);
+  });
+});
+
+describe('extension ownership', () => {
+  // A line now belongs to a login. Before that link existed, "same tenant"
+  // was the only check, so any colleague could forward your calls or read
+  // the SIP password and register as you.
+  const mine = async () => {
+    const all = (await api('/extensions', { token: tokens.acmeUser })).body.data;
+    return all.filter((e) => e.is_mine);
+  };
+  const someoneElses = async () => {
+    const all = (await api('/extensions', { token: tokens.acmeUser })).body.data;
+    return all.find((e) => !e.is_mine && e.user_id);
+  };
+
+  test('the seed gives a plain user at least one line', async () => {
+    assert.ok((await mine()).length >= 1);
+  });
+
+  test('a user may change their own call handling', async () => {
+    const ext = (await mine())[0];
+    const res = await api(`/extensions/${ext.id}`, {
+      token: tokens.acmeUser,
+      method: 'PATCH',
+      body: { call_forward: '15550001111' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.call_forward, '15550001111');
+  });
+
+  test('a user cannot change a colleague’s call handling', async () => {
+    const ext = await someoneElses();
+    const res = await api(`/extensions/${ext.id}`, {
+      token: tokens.acmeUser,
+      method: 'PATCH',
+      body: { call_forward: '19995551234' },
+    });
+    assert.equal(res.status, 403);
+  });
+
+  test('a user cannot read a colleague’s SIP credentials', async () => {
+    const ext = await someoneElses();
+    const res = await api(`/extensions/${ext.id}/credentials`, { token: tokens.acmeUser });
+    assert.equal(res.status, 403);
+  });
+
+  test('a user can read their own SIP credentials', async () => {
+    const ext = (await mine())[0];
+    const res = await api(`/extensions/${ext.id}/credentials`, { token: tokens.acmeUser });
+    assert.equal(res.status, 200);
+    assert.ok(res.body.data.sip_password.length > 10);
+  });
+
+  test('a user may save their own line with the owner echoed back unchanged', async () => {
+    // The edit form round-trips the whole row. Refusing on user_id being
+    // present (rather than changed) broke self-service entirely.
+    const ext = (await mine())[0];
+    const res = await api(`/extensions/${ext.id}`, {
+      token: tokens.acmeUser,
+      method: 'PATCH',
+      body: { user_id: ext.user_id, dnd: true },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.dnd, 1);
+  });
+
+  test('a user cannot reassign their own line to someone else', async () => {
+    const ext = (await mine())[0];
+    const res = await api(`/extensions/${ext.id}`, {
+      token: tokens.acmeUser,
+      method: 'PATCH',
+      body: { user_id: 1 },
+    });
+    assert.equal(res.status, 403);
+  });
+
+  test('an admin can assign and unassign a line', async () => {
+    const ext = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => !e.user_id);
+    const me = (await api('/users', { token: tokens.acme })).body.data[0];
+
+    const assigned = await api(`/extensions/${ext.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { user_id: me.id },
+    });
+    assert.equal(assigned.status, 200);
+    assert.equal(assigned.body.data.user_id, me.id);
+
+    const cleared = await api(`/extensions/${ext.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { user_id: null },
+    });
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.body.data.user_id, null);
+  });
+
+  test('a line cannot be assigned to a user on another account', async () => {
+    const ext = (await api('/extensions', { token: tokens.acme })).body.data[0];
+    const outsider = (await api('/users', { token: tokens.beacon })).body.data.find((u) => u.tenant_id);
+    const res = await api(`/extensions/${ext.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { user_id: outsider.id },
+    });
+    assert.equal(res.status, 422);
+  });
+
+  test('deleting a user releases their lines instead of deleting them', async () => {
+    const before = (await api('/extensions', { token: tokens.acme })).body.data.length;
+    const created = await api('/users', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { email: 'temp.holder@acme.test', name: 'Temp Holder', password: 'password123', role: 'customer_user' },
+    });
+    const spare = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => !e.user_id);
+    await api(`/extensions/${spare.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { user_id: created.body.data.id },
+    });
+
+    const removed = await api(`/users/${created.body.data.id}`, { token: tokens.acme, method: 'DELETE' });
+    assert.equal(removed.status, 200);
+    assert.equal(removed.body.extensions_released, 1);
+
+    const after = (await api('/extensions', { token: tokens.acme })).body.data;
+    assert.equal(after.length, before, 'the extension itself must survive');
+    assert.equal(after.find((e) => e.id === spare.id).user_id, null);
+  });
+
+  test('the users list carries each holder’s extensions', async () => {
+    const users = (await api('/users', { token: tokens.acme })).body.data;
+    assert.ok(users.every((u) => Array.isArray(u.extensions)));
+    assert.ok(users.some((u) => u.extensions.length > 1), 'seed should show one person holding two lines');
   });
 });

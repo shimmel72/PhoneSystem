@@ -18,13 +18,18 @@ router.get(
     const tenant = req.scope.resolveTenant(req);
     const rows = db
       .prepare(
-        `SELECT id, tenant_id, number, display_name, email, sip_username, transport, codecs,
-                outbound_cid, voicemail_enabled, vm_to_email, call_forward, dnd, call_recording,
-                max_contacts, status, created_at
-           FROM extensions WHERE tenant_id = ? ORDER BY number`,
+        `SELECT e.id, e.tenant_id, e.user_id, e.number, e.display_name, e.email, e.sip_username,
+                e.transport, e.codecs, e.outbound_cid, e.voicemail_enabled, e.vm_to_email,
+                e.call_forward, e.dnd, e.call_recording, e.max_contacts, e.status, e.created_at,
+                u.name AS user_name, u.email AS user_email, u.role AS user_role
+           FROM extensions e
+           LEFT JOIN users u ON u.id = e.user_id
+          WHERE e.tenant_id = ? ORDER BY e.number`,
       )
       .all(tenant.id);
-    res.json({ data: rows });
+    // A plain user sees the company directory but is flagged their own lines,
+    // which are the only ones they can change.
+    res.json({ data: rows.map((r) => ({ ...r, is_mine: r.user_id === req.user.id })) });
   }),
 );
 
@@ -33,6 +38,9 @@ router.get(
   '/:id/credentials',
   wrap(async (req, res) => {
     const ext = loadExtension(req);
+    // SIP credentials let you register as this extension, so a plain user may
+    // only read their own.
+    assertOwnsExtension(req, ext);
     const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(ext.tenant_id);
     audit(req, {
       action: 'extension.credentials_viewed',
@@ -70,6 +78,8 @@ const extensionSchema = z.object({
   max_contacts: z.coerce.number().min(1).max(10).optional(),
   status: z.enum(['active', 'disabled']).optional(),
   tenant_id: z.coerce.number().optional(),
+  // null detaches the line, making it a shared/unassigned extension
+  user_id: z.coerce.number().nullable().optional(),
 });
 
 router.post(
@@ -91,15 +101,19 @@ router.post(
       }
     }
 
+    if (body.user_id) assertUserInTenant(body.user_id, tenant.id);
+
     const info = db
       .prepare(
-        `INSERT INTO extensions (tenant_id, number, display_name, email, sip_username, sip_password,
-                                 transport, codecs, outbound_cid, voicemail_enabled, voicemail_pin,
-                                 vm_to_email, call_forward, dnd, call_recording, max_contacts, status)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO extensions (tenant_id, user_id, number, display_name, email, sip_username,
+                                 sip_password, transport, codecs, outbound_cid, voicemail_enabled,
+                                 voicemail_pin, vm_to_email, call_forward, dnd, call_recording,
+                                 max_contacts, status)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         tenant.id,
+        body.user_id ?? null,
         body.number,
         body.display_name,
         body.email ?? '',
@@ -133,7 +147,19 @@ router.patch(
   '/:id',
   wrap(async (req, res) => {
     const ext = loadExtension(req);
+    // Tenant alone is not enough -- a plain user may only touch their own line.
+    assertOwnsExtension(req, ext);
     const body = parse(extensionSchema.partial(), req.body);
+
+    // Reassigning a line is an administrative act, never self-service. The
+    // edit form echoes the whole row back, so only a real change counts --
+    // resending the current owner unchanged must not be refused.
+    const reassigning =
+      body.user_id !== undefined && (body.user_id ?? null) !== (ext.user_id ?? null);
+    if (reassigning) {
+      requireCustomerAdmin(req);
+      if (body.user_id !== null) assertUserInTenant(body.user_id, ext.tenant_id);
+    }
 
     // A plain customer_user may only tweak their own call handling.
     const selfService = ['call_forward', 'dnd', 'voicemail_enabled', 'vm_to_email', 'voicemail_pin'];
@@ -143,7 +169,7 @@ router.patch(
         : [
             'display_name', 'email', 'outbound_cid', 'transport', 'codecs', 'voicemail_enabled',
             'voicemail_pin', 'vm_to_email', 'call_forward', 'dnd', 'call_recording',
-            'max_contacts', 'status',
+            'max_contacts', 'status', 'user_id',
           ];
 
     const sets = [];
@@ -213,6 +239,28 @@ function loadExtension(req) {
   if (!ext) throw new HttpError(404, 'Extension not found');
   req.scope.assertTenant(ext.tenant_id);
   return ext;
+}
+
+/**
+ * A plain user may only act on the lines they hold. Same tenant is not
+ * enough: without this, anyone with a login could forward a colleague's
+ * calls or read their SIP password and register as them.
+ *
+ * Admins (customer_admin and up) manage every extension in the account.
+ */
+export function assertOwnsExtension(req, ext) {
+  if (req.user.role !== 'customer_user') return ext;
+  if (ext.user_id === req.user.id) return ext;
+  throw new HttpError(403, 'That extension belongs to someone else');
+}
+
+/** An extension may only be assigned to a login on the same account. */
+function assertUserInTenant(userId, tenantId) {
+  const user = db.prepare('SELECT id, tenant_id, role FROM users WHERE id = ?').get(Number(userId));
+  if (!user || user.tenant_id !== tenantId) {
+    throw new HttpError(422, 'That user is not on this account');
+  }
+  return user;
 }
 
 export function requireCustomerAdmin(req) {

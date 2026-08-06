@@ -124,11 +124,22 @@ built SPA, so production is one process and one file on disk.
 ### Tenancy model
 
 ```
-platform  ──<  reseller  ──<  tenant (customer)  ──<  users
-                    │              ├──< extensions, DIDs, ring groups, queues, IVRs
+platform  ──<  reseller  ──<  tenant (customer)  ──<  users ──< extensions
+                    │              ├──< DIDs, ring groups, queues, IVRs
                     │              ├──< CDRs
                     └──< plans     └──< invoices, payments
 ```
+
+**Users and extensions are separate.** A user is a login; an extension is a SIP
+line. A line may be held by a user, or by nobody — an unheld line is a shared
+handset (lobby, conference room). One user may hold several lines, since a desk
+phone and a softphone are two lines and one person.
+
+That link is what makes self-service safe. A plain user may change call
+forwarding, DND and voicemail on **the lines they hold**, and read only their
+own SIP credentials. Before extensions had an owner, "same tenant" was the only
+check — so any colleague could forward your calls, or read your SIP password and
+register as you.
 
 Isolation is enforced in **one place** — `server/src/middleware/scope.js` —
 which attaches a `req.scope` describing what the caller may touch. Routes ask
@@ -168,11 +179,10 @@ npm test
 npm run doctor       # toolchain: node, npm, python, native ABI
 ```
 
-28 tests run against the real HTTP surface with a throwaway database. They
+39 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
-privilege escalation, the shared numbering space, idempotent invoicing, double
-payment, and the generated Asterisk config. Two genuine bugs were caught by
-this suite while it was being written.
+privilege escalation, extension ownership, the shared numbering space,
+idempotent invoicing, double payment, and the generated Asterisk config.
 
 ---
 

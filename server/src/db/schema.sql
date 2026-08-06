@@ -84,6 +84,10 @@ CREATE INDEX IF NOT EXISTS idx_users_reseller ON users(reseller_id);
 CREATE TABLE IF NOT EXISTS extensions (
   id                 INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id          INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  -- Who this line belongs to. NULL = a shared line (lobby, conference room)
+  -- that no single person owns. One user may hold several extensions -- a
+  -- desk phone and a softphone are two lines, one person.
+  user_id            INTEGER REFERENCES users(id) ON DELETE SET NULL,
   number             TEXT    NOT NULL,
   display_name       TEXT    NOT NULL,
   email              TEXT    NOT NULL DEFAULT '',
@@ -104,6 +108,8 @@ CREATE TABLE IF NOT EXISTS extensions (
   UNIQUE (tenant_id, number)
 );
 CREATE INDEX IF NOT EXISTS idx_ext_tenant ON extensions(tenant_id);
+-- idx_ext_user is created in migrate() instead: on a database predating the
+-- user_id column, this file runs before the ALTER that adds it.
 
 -- --------------------------------------------------------------------- DIDs
 -- A number lives in a reseller's inventory; tenant_id NULL = unassigned.
