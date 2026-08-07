@@ -211,11 +211,13 @@ screen changes.
 
 ### Emergency calling (E911)
 
-**A dispatchable location belongs to a person, not to a phone number.** A
-number's billing address says nothing about where the human holding the
-handset is sitting, and a softphone moves with its owner. So each user has a
-registered location — company name, their name, and the full street address
-including the floor, suite or room needed to find them inside the building.
+**A dispatchable location belongs to a device.** A number's billing address
+says nothing about where the human holding the handset is sitting, and a
+person is not in one place either — someone with a desk phone at the office
+and a softphone on their laptop at home is in two, and a single address would
+be wrong for one of them. So each *device* has a registered location: company
+name, the holder's name, and the full street address including the floor,
+suite or room needed to find them inside the building.
 
 Two US rules shape this:
 
@@ -227,18 +229,21 @@ Two US rules shape this:
   recipient set.
 - **RAY BAUM'S Act §506** (47 CFR 9.8) — what reaches the PSAP must be a
   validated street address plus enough detail to locate the caller. The
-  location is compiled into a per-caller lookup context, so the address that
-  travels with a 911 call is the one registered for whoever dialled it.
+  location is compiled into a lookup context keyed by the **endpoint that
+  placed the call**, so the address that travels with a 911 call is the one
+  registered to the device it was dialled from — not to the number it rings
+  as, which cannot answer "where is this caller".
 
-A line whose holder has no registered location **still connects** — refusing
-to place a 911 call would be far worse — but it is tagged `UNREGISTERED` so
-the gap is visible to the carrier and in the logs rather than passing
-silently. `/e911/coverage` lists every line that would send nothing.
+A device with no registered location **still connects** — refusing to place a
+911 call would be far worse — but it is tagged `UNREGISTERED` so the gap is
+visible to the carrier and in the logs rather than passing silently.
+`/e911/coverage` lists every device that would send nothing.
 
-Unlike plans or extension assignment, **a plain user may change their own
-location**: they are the one who moves, and making them file a ticket to
-correct the address an ambulance is sent to would be the less safe design.
-They cannot read a colleague's — a home address is not the office's business.
+Unlike plans or extension assignment, **a plain user may change the location
+of their own devices**: they are the one who moves, and making them file a
+ticket to correct the address an ambulance is sent to would be the less safe
+design. They cannot read a colleague's — where somebody works from is not the
+office's business.
 Every change is audited with the previous address, because the question asked
 after an incident is what the system held at the time of the call.
 
@@ -294,15 +299,16 @@ npm test
 npm run doctor       # toolchain: node, npm, python, native ABI
 ```
 
-88 tests run against the real HTTP surface with a throwaway database. They
+92 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
 a customer), devices (the credential is per device, rotating one does not
 disturb the others, and a colleague's cannot be read), each reseller earning
 model, emergency locations (911 dials
-direct, the caller's own address travels with the call, and a colleague's
-home address stays private), number porting (the state machine, that a
+direct, the calling device's own address travels with the call, moving a
+laptop does not move the desk phone, and where a colleague works from stays
+private), number porting (the state machine, that a
 number cannot be ported twice, and that a completed port creates the DIDs),
 the shared numbering space, idempotent invoicing, double payment, and the
 generated Asterisk config.
@@ -330,7 +336,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Resellers | `GET/POST/PATCH/DELETE /resellers` |
 | Accounts | `GET/POST/PATCH/DELETE /tenants` |
 | PBX | `/extensions`, `/devices`, `/dids`, `/routing/{ring-groups,queues,ivrs}` |
-| Emergency | `GET/PUT/DELETE /e911/:userId`, `GET /e911`, `GET /e911/coverage` |
+| Emergency | `GET/PUT/DELETE /e911/:deviceId`, `GET /e911`, `GET /e911/coverage` |
 | Porting | `GET/POST/PATCH /porting`, `/porting/:id/{numbers,submit,refresh,cancel}` |
 | Calls | `/cdrs`, `/cdrs/summary`, `/cdrs/timeseries`, `/cdrs/top-extensions` |
 | Billing | `/billing/{plans,reseller-plans,reseller-earnings,invoices,usage,payment-methods,payments}` |

@@ -8,21 +8,25 @@ import { coverage, locationFor, isDispatchable, formatAddress, callerName } from
 export const router = Router();
 
 /**
- * Emergency locations, one per person.
+ * Emergency locations, one per device.
+ *
+ * A device is the thing that is somewhere. Someone with a desk phone at the
+ * office and a softphone at home is in two places, and a single address for
+ * the person would be wrong for one of them.
  *
  * Authorisation here is deliberately *not* the same as everywhere else. A
- * plain user may change their own record, which is a right they do not have
- * over their own plan or their own extension assignment. That is on purpose:
- * a softphone moves with the person, and RAY BAUM'S Act expects the holder of
- * a non-fixed device to be able to keep their registered location current.
- * Making them file a ticket to correct the address the ambulance is sent to
- * would be the less safe design.
+ * plain user may change the location of their own devices, which is a right
+ * they do not have over their plan or their extension assignment. That is on
+ * purpose: a softphone moves with the person, and RAY BAUM'S Act expects the
+ * holder of a non-fixed device to be able to keep its registered location
+ * current. Making them file a ticket to correct the address the ambulance is
+ * sent to would be the less safe design.
  *
  * Every write is audited with the previous address, because the question
  * asked after an incident is what the system held at the time of the call.
  */
 
-/** Every line on the account and the location a 911 call from it would send. */
+/** Every device on the account and the location a 911 call from it would send. */
 router.get(
   '/coverage',
   wrap(async (req, res) => {
@@ -31,57 +35,66 @@ router.get(
   }),
 );
 
-/** Registered locations for the account, with the people who have none. */
+/** Registered locations for the account, with the devices that have none. */
 router.get(
   '/',
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
     const rows = db
       .prepare(
-        `SELECT u.id AS user_id, u.name AS user_name, u.email, u.role,
+        `SELECT d.id AS device_id, d.label, d.kind, d.user_id, d.status AS device_status,
+                u.name AS user_name, u.email,
+                e.number AS extension_number,
                 l.id AS location_id, l.caller_name, l.company_name, l.street, l.unit,
                 l.city, l.state, l.postal_code, l.country, l.status, l.notes,
-                l.verified_at, l.updated_at,
-                (SELECT count(*) FROM extensions e WHERE e.user_id = u.id) AS line_count
-           FROM users u
-           LEFT JOIN e911_locations l ON l.user_id = u.id
-          WHERE u.tenant_id = ?
-          ORDER BY u.name`,
+                l.verified_at, l.updated_at
+           FROM devices d
+           LEFT JOIN users u          ON u.id = d.user_id
+           LEFT JOIN extensions e     ON e.id = d.extension_id
+           LEFT JOIN e911_locations l ON l.device_id = d.id
+          WHERE d.tenant_id = ?
+          ORDER BY u.name, d.label`,
       )
       .all(tenant.id);
 
     res.json({
-      data: rows.map((r) => ({
-        ...r,
-        // A plain user sees only their own address; a colleague's home
-        // address is not theirs to read.
-        ...(req.user.role === 'customer_user' && r.user_id !== req.user.id
-          ? { street: null, unit: null, city: null, state: null, postal_code: null, caller_name: null }
-          : {}),
-        dispatchable: isDispatchable(r.location_id ? r : null),
-        formatted: r.location_id && !(req.user.role === 'customer_user' && r.user_id !== req.user.id)
-          ? formatAddress(r)
-          : '',
-      })),
+      data: rows.map((r) => {
+        // A plain user sees only their own addresses; where a colleague works
+        // from is not theirs to read.
+        const hidden = req.user.role === 'customer_user' && r.user_id !== req.user.id;
+        return {
+          ...r,
+          is_mine: r.user_id === req.user.id,
+          ...(hidden
+            ? { street: null, unit: null, city: null, state: null, postal_code: null, caller_name: null }
+            : {}),
+          dispatchable: isDispatchable(r.location_id ? r : null),
+          formatted: r.location_id && !hidden ? formatAddress(r) : '',
+        };
+      }),
     });
   }),
 );
 
 router.get(
-  '/:userId',
+  '/:deviceId',
   wrap(async (req, res) => {
-    const user = loadUser(req, { write: false });
-    const loc = locationFor(user.id);
-    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(user.tenant_id);
+    const device = loadDevice(req, { write: false });
+    const loc = locationFor(device.id);
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(device.tenant_id);
+    const holder = device.user_id
+      ? db.prepare('SELECT name FROM users WHERE id = ?').get(device.user_id)
+      : null;
     res.json({
       data: {
-        user_id: user.id,
-        user_name: user.name,
+        device_id: device.id,
+        label: device.label,
+        user_name: holder?.name ?? null,
         company_name: tenant.name,
         location: loc,
         dispatchable: isDispatchable(loc),
         formatted: formatAddress(loc),
-        caller_name: callerName(loc, { company: tenant.name, person: user.name }),
+        caller_name: callerName(loc, { company: tenant.name, person: holder?.name ?? device.label }),
       },
     });
   }),
@@ -101,14 +114,14 @@ const locationSchema = z.object({
   status: z.enum(['unverified', 'verified', 'rejected']).optional(),
 });
 
-/** Register or correct the location for one person. */
+/** Register or correct the location for one device. */
 router.put(
-  '/:userId',
+  '/:deviceId',
   wrap(async (req, res) => {
-    const user = loadUser(req, { write: true });
+    const device = loadDevice(req, { write: true });
     const body = parse(locationSchema, req.body);
-    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(user.tenant_id);
-    const before = locationFor(user.id);
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(device.tenant_id);
+    const before = locationFor(device.id);
 
     // Changing the address invalidates any previous carrier validation: the
     // new one has not been checked, whatever the old one's state was.
@@ -125,10 +138,10 @@ router.put(
 
     db.prepare(
       `INSERT INTO e911_locations
-         (tenant_id, user_id, caller_name, company_name, street, unit, city, state,
+         (tenant_id, device_id, caller_name, company_name, street, unit, city, state,
           postal_code, country, status, notes, verified_at, updated_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?, datetime('now'))
-       ON CONFLICT(user_id) DO UPDATE SET
+       ON CONFLICT(device_id) DO UPDATE SET
          caller_name = excluded.caller_name,
          company_name = excluded.company_name,
          street = excluded.street,
@@ -142,8 +155,8 @@ router.put(
          verified_at = excluded.verified_at,
          updated_at = datetime('now')`,
     ).run(
-      user.tenant_id,
-      user.id,
+      device.tenant_id,
+      device.id,
       body.caller_name ?? '',
       tenant.name,
       body.street,
@@ -157,16 +170,16 @@ router.put(
       status === 'verified' ? new Date().toISOString() : null,
     );
 
-    const after = locationFor(user.id);
+    const after = locationFor(device.id);
     audit(req, {
       action: 'e911.registered',
       entity: 'e911_location',
       entityId: after.id,
-      tenantId: user.tenant_id,
+      tenantId: device.tenant_id,
       // The previous address is kept deliberately: after an incident the
       // question is what the system held when the call was placed.
       detail: {
-        user: user.email,
+        device: device.label,
         from: before ? formatAddress(before) : null,
         to: formatAddress(after),
         status: after.status,
@@ -180,47 +193,47 @@ router.put(
 );
 
 /**
- * Removing a location leaves the holder with no dispatchable address, so it
+ * Removing a location leaves the device with no dispatchable address, so it
  * is an administrator's decision and it is logged loudly.
  */
 router.delete(
-  '/:userId',
+  '/:deviceId',
   wrap(async (req, res) => {
-    const user = loadUser(req, { write: true });
+    const device = loadDevice(req, { write: true });
     if (req.user.role === 'customer_user') {
       throw new HttpError(403, 'Only an administrator can remove an emergency location');
     }
-    const before = locationFor(user.id);
-    if (!before) throw new HttpError(404, 'No location registered for that user');
-    db.prepare('DELETE FROM e911_locations WHERE user_id = ?').run(user.id);
+    const before = locationFor(device.id);
+    if (!before) throw new HttpError(404, 'No location registered for that device');
+    db.prepare('DELETE FROM e911_locations WHERE device_id = ?').run(device.id);
     audit(req, {
       action: 'e911.removed',
       entity: 'e911_location',
       entityId: before.id,
-      tenantId: user.tenant_id,
-      detail: { user: user.email, was: formatAddress(before) },
+      tenantId: device.tenant_id,
+      detail: { device: device.label, was: formatAddress(before) },
     });
     res.json({ ok: true });
   }),
 );
 
 /**
- * Loads the person whose location is being read or written, and decides
+ * Loads the device whose location is being read or written, and decides
  * whether this caller may do it.
  *
- * Reads and writes differ: a plain user may read and write their own record,
- * and neither read nor write a colleague's -- a home address is not
- * something the rest of the office needs.
+ * A plain user may read and write the locations of the devices they hold,
+ * and neither read nor write a colleague's -- where somebody works from is
+ * not something the rest of the office needs.
  */
-function loadUser(req, { write }) {
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(req.params.userId));
+function loadDevice(req, { write }) {
+  const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(Number(req.params.deviceId));
   // 404 rather than 403 across a tenant boundary, as everywhere else, so the
-  // API never confirms which user ids exist.
-  if (!user || !user.tenant_id) throw new HttpError(404, 'User not found');
-  req.scope.assertTenant(user.tenant_id);
+  // API never confirms which device ids exist.
+  if (!device) throw new HttpError(404, 'Device not found');
+  req.scope.assertTenant(device.tenant_id);
 
-  if (req.user.role === 'customer_user' && user.id !== req.user.id) {
-    throw new HttpError(403, write ? 'You can only change your own emergency location' : 'That is not your record');
+  if (req.user.role === 'customer_user' && device.user_id !== req.user.id) {
+    throw new HttpError(403, write ? 'You can only change the location of your own devices' : 'That is not your device');
   }
-  return user;
+  return device;
 }

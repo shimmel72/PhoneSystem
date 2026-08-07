@@ -738,48 +738,78 @@ describe('per-user subscriptions', () => {
 });
 
 describe('emergency locations (E911)', () => {
-  // A dispatchable location belongs to a person: a number's billing address
-  // says nothing about where the human holding the handset is sitting.
-  const me = async (token) => (await api('/auth/me', { token })).body.user;
-  const colleague = async () => {
-    const self = await me(tokens.acmeUser);
-    return (await api('/users', { token: tokens.acme })).body.data.find((u) => u.id !== self.id);
-  };
+  // A dispatchable location belongs to a *device*: the thing that is actually
+  // somewhere. A desk phone at the office and a softphone at home share a
+  // number but are in different buildings.
+  const myDevices = async () =>
+    (await api('/devices', { token: tokens.acmeUser })).body.data.filter((d) => d.is_mine);
+  const someoneElsesDevice = async () =>
+    (await api('/devices', { token: tokens.acmeUser })).body.data.find((d) => d.user_id && !d.is_mine);
   const ADDRESS = { street: '1400 Carnegie Ave', unit: 'Suite 200', city: 'Cleveland', state: 'OH', postal_code: '44115' };
 
-  test('a user may register and correct their own location', async () => {
-    const self = await me(tokens.acmeUser);
-    const res = await api(`/e911/${self.id}`, { token: tokens.acmeUser, method: 'PUT', body: ADDRESS });
+  test('one person’s devices can be at two different addresses', async () => {
+    // The whole reason this hangs off the device rather than the person.
+    const mine = await myDevices();
+    assert.ok(mine.length > 1);
+    const located = await Promise.all(
+      mine.map(async (d) => (await api(`/e911/${d.id}`, { token: tokens.acmeUser })).body.data.formatted),
+    );
+    const distinct = new Set(located.filter(Boolean));
+    assert.ok(distinct.size > 1, 'the seed should put a softphone somewhere other than the desk');
+  });
+
+  test('a user may register and correct their own device’s location', async () => {
+    const device = (await myDevices())[0];
+    const res = await api(`/e911/${device.id}`, { token: tokens.acmeUser, method: 'PUT', body: ADDRESS });
     assert.equal(res.status, 200);
     assert.equal(res.body.data.dispatchable, true);
     assert.match(res.body.data.formatted, /1400 Carnegie Ave, Suite 200, Cleveland, OH, 44115/);
   });
 
-  test('a user cannot change a colleague’s location', async () => {
-    const other = await colleague();
-    const res = await api(`/e911/${other.id}`, { token: tokens.acmeUser, method: 'PUT', body: ADDRESS });
+  test('moving one device does not move the others', async () => {
+    const [first, second] = await myDevices();
+    const before = (await api(`/e911/${second.id}`, { token: tokens.acmeUser })).body.data.formatted;
+    await api(`/e911/${first.id}`, {
+      token: tokens.acmeUser,
+      method: 'PUT',
+      body: { ...ADDRESS, street: '55 Public Sq' },
+    });
+    const after = (await api(`/e911/${second.id}`, { token: tokens.acmeUser })).body.data.formatted;
+    assert.equal(after, before, 'taking a laptop home must not move the desk phone');
+  });
+
+  test('a user cannot change a colleague’s device location', async () => {
+    const theirs = await someoneElsesDevice();
+    const res = await api(`/e911/${theirs.id}`, { token: tokens.acmeUser, method: 'PUT', body: ADDRESS });
     assert.equal(res.status, 403);
   });
 
-  test('a user cannot read a colleague’s home address', async () => {
-    const other = await colleague();
-    assert.equal((await api(`/e911/${other.id}`, { token: tokens.acmeUser })).status, 403);
+  test('a user cannot read where a colleague works from', async () => {
+    const theirs = await someoneElsesDevice();
+    assert.equal((await api(`/e911/${theirs.id}`, { token: tokens.acmeUser })).status, 403);
 
-    // Nor by way of the list, which a plain user may still call for their own.
     const list = (await api('/e911', { token: tokens.acmeUser })).body.data;
-    const theirs = list.find((l) => l.user_id === other.id);
-    if (theirs) assert.equal(theirs.street, null, 'a colleague’s street must be withheld');
+    const row = list.find((l) => l.device_id === theirs.id);
+    if (row) assert.equal(row.street, null, 'a colleague’s street must be withheld');
   });
 
-  test('an administrator may register a location for anyone on the account', async () => {
-    const other = await colleague();
-    const res = await api(`/e911/${other.id}`, { token: tokens.acme, method: 'PUT', body: ADDRESS });
+  test('an administrator may register a location for any device on the account', async () => {
+    const theirs = await someoneElsesDevice();
+    const res = await api(`/e911/${theirs.id}`, { token: tokens.acme, method: 'PUT', body: ADDRESS });
+    assert.equal(res.status, 200);
+  });
+
+  test('a shared device can still have a location', async () => {
+    // Nobody owns the boardroom phone, but the boardroom is still somewhere.
+    const shared = (await api('/devices', { token: tokens.acme })).body.data.find((d) => !d.user_id);
+    assert.ok(shared);
+    const res = await api(`/e911/${shared.id}`, { token: tokens.acme, method: 'PUT', body: ADDRESS });
     assert.equal(res.status, 200);
   });
 
   test('an incomplete address is refused', async () => {
-    const self = await me(tokens.acmeUser);
-    const res = await api(`/e911/${self.id}`, {
+    const device = (await myDevices())[0];
+    const res = await api(`/e911/${device.id}`, {
       token: tokens.acmeUser,
       method: 'PUT',
       body: { street: '1400 Carnegie Ave' },
@@ -788,20 +818,21 @@ describe('emergency locations (E911)', () => {
   });
 
   test('locations do not cross a tenant boundary', async () => {
-    const outsider = (await api('/users', { token: tokens.beacon })).body.data.find((u) => u.tenant_id);
-    // 404, not 403 -- the API never confirms which user ids exist elsewhere.
-    assert.equal((await api(`/e911/${outsider.id}`, { token: tokens.northwind })).status, 404);
-    assert.equal((await api(`/e911/${outsider.id}`, { token: tokens.acme })).status, 404);
+    const theirTenant = (await api('/tenants', { token: tokens.beacon })).body.data[0];
+    const outside = (await api(`/devices?tenantId=${theirTenant.id}`, { token: tokens.beacon })).body.data[0];
+    // 404, not 403 -- the API never confirms which device ids exist elsewhere.
+    assert.equal((await api(`/e911/${outside.id}`, { token: tokens.northwind })).status, 404);
+    assert.equal((await api(`/e911/${outside.id}`, { token: tokens.acme })).status, 404);
   });
 
   test('changing an address drops it back to unverified', async () => {
-    const other = await colleague();
-    await api(`/e911/${other.id}`, {
+    const theirs = await someoneElsesDevice();
+    await api(`/e911/${theirs.id}`, {
       token: tokens.acme,
       method: 'PUT',
       body: { ...ADDRESS, status: 'verified' },
     });
-    const moved = await api(`/e911/${other.id}`, {
+    const moved = await api(`/e911/${theirs.id}`, {
       token: tokens.acme,
       method: 'PUT',
       body: { ...ADDRESS, street: '77 Euclid Ave' },
@@ -810,8 +841,8 @@ describe('emergency locations (E911)', () => {
   });
 
   test('a customer cannot mark their own address carrier-verified', async () => {
-    const self = await me(tokens.acmeUser);
-    const res = await api(`/e911/${self.id}`, {
+    const device = (await myDevices())[0];
+    const res = await api(`/e911/${device.id}`, {
       token: tokens.acmeUser,
       method: 'PUT',
       body: { ...ADDRESS, street: '5 Superior Ave', status: 'verified' },
@@ -820,18 +851,16 @@ describe('emergency locations (E911)', () => {
     assert.equal(res.body.data.location.status, 'unverified');
   });
 
-  test('coverage names every line that would send no location', async () => {
+  test('coverage names every device that would send no location', async () => {
     const cov = (await api('/e911/coverage', { token: tokens.acme })).body.data;
     assert.ok(cov.total > 0);
-    assert.equal(cov.covered + cov.gaps.length, cov.total, 'every line is either covered or a gap');
-    // Shared handsets have no holder, so nobody owns keeping them current.
-    assert.ok(cov.gaps.some((g) => /unassigned line/.test(g.reason)));
-    assert.ok(cov.lines.every((l) => (l.dispatchable ? l.address && l.caller_name : !l.address)));
+    assert.equal(cov.covered + cov.gaps.length, cov.total, 'every device is either covered or a gap');
+    assert.ok(cov.devices.every((d) => (d.dispatchable ? d.address && d.caller_name : !d.address)));
   });
 
-  test('the dialplan dials 911 direct and attaches the caller’s location', async () => {
-    const self = await me(tokens.acmeUser);
-    await api(`/e911/${self.id}`, { token: tokens.acmeUser, method: 'PUT', body: ADDRESS });
+  test('the dialplan dials 911 direct and attaches the calling device’s location', async () => {
+    const device = (await myDevices())[0];
+    await api(`/e911/${device.id}`, { token: tokens.acmeUser, method: 'PUT', body: ADDRESS });
 
     const res = await fetch(`${BASE}/system/config/dialplan`, {
       headers: { authorization: `Bearer ${tokens.acme}` },
@@ -841,19 +870,31 @@ describe('emergency locations (E911)', () => {
     // Kari's Law: reachable as 911, with no prefix required.
     assert.match(plan, /^exten => 911,1,/m);
     assert.match(plan, /^exten => 9911,1,Goto\(911,1\)/m, '9 first is accepted, just not required');
-    // RAY BAUM'S Act: a dispatchable location travels with the call.
+    // The lookup is keyed on the endpoint that placed the call, not the
+    // number it rings as -- devices on one line can be in different places.
+    assert.match(plan, /Gosub\(e911-loc-\d+,\$\{CHANNEL\(endpoint\)\},1\)/);
     assert.match(plan, /X-Dispatchable-Location/);
-    assert.match(plan, /\[e911-loc-\d+\]/);
     assert.match(plan, /Set\(E911_ADDRESS=1400 Carnegie Ave, Suite 200/);
-    // A line with no registered location still connects, and says so.
+    // A device with no registered location still connects, and says so.
     assert.match(plan, /Set\(E911_ADDRESS=UNREGISTERED\)/);
     // Emergency handling comes before the extension patterns that follow it.
     assert.ok(plan.indexOf('exten => 911,1,') < plan.indexOf('exten => 1001,1,'));
   });
 
+  test('the same line can send two addresses depending on the device', async () => {
+    const res = await fetch(`${BASE}/system/config/dialplan`, {
+      headers: { authorization: `Bearer ${tokens.acme}` },
+    });
+    const plan = await res.text();
+    const table = plan.slice(plan.indexOf('[e911-loc-'));
+    const addresses = [...table.matchAll(/Set\(E911_ADDRESS=([^)]+)\)/g)].map((m) => m[1]);
+    const real = addresses.filter((a) => a !== 'UNREGISTERED');
+    assert.ok(new Set(real).size > 1, 'devices in different places must send different addresses');
+  });
+
   test('registering a location is written to the audit log', async () => {
-    const self = await me(tokens.acmeUser);
-    await api(`/e911/${self.id}`, {
+    const device = (await myDevices())[0];
+    await api(`/e911/${device.id}`, {
       token: tokens.acmeUser,
       method: 'PUT',
       body: { ...ADDRESS, street: '200 Public Sq' },

@@ -12,10 +12,14 @@ import {
 } from '../components/ui';
 
 type Location = {
-  user_id: number;
-  user_name: string;
-  email: string;
-  role: string;
+  device_id: number;
+  label: string;
+  kind: string;
+  user_id: number | null;
+  user_name: string | null;
+  email: string | null;
+  extension_number: string | null;
+  is_mine: boolean;
   location_id: number | null;
   caller_name: string | null;
   street: string | null;
@@ -26,7 +30,6 @@ type Location = {
   country: string | null;
   status: string | null;
   updated_at: string | null;
-  line_count: number;
   dispatchable: boolean;
   formatted: string;
 };
@@ -35,8 +38,16 @@ type Coverage = {
   emergency_notify: string;
   total: number;
   covered: number;
-  lines: { number: string; display_name: string; user_name: string | null; reason: string | null; dispatchable: boolean }[];
-  gaps: { number: string; display_name: string; reason: string }[];
+  devices: { device_id: number; label: string; number: string | null; reason: string | null; dispatchable: boolean }[];
+  gaps: { device_id: number; label: string; number: string | null; reason: string }[];
+};
+
+const KINDS: Record<string, string> = {
+  desk_phone: 'Desk phone',
+  softphone: 'Softphone',
+  mobile: 'Mobile app',
+  ata: 'ATA / analogue',
+  conference: 'Conference phone',
 };
 
 const STATUS_TONE: Record<string, 'good' | 'warning' | 'critical'> = {
@@ -70,23 +81,30 @@ export function Emergency() {
 
   const columns: Column<Location>[] = [
     {
-      key: 'name',
-      header: 'Person',
+      key: 'device',
+      header: 'Device',
       render: (l) => (
         <div>
           <p className="font-medium text-slate-900 dark:text-neutral-100">
-            {l.user_name}
-            {l.user_id === user?.id && <span className="ml-2 text-xs text-slate-400">you</span>}
+            {l.label}
+            {l.is_mine && <span className="ml-2 text-xs text-slate-400">yours</span>}
           </p>
-          <p className="text-xs text-slate-500 dark:text-neutral-400">{l.email}</p>
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            {KINDS[l.kind] ?? l.kind}
+            {l.extension_number && ` · ext ${l.extension_number}`}
+          </p>
         </div>
       ),
     },
     {
-      key: 'lines',
-      header: 'Lines',
-      align: 'right',
-      render: (l) => <span className="tnum">{l.line_count}</span>,
+      key: 'holder',
+      header: 'Held by',
+      render: (l) =>
+        l.user_name ? (
+          <span className="text-sm text-slate-800 dark:text-neutral-200">{l.user_name}</span>
+        ) : (
+          <Badge tone="neutral">shared</Badge>
+        ),
     },
     {
       key: 'address',
@@ -123,7 +141,7 @@ export function Emergency() {
       header: '',
       align: 'right',
       render: (l) =>
-        (!isPlainUser || l.user_id === user?.id) && (
+        (!isPlainUser || l.is_mine) && (
           <Button size="sm" onClick={() => setEditing(l)}>
             {l.location_id ? 'Edit' : 'Register'}
           </Button>
@@ -131,7 +149,7 @@ export function Emergency() {
     },
   ];
 
-  const rows = isPlainUser ? locations.filter((l) => l.user_id === user?.id) : locations;
+  const rows = isPlainUser ? locations.filter((l) => l.is_mine) : locations;
   const missing = coverage ? coverage.total - coverage.covered : 0;
 
   return (
@@ -140,8 +158,8 @@ export function Emergency() {
         title="Emergency calling (E911)"
         subtitle={
           isPlainUser
-            ? 'Where emergency services will be sent if you dial 911 from your line'
-            : `Dispatchable location for every person at ${current?.name ?? 'this account'}`
+            ? 'Where emergency services will be sent if you dial 911 from each of your devices'
+            : `Dispatchable location for every device at ${current?.name ?? 'this account'}`
         }
       />
 
@@ -149,15 +167,15 @@ export function Emergency() {
         <>
           <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             <StatTile
-              label="Lines covered"
+              label="Devices covered"
               value={`${coverage.covered}/${coverage.total}`}
               tone={missing ? 'warning' : 'good'}
-              sub={missing ? `${missing} would send no usable location` : 'Every line has a dispatchable address'}
+              sub={missing ? `${missing} would send no usable location` : 'Every device has a dispatchable address'}
             />
             <StatTile
-              label="People registered"
-              value={`${locations.filter((l) => l.dispatchable).length}/${locations.length}`}
-              sub="A location belongs to a person, not to a number"
+              label="Distinct addresses"
+              value={String(new Set(locations.filter((l) => l.formatted).map((l) => l.formatted)).size)}
+              sub="A desk phone and a home softphone are two places"
             />
             <StatTile
               label="On-site alert"
@@ -171,7 +189,7 @@ export function Emergency() {
             <Card className="mb-6 border-amber-300 dark:border-amber-800">
               <CardHeader
                 title="Gaps to close"
-                subtitle="A 911 call from these lines still connects — it just carries no address"
+                subtitle="A 911 call from these devices still connects — it just carries no address"
               />
               <div className="px-5 py-4">
                 {!coverage.emergency_notify && (
@@ -183,9 +201,11 @@ export function Emergency() {
                 {coverage.gaps.length > 0 && (
                   <ul className="space-y-1 text-sm">
                     {coverage.gaps.slice(0, 8).map((g) => (
-                      <li key={g.number} className="flex gap-2">
-                        <span className="tnum font-medium text-slate-800 dark:text-neutral-200">{g.number}</span>
-                        <span className="text-slate-500 dark:text-neutral-400">{g.display_name} — {g.reason}</span>
+                      <li key={g.device_id} className="flex gap-2">
+                        <span className="tnum font-medium text-slate-800 dark:text-neutral-200">
+                          {g.number ?? '—'}
+                        </span>
+                        <span className="text-slate-500 dark:text-neutral-400">{g.label} — {g.reason}</span>
                       </li>
                     ))}
                     {coverage.gaps.length > 8 && (
@@ -205,15 +225,16 @@ export function Emergency() {
         {isLoading ? (
           <LoadingBlock />
         ) : (
-          <DataTable columns={columns} rows={rows} rowKey={(l) => l.user_id} empty="Nobody on this account yet" />
+          <DataTable columns={columns} rows={rows} rowKey={(l) => l.device_id} empty="Nobody on this account yet" />
         )}
       </Card>
 
       <p className="mt-4 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
-        The address registered here is what accompanies a 911 call, so responders are sent to the person
-        rather than to the billing address of the phone number. Keep it current when someone moves desk or
-        works from home — under RAY BAUM'S Act the location has to be specific enough to find them in the
-        building, which is what the floor, suite or room field is for.
+        The address registered against a device is what accompanies a 911 call placed from it, so
+        responders are sent to where the caller actually is rather than to the billing address of the
+        phone number. A desk phone and a home softphone on the same line are two different places, and
+        each carries its own address. Under RAY BAUM'S Act the location has to be specific enough to find
+        someone inside the building, which is what the floor, suite or room field is for.
       </p>
 
       {editing && <LocationModal target={editing} onClose={() => setEditing(null)} />}
@@ -236,7 +257,7 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
 
   const save = useAction({
-    request: (body: any) => put(`/e911/${target.user_id}`, body),
+    request: (body: any) => put(`/e911/${target.device_id}`, body),
     invalidate: [['e911'], ['e911-coverage']],
     success: 'Emergency location saved',
     onDone: onClose,
@@ -247,8 +268,8 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
       open
       onClose={onClose}
       wide
-      title={`Emergency location — ${target.user_name}`}
-      description="Where responders are sent if this person dials 911"
+      title={`Emergency location — ${target.label}`}
+      description={`Where responders are sent if 911 is dialled from this ${(KINDS[target.kind] ?? 'device').toLowerCase()}`}
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
@@ -287,7 +308,7 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
           <Field
             label="Name sent to the dispatcher"
             className="sm:col-span-2"
-            hint="Leave blank to send the company name and this person's name"
+            hint="Leave blank to send the company name and the device holder's name"
           >
             <Input value={form.caller_name} onChange={(e) => set({ caller_name: e.target.value })} />
           </Field>

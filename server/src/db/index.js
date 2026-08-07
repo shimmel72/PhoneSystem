@@ -108,6 +108,37 @@ export function migrate() {
     if (moved.changes) console.log(`[db] moved ${moved.changes} extension(s) onto devices`);
   }
 
+  // Emergency locations moved from the person to the device. Someone with a
+  // desk phone at the office and a softphone at home is in two places, and
+  // one address for both is wrong for one of them.
+  //
+  // Each existing per-person address is copied onto every device that person
+  // holds, so nobody loses a registered location in the move -- they then
+  // correct the ones that have since travelled. Rebuilt rather than altered
+  // because the UNIQUE key itself is changing.
+  if (hasColumn('e911_locations', 'user_id')) {
+    const rebuild = db.transaction(() => {
+      db.exec('ALTER TABLE e911_locations RENAME TO e911_locations_by_user');
+      db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
+      const { changes } = db
+        .prepare(
+          `INSERT INTO e911_locations
+             (tenant_id, device_id, caller_name, company_name, street, unit, city, state,
+              postal_code, country, status, notes, verified_at, updated_at, created_at)
+           SELECT l.tenant_id, d.id, l.caller_name, l.company_name, l.street, l.unit, l.city,
+                  l.state, l.postal_code, l.country, l.status, l.notes, l.verified_at,
+                  l.updated_at, l.created_at
+             FROM e911_locations_by_user l
+             JOIN devices d ON d.user_id = l.user_id`,
+        )
+        .run();
+      db.exec('DROP TABLE e911_locations_by_user');
+      return changes;
+    });
+    const changes = rebuild();
+    console.log(`[db] moved emergency locations onto ${changes} device(s)`);
+  }
+
   for (const [table, column] of REMOVED_COLUMNS) {
     if (!hasColumn(table, column)) continue;
     db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);

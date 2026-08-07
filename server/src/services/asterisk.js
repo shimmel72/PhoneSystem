@@ -449,14 +449,19 @@ function renderEmergency(tenant) {
   const L = [
     '; ================= emergency calling =================',
     "; 911 dials through with no prefix (Kari's Law, 47 CFR 9.16).",
-    "; Caller location attached per person (RAY BAUM'S Act s.506, 47 CFR 9.8).",
+    "; Caller location attached per device (RAY BAUM'S Act s.506, 47 CFR 9.8).",
     '',
-    'exten => 911,1,NoOp(EMERGENCY CALL from ${CALLERID(num)})',
+    'exten => 911,1,NoOp(EMERGENCY CALL from ${CHANNEL(endpoint)})',
+    // Keyed by the *device* that placed the call, not by the extension it
+    // rings as. A desk phone at the office and a softphone at home share a
+    // number but are in different buildings, so the number cannot answer
+    // "where is this caller".
+    //
     // The location cannot be looked up from the dialplan, so it is compiled
-    // into a companion context keyed by the caller's extension. One entry
-    // point, one lookup -- rather than an exten per line, which would collide
-    // because the extension is keyed by the digits dialled, not by who dials.
-    ` same => n,Gosub(e911-loc-${tenant.id},\${CALLERID(num)},1)`,
+    // into a companion context. One entry point, one lookup -- rather than an
+    // exten per device, which would collide because the extension is keyed by
+    // the digits dialled, not by who dials.
+    ` same => n,Gosub(e911-loc-${tenant.id},\${CHANNEL(endpoint)},1)`,
     ' same => n,Set(CALLERID(name)=${E911_NAME})',
     ' same => n,Set(PJSIP_HEADER(add,Geolocation-Routing)=yes)',
     ' same => n,Set(PJSIP_HEADER(add,X-Dispatchable-Location)=${E911_ADDRESS})',
@@ -489,48 +494,58 @@ function renderEmergency(tenant) {
 }
 
 /**
- * The compiled location table: one entry per line, keyed by extension number,
- * setting the two channel variables the emergency block sends on.
+ * The compiled location table: one entry per *device*, keyed by its endpoint
+ * name, setting the two channel variables the emergency block sends on.
  *
- * A line whose holder has no dispatchable address still connects -- refusing
- * to place a 911 call would be far worse than placing one with thin location
- * data -- but it is tagged UNREGISTERED so the gap is visible to the carrier
- * and in the logs rather than passing silently.
+ * A device with no dispatchable address still connects -- refusing to place a
+ * 911 call would be far worse than placing one with thin location data -- but
+ * it is tagged UNREGISTERED so the gap is visible to the carrier and in the
+ * logs rather than passing silently.
  */
-function renderEmergencyLocations(tenant, exts) {
+function renderEmergencyLocations(tenant) {
+  const devices = db
+    .prepare(
+      `SELECT d.id, d.sip_username, d.label, e.number, u.name AS holder
+         FROM devices d
+         LEFT JOIN extensions e ON e.id = d.extension_id
+         LEFT JOIN users u      ON u.id = d.user_id
+        WHERE d.tenant_id = ?
+        ORDER BY d.sip_username`,
+    )
+    .all(tenant.id);
+
   const L = [
     '',
-    `[e911-loc-${tenant.id}]  ; dispatchable location per line -- regenerate when an address changes`,
+    `[e911-loc-${tenant.id}]  ; dispatchable location per device -- regenerate when an address changes`,
     '',
   ];
 
-  for (const e of exts) {
-    const loc = e.user_id ? locationFor(e.user_id) : null;
-    const holder = e.user_id
-      ? db.prepare('SELECT name FROM users WHERE id = ?').get(e.user_id)?.name
-      : null;
+  for (const d of devices) {
+    const loc = locationFor(d.id);
     const usable = isDispatchable(loc);
 
-    L.push(`exten => ${e.number},1,NoOp(${sanitize(e.display_name)})`);
+    L.push(`exten => ${d.sip_username},1,NoOp(${sanitize(d.label)})`);
     if (usable) {
       L.push(
-        ` same => n,Set(E911_NAME=${sanitize(callerName(loc, { company: tenant.name, person: holder }))})`,
+        ` same => n,Set(E911_NAME=${sanitize(callerName(loc, { company: tenant.name, person: d.holder ?? d.label }))})`,
         ` same => n,Set(E911_ADDRESS=${sanitize(formatAddress(loc))})`,
       );
     } else {
       L.push(
         ` same => n,Set(E911_NAME=${sanitize(tenant.name)} - LOCATION UNKNOWN)`,
         ' same => n,Set(E911_ADDRESS=UNREGISTERED)',
-        ` same => n,NoOp(WARNING no dispatchable location for ${e.number})`,
+        ` same => n,NoOp(WARNING no dispatchable location for ${d.sip_username})`,
       );
     }
     L.push(' same => n,Return()', '');
   }
 
   // A handset that is not in the table at all -- provisioned outside the
-  // portal, say -- must still reach 911.
+  // portal, say -- must still reach 911. The pattern requires at least two
+  // characters so it cannot swallow Asterisk's single-letter specials (h, i,
+  // t), which _. would.
   L.push(
-    'exten => _X.,1,NoOp(WARNING emergency call from unknown extension ${EXTEN})',
+    'exten => _[0-9a-z].,1,NoOp(WARNING emergency call from unknown endpoint ${EXTEN})',
     ` same => n,Set(E911_NAME=${sanitize(tenant.name)} - LOCATION UNKNOWN)`,
     ' same => n,Set(E911_ADDRESS=UNREGISTERED)',
     ' same => n,Return()',
@@ -628,7 +643,7 @@ export function renderDialplan(tenantId) {
   }
 
   // The location table lives in its own context, after the tenant's own.
-  L.push(...renderEmergencyLocations(tenant, exts));
+  L.push(...renderEmergencyLocations(tenant));
   return L.join('\n') + '\n';
 }
 

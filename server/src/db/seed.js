@@ -362,27 +362,34 @@ for (const t of TENANTS) {
   // lines (lobby, conference room) that no single person is responsible for.
   const assign = db.prepare('UPDATE extensions SET user_id = ? WHERE id = ?');
 
-  // E911: where each person physically sits. Most are at the registered main
-  // office; a couple are deliberately left unregistered, and one works from
-  // home, because that is the case the whole per-user model exists for.
+  // E911: where each *device* physically is. Most sit at the registered main
+  // office; some are deliberately left unregistered; and one person's laptop
+  // and phone are at their house while their desk phone stays at work, which
+  // is the case the whole per-device model exists for.
   const e911Stmt = insert(
-    `INSERT INTO e911_locations (tenant_id, user_id, caller_name, company_name, street, unit,
+    `INSERT INTO e911_locations (tenant_id, device_id, caller_name, company_name, street, unit,
                                  city, state, postal_code, country, status, verified_at)
      VALUES (?,?,?,?,?,?,?,?,?, 'US', ?, ?)`,
   );
-  const registerAt = (userId, personName, where, status = 'verified') =>
+  const registerDevice = (deviceId, personName, where, status = 'verified') =>
     e911Stmt.run(
-      tenantId, userId, `${t.name} - ${personName}`, t.name,
+      tenantId, deviceId, `${t.name} - ${personName}`, t.name,
       where.street, where.unit ?? '', where.city, where.state, where.zip,
       status, status === 'verified' ? new Date().toISOString() : null,
     );
+  // Devices are created with the extension, before the holder exists, so
+  // locations are registered by looking the device up from its line.
+  const devicesOnLine = db.prepare('SELECT id, kind, label FROM devices WHERE extension_id = ?');
+  const registerLine = (extensionId, personName, where, status = 'verified') => {
+    for (const d of devicesOnLine.all(extensionId)) registerDevice(d.id, personName, where, status);
+  };
 
   const adminId = userStmt.run(
     `admin@${t.slug}.demo.com`, `${extensions[0].name}`, hash, 'customer_admin',
     reseller.id, tenantId, t.plan, 'active', `-${between(0, 5)} hours`,
   ).lastInsertRowid;
   assign.run(adminId, extensions[0].id);
-  registerAt(adminId, extensions[0].name, { ...t.site, unit: 'Suite 200' });
+  registerLine(extensions[0].id, extensions[0].name, { ...t.site, unit: 'Suite 200' });
 
   const staffId = userStmt.run(
     `user@${t.slug}.demo.com`, `${extensions[1]?.name ?? 'Staff User'}`, hash, 'customer_user',
@@ -394,17 +401,18 @@ for (const t of TENANTS) {
   // extensions, one user. The Users page should show both.
   if (extensions[2]) assign.run(staffId, extensions[2].id);
 
-  // This one works from home. Their softphone travels, so their registered
-  // location is their house, not the office -- which is exactly why the
-  // address hangs off the person rather than off the building or the number.
-  registerAt(
-    staffId,
-    extensions[1]?.name ?? 'Staff User',
-    { street: `${between(100, 4800)} ${pick(['Maple', 'Cedar', 'Ridgeway', 'Linden', 'Ashford'])} ${pick(['St', 'Ave', 'Ln'])}`,
-      unit: rnd() < 0.4 ? `Apt ${between(2, 40)}` : '',
-      city: t.site.city, state: t.site.state, zip: t.site.zip },
-    'verified',
-  );
+  // Their desk phone stays at the office; the softphone and mobile app are
+  // at their house. One address for the person would be wrong for two of the
+  // three, which is exactly why the location hangs off the device.
+  const home = {
+    street: `${between(100, 4800)} ${pick(['Maple', 'Cedar', 'Ridgeway', 'Linden', 'Ashford'])} ${pick(['St', 'Ave', 'Ln'])}`,
+    unit: rnd() < 0.4 ? `Apt ${between(2, 40)}` : '',
+    city: t.site.city,
+    state: t.site.state,
+    zip: t.site.zip,
+  };
+  if (extensions[1]) registerLine(extensions[1].id, extensions[1].name, { ...t.site, unit: 'Floor 2' });
+  if (extensions[2]) registerLine(extensions[2].id, extensions[2].name, { ...t.site, unit: 'Floor 2' });
 
   // A few more colleagues, so the directory is not just two rows. Most are on
   // the account's default plan; a couple sit on Starter, because a mixed bill
@@ -420,11 +428,11 @@ for (const t of TENANTS) {
     assign.run(id, person.id);
 
     // Not everyone: roughly one in five is left unregistered, and one address
-    // is left waiting on carrier validation. A demo where every seat is
+    // is left waiting on carrier validation. A demo where every device is
     // covered would never show the screen that matters.
     const roll = rnd();
     if (roll < 0.2) continue;
-    registerAt(id, person.name, { ...t.site, unit: `Floor ${between(1, 4)}` }, roll < 0.3 ? 'unverified' : 'verified');
+    registerLine(person.id, person.name, { ...t.site, unit: `Floor ${between(1, 4)}` }, roll < 0.3 ? 'unverified' : 'verified');
   }
 
   // Caller ID follows the holder, so an assigned line shows the name of the
@@ -449,26 +457,35 @@ for (const t of TENANTS) {
   // user gets a softphone on their laptop and an app on their phone, both on
   // the same line as their desk phone, so all three ring together.
   if (extensions[1]) {
-    deviceStmt.run(
+    const softId = deviceStmt.run(
       tenantId, staffId, extensions[1].id, `${extensions[1].name} softphone`, 'softphone',
       'Zoiper', 'Desktop', '', `${t.slug}-${extensions[1].number}-soft`, sipSecret(),
       'transport-wss', 'opus,ulaw', 1, 'active', `-${between(1, 120)} minutes`,
-    );
-    deviceStmt.run(
+    ).lastInsertRowid;
+    const mobileId = deviceStmt.run(
       tenantId, staffId, extensions[1].id, `${extensions[1].name} mobile app`, 'mobile',
       'Acrobits', 'iOS', '', `${t.slug}-${extensions[1].number}-mob`, sipSecret(),
       'transport-tls', 'opus,ulaw', 1, 'active', `-${between(1, 2000)} minutes`,
-    );
+    ).lastInsertRowid;
+
+    // Both live at their house, while the desk phone on the same line stays
+    // at the office. Three devices, one number, two addresses -- and an
+    // ambulance sent to the right one of them.
+    registerDevice(softId, extensions[1].name, home);
+    registerDevice(mobileId, extensions[1].name, home);
   }
 
   // A conference phone in a meeting room: a device nobody owns, which is why
   // user_id is nullable.
   if (extensions[9]) {
-    deviceStmt.run(
+    const confId = deviceStmt.run(
       tenantId, null, extensions[9].id, 'Boardroom conference phone', 'conference',
       'Polycom', 'Trio 8800', randomMac(), `${t.slug}-conf-${extensions[9].number}`, sipSecret(),
       'transport-udp', 'ulaw,alaw', 1, 'active', `-${between(10, 4000)} minutes`,
-    );
+    ).lastInsertRowid;
+    // Nobody owns it, but the boardroom is still somewhere -- a shared device
+    // needs a location as much as a person's does.
+    registerDevice(confId, 'Boardroom', { ...t.site, unit: 'Boardroom, Floor 3' });
   }
 
   // Lines nobody owns are shared handsets, not people.

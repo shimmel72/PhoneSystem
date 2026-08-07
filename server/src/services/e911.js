@@ -3,8 +3,8 @@ import { db } from '../db/index.js';
 /**
  * Emergency calling.
  *
- * Two US rules drive the shape of this, and both are about the *person*
- * rather than the phone number:
+ * Two US rules drive the shape of this, and neither is about the phone
+ * number:
  *
  *   Kari's Law (47 CFR 9.16) -- 911 must be reachable by dialling 911, with
  *   no prefix, from any handset; and the system must notify someone on site
@@ -15,15 +15,18 @@ import { db } from '../db/index.js';
  *   needed to find the caller inside it -- floor, suite, room. For a device
  *   that moves, the holder must be able to keep that location current.
  *
- * So a location belongs to a user, not to a DID. This module owns the rules
- * about when one is usable; the routes own who may change it.
+ * So a location belongs to a *device*: the thing that is actually somewhere.
+ * A person with a desk phone at the office and a softphone at home is in two
+ * places at once, and one address covering both is wrong for one of them.
+ * This module owns the rules about when a location is usable; the routes own
+ * who may change it.
  */
 
 /** The address fields a dispatchable location cannot do without. */
 const REQUIRED = ['street', 'city', 'state', 'postal_code'];
 
-export function locationFor(userId) {
-  return db.prepare('SELECT * FROM e911_locations WHERE user_id = ?').get(Number(userId)) ?? null;
+export function locationFor(deviceId) {
+  return db.prepare('SELECT * FROM e911_locations WHERE device_id = ?').get(Number(deviceId)) ?? null;
 }
 
 /**
@@ -63,56 +66,61 @@ export function callerName(loc, { company, person } = {}) {
 }
 
 /**
- * Every line on the account with the location that would be sent if someone
- * dialled 911 from it right now -- including the lines that would send
- * nothing. That second group is the compliance problem, so it is part of the
- * same answer rather than something a caller has to derive.
+ * Every device on the account with the location that would be sent if
+ * somebody dialled 911 from it right now -- including the devices that would
+ * send nothing. That second group is the compliance problem, so it is part
+ * of the same answer rather than something a caller has to derive.
  */
 export function coverage(tenantId) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(Number(tenantId));
   // Columns are listed one by one rather than with l.*: e911_locations also
-  // has id/tenant_id/user_id, and a duplicate name in a SELECT silently
-  // overwrites the earlier one, which would null out the holder on every
-  // line that has no location yet.
+  // has id/tenant_id, and a duplicate name in a SELECT silently overwrites
+  // the earlier one, which would null out the device on every row with no
+  // location yet.
   const rows = db
     .prepare(
-      `SELECT e.id AS extension_id, e.number, e.display_name, e.status AS extension_status,
-              u.id AS user_id, u.name AS user_name, u.email,
+      `SELECT d.id AS device_id, d.label, d.kind, d.status AS device_status,
+              u.id AS user_id, u.name AS user_name,
+              e.number, e.display_name,
               l.id AS location_id, l.caller_name, l.company_name, l.street, l.unit,
               l.city, l.state, l.postal_code, l.country, l.status AS location_status
-         FROM extensions e
-         LEFT JOIN users u          ON u.id = e.user_id
-         LEFT JOIN e911_locations l ON l.user_id = u.id
-        WHERE e.tenant_id = ?
-        ORDER BY e.number`,
+         FROM devices d
+         LEFT JOIN users u          ON u.id = d.user_id
+         LEFT JOIN extensions e     ON e.id = d.extension_id
+         LEFT JOIN e911_locations l ON l.device_id = d.id
+        WHERE d.tenant_id = ?
+        ORDER BY e.number, d.label`,
     )
     .all(Number(tenantId));
 
-  const lines = rows.map((r) => {
+  const devices = rows.map((r) => {
     const loc = r.location_id ? { ...r, status: r.location_status } : null;
     const dispatchable = isDispatchable(loc);
     return {
-      extension_id: r.extension_id,
+      device_id: r.device_id,
+      label: r.label,
+      kind: r.kind,
       number: r.number,
       display_name: r.display_name,
       user_id: r.user_id,
       user_name: r.user_name,
-      // A shared handset (lobby, conference room) has no holder, so nobody
-      // owns keeping its address current -- worth naming as its own problem
-      // rather than lumping it in with people who simply have not filled the
-      // form in.
-      reason: !r.user_id
-        ? 'unassigned line -- no holder to register a location'
-        : !loc
-          ? 'no location registered for the holder'
-          : dispatchable
-            ? null
-            : loc.status === 'rejected'
-              ? 'address was rejected by the carrier'
-              : `incomplete address: missing ${missingFields(loc).join(', ')}`,
+      reason: !loc
+        ? // A shared handset has no holder, so nobody owns keeping its address
+          // current -- worth naming separately from a person who simply has
+          // not filled the form in.
+          r.user_id
+          ? 'no location registered'
+          : 'shared device -- no holder to keep its location current'
+        : dispatchable
+          ? null
+          : loc.status === 'rejected'
+            ? 'address was rejected by the carrier'
+            : `incomplete address: missing ${missingFields(loc).join(', ')}`,
       status: loc?.status ?? null,
       address: dispatchable ? formatAddress(loc) : '',
-      caller_name: dispatchable ? callerName(loc, { company: tenant?.name, person: r.user_name }) : '',
+      caller_name: dispatchable
+        ? callerName(loc, { company: tenant?.name, person: r.user_name ?? r.label })
+        : '',
       dispatchable,
     };
   });
@@ -120,9 +128,9 @@ export function coverage(tenantId) {
   return {
     tenant_id: Number(tenantId),
     emergency_notify: tenant?.emergency_notify ?? '',
-    lines,
-    total: lines.length,
-    covered: lines.filter((l) => l.dispatchable).length,
-    gaps: lines.filter((l) => !l.dispatchable),
+    devices,
+    total: devices.length,
+    covered: devices.filter((d) => d.dispatchable).length,
+    gaps: devices.filter((d) => !d.dispatchable),
   };
 }

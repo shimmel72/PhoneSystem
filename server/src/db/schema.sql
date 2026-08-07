@@ -188,17 +188,22 @@ CREATE INDEX IF NOT EXISTS idx_devices_user   ON devices(user_id);
 CREATE INDEX IF NOT EXISTS idx_devices_ext    ON devices(extension_id);
 
 -- ------------------------------------------------------- E911 locations
--- Where a person physically is, so an emergency call can be dispatched to
--- them. This is a per-person record on purpose: a number's billing address
--- says nothing about where the human holding the handset is sitting, and
--- since RAY BAUM'S Act s.506 what has to reach the PSAP is a *dispatchable
--- location* -- a validated street address plus enough detail (floor, suite,
--- room) to actually find the caller in the building.
+-- Where a *device* physically is, so an emergency call can be dispatched to
+-- whoever is using it.
 --
--- Non-fixed devices (a softphone on a laptop) move, so the person who holds
--- the line may update their own record. Every change is written to the audit
--- log, since "who changed this address and when" is the question asked after
--- an incident.
+-- Per device rather than per person, because that is the thing that has a
+-- location at all. Someone with a desk phone at the office and a softphone
+-- on their laptop at home is in two places, and one address for both would
+-- be wrong for one of them -- which is exactly the case that gets somebody
+-- hurt. A number's billing address is no better: it says nothing about where
+-- the human holding the handset is sitting.
+--
+-- Since RAY BAUM'S Act s.506 what has to reach the PSAP is a *dispatchable
+-- location*: a validated street address plus enough detail (floor, suite,
+-- room) to actually find the caller in the building. Non-fixed devices move,
+-- so whoever holds the device may update its record. Every change is written
+-- to the audit log, since "who changed this address and when" is the question
+-- asked after an incident.
 --
 -- What reaches the PSAP is caller_name + the address below. caller_name
 -- defaults to "Company - Person" so a dispatcher hears the organisation and
@@ -207,7 +212,7 @@ CREATE INDEX IF NOT EXISTS idx_devices_ext    ON devices(extension_id);
 CREATE TABLE IF NOT EXISTS e911_locations (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id    INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-  user_id      INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+  device_id    INTEGER NOT NULL UNIQUE REFERENCES devices(id) ON DELETE CASCADE,
   caller_name  TEXT    NOT NULL DEFAULT '',
   company_name TEXT    NOT NULL DEFAULT '',
   street       TEXT    NOT NULL DEFAULT '',   -- house number and street

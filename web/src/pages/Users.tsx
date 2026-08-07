@@ -56,9 +56,11 @@ export function Users() {
     queryFn: () => api<PortalUser[]>(`/users${qs(params)}`),
     enabled: ready,
   });
+  // Locations hang off devices, so a person's status is the state of all the
+  // devices they hold -- one unregistered handset is still a gap.
   const { data: e911 = [] } = useQuery({
     queryKey: ['e911', params],
-    queryFn: () => api<{ user_id: number; dispatchable: boolean; status: string | null; formatted: string }[]>(
+    queryFn: () => api<{ user_id: number | null; dispatchable: boolean; status: string | null }[]>(
       `/e911${qs(params)}`,
     ),
     enabled: ready,
@@ -139,22 +141,27 @@ export function Users() {
       // emergency call is placed.
       render: (u) => {
         if (!u.tenant_id) return <span className="text-xs text-slate-400 dark:text-neutral-500">n/a</span>;
-        const loc = e911.find((l) => l.user_id === u.id);
-        if (loc?.dispatchable) {
+        const theirs = e911.filter((l) => l.user_id === u.id);
+        if (!theirs.length) {
+          return <span className="text-xs text-slate-400 dark:text-neutral-500">no devices</span>;
+        }
+        const covered = theirs.filter((l) => l.dispatchable).length;
+        if (covered < theirs.length) {
           return (
-            <Link to="/emergency" title={loc.formatted || 'Registered'}>
-              <Badge tone={loc.status === 'verified' ? 'good' : 'warning'}>
-                <StatusDot tone={loc.status === 'verified' ? 'good' : 'warning'} />
-                {loc.status === 'verified' ? 'registered' : 'unverified'}
+            <Link to="/emergency" title={`${theirs.length - covered} device(s) would send no address`}>
+              <Badge tone="critical">
+                <StatusDot tone="critical" />
+                {covered}/{theirs.length} located
               </Badge>
             </Link>
           );
         }
+        const allVerified = theirs.every((l) => l.status === 'verified');
         return (
-          <Link to="/emergency" title="No dispatchable location — a 911 call would carry no address">
-            <Badge tone="critical">
-              <StatusDot tone="critical" />
-              no location
+          <Link to="/emergency" title="Every device this person holds has a dispatchable address">
+            <Badge tone={allVerified ? 'good' : 'warning'}>
+              <StatusDot tone={allVerified ? 'good' : 'warning'} />
+              {allVerified ? 'registered' : 'unverified'}
             </Badge>
           </Link>
         );
