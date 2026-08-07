@@ -976,6 +976,74 @@ describe('number porting', () => {
     assert.equal(mine.last_checked_at, null, 'nothing has asked the carrier yet');
   });
 
+  test("a customer cannot read their reseller's unassigned order", async () => {
+    // Raised by the reseller with no company on it yet -- the carrier account
+    // number on it belongs to whichever company they are about to assign it
+    // to, which is not the one asking.
+    const orphan = (
+      await api('/porting', {
+        token: tokens.northwind,
+        method: 'POST',
+        body: {
+          losing_carrier: 'Verizon',
+          account_number: 'SECRET-ACCT-9911',
+          account_pin: '4242',
+          numbers: ['+13125559601'],
+        },
+      })
+    ).body.data;
+    assert.equal(orphan.tenant_id, null);
+
+    // A customer carries their provider's reseller_id, so matching on that
+    // alone let them straight in. 404, as everywhere else across a boundary.
+    for (const path of ['', '/numbers']) {
+      const res = await api(`/porting/${orphan.id}${path}`, { token: tokens.acme });
+      assert.equal(res.status, 404, `GET /porting/:id${path} leaked an unassigned order`);
+      assert.ok(!JSON.stringify(res.body).includes('SECRET-ACCT-9911'));
+    }
+    // And it is absent from every list they can ask for.
+    for (const path of ['/porting', '/porting/status']) {
+      const rows = (await api(path, { token: tokens.acme })).body.data;
+      assert.ok(!rows.some((o) => o.id === orphan.id), `${path} leaked an unassigned order`);
+    }
+    // The reseller who raised it still sees it.
+    assert.equal((await api(`/porting/${orphan.id}`, { token: tokens.northwind })).status, 200);
+  });
+
+  test('an order can be found by a number on it, however it is typed', async () => {
+    const order = await draft(['+13125559611']);
+    for (const typed of ['+13125559611', '13125559611', '312-555-9611', '(312) 555 9611', '5559611']) {
+      const rows = (await api(`/porting?number=${encodeURIComponent(typed)}`, { token: tokens.northwind }))
+        .body.data;
+      assert.ok(
+        rows.some((o) => o.id === order.id),
+        `searching "${typed}" should find the order holding that number`,
+      );
+    }
+    const none = (await api('/porting?number=9999999999', { token: tokens.northwind })).body.data;
+    assert.ok(!none.some((o) => o.id === order.id));
+  });
+
+  test('a number search cannot reach across a boundary', async () => {
+    const order = await draft(['+13125559621']);
+    // Beacon is the other reseller; searching the exact number must not
+    // surface somebody else's order.
+    const rows = (await api('/porting?number=13125559621', { token: tokens.beacon })).body.data;
+    assert.ok(!rows.some((o) => o.id === order.id));
+    const board = (await api('/porting/status?number=13125559621', { token: tokens.beacon })).body.data;
+    assert.ok(!board.some((o) => o.id === order.id));
+  });
+
+  test('the board carries the company each order is for', async () => {
+    const order = await draft(['+13125559631']);
+    const board = (await api('/porting/status', { token: tokens.northwind })).body.data;
+    const mine = board.find((o) => o.id === order.id);
+    // What the reseller's view groups by -- without it their board is a
+    // stack of references with no way to see whose port is whose.
+    assert.ok(mine.tenant_id, 'an assigned order should name its company');
+    assert.ok(mine.tenant_name);
+  });
+
   test('the status board does not reach across a reseller boundary', async () => {
     const order = await draft(['+13125559511']);
     const board = (await api('/porting/status', { token: tokens.beacon })).body.data;

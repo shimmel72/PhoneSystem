@@ -192,6 +192,19 @@ you know is stale. "Check with carrier" (`POST /porting/refresh`) asks the
 carrier about every order still in flight in one go, skipping drafts and
 finished orders, which have nothing to tell us.
 
+**A customer sees only their own company's orders.** A reseller sees all of
+theirs, **grouped by company** — otherwise the board is a stack of references
+with no way to see whose port is whose — with the companies that have
+something in flight first. Both can search by number (`?number=`), matching on
+digits so `216-555-0100`, `(216) 555 0100` and `+12165550100` all find the same
+order; people ring up about a number, not about PORT-00042.
+
+An order raised before a company is chosen is the reseller's own work in
+progress and groups under "not assigned to a company yet". A customer must
+never reach one even though they carry their provider's `reseller_id`: the
+carrier account number on it belongs to whichever company it is about to be
+assigned to, which is not theirs.
+
 Bringing numbers in from another carrier is a slow conversation with someone
 else's company, so it is modelled as an **order that accumulates state**
 rather than a request that returns an answer:
@@ -501,7 +514,7 @@ creates a dynamic emergency address and endpoint then deletes both, and
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do.
 
-146 tests run against the real HTTP surface with a throwaway database. They
+150 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -512,7 +525,10 @@ direct, the calling device's own address travels with the call, moving a
 laptop does not move the desk phone, and where a colleague works from stays
 private, and — the one that matters most — that an address recorded but never
 sent to the carrier does not read as covered), number porting (the state machine, that a
-number cannot be ported twice, and that a completed port creates the DIDs),
+number cannot be ported twice, that a completed port creates the DIDs, that a
+customer cannot reach an order not assigned to their company, and that a
+number search finds an order however the number is typed without reaching
+across a boundary),
 webhook signatures (unsigned, forged, replayed and body-edited deliveries are
 all refused, and an endpoint with no public key configured fails closed),
 call recording (a plain user hears only their own calls and cannot widen that

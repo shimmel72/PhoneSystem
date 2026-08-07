@@ -31,6 +31,16 @@ router.get(
       extraParams.push(Number(req.query.tenantId));
     }
     if (req.query.status) (extra.push('p.status = ?'), extraParams.push(req.query.status));
+    // Find an order by one of the numbers on it. The number is what somebody
+    // rings up about -- nobody phones in quoting PORT-00042.
+    if (req.query.number) {
+      extra.push(
+        `EXISTS (SELECT 1 FROM port_numbers n
+                  WHERE n.order_id = p.id AND replace(replace(replace(replace(n.e164,
+                        '+',''), '-',''), ' ',''), '(','') LIKE ?)`,
+      );
+      extraParams.push(`%${digitsOnly(req.query.number)}%`);
+    }
 
     const rows = db
       .prepare(
@@ -65,11 +75,27 @@ router.get(
   '/status',
   wrap(async (req, res) => {
     const { where, params } = visibleOrders(req);
+    const extra = [];
+    const extraParams = [];
+    if (req.query.tenantId) {
+      req.scope.assertTenant(req.query.tenantId);
+      extra.push('p.tenant_id = ?');
+      extraParams.push(Number(req.query.tenantId));
+    }
+    if (req.query.number) {
+      extra.push(
+        `EXISTS (SELECT 1 FROM port_numbers n
+                  WHERE n.order_id = p.id AND replace(replace(replace(replace(n.e164,
+                        '+',''), '-',''), ' ',''), '(','') LIKE ?)`,
+      );
+      extraParams.push(`%${digitsOnly(req.query.number)}%`);
+    }
+
     // Finished orders are included, but only recent ones: a port that
     // completed last quarter is history, not status.
     const rows = db
       .prepare(
-        `SELECT p.id, p.reference, p.status, p.provider, p.provider_order_id,
+        `SELECT p.id, p.tenant_id, p.reference, p.status, p.provider, p.provider_order_id,
                 p.losing_carrier, p.requested_date, p.foc_date, p.completed_at,
                 p.last_error, p.last_checked_at, p.created_at, p.updated_at,
                 t.name AS tenant_name, r.name AS reseller_name
@@ -79,6 +105,7 @@ router.get(
           WHERE ${where}
             AND (p.status NOT IN ('completed','cancelled','rejected')
                  OR p.updated_at >= datetime('now', '-30 days'))
+            ${extra.length ? 'AND ' + extra.join(' AND ') : ''}
           ORDER BY
             -- In-flight first, and within that the ones with a committed date
             -- soonest, because that is the one people are counting down to.
@@ -87,7 +114,7 @@ router.get(
             p.created_at DESC
           LIMIT 200`,
       )
-      .all(...params);
+      .all(...params, ...extraParams);
 
     const numbersFor = db.prepare(
       `SELECT e164, status, portable, portability_note FROM port_numbers
@@ -566,12 +593,23 @@ router.post(
 
 function loadOrder(req) {
   const order = db.prepare('SELECT * FROM port_orders WHERE id = ?').get(Number(req.params.id));
-  if (!order) throw new HttpError(404, 'Port order not found');
   // 404 rather than 403 across a boundary, as everywhere else.
-  if (order.tenant_id) req.scope.assertTenant(order.tenant_id);
-  else if (!req.scope.isSuper && order.reseller_id !== req.scope.resellerId) {
-    throw new HttpError(404, 'Port order not found');
+  const denied = new HttpError(404, 'Port order not found');
+  if (!order) throw denied;
+
+  if (order.tenant_id) {
+    req.scope.assertTenant(order.tenant_id);
+    return order;
   }
+
+  // An order with no company on it yet is the reseller's own work in
+  // progress. A customer must never reach one, even though they carry the
+  // same reseller_id as their provider: the carrier account number on it
+  // belongs to whichever company the reseller is about to assign it to,
+  // which is not this one. Matching on reseller_id alone let a customer read
+  // a competitor's credentials with their losing carrier.
+  if (req.scope.isCustomer) throw denied;
+  if (!req.scope.isSuper && order.reseller_id !== req.scope.resellerId) throw denied;
   return order;
 }
 
@@ -613,6 +651,13 @@ function addNumber(orderId, e164) {
     return false; // already on this order
   }
 }
+
+/**
+ * Digits only, so a search matches however the number was typed. People
+ * paste `(216) 555-0100`, `+12165550100` and `216-555-0100` for the same
+ * number, and none of them matches the stored E.164 as a substring.
+ */
+const digitsOnly = (value) => String(value ?? '').replace(/\D/g, '');
 
 const normalize = (e164) => (e164.startsWith('+') ? e164 : `+${e164}`);
 const dedupe = (list) => [...new Set(list.map(normalize))];
