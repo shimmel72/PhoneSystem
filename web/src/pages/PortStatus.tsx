@@ -1,13 +1,24 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { useTenant, useTenantScope } from '../lib/tenant';
 import { post, useAction } from '../lib/hooks';
 import { date, phone, relative } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
-  Badge, Button, Card, CardHeader, EmptyState, ErrorNote, LoadingBlock, PageHeader,
+  Badge, Button, Card, CardHeader, EmptyState, ErrorNote, Field, Input, LoadingBlock, PageHeader,
 } from '../components/ui';
+
+/** Keeps a search box from firing a request on every keystroke. */
+function useDebounced<T>(value: T, ms: number) {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return settled;
+}
 
 type PortNumber = {
   e164: string;
@@ -18,6 +29,7 @@ type PortNumber = {
 
 type PortStatusOrder = {
   id: number;
+  tenant_id: number | null;
   reference: string;
   status: string;
   provider: string;
@@ -73,18 +85,32 @@ const daysUntil = (iso: string | null) => {
  * to and how old that answer is.
  */
 export function PortStatus() {
-  const { isCustomer } = useAuth();
+  const { isCustomer, isSuper } = useAuth();
+  const { current, switchable } = useTenant();
+  const { params, ready } = useTenantScope();
+  const [search, setSearch] = useState('');
+  const [scopeAll, setScopeAll] = useState(false);
+  const number = useDebounced(search, 300);
+
+  // The selected company narrows the board, the same way it narrows every
+  // other screen -- looking at Acme and being shown everyone else's ports is
+  // not what picking a customer means. The escape hatch is explicit.
+  const scope = scopeAll ? {} : params;
+  const query = { ...scope, number };
 
   const { data: orders = [], isLoading, refetch } = useQuery({
-    queryKey: ['port-status'],
-    queryFn: () => api<PortStatusOrder[]>('/porting/status'),
+    queryKey: ['port-status', query],
+    queryFn: () => api<PortStatusOrder[]>(`/porting/status${qs(query)}`),
+    enabled: ready,
     // Opened in its own tab and left there, so it keeps itself current
     // rather than showing yesterday's answer to somebody who walked away.
     refetchInterval: 60_000,
   });
 
   const refresh = useAction({
-    request: () => post('/porting/refresh'),
+    // Scoped the same way the board is, so "check with carrier" asks about
+    // what is on screen rather than quietly polling every other customer.
+    request: () => post(`/porting/refresh${qs(scope)}`),
     invalidate: [['port-status'], ['porting']],
     success: (d: any) =>
       d.changed.length
@@ -111,13 +137,26 @@ export function PortStatus() {
         subtitle={
           isCustomer
             ? 'Where each number you are moving has got to'
-            : 'Every port in flight across the accounts you can see'
+            : scopeAll || !current
+              ? 'Every port in flight across the accounts you can see'
+              : `Ports for ${current.name}`
         }
         actions={
           <>
-            <Button as="a" href="/porting" target="_blank" rel="noopener noreferrer">
-              Manage orders
-            </Button>
+            {switchable && (
+              <Button onClick={() => setScopeAll((s) => !s)}>
+                {scopeAll
+                  ? `Show ${current?.name ?? 'selected customer'} only`
+                  : isSuper
+                    ? 'Show all accounts'
+                    : 'Show all my customers'}
+              </Button>
+            )}
+            {!isCustomer && (
+              <Button as="a" href="/porting" target="_blank" rel="noopener noreferrer">
+                Manage orders
+              </Button>
+            )}
             <Button variant="primary" disabled={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
               {refresh.isPending ? 'Asking the carrier...' : 'Check with carrier'}
             </Button>
@@ -163,6 +202,22 @@ export function PortStatus() {
         />
       </div>
 
+      <Card className="mb-6">
+        <div className="p-4">
+          <Field
+            label="Find a number"
+            hint="However it is written — 216-555-0100, (216) 555 0100 and +12165550100 all match"
+          >
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="216 555 0100"
+              className="max-w-sm"
+            />
+          </Field>
+        </div>
+      </Card>
+
       {isLoading ? (
         <Card>
           <LoadingBlock />
@@ -170,19 +225,50 @@ export function PortStatus() {
       ) : orders.length === 0 ? (
         <Card>
           <EmptyState
-            title="No ports to show"
-            hint="Numbers being brought in from another carrier appear here once an order is raised."
+            title={number ? `No port order holds ${number}` : 'No ports to show'}
+            hint={
+              number
+                ? 'Only numbers on a port order are searchable here — numbers already on the platform are under Phone numbers.'
+                : 'Numbers being brought in from another carrier appear here once an order is raised.'
+            }
             action={
-              <Button as="a" variant="primary" href="/porting" target="_blank" rel="noopener noreferrer">
-                Port a number in
-              </Button>
+              number ? (
+                <Button onClick={() => setSearch('')}>Clear search</Button>
+              ) : (
+                <Button as="a" variant="primary" href="/porting" target="_blank" rel="noopener noreferrer">
+                  Port a number in
+                </Button>
+              )
             }
           />
         </Card>
-      ) : (
+      ) : isCustomer || (!scopeAll && current) ? (
+        // One company's board needs no company headings.
         <div className="space-y-4">
           {orders.map((o) => (
-            <OrderCard key={o.id} order={o} showAccount={!isCustomer} />
+            <OrderCard key={o.id} order={o} />
+          ))}
+        </div>
+      ) : (
+        // Grouped by company, because a reseller's board is otherwise a
+        // stack of references with no way to see whose port is whose.
+        <div className="space-y-8">
+          {byCompany(orders).map(([company, group]) => (
+            <section key={company}>
+              <div className="mb-3 flex items-baseline gap-2">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-neutral-100">{company}</h2>
+                <span className="text-xs text-slate-500 dark:text-neutral-400">
+                  {group.length} order{group.length === 1 ? '' : 's'}
+                  {group.some((o) => o.in_flight) &&
+                    ` · ${group.filter((o) => o.in_flight).length} in flight`}
+                </span>
+              </div>
+              <div className="space-y-4">
+                {group.map((o) => (
+                  <OrderCard key={o.id} order={o} />
+                ))}
+              </div>
+            </section>
           ))}
         </div>
       )}
@@ -197,7 +283,26 @@ export function PortStatus() {
   );
 }
 
-function OrderCard({ order, showAccount }: { order: PortStatusOrder; showAccount: boolean }) {
+/**
+ * Orders grouped under the company they are for, in-flight companies first.
+ *
+ * An order raised before a company is chosen is its own group rather than
+ * being folded in with somebody's: it is the reseller's own work in progress
+ * and is not yet anybody's port.
+ */
+function byCompany(orders: PortStatusOrder[]): [string, PortStatusOrder[]][] {
+  const groups = new Map<string, PortStatusOrder[]>();
+  for (const o of orders) {
+    const key = o.tenant_name ?? 'Not assigned to a company yet';
+    (groups.get(key) ?? groups.set(key, []).get(key)!).push(o);
+  }
+  return [...groups.entries()].sort(([a, ga], [b, gb]) => {
+    const flying = (g: PortStatusOrder[]) => g.filter((o) => o.in_flight).length;
+    return flying(gb) - flying(ga) || a.localeCompare(b);
+  });
+}
+
+function OrderCard({ order }: { order: PortStatusOrder }) {
   const meta = STATUS[order.status] ?? { tone: 'neutral' as const, label: order.status, hint: '' };
   const countdown = daysUntil(order.foc_date);
 
@@ -219,7 +324,6 @@ function OrderCard({ order, showAccount }: { order: PortStatusOrder; showAccount
           <>
             {meta.hint}
             {order.losing_carrier && ` · from ${order.losing_carrier}`}
-            {showAccount && order.tenant_name && ` · ${order.tenant_name}`}
           </>
         }
       />

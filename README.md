@@ -192,6 +192,40 @@ you know is stale. "Check with carrier" (`POST /porting/refresh`) asks the
 carrier about every order still in flight in one go, skipping drafts and
 finished orders, which have nothing to tell us.
 
+**Who may do what**, and why:
+
+| Role | Sees | Can do |
+|---|---|---|
+| `customer_user` | nothing — the area is closed to them | nothing |
+| `customer_admin` | their own company's orders and the board | watch, and ask the carrier for a fresh status |
+| `reseller_admin` / `super_admin` | their whole book | everything |
+
+Porting is not self-service. Submitting a port is a commitment made to a third
+party under the **reseller's** carrier relationship, so the reseller owns the
+order from the start — an order half-filled by somebody who then cannot submit
+it is worse than one the reseller drives throughout. A customer administrator
+still gets a live answer to "where is my number" without ringing anyone, which
+is what refreshing is for. The API enforces this; the UI just stops offering
+buttons that would 403.
+
+**Both screens follow the account picker.** Selecting Acme shows Acme's ports
+and nobody else's — with an explicit toggle back to the whole book, where
+orders are **grouped by company**, in-flight companies first, since a shared
+board is otherwise a stack of references with no way to see whose port is
+whose. Raising an order while working in a company assigns it to that company:
+the create form pre-fills it, and `POST /porting?tenantId=` accepts it, so
+nobody has to say it twice and no order lands unassigned.
+
+Both screens search by number (`?number=`), matching on digits so
+`216-555-0100`, `(216) 555 0100` and `+12165550100` all find the same order;
+people ring up about a number, not about PORT-00042.
+
+An order raised before a company is chosen is the reseller's own work in
+progress and groups under "not assigned to a company yet". A customer must
+never reach one even though they carry their provider's `reseller_id`: the
+carrier account number on it belongs to whichever company it is about to be
+assigned to, which is not theirs.
+
 Bringing numbers in from another carrier is a slow conversation with someone
 else's company, so it is modelled as an **order that accumulates state**
 rather than a request that returns an answer:
@@ -501,7 +535,7 @@ creates a dynamic emergency address and endpoint then deletes both, and
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do.
 
-146 tests run against the real HTTP surface with a throwaway database. They
+154 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -512,7 +546,12 @@ direct, the calling device's own address travels with the call, moving a
 laptop does not move the desk phone, and where a colleague works from stays
 private, and — the one that matters most — that an address recorded but never
 sent to the carrier does not read as covered), number porting (the state machine, that a
-number cannot be ported twice, and that a completed port creates the DIDs),
+number cannot be ported twice, that a completed port creates the DIDs, that a
+customer cannot reach an order not assigned to their company, that a plain
+user cannot touch porting at all while a customer administrator can watch but
+not drive one, that selecting a company narrows both porting screens to it,
+and that a number search finds an order however the number is typed without
+reaching across a boundary),
 webhook signatures (unsigned, forged, replayed and body-edited deliveries are
 all refused, and an endpoint with no public key configured fails closed),
 call recording (a plain user hears only their own calls and cannot widen that

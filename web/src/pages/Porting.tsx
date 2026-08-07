@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { useTenant } from '../lib/tenant';
+import { useTenant, useTenantScope } from '../lib/tenant';
 import { patch, post, useAction } from '../lib/hooks';
 import { date, relative } from '../lib/format';
 import { StatTile } from '../components/charts';
@@ -71,18 +71,24 @@ const STATUS: Record<string, { tone: 'neutral' | 'info' | 'good' | 'warning' | '
 };
 
 export function Porting() {
-  const { isCustomer, canEdit } = useAuth();
-  const { current } = useTenant();
+  const { isCustomer, canEdit, isSuper } = useAuth();
+  const { current, switchable } = useTenant();
+  const { params, ready } = useTenantScope();
   const [creating, setCreating] = useState(false);
   const [open, setOpen] = useState<number | null>(null);
+  const [scopeAll, setScopeAll] = useState(false);
 
-  // Deliberately not filtered by the account picker, unlike the PBX pages.
-  // Porting is a back-office queue an admin works across their whole book --
-  // "which of my ports are stuck" is the question, not "what is Acme doing".
-  // A customer is still pinned to their own account by the API.
+  // Filtered by the account picker, like every other screen. It used to show
+  // the whole book on the grounds that "which of my ports are stuck" is a
+  // back-office question -- but selecting Acme and being shown everyone
+  // else's orders is not what picking a customer means. The whole-book view
+  // is still there, behind an explicit toggle.
+  const scope = scopeAll ? {} : params;
+
   const { data: orders = [], isLoading } = useQuery({
-    queryKey: ['ports'],
-    queryFn: () => api<PortOrder[]>('/porting'),
+    queryKey: ['ports', scope],
+    queryFn: () => api<PortOrder[]>(`/porting${qs(scope)}`),
+    enabled: ready,
   });
 
   // Numbers leaving us. We do not approve these -- the winning carrier does --
@@ -176,9 +182,30 @@ export function Porting() {
         subtitle={
           isCustomer
             ? `Bringing numbers to ${current?.name ?? 'your account'} from another provider`
-            : 'Numbers moving in from other carriers, and where each order has got to'
+            : scopeAll || !current
+              ? 'Numbers moving in from other carriers, and where each order has got to'
+              : `Numbers moving in to ${current.name}`
         }
-        actions={canEdit && <Button variant="primary" onClick={() => setCreating(true)}>New port request</Button>}
+        actions={
+          <>
+            {switchable && (
+              <Button onClick={() => setScopeAll((s) => !s)}>
+                {scopeAll
+                  ? `Show ${current?.name ?? 'selected customer'} only`
+                  : isSuper
+                    ? 'Show all accounts'
+                    : 'Show all my customers'}
+              </Button>
+            )}
+            {/* Only the provider raises an order -- the API refuses it from a
+                customer either way. */}
+            {!isCustomer && (
+              <Button variant="primary" onClick={() => setCreating(true)}>
+                New port request
+              </Button>
+            )}
+          </>
+        }
       />
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -475,9 +502,14 @@ function PortDetailModal({ id, onClose }: { id: number; onClose: () => void }) {
 
 function NewPortModal({ onClose, onCreated }: { onClose: () => void; onCreated: (id: number) => void }) {
   const { isCustomer } = useAuth();
-  const { tenants } = useTenant();
+  const { tenants, tenantId } = useTenant();
   const [form, setForm] = useState<any>({
-    tenant_id: '',
+    // Pre-filled with the company being worked in. Raising a port while
+    // looking at Acme means it is Acme's port, and making somebody say so a
+    // second time is how orders end up assigned to nobody -- which is also
+    // how a draft ends up holding one company's carrier credentials with no
+    // company on it.
+    tenant_id: tenantId ? String(tenantId) : '',
     losing_carrier: '',
     account_number: '',
     account_pin: '',
