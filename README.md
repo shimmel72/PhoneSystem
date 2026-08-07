@@ -175,6 +175,11 @@ Two details that matter:
 
 ### Number porting
 
+Reached from **Phone numbers** — "Port a number in", which opens `/porting` in
+its own tab. It is not a sidebar entry of its own: you want a number brought
+in while you are looking at the numbers you already have, and a port order is
+then followed over days rather than read once.
+
 Bringing numbers in from another carrier is a slow conversation with someone
 else's company, so it is modelled as an **order that accumulates state**
 rather than a request that returns an answer:
@@ -375,13 +380,19 @@ supplier's supplier. Every play and every download is written to the activity
 log with who did it; that log is the answer to "who has listened to this
 call".
 
-**Whose recording it is comes from the channel**, not from the numbers on the
-call. `resolveExtension()` reads the line out of the channel name — the
-answering channel for inbound, the originating one otherwise — and falls back
-to the dialled or calling number only when that number is one of ours. There
-is deliberately no "first extension on the account" fallback: a call that
-cannot be attributed is left with no holder, visible to administrators and to
-nobody else. Guessing here would hand one person everybody else's
+**A recording belongs to the line whose policy started it** — the answering
+line on an inbound call, the calling line otherwise. On an internal call
+between two colleagues that is whoever dialled, not whoever picked up and not
+both. The dialplan picks that line into `REC_LINE` and `resolveExtension()`
+reads it back out of the channel name; the two have to agree, or a call gets
+recorded under one person's policy and filed under another's. Every extension
+runs the gosub regardless of its own setting, because on an internal call the
+policy that applies is the caller's — gating it on the dialled line is what
+would silently drop a call the caller records.
+
+There is deliberately no "first extension on the account" fallback: a call
+that cannot be attributed is left with no holder, visible to administrators
+and to nobody else. Guessing here would hand one person everybody else's
 conversations.
 
 **Playback URLs are worth as little as possible.** An `<audio>` element cannot
@@ -478,7 +489,7 @@ creates a dynamic emergency address and endpoint then deletes both, and
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do.
 
-139 tests run against the real HTTP surface with a throwaway database. They
+142 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -493,8 +504,9 @@ number cannot be ported twice, and that a completed port creates the DIDs),
 webhook signatures (unsigned, forged, replayed and body-edited deliveries are
 all refused, and an endpoint with no public key configured fails closed),
 call recording (a plain user hears only their own calls and cannot widen that
-with the user filter, recordings are attributed to the line that was recorded
-rather than guessed, a reseller sees that a recording exists and cannot play
+with the user filter, a recording is filed under the line whose policy started it
+(the caller on an internal call, the answerer on an inbound one) rather than
+guessed at, a reseller sees that a recording exists and cannot play
 it unless granted, a playback token opens exactly one recording, a legal hold
 refuses deletion, deleting keeps the row, changing retention re-dates what is
 already held, and what the parties were told is fixed at the time of the

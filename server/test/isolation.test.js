@@ -1479,6 +1479,32 @@ describe('call recording', () => {
     }
   });
 
+  test('an internal call belongs to whoever placed it', async () => {
+    const internal = await first(tokens.acme, '?direction=internal&limit=200');
+    assert.ok(internal.length, 'the seed should produce internal recordings');
+    for (const r of internal) {
+      // The party who started the recording, which on a call between two
+      // colleagues is the one who dialled -- not the one who picked up, and
+      // not both.
+      assert.equal(
+        r.extension_number,
+        r.src,
+        'an internal recording must be filed under the calling line',
+      );
+    }
+  });
+
+  test('an inbound call belongs to whoever answered it', async () => {
+    const inbound = await first(tokens.acme, '?direction=inbound&limit=200');
+    assert.ok(inbound.length);
+    for (const r of inbound) {
+      // The caller is outside the company, so the line whose policy started
+      // the recording is the one that answered.
+      assert.notEqual(r.extension_number, r.src);
+      assert.ok(r.extension_number, 'an inbound recording still names a line');
+    }
+  });
+
   test('an admin can narrow the list to one person', async () => {
     const people = (await api('/recordings/people', { token: tokens.acme })).body.data;
     assert.ok(people.length > 1, 'the account should hold recordings for several holders');
@@ -1835,7 +1861,31 @@ describe('recording policy resolution', () => {
         conf,
         new RegExp(`exten => ${off.number},1,NoOp\\(recording policy for ${off.number}: off\\)`),
       );
+      // ...and it must still run the gosub, because the colleague ringing it
+      // may be the one recording. Gating that on this line's own policy is
+      // what would silently drop an internal call the caller records.
+      const block = conf.slice(conf.indexOf(`exten => ${off.number},1,NoOp(${off.display_name})`));
+      assert.match(block.slice(0, 400), /Set\(REC_LINE=/);
     }
+  });
+
+  test('the dialplan takes the policy from the line that started the call', async () => {
+    await api('/recordings/settings', { token: tokens.acme, method: 'PUT', body: { mode: 'all' } });
+    const res = await fetch(`${BASE}/system/config/dialplan?tenantId=1`, {
+      headers: { authorization: `Bearer ${tokens.super}` },
+    });
+    const conf = await res.text();
+
+    // Inbound is answered here, so this line's policy applies; anything else
+    // arrived from the caller, whose policy it is. This has to agree with
+    // resolveExtension() or a call is recorded under one person's policy and
+    // filed under another's.
+    assert.match(
+      conf,
+      /Set\(REC_LINE=\$\{IF\(\$\["\$\{CALL_DIRECTION\}"="inbound"\]\?\$\{EXTEN\}:\$\{CALLERID\(num\)\}\)\}\)/,
+    );
+    // The outbound block asks for the caller's line directly.
+    assert.match(conf, /Gosub\(rec-1,\$\{CALLERID\(num\)\},1\(outbound\)\)/);
   });
 });
 

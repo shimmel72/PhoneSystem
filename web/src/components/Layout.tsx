@@ -4,7 +4,7 @@ import { useAuth, ROLE_LABEL } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
 import { Badge, Button, cx, Select, StatusDot } from './ui';
 
-type NavItem = { to: string; label: string; icon: string; roles?: string[]; newTab?: boolean };
+type NavItem = { to: string; label: string; icon: string; roles?: string[] };
 
 const NAV: { section: string; items: NavItem[] }[] = [
   {
@@ -32,8 +32,10 @@ const NAV: { section: string; items: NavItem[] }[] = [
     items: [
       { to: '/extensions', label: 'Extensions', icon: 'phone' },
       { to: '/devices', label: 'Devices', icon: 'device' },
+      // Porting is not its own nav entry: it is reached from the Phone
+      // numbers page, which is where you are when you want a number brought
+      // in. /porting is still a route, so the link and any bookmark work.
       { to: '/numbers', label: 'Phone numbers', icon: 'hash' },
-      { to: '/porting', label: 'Number porting', icon: 'transfer', newTab: true },
       { to: '/routing', label: 'Call routing', icon: 'shuffle' },
       { to: '/emergency', label: 'Emergency (E911)', icon: 'shield' },
       { to: '/live', label: 'Live calls', icon: 'activity' },
@@ -69,9 +71,7 @@ const ICONS: Record<string, ReactNode> = {
   tag: <path d="M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82zM7 7h.01" />,
   list: <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />,
   device: <path d="M7 2h10a1 1 0 011 1v18a1 1 0 01-1 1H7a1 1 0 01-1-1V3a1 1 0 011-1zM11 18h2" />,
-  transfer: <path d="M4 8h13l-3-3M20 16H7l3 3" />,
   mic: <path d="M12 2a3 3 0 013 3v6a3 3 0 01-6 0V5a3 3 0 013-3zM19 10v1a7 7 0 01-14 0v-1M12 18v4M8 22h8" />,
-  external: <path d="M14 3h7v7M21 3l-9 9M19 14v5a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2h5" />,
   shield: <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM12 8v4M12 16h.01" />,
   cog: <path d="M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.6h.09A1.65 1.65 0 0010 3.09V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06A1.65 1.65 0 0019.4 9v.09a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z" />,
 };
@@ -141,48 +141,25 @@ export function Layout() {
               <p className="px-2 pb-1 text-[10px] font-semibold tracking-wider text-slate-400 uppercase dark:text-neutral-500">
                 {section.section}
               </p>
-              {section.items.map((item) =>
-                item.newTab ? (
-                  // Opens in its own tab so porting can be worked alongside
-                  // the rest of the portal -- a port order is followed over
-                  // days, not read once. rel is set because target=_blank
-                  // otherwise hands the new tab a window.opener reference
-                  // back into this session.
-                  <a
-                    key={item.to}
-                    href={item.to}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => setMobileOpen(false)}
-                    className={cx(
+              {section.items.map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.to === '/'}
+                  onClick={() => setMobileOpen(false)}
+                  className={({ isActive }) =>
+                    cx(
                       'mb-0.5 flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm transition',
-                      'text-slate-600 hover:bg-slate-100 dark:text-neutral-400 dark:hover:bg-neutral-800',
-                    )}
-                  >
-                    <Icon name={item.icon} />
-                    <span className="flex-1">{item.label}</span>
-                    <Icon name="external" />
-                  </a>
-                ) : (
-                  <NavLink
-                    key={item.to}
-                    to={item.to}
-                    end={item.to === '/'}
-                    onClick={() => setMobileOpen(false)}
-                    className={({ isActive }) =>
-                      cx(
-                        'mb-0.5 flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm transition',
-                        isActive
-                          ? 'bg-indigo-50 font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                          : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-400 dark:hover:bg-neutral-800',
-                      )
-                    }
-                  >
-                    <Icon name={item.icon} />
-                    {item.label}
-                  </NavLink>
-                ),
-              )}
+                      isActive
+                        ? 'bg-indigo-50 font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                        : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-400 dark:hover:bg-neutral-800',
+                    )
+                  }
+                >
+                  <Icon name={item.icon} />
+                  {item.label}
+                </NavLink>
+              ))}
             </div>
           ))}
         </nav>

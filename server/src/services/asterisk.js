@@ -838,24 +838,40 @@ export function renderDialplan(tenantId) {
   );
 
   const recordingSettings = settingsFor(tenant.id);
-  const records = (e) => policyFor(e, recordingSettings) !== 'off';
+  // Whether *anybody* on the account records, not whether this line does.
+  //
+  // On an internal call the policy that applies is the caller's, so the
+  // extension being dialled cannot decide whether to consult it -- a line
+  // that never records still has to run the gosub, because the person
+  // ringing it may. The rec-<tenant> context is the single place that
+  // decides, and it returns an empty REC_FILE when the answer is no.
+  const anyRecording = exts.some((e) => policyFor(e, recordingSettings) !== 'off');
 
   for (const e of exts) {
     const targets = devicesFor.all(e.id).map((d) => `PJSIP/${d.sip_username}`);
     L.push(`exten => ${e.number},1,NoOp(${e.display_name})`);
     if (e.dnd) L.push(` same => n,Goto(vm-${e.number},1)`);
     if (e.call_forward) L.push(` same => n,Dial(PJSIP/${e.call_forward}@outbound,30)`);
-    if (records(e)) {
+    if (anyRecording) {
       // A call reaching an extension is inbound when it came off a DID and
       // internal when it came from another handset. The DID block sets the
       // variable; anything else defaults to internal.
+      //
+      // Which *line* the policy comes from is the caller's on an internal
+      // call and this one's on an inbound one -- the recording belongs to
+      // whoever's policy started it, and on an internal call that is the
+      // person who picked up the phone and dialled. Deciding it here keeps
+      // the dialplan and the indexer agreeing on whose recording it is; see
+      // resolveExtension() in services/recording-store.js.
       L.push(
-        ` same => n,Gosub(rec-${tenant.id},\${EXTEN},1(\${IF($["\${CALL_DIRECTION}"=""]?internal:\${CALL_DIRECTION})}))`,
+        ' same => n,Set(REC_LINE=${IF($["${CALL_DIRECTION}"="inbound"]?' +
+          '${EXTEN}:${CALLERID(num)})})',
+        ` same => n,Gosub(rec-${tenant.id},\${REC_LINE},1(\${IF($["\${CALL_DIRECTION}"=""]?internal:\${CALL_DIRECTION})}))`,
         ...startRecording(recordingSettings),
       );
     }
     if (targets.length) {
-      if (records(e)) {
+      if (anyRecording) {
         // A() announces to the party being called, who has not heard the
         // notice played to the caller. Read from the variable rather than
         // baked in, so a call the policy did not actually record is not

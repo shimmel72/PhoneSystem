@@ -51,17 +51,21 @@ const extensionByNumber = (tenantId, number) =>
     : null;
 
 /**
- * Whose line was recorded.
+ * Whose line was recorded -- the line whose policy started the recording.
  *
- * This decides who can play the recording back, so guessing is worse than
- * failing: attributing a call to the wrong person hands them somebody else's
- * conversation. There is deliberately no "first extension on the account"
- * fallback -- an unattributable recording is left with no holder, visible to
- * the account's administrators and to nobody else.
+ * That is the answering line on an inbound call, and the calling line
+ * otherwise. On an internal call between two colleagues it is the one who
+ * dialled: the recording belongs to the party who started it, not to both and
+ * not to whoever happened to pick up.
  *
- * An inbound call arrives on the trunk's channel and is answered on the
- * extension's, so for inbound the answering channel is the one that names the
- * line. Outbound and internal are the other way round.
+ * This has to give the same answer as the dialplan's REC_LINE, or a call gets
+ * recorded under one person's policy and filed under another's.
+ *
+ * Guessing is worse than failing here, because the wrong answer hands
+ * somebody another person's conversation. So there is deliberately no
+ * "first extension on the account" fallback -- an unattributable recording is
+ * left with no holder, visible to the account's administrators and nobody
+ * else.
  */
 export function resolveExtension({ tenantId, direction, channel, destChannel, src, dst }) {
   const order =
