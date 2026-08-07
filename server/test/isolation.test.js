@@ -19,6 +19,7 @@ const DB_PATH = path.join(os.tmpdir(), `phonesystem-test-${Date.now()}.db`);
 // Recording audio is written to disk, so the suite needs its own directory --
 // otherwise seeding with --force would wipe the developer's real recordings.
 const RECORDINGS_DIR = path.join(os.tmpdir(), `phonesystem-test-rec-${Date.now()}`);
+const VOICEMAIL_DIR = path.join(os.tmpdir(), `phonesystem-test-vm-${Date.now()}`);
 // The webhook suite signs with a key pair it generates, so the server under
 // test has to be started holding the matching public key.
 const WEBHOOK_KEYS = crypto.generateKeyPairSync('ed25519');
@@ -35,6 +36,7 @@ const env = {
   ASTERISK_DRIVER: 'mock',
   TELNYX_PUBLIC_KEY: WEBHOOK_PUBLIC_B64,
   RECORDINGS_DIR,
+  VOICEMAIL_DIR,
 };
 
 let server;
@@ -95,6 +97,7 @@ after(() => {
   server?.kill();
   for (const suffix of ['', '-wal', '-shm']) fs.rmSync(DB_PATH + suffix, { force: true });
   fs.rmSync(RECORDINGS_DIR, { recursive: true, force: true });
+  fs.rmSync(VOICEMAIL_DIR, { recursive: true, force: true });
 });
 
 describe('authentication', () => {
@@ -2090,6 +2093,242 @@ describe('recording policy resolution', () => {
     );
     // The outbound block asks for the caller's line directly.
     assert.match(conf, /Gosub\(rec-1,\$\{CALLERID\(num\)\},1\(outbound\)\)/);
+  });
+});
+
+describe('voicemail', () => {
+  const messagesFor = async (token, query = '') => {
+    const res = await api(`/voicemail${query}`, { token });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body.data;
+  };
+
+  test('every line with voicemail on has a mailbox behind it', async () => {
+    // The dialplan has always generated VoiceMail() for these lines. Without
+    // a mailbox the caller is invited to leave a message the switch has
+    // nowhere to put -- a failure nothing surfaces.
+    const exts = (await api('/extensions', { token: tokens.acme })).body.data.filter(
+      (e) => e.voicemail_enabled,
+    );
+    const boxes = (await api('/voicemail/boxes', { token: tokens.acme })).body.data;
+    assert.ok(exts.length, 'the account should have lines with voicemail on');
+    for (const e of exts) {
+      assert.ok(
+        boxes.some((b) => b.mailbox === e.number),
+        `extension ${e.number} has voicemail enabled and no mailbox`,
+      );
+    }
+  });
+
+  test('the generated dialplan has somewhere for every jump to land', async () => {
+    const res = await fetch(`${BASE}/system/config/dialplan?tenantId=1`, {
+      headers: { authorization: `Bearer ${tokens.super}` },
+    });
+    const conf = await res.text();
+    const contexts = [...conf.matchAll(/^\[([^\]]+)\]/gm)].map((m) => m[1]);
+    const jumps = [...conf.matchAll(/Goto\((vm-[^,)]+|fallback-[^,)]+)/g)].map((m) => m[1]);
+
+    // Both of these were referenced and never generated: a do-not-disturb
+    // call and an unanswered ring group each fell off the end of the
+    // dialplan and hung up on the caller in silence.
+    assert.ok(jumps.length, 'the dialplan should jump to voicemail somewhere');
+    const dangling = [...new Set(jumps)].filter((j) => !contexts.includes(j));
+    assert.deepEqual(dangling, [], 'every Goto target must be a context that exists');
+
+    assert.match(conf, /VoiceMailMain\(\$\{CALLERID\(num\)\}@tenant-1\)/, '*97 should retrieve');
+    assert.match(conf, /exten => \*98,1/, '*98 should retrieve any mailbox');
+  });
+
+  test('a plain user sees their own mailbox and nobody else’s', async () => {
+    const boxes = (await api('/voicemail/boxes', { token: tokens.acmeUser })).body.data;
+    assert.ok(boxes.length, 'the seeded user holds a line');
+    assert.ok(boxes.every((b) => b.is_mine));
+
+    const all = (await api('/voicemail/boxes', { token: tokens.acme })).body.data;
+    assert.ok(all.length > boxes.length, 'the account has more mailboxes than one person holds');
+  });
+
+  test('a plain user cannot reach a colleague’s message by id', async () => {
+    const mine = await messagesFor(tokens.acmeUser);
+    const theirs = (await messagesFor(tokens.acme, '?limit=100')).find(
+      (m) => !mine.some((x) => x.id === m.id),
+    );
+    assert.ok(theirs, 'the account should hold somebody else’s message');
+
+    // 404 rather than 403: the id is not theirs to confirm exists.
+    assert.equal((await api(`/voicemail/${theirs.id}`, { token: tokens.acmeUser })).status, 404);
+    assert.equal(
+      (await api(`/voicemail/${theirs.id}/playback-token`, { token: tokens.acmeUser, method: 'POST' }))
+        .status,
+      404,
+    );
+  });
+
+  test('a message is invisible across a tenant boundary', async () => {
+    const acme = (await messagesFor(tokens.acme))[0];
+    assert.equal((await api(`/voicemail/${acme.id}`, { token: tokens.beacon })).status, 404);
+  });
+
+  test('the reseller cannot listen unless the account has granted it', async () => {
+    const rows = await messagesFor(tokens.northwind, '?tenantId=1&limit=5');
+    assert.ok(rows.length);
+    assert.ok(rows.every((m) => m.playable === false));
+    assert.match(rows[0].denial_reason, /has not granted/);
+    assert.equal(
+      (await api(`/voicemail/${rows[0].id}/playback-token`, { token: tokens.northwind, method: 'POST' }))
+        .status,
+      403,
+    );
+  });
+
+  test('listening marks the message heard, once', async () => {
+    const unheard = (await messagesFor(tokens.acme, '?unheard=true&limit=1'))[0];
+    assert.ok(unheard, 'the seed leaves some messages unheard');
+    assert.equal(unheard.unheard, true);
+
+    const minted = await api(`/voicemail/${unheard.id}/playback-token`, {
+      token: tokens.acme,
+      method: 'POST',
+    });
+    assert.equal(minted.status, 200);
+
+    const after = (await api(`/voicemail/${unheard.id}`, { token: tokens.acme })).body.data;
+    assert.equal(after.unheard, false);
+    assert.ok(after.listened_at);
+
+    // Back to new, for something to be dealt with later.
+    assert.equal((await api(`/voicemail/${unheard.id}/unread`, { token: tokens.acme, method: 'POST' })).status, 200);
+    assert.equal((await api(`/voicemail/${unheard.id}`, { token: tokens.acme })).body.data.unheard, true);
+  });
+
+  test('a playback token opens one message and nothing else', async () => {
+    const rows = await messagesFor(tokens.acme, '?limit=2');
+    const minted = await api(`/voicemail/${rows[0].id}/playback-token`, {
+      token: tokens.acme,
+      method: 'POST',
+    });
+    const token = encodeURIComponent(minted.body.data.token);
+
+    const ok = await fetch(`${BASE}/voicemail/${rows[0].id}/audio?token=${token}`);
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get('content-type'), 'audio/wav');
+    assert.match(ok.headers.get('cache-control') ?? '', /no-store/);
+
+    const wrong = await fetch(`${BASE}/voicemail/${rows[1].id}/audio?token=${token}`);
+    assert.equal(wrong.status, 401);
+  });
+
+  test('a recording token cannot open a voicemail, or the reverse', async () => {
+    const message = (await messagesFor(tokens.acme))[0];
+    const recording = (await api('/recordings?limit=1&status=stored', { token: tokens.acme })).body.data[0];
+
+    const vmToken = (
+      await api(`/voicemail/${message.id}/playback-token`, { token: tokens.acme, method: 'POST' })
+    ).body.data.token;
+    const recToken = (
+      await api(`/recordings/${recording.id}/playback-token`, { token: tokens.acme, method: 'POST' })
+    ).body.data.token;
+
+    // The kind is baked into the signing key, so the wrong sort of token
+    // fails the signature outright rather than reaching a branch that has to
+    // remember to check.
+    assert.equal(
+      (await fetch(`${BASE}/voicemail/${message.id}/audio?token=${encodeURIComponent(recToken)}`)).status,
+      401,
+    );
+    assert.equal(
+      (await fetch(`${BASE}/recordings/${recording.id}/audio?token=${encodeURIComponent(vmToken)}`)).status,
+      401,
+    );
+  });
+
+  test('a player can seek without fetching the whole message', async () => {
+    const message = (await messagesFor(tokens.acme))[0];
+    const token = (
+      await api(`/voicemail/${message.id}/playback-token`, { token: tokens.acme, method: 'POST' })
+    ).body.data.token;
+    const res = await fetch(`${BASE}/voicemail/${message.id}/audio?token=${encodeURIComponent(token)}`, {
+      headers: { range: 'bytes=44-143' },
+    });
+    assert.equal(res.status, 206);
+    assert.equal(res.headers.get('content-length'), '100');
+  });
+
+  test('playing a message is written to the activity log', async () => {
+    const message = (await messagesFor(tokens.acme))[0];
+    await api(`/voicemail/${message.id}/playback-token`, { token: tokens.acme, method: 'POST' });
+    const log = await api('/system/audit?limit=50', { token: tokens.acme });
+    const entry = log.body.data.find(
+      (e) => e.action === 'voicemail.played' && String(e.entity_id) === String(message.id),
+    );
+    assert.ok(entry, 'who listened to a message is the question that gets asked');
+    assert.equal(entry.actor_email, 'admin@acme.demo.com');
+  });
+
+  test('the PIN is never listed, and reading one is audited', async () => {
+    const boxes = (await api('/voicemail/boxes', { token: tokens.acme })).body.data;
+    // A credential that opens the mailbox from any phone in the world does
+    // not belong in a list.
+    for (const b of boxes) assert.equal(b.pin, undefined);
+    assert.ok(boxes.some((b) => b.has_pin));
+
+    const box = boxes[0];
+    const res = await api(`/voicemail/boxes/${box.id}/pin`, { token: tokens.acme });
+    assert.equal(res.status, 200);
+    assert.match(res.body.data.pin, /^\d{4,10}$/);
+
+    const log = await api('/system/audit?limit=30', { token: tokens.acme });
+    assert.ok(log.body.data.some((e) => e.action === 'voicemail.pin_read'));
+  });
+
+  test('a reseller cannot redirect a customer’s messages or delete them', async () => {
+    const box = (await api('/voicemail/boxes?tenantId=1', { token: tokens.northwind })).body.data[0];
+    // Changing where messages are emailed would quietly divert them.
+    const redirect = await api(`/voicemail/boxes/${box.id}`, {
+      token: tokens.northwind,
+      method: 'PUT',
+      body: { email: 'somewhere-else@example.com' },
+    });
+    assert.equal(redirect.status, 403);
+    assert.equal((await api(`/voicemail/boxes/${box.id}/pin`, { token: tokens.northwind })).status, 403);
+
+    const message = (await messagesFor(tokens.northwind, '?tenantId=1&limit=1'))[0];
+    // Hearing and destroying are different permissions.
+    assert.equal((await api(`/voicemail/${message.id}`, { token: tokens.northwind, method: 'DELETE' })).status, 403);
+  });
+
+  test('deleting keeps the row and drops the audio', async () => {
+    const message = (await messagesFor(tokens.acme, '?limit=20')).at(-1);
+    assert.equal((await api(`/voicemail/${message.id}`, { token: tokens.acme, method: 'DELETE' })).status, 200);
+
+    const after = (await api(`/voicemail/${message.id}`, { token: tokens.acme })).body.data;
+    assert.equal(after.status, 'deleted');
+    assert.equal(after.bytes, 0);
+    assert.equal(after.deleted_by, 'admin@acme.demo.com');
+    // A deleted message is out of the default list, not silently still in it.
+    const listed = await messagesFor(tokens.acme, '?limit=100');
+    assert.ok(!listed.some((m) => m.id === message.id));
+  });
+
+  test('a mailbox PIN has to be digits', async () => {
+    const box = (await api('/voicemail/boxes', { token: tokens.acme })).body.data[0];
+    const res = await api(`/voicemail/boxes/${box.id}`, {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { pin: 'letmein' },
+    });
+    assert.equal(res.status, 422);
+  });
+
+  test('retention never sweeps a message nobody has heard', async () => {
+    // Coming back from three months away should not mean coming back to an
+    // empty mailbox, so age alone is not enough to delete.
+    const unheard = (await messagesFor(tokens.acme, '?unheard=true&limit=1'))[0];
+    assert.ok(unheard);
+    const res = await api('/voicemail/sync', { token: tokens.acme, method: 'POST' });
+    assert.equal(res.status, 200);
+    const after = (await api(`/voicemail/${unheard.id}`, { token: tokens.acme })).body.data;
+    assert.equal(after.status, 'stored', 'an unheard message must survive the sweep');
   });
 });
 

@@ -6,6 +6,8 @@ import { rateCall, defaultDeckFor } from '../services/rating.js';
 import fs from 'node:fs';
 import { settingsFor, storageRoot } from '../services/recording.js';
 import { decide, recordSimulated, resolveExtension } from '../services/recording-store.js';
+import { storageRoot as voicemailRoot, syncBoxes } from '../services/voicemail.js';
+import { leaveSimulated } from '../services/voicemail-store.js';
 import { sipSecret } from '../lib/slug.js';
 
 /**
@@ -38,7 +40,7 @@ if (existing && !FORCE) {
 if (FORCE) {
   const tables = [
     'audit_log', 'payments', 'payment_methods', 'invoice_items', 'invoices', 'recordings',
-    'recording_settings', 'cdrs',
+    'recording_settings', 'voicemail_messages', 'voicemail_boxes', 'cdrs',
     'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'port_events', 'port_numbers',
     'port_orders', 'dids', 'e911_locations', 'devices', 'extensions', 'trunks', 'users', 'tenants',
     'plans', 'resellers', 'reseller_plans',
@@ -49,10 +51,10 @@ if (FORCE) {
 
   // The audio is on disk, not in the database, so clearing the rows on their
   // own would leave orphaned recordings that nothing can reach or expire.
-  const audio = storageRoot();
-  if (fs.existsSync(audio)) {
-    fs.rmSync(audio, { recursive: true, force: true });
-    console.log('[seed] removed previously seeded recordings');
+  for (const [label, dir] of [['recordings', storageRoot()], ['voicemail', voicemailRoot()]]) {
+    if (!fs.existsSync(dir)) continue;
+    fs.rmSync(dir, { recursive: true, force: true });
+    console.log(`[seed] removed previously seeded ${label}`);
   }
   console.log('[seed] cleared existing data');
 }
@@ -847,6 +849,60 @@ for (const t of tenants) {
   }
 }
 
+// -------------------------------------------------------------- voicemail ---
+
+// migrate() creates mailboxes for the extensions that exist when it runs --
+// which, in a seed, is none of them yet. So they are created here, once the
+// extensions are in, by the same function the migration calls.
+const mailboxes = syncBoxes();
+console.log(`[seed] created ${mailboxes.created} voicemail mailbox(es)`);
+
+// Messages in some of them. Real WAVs, like the recordings, so the player and
+// the unheard badge are exercised rather than just the plumbing behind them.
+const VOICEMAIL_CALLERS = [
+  ['Dana Whitfield', 'Can you call me back about the invoice?'],
+  ['Marcus Okoro', 'Following up on the quote from last week'],
+  ['Priya Nakamura', 'Running late for the 2pm'],
+  ['', 'No caller id'],
+  ['Owen Delgado', 'Need to reschedule Thursday'],
+  ['Sofia Brennan', 'Question about the new handsets'],
+];
+
+let voicemailCount = 0;
+for (const t of tenants) {
+  const boxes = db
+    .prepare(`SELECT * FROM voicemail_boxes WHERE tenant_id = ? ORDER BY mailbox LIMIT 6`)
+    .all(t.id);
+
+  for (const box of boxes) {
+    // Not every mailbox has messages -- an inbox that is empty is a state the
+    // screens have to handle, and every mailbox being full is not real.
+    if (rnd() < 0.3) continue;
+    const howMany = between(1, 4);
+    for (let i = 0; i < howMany; i++) {
+      const [name] = pick(VOICEMAIL_CALLERS);
+      const ago = between(1, 14 * 24 * 60); // within a fortnight
+      const message = leaveSimulated({
+        tenantId: t.id,
+        box,
+        callerName: name,
+        callerNumber: `1${pick(areaCodes)}${String(between(2000000, 9999999))}`,
+        calledNumber: t.mainNumber,
+        duration: between(8, 95),
+        receivedAt: new Date(now - ago * 60000).toISOString(),
+      });
+      // Older ones have generally been listened to; the recent ones are what
+      // the unheard badge is counting.
+      if (message && ago > 3 * 24 * 60 && rnd() < 0.8) {
+        db.prepare(
+          `UPDATE voicemail_messages SET listened_at = datetime('now', ?) WHERE id = ?`,
+        ).run(`-${Math.floor(ago / 2)} minutes`, message.id);
+      }
+      voicemailCount++;
+    }
+  }
+}
+
 // ---------------------------------------------------------------- invoices ---
 
 const cardStmt = insert(
@@ -914,6 +970,8 @@ const counts = {
   dids: db.prepare('SELECT count(*) AS n FROM dids').get().n,
   cdrs: db.prepare('SELECT count(*) AS n FROM cdrs').get().n,
   recordings: db.prepare('SELECT count(*) AS n FROM recordings').get().n,
+  mailboxes: db.prepare('SELECT count(*) AS n FROM voicemail_boxes').get().n,
+  voicemails: db.prepare('SELECT count(*) AS n FROM voicemail_messages').get().n,
   invoices: db.prepare('SELECT count(*) AS n FROM invoices').get().n,
 };
 

@@ -697,6 +697,137 @@ function sanitize(value) {
 }
 
 /**
+ * Voicemail: the mailbox context, and the two contexts the rest of the
+ * dialplan already jumps to and that were never generated.
+ *
+ * `vm-<number>` is where DND sends a call, and `fallback-<group>` is where a
+ * ring group goes when nobody picks up. Both were referenced by Goto and
+ * neither existed, so a DND call and an unanswered group call each fell off
+ * the end of the dialplan and hung up on the caller in silence.
+ *
+ * Mailboxes themselves are not written here: app_voicemail reads them from
+ * the `voicemail` realtime view, so the PIN and email settings the switch
+ * uses are the ones in the portal, with no second copy to drift.
+ */
+function renderVoicemail(tenant) {
+  const exts = db
+    .prepare('SELECT * FROM extensions WHERE tenant_id = ? ORDER BY number')
+    .all(tenant.id);
+  const groups = db.prepare('SELECT * FROM ring_groups WHERE tenant_id = ?').all(tenant.id);
+  const boxes = db
+    .prepare('SELECT * FROM voicemail_boxes WHERE tenant_id = ? AND status = ?')
+    .all(tenant.id, 'active');
+  const boxByExtension = new Map(boxes.map((b) => [b.extension_id, b]));
+
+  const L = ['', `; ================= voicemail =================`, ''];
+
+  // One context per line, because DND jumps straight to it by number. `u`
+  // plays the unavailable greeting -- the caller was never rung, so "busy"
+  // would be a lie.
+  for (const e of exts) {
+    const box = boxByExtension.get(e.id);
+    L.push(`[vm-${e.number}]`);
+    if (box) {
+      L.push(
+        `exten => s,1,NoOp(Voicemail for ${sanitize(e.display_name)})`,
+        ' same => n,Answer()',
+        ' same => n,Wait(1)',
+        ` same => n,VoiceMail(${box.mailbox}@tenant-${tenant.id},u)`,
+        ' same => n,Hangup()',
+        // Reached by Goto(vm-<n>,1) as well as Goto(vm-<n>,s,1); both work.
+        `exten => _X.,1,Goto(s,1)`,
+        '',
+      );
+    } else {
+      // No mailbox, so there is nowhere to leave a message. Say so rather
+      // than dropping the call without a word.
+      L.push(
+        `exten => s,1,NoOp(no mailbox for ${e.number})`,
+        ' same => n,Answer()',
+        ' same => n,Playback(vm-nobodyavail)',
+        ' same => n,Hangup()',
+        `exten => _X.,1,Goto(s,1)`,
+        '',
+      );
+    }
+  }
+
+  // Where a ring group lands when nobody answers.
+  for (const g of groups) {
+    L.push(`[fallback-${g.id}]  ; ${sanitize(g.name)}`);
+    const fallbackBox =
+      g.fallback_type === 'voicemail'
+        ? boxes.find((b) => b.id === g.fallback_id) ??
+          // No box chosen: the first member's, which is where an unanswered
+          // group call would go on any system somebody has used before.
+          boxByExtension.get(
+            exts.find((e) => JSON.parse(g.members || '[]').includes(e.number))?.id,
+          )
+        : null;
+
+    if (g.fallback_type === 'extension' && g.fallback_id) {
+      L.push(`exten => s,1,Goto(tenant-${tenant.id},${g.fallback_id},1)`, '');
+    } else if (fallbackBox) {
+      L.push(
+        `exten => s,1,NoOp(${sanitize(g.name)} unanswered -- voicemail)`,
+        ' same => n,Answer()',
+        ` same => n,VoiceMail(${fallbackBox.mailbox}@tenant-${tenant.id},u)`,
+        ' same => n,Hangup()',
+        '',
+      );
+    } else {
+      L.push(
+        `exten => s,1,NoOp(${sanitize(g.name)} unanswered -- no fallback configured)`,
+        ' same => n,Hangup()',
+        '',
+      );
+    }
+    L.push(`exten => _X.,1,Goto(s,1)`, '');
+  }
+
+  return L;
+}
+
+/**
+ * A DID that answers into a mailbox rather than ringing anything. The
+ * destination is the mailbox row; a number pointed at a mailbox that has
+ * since been deleted says so rather than dropping the caller silently.
+ */
+function didVoicemail(tenant, did) {
+  const box = db
+    .prepare(`SELECT * FROM voicemail_boxes WHERE id = ? AND tenant_id = ? AND status = 'active'`)
+    .get(did.destination_id, tenant.id);
+  if (!box) return ` same => n,NoOp(WARNING ${did.e164} points at a mailbox that no longer exists)`;
+  return ` same => n,Answer()\n same => n,VoiceMail(${box.mailbox}@tenant-${tenant.id},u)`;
+}
+
+/**
+ * Retrieval. *97 checks your own mailbox from your own handset; *98 asks
+ * which mailbox, for a shared phone or somebody covering a colleague.
+ *
+ * Emitted inside the tenant context, so a mailbox number is only ever
+ * resolved within the account that dialled.
+ */
+function renderVoicemailAccess(tenant) {
+  return [
+    '; ---- voicemail retrieval',
+    'exten => *97,1,NoOp(Voicemail for ${CALLERID(num)})',
+    ' same => n,Answer()',
+    // s skips the mailbox prompt: the handset already says who it is. The
+    // PIN is still asked for -- a phone left on a desk is not proof of
+    // identity, and the messages are the private part.
+    ` same => n,VoiceMailMain(\${CALLERID(num)}@tenant-${tenant.id})`,
+    ' same => n,Hangup()',
+    '',
+    'exten => *98,1,NoOp(Voicemail -- any mailbox)',
+    ' same => n,Answer()',
+    ` same => n,VoiceMailMain(@tenant-${tenant.id})`,
+    ' same => n,Hangup()',
+    '',
+  ];
+}
+
+/**
  * Call recording, compiled per extension into its own context.
  *
  * Entered as Gosub(rec-<tenant>,<extension>,1(<direction>)) from wherever a
@@ -847,10 +978,23 @@ export function renderDialplan(tenantId) {
   // decides, and it returns an empty REC_FILE when the answer is no.
   const anyRecording = exts.some((e) => policyFor(e, recordingSettings) !== 'off');
 
+  const mailboxes = new Map(
+    db
+      .prepare(
+        `SELECT * FROM voicemail_boxes
+          WHERE tenant_id = ? AND status = 'active' AND extension_id IS NOT NULL`,
+      )
+      .all(tenant.id)
+      .map((b) => [b.extension_id, b]),
+  );
+
+  L.push(...renderVoicemailAccess(tenant));
+
   for (const e of exts) {
     const targets = devicesFor.all(e.id).map((d) => `PJSIP/${d.sip_username}`);
     L.push(`exten => ${e.number},1,NoOp(${e.display_name})`);
-    if (e.dnd) L.push(` same => n,Goto(vm-${e.number},1)`);
+    // Do-not-disturb: straight to the mailbox without ringing anything.
+    if (e.dnd) L.push(` same => n,Goto(vm-${e.number},s,1)`);
     if (e.call_forward) L.push(` same => n,Dial(PJSIP/${e.call_forward}@outbound,30)`);
     if (anyRecording) {
       // A call reaching an extension is inbound when it came off a DID and
@@ -888,7 +1032,13 @@ export function renderDialplan(tenantId) {
       // the honest outcome; silence would look like a broken switch.
       L.push(` same => n,NoOp(no device registered for ${e.number})`);
     }
-    if (e.voicemail_enabled) L.push(` same => n,VoiceMail(${e.number}@tenant-${tenant.id},u)`);
+    // `u` is the unavailable greeting -- the phone rang and nobody picked
+    // up, which is what "unavailable" means. A line with voicemail enabled
+    // but no mailbox row would have sent the caller to a mailbox that does
+    // not exist, so the mailbox is what is checked, not the flag.
+    if (mailboxes.has(e.id)) {
+      L.push(` same => n,VoiceMail(${mailboxes.get(e.id).mailbox}@tenant-${tenant.id},u)`);
+    }
     L.push(' same => n,Hangup()', '');
   }
 
@@ -899,7 +1049,7 @@ export function renderDialplan(tenantId) {
     L.push(
       `exten => ${g.number},1,NoOp(Ring group ${g.name})`,
       ` same => n,Dial(${members},${g.ring_time})`,
-      ` same => n,Goto(fallback-${g.id},1)`,
+      ` same => n,Goto(fallback-${g.id},s,1)`,
       '',
     );
   }
@@ -933,7 +1083,12 @@ export function renderDialplan(tenantId) {
         ' same => n,Set(__CALL_DIRECTION=inbound)',
         d.destination_type === 'unrouted'
           ? ' same => n,Playback(ss-noservice)'
-          : ` same => n,Goto(tenant-${tenant.id},${d.destination_id},1)`,
+          : d.destination_type === 'voicemail'
+            ? // Straight to a mailbox: an out-of-hours line, or a number
+              // taking messages with no handset behind it. destination_id is
+              // the mailbox row, not an extension number.
+              didVoicemail(tenant, d)
+            : ` same => n,Goto(tenant-${tenant.id},${d.destination_id},1)`,
         ' same => n,Hangup()',
         '',
       );
@@ -964,10 +1119,11 @@ export function renderDialplan(tenantId) {
     );
   }
 
-  // The location and recording tables live in their own contexts, after the
-  // tenant's own.
+  // The location, recording and voicemail tables live in their own contexts,
+  // after the tenant's own.
   L.push(...renderEmergencyLocations(tenant));
   L.push(...renderRecording(tenant));
+  L.push(...renderVoicemail(tenant));
   return L.join('\n') + '\n';
 }
 

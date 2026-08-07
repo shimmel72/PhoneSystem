@@ -1,0 +1,448 @@
+import { Router } from 'express';
+import fs from 'node:fs';
+import { z } from 'zod';
+import { db } from '../db/index.js';
+import { HttpError, wrap, parse } from '../lib/http.js';
+import { audit } from '../lib/audit.js';
+import { parseRange } from '../lib/media-token.js';
+import { requireCustomerAdmin } from './extensions.js';
+import { settingsFor as recordingSettingsFor } from '../services/recording.js';
+import {
+  boxFor, counts, holderOf, messageFilter, playbackDenial, playbackToken, verifyPlaybackToken,
+  resolveFile, mimeFor, sweepExpired, syncBoxes,
+} from '../services/voicemail.js';
+import { scanSpool } from '../services/voicemail-store.js';
+
+export const router = Router();
+
+/**
+ * Voicemail audio, mounted outside the session check for the same reason
+ * recordings are: an <audio> element cannot send an Authorization header, so
+ * this one path is authorised by a short-lived token bound to one message and
+ * one user. Every other /api/voicemail path falls through to the secured
+ * router below.
+ */
+export const audioRouter = Router();
+
+/**
+ * Voicemail.
+ *
+ * A message is somebody speaking to one person in confidence, believing only
+ * that person will hear it -- more private than a recording, which at least
+ * announces itself. So the default is narrow: the holder of the line hears
+ * their own messages, an account administrator can reach any mailbox on the
+ * account because somebody has to when a person leaves, and a reseller hears
+ * nothing unless the account has granted provider playback.
+ *
+ * Every play and every download is audited, as with recordings, because
+ * "who has listened to this" is the question that gets asked.
+ */
+
+// -------------------------------------------------------------- mailboxes ---
+
+router.get(
+  '/boxes',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    const rows = db
+      .prepare(
+        `SELECT b.*, e.number AS extension_number, e.display_name, e.user_id, u.name AS user_name
+           FROM voicemail_boxes b
+           LEFT JOIN extensions e ON e.id = b.extension_id
+           LEFT JOIN users u      ON u.id = e.user_id
+          WHERE b.tenant_id = ?
+          ORDER BY b.mailbox`,
+      )
+      .all(tenant.id);
+
+    const mine = req.user.role === 'customer_user';
+    res.json({
+      data: rows
+        .filter((b) => !mine || b.user_id === req.user.id)
+        .map((b) => ({
+          // The PIN opens the mailbox from any handset, so it is never listed.
+          // /boxes/:id/pin returns it one at a time, to the people entitled.
+          ...b,
+          pin: undefined,
+          has_pin: Boolean(b.pin),
+          is_mine: b.user_id === req.user.id,
+          shared: b.extension_id === null,
+          ...counts(b.id),
+        })),
+    });
+  }),
+);
+
+const boxSchema = z.object({
+  name: z.string().max(120).optional(),
+  pin: z.string().regex(/^\d{4,10}$/, 'A voicemail PIN is 4-10 digits').optional(),
+  email: z.string().email().or(z.literal('')).optional(),
+  attach_audio: z.coerce.boolean().optional(),
+  delete_after_email: z.coerce.boolean().optional(),
+  say_caller_id: z.coerce.boolean().optional(),
+  timezone: z.string().max(64).optional(),
+  max_messages: z.coerce.number().int().min(1).max(1000).optional(),
+  max_seconds: z.coerce.number().int().min(10).max(1800).optional(),
+});
+
+/**
+ * Mailbox settings. A person may change their own -- the PIN on their own
+ * mailbox and where their messages are emailed are theirs to set -- and an
+ * administrator may change any on the account.
+ */
+router.put(
+  '/boxes/:id',
+  wrap(async (req, res) => {
+    const box = loadBox(req, { write: true });
+    const body = parse(boxSchema, req.body);
+    const before = { ...box, pin: box.pin ? '****' : '' };
+
+    const sets = [];
+    const params = [];
+    for (const [key, value] of Object.entries(body)) {
+      sets.push(`${key} = ?`);
+      params.push(typeof value === 'boolean' ? (value ? 1 : 0) : value);
+    }
+    if (!sets.length) throw new HttpError(400, 'Nothing to change');
+    params.push(box.id);
+    db.prepare(
+      `UPDATE voicemail_boxes SET ${sets.join(', ')}, updated_at=datetime('now') WHERE id = ?`,
+    ).run(...params);
+
+    audit(req, {
+      action: 'voicemail.box_updated',
+      entity: 'voicemail_box',
+      entityId: box.id,
+      tenantId: box.tenant_id,
+      detail: {
+        mailbox: box.mailbox,
+        // Never the PIN itself, only that it moved -- an audit log people
+        // can read is not a place to put credentials.
+        changed: Object.keys(body).map((k) => (k === 'pin' ? 'pin (changed)' : k)),
+        email_was: before.email,
+      },
+    });
+    res.json({ data: { ...boxFor(box.id), pin: undefined } });
+  }),
+);
+
+/**
+ * Reveals the PIN, one mailbox at a time and audited.
+ *
+ * It is a credential that opens the mailbox from any phone in the world, so
+ * reading one is a deliberate act with a record, not a column in a list --
+ * the same treatment as a device's SIP password.
+ */
+router.get(
+  '/boxes/:id/pin',
+  wrap(async (req, res) => {
+    const box = loadBox(req, { write: true });
+    audit(req, {
+      action: 'voicemail.pin_read',
+      entity: 'voicemail_box',
+      entityId: box.id,
+      tenantId: box.tenant_id,
+      detail: { mailbox: box.mailbox, own: holderOf(box) === req.user.id },
+    });
+    res.json({ data: { mailbox: box.mailbox, pin: box.pin } });
+  }),
+);
+
+// --------------------------------------------------------------- messages ---
+
+router.get(
+  '/',
+  wrap(async (req, res) => {
+    const { where, params } = listFilter(req);
+    const limit = Math.min(Number(req.query.limit) || 50, 500);
+    const offset = Number(req.query.offset) || 0;
+
+    const rows = db
+      .prepare(
+        `SELECT m.*, b.mailbox, b.name AS box_name, b.extension_id,
+                e.number AS extension_number, e.display_name, e.user_id,
+                u.name AS user_name, t.name AS tenant_name
+           FROM voicemail_messages m
+           JOIN voicemail_boxes b ON b.id = m.box_id
+           JOIN tenants t         ON t.id = m.tenant_id
+           LEFT JOIN extensions e ON e.id = b.extension_id
+           LEFT JOIN users u      ON u.id = e.user_id
+          WHERE ${where}
+          ORDER BY m.received_at DESC
+          LIMIT ? OFFSET ?`,
+      )
+      .all(...params, limit, offset);
+
+    const settingsCache = new Map();
+    res.json({
+      data: rows.map((m) => {
+        if (!settingsCache.has(m.tenant_id)) {
+          settingsCache.set(m.tenant_id, recordingSettingsFor(m.tenant_id));
+        }
+        const denial = playbackDenial(req, m, m, settingsCache.get(m.tenant_id));
+        return {
+          ...m,
+          unheard: m.listened_at === null,
+          is_mine: m.user_id === req.user.id,
+          playable: !denial,
+          denial_reason: denial,
+        };
+      }),
+    });
+  }),
+);
+
+/** New-message counts -- what a badge and a message-waiting lamp both need. */
+router.get(
+  '/summary',
+  wrap(async (req, res) => {
+    const { where, params } = listFilter(req);
+    const row = db
+      .prepare(
+        `SELECT count(*) AS messages,
+                coalesce(sum(CASE WHEN m.listened_at IS NULL AND m.status='stored' THEN 1 ELSE 0 END),0) AS unheard,
+                coalesce(sum(CASE WHEN m.status='stored' THEN 1 ELSE 0 END),0) AS stored,
+                coalesce(sum(CASE WHEN m.status='missing' THEN 1 ELSE 0 END),0) AS missing,
+                coalesce(sum(m.duration),0) AS seconds
+           FROM voicemail_messages m
+           JOIN voicemail_boxes b ON b.id = m.box_id
+          WHERE ${where}`,
+      )
+      .get(...params);
+    res.json({ data: row });
+  }),
+);
+
+router.get(
+  '/:id',
+  wrap(async (req, res) => {
+    const { message, box } = loadMessage(req);
+    const denial = playbackDenial(req, box, message, recordingSettingsFor(message.tenant_id));
+    res.json({ data: { ...message, unheard: message.listened_at === null, playable: !denial, denial_reason: denial } });
+  }),
+);
+
+/**
+ * Mints a token for one message and marks it heard.
+ *
+ * Marking it here rather than on the audio route is deliberate: a player
+ * fetches a file in several ranged requests, and the lamp should go out once,
+ * when a person chose to listen -- not three times because the browser
+ * buffered.
+ */
+router.post(
+  '/:id/playback-token',
+  wrap(async (req, res) => {
+    const { message, box } = loadMessage(req);
+    const denial = playbackDenial(req, box, message, recordingSettingsFor(message.tenant_id));
+    if (denial) throw new HttpError(403, denial);
+
+    if (!message.listened_at) {
+      db.prepare(
+        `UPDATE voicemail_messages SET listened_at = datetime('now'), listened_by = ? WHERE id = ?`,
+      ).run(req.user.id, message.id);
+    }
+
+    audit(req, {
+      action: 'voicemail.played',
+      entity: 'voicemail_message',
+      entityId: message.id,
+      tenantId: message.tenant_id,
+      detail: {
+        mailbox: box.mailbox,
+        from: message.caller_id_num,
+        received_at: message.received_at,
+        // Somebody listening to their own messages is routine; anybody else
+        // doing it is the thing worth being able to find later.
+        listener_role: req.user.role,
+        own_mailbox: holderOf(box) === req.user.id,
+      },
+    });
+
+    res.json({ data: { token: playbackToken(message.id, req.user.id), expires_in: 120 } });
+  }),
+);
+
+audioRouter.get(
+  '/:id/audio',
+  wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const claims = verifyPlaybackToken(req.query.token, id);
+    if (!claims) throw new HttpError(401, 'Playback link is invalid or has expired');
+
+    const message = db.prepare('SELECT * FROM voicemail_messages WHERE id = ?').get(id);
+    if (!message) throw new HttpError(404, 'Message not found');
+    const box = boxFor(message.box_id);
+
+    // The token says who asked; the permission is re-checked against current
+    // state, so revoking access takes effect inside the token's lifetime.
+    const listener = db.prepare('SELECT * FROM users WHERE id = ?').get(claims.userId);
+    if (!listener || listener.status !== 'active') throw new HttpError(401, 'Session is no longer valid');
+    if (!withinTenancy(listener, message.tenant_id)) throw new HttpError(404, 'Message not found');
+    const denial = playbackDenial({ user: listener }, box, message, recordingSettingsFor(message.tenant_id));
+    if (denial) throw new HttpError(403, denial);
+
+    const full = resolveFile(message.path);
+    if (!full || !fs.existsSync(full)) {
+      db.prepare(`UPDATE voicemail_messages SET status='missing' WHERE id=?`).run(message.id);
+      throw new HttpError(410, 'The audio for this message is no longer on disk');
+    }
+
+    const size = fs.statSync(full).size;
+    const range = parseRange(req.headers.range, size);
+    res.setHeader('accept-ranges', 'bytes');
+    res.setHeader('content-type', mimeFor(message.format));
+    res.setHeader('cache-control', 'private, no-store');
+
+    if (range) {
+      res.status(206);
+      res.setHeader('content-range', `bytes ${range.start}-${range.end}/${size}`);
+      res.setHeader('content-length', range.end - range.start + 1);
+      fs.createReadStream(full, { start: range.start, end: range.end }).pipe(res);
+      return;
+    }
+    res.setHeader('content-length', size);
+    fs.createReadStream(full).pipe(res);
+  }),
+);
+
+/** Back to unheard, for a message somebody wants to deal with later. */
+router.post(
+  '/:id/unread',
+  wrap(async (req, res) => {
+    const { message, box } = loadMessage(req);
+    const denial = playbackDenial(req, box, message, recordingSettingsFor(message.tenant_id));
+    if (denial) throw new HttpError(403, denial);
+    db.prepare('UPDATE voicemail_messages SET listened_at = NULL, listened_by = NULL WHERE id = ?').run(
+      message.id,
+    );
+    res.json({ data: { ...message, listened_at: null, unheard: true } });
+  }),
+);
+
+router.delete(
+  '/:id',
+  wrap(async (req, res) => {
+    const { message, box } = loadMessage(req);
+    // Deleting is the mailbox holder's own decision, and an administrator's.
+    // A reseller does not delete a customer's messages even where the account
+    // has let them listen: hearing and destroying are different permissions.
+    if (!req.scope.isCustomer) {
+      throw new HttpError(403, 'Only the account can delete its own voicemail');
+    }
+    const denial = playbackDenial(req, box, message, recordingSettingsFor(message.tenant_id));
+    if (denial && message.status === 'stored') throw new HttpError(403, denial);
+
+    const full = resolveFile(message.path);
+    if (full && fs.existsSync(full)) {
+      fs.rmSync(full, { force: true });
+      // app_voicemail keeps the caller details beside the audio; leaving it
+      // behind would have the switch re-index a message that is gone.
+      fs.rmSync(full.replace(/\.wav$/i, '.txt'), { force: true });
+    }
+    db.prepare(
+      `UPDATE voicemail_messages SET status='deleted', deleted_at=datetime('now'), deleted_by=?, bytes=0
+        WHERE id=?`,
+    ).run(req.user.email, message.id);
+
+    audit(req, {
+      action: 'voicemail.deleted',
+      entity: 'voicemail_message',
+      entityId: message.id,
+      tenantId: message.tenant_id,
+      detail: { mailbox: box.mailbox, from: message.caller_id_num, received_at: message.received_at },
+    });
+    res.json({ ok: true });
+  }),
+);
+
+// ------------------------------------------------------------ maintenance ---
+
+/**
+ * Re-reads the spool and applies retention. Admin-only and scoped to one
+ * account -- for after a switch has been writing messages the portal has not
+ * seen, or when somebody wants retention to have happened now.
+ */
+router.post(
+  '/sync',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    const boxes = syncBoxes(tenant.id);
+    const spool = scanSpool(tenant.id);
+    const swept = sweepExpired();
+    audit(req, {
+      action: 'voicemail.sync',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: { ...boxes, ...spool, ...swept },
+    });
+    res.json({ data: { ...boxes, ...spool, ...swept } });
+  }),
+);
+
+// ------------------------------------------------------------------ utils ---
+
+function listFilter(req) {
+  const { sql, params } = messageFilter(req);
+  const where = [sql];
+  const values = [...params];
+
+  if (req.query.tenantId) {
+    req.scope.assertTenant(req.query.tenantId);
+    where.push('m.tenant_id = ?');
+    values.push(Number(req.query.tenantId));
+  }
+  if (req.query.boxId) (where.push('m.box_id = ?'), values.push(Number(req.query.boxId)));
+  if (req.query.mailbox) (where.push('b.mailbox = ?'), values.push(String(req.query.mailbox)));
+  if (req.query.unheard === 'true') where.push('m.listened_at IS NULL');
+  if (req.query.status) (where.push('m.status = ?'), values.push(req.query.status));
+  else where.push(`m.status <> 'deleted'`);
+  if (req.query.from) (where.push('m.received_at >= ?'), values.push(req.query.from));
+  if (req.query.to) (where.push('m.received_at <= ?'), values.push(`${req.query.to}T23:59:59Z`));
+  if (req.query.q) {
+    where.push('(m.caller_id_num LIKE ? OR m.caller_id_name LIKE ? OR b.mailbox LIKE ?)');
+    values.push(`%${req.query.q}%`, `%${req.query.q}%`, `%${req.query.q}%`);
+  }
+  return { where: where.join(' AND '), params: values };
+}
+
+const withinTenancy = (user, tenantId) => {
+  if (user.role === 'super_admin') return true;
+  if (user.role === 'reseller_admin') {
+    return db.prepare('SELECT reseller_id FROM tenants WHERE id=?').get(tenantId)?.reseller_id === user.reseller_id;
+  }
+  return user.tenant_id === tenantId;
+};
+
+/**
+ * A mailbox the caller may act on. 404 rather than 403 across a boundary, as
+ * everywhere else -- and a plain user asking about a colleague's mailbox gets
+ * the same 404, because the id is not theirs to probe.
+ */
+function loadBox(req, { write } = {}) {
+  const box = boxFor(req.params.id);
+  const missing = new HttpError(404, 'Mailbox not found');
+  if (!box) throw missing;
+  req.scope.assertTenant(box.tenant_id);
+
+  if (req.user.role === 'customer_user' && holderOf(box) !== req.user.id) throw missing;
+  // Changing a PIN or an email address on somebody's mailbox is an account
+  // decision; a reseller does not quietly redirect a customer's messages.
+  if (write && !req.scope.isCustomer) {
+    throw new HttpError(403, 'Only the account can change its own mailbox settings');
+  }
+  return box;
+}
+
+function loadMessage(req) {
+  const message = db.prepare('SELECT * FROM voicemail_messages WHERE id = ?').get(Number(req.params.id));
+  const missing = new HttpError(404, 'Message not found');
+  if (!message) throw missing;
+  req.scope.assertTenant(message.tenant_id);
+  const box = boxFor(message.box_id);
+  if (!box) throw missing;
+  if (req.user.role === 'customer_user' && holderOf(box) !== req.user.id) throw missing;
+  return { message, box };
+}

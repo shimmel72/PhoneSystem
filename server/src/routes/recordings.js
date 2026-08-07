@@ -10,6 +10,7 @@ import {
   verifyPlaybackToken, resolveFile, mimeFor, expiryFor, sweepExpired,
 } from '../services/recording.js';
 import { reconcile } from '../services/recording-store.js';
+import { parseRange } from '../lib/media-token.js';
 
 export const router = Router();
 
@@ -579,20 +580,4 @@ function load(req) {
   req.scope.assertTenant(rec.tenant_id);
   if (req.user.role === 'customer_user' && rec.user_id !== req.user.id) throw missing;
   return rec;
-}
-
-/** `bytes=0-1023`. Returns null for absent, malformed or unsatisfiable ranges. */
-function parseRange(header, size) {
-  const m = /^bytes=(\d*)-(\d*)$/.exec(String(header ?? '').trim());
-  if (!m) return null;
-  const [, rawStart, rawEnd] = m;
-  if (rawStart === '' && rawEnd === '') return null;
-
-  // `bytes=-500` means the last 500 bytes, not "up to byte 500".
-  let start = rawStart === '' ? size - Number(rawEnd) : Number(rawStart);
-  let end = rawStart === '' ? size - 1 : rawEnd === '' ? size - 1 : Number(rawEnd);
-  start = Math.max(0, start);
-  end = Math.min(size - 1, end);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) return null;
-  return { start, end };
 }

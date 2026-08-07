@@ -475,6 +475,93 @@ CREATE TABLE IF NOT EXISTS cdrs (
 );
 CREATE INDEX IF NOT EXISTS idx_cdr_tenant_date ON cdrs(tenant_id, calldate);
 
+-- ------------------------------------------------------------- voicemail
+-- A mailbox. Normally one per extension, but not always: a DID can drop
+-- straight into a general mailbox nobody's handset rings on, and a ring
+-- group's fallback needs somewhere to land that is not one member's line.
+--
+-- Asterisk's app_voicemail reads these through the `voicemail` realtime view
+-- at the bottom of this file, so the PIN and the email settings here are the
+-- ones the switch actually uses -- there is no second copy in voicemail.conf
+-- to drift out of step.
+CREATE TABLE IF NOT EXISTS voicemail_boxes (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  -- The line this mailbox belongs to. NULL = a general mailbox: a DID that
+  -- goes to voicemail out of hours, or a department box.
+  extension_id  INTEGER REFERENCES extensions(id) ON DELETE CASCADE,
+  -- What the caller dialled to reach it, and what app_voicemail keys on.
+  mailbox       TEXT    NOT NULL,
+  name          TEXT    NOT NULL DEFAULT '',
+  pin           TEXT    NOT NULL DEFAULT '1234',
+  email         TEXT    NOT NULL DEFAULT '',
+  -- Send the message as an email attachment. Convenient, and it puts a copy
+  -- of the audio outside every control this system has -- so it is a choice
+  -- rather than a default, and `delete_after_email` decides whether the
+  -- mailbox copy then goes.
+  attach_audio  INTEGER NOT NULL DEFAULT 1,
+  delete_after_email INTEGER NOT NULL DEFAULT 0,
+  -- Read back before the message: helps whoever picks it up ring back
+  -- without writing the number down.
+  say_caller_id INTEGER NOT NULL DEFAULT 1,
+  timezone      TEXT    NOT NULL DEFAULT 'America/New_York',
+  max_messages  INTEGER NOT NULL DEFAULT 100,
+  max_seconds   INTEGER NOT NULL DEFAULT 300,
+  -- Greeting recorded by the holder, relative to the voicemail root. Empty
+  -- means the standard "the person at extension N is unavailable".
+  greeting_path TEXT    NOT NULL DEFAULT '',
+  -- A temporary greeting overrides the normal one while it is set -- on
+  -- holiday, off sick. Kept separate so turning it off restores the old one
+  -- rather than losing it.
+  temp_greeting_path TEXT NOT NULL DEFAULT '',
+  temp_greeting_until TEXT,
+  status        TEXT    NOT NULL DEFAULT 'active',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, mailbox)
+);
+CREATE INDEX IF NOT EXISTS idx_vmbox_tenant ON voicemail_boxes(tenant_id);
+
+-- One row per message left. The audio is a file; this is the index, the
+-- access control and the retention clock for it -- the same split as
+-- recordings, and for the same reasons.
+CREATE TABLE IF NOT EXISTS voicemail_messages (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  box_id        INTEGER NOT NULL REFERENCES voicemail_boxes(id) ON DELETE CASCADE,
+  -- Asterisk's own message id within the folder, so a message the switch
+  -- writes and one the portal reads are known to be the same message.
+  msg_id        TEXT    NOT NULL DEFAULT '',
+  folder        TEXT    NOT NULL DEFAULT 'INBOX',  -- INBOX | Old | Urgent | Deleted
+  caller_id_num TEXT    NOT NULL DEFAULT '',
+  caller_id_name TEXT   NOT NULL DEFAULT '',
+  -- Which of our numbers they rang, when the mailbox is reachable on more
+  -- than one -- "they called the sales line" is worth knowing.
+  called_number TEXT    NOT NULL DEFAULT '',
+  duration      INTEGER NOT NULL DEFAULT 0,
+  -- Relative to the voicemail root. Never absolute: an absolute path in the
+  -- database is a path traversal waiting for somebody to write it there.
+  path          TEXT    NOT NULL,
+  format        TEXT    NOT NULL DEFAULT 'wav',
+  bytes         INTEGER NOT NULL DEFAULT 0,
+  sha256        TEXT    NOT NULL DEFAULT '',
+  transcript    TEXT    NOT NULL DEFAULT '',
+  status        TEXT    NOT NULL DEFAULT 'stored',  -- stored | missing | deleted
+  -- Unheard until somebody plays it. This is what drives the message-waiting
+  -- lamp on the handset, so it is a stored fact rather than a derived one.
+  listened_at   TEXT,
+  listened_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  expires_at    TEXT,
+  deleted_at    TEXT,
+  deleted_by    TEXT    NOT NULL DEFAULT '',
+  received_at   TEXT    NOT NULL DEFAULT (datetime('now')),
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, path)
+);
+CREATE INDEX IF NOT EXISTS idx_vmmsg_box     ON voicemail_messages(box_id, received_at);
+CREATE INDEX IF NOT EXISTS idx_vmmsg_tenant  ON voicemail_messages(tenant_id, received_at);
+CREATE INDEX IF NOT EXISTS idx_vmmsg_expires ON voicemail_messages(expires_at);
+
 -- ------------------------------------------------------- recording settings
 -- How one account records calls. One row per tenant; absent means the
 -- defaults in services/recording.js, which are the cautious ones.
@@ -715,3 +802,41 @@ CREATE VIEW ps_aors AS
     'yes'          AS remove_existing,
     'yes'          AS qualify_frequency
   FROM devices d;
+
+-- app_voicemail realtime. Column names are the ones app_voicemail looks for,
+-- not ours, which is why they are terse and inconsistent -- that is the
+-- application's schema and it is not ours to tidy.
+--
+-- Point extconfig.conf at it (`voicemail => odbc,portal`) and the switch
+-- reads PINs, email settings and greetings straight from the portal. Without
+-- it, every VoiceMail() call in the generated dialplan hits a mailbox that
+-- does not exist and the caller hears nothing.
+--
+-- The context is `tenant-<id>`, matching the dialplan, so two accounts may
+-- both have a mailbox 1001 without colliding.
+DROP VIEW IF EXISTS voicemail;
+CREATE VIEW voicemail AS
+  SELECT
+    b.id                            AS uniqueid,
+    'tenant-' || b.tenant_id        AS context,
+    b.mailbox                       AS mailbox,
+    b.pin                           AS password,
+    coalesce(nullif(b.name, ''), e.display_name, b.mailbox) AS fullname,
+    -- Only mailboxes that email get an address: app_voicemail sends whenever
+    -- one is present, so leaving it set on a mailbox with email switched off
+    -- would keep sending.
+    CASE WHEN b.email <> '' THEN b.email ELSE '' END        AS email,
+    b.timezone                      AS tz,
+    CASE b.attach_audio  WHEN 1 THEN 'yes' ELSE 'no' END    AS attach,
+    CASE b.say_caller_id WHEN 1 THEN 'yes' ELSE 'no' END    AS saycid,
+    -- Whether the mailbox copy goes once the email is away. Off by default:
+    -- a bounced email would otherwise take the only copy with it.
+    CASE b.delete_after_email WHEN 1 THEN 'yes' ELSE 'no' END AS "delete",
+    b.max_messages                  AS maxmsg,
+    b.max_seconds                   AS maxsecs,
+    'no'                            AS forcename,
+    'no'                            AS forcegreetings,
+    b.created_at                    AS stamp
+  FROM voicemail_boxes b
+  LEFT JOIN extensions e ON e.id = b.extension_id
+ WHERE b.status = 'active';

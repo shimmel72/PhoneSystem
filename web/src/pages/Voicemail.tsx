@@ -1,0 +1,575 @@
+import { useEffect, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { api, qs } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { useTenant, useTenantScope } from '../lib/tenant';
+import { del, fieldErrors, post, put, useAction } from '../lib/hooks';
+import { dateTime, duration, number, phone, relative } from '../lib/format';
+import { StatTile } from '../components/charts';
+import {
+  Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, Field, Input, LoadingBlock,
+  Modal, PageHeader, Select, Toggle,
+} from '../components/ui';
+
+type Message = {
+  id: number;
+  tenant_id: number;
+  box_id: number;
+  mailbox: string;
+  box_name: string;
+  extension_number: string | null;
+  display_name: string | null;
+  user_id: number | null;
+  user_name: string | null;
+  caller_id_num: string;
+  caller_id_name: string;
+  duration: number;
+  format: string;
+  bytes: number;
+  status: 'stored' | 'missing' | 'deleted';
+  received_at: string;
+  listened_at: string | null;
+  unheard: boolean;
+  is_mine: boolean;
+  playable: boolean;
+  denial_reason: string | null;
+};
+
+type Box = {
+  id: number;
+  mailbox: string;
+  name: string;
+  email: string;
+  extension_id: number | null;
+  extension_number: string | null;
+  user_id: number | null;
+  user_name: string | null;
+  attach_audio: 0 | 1;
+  delete_after_email: 0 | 1;
+  say_caller_id: 0 | 1;
+  max_messages: number;
+  max_seconds: number;
+  has_pin: boolean;
+  is_mine: boolean;
+  shared: boolean;
+  unheard: number;
+  heard: number;
+  total: number;
+  seconds: number;
+};
+
+/**
+ * Voicemail: the messages, and the mailboxes they land in.
+ *
+ * A message is somebody speaking to one person in confidence — more private
+ * than a call recording, which at least announces itself. So a plain user
+ * sees their own mailbox and nothing else, and the page says plainly who can
+ * reach what.
+ */
+export function Voicemail() {
+  const { user, canEdit, isCustomer } = useAuth();
+  const { current } = useTenant();
+  const { params, ready } = useTenantScope();
+  const [filters, setFilters] = useState({ q: '', boxId: '', unheard: '' });
+  const [playing, setPlaying] = useState<Message | null>(null);
+  const [editing, setEditing] = useState<Box | null>(null);
+  const [showAllBoxes, setShowAllBoxes] = useState(false);
+
+  const isPlainUser = user?.role === 'customer_user';
+  const query = { ...params, ...filters };
+
+  const { data: messages = [], isLoading } = useQuery({
+    queryKey: ['voicemail', query],
+    queryFn: () => api<Message[]>(`/voicemail${qs({ ...query, limit: 100 })}`),
+    enabled: ready,
+  });
+  const { data: summary } = useQuery({
+    queryKey: ['voicemail-summary', query],
+    queryFn: () => api<any>(`/voicemail/summary${qs(query)}`),
+    enabled: ready,
+  });
+  const { data: boxes = [] } = useQuery({
+    queryKey: ['voicemail-boxes', params],
+    queryFn: () => api<Box[]>(`/voicemail/boxes${qs(params)}`),
+    enabled: ready,
+  });
+
+  const withMessages = boxes.filter((b) => b.total > 0);
+
+  const columns: Column<Message>[] = [
+    {
+      key: 'from',
+      header: 'From',
+      render: (m) => (
+        <div className="flex items-start gap-2">
+          {m.unheard && (
+            <span
+              className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-indigo-600 dark:bg-indigo-400"
+              title="Not listened to yet"
+            />
+          )}
+          <div>
+            <p className={m.unheard ? 'font-semibold text-slate-900 dark:text-neutral-50' : 'text-slate-800 dark:text-neutral-200'}>
+              {m.caller_id_name || phone(m.caller_id_num) || 'Unknown caller'}
+            </p>
+            <p className="tnum text-xs text-slate-500 dark:text-neutral-400">
+              {m.caller_id_name ? phone(m.caller_id_num) : ''}
+            </p>
+          </div>
+        </div>
+      ),
+    },
+    ...(isPlainUser
+      ? []
+      : [
+          {
+            key: 'box',
+            header: 'Mailbox',
+            render: (m: Message) => (
+              <div>
+                <p className="tnum text-sm text-slate-800 dark:text-neutral-200">{m.mailbox}</p>
+                <p className="text-xs text-slate-500 dark:text-neutral-400">
+                  {m.user_name ?? m.box_name ?? <span className="text-slate-400">shared</span>}
+                </p>
+              </div>
+            ),
+          } as Column<Message>,
+        ]),
+    {
+      key: 'when',
+      header: 'Received',
+      render: (m) => (
+        <div>
+          <p className="text-xs text-slate-700 dark:text-neutral-300">{relative(m.received_at)}</p>
+          <p className="text-xs text-slate-400">{dateTime(m.received_at)}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'len',
+      header: 'Length',
+      align: 'right',
+      render: (m) => <span className="tnum text-xs">{duration(m.duration)}</span>,
+    },
+    {
+      key: 'state',
+      header: '',
+      render: (m) =>
+        m.status === 'missing' ? (
+          <span title="The row is here and the audio is not">
+            <Badge tone="critical">audio missing</Badge>
+          </span>
+        ) : m.unheard ? (
+          <Badge tone="info">new</Badge>
+        ) : (
+          <span className="text-xs text-slate-400" title={`Listened ${dateTime(m.listened_at)}`}>
+            heard
+          </span>
+        ),
+    },
+    {
+      key: 'act',
+      header: '',
+      align: 'right',
+      render: (m) =>
+        m.playable ? (
+          <Button size="sm" onClick={() => setPlaying(m)}>
+            Play
+          </Button>
+        ) : (
+          <span className="text-xs text-slate-400" title={m.denial_reason ?? ''}>
+            no access
+          </span>
+        ),
+    },
+  ];
+
+  return (
+    <>
+      <PageHeader
+        title="Voicemail"
+        subtitle={
+          isPlainUser
+            ? 'Messages left for you'
+            : `Messages and mailboxes for ${current?.name ?? 'this account'}`
+        }
+      />
+
+      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatTile
+          label="New messages"
+          value={number(summary?.unheard)}
+          tone={summary?.unheard ? 'warning' : undefined}
+          sub={summary?.unheard ? 'Waiting to be listened to' : 'Nothing new'}
+        />
+        <StatTile
+          label="Messages held"
+          value={number(summary?.stored)}
+          sub={`${duration(summary?.seconds)} of audio`}
+        />
+        <StatTile
+          label="Mailboxes"
+          value={number(boxes.length)}
+          sub={`${withMessages.length} with messages`}
+        />
+        <StatTile
+          label="Retrieval"
+          value="*97"
+          sub="From your own handset — *98 for any mailbox"
+        />
+      </div>
+
+      <Card className="mb-6">
+        <div className="grid gap-3 border-b border-slate-200 p-4 sm:grid-cols-2 lg:grid-cols-3 dark:border-neutral-800">
+          <Field label="Search caller">
+            <Input
+              value={filters.q}
+              onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
+              placeholder="Name or number"
+            />
+          </Field>
+          {!isPlainUser && (
+            <Field label="Mailbox">
+              <Select value={filters.boxId} onChange={(e) => setFilters((f) => ({ ...f, boxId: e.target.value }))}>
+                <option value="">All mailboxes</option>
+                {withMessages.map((b) => (
+                  <option key={b.id} value={String(b.id)}>
+                    {b.mailbox} — {b.user_name ?? b.name ?? 'shared'} ({b.total})
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
+          <Field label="Show">
+            <Select value={filters.unheard} onChange={(e) => setFilters((f) => ({ ...f, unheard: e.target.value }))}>
+              <option value="">Everything</option>
+              <option value="true">New only</option>
+            </Select>
+          </Field>
+        </div>
+
+        {isLoading ? (
+          <LoadingBlock />
+        ) : (
+          <DataTable
+            columns={columns}
+            rows={messages}
+            rowKey={(m) => m.id}
+            empty={filters.unheard ? 'No new messages' : 'No voicemail'}
+          />
+        )}
+      </Card>
+
+      {!isPlainUser && boxes.length > 0 && (
+        <Card className="mb-6">
+          <CardHeader
+            title="Mailboxes"
+            subtitle="A line with voicemail switched on has a mailbox here; the PIN opens it from any phone"
+            action={
+              // Most accounts have a mailbox per line and messages in a
+              // handful, so listing every empty one buries the ones somebody
+              // came to look at.
+              boxes.length > withMessages.length ? (
+                <Button size="sm" onClick={() => setShowAllBoxes((s) => !s)}>
+                  {showAllBoxes
+                    ? 'Only those with messages'
+                    : `Show all ${boxes.length} mailboxes`}
+                </Button>
+              ) : undefined
+            }
+          />
+          <DataTable
+            rows={showAllBoxes ? boxes : withMessages}
+            rowKey={(b) => b.id}
+            dense
+            empty="No mailbox on this account has any messages"
+            columns={[
+              {
+                key: 'mailbox',
+                header: 'Mailbox',
+                render: (b: Box) => (
+                  <div>
+                    <p className="tnum font-medium text-slate-900 dark:text-neutral-100">
+                      {b.mailbox}
+                      {b.is_mine && <span className="ml-2 text-xs font-normal text-slate-400">yours</span>}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-neutral-400">
+                      {b.user_name ?? b.name ?? '—'}
+                      {b.shared && ' · shared'}
+                    </p>
+                  </div>
+                ),
+              },
+              {
+                key: 'msgs',
+                header: 'Messages',
+                render: (b: Box) => (
+                  <span className="text-xs">
+                    {b.unheard ? <Badge tone="info">{b.unheard} new</Badge> : null}
+                    <span className="ml-2 text-slate-500 dark:text-neutral-400">{b.total} total</span>
+                  </span>
+                ),
+              },
+              {
+                key: 'email',
+                header: 'Emailed to',
+                render: (b: Box) =>
+                  b.email ? (
+                    <span className="text-xs text-slate-700 dark:text-neutral-300">
+                      {b.email}
+                      {b.attach_audio ? '' : ' (notify only)'}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-slate-400">not emailed</span>
+                  ),
+              },
+              {
+                key: 'act',
+                header: '',
+                align: 'right',
+                render: (b: Box) =>
+                  isCustomer &&
+                  (canEdit || b.is_mine) && (
+                    <Button size="sm" onClick={() => setEditing(b)}>
+                      Settings
+                    </Button>
+                  ),
+              },
+            ]}
+          />
+        </Card>
+      )}
+
+      <p className="mt-4 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+        Messages are kept for 90 days once they have been listened to. A message nobody has heard is
+        never deleted on a timer, however old — coming back from three months away should not mean
+        coming back to an empty mailbox. Every message played or downloaded is written to the activity
+        log with who did it.
+      </p>
+
+      {playing && <PlayerModal message={playing} onClose={() => setPlaying(null)} />}
+      {editing && <BoxModal box={editing} onClose={() => setEditing(null)} />}
+    </>
+  );
+}
+
+function PlayerModal({ message, onClose }: { message: Message; onClose: () => void }) {
+  const { isCustomer } = useAuth();
+  const [src, setSrc] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    post(`/voicemail/${message.id}/playback-token`)
+      .then((res: any) => {
+        if (!cancelled) setSrc(`/api/voicemail/${message.id}/audio?token=${encodeURIComponent(res.token)}`);
+      })
+      .catch((err) => !cancelled && setError(err));
+    return () => {
+      cancelled = true;
+    };
+  }, [message.id]);
+
+  const invalidate = [['voicemail'], ['voicemail-summary'], ['voicemail-boxes']];
+
+  const markUnread = useAction({
+    request: () => post(`/voicemail/${message.id}/unread`),
+    invalidate,
+    success: 'Marked as new again',
+    onDone: onClose,
+  });
+
+  const remove = useAction({
+    request: () => del(`/voicemail/${message.id}`),
+    invalidate,
+    success: 'Message deleted',
+    onDone: onClose,
+  });
+
+  return (
+    <Modal
+      open
+      wide
+      onClose={onClose}
+      title={message.caller_id_name || phone(message.caller_id_num) || 'Unknown caller'}
+      description={`${dateTime(message.received_at)} · ${duration(message.duration)} · mailbox ${message.mailbox}`}
+      footer={
+        <>
+          <Button onClick={onClose}>Close</Button>
+          <Button disabled={markUnread.isPending} onClick={() => markUnread.mutate(undefined)}>
+            Mark as new
+          </Button>
+          {/* A reseller may be allowed to listen and still not to destroy:
+              hearing and deleting are different permissions. */}
+          {isCustomer && (
+            <Button variant="danger" disabled={remove.isPending} onClick={() => remove.mutate(undefined)}>
+              {remove.isPending ? 'Deleting...' : 'Delete'}
+            </Button>
+          )}
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={error || markUnread.error || remove.error} />
+        {src ? (
+          <audio ref={audioRef} src={src} controls autoPlay preload="metadata" className="w-full" />
+        ) : (
+          <LoadingBlock label="Preparing playback" />
+        )}
+        <dl className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
+          <div>
+            <dt className="text-slate-500 dark:text-neutral-400">Caller</dt>
+            <dd className="tnum text-slate-800 dark:text-neutral-200">
+              {phone(message.caller_id_num) || 'withheld'}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-slate-500 dark:text-neutral-400">Left for</dt>
+            <dd className="text-slate-800 dark:text-neutral-200">
+              {message.user_name ?? message.box_name ?? message.mailbox}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-slate-500 dark:text-neutral-400">Listened</dt>
+            <dd className="text-slate-800 dark:text-neutral-200">
+              {message.listened_at ? relative(message.listened_at) : 'not yet'}
+            </dd>
+          </div>
+        </dl>
+      </div>
+    </Modal>
+  );
+}
+
+function BoxModal({ box, onClose }: { box: Box; onClose: () => void }) {
+  const [form, setForm] = useState({
+    name: box.name ?? '',
+    email: box.email ?? '',
+    attach_audio: Boolean(box.attach_audio),
+    delete_after_email: Boolean(box.delete_after_email),
+    say_caller_id: Boolean(box.say_caller_id),
+    max_seconds: box.max_seconds,
+  });
+  const [pin, setPin] = useState('');
+  const [revealed, setRevealed] = useState<string | null>(null);
+  const set = (p: Partial<typeof form>) => setForm((f) => ({ ...f, ...p }));
+
+  const save = useAction({
+    request: (body: any) => put(`/voicemail/boxes/${box.id}`, body),
+    invalidate: [['voicemail-boxes'], ['voicemail']],
+    success: 'Mailbox updated',
+    onDone: onClose,
+  });
+
+  // Reading a PIN is a deliberate, audited act -- it opens the mailbox from
+  // any phone in the world, so it is not a column in a list.
+  const reveal = useAction({
+    request: () => api<any>(`/voicemail/boxes/${box.id}/pin`),
+    onDone: (d: any) => setRevealed(d.pin),
+  });
+
+  return (
+    <Modal
+      open
+      wide
+      onClose={onClose}
+      title={`Mailbox ${box.mailbox}`}
+      description={box.user_name ? `${box.user_name}'s messages` : 'Shared mailbox'}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant="primary"
+            disabled={save.isPending}
+            onClick={() => save.mutate(pin ? { ...form, pin } : form)}
+          >
+            {save.isPending ? 'Saving...' : 'Save'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={save.error || reveal.error} />
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Mailbox name" hint="Read out to callers by the standard greeting">
+            <Input value={form.name} onChange={(e) => set({ name: e.target.value })} />
+          </Field>
+          <Field
+            label="PIN"
+            hint="4-10 digits. Opens the mailbox from any phone, so treat it like a password."
+            error={fieldErrors(save.error).pin}
+          >
+            <div className="flex gap-2">
+              <Input
+                value={pin}
+                onChange={(e) => setPin(e.target.value)}
+                placeholder={revealed ?? (box.has_pin ? 'unchanged' : 'not set')}
+                inputMode="numeric"
+              />
+              <Button size="sm" disabled={reveal.isPending} onClick={() => reveal.mutate(undefined)}>
+                Show
+              </Button>
+            </div>
+          </Field>
+        </div>
+
+        <div className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+          <p className="text-sm font-medium text-slate-800 dark:text-neutral-200">Voicemail to email</p>
+          <Field label="Send messages to">
+            <Input
+              value={form.email}
+              onChange={(e) => set({ email: e.target.value })}
+              placeholder="Leave blank to send nothing"
+              type="email"
+            />
+          </Field>
+          <Toggle
+            checked={form.attach_audio}
+            onChange={(v) => set({ attach_audio: v })}
+            label="Attach the recording to the email"
+          />
+          <Toggle
+            checked={form.delete_after_email}
+            onChange={(v) => set({ delete_after_email: v })}
+            label="Delete from the mailbox once emailed"
+          />
+          {form.delete_after_email && (
+            <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
+              The email becomes the only copy. If it bounces or is filtered, the message is gone — and
+              it will not appear on this page or light the lamp on the handset.
+            </p>
+          )}
+          {form.email && form.attach_audio && (
+            <p className="text-xs text-slate-500 dark:text-neutral-400">
+              An attached message leaves this system entirely. Anyone with access to that inbox can hear
+              it, and nothing here can recall it.
+            </p>
+          )}
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Longest message" hint="Callers are cut off after this">
+            <Select
+              value={String(form.max_seconds)}
+              onChange={(e) => set({ max_seconds: Number(e.target.value) })}
+            >
+              <option value="60">1 minute</option>
+              <option value="120">2 minutes</option>
+              <option value="300">5 minutes</option>
+              <option value="600">10 minutes</option>
+            </Select>
+          </Field>
+          <div className="flex items-end">
+            <Toggle
+              checked={form.say_caller_id}
+              onChange={(v) => set({ say_caller_id: v })}
+              label="Read the caller's number before each message"
+            />
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}
