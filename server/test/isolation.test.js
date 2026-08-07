@@ -963,6 +963,59 @@ describe('number porting', () => {
     return res.body.data;
   };
 
+  test('the status board carries the numbers and how stale the answer is', async () => {
+    const order = await draft(['+13125559501', '+13125559502']);
+    const board = (await api('/porting/status', { token: tokens.northwind })).body.data;
+    const mine = board.find((o) => o.id === order.id);
+
+    assert.ok(mine, 'a new order should appear on the board');
+    assert.equal(mine.in_flight, true);
+    // The whole point of the board over the list: the numbers and the date
+    // are on it, so "where is my number" is one request.
+    assert.deepEqual(mine.numbers.map((n) => n.e164).sort(), ['+13125559501', '+13125559502']);
+    assert.equal(mine.last_checked_at, null, 'nothing has asked the carrier yet');
+  });
+
+  test('the status board does not reach across a reseller boundary', async () => {
+    const order = await draft(['+13125559511']);
+    const board = (await api('/porting/status', { token: tokens.beacon })).body.data;
+    assert.ok(
+      !board.some((o) => o.id === order.id),
+      "another reseller's port must not show on this board",
+    );
+    // And a customer sees only their own account's.
+    const theirs = (await api('/porting/status', { token: tokens.acme })).body.data;
+    const acme = (await api('/tenants', { token: tokens.acme })).body.data[0];
+    assert.ok(theirs.every((o) => o.tenant_name === acme.name));
+  });
+
+  test('checking with the carrier updates every order in flight at once', async () => {
+    const order = await draft(['+13125559521']);
+    await api(`/porting/${order.id}/submit`, { token: tokens.northwind, method: 'POST' });
+
+    const res = await api('/porting/refresh', { token: tokens.northwind, method: 'POST' });
+    assert.equal(res.status, 200);
+    assert.ok(res.body.data.checked > 0, 'a submitted order should have been asked about');
+    assert.deepEqual(res.body.data.failed, [], 'the simulator should not fail');
+
+    const board = (await api('/porting/status', { token: tokens.northwind })).body.data;
+    const mine = board.find((o) => o.id === order.id);
+    // Stamped whether or not it moved -- "asked just now and it has not
+    // budged" is a different answer from "nobody has asked in a week".
+    assert.ok(mine.last_checked_at, 'the order should record when it was last asked about');
+  });
+
+  test('a draft is never sent to the carrier by the bulk check', async () => {
+    const order = await draft(['+13125559531']);
+    await api('/porting/refresh', { token: tokens.northwind, method: 'POST' });
+    const board = (await api('/porting/status', { token: tokens.northwind })).body.data;
+    const mine = board.find((o) => o.id === order.id);
+    // Nothing has been submitted, so there is no carrier order to ask about
+    // and asking would be a wasted call.
+    assert.equal(mine.status, 'draft');
+    assert.equal(mine.last_checked_at, null);
+  });
+
   test('a new order starts as a draft with nothing sent', async () => {
     const order = await draft(['+13125559001']);
     assert.equal(order.status, 'draft');

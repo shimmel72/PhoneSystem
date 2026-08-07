@@ -162,8 +162,14 @@ export function Numbers() {
             )}
             {/* Porting lives here rather than in the sidebar: bringing a
                 number in is something you want while looking at the numbers
-                you already have. It opens in its own tab because a port order
-                is followed over days, not read once. */}
+                you already have. Both open in their own tab because a port
+                is followed over days, not read once -- and the status board
+                is a thing people leave open while they wait.
+                Raising an order and waiting on one are different jobs, so
+                they are two buttons rather than one screen doing both. */}
+            <Button as="a" href="/porting/status" target="_blank" rel="noopener noreferrer">
+              Port status
+            </Button>
             <Button as="a" href="/porting" target="_blank" rel="noopener noreferrer">
               Port a number in
             </Button>

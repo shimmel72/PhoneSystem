@@ -175,10 +175,22 @@ Two details that matter:
 
 ### Number porting
 
-Reached from **Phone numbers** — "Port a number in", which opens `/porting` in
-its own tab. It is not a sidebar entry of its own: you want a number brought
-in while you are looking at the numbers you already have, and a port order is
-then followed over days rather than read once.
+Reached from **Phone numbers**, as two buttons that each open their own tab —
+because you want a number brought in while looking at the numbers you already
+have, and a port is then followed over days rather than read once:
+
+| Button | Opens | For |
+|---|---|---|
+| **Port a number in** | `/porting` | Raising an order, adding numbers, uploading the LOA, submitting |
+| **Port status** | `/porting/status` | Watching one: where each number has got to and when it moves |
+
+They are separate screens because raising an order and waiting on one are
+different jobs. The status board is read-only, carries the numbers and the
+committed date on the card, refreshes itself every minute, and says **how old
+each answer is** — an unqualified status is worth much less than a stale one
+you know is stale. "Check with carrier" (`POST /porting/refresh`) asks the
+carrier about every order still in flight in one go, skipping drafts and
+finished orders, which have nothing to tell us.
 
 Bringing numbers in from another carrier is a slow conversation with someone
 else's company, so it is modelled as an **order that accumulates state**
@@ -489,7 +501,7 @@ creates a dynamic emergency address and endpoint then deletes both, and
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do.
 
-142 tests run against the real HTTP surface with a throwaway database. They
+146 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -538,7 +550,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Accounts | `GET/POST/PATCH/DELETE /tenants` |
 | PBX | `/extensions`, `/devices`, `/dids`, `/routing/{ring-groups,queues,ivrs}` |
 | Emergency | `GET/PUT/DELETE /e911/:deviceId`, `GET /e911`, `GET /e911/coverage` |
-| Porting | `GET/POST/PATCH /porting`, `/porting/port-outs`, `/porting/:id/{numbers,check-portability,loa,documents,submit,refresh,cancel}` |
+| Porting | `GET/POST/PATCH /porting`, `/porting/{status,refresh,port-outs}`, `/porting/:id/{numbers,check-portability,loa,documents,submit,refresh,cancel}` |
 | Webhooks | `POST /webhooks/telnyx` (signature-verified, no session) |
 | Calls | `/cdrs`, `/cdrs/summary`, `/cdrs/timeseries`, `/cdrs/top-extensions` |
 | Recordings | `GET /recordings`, `/recordings/{summary,people,settings,sweep}`, `/recordings/:id/{playback-token,audio,download,hold}` |
