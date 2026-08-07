@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { verifyTelnyxSignature } from '../src/lib/telnyx-signature.js';
 
 /**
  * Tenancy isolation is the property this system lives or dies on, so it gets
@@ -1306,6 +1307,36 @@ describe('carrier webhooks', () => {
       signature: Buffer.from('not a real signature').toString('base64'),
     });
     assert.equal(res.status, 401);
+  });
+
+  test('a body edited after signing is refused', async () => {
+    // The signature covers the raw bytes. This is the test that catches the
+    // body being re-serialised somewhere in the middleware chain: parse and
+    // re-stringify and a genuine signature stops matching.
+    const ts = Math.floor(Date.now() / 1000);
+    const signed = JSON.stringify(statusEvent('whatever', 'foc'));
+    const res = await fetch(`${BASE}/webhooks/telnyx`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'telnyx-signature-ed25519': sign(signed, ts),
+        'telnyx-timestamp': String(ts),
+      },
+      body: signed.replace('"foc"', '"ported"'),
+    });
+    assert.equal(res.status, 401);
+  });
+
+  test('with no public key configured the endpoint refuses everything', () => {
+    // Fails closed. An unconfigured deployment must not wave deliveries
+    // through -- that would be worse than not having the endpoint at all.
+    const check = verifyTelnyxSignature({
+      rawBody: Buffer.from('{}'),
+      signature: 'anything',
+      timestamp: String(Math.floor(Date.now() / 1000)),
+      publicKey: undefined,
+    });
+    assert.equal(check.ok, false);
   });
 
   test('a replayed old delivery is refused', async () => {
