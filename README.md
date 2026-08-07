@@ -315,6 +315,11 @@ office's business.
 Every change is audited with the previous address, because the question asked
 after an incident is what the system held at the time of the call.
 
+> **Not yet verified against a live Telnyx account.** The request shapes come
+> from Telnyx's docs, not from a 200. Run `npm run telnyx:smoke` with a
+> sandbox key before trusting either integration -- it calls the real API and
+> reports every field the code assumes but Telnyx does not send.
+
 Set `E911_PROVIDER=telnyx` and `TELNYX_API_KEY` to talk to Telnyx; the
 default is a simulator that validates addresses the way an MSAG lookup does
 (rejecting a PO box, or a street with no number) so the screens work without
@@ -376,6 +381,25 @@ npm test
 ```bash
 npm run doctor       # toolchain: node, npm, python, native ABI
 ```
+
+### Verifying the Telnyx integration
+
+```bash
+export TELNYX_API_KEY=KEY...
+npm run telnyx:smoke                      # read-only: auth, address validation, portability
+npm run telnyx:smoke -- --provision --porting --number +12165550123
+```
+
+This is what closes the gap between "written against the docs" and "known to
+work". It calls the real API and checks that every request shape and response
+field the integration depends on is what Telnyx actually returns, naming the
+source file to fix for each mismatch.
+
+It is cautious about what it creates: read-only by default, `--provision`
+creates a dynamic emergency address and endpoint then deletes both, and
+`--porting` creates a *draft* order then deletes it. **It never confirms a
+porting order** -- confirming files a request with a losing carrier for
+somebody's live numbers, which is not a thing a smoke test gets to do.
 
 108 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
