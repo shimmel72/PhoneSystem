@@ -322,6 +322,10 @@ CREATE TABLE IF NOT EXISTS port_orders (
   invoice_document_id TEXT  NOT NULL DEFAULT '',
   notes             TEXT    NOT NULL DEFAULT '',
   last_error        TEXT    NOT NULL DEFAULT '', -- rejection reason, verbatim
+  -- When the carrier was last asked where this order is. A status board
+  -- without it shows a number with no idea whether it is from a minute ago
+  -- or a fortnight ago, and on a port that difference is the whole question.
+  last_checked_at   TEXT,
   created_at        TEXT    NOT NULL DEFAULT (datetime('now')),
   updated_at        TEXT    NOT NULL DEFAULT (datetime('now'))
 );

@@ -21,6 +21,7 @@ import { RateDecks } from './pages/RateDecks';
 import { Users } from './pages/Users';
 import { Emergency } from './pages/Emergency';
 import { Porting } from './pages/Porting';
+import { PortStatus } from './pages/PortStatus';
 import { Devices } from './pages/Devices';
 import { AuditLog } from './pages/AuditLog';
 import { Settings } from './pages/Settings';
@@ -60,7 +61,10 @@ export function App() {
         <Route path="recordings" element={<Recordings />} />
         <Route path="users" element={<Users />} />
         <Route path="emergency" element={<Emergency />} />
+        {/* Both reached from Phone numbers, each in its own tab: /porting to
+            raise and manage an order, /porting/status to watch one. */}
         <Route path="porting" element={<Porting />} />
+        <Route path="porting/status" element={<PortStatus />} />
         <Route path="devices" element={<Devices />} />
         <Route path="audit" element={<AuditLog />} />
         <Route path="settings" element={<Settings />} />

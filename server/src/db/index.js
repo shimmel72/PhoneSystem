@@ -50,6 +50,9 @@ const ADDED_COLUMNS = [
   ['port_orders', 'invoice_document_id', "TEXT NOT NULL DEFAULT ''"],
   ['port_numbers', 'portable', 'INTEGER'],
   ['port_numbers', 'portability_note', "TEXT NOT NULL DEFAULT ''"],
+  // When the carrier was last asked where an order is, so the status board
+  // can say how old the answer it is showing actually is.
+  ['port_orders', 'last_checked_at', 'TEXT'],
 ];
 
 /**

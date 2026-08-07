@@ -22,7 +22,7 @@ export const router = Router();
 router.get(
   '/',
   wrap(async (req, res) => {
-    const { sql, params } = req.scope.tenantFilter('p.tenant_id');
+    const { where: visible, params: visibleParams } = visibleOrders(req);
     const extra = [];
     const extraParams = [];
     if (req.query.tenantId) {
@@ -31,14 +31,6 @@ router.get(
       extraParams.push(Number(req.query.tenantId));
     }
     if (req.query.status) (extra.push('p.status = ?'), extraParams.push(req.query.status));
-
-    // An order raised before a customer account is chosen has no tenant_id,
-    // so a reseller's own drafts have to come back on the reseller id too --
-    // the tenant filter alone would hide them.
-    const visible = req.scope.isCustomer
-      ? sql
-      : `(${sql} OR (p.tenant_id IS NULL AND p.reseller_id ${req.scope.isSuper ? 'IS NOT NULL' : '= ?'}))`;
-    const visibleParams = req.scope.isCustomer || req.scope.isSuper ? [] : [req.scope.resellerId];
 
     const rows = db
       .prepare(
@@ -52,9 +44,121 @@ router.get(
           ORDER BY p.created_at DESC
           LIMIT 200`,
       )
-      .all(...params, ...visibleParams, ...extraParams);
+      .all(...visibleParams, ...extraParams);
 
     res.json({ data: rows.map(redact(req)) });
+  }),
+);
+
+/**
+ * The status board: every port in flight, with its numbers.
+ *
+ * Deliberately its own endpoint rather than a filter on the list. Somebody
+ * watching a port wants one question answered -- where is my number, and
+ * when does it move -- and that needs the numbers, the committed date and
+ * how stale the answer is, all in one request. The full list is for managing
+ * orders; this is for waiting on them.
+ *
+ * Declared before /:id, or Express would read "status" as an order id.
+ */
+router.get(
+  '/status',
+  wrap(async (req, res) => {
+    const { where, params } = visibleOrders(req);
+    // Finished orders are included, but only recent ones: a port that
+    // completed last quarter is history, not status.
+    const rows = db
+      .prepare(
+        `SELECT p.id, p.reference, p.status, p.provider, p.provider_order_id,
+                p.losing_carrier, p.requested_date, p.foc_date, p.completed_at,
+                p.last_error, p.last_checked_at, p.created_at, p.updated_at,
+                t.name AS tenant_name, r.name AS reseller_name
+           FROM port_orders p
+           LEFT JOIN tenants t ON t.id = p.tenant_id
+           JOIN resellers r    ON r.id = p.reseller_id
+          WHERE ${where}
+            AND (p.status NOT IN ('completed','cancelled','rejected')
+                 OR p.updated_at >= datetime('now', '-30 days'))
+          ORDER BY
+            -- In-flight first, and within that the ones with a committed date
+            -- soonest, because that is the one people are counting down to.
+            CASE WHEN p.status IN ('completed','cancelled','rejected') THEN 1 ELSE 0 END,
+            p.foc_date IS NULL, p.foc_date,
+            p.created_at DESC
+          LIMIT 200`,
+      )
+      .all(...params);
+
+    const numbersFor = db.prepare(
+      `SELECT e164, status, portable, portability_note FROM port_numbers
+        WHERE order_id = ? ORDER BY e164`,
+    );
+
+    res.json({
+      data: rows.map((o) => ({
+        ...o,
+        in_flight: !isFinal(o.status),
+        numbers: numbersFor.all(o.id),
+      })),
+    });
+  }),
+);
+
+/**
+ * Asks the carrier about every order still in flight, in one go.
+ *
+ * The per-order refresh exists too, but somebody looking at a board of eight
+ * ports should not have to click eight times to find out whether any of them
+ * moved. Bounded to the orders that can still change -- a completed port has
+ * nothing to tell us and would just be a wasted call to Telnyx.
+ */
+router.post(
+  '/refresh',
+  wrap(async (req, res) => {
+    const { where, params } = visibleOrders(req);
+    const orders = db
+      .prepare(
+        `SELECT * FROM port_orders p
+          WHERE ${where} AND p.status NOT IN ('completed','cancelled','rejected')
+                         AND p.provider_order_id <> ''
+          ORDER BY p.created_at LIMIT 50`,
+      )
+      .all(...params);
+
+    const provider = porting();
+    const markChecked = db.prepare(`UPDATE port_orders SET last_checked_at = datetime('now') WHERE id = ?`);
+    const changed = [];
+    const failed = [];
+
+    for (const order of orders) {
+      try {
+        const result = await provider.status(order);
+        markChecked.run(order.id);
+        if (!result?.status || result.status === order.status) continue;
+        applyStatus(order, result.status, {
+          message: result.message ?? '',
+          source: 'provider',
+          focDate: result.focDate,
+          error: result.error,
+        });
+        changed.push({ reference: order.reference, from: order.status, to: result.status });
+      } catch (err) {
+        // One carrier error must not abandon the rest of the board. The
+        // order keeps its last known status and says why it is stale.
+        failed.push({ reference: order.reference, error: err.message });
+      }
+    }
+
+    if (changed.length) {
+      audit(req, {
+        action: 'porting.refreshed',
+        entity: 'port_order',
+        entityId: changed.map((c) => c.reference).join(','),
+        detail: { checked: orders.length, changed, failed },
+      });
+    }
+
+    res.json({ data: { checked: orders.length, changed, failed } });
   }),
 );
 
@@ -407,8 +511,14 @@ router.post(
     if (isFinal(order.status)) return res.json({ data: order, changed: false });
 
     const result = await porting().status(order);
+    // Stamped whether or not anything moved: "asked ten seconds ago and it
+    // has not budged" is a different answer from "nobody has asked in a week".
+    db.prepare(`UPDATE port_orders SET last_checked_at = datetime('now') WHERE id = ?`).run(order.id);
     if (!result?.status || result.status === order.status) {
-      return res.json({ data: order, changed: false });
+      return res.json({
+        data: db.prepare('SELECT * FROM port_orders WHERE id = ?').get(order.id),
+        changed: false,
+      });
     }
 
     const updated = applyStatus(order, result.status, {
@@ -470,6 +580,24 @@ function loadOrder(req) {
  * another carrier. A reseller needs them to file the order; nobody else has
  * any reason to read them back.
  */
+/**
+ * Which port orders this caller may see.
+ *
+ * An order raised before a customer account is chosen has no tenant_id, so a
+ * reseller's own drafts have to come back on the reseller id too -- the
+ * tenant filter alone would hide the orders they are in the middle of
+ * creating.
+ */
+function visibleOrders(req) {
+  const { sql, params } = req.scope.tenantFilter('p.tenant_id');
+  if (req.scope.isCustomer) return { where: sql, params: [...params] };
+  const orphans = `(p.tenant_id IS NULL AND p.reseller_id ${req.scope.isSuper ? 'IS NOT NULL' : '= ?'})`;
+  return {
+    where: `(${sql} OR ${orphans})`,
+    params: req.scope.isSuper ? [...params] : [...params, req.scope.resellerId],
+  };
+}
+
 function redact(req) {
   return (order) => {
     if (!req.scope.isCustomer) return order;
