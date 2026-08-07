@@ -1,0 +1,414 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { api, qs } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { useTenant, useTenantScope } from '../lib/tenant';
+import { del, patch, post, useAction } from '../lib/hooks';
+import { relative } from '../lib/format';
+import { StatTile } from '../components/charts';
+import {
+  Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
+  PageHeader, Select, StatusDot, statusTone,
+} from '../components/ui';
+
+type Device = {
+  id: number;
+  user_id: number | null;
+  extension_id: number | null;
+  label: string;
+  kind: string;
+  vendor: string;
+  model: string;
+  mac_address: string;
+  sip_username: string;
+  transport: string;
+  codecs: string;
+  max_contacts: number;
+  status: string;
+  last_seen_at: string | null;
+  user_name: string | null;
+  user_email: string | null;
+  extension_number: string | null;
+  extension_name: string | null;
+  is_mine: boolean;
+};
+
+const KINDS: Record<string, string> = {
+  desk_phone: 'Desk phone',
+  softphone: 'Softphone',
+  mobile: 'Mobile app',
+  ata: 'ATA / analogue',
+  conference: 'Conference phone',
+};
+
+/**
+ * Devices are the things that register. A person may have several, all
+ * ringing on their line, which is why this is its own tab rather than a
+ * field on the extension.
+ */
+export function Devices() {
+  const { user, canEdit } = useAuth();
+  const { current } = useTenant();
+  const { params, ready } = useTenantScope();
+  const [editing, setEditing] = useState<Device | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [credentials, setCredentials] = useState<Device | null>(null);
+
+  const { data: devices = [], isLoading } = useQuery({
+    queryKey: ['devices', params],
+    queryFn: () => api<Device[]>(`/devices${qs(params)}`),
+    enabled: ready,
+  });
+
+  const remove = useAction({
+    request: (d: Device) => del(`/devices/${d.id}`),
+    invalidate: [['devices'], ['extensions']],
+    success: 'Device removed',
+  });
+
+  const mayTouch = (d: Device) => canEdit || d.is_mine;
+
+  // How many people hold more than one — the reason this page exists.
+  const multiDevice = new Set(
+    devices
+      .filter((d) => d.user_id)
+      .map((d) => d.user_id)
+      .filter((id, _, all) => all.filter((x) => x === id).length > 1),
+  ).size;
+
+  const columns: Column<Device>[] = [
+    {
+      key: 'label',
+      header: 'Device',
+      render: (d) => (
+        <div>
+          <p className="font-medium text-slate-900 dark:text-neutral-100">
+            {d.label}
+            {d.is_mine && <span className="ml-2 text-xs text-slate-400">yours</span>}
+          </p>
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            {KINDS[d.kind] ?? d.kind}
+            {d.vendor && ` · ${d.vendor} ${d.model}`}
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: 'user',
+      header: 'Assigned to',
+      render: (d) =>
+        d.user_name ? (
+          <div>
+            <p className="text-sm text-slate-800 dark:text-neutral-200">{d.user_name}</p>
+            <p className="text-xs text-slate-500 dark:text-neutral-400">{d.user_email}</p>
+          </div>
+        ) : (
+          <Badge tone="neutral">shared</Badge>
+        ),
+    },
+    {
+      key: 'ext',
+      header: 'Rings as',
+      render: (d) =>
+        d.extension_number ? (
+          <span className="tnum text-sm">{d.extension_number}</span>
+        ) : (
+          <span className="text-xs text-amber-600 dark:text-amber-400">no extension</span>
+        ),
+    },
+    { key: 'sip', header: 'SIP user', render: (d) => <span className="tnum text-xs">{d.sip_username}</span> },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (d) => (
+        <Badge tone={statusTone(d.status)}>
+          <StatusDot tone={statusTone(d.status)} />
+          {d.status}
+        </Badge>
+      ),
+    },
+    { key: 'seen', header: 'Last seen', render: (d) => <span className="text-xs">{relative(d.last_seen_at)}</span> },
+    {
+      key: 'act',
+      header: '',
+      align: 'right',
+      render: (d) =>
+        mayTouch(d) && (
+          <div className="flex justify-end gap-1.5">
+            <Button size="sm" onClick={() => setCredentials(d)}>
+              SIP setup
+            </Button>
+            <Button size="sm" onClick={() => setEditing(d)}>
+              Edit
+            </Button>
+            {canEdit && (
+              <Button size="sm" variant="ghost" onClick={() => confirm(`Remove ${d.label}?`) && remove.mutate(d)}>
+                Delete
+              </Button>
+            )}
+          </div>
+        ),
+    },
+  ];
+
+  return (
+    <>
+      <PageHeader
+        title="Devices"
+        subtitle={`Handsets, softphones and apps registered to ${current?.name ?? 'this account'} — one person can have several`}
+        actions={canEdit && <Button variant="primary" onClick={() => setCreating(true)}>Add device</Button>}
+      />
+
+      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatTile label="Devices" value={String(devices.length)} sub="Everything that registers" />
+        <StatTile
+          label="People with several"
+          value={String(multiDevice)}
+          sub="Desk phone and softphone ring together"
+        />
+        <StatTile
+          label="Unassigned"
+          value={String(devices.filter((d) => !d.user_id).length)}
+          sub="Shared handsets nobody owns"
+        />
+        <StatTile
+          label="Not on a line"
+          value={String(devices.filter((d) => !d.extension_id).length)}
+          tone={devices.some((d) => !d.extension_id) ? 'warning' : undefined}
+          sub="Registered but takes no calls"
+        />
+      </div>
+
+      <Card>
+        {isLoading ? (
+          <LoadingBlock />
+        ) : (
+          <DataTable columns={columns} rows={devices} rowKey={(d) => d.id} empty="No devices yet" />
+        )}
+      </Card>
+
+      {(creating || editing) && (
+        <DeviceModal
+          device={editing}
+          params={params}
+          onClose={() => {
+            setCreating(false);
+            setEditing(null);
+          }}
+        />
+      )}
+      {credentials && <CredentialsModal device={credentials} onClose={() => setCredentials(null)} />}
+    </>
+  );
+}
+
+function DeviceModal({ device, params, onClose }: { device: Device | null; params: any; onClose: () => void }) {
+  const { user, canEdit } = useAuth();
+  const [form, setForm] = useState<any>(
+    device ?? {
+      label: '',
+      kind: 'desk_phone',
+      user_id: '',
+      extension_id: '',
+      vendor: '',
+      model: '',
+      mac_address: '',
+      transport: 'transport-udp',
+      max_contacts: 1,
+      status: 'active',
+    },
+  );
+  const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+
+  const { data: users = [] } = useQuery({
+    queryKey: ['users', params],
+    queryFn: () => api<any[]>(`/users${qs(params)}`),
+    enabled: canEdit,
+  });
+  const { data: extensions = [] } = useQuery({
+    queryKey: ['extensions', params],
+    queryFn: () => api<any[]>(`/extensions${qs(params)}`),
+    enabled: canEdit,
+  });
+
+  const save = useAction({
+    request: (body: any) => {
+      const payload = {
+        ...body,
+        user_id: body.user_id === '' ? null : Number(body.user_id),
+        extension_id: body.extension_id === '' ? null : Number(body.extension_id),
+      };
+      return device ? patch(`/devices/${device.id}`, payload) : post(`/devices${qs(params)}`, payload);
+    },
+    invalidate: [['devices'], ['extensions']],
+    success: device ? 'Device saved' : 'Device added',
+    onDone: onClose,
+  });
+
+  // A plain user gets the rename and nothing else.
+  const readOnly = !canEdit;
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      wide
+      title={device ? `Edit ${device.label}` : 'Add a device'}
+      description={
+        device
+          ? undefined
+          : 'A new device gets its own SIP credentials — the person it belongs to can register it straight away'
+      }
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
+            {save.isPending ? 'Saving...' : 'Save device'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={save.error} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Name" className="sm:col-span-2" error={save.error?.details?.label}>
+            <Input value={form.label} onChange={(e) => set({ label: e.target.value })} placeholder="Dana's desk phone" />
+          </Field>
+
+          {!readOnly && (
+            <>
+              <Field label="Type">
+                <Select value={form.kind} onChange={(e) => set({ kind: e.target.value })}>
+                  {Object.entries(KINDS).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Status">
+                <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>
+                  <option value="active">Active</option>
+                  <option value="disabled">Disabled</option>
+                </Select>
+              </Field>
+
+              <Field label="Assigned to" hint="Leave blank for a shared handset nobody owns">
+                <Select value={form.user_id ?? ''} onChange={(e) => set({ user_id: e.target.value })}>
+                  <option value="">Nobody — shared device</option>
+                  {users
+                    .filter((u: any) => u.tenant_id)
+                    .map((u: any) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name}
+                      </option>
+                    ))}
+                </Select>
+              </Field>
+              <Field label="Rings as" hint="All devices on one extension ring together">
+                <Select value={form.extension_id ?? ''} onChange={(e) => set({ extension_id: e.target.value })}>
+                  <option value="">No extension — takes no calls</option>
+                  {extensions.map((e: any) => (
+                    <option key={e.id} value={e.id}>
+                      {e.number} — {e.display_name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+
+              <Field label="Vendor">
+                <Input value={form.vendor} onChange={(e) => set({ vendor: e.target.value })} placeholder="Yealink" />
+              </Field>
+              <Field label="Model">
+                <Input value={form.model} onChange={(e) => set({ model: e.target.value })} placeholder="T54W" />
+              </Field>
+              <Field label="MAC address" hint="For zero-touch provisioning">
+                <Input value={form.mac_address} onChange={(e) => set({ mac_address: e.target.value })} placeholder="001565abcdef" />
+              </Field>
+              <Field label="Transport">
+                <Select value={form.transport} onChange={(e) => set({ transport: e.target.value })}>
+                  <option value="transport-udp">UDP</option>
+                  <option value="transport-tcp">TCP</option>
+                  <option value="transport-tls">TLS</option>
+                  <option value="transport-wss">WSS (browser)</option>
+                </Select>
+              </Field>
+            </>
+          )}
+        </div>
+        {readOnly && (
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            You can rename your own device. Ask an account administrator to move it to a different line.
+          </p>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+function CredentialsModal({ device, onClose }: { device: Device; onClose: () => void }) {
+  const { canEdit } = useAuth();
+  const { data, isLoading } = useQuery({
+    queryKey: ['device-credentials', device.id],
+    queryFn: () => api<any>(`/devices/${device.id}/credentials`),
+  });
+
+  const rotate = useAction({
+    request: () => post(`/devices/${device.id}/regenerate-secret`),
+    invalidate: [['device-credentials', device.id] as any],
+    success: 'New password generated — reprovision this device',
+  });
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`SIP setup — ${device.label}`}
+      description="Enter these on the handset or in the softphone"
+      footer={
+        <>
+          <Button onClick={onClose}>Close</Button>
+          {canEdit && (
+            <Button
+              variant="ghost"
+              disabled={rotate.isPending}
+              onClick={() =>
+                confirm('Generate a new password? This device will stop registering until it is reprovisioned.') &&
+                rotate.mutate(undefined)
+              }
+            >
+              Rotate password
+            </Button>
+          )}
+        </>
+      }
+    >
+      {isLoading || !data ? (
+        <LoadingBlock />
+      ) : (
+        <div className="space-y-4">
+          <ErrorNote error={rotate.error} />
+          <dl className="space-y-1.5 text-sm">
+            {[
+              ['SIP username', data.sip_username],
+              ['Password', data.sip_password],
+              ['Domain / server', data.domain],
+              ['Extension', data.extension || '—'],
+              ['Transport', data.transport.toUpperCase()],
+              ['Port', String(data.port)],
+            ].map(([k, v]) => (
+              <div key={k} className="flex justify-between gap-3">
+                <dt className="text-slate-500 dark:text-neutral-400">{k}</dt>
+                <dd className="tnum text-right break-all text-slate-800 dark:text-neutral-200">{v}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
+            These credentials belong to this device alone. Rotating them cuts off a lost or stolen handset
+            without touching the other devices on the same line.
+          </p>
+        </div>
+      )}
+    </Modal>
+  );
+}

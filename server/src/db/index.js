@@ -49,6 +49,14 @@ const REMOVED_COLUMNS = [
   ['plans', 'did_price_cents'],
   ['plans', 'included_minutes'],
   ['plans', 'overage_cents_per_min'],
+  // Moved to devices: the SIP credential belongs to the thing that registers,
+  // not to the number it rings as. Dropped only after the rows are copied
+  // across, further down migrate().
+  ['extensions', 'sip_username'],
+  ['extensions', 'sip_password'],
+  ['extensions', 'transport'],
+  ['extensions', 'codecs'],
+  ['extensions', 'max_contacts'],
 ];
 
 /** Apply schema.sql, then any post-hoc column changes. Idempotent. */
@@ -77,6 +85,27 @@ export function migrate() {
       )
       .run();
     if (changes) console.log(`[db] subscribed ${changes} existing user(s) to their account's plan`);
+  }
+
+  // Devices took over the SIP credential from extensions. Every existing
+  // extension becomes one device carrying the credential it already had, so
+  // handsets in the field keep registering with the password they were
+  // provisioned with -- a migration that silently re-credentialled every
+  // phone on the platform would take the whole estate offline.
+  //
+  // Must run *before* the drops below, which take those columns away.
+  if (hasColumn('extensions', 'sip_username')) {
+    const moved = db
+      .prepare(
+        `INSERT INTO devices (tenant_id, user_id, extension_id, label, kind, sip_username,
+                              sip_password, transport, codecs, max_contacts, status)
+         SELECT e.tenant_id, e.user_id, e.id, e.display_name, 'desk_phone', e.sip_username,
+                e.sip_password, e.transport, e.codecs, e.max_contacts, e.status
+           FROM extensions e
+          WHERE NOT EXISTS (SELECT 1 FROM devices d WHERE d.extension_id = e.id)`,
+      )
+      .run();
+    if (moved.changes) console.log(`[db] moved ${moved.changes} extension(s) onto devices`);
   }
 
   for (const [table, column] of REMOVED_COLUMNS) {

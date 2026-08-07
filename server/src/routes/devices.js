@@ -1,0 +1,281 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { db } from '../db/index.js';
+import { HttpError, wrap, parse } from '../lib/http.js';
+import { audit } from '../lib/audit.js';
+import { requireCustomerAdmin } from './extensions.js';
+import { sipSecret } from '../lib/slug.js';
+
+export const router = Router();
+
+/**
+ * Devices: the things that register.
+ *
+ * A device belongs to a person and rings as an extension. One user may have
+ * several -- a desk phone, a softphone on their laptop, an app on their
+ * phone -- and they all ring together on that user's line.
+ *
+ * The SIP credential lives here rather than on the extension, which is what
+ * makes revoking a lost laptop a one-device job instead of re-provisioning
+ * every handset on the same number.
+ */
+
+router.get(
+  '/',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    const rows = db
+      .prepare(
+        `SELECT d.id, d.tenant_id, d.user_id, d.extension_id, d.label, d.kind, d.vendor,
+                d.model, d.mac_address, d.transport, d.codecs, d.max_contacts, d.status,
+                d.last_seen_at, d.created_at, d.sip_username,
+                u.name AS user_name, u.email AS user_email,
+                e.number AS extension_number, e.display_name AS extension_name
+           FROM devices d
+           LEFT JOIN users u      ON u.id = d.user_id
+           LEFT JOIN extensions e ON e.id = d.extension_id
+          WHERE d.tenant_id = ?
+          ORDER BY u.name, d.label`,
+      )
+      .all(tenant.id);
+
+    // A plain user sees the whole list -- knowing a colleague has a desk
+    // phone is harmless -- but only their own devices are theirs to act on.
+    res.json({
+      data: rows.map((d) => ({ ...d, is_mine: d.user_id === req.user.id })),
+    });
+  }),
+);
+
+/**
+ * SIP credentials, fetched one device at a time rather than in the list, so
+ * reading a password is a deliberate act that shows up in the audit log.
+ */
+router.get(
+  '/:id/credentials',
+  wrap(async (req, res) => {
+    const device = loadDevice(req);
+    assertOwnsDevice(req, device);
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(device.tenant_id);
+    const ext = device.extension_id
+      ? db.prepare('SELECT number FROM extensions WHERE id=?').get(device.extension_id)
+      : null;
+
+    audit(req, {
+      action: 'device.credentials_viewed',
+      entity: 'device',
+      entityId: device.id,
+      tenantId: device.tenant_id,
+    });
+    res.json({
+      data: {
+        sip_username: device.sip_username,
+        sip_password: device.sip_password,
+        domain: tenant.sip_domain,
+        extension: ext?.number ?? '',
+        transport: device.transport.replace('transport-', ''),
+        port: device.transport === 'transport-tls' ? 5061 : 5060,
+      },
+    });
+  }),
+);
+
+const deviceSchema = z.object({
+  label: z.string().min(2, 'Give the device a name'),
+  kind: z.enum(['desk_phone', 'softphone', 'mobile', 'ata', 'conference']).optional(),
+  user_id: z.coerce.number().nullable().optional(),
+  extension_id: z.coerce.number().nullable().optional(),
+  vendor: z.string().optional(),
+  model: z.string().optional(),
+  mac_address: z.string().optional(),
+  transport: z.enum(['transport-udp', 'transport-tcp', 'transport-tls', 'transport-wss']).optional(),
+  codecs: z.string().optional(),
+  max_contacts: z.coerce.number().min(1).max(10).optional(),
+  status: z.enum(['active', 'disabled']).optional(),
+});
+
+router.post(
+  '/',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    const body = parse(deviceSchema, req.body);
+
+    if (body.user_id) assertUserInTenant(body.user_id, tenant.id);
+    if (body.extension_id) assertExtensionInTenant(body.extension_id, tenant.id);
+
+    const info = db
+      .prepare(
+        `INSERT INTO devices (tenant_id, user_id, extension_id, label, kind, vendor, model,
+                              mac_address, sip_username, sip_password, transport, codecs,
+                              max_contacts, status)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        tenant.id,
+        body.user_id ?? null,
+        body.extension_id ?? null,
+        body.label,
+        body.kind ?? 'desk_phone',
+        body.vendor ?? '',
+        body.model ?? '',
+        normalizeMac(body.mac_address),
+        nextSipUsername(tenant.slug),
+        sipSecret(),
+        body.transport ?? 'transport-udp',
+        body.codecs ?? 'ulaw,alaw,opus',
+        body.max_contacts ?? 1,
+        body.status ?? 'active',
+      );
+
+    audit(req, {
+      action: 'device.created',
+      entity: 'device',
+      entityId: info.lastInsertRowid,
+      tenantId: tenant.id,
+      detail: { label: body.label, kind: body.kind ?? 'desk_phone' },
+    });
+    res.status(201).json({ data: publicDevice(info.lastInsertRowid) });
+  }),
+);
+
+router.patch(
+  '/:id',
+  wrap(async (req, res) => {
+    const device = loadDevice(req);
+    assertOwnsDevice(req, device);
+    const body = parse(deviceSchema.partial(), req.body);
+
+    // Reassigning a device -- to a different person or a different line -- is
+    // administrative. As with extensions, only a *changed* value counts: the
+    // edit form echoes the whole record back.
+    const moving =
+      (body.user_id !== undefined && (body.user_id ?? null) !== (device.user_id ?? null)) ||
+      (body.extension_id !== undefined && (body.extension_id ?? null) !== (device.extension_id ?? null));
+    if (moving) {
+      requireCustomerAdmin(req);
+      if (body.user_id) assertUserInTenant(body.user_id, device.tenant_id);
+      if (body.extension_id) assertExtensionInTenant(body.extension_id, device.tenant_id);
+    }
+
+    // A plain user may rename their own handset and little else.
+    const allowed =
+      req.user.role === 'customer_user'
+        ? ['label']
+        : ['label', 'kind', 'vendor', 'model', 'mac_address', 'transport', 'codecs',
+           'max_contacts', 'status', 'user_id', 'extension_id'];
+
+    const sets = [];
+    const params = [];
+    for (const key of allowed) {
+      if (body[key] === undefined) continue;
+      sets.push(`${key} = ?`);
+      params.push(key === 'mac_address' ? normalizeMac(body[key]) : body[key]);
+    }
+    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    params.push(device.id);
+    db.prepare(`UPDATE devices SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+
+    audit(req, {
+      action: 'device.updated',
+      entity: 'device',
+      entityId: device.id,
+      tenantId: device.tenant_id,
+      detail: body,
+    });
+    res.json({ data: publicDevice(device.id) });
+  }),
+);
+
+/** Rotating a secret is how a lost or stolen handset is cut off. */
+router.post(
+  '/:id/regenerate-secret',
+  wrap(async (req, res) => {
+    const device = loadDevice(req);
+    requireCustomerAdmin(req);
+    const secret = sipSecret();
+    db.prepare('UPDATE devices SET sip_password = ? WHERE id = ?').run(secret, device.id);
+    audit(req, {
+      action: 'device.secret_rotated',
+      entity: 'device',
+      entityId: device.id,
+      tenantId: device.tenant_id,
+      detail: { label: device.label },
+    });
+    res.json({ data: { sip_password: secret } });
+  }),
+);
+
+router.delete(
+  '/:id',
+  wrap(async (req, res) => {
+    const device = loadDevice(req);
+    requireCustomerAdmin(req);
+    db.prepare('DELETE FROM devices WHERE id = ?').run(device.id);
+    audit(req, {
+      action: 'device.deleted',
+      entity: 'device',
+      entityId: device.id,
+      tenantId: device.tenant_id,
+      detail: { label: device.label },
+    });
+    res.json({ ok: true });
+  }),
+);
+
+// ------------------------------------------------------------------ helpers --
+
+function loadDevice(req) {
+  const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(Number(req.params.id));
+  if (!device) throw new HttpError(404, 'Device not found');
+  req.scope.assertTenant(device.tenant_id);
+  return device;
+}
+
+/**
+ * A plain user may act only on their own devices. Same tenant is not enough:
+ * without this, anyone with a login could read the SIP password of a
+ * colleague's handset and register as them.
+ */
+function assertOwnsDevice(req, device) {
+  if (req.user.role !== 'customer_user') return device;
+  if (device.user_id === req.user.id) return device;
+  throw new HttpError(403, 'That device belongs to someone else');
+}
+
+function assertUserInTenant(userId, tenantId) {
+  const user = db.prepare('SELECT id, tenant_id FROM users WHERE id = ?').get(Number(userId));
+  if (!user || user.tenant_id !== tenantId) throw new HttpError(422, 'That user is not on this account');
+  return user;
+}
+
+function assertExtensionInTenant(extensionId, tenantId) {
+  const ext = db.prepare('SELECT id, tenant_id FROM extensions WHERE id = ?').get(Number(extensionId));
+  if (!ext || ext.tenant_id !== tenantId) throw new HttpError(422, 'That extension is not on this account');
+  return ext;
+}
+
+/** Never returns the password -- that is what /credentials is for. */
+function publicDevice(id) {
+  return db
+    .prepare(
+      `SELECT id, tenant_id, user_id, extension_id, label, kind, vendor, model, mac_address,
+              sip_username, transport, codecs, max_contacts, status, created_at
+         FROM devices WHERE id = ?`,
+    )
+    .get(id);
+}
+
+/**
+ * SIP usernames are unique platform-wide, since Asterisk resolves an endpoint
+ * by name with no tenant to disambiguate it.
+ */
+function nextSipUsername(slug) {
+  for (let i = 0; i < 50; i++) {
+    const candidate = `${slug}-${Math.random().toString(36).slice(2, 8)}`;
+    if (!db.prepare('SELECT 1 FROM devices WHERE sip_username = ?').get(candidate)) return candidate;
+  }
+  throw new HttpError(500, 'Could not allocate a SIP username');
+}
+
+const normalizeMac = (mac) => (mac ?? '').replace(/[^a-fA-F0-9]/g, '').toLowerCase();

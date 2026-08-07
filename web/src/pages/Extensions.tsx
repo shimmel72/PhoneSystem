@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -18,23 +19,19 @@ type Extension = {
   number: string;
   display_name: string;
   email: string;
-  sip_username: string;
+  device_count: number;
   voicemail_enabled: number;
   vm_to_email: number;
   call_forward: string;
   dnd: number;
   call_recording: string;
   status: string;
-  transport: string;
-  codecs: string;
-  max_contacts: number;
 };
 
 const BLANK = {
   number: '',
   display_name: '',
   email: '',
-  transport: 'transport-udp',
   call_recording: 'off',
   voicemail_enabled: true,
   vm_to_email: true,
@@ -49,7 +46,6 @@ export function Extensions() {
   const toast = useToast();
   const [editing, setEditing] = useState<Extension | null>(null);
   const [creating, setCreating] = useState(false);
-  const [credentialsFor, setCredentialsFor] = useState<Extension | null>(null);
   const [search, setSearch] = useState('');
 
   const key = ['extensions', params];
@@ -131,11 +127,11 @@ export function Extensions() {
       align: 'right',
       render: (e) => (
         <div className="flex justify-end gap-1.5">
-          {/* Only the holder of a line may read its credentials or change it. */}
+          {/* Credentials belong to the devices that ring on this line. */}
           {(canEdit || e.is_mine) && (
-            <Button size="sm" onClick={() => setCredentialsFor(e)}>
-              SIP setup
-            </Button>
+            <Link to="/devices">
+              <Button size="sm">Devices</Button>
+            </Link>
           )}
           {(canEdit || e.is_mine) && (
             <Button size="sm" onClick={() => setEditing(e)}>
@@ -229,9 +225,6 @@ export function Extensions() {
         />
       )}
 
-      {credentialsFor && (
-        <CredentialsModal ext={credentialsFor} onClose={() => setCredentialsFor(null)} onRotate={() => toast('SIP password rotated -- reconfigure the device', 'warning')} />
-      )}
     </>
   );
 }
@@ -316,14 +309,6 @@ function ExtensionForm({
                 ))}
               </Select>
             </Field>
-            <Field label="Transport">
-              <Select value={form.transport} onChange={(e) => set({ transport: e.target.value })}>
-                <option value="transport-udp">UDP</option>
-                <option value="transport-tcp">TCP</option>
-                <option value="transport-tls">TLS (encrypted)</option>
-                <option value="transport-wss">WSS (browser phone)</option>
-              </Select>
-            </Field>
           </div>
         )}
 
@@ -360,70 +345,6 @@ function ExtensionForm({
           </div>
         )}
       </div>
-    </Modal>
-  );
-}
-
-function CredentialsModal({ ext, onClose, onRotate }: { ext: Extension; onClose: () => void; onRotate: () => void }) {
-  const { data, isLoading, refetch } = useQuery({
-    queryKey: ['extension-credentials', ext.id],
-    queryFn: () => api<any>(`/extensions/${ext.id}/credentials`),
-  });
-  const [revealed, setRevealed] = useState(false);
-
-  const rotate = useAction({
-    request: () => post(`/extensions/${ext.id}/regenerate-secret`),
-    success: 'New SIP password generated',
-    onDone: () => {
-      refetch();
-      onRotate();
-    },
-  });
-
-  return (
-    <Modal
-      open
-      onClose={onClose}
-      title={`SIP setup for extension ${ext.number}`}
-      description="Enter these in the phone or softphone. Viewing credentials is recorded in the activity log."
-      footer={
-        <>
-          <Button onClick={() => rotate.mutate(undefined)} disabled={rotate.isPending}>
-            Rotate password
-          </Button>
-          <Button variant="primary" onClick={onClose}>
-            Done
-          </Button>
-        </>
-      }
-    >
-      {isLoading || !data ? (
-        <LoadingBlock />
-      ) : (
-        <dl className="divide-y divide-slate-100 text-sm dark:divide-neutral-800">
-          {[
-            ['SIP username', data.sip_username],
-            ['Password', revealed ? data.sip_password : '••••••••••••••••'],
-            ['Domain / realm', data.domain],
-            ['Outbound proxy', data.proxy],
-            ['Port', String(data.port)],
-            ['Transport', data.transport.toUpperCase()],
-            ['Asterisk endpoint', data.endpoint],
-          ].map(([label, value]) => (
-            <div key={label} className="flex items-center justify-between gap-4 py-2.5">
-              <dt className="text-slate-500 dark:text-neutral-400">{label}</dt>
-              <dd className="flex items-center gap-2">
-                <code className="font-mono text-xs text-slate-900 dark:text-neutral-100">{value}</code>
-                {label === 'Password' && (
-                  <Button size="sm" variant="ghost" onClick={() => setRevealed((r) => !r)}>
-                    {revealed ? 'Hide' : 'Show'}
-                  </Button>
-                )}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      )}
     </Modal>
   );
 }

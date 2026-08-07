@@ -319,7 +319,7 @@ describe('business rules', () => {
 });
 
 describe('generated Asterisk config', () => {
-  test('pjsip.conf contains an endpoint, auth and aor per extension', async () => {
+  test('pjsip.conf contains an endpoint, auth and aor per device', async () => {
     const res = await fetch(`${BASE}/system/config/pjsip`, {
       headers: { authorization: `Bearer ${tokens.acme}` },
     });
@@ -386,17 +386,11 @@ describe('extension ownership', () => {
     assert.equal(res.status, 403);
   });
 
-  test('a user cannot read a colleague’s SIP credentials', async () => {
-    const ext = await someoneElses();
-    const res = await api(`/extensions/${ext.id}/credentials`, { token: tokens.acmeUser });
-    assert.equal(res.status, 403);
-  });
-
-  test('a user can read their own SIP credentials', async () => {
+  test('an extension reports how many devices ring on it', async () => {
     const ext = (await mine())[0];
-    const res = await api(`/extensions/${ext.id}/credentials`, { token: tokens.acmeUser });
+    const res = await api(`/extensions/${ext.id}/devices`, { token: tokens.acmeUser });
     assert.equal(res.status, 200);
-    assert.ok(res.body.data.sip_password.length > 10);
+    assert.ok(res.body.data.length >= 1, 'a line with no device rings nowhere');
   });
 
   test('a user may save their own line with the owner echoed back unchanged', async () => {
@@ -481,6 +475,155 @@ describe('extension ownership', () => {
     const users = (await api('/users', { token: tokens.acme })).body.data;
     assert.ok(users.every((u) => Array.isArray(u.extensions)));
     assert.ok(users.some((u) => u.extensions.length > 1), 'seed should show one person holding two lines');
+  });
+});
+
+describe('devices', () => {
+  // A device is the thing that registers. One person may have several -- a
+  // desk phone, a softphone, a mobile app -- all ringing on one line.
+  const myDevices = async () =>
+    (await api('/devices', { token: tokens.acmeUser })).body.data.filter((d) => d.is_mine);
+  const someoneElsesDevice = async () =>
+    (await api('/devices', { token: tokens.acmeUser })).body.data.find((d) => d.user_id && !d.is_mine);
+
+  test('the seed gives one user several devices on one line', async () => {
+    const mine = await myDevices();
+    assert.ok(mine.length > 1, 'a desk phone, a softphone and a mobile app are one person');
+    const lines = new Set(mine.map((d) => d.extension_id));
+    assert.ok(lines.size < mine.length, 'several devices should share a line');
+  });
+
+  test('the credential lives on the device, not the extension', async () => {
+    const device = (await myDevices())[0];
+    const res = await api(`/devices/${device.id}/credentials`, { token: tokens.acmeUser });
+    assert.equal(res.status, 200);
+    assert.ok(res.body.data.sip_password.length > 10);
+    // Each device registers separately, so each has its own username.
+    const all = await myDevices();
+    assert.equal(new Set(all.map((d) => d.sip_username)).size, all.length);
+  });
+
+  test('a user cannot read a colleague’s device credentials', async () => {
+    const theirs = await someoneElsesDevice();
+    const res = await api(`/devices/${theirs.id}/credentials`, { token: tokens.acmeUser });
+    assert.equal(res.status, 403);
+  });
+
+  test('the list never carries passwords', async () => {
+    const list = (await api('/devices', { token: tokens.acme })).body.data;
+    assert.ok(list.length > 0);
+    assert.ok(list.every((d) => d.sip_password === undefined));
+  });
+
+  test('an admin can add a second device for a user', async () => {
+    const users = (await api('/users', { token: tokens.acme })).body.data;
+    const ext = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => e.user_id);
+    const before = (await api('/devices', { token: tokens.acme })).body.data.length;
+
+    const created = await api('/devices', {
+      token: tokens.acme,
+      method: 'POST',
+      body: {
+        label: 'Spare handset',
+        kind: 'softphone',
+        user_id: ext.user_id,
+        extension_id: ext.id,
+      },
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.data.user_id, ext.user_id);
+    // Never echo the password back on create either.
+    assert.equal(created.body.data.sip_password, undefined);
+
+    const after = (await api('/devices', { token: tokens.acme })).body.data;
+    assert.equal(after.length, before + 1);
+    assert.ok(users.length > 0);
+  });
+
+  test('a device cannot be given to a user on another account', async () => {
+    const device = (await api('/devices', { token: tokens.acme })).body.data[0];
+    const outsider = (await api('/users', { token: tokens.beacon })).body.data.find((u) => u.tenant_id);
+    const res = await api(`/devices/${device.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { user_id: outsider.id },
+    });
+    assert.equal(res.status, 422);
+  });
+
+  test('a plain user may rename their own device but not reassign it', async () => {
+    const device = (await myDevices())[0];
+    const renamed = await api(`/devices/${device.id}`, {
+      token: tokens.acmeUser,
+      method: 'PATCH',
+      body: { label: 'My desk phone' },
+    });
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.body.data.label, 'My desk phone');
+
+    const stolen = await api(`/devices/${device.id}`, {
+      token: tokens.acmeUser,
+      method: 'PATCH',
+      body: { user_id: 1 },
+    });
+    assert.equal(stolen.status, 403);
+  });
+
+  test('a user may save their own device with the owner echoed back', async () => {
+    // Same trap as extensions and plans: the form round-trips the record.
+    const device = (await myDevices())[0];
+    const res = await api(`/devices/${device.id}`, {
+      token: tokens.acmeUser,
+      method: 'PATCH',
+      body: { label: device.label, user_id: device.user_id, extension_id: device.extension_id },
+    });
+    assert.equal(res.status, 200);
+  });
+
+  test('rotating a secret changes only that device', async () => {
+    const mine = await myDevices();
+    const [first, second] = mine;
+    const before = (await api(`/devices/${second.id}/credentials`, { token: tokens.acmeUser })).body.data;
+
+    const rotated = await api(`/devices/${first.id}/regenerate-secret`, {
+      token: tokens.acme,
+      method: 'POST',
+    });
+    assert.equal(rotated.status, 200);
+
+    const after = (await api(`/devices/${second.id}/credentials`, { token: tokens.acmeUser })).body.data;
+    // Losing a laptop must not re-credential the handset on the desk.
+    assert.equal(after.sip_password, before.sip_password);
+  });
+
+  test('devices do not cross a tenant boundary', async () => {
+    // Devices are account-scoped, like extensions, so a reseller names the
+    // account they are working in.
+    const theirTenant = (await api('/tenants', { token: tokens.beacon })).body.data[0];
+    const theirs = (await api(`/devices?tenantId=${theirTenant.id}`, { token: tokens.beacon })).body.data[0];
+    assert.ok(theirs, 'the other reseller should have devices of their own');
+
+    assert.equal((await api(`/devices/${theirs.id}/credentials`, { token: tokens.acme })).status, 404);
+    assert.equal((await api(`/devices/${theirs.id}`, { token: tokens.northwind, method: 'PATCH', body: { label: 'x' } })).status, 404);
+  });
+
+  test('the dialplan rings every active device on a line', async () => {
+    const res = await fetch(`${BASE}/system/config/dialplan`, {
+      headers: { authorization: `Bearer ${tokens.acme}` },
+    });
+    const plan = await res.text();
+    // A desk phone and a softphone are one person, so they ring together.
+    assert.match(plan, /Dial\(PJSIP\/[\w-]+&PJSIP\/[\w-]+/);
+  });
+
+  test('pjsip.conf has an endpoint per device, not per extension', async () => {
+    const res = await fetch(`${BASE}/system/config/pjsip`, {
+      headers: { authorization: `Bearer ${tokens.acme}` },
+    });
+    const conf = await res.text();
+    const endpoints = (conf.match(/type=endpoint/g) ?? []).length;
+    const extensions = (await api('/extensions', { token: tokens.acme })).body.data.length;
+    assert.ok(endpoints > extensions, 'multi-device users mean more endpoints than lines');
   });
 });
 

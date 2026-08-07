@@ -131,16 +131,29 @@ platform  ──<  reseller  ──<  tenant (customer)  ──<  users ──< 
                                                         plan (subscription) ─┘
 ```
 
-**Users and extensions are separate.** A user is a login; an extension is a SIP
-line. A line may be held by a user, or by nobody — an unheld line is a shared
-handset (lobby, conference room). One user may hold several lines, since a desk
-phone and a softphone are two lines and one person.
+**Users, extensions and devices are three different things.** A user is a
+login; an extension is a number people dial; a device is a thing that
+registers — a desk phone, a softphone, a mobile app, an ATA.
 
-That link is what makes self-service safe. A plain user may change call
-forwarding, DND and voicemail on **the lines they hold**, and read only their
-own SIP credentials. Before extensions had an owner, "same tenant" was the only
-check — so any colleague could forward your calls, or read your SIP password and
-register as you.
+```
+user ──< devices >── extension
+```
+
+One person may have several devices, and they all ring together on their
+line. Either may also be unheld: a device with no user is a shared handset
+(lobby, conference room), and a line with no user is a shared line.
+
+**The SIP credential belongs to the device**, not to the extension. That is
+what makes revoking a lost laptop a one-device job instead of changing the
+password on someone's line and re-provisioning the handset on their desk as
+well. Asterisk gets one PJSIP endpoint per device, and the dialplan dials all
+of an extension's active devices at once.
+
+That ownership is what makes self-service safe. A plain user may change call
+forwarding, DND and voicemail on **the lines they hold**, rename **their own
+devices**, and read only their own SIP credentials. Before extensions had an
+owner, "same tenant" was the only check — so any colleague could forward your
+calls, or read your SIP password and register as you.
 
 Isolation is enforced in **one place** — `server/src/middleware/scope.js` —
 which attaches a `req.scope` describing what the caller may touch. Routes ask
@@ -281,11 +294,13 @@ npm test
 npm run doctor       # toolchain: node, npm, python, native ABI
 ```
 
-77 tests run against the real HTTP surface with a throwaway database. They
+88 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
-a customer), each reseller earning model, emergency locations (911 dials
+a customer), devices (the credential is per device, rotating one does not
+disturb the others, and a colleague's cannot be read), each reseller earning
+model, emergency locations (911 dials
 direct, the caller's own address travels with the call, and a colleague's
 home address stays private), number porting (the state machine, that a
 number cannot be ported twice, and that a completed port creates the DIDs),
@@ -314,7 +329,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Overview | `GET /dashboard` (returns the aggregate matching your role) |
 | Resellers | `GET/POST/PATCH/DELETE /resellers` |
 | Accounts | `GET/POST/PATCH/DELETE /tenants` |
-| PBX | `/extensions`, `/dids`, `/routing/{ring-groups,queues,ivrs}` |
+| PBX | `/extensions`, `/devices`, `/dids`, `/routing/{ring-groups,queues,ivrs}` |
 | Emergency | `GET/PUT/DELETE /e911/:userId`, `GET /e911`, `GET /e911/coverage` |
 | Porting | `GET/POST/PATCH /porting`, `/porting/:id/{numbers,submit,refresh,cancel}` |
 | Calls | `/cdrs`, `/cdrs/summary`, `/cdrs/timeseries`, `/cdrs/top-extensions` |
@@ -343,6 +358,7 @@ of real customers:
 ```
 server/src/
   db/schema.sql      tables + the ps_endpoints/ps_auths/ps_aors realtime views
+                     (built from devices -- one endpoint per registering thing)
   db/seed.js         demo data generator
   middleware/        auth (JWT + RBAC), scope (tenancy)
   services/          asterisk (AMI + simulator), rating, billing

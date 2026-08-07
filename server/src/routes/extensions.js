@@ -18,10 +18,13 @@ router.get(
     const tenant = req.scope.resolveTenant(req);
     const rows = db
       .prepare(
-        `SELECT e.id, e.tenant_id, e.user_id, e.number, e.display_name, e.email, e.sip_username,
-                e.transport, e.codecs, e.outbound_cid, e.voicemail_enabled, e.vm_to_email,
-                e.call_forward, e.dnd, e.call_recording, e.max_contacts, e.status, e.created_at,
-                u.name AS user_name, u.email AS user_email, u.role AS user_role
+        `SELECT e.id, e.tenant_id, e.user_id, e.number, e.display_name, e.email,
+                e.outbound_cid, e.voicemail_enabled, e.vm_to_email,
+                e.call_forward, e.dnd, e.call_recording, e.status, e.created_at,
+                u.name AS user_name, u.email AS user_email, u.role AS user_role,
+                -- What actually rings when this number is dialled.
+                (SELECT count(*) FROM devices d
+                  WHERE d.extension_id = e.id AND d.status = 'active') AS device_count
            FROM extensions e
            LEFT JOIN users u ON u.id = e.user_id
           WHERE e.tenant_id = ? ORDER BY e.number`,
@@ -33,32 +36,28 @@ router.get(
   }),
 );
 
-/** SIP credentials are a separate, audited fetch -- never in the list view. */
+/**
+ * The devices that ring on this extension.
+ *
+ * Credentials are no longer here: they belong to each device, and are fetched
+ * one at a time from /devices/:id/credentials so that reading a password
+ * stays a deliberate, audited act.
+ */
 router.get(
-  '/:id/credentials',
+  '/:id/devices',
   wrap(async (req, res) => {
     const ext = loadExtension(req);
-    // SIP credentials let you register as this extension, so a plain user may
-    // only read their own.
-    assertOwnsExtension(req, ext);
-    const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(ext.tenant_id);
-    audit(req, {
-      action: 'extension.credentials_viewed',
-      entity: 'extension',
-      entityId: ext.id,
-      tenantId: ext.tenant_id,
-    });
-    res.json({
-      data: {
-        sip_username: ext.sip_username,
-        sip_password: ext.sip_password,
-        domain: tenant.sip_domain,
-        proxy: process.env.SIP_PROXY || tenant.sip_domain,
-        port: 5060,
-        transport: ext.transport.replace('transport-', ''),
-        endpoint: `${tenant.slug}-${ext.number}`,
-      },
-    });
+    const rows = db
+      .prepare(
+        `SELECT d.id, d.label, d.kind, d.vendor, d.model, d.sip_username, d.status,
+                d.user_id, d.last_seen_at, u.name AS user_name
+           FROM devices d
+           LEFT JOIN users u ON u.id = d.user_id
+          WHERE d.extension_id = ?
+          ORDER BY d.label`,
+      )
+      .all(ext.id);
+    res.json({ data: rows.map((d) => ({ ...d, is_mine: d.user_id === req.user.id })) });
   }),
 );
 
@@ -67,15 +66,12 @@ const extensionSchema = z.object({
   display_name: z.string().min(1, 'Display name is required'),
   email: z.string().email().or(z.literal('')).optional(),
   outbound_cid: z.string().optional(),
-  transport: z.enum(['transport-udp', 'transport-tcp', 'transport-tls', 'transport-wss']).optional(),
-  codecs: z.string().optional(),
   voicemail_enabled: z.coerce.boolean().optional(),
   voicemail_pin: z.string().regex(/^\d{4,8}$/, 'PIN must be 4-8 digits').optional(),
   vm_to_email: z.coerce.boolean().optional(),
   call_forward: z.string().optional(),
   dnd: z.coerce.boolean().optional(),
   call_recording: z.enum(['off', 'inbound', 'outbound', 'all']).optional(),
-  max_contacts: z.coerce.number().min(1).max(10).optional(),
   status: z.enum(['active', 'disabled']).optional(),
   tenant_id: z.coerce.number().optional(),
   // null detaches the line, making it a shared/unassigned extension
@@ -100,43 +96,56 @@ router.post(
       assertLineCapacity(body.user_id);
     }
 
-    const info = db
-      .prepare(
-        `INSERT INTO extensions (tenant_id, user_id, number, display_name, email, sip_username,
-                                 sip_password, transport, codecs, outbound_cid, voicemail_enabled,
-                                 voicemail_pin, vm_to_email, call_forward, dnd, call_recording,
-                                 max_contacts, status)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      )
-      .run(
+    const create = db.transaction(() => {
+      const id = db
+        .prepare(
+          `INSERT INTO extensions (tenant_id, user_id, number, display_name, email, outbound_cid,
+                                   voicemail_enabled, voicemail_pin, vm_to_email, call_forward,
+                                   dnd, call_recording, status)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        )
+        .run(
+          tenant.id,
+          body.user_id ?? null,
+          body.number,
+          body.display_name,
+          body.email ?? '',
+          body.outbound_cid ?? '',
+          body.voicemail_enabled === false ? 0 : 1,
+          body.voicemail_pin ?? String(1000 + Math.floor(Math.random() * 8999)),
+          body.vm_to_email === false ? 0 : 1,
+          body.call_forward ?? '',
+          body.dnd ? 1 : 0,
+          body.call_recording ?? 'off',
+          body.status ?? 'active',
+        ).lastInsertRowid;
+
+      // A line with no device rings nowhere, so a new extension comes with
+      // one. More can be added on the Devices tab; this is the desk phone.
+      db.prepare(
+        `INSERT INTO devices (tenant_id, user_id, extension_id, label, kind, sip_username,
+                              sip_password, status)
+         VALUES (?,?,?,?, 'desk_phone', ?, ?, 'active')`,
+      ).run(
         tenant.id,
         body.user_id ?? null,
-        body.number,
-        body.display_name,
-        body.email ?? '',
+        id,
+        `${body.display_name} desk phone`,
         `${tenant.slug}-${body.number}`,
         sipSecret(),
-        body.transport ?? 'transport-udp',
-        body.codecs ?? 'ulaw,alaw,opus',
-        body.outbound_cid ?? '',
-        body.voicemail_enabled === false ? 0 : 1,
-        body.voicemail_pin ?? String(1000 + Math.floor(Math.random() * 8999)),
-        body.vm_to_email === false ? 0 : 1,
-        body.call_forward ?? '',
-        body.dnd ? 1 : 0,
-        body.call_recording ?? 'off',
-        body.max_contacts ?? 2,
-        body.status ?? 'active',
       );
+      return id;
+    });
 
+    const id = create();
     audit(req, {
       action: 'extension.created',
       entity: 'extension',
-      entityId: info.lastInsertRowid,
+      entityId: id,
       tenantId: tenant.id,
       detail: { number: body.number, name: body.display_name },
     });
-    res.status(201).json({ data: db.prepare('SELECT * FROM extensions WHERE id=?').get(info.lastInsertRowid) });
+    res.status(201).json({ data: db.prepare('SELECT * FROM extensions WHERE id=?').get(id) });
   }),
 );
 
@@ -167,9 +176,9 @@ router.patch(
       req.user.role === 'customer_user'
         ? selfService
         : [
-            'display_name', 'email', 'outbound_cid', 'transport', 'codecs', 'voicemail_enabled',
+            'display_name', 'email', 'outbound_cid', 'voicemail_enabled',
             'voicemail_pin', 'vm_to_email', 'call_forward', 'dnd', 'call_recording',
-            'max_contacts', 'status', 'user_id',
+            'status', 'user_id',
           ];
 
     const sets = [];
@@ -192,23 +201,6 @@ router.patch(
       detail: body,
     });
     res.json({ data: db.prepare('SELECT * FROM extensions WHERE id=?').get(ext.id) });
-  }),
-);
-
-router.post(
-  '/:id/regenerate-secret',
-  wrap(async (req, res) => {
-    const ext = loadExtension(req);
-    requireCustomerAdmin(req);
-    const secret = sipSecret();
-    db.prepare('UPDATE extensions SET sip_password = ? WHERE id = ?').run(secret, ext.id);
-    audit(req, {
-      action: 'extension.secret_rotated',
-      entity: 'extension',
-      entityId: ext.id,
-      tenantId: ext.tenant_id,
-    });
-    res.json({ data: { sip_password: secret } });
   }),
 );
 

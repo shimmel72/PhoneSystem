@@ -23,6 +23,7 @@ import { router as cdrRoutes } from './routes/cdrs.js';
 import { router as billingRoutes } from './routes/billing.js';
 import { router as e911Routes } from './routes/e911.js';
 import { router as portingRoutes } from './routes/porting.js';
+import { router as deviceRoutes } from './routes/devices.js';
 import { router as platformRoutes } from './routes/platform.js';
 import { router as systemRoutes } from './routes/system.js';
 
@@ -66,6 +67,7 @@ secured.use('/cdrs', cdrRoutes);
 secured.use('/billing', billingRoutes);
 secured.use('/e911', e911Routes);
 secured.use('/porting', portingRoutes);
+secured.use('/devices', deviceRoutes);
 secured.use('/platform', platformRoutes);
 secured.use('/system', systemRoutes);
 app.use('/api', secured);

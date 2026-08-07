@@ -36,7 +36,7 @@ if (FORCE) {
   const tables = [
     'audit_log', 'payments', 'payment_methods', 'invoice_items', 'invoices', 'cdrs',
     'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'port_events', 'port_numbers',
-    'port_orders', 'dids', 'e911_locations', 'extensions', 'trunks', 'users', 'tenants',
+    'port_orders', 'dids', 'e911_locations', 'devices', 'extensions', 'trunks', 'users', 'tenants',
     'plans', 'resellers', 'reseller_plans',
   ];
   db.exec('PRAGMA foreign_keys = OFF');
@@ -227,10 +227,20 @@ const userStmt = insert(
    VALUES (?,?,?,?,?,?,?,?, datetime('now', ?))`,
 );
 const extStmt = insert(
-  `INSERT INTO extensions (tenant_id, number, display_name, email, sip_username, sip_password,
-                           codecs, outbound_cid, voicemail_enabled, voicemail_pin, call_recording, status)
-   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+  `INSERT INTO extensions (tenant_id, number, display_name, email, outbound_cid,
+                           voicemail_enabled, voicemail_pin, call_recording, status)
+   VALUES (?,?,?,?,?,?,?,?,?)`,
 );
+// A device is the thing that registers; the credential lives with it.
+const deviceStmt = insert(
+  `INSERT INTO devices (tenant_id, user_id, extension_id, label, kind, vendor, model, mac_address,
+                        sip_username, sip_password, transport, codecs, max_contacts, status, last_seen_at)
+   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, datetime('now', ?))`,
+);
+const HANDSETS = [
+  ['Yealink', 'T54W'], ['Polycom', 'VVX 450'], ['Grandstream', 'GXP2170'], ['Cisco', '8841'],
+];
+const randomMac = () => Array.from({ length: 6 }, () => between(0, 255).toString(16).padStart(2, '0')).join('');
 const didStmt = insert(
   `INSERT INTO dids (reseller_id, tenant_id, e164, label, destination_type, destination_id,
                      monthly_price_cents, cnam_enabled, e911_address, status)
@@ -271,20 +281,27 @@ for (const t of TENANTS) {
   for (let i = 0; i < t.exts; i++) {
     const number = String(1001 + i);
     const name = `${pick(FIRST)} ${pick(LAST)}`;
+    const status = rnd() < 0.05 ? 'disabled' : 'active';
     const id = extStmt.run(
       tenantId,
       number,
       name,
       `${name.split(' ')[0].toLowerCase()}@${t.slug}.example`,
-      `${t.slug}-${number}`,
-      sipSecret(),
-      'ulaw,alaw,opus',
       '',
       1,
       String(between(1000, 9999)),
       rnd() < 0.2 ? 'all' : 'off',
-      rnd() < 0.05 ? 'disabled' : 'active',
+      status,
     ).lastInsertRowid;
+
+    // Every line gets the handset on the desk. Owners are attached later,
+    // once the logins exist, so the device follows whoever holds the line.
+    const [vendor, model] = pick(HANDSETS);
+    deviceStmt.run(
+      tenantId, null, id, `${name} desk phone`, 'desk_phone', vendor, model, randomMac(),
+      `${t.slug}-${number}`, sipSecret(), 'transport-udp', 'ulaw,alaw,opus', 1, status,
+      `-${between(1, 300)} minutes`,
+    );
     extensions.push({ id, number, name });
   }
 
@@ -411,16 +428,48 @@ for (const t of TENANTS) {
   }
 
   // Caller ID follows the holder, so an assigned line shows the name of the
-  // person who answers it -- including a second device for the same person.
+  // person who answers it.
   db.prepare(
     `UPDATE extensions
         SET display_name = (SELECT u.name FROM users u WHERE u.id = extensions.user_id)
       WHERE tenant_id = ? AND user_id IS NOT NULL`,
   ).run(tenantId);
+
+  // A device belongs to whoever holds the line it rings on, and its label
+  // follows the person rather than the number.
   db.prepare(
-    `UPDATE extensions SET display_name = display_name || ' (softphone)'
-      WHERE tenant_id = ? AND id = ?`,
-  ).run(tenantId, extensions[2]?.id ?? -1);
+    `UPDATE devices
+        SET user_id = (SELECT e.user_id FROM extensions e WHERE e.id = devices.extension_id),
+            label = (SELECT e.display_name FROM extensions e WHERE e.id = devices.extension_id) || ' desk phone'
+      WHERE tenant_id = ?
+        AND (SELECT e.user_id FROM extensions e WHERE e.id = devices.extension_id) IS NOT NULL`,
+  ).run(tenantId);
+
+  // The point of devices: one person, several things that ring. The staff
+  // user gets a softphone on their laptop and an app on their phone, both on
+  // the same line as their desk phone, so all three ring together.
+  if (extensions[1]) {
+    deviceStmt.run(
+      tenantId, staffId, extensions[1].id, `${extensions[1].name} softphone`, 'softphone',
+      'Zoiper', 'Desktop', '', `${t.slug}-${extensions[1].number}-soft`, sipSecret(),
+      'transport-wss', 'opus,ulaw', 1, 'active', `-${between(1, 120)} minutes`,
+    );
+    deviceStmt.run(
+      tenantId, staffId, extensions[1].id, `${extensions[1].name} mobile app`, 'mobile',
+      'Acrobits', 'iOS', '', `${t.slug}-${extensions[1].number}-mob`, sipSecret(),
+      'transport-tls', 'opus,ulaw', 1, 'active', `-${between(1, 2000)} minutes`,
+    );
+  }
+
+  // A conference phone in a meeting room: a device nobody owns, which is why
+  // user_id is nullable.
+  if (extensions[9]) {
+    deviceStmt.run(
+      tenantId, null, extensions[9].id, 'Boardroom conference phone', 'conference',
+      'Polycom', 'Trio 8800', randomMac(), `${t.slug}-conf-${extensions[9].number}`, sipSecret(),
+      'transport-udp', 'ulaw,alaw', 1, 'active', `-${between(10, 4000)} minutes`,
+    );
+  }
 
   // Lines nobody owns are shared handsets, not people.
   const SHARED = ['Conference Room', 'Front Desk', 'Break Room', 'Warehouse',
@@ -429,10 +478,17 @@ for (const t of TENANTS) {
     .prepare('SELECT id FROM extensions WHERE tenant_id = ? AND user_id IS NULL ORDER BY number')
     .all(tenantId);
   const rename = db.prepare('UPDATE extensions SET display_name = ?, email = ? WHERE id = ?');
+  // The handset on a shared line is named after the room, not after whoever
+  // the line was originally generated as -- these devices were created before
+  // the line was known to be shared.
+  const renameDevice = db.prepare(
+    `UPDATE devices SET label = ? WHERE extension_id = ? AND user_id IS NULL`,
+  );
   orphans.forEach((row, i) => {
     const label = SHARED[i % SHARED.length];
     const suffix = i >= SHARED.length ? ` ${Math.floor(i / SHARED.length) + 1}` : '';
     rename.run(`${label}${suffix}`, '', row.id);
+    renameDevice.run(`${label}${suffix} phone`, row.id);
   });
 
   tenants.push({ ...t, id: tenantId, resellerId: reseller.id, extensions, mainNumber });
