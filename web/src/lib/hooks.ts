@@ -40,3 +40,4 @@ export const fieldErrors = (error: unknown): Record<string, string> =>
 export const del = (path: string) => api(path, { method: 'DELETE' });
 export const post = (path: string, body?: unknown) => api(path, { method: 'POST', body });
 export const patch = (path: string, body?: unknown) => api(path, { method: 'PATCH', body });
+export const put = (path: string, body?: unknown) => api(path, { method: 'PUT', body });

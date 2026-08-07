@@ -32,6 +32,24 @@ const ADDED_COLUMNS = [
   ['plans', 'wholesale_price_cents', 'INTEGER NOT NULL DEFAULT 0'],
   // Which earning model the reseller is on.
   ['resellers', 'reseller_plan_id', 'INTEGER REFERENCES reseller_plans(id) ON DELETE SET NULL'],
+  // Kari's Law: who on site is told when someone dials 911.
+  ['tenants', 'emergency_notify', "TEXT NOT NULL DEFAULT ''"],
+  // Carrier provisioning for a location. Until these are set, the address is
+  // recorded here and unknown to the carrier -- which means it would not
+  // reach a PSAP.
+  ['e911_locations', 'callback_number', "TEXT NOT NULL DEFAULT ''"],
+  ['e911_locations', 'provider', "TEXT NOT NULL DEFAULT ''"],
+  ['e911_locations', 'provider_address_id', "TEXT NOT NULL DEFAULT ''"],
+  ['e911_locations', 'provider_endpoint_id', "TEXT NOT NULL DEFAULT ''"],
+  ['e911_locations', 'sip_from_id', "TEXT NOT NULL DEFAULT ''"],
+  ['e911_locations', 'sip_geolocation_id', "TEXT NOT NULL DEFAULT ''"],
+  ['e911_locations', 'provider_error', "TEXT NOT NULL DEFAULT ''"],
+  ['e911_locations', 'provisioned_at', 'TEXT'],
+  // Documents the losing carrier requires, and whether a number can move.
+  ['port_orders', 'loa_document_id', "TEXT NOT NULL DEFAULT ''"],
+  ['port_orders', 'invoice_document_id', "TEXT NOT NULL DEFAULT ''"],
+  ['port_numbers', 'portable', 'INTEGER'],
+  ['port_numbers', 'portability_note', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**
@@ -47,6 +65,14 @@ const REMOVED_COLUMNS = [
   ['plans', 'did_price_cents'],
   ['plans', 'included_minutes'],
   ['plans', 'overage_cents_per_min'],
+  // Moved to devices: the SIP credential belongs to the thing that registers,
+  // not to the number it rings as. Dropped only after the rows are copied
+  // across, further down migrate().
+  ['extensions', 'sip_username'],
+  ['extensions', 'sip_password'],
+  ['extensions', 'transport'],
+  ['extensions', 'codecs'],
+  ['extensions', 'max_contacts'],
 ];
 
 /** Apply schema.sql, then any post-hoc column changes. Idempotent. */
@@ -75,6 +101,58 @@ export function migrate() {
       )
       .run();
     if (changes) console.log(`[db] subscribed ${changes} existing user(s) to their account's plan`);
+  }
+
+  // Devices took over the SIP credential from extensions. Every existing
+  // extension becomes one device carrying the credential it already had, so
+  // handsets in the field keep registering with the password they were
+  // provisioned with -- a migration that silently re-credentialled every
+  // phone on the platform would take the whole estate offline.
+  //
+  // Must run *before* the drops below, which take those columns away.
+  if (hasColumn('extensions', 'sip_username')) {
+    const moved = db
+      .prepare(
+        `INSERT INTO devices (tenant_id, user_id, extension_id, label, kind, sip_username,
+                              sip_password, transport, codecs, max_contacts, status)
+         SELECT e.tenant_id, e.user_id, e.id, e.display_name, 'desk_phone', e.sip_username,
+                e.sip_password, e.transport, e.codecs, e.max_contacts, e.status
+           FROM extensions e
+          WHERE NOT EXISTS (SELECT 1 FROM devices d WHERE d.extension_id = e.id)`,
+      )
+      .run();
+    if (moved.changes) console.log(`[db] moved ${moved.changes} extension(s) onto devices`);
+  }
+
+  // Emergency locations moved from the person to the device. Someone with a
+  // desk phone at the office and a softphone at home is in two places, and
+  // one address for both is wrong for one of them.
+  //
+  // Each existing per-person address is copied onto every device that person
+  // holds, so nobody loses a registered location in the move -- they then
+  // correct the ones that have since travelled. Rebuilt rather than altered
+  // because the UNIQUE key itself is changing.
+  if (hasColumn('e911_locations', 'user_id')) {
+    const rebuild = db.transaction(() => {
+      db.exec('ALTER TABLE e911_locations RENAME TO e911_locations_by_user');
+      db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
+      const { changes } = db
+        .prepare(
+          `INSERT INTO e911_locations
+             (tenant_id, device_id, caller_name, company_name, street, unit, city, state,
+              postal_code, country, status, notes, verified_at, updated_at, created_at)
+           SELECT l.tenant_id, d.id, l.caller_name, l.company_name, l.street, l.unit, l.city,
+                  l.state, l.postal_code, l.country, l.status, l.notes, l.verified_at,
+                  l.updated_at, l.created_at
+             FROM e911_locations_by_user l
+             JOIN devices d ON d.user_id = l.user_id`,
+        )
+        .run();
+      db.exec('DROP TABLE e911_locations_by_user');
+      return changes;
+    });
+    const changes = rebuild();
+    console.log(`[db] moved emergency locations onto ${changes} device(s)`);
   }
 
   for (const [table, column] of REMOVED_COLUMNS) {

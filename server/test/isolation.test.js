@@ -4,6 +4,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
+import { verifyTelnyxSignature } from '../src/lib/telnyx-signature.js';
 
 /**
  * Tenancy isolation is the property this system lives or dies on, so it gets
@@ -14,7 +16,22 @@ import os from 'node:os';
 const PORT = 4123;
 const BASE = `http://127.0.0.1:${PORT}/api`;
 const DB_PATH = path.join(os.tmpdir(), `phonesystem-test-${Date.now()}.db`);
-const env = { ...process.env, DB_PATH, PORT: String(PORT), DEMO_MODE: 'true', ASTERISK_DRIVER: 'mock' };
+// The webhook suite signs with a key pair it generates, so the server under
+// test has to be started holding the matching public key.
+const WEBHOOK_KEYS = crypto.generateKeyPairSync('ed25519');
+const WEBHOOK_PUBLIC_B64 = WEBHOOK_KEYS.publicKey
+  .export({ type: 'spki', format: 'der' })
+  .subarray(12)
+  .toString('base64');
+
+const env = {
+  ...process.env,
+  DB_PATH,
+  PORT: String(PORT),
+  DEMO_MODE: 'true',
+  ASTERISK_DRIVER: 'mock',
+  TELNYX_PUBLIC_KEY: WEBHOOK_PUBLIC_B64,
+};
 
 let server;
 const tokens = {};
@@ -319,7 +336,7 @@ describe('business rules', () => {
 });
 
 describe('generated Asterisk config', () => {
-  test('pjsip.conf contains an endpoint, auth and aor per extension', async () => {
+  test('pjsip.conf contains an endpoint, auth and aor per device', async () => {
     const res = await fetch(`${BASE}/system/config/pjsip`, {
       headers: { authorization: `Bearer ${tokens.acme}` },
     });
@@ -386,17 +403,11 @@ describe('extension ownership', () => {
     assert.equal(res.status, 403);
   });
 
-  test('a user cannot read a colleague’s SIP credentials', async () => {
-    const ext = await someoneElses();
-    const res = await api(`/extensions/${ext.id}/credentials`, { token: tokens.acmeUser });
-    assert.equal(res.status, 403);
-  });
-
-  test('a user can read their own SIP credentials', async () => {
+  test('an extension reports how many devices ring on it', async () => {
     const ext = (await mine())[0];
-    const res = await api(`/extensions/${ext.id}/credentials`, { token: tokens.acmeUser });
+    const res = await api(`/extensions/${ext.id}/devices`, { token: tokens.acmeUser });
     assert.equal(res.status, 200);
-    assert.ok(res.body.data.sip_password.length > 10);
+    assert.ok(res.body.data.length >= 1, 'a line with no device rings nowhere');
   });
 
   test('a user may save their own line with the owner echoed back unchanged', async () => {
@@ -481,6 +492,155 @@ describe('extension ownership', () => {
     const users = (await api('/users', { token: tokens.acme })).body.data;
     assert.ok(users.every((u) => Array.isArray(u.extensions)));
     assert.ok(users.some((u) => u.extensions.length > 1), 'seed should show one person holding two lines');
+  });
+});
+
+describe('devices', () => {
+  // A device is the thing that registers. One person may have several -- a
+  // desk phone, a softphone, a mobile app -- all ringing on one line.
+  const myDevices = async () =>
+    (await api('/devices', { token: tokens.acmeUser })).body.data.filter((d) => d.is_mine);
+  const someoneElsesDevice = async () =>
+    (await api('/devices', { token: tokens.acmeUser })).body.data.find((d) => d.user_id && !d.is_mine);
+
+  test('the seed gives one user several devices on one line', async () => {
+    const mine = await myDevices();
+    assert.ok(mine.length > 1, 'a desk phone, a softphone and a mobile app are one person');
+    const lines = new Set(mine.map((d) => d.extension_id));
+    assert.ok(lines.size < mine.length, 'several devices should share a line');
+  });
+
+  test('the credential lives on the device, not the extension', async () => {
+    const device = (await myDevices())[0];
+    const res = await api(`/devices/${device.id}/credentials`, { token: tokens.acmeUser });
+    assert.equal(res.status, 200);
+    assert.ok(res.body.data.sip_password.length > 10);
+    // Each device registers separately, so each has its own username.
+    const all = await myDevices();
+    assert.equal(new Set(all.map((d) => d.sip_username)).size, all.length);
+  });
+
+  test('a user cannot read a colleague’s device credentials', async () => {
+    const theirs = await someoneElsesDevice();
+    const res = await api(`/devices/${theirs.id}/credentials`, { token: tokens.acmeUser });
+    assert.equal(res.status, 403);
+  });
+
+  test('the list never carries passwords', async () => {
+    const list = (await api('/devices', { token: tokens.acme })).body.data;
+    assert.ok(list.length > 0);
+    assert.ok(list.every((d) => d.sip_password === undefined));
+  });
+
+  test('an admin can add a second device for a user', async () => {
+    const users = (await api('/users', { token: tokens.acme })).body.data;
+    const ext = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => e.user_id);
+    const before = (await api('/devices', { token: tokens.acme })).body.data.length;
+
+    const created = await api('/devices', {
+      token: tokens.acme,
+      method: 'POST',
+      body: {
+        label: 'Spare handset',
+        kind: 'softphone',
+        user_id: ext.user_id,
+        extension_id: ext.id,
+      },
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.data.user_id, ext.user_id);
+    // Never echo the password back on create either.
+    assert.equal(created.body.data.sip_password, undefined);
+
+    const after = (await api('/devices', { token: tokens.acme })).body.data;
+    assert.equal(after.length, before + 1);
+    assert.ok(users.length > 0);
+  });
+
+  test('a device cannot be given to a user on another account', async () => {
+    const device = (await api('/devices', { token: tokens.acme })).body.data[0];
+    const outsider = (await api('/users', { token: tokens.beacon })).body.data.find((u) => u.tenant_id);
+    const res = await api(`/devices/${device.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { user_id: outsider.id },
+    });
+    assert.equal(res.status, 422);
+  });
+
+  test('a plain user may rename their own device but not reassign it', async () => {
+    const device = (await myDevices())[0];
+    const renamed = await api(`/devices/${device.id}`, {
+      token: tokens.acmeUser,
+      method: 'PATCH',
+      body: { label: 'My desk phone' },
+    });
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.body.data.label, 'My desk phone');
+
+    const stolen = await api(`/devices/${device.id}`, {
+      token: tokens.acmeUser,
+      method: 'PATCH',
+      body: { user_id: 1 },
+    });
+    assert.equal(stolen.status, 403);
+  });
+
+  test('a user may save their own device with the owner echoed back', async () => {
+    // Same trap as extensions and plans: the form round-trips the record.
+    const device = (await myDevices())[0];
+    const res = await api(`/devices/${device.id}`, {
+      token: tokens.acmeUser,
+      method: 'PATCH',
+      body: { label: device.label, user_id: device.user_id, extension_id: device.extension_id },
+    });
+    assert.equal(res.status, 200);
+  });
+
+  test('rotating a secret changes only that device', async () => {
+    const mine = await myDevices();
+    const [first, second] = mine;
+    const before = (await api(`/devices/${second.id}/credentials`, { token: tokens.acmeUser })).body.data;
+
+    const rotated = await api(`/devices/${first.id}/regenerate-secret`, {
+      token: tokens.acme,
+      method: 'POST',
+    });
+    assert.equal(rotated.status, 200);
+
+    const after = (await api(`/devices/${second.id}/credentials`, { token: tokens.acmeUser })).body.data;
+    // Losing a laptop must not re-credential the handset on the desk.
+    assert.equal(after.sip_password, before.sip_password);
+  });
+
+  test('devices do not cross a tenant boundary', async () => {
+    // Devices are account-scoped, like extensions, so a reseller names the
+    // account they are working in.
+    const theirTenant = (await api('/tenants', { token: tokens.beacon })).body.data[0];
+    const theirs = (await api(`/devices?tenantId=${theirTenant.id}`, { token: tokens.beacon })).body.data[0];
+    assert.ok(theirs, 'the other reseller should have devices of their own');
+
+    assert.equal((await api(`/devices/${theirs.id}/credentials`, { token: tokens.acme })).status, 404);
+    assert.equal((await api(`/devices/${theirs.id}`, { token: tokens.northwind, method: 'PATCH', body: { label: 'x' } })).status, 404);
+  });
+
+  test('the dialplan rings every active device on a line', async () => {
+    const res = await fetch(`${BASE}/system/config/dialplan`, {
+      headers: { authorization: `Bearer ${tokens.acme}` },
+    });
+    const plan = await res.text();
+    // A desk phone and a softphone are one person, so they ring together.
+    assert.match(plan, /Dial\(PJSIP\/[\w-]+&PJSIP\/[\w-]+/);
+  });
+
+  test('pjsip.conf has an endpoint per device, not per extension', async () => {
+    const res = await fetch(`${BASE}/system/config/pjsip`, {
+      headers: { authorization: `Bearer ${tokens.acme}` },
+    });
+    const conf = await res.text();
+    const endpoints = (conf.match(/type=endpoint/g) ?? []).length;
+    const extensions = (await api('/extensions', { token: tokens.acme })).body.data.length;
+    assert.ok(endpoints > extensions, 'multi-device users mean more endpoints than lines');
   });
 });
 
@@ -591,6 +751,683 @@ describe('per-user subscriptions', () => {
       body: { plan_id: foreign.id },
     });
     assert.equal(res.status, 403);
+  });
+});
+
+describe('emergency locations (E911)', () => {
+  // A dispatchable location belongs to a *device*: the thing that is actually
+  // somewhere. A desk phone at the office and a softphone at home share a
+  // number but are in different buildings.
+  const myDevices = async () =>
+    (await api('/devices', { token: tokens.acmeUser })).body.data.filter((d) => d.is_mine);
+  const someoneElsesDevice = async () =>
+    (await api('/devices', { token: tokens.acmeUser })).body.data.find((d) => d.user_id && !d.is_mine);
+  const ADDRESS = { street: '1400 Carnegie Ave', unit: 'Suite 200', city: 'Cleveland', state: 'OH', postal_code: '44115' };
+
+  test('one person’s devices can be at two different addresses', async () => {
+    // The whole reason this hangs off the device rather than the person.
+    const mine = await myDevices();
+    assert.ok(mine.length > 1);
+    const located = await Promise.all(
+      mine.map(async (d) => (await api(`/e911/${d.id}`, { token: tokens.acmeUser })).body.data.formatted),
+    );
+    const distinct = new Set(located.filter(Boolean));
+    assert.ok(distinct.size > 1, 'the seed should put a softphone somewhere other than the desk');
+  });
+
+  test('a user may record and correct their own device’s address', async () => {
+    const device = (await myDevices())[0];
+    const res = await api(`/e911/${device.id}`, { token: tokens.acmeUser, method: 'PUT', body: ADDRESS });
+    assert.equal(res.status, 200);
+    assert.match(res.body.data.formatted, /1400 Carnegie Ave, Suite 200, Cleveland, OH, 44115/);
+    // Recording it is not registering it -- see the carrier provisioning
+    // suite. Until the carrier has it, this device would reach 911 with no
+    // location, and saying otherwise here would be the dangerous lie.
+    assert.equal(res.body.data.dispatchable, false);
+  });
+
+  test('moving one device does not move the others', async () => {
+    const [first, second] = await myDevices();
+    const before = (await api(`/e911/${second.id}`, { token: tokens.acmeUser })).body.data.formatted;
+    await api(`/e911/${first.id}`, {
+      token: tokens.acmeUser,
+      method: 'PUT',
+      body: { ...ADDRESS, street: '55 Public Sq' },
+    });
+    const after = (await api(`/e911/${second.id}`, { token: tokens.acmeUser })).body.data.formatted;
+    assert.equal(after, before, 'taking a laptop home must not move the desk phone');
+  });
+
+  test('a user cannot change a colleague’s device location', async () => {
+    const theirs = await someoneElsesDevice();
+    const res = await api(`/e911/${theirs.id}`, { token: tokens.acmeUser, method: 'PUT', body: ADDRESS });
+    assert.equal(res.status, 403);
+  });
+
+  test('a user cannot read where a colleague works from', async () => {
+    const theirs = await someoneElsesDevice();
+    assert.equal((await api(`/e911/${theirs.id}`, { token: tokens.acmeUser })).status, 403);
+
+    const list = (await api('/e911', { token: tokens.acmeUser })).body.data;
+    const row = list.find((l) => l.device_id === theirs.id);
+    if (row) assert.equal(row.street, null, 'a colleague’s street must be withheld');
+  });
+
+  test('an administrator may register a location for any device on the account', async () => {
+    const theirs = await someoneElsesDevice();
+    const res = await api(`/e911/${theirs.id}`, { token: tokens.acme, method: 'PUT', body: ADDRESS });
+    assert.equal(res.status, 200);
+  });
+
+  test('a shared device can still have a location', async () => {
+    // Nobody owns the boardroom phone, but the boardroom is still somewhere.
+    const shared = (await api('/devices', { token: tokens.acme })).body.data.find((d) => !d.user_id);
+    assert.ok(shared);
+    const res = await api(`/e911/${shared.id}`, { token: tokens.acme, method: 'PUT', body: ADDRESS });
+    assert.equal(res.status, 200);
+  });
+
+  test('an incomplete address is refused', async () => {
+    const device = (await myDevices())[0];
+    const res = await api(`/e911/${device.id}`, {
+      token: tokens.acmeUser,
+      method: 'PUT',
+      body: { street: '1400 Carnegie Ave' },
+    });
+    assert.equal(res.status, 422);
+  });
+
+  test('locations do not cross a tenant boundary', async () => {
+    const theirTenant = (await api('/tenants', { token: tokens.beacon })).body.data[0];
+    const outside = (await api(`/devices?tenantId=${theirTenant.id}`, { token: tokens.beacon })).body.data[0];
+    // 404, not 403 -- the API never confirms which device ids exist elsewhere.
+    assert.equal((await api(`/e911/${outside.id}`, { token: tokens.northwind })).status, 404);
+    assert.equal((await api(`/e911/${outside.id}`, { token: tokens.acme })).status, 404);
+  });
+
+  test('changing an address drops it back to unverified', async () => {
+    const theirs = await someoneElsesDevice();
+    await api(`/e911/${theirs.id}`, {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { ...ADDRESS, status: 'verified' },
+    });
+    const moved = await api(`/e911/${theirs.id}`, {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { ...ADDRESS, street: '77 Euclid Ave' },
+    });
+    assert.equal(moved.body.data.location.status, 'unverified', 'a new address has not been validated');
+  });
+
+  test('a customer cannot mark their own address carrier-verified', async () => {
+    const device = (await myDevices())[0];
+    const res = await api(`/e911/${device.id}`, {
+      token: tokens.acmeUser,
+      method: 'PUT',
+      body: { ...ADDRESS, street: '5 Superior Ave', status: 'verified' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.location.status, 'unverified');
+  });
+
+  test('coverage names every device that would send no location', async () => {
+    const cov = (await api('/e911/coverage', { token: tokens.acme })).body.data;
+    assert.ok(cov.total > 0);
+    assert.equal(cov.covered + cov.gaps.length, cov.total, 'every device is either covered or a gap');
+    assert.ok(cov.devices.every((d) => (d.dispatchable ? d.address && d.caller_name : !d.address)));
+  });
+
+  test('the dialplan dials 911 direct and attaches the calling device’s location', async () => {
+    const device = (await myDevices())[0];
+    await api(`/e911/${device.id}`, {
+      token: tokens.acmeUser,
+      method: 'PUT',
+      body: { ...ADDRESS, callback_number: '+12165550123' },
+    });
+    // The address only reaches the dialplan once the carrier has it.
+    await api(`/e911/${device.id}/register`, { token: tokens.acme, method: 'POST' });
+
+    const res = await fetch(`${BASE}/system/config/dialplan`, {
+      headers: { authorization: `Bearer ${tokens.acme}` },
+    });
+    const plan = await res.text();
+
+    // Kari's Law: reachable as 911, with no prefix required.
+    assert.match(plan, /^exten => 911,1,/m);
+    assert.match(plan, /^exten => 9911,1,Goto\(911,1\)/m, '9 first is accepted, just not required');
+    // The lookup is keyed on the endpoint that placed the call, not the
+    // number it rings as -- devices on one line can be in different places.
+    assert.match(plan, /Gosub\(e911-loc-\d+,\$\{CHANNEL\(endpoint\)\},1\)/);
+    assert.match(plan, /Set\(E911_ADDRESS=1400 Carnegie Ave, Suite 200/);
+    // A device with no registered location still connects, and says so.
+    assert.match(plan, /Set\(E911_ADDRESS=UNREGISTERED\)/);
+    // Emergency handling comes before the extension patterns that follow it.
+    assert.ok(plan.indexOf('exten => 911,1,') < plan.indexOf('exten => 1001,1,'));
+  });
+
+  test('the same line can send two addresses depending on the device', async () => {
+    const res = await fetch(`${BASE}/system/config/dialplan`, {
+      headers: { authorization: `Bearer ${tokens.acme}` },
+    });
+    const plan = await res.text();
+    const table = plan.slice(plan.indexOf('[e911-loc-'));
+    const addresses = [...table.matchAll(/Set\(E911_ADDRESS=([^)]+)\)/g)].map((m) => m[1]);
+    const real = addresses.filter((a) => a !== 'UNREGISTERED');
+    assert.ok(new Set(real).size > 1, 'devices in different places must send different addresses');
+  });
+
+  test('registering a location is written to the audit log', async () => {
+    const device = (await myDevices())[0];
+    await api(`/e911/${device.id}`, {
+      token: tokens.acmeUser,
+      method: 'PUT',
+      body: { ...ADDRESS, street: '200 Public Sq' },
+    });
+    const log = (await api('/system/audit', { token: tokens.acme })).body.data;
+    const entry = log.find((a) => a.action === 'e911.registered');
+    assert.ok(entry, 'an address change must be recorded');
+    // The previous address is kept: after an incident the question is what
+    // the system held at the time of the call.
+    assert.match(entry.detail, /"from"/);
+    assert.match(entry.detail, /200 Public Sq/);
+  });
+});
+
+describe('number porting', () => {
+  // Porting is a slow conversation with another company, so the states and
+  // who may drive them matter more than any single request.
+  const draft = async (numbers = ['+13125550001']) => {
+    const tenant = (await api('/tenants', { token: tokens.northwind })).body.data[0];
+    const res = await api('/porting', {
+      token: tokens.northwind,
+      method: 'POST',
+      body: {
+        tenant_id: tenant.id,
+        losing_carrier: 'AT&T',
+        account_number: '12345678',
+        authorized_name: 'Dana Whitfield',
+        service_street: '1400 Carnegie Ave',
+        service_city: 'Cleveland',
+        service_state: 'OH',
+        service_postal: '44115',
+        numbers,
+      },
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    return res.body.data;
+  };
+
+  test('a new order starts as a draft with nothing sent', async () => {
+    const order = await draft(['+13125559001']);
+    assert.equal(order.status, 'draft');
+    assert.equal(order.provider_order_id, '');
+    const detail = (await api(`/porting/${order.id}`, { token: tokens.northwind })).body.data;
+    assert.equal(detail.can_submit, true);
+    assert.equal(detail.numbers.length, 1);
+    assert.equal(detail.events.at(-1).status, 'draft');
+  });
+
+  test('an order missing carrier details cannot be submitted', async () => {
+    const tenant = (await api('/tenants', { token: tokens.northwind })).body.data[0];
+    const bare = (
+      await api('/porting', {
+        token: tokens.northwind,
+        method: 'POST',
+        body: { tenant_id: tenant.id, numbers: ['+13125559002'] },
+      })
+    ).body.data;
+
+    const detail = (await api(`/porting/${bare.id}`, { token: tokens.northwind })).body.data;
+    assert.equal(detail.can_submit, false);
+    assert.ok(detail.blockers.length > 0);
+
+    const res = await api(`/porting/${bare.id}/submit`, { token: tokens.northwind, method: 'POST' });
+    assert.equal(res.status, 422, 'the carrier would reject it, so we refuse first');
+  });
+
+  test('a customer raises a port but does not submit it', async () => {
+    const created = await api('/porting', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { losing_carrier: 'Comcast', numbers: ['+13125559003'] },
+    });
+    assert.equal(created.status, 201);
+    // Submission commits the reseller's account with the carrier.
+    const res = await api(`/porting/${created.body.data.id}/submit`, { token: tokens.acme, method: 'POST' });
+    assert.equal(res.status, 403);
+  });
+
+  test('a plain user cannot raise a port at all', async () => {
+    const res = await api('/porting', {
+      token: tokens.acmeUser,
+      method: 'POST',
+      body: { numbers: ['+13125559004'] },
+    });
+    assert.equal(res.status, 403);
+  });
+
+  test('a number already on the platform cannot be ported in again', async () => {
+    const existing = (await api('/dids', { token: tokens.northwind })).body.data[0];
+    const order = await draft(['+13125559005']);
+    const res = await api(`/porting/${order.id}/numbers`, {
+      token: tokens.northwind,
+      method: 'POST',
+      body: { numbers: [existing.e164] },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.added.length, 0);
+    assert.match(res.body.data.skipped[0].reason, /already on this platform/);
+  });
+
+  test('the same number cannot sit on two live orders', async () => {
+    const first = await draft(['+13125559006']);
+    const second = await draft(['+13125559007']);
+    const res = await api(`/porting/${second.id}/numbers`, {
+      token: tokens.northwind,
+      method: 'POST',
+      body: { numbers: ['+13125559006'] },
+    });
+    assert.equal(res.body.data.added.length, 0);
+    assert.match(res.body.data.skipped[0].reason, new RegExp(first.reference));
+  });
+
+  test('numbers are refused unless they are E.164', async () => {
+    const order = await draft(['+13125559008']);
+    const res = await api(`/porting/${order.id}/numbers`, {
+      token: tokens.northwind,
+      method: 'POST',
+      body: { numbers: ['(216) 555-0100'] },
+    });
+    assert.equal(res.status, 422);
+  });
+
+  test('a submitted order can no longer be edited', async () => {
+    const order = await draft(['+13125559009']);
+    await api(`/porting/${order.id}/submit`, { token: tokens.northwind, method: 'POST' });
+
+    const edit = await api(`/porting/${order.id}`, {
+      token: tokens.northwind,
+      method: 'PATCH',
+      body: { losing_carrier: 'Someone else' },
+    });
+    assert.equal(edit.status, 409);
+
+    const add = await api(`/porting/${order.id}/numbers`, {
+      token: tokens.northwind,
+      method: 'POST',
+      body: { numbers: ['+13125559010'] },
+    });
+    assert.equal(add.status, 409);
+  });
+
+  test('submitting records the carrier reference and the event trail', async () => {
+    const order = await draft(['+13125559011']);
+    const res = await api(`/porting/${order.id}/submit`, { token: tokens.northwind, method: 'POST' });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.status, 'submitted');
+    assert.ok(res.body.data.provider_order_id, 'the provider handle is what status polling uses');
+
+    const detail = (await api(`/porting/${order.id}`, { token: tokens.northwind })).body.data;
+    assert.deepEqual(
+      detail.events.map((e) => e.status).reverse(),
+      ['draft', 'submitted'],
+      'history is the whole support story',
+    );
+  });
+
+  test('a port cannot skip from draft to completed', async () => {
+    const order = await draft(['+13125559012']);
+    // Nothing exposes an arbitrary status change; refreshing a draft that was
+    // never submitted must not advance it either.
+    const res = await api(`/porting/${order.id}/refresh`, { token: tokens.northwind, method: 'POST' });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.status, 'draft');
+    assert.equal(res.body.changed, false);
+  });
+
+  test('a cancelled port stays cancelled', async () => {
+    const order = await draft(['+13125559013']);
+    const cancelled = await api(`/porting/${order.id}/cancel`, { token: tokens.northwind, method: 'POST', body: {} });
+    assert.equal(cancelled.body.data.status, 'cancelled');
+
+    const submit = await api(`/porting/${order.id}/submit`, { token: tokens.northwind, method: 'POST' });
+    assert.equal(submit.status, 409, 'a withdrawn order cannot be revived by resubmitting');
+  });
+
+  test('a completed port turns its numbers into DIDs on the account', async () => {
+    // The seed carries a completed order, which is what proves the effect
+    // rather than the transition.
+    const orders = (await api('/porting', { token: tokens.northwind })).body.data;
+    const done = orders.find((o) => o.status === 'completed');
+    assert.ok(done, 'seed should include a completed port');
+
+    const detail = (await api(`/porting/${done.id}`, { token: tokens.northwind })).body.data;
+    assert.ok(detail.numbers.every((n) => n.status === 'ported'));
+
+    const dids = (await api(`/dids?tenantId=${done.tenant_id}`, { token: tokens.northwind })).body.data;
+    for (const n of detail.numbers) {
+      const did = dids.find((d) => d.e164 === n.e164);
+      assert.ok(did, `${n.e164} should exist as a DID`);
+      // Unrouted on purpose: a number that starts ringing somewhere arbitrary
+      // the second it lands is worse than one that says "not in service".
+      assert.equal(did.destination_type, 'unrouted');
+    }
+  });
+
+  test('port orders never cross a reseller boundary', async () => {
+    const mine = (await api('/porting', { token: tokens.northwind })).body.data;
+    const theirs = (await api('/porting', { token: tokens.beacon })).body.data;
+    assert.ok(mine.length && theirs.length);
+    assert.equal(mine.filter((o) => theirs.some((t) => t.id === o.id)).length, 0);
+    // 404, not 403 -- the API never confirms which order ids exist.
+    assert.equal((await api(`/porting/${theirs[0].id}`, { token: tokens.northwind })).status, 404);
+  });
+
+  test('a customer sees only their own account’s ports, without the PIN', async () => {
+    const seen = (await api('/porting', { token: tokens.acme })).body.data;
+    const me = (await api('/auth/me', { token: tokens.acme })).body.user;
+    assert.ok(seen.every((o) => o.tenant_id === me.tenant_id));
+    // The PIN is the credential to somebody's account with another carrier.
+    assert.ok(seen.every((o) => !o.account_pin || o.account_pin === '****'));
+  });
+});
+
+describe('E911 carrier provisioning', () => {
+  // The distinction that matters: an address typed into the portal is not an
+  // address a PSAP will ever see. Only the carrier's registration makes it
+  // real, and these tests are about that gap.
+  const myDevices = async () =>
+    (await api('/devices', { token: tokens.acmeUser })).body.data.filter((d) => d.is_mine);
+  const GOOD = {
+    street: '1400 Carnegie Ave', unit: 'Suite 200', city: 'Cleveland', state: 'OH',
+    postal_code: '44115', callback_number: '+12165550123',
+  };
+
+  test('an address the carrier would reject is caught before saving', async () => {
+    const device = (await myDevices())[0];
+    const res = await api(`/e911/${device.id}/validate`, {
+      token: tokens.acmeUser,
+      method: 'POST',
+      body: { ...GOOD, street: 'PO Box 12' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.valid, false);
+    assert.ok(res.body.data.errors.some((e) => /PO box/i.test(e)));
+  });
+
+  test('a recorded address is not dispatchable until the carrier has it', async () => {
+    const device = (await myDevices())[0];
+    await api(`/e911/${device.id}`, { token: tokens.acmeUser, method: 'PUT', body: GOOD });
+
+    const before = (await api(`/e911/${device.id}`, { token: tokens.acmeUser })).body.data;
+    assert.equal(before.dispatchable, false, 'typed in is not the same as registered');
+
+    const reg = await api(`/e911/${device.id}/register`, { token: tokens.acme, method: 'POST' });
+    assert.equal(reg.status, 200);
+    assert.equal(reg.body.data.dispatchable, true);
+    // The ids the dialplan puts on the INVITE.
+    assert.ok(reg.body.data.location.sip_from_id);
+    assert.ok(reg.body.data.location.sip_geolocation_id);
+    assert.ok(reg.body.data.location.provider_endpoint_id);
+  });
+
+  test('registering without a callback number is refused', async () => {
+    const device = (await myDevices())[1];
+    await api(`/e911/${device.id}`, {
+      token: tokens.acmeUser,
+      method: 'PUT',
+      body: { ...GOOD, callback_number: '' },
+    });
+    const res = await api(`/e911/${device.id}/register`, { token: tokens.acme, method: 'POST' });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /callback number/i);
+  });
+
+  test('a plain user cannot register with the carrier', async () => {
+    const device = (await myDevices())[0];
+    const res = await api(`/e911/${device.id}/register`, { token: tokens.acmeUser, method: 'POST' });
+    assert.equal(res.status, 403);
+  });
+
+  test('changing the address invalidates the carrier registration', async () => {
+    const device = (await myDevices())[0];
+    await api(`/e911/${device.id}`, { token: tokens.acmeUser, method: 'PUT', body: GOOD });
+    await api(`/e911/${device.id}/register`, { token: tokens.acme, method: 'POST' });
+
+    // Moving house makes the address the carrier holds the wrong one.
+    const moved = await api(`/e911/${device.id}`, {
+      token: tokens.acmeUser,
+      method: 'PUT',
+      body: { ...GOOD, street: '77 Euclid Ave' },
+    });
+    assert.equal(moved.status, 200);
+
+    const after = (await api(`/e911/${device.id}`, { token: tokens.acmeUser })).body.data;
+    assert.equal(after.dispatchable, false, 'a stale registration must not read as covered');
+    assert.equal(after.location.sip_from_id, '');
+  });
+
+  test('a rejection keeps the carrier’s own words', async () => {
+    const device = (await myDevices())[1];
+    await api(`/e911/${device.id}`, {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { ...GOOD, street: 'No Number Street' },
+    });
+    const res = await api(`/e911/${device.id}/register`, { token: tokens.acme, method: 'POST' });
+    assert.equal(res.status, 422);
+
+    const after = (await api(`/e911/${device.id}`, { token: tokens.acme })).body.data;
+    assert.equal(after.location.status, 'rejected');
+    assert.match(after.location.provider_error, /house or building number/i);
+  });
+
+  test('coverage separates "not registered" from "no address at all"', async () => {
+    const cov = (await api('/e911/coverage', { token: tokens.acme })).body.data;
+    assert.ok(typeof cov.awaiting_carrier === 'number');
+    assert.ok(
+      cov.gaps.some((g) => /not registered with the carrier/.test(g.reason)),
+      'the seed should include an address that was never sent to the carrier',
+    );
+    // Every covered device is complete AND provisioned.
+    assert.ok(cov.devices.filter((d) => d.dispatchable).every((d) => d.complete && d.provisioned));
+  });
+
+  test('the dialplan sends the carrier ids, not a street address header', async () => {
+    const res = await fetch(`${BASE}/system/config/dialplan`, {
+      headers: { authorization: `Bearer ${tokens.acme}` },
+    });
+    const plan = await res.text();
+
+    // Telnyx dynamic E911: sip_from_id in the PAI, sip_geolocation_id in
+    // Geolocation. The address itself is a local variable for the on-site
+    // alert, never a made-up SIP header.
+    assert.match(plan, /P-Asserted-Identity\)=<sip:\$\{E911_FROM_ID\}@/);
+    assert.match(plan, /Geolocation\)=<\$\{E911_GEO_ID\}>/);
+    assert.doesNotMatch(plan, /X-Dispatchable-Location/, 'that header was invented and is gone');
+    assert.match(plan, /Set\(E911_FROM_ID=sim-from-/);
+    // 933 is the echo test; 911 must never be used for testing.
+    assert.match(plan, /^exten => 933,1,/m);
+    assert.match(plan, /Dial\(PJSIP\/911@telnyx-emergency/);
+  });
+
+  test('an unregistered device still reaches 911, with empty ids', async () => {
+    const res = await fetch(`${BASE}/system/config/dialplan`, {
+      headers: { authorization: `Bearer ${tokens.acme}` },
+    });
+    const plan = await res.text();
+    // Never block a 911 call -- but do not pretend to have a location.
+    assert.match(plan, /Set\(E911_FROM_ID=\)/);
+    assert.match(plan, /WARNING no registered location for/);
+  });
+});
+
+describe('carrier webhooks', () => {
+  // The webhook endpoint is unauthenticated by definition, so the signature
+  // is the only thing between a stranger and "your port completed".
+  const sign = (body, timestamp) =>
+    crypto
+      .sign(null, Buffer.from(`${timestamp}|${body}`, 'utf8'), WEBHOOK_KEYS.privateKey)
+      .toString('base64');
+
+  const deliver = async (payload, { signature, timestamp, skipSignature } = {}) => {
+    const body = JSON.stringify(payload);
+    const ts = timestamp ?? Math.floor(Date.now() / 1000);
+    const res = await fetch(`${BASE}/webhooks/telnyx`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(skipSignature
+          ? {}
+          : {
+              'telnyx-signature-ed25519': signature ?? sign(body, ts),
+              'telnyx-timestamp': String(ts),
+            }),
+      },
+      body,
+    });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+
+  const statusEvent = (providerOrderId, status) => ({
+    data: {
+      event_type: 'porting_order.status_changed',
+      payload: { id: providerOrderId, status: { value: status } },
+    },
+  });
+
+  test('an unsigned delivery is refused', async () => {
+    const res = await deliver(statusEvent('whatever', 'ported'), { skipSignature: true });
+    assert.equal(res.status, 401);
+  });
+
+  test('a forged signature is refused', async () => {
+    const res = await deliver(statusEvent('whatever', 'ported'), {
+      signature: Buffer.from('not a real signature').toString('base64'),
+    });
+    assert.equal(res.status, 401);
+  });
+
+  test('a body edited after signing is refused', async () => {
+    // The signature covers the raw bytes. This is the test that catches the
+    // body being re-serialised somewhere in the middleware chain: parse and
+    // re-stringify and a genuine signature stops matching.
+    const ts = Math.floor(Date.now() / 1000);
+    const signed = JSON.stringify(statusEvent('whatever', 'foc'));
+    const res = await fetch(`${BASE}/webhooks/telnyx`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'telnyx-signature-ed25519': sign(signed, ts),
+        'telnyx-timestamp': String(ts),
+      },
+      body: signed.replace('"foc"', '"ported"'),
+    });
+    assert.equal(res.status, 401);
+  });
+
+  test('with no public key configured the endpoint refuses everything', () => {
+    // Fails closed. An unconfigured deployment must not wave deliveries
+    // through -- that would be worse than not having the endpoint at all.
+    const check = verifyTelnyxSignature({
+      rawBody: Buffer.from('{}'),
+      signature: 'anything',
+      timestamp: String(Math.floor(Date.now() / 1000)),
+      publicKey: undefined,
+    });
+    assert.equal(check.ok, false);
+  });
+
+  test('a replayed old delivery is refused', async () => {
+    // Genuinely signed, but hours old -- a captured request replayed later.
+    const old = Math.floor(Date.now() / 1000) - 3600;
+    const res = await deliver(statusEvent('whatever', 'ported'), { timestamp: old });
+    assert.equal(res.status, 401);
+  });
+
+  test('a signed status change advances the order', async () => {
+    const tenant = (await api('/tenants', { token: tokens.northwind })).body.data[0];
+    const created = (
+      await api('/porting', {
+        token: tokens.northwind,
+        method: 'POST',
+        body: {
+          tenant_id: tenant.id,
+          losing_carrier: 'AT&T',
+          account_number: '12345678',
+          authorized_name: 'Dana Whitfield',
+          service_street: '1400 Carnegie Ave',
+          service_city: 'Cleveland',
+          service_state: 'OH',
+          service_postal: '44115',
+          numbers: ['+13125558801'],
+        },
+      })
+    ).body.data;
+    const submitted = await api(`/porting/${created.id}/submit`, { token: tokens.northwind, method: 'POST' });
+    assert.equal(submitted.status, 200);
+    const providerId = submitted.body.data.provider_order_id;
+
+    // Telnyx says the losing carrier has committed to a date.
+    const res = await deliver({
+      data: {
+        event_type: 'porting_order.status_changed',
+        payload: {
+          id: providerId,
+          status: { value: 'foc-date-confirmed' },
+          activation_settings: { foc_datetime_actual: '2026-09-01T00:00:00Z' },
+        },
+      },
+    });
+    assert.equal(res.status, 200);
+
+    const after = (await api(`/porting/${created.id}`, { token: tokens.northwind })).body.data;
+    assert.equal(after.status, 'foc');
+    assert.equal(after.foc_date, '2026-09-01');
+    assert.ok(after.events.some((e) => e.source === 'webhook'));
+  });
+
+  test('an event for an order we do not hold is ignored, not created', async () => {
+    const before = (await api('/porting', { token: tokens.super })).body.data.length;
+    const res = await deliver(statusEvent('telnyx-order-we-never-made', 'ported'));
+    assert.equal(res.status, 200, 'a genuine delivery is acknowledged even when unusable');
+    const after = (await api('/porting', { token: tokens.super })).body.data.length;
+    assert.equal(after, before, 'a webhook must never invent an order');
+  });
+
+  test('an unknown event type is acknowledged rather than retried at us', async () => {
+    const res = await deliver({ data: { event_type: 'something.invented', payload: {} } });
+    assert.equal(res.status, 200);
+  });
+
+  test('a port-out notice is recorded against the account that owns the numbers', async () => {
+    const tenant = (await api('/tenants', { token: tokens.northwind })).body.data[0];
+    const did = (await api(`/dids?tenantId=${tenant.id}`, { token: tokens.northwind })).body.data[0];
+
+    const res = await deliver({
+      data: {
+        event_type: 'portout.new_request',
+        payload: {
+          id: 'portout-1',
+          carrier_name: 'Some Other Carrier',
+          status: 'pending',
+          requested_foc_date: '2026-09-15T00:00:00Z',
+          phone_numbers: [did.e164],
+          subscriber: { name: 'Acme Manufacturing' },
+        },
+      },
+    });
+    assert.equal(res.status, 200);
+
+    // Recorded against the right account, looked up from our own DIDs rather
+    // than trusted from the payload.
+    const row = (await api('/porting/port-outs', { token: tokens.northwind })).body.data.find(
+      (p) => p.provider_order_id === 'portout-1',
+    );
+    assert.ok(row, 'the port-out should be visible to the reseller losing the numbers');
+    assert.equal(row.tenant_id, tenant.id);
+    assert.equal(row.carrier_name, 'Some Other Carrier');
   });
 });
 

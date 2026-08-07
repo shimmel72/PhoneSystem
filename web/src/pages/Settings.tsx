@@ -172,6 +172,7 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
     phone: tenant.phone,
     address: tenant.address,
     timezone: tenant.timezone,
+    emergency_notify: tenant.emergency_notify ?? '',
   });
 
   const save = useAction({
@@ -210,6 +211,18 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
               </option>
             ))}
           </Select>
+        </Field>
+        <Field
+          label="911 alert recipient"
+          className="sm:col-span-2"
+          hint="Told whenever someone here dials 911, so a person on site can meet the responders — required by Kari's Law"
+        >
+          <Input
+            value={form.emergency_notify}
+            disabled={!canEdit}
+            placeholder="frontdesk@yourcompany.com"
+            onChange={(e) => setForm((f) => ({ ...f, emergency_notify: e.target.value }))}
+          />
         </Field>
       </div>
 

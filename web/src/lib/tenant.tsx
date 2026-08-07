@@ -88,3 +88,19 @@ export function useTenantParam() {
   const { tenantId, switchable } = useTenant();
   return switchable && tenantId ? { tenantId } : {};
 }
+
+/**
+ * The same params, plus whether a request may be sent yet.
+ *
+ * An admin's tenant selection arrives a tick after the page mounts, so a
+ * query that fires immediately asks an account-scoped endpoint "which
+ * account?" with no answer, and gets a 400. Endpoints that require a tenant
+ * should wait for `ready`.
+ */
+export function useTenantScope() {
+  const { tenantId, switchable } = useTenant();
+  return {
+    params: switchable && tenantId ? { tenantId } : {},
+    ready: !switchable || tenantId !== null,
+  };
+}

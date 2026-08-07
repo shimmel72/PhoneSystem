@@ -74,6 +74,9 @@ const tenantSchema = z.object({
   address: z.string().optional(),
   timezone: z.string().optional(),
   status: z.enum(['active', 'suspended', 'trial']).optional(),
+  // Kari's Law: who on site is alerted when 911 is dialled. An account
+  // administrator owns this, not the reseller -- they are the ones on site.
+  emergency_notify: z.string().optional(),
   max_channels: z.coerce.number().min(1).max(1000).optional(),
   admin_email: z.string().email().or(z.literal('')).optional(),
   admin_name: z.string().optional(),
@@ -151,8 +154,9 @@ router.patch(
     // Customers may correct their own contact details; commercial fields
     // (plan, status, channel cap, which reseller owns them) stay upstream.
     const allowed = req.scope.isCustomer
-      ? ['billing_email', 'phone', 'address', 'timezone']
-      : ['name', 'billing_email', 'phone', 'address', 'timezone', 'status', 'max_channels', 'plan_id'];
+      ? ['billing_email', 'phone', 'address', 'timezone', 'emergency_notify']
+      : ['name', 'billing_email', 'phone', 'address', 'timezone', 'status', 'max_channels',
+         'plan_id', 'emergency_notify'];
     if (req.scope.isCustomer && req.user.role !== 'customer_admin') {
       throw new HttpError(403, 'Only account administrators can change company settings');
     }

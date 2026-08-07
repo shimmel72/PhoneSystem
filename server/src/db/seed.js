@@ -35,8 +35,9 @@ if (existing && !FORCE) {
 if (FORCE) {
   const tables = [
     'audit_log', 'payments', 'payment_methods', 'invoice_items', 'invoices', 'cdrs',
-    'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'dids', 'extensions',
-    'trunks', 'users', 'tenants', 'plans', 'resellers', 'reseller_plans',
+    'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'port_events', 'port_numbers',
+    'port_orders', 'dids', 'e911_locations', 'devices', 'extensions', 'trunks', 'users', 'tenants',
+    'plans', 'resellers', 'reseller_plans',
   ];
   db.exec('PRAGMA foreign_keys = OFF');
   for (const t of tables) db.exec(`DELETE FROM ${t}; DELETE FROM sqlite_sequence WHERE name='${t}';`);
@@ -199,21 +200,25 @@ trunkStmt.run('reseller', resellers[1].id, 'Beacon Direct SIP', 'Level3', 'sbc.b
 
 const tenantStmt = insert(
   `INSERT INTO tenants (reseller_id, plan_id, name, slug, sip_domain, billing_email, phone,
-                        address, timezone, status, max_channels)
-   VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+                        address, timezone, status, max_channels, emergency_notify)
+   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
 );
 
 // `arrears` decides whether last month's invoice is still owed, so the demo
 // tells the same story every run instead of depending on the calendar.
+// `site` is the registered street address of the main office. Most people are
+// put there; a few are deliberately left without a location, because an
+// account where every last seat is registered is not what the E911 screens
+// have to cope with in practice.
 const TENANTS = [
-  { r: 0, plan: plans.business,    name: 'Acme Manufacturing',    slug: 'acme',      exts: 24, city: 'Cleveland, OH',  status: 'active',    arrears: true  },
-  { r: 0, plan: plans.northwindPro,name: 'Sunrise Dental Group',  slug: 'sunrise',   exts: 12, city: 'Columbus, OH',   status: 'active',    arrears: false },
-  { r: 0, plan: plans.starter,     name: 'Vertex Legal LLP',      slug: 'vertex',    exts: 6,  city: 'Toledo, OH',     status: 'active',    arrears: false },
-  { r: 0, plan: plans.enterprise,  name: 'Lakeshore Logistics',   slug: 'lakeshore', exts: 48, city: 'Detroit, MI',    status: 'active',    arrears: false },
-  { r: 1, plan: plans.business,    name: 'Copper Ridge Realty',   slug: 'copper',    exts: 15, city: 'Austin, TX',     status: 'active',    arrears: false },
-  { r: 1, plan: plans.starter,     name: 'Bluebird Cafe Group',   slug: 'bluebird',  exts: 8,  city: 'Nashville, TN',  status: 'trial',     arrears: true  },
-  { r: 1, plan: plans.business,    name: 'Fairview Property Mgmt',slug: 'fairview',  exts: 10, city: 'Dallas, TX',     status: 'suspended', arrears: true  },
-  { r: 2, plan: plans.enterprise,  name: 'Orion Health Partners', slug: 'orion',     exts: 36, city: 'Boston, MA',     status: 'active',    arrears: false },
+  { r: 0, plan: plans.business,    name: 'Acme Manufacturing',    slug: 'acme',      exts: 24, city: 'Cleveland, OH',  status: 'active',    arrears: true,  site: { street: '1400 Carnegie Ave', city: 'Cleveland',  state: 'OH', zip: '44115' } },
+  { r: 0, plan: plans.northwindPro,name: 'Sunrise Dental Group',  slug: 'sunrise',   exts: 12, city: 'Columbus, OH',   status: 'active',    arrears: false, site: { street: '88 E Broad St',     city: 'Columbus',   state: 'OH', zip: '43215' } },
+  { r: 0, plan: plans.starter,     name: 'Vertex Legal LLP',      slug: 'vertex',    exts: 6,  city: 'Toledo, OH',     status: 'active',    arrears: false, site: { street: '405 Madison Ave',   city: 'Toledo',     state: 'OH', zip: '43604' } },
+  { r: 0, plan: plans.enterprise,  name: 'Lakeshore Logistics',   slug: 'lakeshore', exts: 48, city: 'Detroit, MI',    status: 'active',    arrears: false, site: { street: '2000 Woodward Ave', city: 'Detroit',    state: 'MI', zip: '48226' } },
+  { r: 1, plan: plans.business,    name: 'Copper Ridge Realty',   slug: 'copper',    exts: 15, city: 'Austin, TX',     status: 'active',    arrears: false, site: { street: '600 Congress Ave',  city: 'Austin',     state: 'TX', zip: '78701' } },
+  { r: 1, plan: plans.starter,     name: 'Bluebird Cafe Group',   slug: 'bluebird',  exts: 8,  city: 'Nashville, TN',  status: 'trial',     arrears: true,  site: { street: '209 10th Ave S',    city: 'Nashville',  state: 'TN', zip: '37203' } },
+  { r: 1, plan: plans.business,    name: 'Fairview Property Mgmt',slug: 'fairview',  exts: 10, city: 'Dallas, TX',     status: 'suspended', arrears: true,  site: { street: '1717 Main St',      city: 'Dallas',     state: 'TX', zip: '75201' } },
+  { r: 2, plan: plans.enterprise,  name: 'Orion Health Partners', slug: 'orion',     exts: 36, city: 'Boston, MA',     status: 'active',    arrears: false, site: { street: '800 Boylston St',   city: 'Boston',     state: 'MA', zip: '02199' } },
 ];
 
 const userStmt = insert(
@@ -222,10 +227,20 @@ const userStmt = insert(
    VALUES (?,?,?,?,?,?,?,?, datetime('now', ?))`,
 );
 const extStmt = insert(
-  `INSERT INTO extensions (tenant_id, number, display_name, email, sip_username, sip_password,
-                           codecs, outbound_cid, voicemail_enabled, voicemail_pin, call_recording, status)
-   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+  `INSERT INTO extensions (tenant_id, number, display_name, email, outbound_cid,
+                           voicemail_enabled, voicemail_pin, call_recording, status)
+   VALUES (?,?,?,?,?,?,?,?,?)`,
 );
+// A device is the thing that registers; the credential lives with it.
+const deviceStmt = insert(
+  `INSERT INTO devices (tenant_id, user_id, extension_id, label, kind, vendor, model, mac_address,
+                        sip_username, sip_password, transport, codecs, max_contacts, status, last_seen_at)
+   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, datetime('now', ?))`,
+);
+const HANDSETS = [
+  ['Yealink', 'T54W'], ['Polycom', 'VVX 450'], ['Grandstream', 'GXP2170'], ['Cisco', '8841'],
+];
+const randomMac = () => Array.from({ length: 6 }, () => between(0, 255).toString(16).padStart(2, '0')).join('');
 const didStmt = insert(
   `INSERT INTO dids (reseller_id, tenant_id, e164, label, destination_type, destination_id,
                      monthly_price_cents, cnam_enabled, e911_address, status)
@@ -256,6 +271,9 @@ for (const t of TENANTS) {
     'America/New_York',
     t.status,
     Math.max(10, Math.ceil(t.exts / 2)),
+    // Kari's Law on-site alert. Bluebird is left without one on purpose, so
+    // the compliance panel has a real warning to show.
+    t.slug === 'bluebird' ? '' : `frontdesk@${t.slug}.example`,
   ).lastInsertRowid;
 
   // --- extensions
@@ -263,20 +281,27 @@ for (const t of TENANTS) {
   for (let i = 0; i < t.exts; i++) {
     const number = String(1001 + i);
     const name = `${pick(FIRST)} ${pick(LAST)}`;
+    const status = rnd() < 0.05 ? 'disabled' : 'active';
     const id = extStmt.run(
       tenantId,
       number,
       name,
       `${name.split(' ')[0].toLowerCase()}@${t.slug}.example`,
-      `${t.slug}-${number}`,
-      sipSecret(),
-      'ulaw,alaw,opus',
       '',
       1,
       String(between(1000, 9999)),
       rnd() < 0.2 ? 'all' : 'off',
-      rnd() < 0.05 ? 'disabled' : 'active',
+      status,
     ).lastInsertRowid;
+
+    // Every line gets the handset on the desk. Owners are attached later,
+    // once the logins exist, so the device follows whoever holds the line.
+    const [vendor, model] = pick(HANDSETS);
+    deviceStmt.run(
+      tenantId, null, id, `${name} desk phone`, 'desk_phone', vendor, model, randomMac(),
+      `${t.slug}-${number}`, sipSecret(), 'transport-udp', 'ulaw,alaw,opus', 1, status,
+      `-${between(1, 300)} minutes`,
+    );
     extensions.push({ id, number, name });
   }
 
@@ -337,11 +362,53 @@ for (const t of TENANTS) {
   // lines (lobby, conference room) that no single person is responsible for.
   const assign = db.prepare('UPDATE extensions SET user_id = ? WHERE id = ?');
 
+  // E911: where each *device* physically is. Most sit at the registered main
+  // office; some are deliberately left unregistered; and one person's laptop
+  // and phone are at their house while their desk phone stays at work, which
+  // is the case the whole per-device model exists for.
+  const e911Stmt = insert(
+    `INSERT INTO e911_locations (tenant_id, device_id, caller_name, company_name, street, unit,
+                                 city, state, postal_code, country, status, callback_number,
+                                 provider, provider_address_id, provider_endpoint_id,
+                                 sip_from_id, sip_geolocation_id, verified_at, provisioned_at)
+     VALUES (?,?,?,?,?,?,?,?,?, 'US', ?,?,?,?,?,?,?,?,?)`,
+  );
+  // An address typed into the portal is not the same thing as an address the
+  // carrier knows about, so the seed distinguishes them: most are registered
+  // with ids Telnyx would have returned, and some are left recorded-only --
+  // which is the state that looks finished and is not.
+  const registerDevice = (deviceId, personName, where, status = 'verified', provisioned = true) => {
+    const tag = `${t.slug}-${deviceId}`;
+    const now = new Date().toISOString();
+    e911Stmt.run(
+      tenantId, deviceId, `${t.name} - ${personName}`, t.name,
+      where.street, where.unit ?? '', where.city, where.state, where.zip,
+      status,
+      `+1216555${String(between(1000, 9999))}`,
+      provisioned ? 'simulated' : '',
+      provisioned ? `sim-addr-${tag}` : '',
+      provisioned ? `sim-ep-${tag}` : '',
+      provisioned ? `sim-from-${tag}` : '',
+      provisioned ? `sim-geo-${tag}` : '',
+      status === 'verified' ? now : null,
+      provisioned ? now : null,
+    );
+  };
+  // Devices are created with the extension, before the holder exists, so
+  // locations are registered by looking the device up from its line.
+  const devicesOnLine = db.prepare('SELECT id, kind, label FROM devices WHERE extension_id = ?');
+  const registerLine = (extensionId, personName, where, status = 'verified', provisioned = true) => {
+    for (const d of devicesOnLine.all(extensionId)) {
+      registerDevice(d.id, personName, where, status, provisioned);
+    }
+  };
+
   const adminId = userStmt.run(
     `admin@${t.slug}.demo.com`, `${extensions[0].name}`, hash, 'customer_admin',
     reseller.id, tenantId, t.plan, 'active', `-${between(0, 5)} hours`,
   ).lastInsertRowid;
   assign.run(adminId, extensions[0].id);
+  registerLine(extensions[0].id, extensions[0].name, { ...t.site, unit: 'Suite 200' });
 
   const staffId = userStmt.run(
     `user@${t.slug}.demo.com`, `${extensions[1]?.name ?? 'Staff User'}`, hash, 'customer_user',
@@ -352,6 +419,19 @@ for (const t of TENANTS) {
   // A second line for the same person -- a desk phone and a softphone are two
   // extensions, one user. The Users page should show both.
   if (extensions[2]) assign.run(staffId, extensions[2].id);
+
+  // Their desk phone stays at the office; the softphone and mobile app are
+  // at their house. One address for the person would be wrong for two of the
+  // three, which is exactly why the location hangs off the device.
+  const home = {
+    street: `${between(100, 4800)} ${pick(['Maple', 'Cedar', 'Ridgeway', 'Linden', 'Ashford'])} ${pick(['St', 'Ave', 'Ln'])}`,
+    unit: rnd() < 0.4 ? `Apt ${between(2, 40)}` : '',
+    city: t.site.city,
+    state: t.site.state,
+    zip: t.site.zip,
+  };
+  if (extensions[1]) registerLine(extensions[1].id, extensions[1].name, { ...t.site, unit: 'Floor 2' });
+  if (extensions[2]) registerLine(extensions[2].id, extensions[2].name, { ...t.site, unit: 'Floor 2' });
 
   // A few more colleagues, so the directory is not just two rows. Most are on
   // the account's default plan; a couple sit on Starter, because a mixed bill
@@ -365,19 +445,88 @@ for (const t of TENANTS) {
       rnd() < 0.1 ? 'disabled' : 'active', `-${between(1, 200)} hours`,
     ).lastInsertRowid;
     assign.run(id, person.id);
+
+    // Not everyone: roughly one in five is left unregistered, and one address
+    // is left waiting on carrier validation. A demo where every device is
+    // covered would never show the screen that matters.
+    const roll = rnd();
+    if (roll < 0.2) continue;
+    // roll < 0.3 leaves the address typed in but never pushed to the carrier.
+    registerLine(
+      person.id, person.name, { ...t.site, unit: `Floor ${between(1, 4)}` },
+      roll < 0.3 ? 'unverified' : 'verified',
+      roll >= 0.3,
+    );
   }
 
   // Caller ID follows the holder, so an assigned line shows the name of the
-  // person who answers it -- including a second device for the same person.
+  // person who answers it.
   db.prepare(
     `UPDATE extensions
         SET display_name = (SELECT u.name FROM users u WHERE u.id = extensions.user_id)
       WHERE tenant_id = ? AND user_id IS NOT NULL`,
   ).run(tenantId);
+
+  // A device belongs to whoever holds the line it rings on, and its label
+  // follows the person rather than the number.
   db.prepare(
-    `UPDATE extensions SET display_name = display_name || ' (softphone)'
-      WHERE tenant_id = ? AND id = ?`,
-  ).run(tenantId, extensions[2]?.id ?? -1);
+    `UPDATE devices
+        SET user_id = (SELECT e.user_id FROM extensions e WHERE e.id = devices.extension_id),
+            label = (SELECT e.display_name FROM extensions e WHERE e.id = devices.extension_id) || ' desk phone'
+      WHERE tenant_id = ?
+        AND (SELECT e.user_id FROM extensions e WHERE e.id = devices.extension_id) IS NOT NULL`,
+  ).run(tenantId);
+
+  // The point of devices: one person, several things that ring. The staff
+  // user gets a softphone on their laptop and an app on their phone, both on
+  // the same line as their desk phone, so all three ring together.
+  if (extensions[1]) {
+    const softId = deviceStmt.run(
+      tenantId, staffId, extensions[1].id, `${extensions[1].name} softphone`, 'softphone',
+      'Zoiper', 'Desktop', '', `${t.slug}-${extensions[1].number}-soft`, sipSecret(),
+      'transport-wss', 'opus,ulaw', 1, 'active', `-${between(1, 120)} minutes`,
+    ).lastInsertRowid;
+    const mobileId = deviceStmt.run(
+      tenantId, staffId, extensions[1].id, `${extensions[1].name} mobile app`, 'mobile',
+      'Acrobits', 'iOS', '', `${t.slug}-${extensions[1].number}-mob`, sipSecret(),
+      'transport-tls', 'opus,ulaw', 1, 'active', `-${between(1, 2000)} minutes`,
+    ).lastInsertRowid;
+
+    // Both live at their house, while the desk phone on the same line stays
+    // at the office. Three devices, one number, two addresses -- and an
+    // ambulance sent to the right one of them.
+    registerDevice(softId, extensions[1].name, home);
+    registerDevice(mobileId, extensions[1].name, home);
+  }
+
+  // A conference phone in a meeting room: a device nobody owns, which is why
+  // user_id is nullable.
+  if (extensions[9]) {
+    const confId = deviceStmt.run(
+      tenantId, null, extensions[9].id, 'Boardroom conference phone', 'conference',
+      'Polycom', 'Trio 8800', randomMac(), `${t.slug}-conf-${extensions[9].number}`, sipSecret(),
+      'transport-udp', 'ulaw,alaw', 1, 'active', `-${between(10, 4000)} minutes`,
+    ).lastInsertRowid;
+    // Nobody owns it, but the boardroom is still somewhere -- a shared device
+    // needs a location as much as a person's does.
+    registerDevice(confId, 'Boardroom', { ...t.site, unit: 'Boardroom, Floor 3' });
+  }
+
+  // Shared handsets are somewhere too, and a business that registers its
+  // people but not its lobby phone has a gap it cannot see. They sit at the
+  // main office; one is left recorded-but-not-registered, which is the state
+  // that looks finished on screen and would reach a PSAP with nothing.
+  const sharedDevices = db
+    .prepare(`SELECT id FROM devices WHERE tenant_id = ? AND user_id IS NULL ORDER BY id`)
+    .all(tenantId);
+  sharedDevices.forEach((d, i) => {
+    if (db.prepare('SELECT 1 FROM e911_locations WHERE device_id = ?').get(d.id)) return;
+    registerDevice(
+      d.id, 'Shared handset', { ...t.site, unit: 'Reception, Ground floor' },
+      i % 7 === 3 ? 'unverified' : 'verified',
+      i % 7 !== 3,
+    );
+  });
 
   // Lines nobody owns are shared handsets, not people.
   const SHARED = ['Conference Room', 'Front Desk', 'Break Room', 'Warehouse',
@@ -386,10 +535,17 @@ for (const t of TENANTS) {
     .prepare('SELECT id FROM extensions WHERE tenant_id = ? AND user_id IS NULL ORDER BY number')
     .all(tenantId);
   const rename = db.prepare('UPDATE extensions SET display_name = ?, email = ? WHERE id = ?');
+  // The handset on a shared line is named after the room, not after whoever
+  // the line was originally generated as -- these devices were created before
+  // the line was known to be shared.
+  const renameDevice = db.prepare(
+    `UPDATE devices SET label = ? WHERE extension_id = ? AND user_id IS NULL`,
+  );
   orphans.forEach((row, i) => {
     const label = SHARED[i % SHARED.length];
     const suffix = i >= SHARED.length ? ` ${Math.floor(i / SHARED.length) + 1}` : '';
     rename.run(`${label}${suffix}`, '', row.id);
+    renameDevice.run(`${label}${suffix} phone`, row.id);
   });
 
   tenants.push({ ...t, id: tenantId, resellerId: reseller.id, extensions, mainNumber });
@@ -400,6 +556,94 @@ for (const r of resellers.slice(0, 2)) {
   for (let i = 0; i < 6; i++) {
     didStmt.run(r.id, null, `+1216555${String(didCounter++).padStart(4, '0')}`, 'Available inventory',
       'unrouted', null, 100, 0, '', 'active');
+  }
+}
+
+// ------------------------------------------------------------ port orders ---
+//
+// One order at each interesting stage, because the states that matter to a
+// support person are the awkward ones: waiting on a carrier, rejected for a
+// mismatched account number, and half-ported.
+
+const portStmt = insert(
+  `INSERT INTO port_orders (reseller_id, tenant_id, reference, provider, provider_order_id, status,
+                            losing_carrier, account_number, account_pin, authorized_name, business_name,
+                            service_street, service_city, service_state, service_postal,
+                            requested_date, foc_date, completed_at, last_error, notes)
+   VALUES (?,?,?,'simulated',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+);
+const portNumStmt = insert(`INSERT INTO port_numbers (order_id, e164, status, did_id) VALUES (?,?,?,?)`);
+const portEventStmt = insert(
+  `INSERT INTO port_events (order_id, status, source, message, created_at)
+   VALUES (?,?,?,?, datetime('now', ?))`,
+);
+
+const day = (offset) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+
+const PORTS = [
+  {
+    slug: 'acme', status: 'foc', carrier: 'Verizon Business', numbers: 4,
+    requested: day(6), foc: day(6), age: 9,
+    trail: [['draft', -9, 'Order created'], ['submitted', -8, 'Submitted to the carrier'],
+            ['pending', -7, 'Carrier validating the account details'], ['foc', -4, `Carrier committed to ${day(6)}`]],
+  },
+  {
+    slug: 'sunrise', status: 'pending', carrier: 'AT&T', numbers: 2,
+    requested: day(12), age: 3,
+    trail: [['draft', -3, 'Order created'], ['submitted', -2, 'Submitted to the carrier'],
+            ['pending', -1, 'Carrier validating the account details']],
+  },
+  {
+    // The failure everyone meets eventually, and the one the screens have to
+    // explain without a phone call.
+    slug: 'copper', status: 'rejected', carrier: 'Spectrum Business', numbers: 3,
+    requested: day(-2), age: 6,
+    error: 'Account number does not match the losing carrier’s records',
+    trail: [['draft', -6, 'Order created'], ['submitted', -5, 'Submitted to the carrier'],
+            ['rejected', -3, 'Carrier rejected the order']],
+  },
+  {
+    slug: 'vertex', status: 'completed', carrier: 'Comcast Business', numbers: 2,
+    requested: day(-10), foc: day(-10), completed: true, age: 21,
+    trail: [['draft', -21, 'Order created'], ['submitted', -20, 'Submitted to the carrier'],
+            ['pending', -18, 'Carrier validating the account details'],
+            ['foc', -14, `Carrier committed to ${day(-10)}`], ['completed', -10, 'Numbers ported']],
+  },
+  { slug: 'lakeshore', status: 'draft', carrier: '', numbers: 1, age: 1, trail: [['draft', -1, 'Order created']] },
+];
+
+let portCounter = 1;
+for (const p of PORTS) {
+  const t = tenants.find((x) => x.slug === p.slug);
+  if (!t) continue;
+  const reference = `PORT-${String(portCounter++).padStart(5, '0')}`;
+  const orderId = portStmt.run(
+    t.resellerId, t.id, reference, p.status === 'draft' ? '' : `SIM-${reference}`, p.status,
+    p.carrier, p.status === 'draft' ? '' : String(between(10000000, 99999999)),
+    p.status === 'draft' ? '' : String(between(1000, 9999)),
+    p.status === 'draft' ? '' : `${pick(FIRST)} ${pick(LAST)}`,
+    t.name, t.site.street, t.site.city, t.site.state, t.site.zip,
+    p.requested ?? null, p.foc ?? null,
+    p.completed ? new Date(Date.now() - 10 * 86400000).toISOString() : null,
+    p.error ?? '', '',
+  ).lastInsertRowid;
+
+  for (let i = 0; i < p.numbers; i++) {
+    const e164 = `+1216555${String(didCounter++).padStart(4, '0')}`;
+    if (p.completed) {
+      // A completed port leaves real DIDs behind, sitting unrouted in the
+      // customer's inventory until somebody points them somewhere.
+      const didId = didStmt.run(
+        t.resellerId, t.id, e164, `Ported ${reference}`, 'unrouted', null, 100, 0, t.city, 'active',
+      ).lastInsertRowid;
+      portNumStmt.run(orderId, e164, 'ported', didId);
+    } else {
+      portNumStmt.run(orderId, e164, p.status === 'rejected' ? 'rejected' : 'pending', null);
+    }
+  }
+
+  for (const [status, offset, message] of p.trail) {
+    portEventStmt.run(orderId, status, status === 'draft' ? 'portal' : 'provider', message, `${offset} days`);
   }
 }
 

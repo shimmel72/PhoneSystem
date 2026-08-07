@@ -90,6 +90,9 @@ CREATE TABLE IF NOT EXISTS tenants (
   address         TEXT    NOT NULL DEFAULT '',
   timezone        TEXT    NOT NULL DEFAULT 'America/New_York',
   status          TEXT    NOT NULL DEFAULT 'active',  -- active | suspended | trial
+  -- Kari's Law: dialling 911 must also alert someone on site. Email address
+  -- or internal extension that gets told a 911 call was placed, and by whom.
+  emergency_notify TEXT   NOT NULL DEFAULT '',
   max_channels    INTEGER NOT NULL DEFAULT 20,
   balance_cents   INTEGER NOT NULL DEFAULT 0,         -- negative => owes money
   created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
@@ -127,10 +130,8 @@ CREATE TABLE IF NOT EXISTS extensions (
   number             TEXT    NOT NULL,
   display_name       TEXT    NOT NULL,
   email              TEXT    NOT NULL DEFAULT '',
-  sip_username       TEXT    NOT NULL,
-  sip_password       TEXT    NOT NULL,
-  transport          TEXT    NOT NULL DEFAULT 'transport-udp',
-  codecs             TEXT    NOT NULL DEFAULT 'ulaw,alaw,opus',
+  -- SIP credentials are not here: they belong to the devices that register
+  -- as this extension. See the devices table.
   outbound_cid       TEXT    NOT NULL DEFAULT '',
   voicemail_enabled  INTEGER NOT NULL DEFAULT 1,
   voicemail_pin      TEXT    NOT NULL DEFAULT '1234',
@@ -138,7 +139,6 @@ CREATE TABLE IF NOT EXISTS extensions (
   call_forward       TEXT    NOT NULL DEFAULT '',
   dnd                INTEGER NOT NULL DEFAULT 0,
   call_recording     TEXT    NOT NULL DEFAULT 'off', -- off | inbound | outbound | all
-  max_contacts       INTEGER NOT NULL DEFAULT 2,
   status             TEXT    NOT NULL DEFAULT 'active',
   created_at         TEXT    NOT NULL DEFAULT (datetime('now')),
   UNIQUE (tenant_id, number)
@@ -147,6 +147,104 @@ CREATE INDEX IF NOT EXISTS idx_ext_tenant ON extensions(tenant_id);
 -- idx_ext_user (and idx_users_plan) are created in migrate() instead: on a
 -- database predating those columns, this file runs before the ALTER that
 -- adds them.
+
+-- ----------------------------------------------------------------- devices
+-- A thing that registers: a desk phone, a softphone, a mobile app, an ATA.
+--
+-- The SIP credential lives here rather than on the extension, because the
+-- credential belongs to the thing doing the registering. One person with a
+-- desk phone and a laptop has two devices and one number, so losing the
+-- laptop means revoking one device -- not changing the password on their
+-- line and re-provisioning the handset on their desk as well.
+--
+-- extension_id is the number the device rings as. Several devices on one
+-- extension all ring together, which is what makes a desk phone and a
+-- softphone behave like one person. NULL = provisioned but not yet pointed
+-- at a line, so it registers and can be configured but takes no calls.
+--
+-- user_id is who the device belongs to. NULL = a shared handset that no
+-- individual is responsible for.
+CREATE TABLE IF NOT EXISTS devices (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id      INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id        INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  extension_id   INTEGER REFERENCES extensions(id) ON DELETE SET NULL,
+  label          TEXT    NOT NULL DEFAULT '',      -- "Dana's desk phone"
+  kind           TEXT    NOT NULL DEFAULT 'desk_phone', -- desk_phone|softphone|mobile|ata|conference
+  vendor         TEXT    NOT NULL DEFAULT '',
+  model          TEXT    NOT NULL DEFAULT '',
+  mac_address    TEXT    NOT NULL DEFAULT '',      -- for zero-touch provisioning
+  sip_username   TEXT    NOT NULL UNIQUE,
+  sip_password   TEXT    NOT NULL,
+  transport      TEXT    NOT NULL DEFAULT 'transport-udp',
+  codecs         TEXT    NOT NULL DEFAULT 'ulaw,alaw,opus',
+  max_contacts   INTEGER NOT NULL DEFAULT 1,
+  status         TEXT    NOT NULL DEFAULT 'active', -- active | disabled
+  last_seen_at   TEXT,
+  created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_devices_tenant ON devices(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_devices_user   ON devices(user_id);
+CREATE INDEX IF NOT EXISTS idx_devices_ext    ON devices(extension_id);
+
+-- ------------------------------------------------------- E911 locations
+-- Where a *device* physically is, so an emergency call can be dispatched to
+-- whoever is using it.
+--
+-- Per device rather than per person, because that is the thing that has a
+-- location at all. Someone with a desk phone at the office and a softphone
+-- on their laptop at home is in two places, and one address for both would
+-- be wrong for one of them -- which is exactly the case that gets somebody
+-- hurt. A number's billing address is no better: it says nothing about where
+-- the human holding the handset is sitting.
+--
+-- Since RAY BAUM'S Act s.506 what has to reach the PSAP is a *dispatchable
+-- location*: a validated street address plus enough detail (floor, suite,
+-- room) to actually find the caller in the building. Non-fixed devices move,
+-- so whoever holds the device may update its record. Every change is written
+-- to the audit log, since "who changed this address and when" is the question
+-- asked after an incident.
+--
+-- What reaches the PSAP is caller_name + the address below. caller_name
+-- defaults to "Company - Person" so a dispatcher hears the organisation and
+-- the individual, and can be overridden where a site trades under another
+-- name.
+CREATE TABLE IF NOT EXISTS e911_locations (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id    INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  device_id    INTEGER NOT NULL UNIQUE REFERENCES devices(id) ON DELETE CASCADE,
+  caller_name  TEXT    NOT NULL DEFAULT '',
+  company_name TEXT    NOT NULL DEFAULT '',
+  street       TEXT    NOT NULL DEFAULT '',   -- house number and street
+  unit         TEXT    NOT NULL DEFAULT '',   -- floor / suite / room: the dispatchable part
+  city         TEXT    NOT NULL DEFAULT '',
+  state        TEXT    NOT NULL DEFAULT '',
+  postal_code  TEXT    NOT NULL DEFAULT '',
+  country      TEXT    NOT NULL DEFAULT 'US',
+  -- unverified until the carrier's address validation accepts it; a rejected
+  -- address must not be treated as usable
+  status       TEXT    NOT NULL DEFAULT 'unverified', -- unverified|verified|rejected
+  -- What a PSAP dials back if the call drops. Must be a real number that
+  -- reaches this caller -- an internal extension is no use to a dispatcher.
+  callback_number TEXT NOT NULL DEFAULT '',
+  -- Carrier provisioning. An address sitting in this table that the carrier
+  -- has never been told about will not reach a PSAP, so the ids it hands
+  -- back are what proves the location is actually live.
+  provider          TEXT NOT NULL DEFAULT '',
+  provider_address_id  TEXT NOT NULL DEFAULT '',
+  provider_endpoint_id TEXT NOT NULL DEFAULT '',
+  -- Travel on the INVITE: sip_from_id in From/P-Asserted-Identity, and
+  -- sip_geolocation_id in the Geolocation header.
+  sip_from_id        TEXT NOT NULL DEFAULT '',
+  sip_geolocation_id TEXT NOT NULL DEFAULT '',
+  provider_error     TEXT NOT NULL DEFAULT '',
+  provisioned_at     TEXT,
+  notes        TEXT    NOT NULL DEFAULT '',
+  verified_at  TEXT,
+  updated_at   TEXT    NOT NULL DEFAULT (datetime('now')),
+  created_at   TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_e911_tenant ON e911_locations(tenant_id);
 
 -- --------------------------------------------------------------------- DIDs
 -- A number lives in a reseller's inventory; tenant_id NULL = unassigned.
@@ -166,6 +264,119 @@ CREATE TABLE IF NOT EXISTS dids (
 );
 CREATE INDEX IF NOT EXISTS idx_dids_tenant   ON dids(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_dids_reseller ON dids(reseller_id);
+
+-- ------------------------------------------------------------- port orders
+-- Bringing numbers in from a losing carrier. One order covers the numbers
+-- moving together off a single account with that carrier, because that is
+-- the unit the carrier and the FCC both work in: one Letter of Authorisation,
+-- one bill copy, one firm order commitment date.
+--
+-- Statuses follow the industry flow rather than being invented here, so the
+-- upstream provider's states map onto them without translation loss:
+--
+--   draft        being filled in, nothing submitted
+--   submitted    sent to the carrier, awaiting their review
+--   pending      accepted, working through validation
+--   foc          firm order commitment -- carrier has agreed a cutover date
+--   completed    numbers now live on this platform
+--   rejected     carrier refused; reason recorded, may be corrected and resent
+--   cancelled    withdrawn by us
+--
+-- A number is only usable here once the order completes; until then it still
+-- rings on the losing carrier's network.
+CREATE TABLE IF NOT EXISTS port_orders (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  reseller_id       INTEGER NOT NULL REFERENCES resellers(id) ON DELETE CASCADE,
+  tenant_id         INTEGER REFERENCES tenants(id) ON DELETE SET NULL,
+  reference         TEXT    NOT NULL UNIQUE,     -- our own PORT-xxxx handle
+  provider          TEXT    NOT NULL DEFAULT 'telnyx',
+  -- The provider's own id for this order. Empty until submitted; this is the
+  -- handle used to poll status once the integration is live.
+  provider_order_id TEXT    NOT NULL DEFAULT '',
+  status            TEXT    NOT NULL DEFAULT 'draft',
+  -- Who the numbers belong to at the losing carrier. Has to match their
+  -- records exactly or the port is rejected, which is why it is captured
+  -- separately from the customer account's own details.
+  losing_carrier    TEXT    NOT NULL DEFAULT '',
+  account_number    TEXT    NOT NULL DEFAULT '',
+  account_pin       TEXT    NOT NULL DEFAULT '',
+  authorized_name   TEXT    NOT NULL DEFAULT '', -- the person signing the LOA
+  business_name     TEXT    NOT NULL DEFAULT '',
+  service_street    TEXT    NOT NULL DEFAULT '',
+  service_city      TEXT    NOT NULL DEFAULT '',
+  service_state     TEXT    NOT NULL DEFAULT '',
+  service_postal    TEXT    NOT NULL DEFAULT '',
+  requested_date    TEXT,                        -- desired cutover
+  foc_date          TEXT,                        -- date the carrier committed to
+  completed_at      TEXT,
+  -- Documents the losing carrier requires. Uploaded to the provider first,
+  -- which returns an id; we store the id rather than the file, because the
+  -- provider is the one who has to hand it over.
+  loa_document_id     TEXT  NOT NULL DEFAULT '',
+  invoice_document_id TEXT  NOT NULL DEFAULT '',
+  notes             TEXT    NOT NULL DEFAULT '',
+  last_error        TEXT    NOT NULL DEFAULT '', -- rejection reason, verbatim
+  created_at        TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at        TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_port_reseller ON port_orders(reseller_id);
+CREATE INDEX IF NOT EXISTS idx_port_tenant   ON port_orders(tenant_id);
+
+-- The numbers on an order. Kept per number rather than as a list on the
+-- order, because carriers routinely accept some and reject others.
+CREATE TABLE IF NOT EXISTS port_numbers (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id   INTEGER NOT NULL REFERENCES port_orders(id) ON DELETE CASCADE,
+  e164       TEXT    NOT NULL,
+  status     TEXT    NOT NULL DEFAULT 'pending', -- pending|accepted|rejected|ported
+  -- Result of the portability check. NULL = never asked; 0 = the carrier says
+  -- this one cannot move, which is much better known before an LOA is signed.
+  portable   INTEGER,
+  portability_note TEXT NOT NULL DEFAULT '',
+  -- Set when the number lands and a DID row is created for it.
+  did_id     INTEGER REFERENCES dids(id) ON DELETE SET NULL,
+  note       TEXT    NOT NULL DEFAULT '',
+  created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (order_id, e164)
+);
+CREATE INDEX IF NOT EXISTS idx_portnum_order ON port_numbers(order_id);
+
+-- Every status transition, ours or the carrier's. A port is a slow
+-- conversation with a third party, so "what happened and when" is the whole
+-- support story when a customer asks why their number has not moved yet.
+CREATE TABLE IF NOT EXISTS port_events (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id   INTEGER NOT NULL REFERENCES port_orders(id) ON DELETE CASCADE,
+  status     TEXT    NOT NULL,
+  source     TEXT    NOT NULL DEFAULT 'portal',  -- portal | provider | webhook
+  message    TEXT    NOT NULL DEFAULT '',
+  created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_portevent_order ON port_events(order_id, created_at);
+
+-- --------------------------------------------------------- port-out requests
+-- Numbers leaving us for another carrier.
+--
+-- Tracked because the FCC expects a losing carrier not to obstruct a port,
+-- and because "a customer's number stopped working and nobody knew a port was
+-- in flight" is a support disaster. We do not approve these -- the winning
+-- carrier and Telnyx do -- but we must know, so the account can be told and
+-- billing can stop on the right day.
+CREATE TABLE IF NOT EXISTS port_out_requests (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  reseller_id       INTEGER REFERENCES resellers(id) ON DELETE SET NULL,
+  tenant_id         INTEGER REFERENCES tenants(id) ON DELETE SET NULL,
+  provider_order_id TEXT    NOT NULL UNIQUE,
+  carrier_name      TEXT    NOT NULL DEFAULT '',  -- who is taking them
+  status            TEXT    NOT NULL DEFAULT 'pending',
+  foc_date          TEXT,
+  numbers           TEXT    NOT NULL DEFAULT '[]', -- JSON array of E.164
+  subscriber        TEXT    NOT NULL DEFAULT '',
+  notes             TEXT    NOT NULL DEFAULT '',
+  created_at        TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at        TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_portout_tenant ON port_out_requests(tenant_id);
 
 -- ------------------------------------------------------------------- trunks
 -- owner_type: platform | reseller
@@ -350,37 +561,50 @@ CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at);
 -- auths and AORs straight out of the portal's tables -- no reload, no
 -- flat-file generation. See docs/asterisk-integration.md.
 -- =====================================================================
-CREATE VIEW IF NOT EXISTS ps_endpoints AS
+-- One PJSIP endpoint per *device*, not per extension: each thing that
+-- registers needs its own credential and its own AOR. Several devices on one
+-- extension is how a desk phone and a softphone ring together.
+--
+-- Dropped and recreated rather than CREATE VIEW IF NOT EXISTS, which would
+-- leave an existing database on the old definition forever.
+DROP VIEW IF EXISTS ps_endpoints;
+CREATE VIEW ps_endpoints AS
   SELECT
-    t.slug || '-' || e.number       AS id,
-    t.slug || '-' || e.number       AS aors,
-    t.slug || '-' || e.number       AS auth,
-    'tenant-' || e.tenant_id        AS context,
-    e.codecs                        AS allow,
+    d.sip_username                  AS id,
+    d.sip_username                  AS aors,
+    d.sip_username                  AS auth,
+    'tenant-' || d.tenant_id        AS context,
+    d.codecs                        AS allow,
     'all'                           AS disallow,
-    e.display_name                  AS callerid,
+    coalesce(e.display_name, d.label) AS callerid,
     'yes'                           AS force_rport,
     'yes'                           AS rewrite_contact,
     'yes'                           AS rtp_symmetric,
-    e.transport                     AS transport,
-    CASE e.call_recording WHEN 'off' THEN 'no' ELSE 'yes' END AS record_calls,
-    CASE e.status WHEN 'active' THEN 'yes' ELSE 'no' END      AS enabled
-  FROM extensions e JOIN tenants t ON t.id = e.tenant_id;
+    d.transport                     AS transport,
+    CASE coalesce(e.call_recording, 'off') WHEN 'off' THEN 'no' ELSE 'yes' END AS record_calls,
+    -- A device on a disabled extension is disabled with it: the line is off,
+    -- so the handset should not be registering either.
+    CASE WHEN d.status = 'active' AND coalesce(e.status, 'active') = 'active'
+         THEN 'yes' ELSE 'no' END   AS enabled
+  FROM devices d
+  LEFT JOIN extensions e ON e.id = d.extension_id;
 
-CREATE VIEW IF NOT EXISTS ps_auths AS
+DROP VIEW IF EXISTS ps_auths;
+CREATE VIEW ps_auths AS
   SELECT
-    t.slug || '-' || e.number AS id,
-    'userpass'                AS auth_type,
-    e.sip_username            AS username,
-    e.sip_password            AS password,
-    t.sip_domain              AS realm
-  FROM extensions e JOIN tenants t ON t.id = e.tenant_id;
+    d.sip_username AS id,
+    'userpass'     AS auth_type,
+    d.sip_username AS username,
+    d.sip_password AS password,
+    t.sip_domain   AS realm
+  FROM devices d JOIN tenants t ON t.id = d.tenant_id;
 
-CREATE VIEW IF NOT EXISTS ps_aors AS
+DROP VIEW IF EXISTS ps_aors;
+CREATE VIEW ps_aors AS
   SELECT
-    t.slug || '-' || e.number AS id,
-    e.max_contacts            AS max_contacts,
-    60                        AS default_expiration,
-    'yes'                     AS remove_existing,
-    'yes'                     AS qualify_frequency
-  FROM extensions e JOIN tenants t ON t.id = e.tenant_id;
+    d.sip_username AS id,
+    d.max_contacts AS max_contacts,
+    60             AS default_expiration,
+    'yes'          AS remove_existing,
+    'yes'          AS qualify_frequency
+  FROM devices d;

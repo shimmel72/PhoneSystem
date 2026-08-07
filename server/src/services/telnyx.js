@@ -1,0 +1,202 @@
+import { HttpError } from '../lib/http.js';
+
+/**
+ * Telnyx emergency services.
+ *
+ * Telnyx offers two shapes of E911 and only one of them fits a per-device
+ * location:
+ *
+ *   Static  -- an address is attached to a phone number, and the number must
+ *              be the caller ID presented on the 911 call. Fine when a whole
+ *              office shares one address; useless when a desk phone and a
+ *              home softphone share a number.
+ *
+ *   Dynamic -- an address and an *endpoint* are provisioned in advance. The
+ *              endpoint returns a sip_from_id and a sip_geolocation_id, which
+ *              travel in the From/P-Asserted-Identity and Geolocation headers
+ *              of the INVITE to 911@sip.telnyx.com. One endpoint per device,
+ *              so each device carries its own location.
+ *
+ * We use dynamic. Provisioning is therefore a two-step conversation --
+ * address first, endpoint second -- and both ids are stored, because
+ * de-provisioning and re-pointing need them.
+ *
+ * Docs: developers.telnyx.com/docs/voice/sip-trunking/emergency-calling-dynamic-e911
+ */
+
+const API = process.env.TELNYX_API_URL || 'https://api.telnyx.com/v2';
+
+class TelnyxEmergency {
+  get name() {
+    return 'telnyx';
+  }
+
+  constructor({ apiKey } = {}) {
+    this.apiKey = apiKey;
+  }
+
+  #assertConfigured() {
+    if (!this.apiKey) {
+      throw new HttpError(
+        503,
+        'TELNYX_API_KEY is not set -- emergency provisioning cannot reach Telnyx',
+      );
+    }
+  }
+
+  async #call(method, path, body) {
+    this.#assertConfigured();
+    const res = await fetch(`${API}${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${this.apiKey}`,
+        ...(body ? { 'content-type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      // Telnyx returns { errors: [{ detail, title, ... }] }. Surface their
+      // words rather than ours -- "address not found in the MSAG" means
+      // something specific to whoever has to fix it.
+      const detail =
+        payload?.errors?.map((e) => e.detail || e.title).filter(Boolean).join('; ') ||
+        `Telnyx returned ${res.status}`;
+      throw new HttpError(res.status === 422 ? 422 : 502, detail);
+    }
+    return payload.data;
+  }
+
+  /**
+   * Checks an address against Telnyx before it is saved anywhere.
+   *
+   * Worth doing separately: an address that fails validation cannot be used
+   * for emergency service at all, and finding that out at provisioning time
+   * loses the reason.
+   */
+  async validateAddress(address) {
+    const data = await this.#call('POST', '/addresses/actions/validate', toTelnyxAddress(address));
+    return {
+      valid: data?.result === 'valid',
+      // Telnyx normalises to the postal/MSAG form; showing the customer what
+      // it corrected theirs to is how they learn it is right.
+      suggested: data?.suggested ? fromTelnyxAddress(data.suggested) : null,
+      errors: data?.errors ?? [],
+    };
+  }
+
+  /**
+   * Registers one device: address, then endpoint. Returns the ids the
+   * dialplan needs to put on the INVITE.
+   *
+   * `callbackNumber` is what a PSAP dials back if the call drops, so it must
+   * be a real number that reaches the caller -- not an internal extension.
+   */
+  async provision({ address, callbackNumber, callerName }) {
+    const created = await this.#call('POST', '/dynamic_emergency_addresses', toTelnyxAddress(address));
+
+    const endpoint = await this.#call('POST', '/dynamic_emergency_endpoints', {
+      dynamic_emergency_address_id: created.id,
+      callback_number: callbackNumber,
+      caller_name: callerName,
+    });
+
+    return {
+      address_id: created.id,
+      endpoint_id: endpoint.id,
+      sip_from_id: endpoint.sip_from_id,
+      sip_geolocation_id: endpoint.sip_geolocation_id,
+    };
+  }
+
+  async deprovision({ endpointId, addressId }) {
+    // Endpoint first: an address still referenced by an endpoint cannot go.
+    if (endpointId) await this.#call('DELETE', `/dynamic_emergency_endpoints/${endpointId}`);
+    if (addressId) await this.#call('DELETE', `/dynamic_emergency_addresses/${addressId}`);
+    return { ok: true };
+  }
+}
+
+/**
+ * Stand-in for Telnyx, so the screens and the demo work with no credentials.
+ *
+ * It rejects the addresses a real MSAG lookup rejects -- a missing street
+ * number, a PO box -- because an emergency UI that has only ever seen
+ * validation succeed is one that will mis-handle its first rejection.
+ */
+class SimulatedEmergency {
+  get name() {
+    return 'simulated';
+  }
+
+  async validateAddress(address) {
+    const problems = [];
+    if (!/\d/.test(address.street ?? '')) problems.push('Street address needs a house or building number');
+    if (/\bp\.?o\.? box\b/i.test(address.street ?? '')) problems.push('A PO box is not a dispatchable location');
+    if (!/^\d{5}(-\d{4})?$/.test(address.postal_code ?? '')) problems.push('ZIP code looks wrong');
+    return { valid: problems.length === 0, suggested: null, errors: problems };
+  }
+
+  async provision({ address, callbackNumber }) {
+    const check = await this.validateAddress(address);
+    if (!check.valid) throw new HttpError(422, check.errors.join('; '));
+    // Stable ids so re-provisioning the same device twice does not invent a
+    // new identity each time.
+    const seed = hash(`${address.street}|${address.unit}|${callbackNumber}`);
+    return {
+      address_id: `sim-addr-${seed}`,
+      endpoint_id: `sim-ep-${seed}`,
+      sip_from_id: `sim-from-${seed}`,
+      sip_geolocation_id: `sim-geo-${seed}`,
+    };
+  }
+
+  async deprovision() {
+    return { ok: true };
+  }
+}
+
+/** Telnyx address field names, which are not ours. */
+function toTelnyxAddress(a) {
+  return {
+    business_name: a.company_name || a.caller_name || '',
+    first_name: a.first_name || '',
+    last_name: a.last_name || '',
+    street_address: a.street,
+    extended_address: a.unit || '',
+    locality: a.city,
+    administrative_area: a.state,
+    postal_code: a.postal_code,
+    country_code: (a.country || 'US').toUpperCase(),
+  };
+}
+
+function fromTelnyxAddress(a) {
+  return {
+    street: a.street_address,
+    unit: a.extended_address ?? '',
+    city: a.locality,
+    state: a.administrative_area,
+    postal_code: a.postal_code,
+    country: a.country_code,
+  };
+}
+
+function hash(s) {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
+let driver;
+export function emergencyProvider() {
+  if (!driver) {
+    const kind = (process.env.E911_PROVIDER || 'simulated').toLowerCase();
+    driver =
+      kind === 'telnyx'
+        ? new TelnyxEmergency({ apiKey: process.env.TELNYX_API_KEY })
+        : new SimulatedEmergency();
+  }
+  return driver;
+}

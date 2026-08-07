@@ -55,6 +55,7 @@ const CONSOLES = [
       ['09-reseller-dashboard.png', 'Reseller overview', 'Their book only. Monthly recurring revenue with what their own earning agreement leaves them, and customers ranked by usage.'],
       ['10-reseller-customers.png', 'Their customers', 'Create an account, pick the plan new users default onto, set a concurrent-call cap, and create the customer’s first administrator in the same step.'],
       ['11-reseller-numbers.png', 'DID inventory', 'Numbers they hold, assigned or spare. Assigning a number to a customer is a reseller action; where it rings afterwards is the customer’s.'],
+      ['25-reseller-porting.png', 'Number porting', 'Numbers moving in from other carriers, and where each order has got to — with the losing carrier’s account details that have to match theirs exactly, the full event trail, and the rejection reason spelled out when one comes back refused.'],
       ['12-reseller-plans.png', 'Plans and how they earn', 'Two different things on one page. Above: the per-user subscriptions they sell — platform plans they may resell as-is, plus their own, each one all-inclusive with no minute cap. Below: the agreement deciding what they keep — a discount off list, a markup they set, a flat margin per user, or a share of what is collected.'],
     ],
   },
@@ -65,11 +66,13 @@ const CONSOLES = [
     name: 'Customer',
     lede:
       'What the business that bought phone service actually uses. It wears their provider’s branding, not yours — the sidebar here reads “Northwind Voice” because that is who sold them the service.',
-    scope: ['1 account', '24 extensions', '4 phone numbers', 'Self-service billing'],
+    scope: ['1 account', '24 extensions', '27 devices', 'Self-service billing'],
     login: 'admin@acme.demo.com',
     shots: [
       ['13-customer-dashboard.png', 'Their dashboard', 'Calls today, missed calls, how many desk phones are actually registered, and what this month is going to cost.'],
       ['14-customer-extensions.png', 'Extensions', 'Add a seat, set call forwarding and do-not-disturb, and pull the SIP credentials for provisioning a handset — a separate, audited fetch that never appears in the list view.'],
+      ['23-customer-devices.png', 'Devices', 'The things that register: desk phones, softphones, mobile apps. One person can hold several and they all ring together on their line. The SIP credential belongs to the device, so a lost laptop is revoked on its own.'],
+      ['24-customer-emergency.png', 'Emergency calling', 'A dispatchable location per device, because a desk phone at the office and a softphone at home are two different places. The page names every device that would reach 911 carrying no address.'],
       ['15-customer-routing.png', 'Call routing', 'Ring groups, queues and the “press 1 for sales” menu builder. Extensions, groups, queues and IVRs share one numbering space, so nothing can silently shadow anything else.'],
       ['16-customer-call-history.png', 'Call history', 'Every CDR they are entitled to, filterable, with answer rate and cost per call.'],
       ['17-customer-billing.png', 'Billing', 'What the bill is made of — one line per plan, priced by how many people hold it — plus statements, and paying the overdue one with the card on file. Minutes are shown but never charged.'],
