@@ -1,6 +1,7 @@
 import { db } from '../db/index.js';
 import { AmiClient } from './ami.js';
 import { rateCall, defaultDeckFor } from './rating.js';
+import { locationFor, isDispatchable, formatAddress, callerName } from './e911.js';
 
 /**
  * Asterisk integration.
@@ -398,6 +399,126 @@ export function renderPjsipConf(tenantId) {
   return out.filter((l) => l !== '').join('\n') + '\n';
 }
 
+/**
+ * Emergency calling, generated first so it sits above every other pattern in
+ * the context and nothing can shadow it.
+ *
+ * Three things the law asks for, and each is a line here:
+ *
+ *   911 dials straight through, no 9 in front (Kari's Law). 9911 is mapped
+ *   too, because people trained on the old system still dial it -- what is
+ *   forbidden is *requiring* the prefix, not accepting it.
+ *
+ *   The caller's registered location goes out with the call (RAY BAUM'S Act
+ *   s.506). PIDF-LO is what the carrier wants; the address is also set as a
+ *   SIP header so it survives to the trunk either way.
+ *
+ *   Someone on site is told it happened (Kari's Law again), so a human can
+ *   unlock the door and meet the responders.
+ *
+ * A line whose holder has no dispatchable address still connects -- refusing
+ * to place a 911 call would be far worse than placing one with thin location
+ * data -- but it is tagged so the carrier and the logs both show the gap.
+ */
+function renderEmergency(tenant) {
+  const L = [
+    '; ================= emergency calling =================',
+    "; 911 dials through with no prefix (Kari's Law, 47 CFR 9.16).",
+    "; Caller location attached per person (RAY BAUM'S Act s.506, 47 CFR 9.8).",
+    '',
+    'exten => 911,1,NoOp(EMERGENCY CALL from ${CALLERID(num)})',
+    // The location cannot be looked up from the dialplan, so it is compiled
+    // into a companion context keyed by the caller's extension. One entry
+    // point, one lookup -- rather than an exten per line, which would collide
+    // because the extension is keyed by the digits dialled, not by who dials.
+    ` same => n,Gosub(e911-loc-${tenant.id},\${CALLERID(num)},1)`,
+    ' same => n,Set(CALLERID(name)=${E911_NAME})',
+    ' same => n,Set(PJSIP_HEADER(add,Geolocation-Routing)=yes)',
+    ' same => n,Set(PJSIP_HEADER(add,X-Dispatchable-Location)=${E911_ADDRESS})',
+  ];
+
+  if (tenant.emergency_notify) {
+    L.push(
+      ` same => n,System(\${ASTDATADIR}/scripts/notify-911.sh "${sanitize(tenant.emergency_notify)}" "\${CALLERID(num)}" "\${E911_NAME}" "\${E911_ADDRESS}")`,
+    );
+  }
+
+  L.push(
+    ' same => n,Dial(PJSIP/911@emergency,,e)',
+    ' same => n,Hangup()',
+    '',
+    // Not required, and accepted anyway: people trained on the old system
+    // still dial 9 first. What the law forbids is *requiring* the prefix.
+    'exten => 9911,1,Goto(911,1)',
+    '',
+  );
+
+  if (!tenant.emergency_notify) {
+    L.push(
+      '; WARNING: no on-site notification address is set for this account.',
+      "; Kari's Law requires someone on site to be alerted when 911 is dialled.",
+      '',
+    );
+  }
+  return L;
+}
+
+/**
+ * The compiled location table: one entry per line, keyed by extension number,
+ * setting the two channel variables the emergency block sends on.
+ *
+ * A line whose holder has no dispatchable address still connects -- refusing
+ * to place a 911 call would be far worse than placing one with thin location
+ * data -- but it is tagged UNREGISTERED so the gap is visible to the carrier
+ * and in the logs rather than passing silently.
+ */
+function renderEmergencyLocations(tenant, exts) {
+  const L = [
+    '',
+    `[e911-loc-${tenant.id}]  ; dispatchable location per line -- regenerate when an address changes`,
+    '',
+  ];
+
+  for (const e of exts) {
+    const loc = e.user_id ? locationFor(e.user_id) : null;
+    const holder = e.user_id
+      ? db.prepare('SELECT name FROM users WHERE id = ?').get(e.user_id)?.name
+      : null;
+    const usable = isDispatchable(loc);
+
+    L.push(`exten => ${e.number},1,NoOp(${sanitize(e.display_name)})`);
+    if (usable) {
+      L.push(
+        ` same => n,Set(E911_NAME=${sanitize(callerName(loc, { company: tenant.name, person: holder }))})`,
+        ` same => n,Set(E911_ADDRESS=${sanitize(formatAddress(loc))})`,
+      );
+    } else {
+      L.push(
+        ` same => n,Set(E911_NAME=${sanitize(tenant.name)} - LOCATION UNKNOWN)`,
+        ' same => n,Set(E911_ADDRESS=UNREGISTERED)',
+        ` same => n,NoOp(WARNING no dispatchable location for ${e.number})`,
+      );
+    }
+    L.push(' same => n,Return()', '');
+  }
+
+  // A handset that is not in the table at all -- provisioned outside the
+  // portal, say -- must still reach 911.
+  L.push(
+    'exten => _X.,1,NoOp(WARNING emergency call from unknown extension ${EXTEN})',
+    ` same => n,Set(E911_NAME=${sanitize(tenant.name)} - LOCATION UNKNOWN)`,
+    ' same => n,Set(E911_ADDRESS=UNREGISTERED)',
+    ' same => n,Return()',
+    '',
+  );
+  return L;
+}
+
+/** Keeps generated dialplan values on one line and free of quote breakage. */
+function sanitize(value) {
+  return String(value ?? '').replace(/["\r\n]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 /** Renders the tenant's dialplan context: extensions, groups, queues, IVRs, DIDs. */
 export function renderDialplan(tenantId) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
@@ -409,6 +530,9 @@ export function renderDialplan(tenantId) {
   const dids = db.prepare('SELECT * FROM dids WHERE tenant_id=?').all(tenantId);
 
   const L = [`[tenant-${tenant.id}]  ; ${tenant.name}`, `; generated ${new Date().toISOString()}`, ''];
+
+  // First in the context, so nothing that follows can shadow it.
+  L.push(...renderEmergency(tenant));
 
   for (const e of exts) {
     const target = endpointId(tenant.slug, e.number);
@@ -464,6 +588,9 @@ export function renderDialplan(tenantId) {
       );
     }
   }
+
+  // The location table lives in its own context, after the tenant's own.
+  L.push(...renderEmergencyLocations(tenant, exts));
   return L.join('\n') + '\n';
 }
 

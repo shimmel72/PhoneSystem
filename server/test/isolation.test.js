@@ -594,6 +594,137 @@ describe('per-user subscriptions', () => {
   });
 });
 
+describe('emergency locations (E911)', () => {
+  // A dispatchable location belongs to a person: a number's billing address
+  // says nothing about where the human holding the handset is sitting.
+  const me = async (token) => (await api('/auth/me', { token })).body.user;
+  const colleague = async () => {
+    const self = await me(tokens.acmeUser);
+    return (await api('/users', { token: tokens.acme })).body.data.find((u) => u.id !== self.id);
+  };
+  const ADDRESS = { street: '1400 Carnegie Ave', unit: 'Suite 200', city: 'Cleveland', state: 'OH', postal_code: '44115' };
+
+  test('a user may register and correct their own location', async () => {
+    const self = await me(tokens.acmeUser);
+    const res = await api(`/e911/${self.id}`, { token: tokens.acmeUser, method: 'PUT', body: ADDRESS });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.dispatchable, true);
+    assert.match(res.body.data.formatted, /1400 Carnegie Ave, Suite 200, Cleveland, OH, 44115/);
+  });
+
+  test('a user cannot change a colleague’s location', async () => {
+    const other = await colleague();
+    const res = await api(`/e911/${other.id}`, { token: tokens.acmeUser, method: 'PUT', body: ADDRESS });
+    assert.equal(res.status, 403);
+  });
+
+  test('a user cannot read a colleague’s home address', async () => {
+    const other = await colleague();
+    assert.equal((await api(`/e911/${other.id}`, { token: tokens.acmeUser })).status, 403);
+
+    // Nor by way of the list, which a plain user may still call for their own.
+    const list = (await api('/e911', { token: tokens.acmeUser })).body.data;
+    const theirs = list.find((l) => l.user_id === other.id);
+    if (theirs) assert.equal(theirs.street, null, 'a colleague’s street must be withheld');
+  });
+
+  test('an administrator may register a location for anyone on the account', async () => {
+    const other = await colleague();
+    const res = await api(`/e911/${other.id}`, { token: tokens.acme, method: 'PUT', body: ADDRESS });
+    assert.equal(res.status, 200);
+  });
+
+  test('an incomplete address is refused', async () => {
+    const self = await me(tokens.acmeUser);
+    const res = await api(`/e911/${self.id}`, {
+      token: tokens.acmeUser,
+      method: 'PUT',
+      body: { street: '1400 Carnegie Ave' },
+    });
+    assert.equal(res.status, 422);
+  });
+
+  test('locations do not cross a tenant boundary', async () => {
+    const outsider = (await api('/users', { token: tokens.beacon })).body.data.find((u) => u.tenant_id);
+    // 404, not 403 -- the API never confirms which user ids exist elsewhere.
+    assert.equal((await api(`/e911/${outsider.id}`, { token: tokens.northwind })).status, 404);
+    assert.equal((await api(`/e911/${outsider.id}`, { token: tokens.acme })).status, 404);
+  });
+
+  test('changing an address drops it back to unverified', async () => {
+    const other = await colleague();
+    await api(`/e911/${other.id}`, {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { ...ADDRESS, status: 'verified' },
+    });
+    const moved = await api(`/e911/${other.id}`, {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { ...ADDRESS, street: '77 Euclid Ave' },
+    });
+    assert.equal(moved.body.data.location.status, 'unverified', 'a new address has not been validated');
+  });
+
+  test('a customer cannot mark their own address carrier-verified', async () => {
+    const self = await me(tokens.acmeUser);
+    const res = await api(`/e911/${self.id}`, {
+      token: tokens.acmeUser,
+      method: 'PUT',
+      body: { ...ADDRESS, street: '5 Superior Ave', status: 'verified' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.location.status, 'unverified');
+  });
+
+  test('coverage names every line that would send no location', async () => {
+    const cov = (await api('/e911/coverage', { token: tokens.acme })).body.data;
+    assert.ok(cov.total > 0);
+    assert.equal(cov.covered + cov.gaps.length, cov.total, 'every line is either covered or a gap');
+    // Shared handsets have no holder, so nobody owns keeping them current.
+    assert.ok(cov.gaps.some((g) => /unassigned line/.test(g.reason)));
+    assert.ok(cov.lines.every((l) => (l.dispatchable ? l.address && l.caller_name : !l.address)));
+  });
+
+  test('the dialplan dials 911 direct and attaches the caller’s location', async () => {
+    const self = await me(tokens.acmeUser);
+    await api(`/e911/${self.id}`, { token: tokens.acmeUser, method: 'PUT', body: ADDRESS });
+
+    const res = await fetch(`${BASE}/system/config/dialplan`, {
+      headers: { authorization: `Bearer ${tokens.acme}` },
+    });
+    const plan = await res.text();
+
+    // Kari's Law: reachable as 911, with no prefix required.
+    assert.match(plan, /^exten => 911,1,/m);
+    assert.match(plan, /^exten => 9911,1,Goto\(911,1\)/m, '9 first is accepted, just not required');
+    // RAY BAUM'S Act: a dispatchable location travels with the call.
+    assert.match(plan, /X-Dispatchable-Location/);
+    assert.match(plan, /\[e911-loc-\d+\]/);
+    assert.match(plan, /Set\(E911_ADDRESS=1400 Carnegie Ave, Suite 200/);
+    // A line with no registered location still connects, and says so.
+    assert.match(plan, /Set\(E911_ADDRESS=UNREGISTERED\)/);
+    // Emergency handling comes before the extension patterns that follow it.
+    assert.ok(plan.indexOf('exten => 911,1,') < plan.indexOf('exten => 1001,1,'));
+  });
+
+  test('registering a location is written to the audit log', async () => {
+    const self = await me(tokens.acmeUser);
+    await api(`/e911/${self.id}`, {
+      token: tokens.acmeUser,
+      method: 'PUT',
+      body: { ...ADDRESS, street: '200 Public Sq' },
+    });
+    const log = (await api('/system/audit', { token: tokens.acme })).body.data;
+    const entry = log.find((a) => a.action === 'e911.registered');
+    assert.ok(entry, 'an address change must be recorded');
+    // The previous address is kept: after an incident the question is what
+    // the system held at the time of the call.
+    assert.match(entry.detail, /"from"/);
+    assert.match(entry.detail, /200 Public Sq/);
+  });
+});
+
 describe('reseller earning models', () => {
   // Each reseller picks how they get paid; the number on their dashboard has
   // to be the one their own agreement produces, not a single hard-coded rule.

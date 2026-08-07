@@ -35,8 +35,8 @@ if (existing && !FORCE) {
 if (FORCE) {
   const tables = [
     'audit_log', 'payments', 'payment_methods', 'invoice_items', 'invoices', 'cdrs',
-    'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'dids', 'extensions',
-    'trunks', 'users', 'tenants', 'plans', 'resellers', 'reseller_plans',
+    'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'dids', 'e911_locations',
+    'extensions', 'trunks', 'users', 'tenants', 'plans', 'resellers', 'reseller_plans',
   ];
   db.exec('PRAGMA foreign_keys = OFF');
   for (const t of tables) db.exec(`DELETE FROM ${t}; DELETE FROM sqlite_sequence WHERE name='${t}';`);
@@ -199,21 +199,25 @@ trunkStmt.run('reseller', resellers[1].id, 'Beacon Direct SIP', 'Level3', 'sbc.b
 
 const tenantStmt = insert(
   `INSERT INTO tenants (reseller_id, plan_id, name, slug, sip_domain, billing_email, phone,
-                        address, timezone, status, max_channels)
-   VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+                        address, timezone, status, max_channels, emergency_notify)
+   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
 );
 
 // `arrears` decides whether last month's invoice is still owed, so the demo
 // tells the same story every run instead of depending on the calendar.
+// `site` is the registered street address of the main office. Most people are
+// put there; a few are deliberately left without a location, because an
+// account where every last seat is registered is not what the E911 screens
+// have to cope with in practice.
 const TENANTS = [
-  { r: 0, plan: plans.business,    name: 'Acme Manufacturing',    slug: 'acme',      exts: 24, city: 'Cleveland, OH',  status: 'active',    arrears: true  },
-  { r: 0, plan: plans.northwindPro,name: 'Sunrise Dental Group',  slug: 'sunrise',   exts: 12, city: 'Columbus, OH',   status: 'active',    arrears: false },
-  { r: 0, plan: plans.starter,     name: 'Vertex Legal LLP',      slug: 'vertex',    exts: 6,  city: 'Toledo, OH',     status: 'active',    arrears: false },
-  { r: 0, plan: plans.enterprise,  name: 'Lakeshore Logistics',   slug: 'lakeshore', exts: 48, city: 'Detroit, MI',    status: 'active',    arrears: false },
-  { r: 1, plan: plans.business,    name: 'Copper Ridge Realty',   slug: 'copper',    exts: 15, city: 'Austin, TX',     status: 'active',    arrears: false },
-  { r: 1, plan: plans.starter,     name: 'Bluebird Cafe Group',   slug: 'bluebird',  exts: 8,  city: 'Nashville, TN',  status: 'trial',     arrears: true  },
-  { r: 1, plan: plans.business,    name: 'Fairview Property Mgmt',slug: 'fairview',  exts: 10, city: 'Dallas, TX',     status: 'suspended', arrears: true  },
-  { r: 2, plan: plans.enterprise,  name: 'Orion Health Partners', slug: 'orion',     exts: 36, city: 'Boston, MA',     status: 'active',    arrears: false },
+  { r: 0, plan: plans.business,    name: 'Acme Manufacturing',    slug: 'acme',      exts: 24, city: 'Cleveland, OH',  status: 'active',    arrears: true,  site: { street: '1400 Carnegie Ave', city: 'Cleveland',  state: 'OH', zip: '44115' } },
+  { r: 0, plan: plans.northwindPro,name: 'Sunrise Dental Group',  slug: 'sunrise',   exts: 12, city: 'Columbus, OH',   status: 'active',    arrears: false, site: { street: '88 E Broad St',     city: 'Columbus',   state: 'OH', zip: '43215' } },
+  { r: 0, plan: plans.starter,     name: 'Vertex Legal LLP',      slug: 'vertex',    exts: 6,  city: 'Toledo, OH',     status: 'active',    arrears: false, site: { street: '405 Madison Ave',   city: 'Toledo',     state: 'OH', zip: '43604' } },
+  { r: 0, plan: plans.enterprise,  name: 'Lakeshore Logistics',   slug: 'lakeshore', exts: 48, city: 'Detroit, MI',    status: 'active',    arrears: false, site: { street: '2000 Woodward Ave', city: 'Detroit',    state: 'MI', zip: '48226' } },
+  { r: 1, plan: plans.business,    name: 'Copper Ridge Realty',   slug: 'copper',    exts: 15, city: 'Austin, TX',     status: 'active',    arrears: false, site: { street: '600 Congress Ave',  city: 'Austin',     state: 'TX', zip: '78701' } },
+  { r: 1, plan: plans.starter,     name: 'Bluebird Cafe Group',   slug: 'bluebird',  exts: 8,  city: 'Nashville, TN',  status: 'trial',     arrears: true,  site: { street: '209 10th Ave S',    city: 'Nashville',  state: 'TN', zip: '37203' } },
+  { r: 1, plan: plans.business,    name: 'Fairview Property Mgmt',slug: 'fairview',  exts: 10, city: 'Dallas, TX',     status: 'suspended', arrears: true,  site: { street: '1717 Main St',      city: 'Dallas',     state: 'TX', zip: '75201' } },
+  { r: 2, plan: plans.enterprise,  name: 'Orion Health Partners', slug: 'orion',     exts: 36, city: 'Boston, MA',     status: 'active',    arrears: false, site: { street: '800 Boylston St',   city: 'Boston',     state: 'MA', zip: '02199' } },
 ];
 
 const userStmt = insert(
@@ -256,6 +260,9 @@ for (const t of TENANTS) {
     'America/New_York',
     t.status,
     Math.max(10, Math.ceil(t.exts / 2)),
+    // Kari's Law on-site alert. Bluebird is left without one on purpose, so
+    // the compliance panel has a real warning to show.
+    t.slug === 'bluebird' ? '' : `frontdesk@${t.slug}.example`,
   ).lastInsertRowid;
 
   // --- extensions
@@ -337,11 +344,27 @@ for (const t of TENANTS) {
   // lines (lobby, conference room) that no single person is responsible for.
   const assign = db.prepare('UPDATE extensions SET user_id = ? WHERE id = ?');
 
+  // E911: where each person physically sits. Most are at the registered main
+  // office; a couple are deliberately left unregistered, and one works from
+  // home, because that is the case the whole per-user model exists for.
+  const e911Stmt = insert(
+    `INSERT INTO e911_locations (tenant_id, user_id, caller_name, company_name, street, unit,
+                                 city, state, postal_code, country, status, verified_at)
+     VALUES (?,?,?,?,?,?,?,?,?, 'US', ?, ?)`,
+  );
+  const registerAt = (userId, personName, where, status = 'verified') =>
+    e911Stmt.run(
+      tenantId, userId, `${t.name} - ${personName}`, t.name,
+      where.street, where.unit ?? '', where.city, where.state, where.zip,
+      status, status === 'verified' ? new Date().toISOString() : null,
+    );
+
   const adminId = userStmt.run(
     `admin@${t.slug}.demo.com`, `${extensions[0].name}`, hash, 'customer_admin',
     reseller.id, tenantId, t.plan, 'active', `-${between(0, 5)} hours`,
   ).lastInsertRowid;
   assign.run(adminId, extensions[0].id);
+  registerAt(adminId, extensions[0].name, { ...t.site, unit: 'Suite 200' });
 
   const staffId = userStmt.run(
     `user@${t.slug}.demo.com`, `${extensions[1]?.name ?? 'Staff User'}`, hash, 'customer_user',
@@ -352,6 +375,18 @@ for (const t of TENANTS) {
   // A second line for the same person -- a desk phone and a softphone are two
   // extensions, one user. The Users page should show both.
   if (extensions[2]) assign.run(staffId, extensions[2].id);
+
+  // This one works from home. Their softphone travels, so their registered
+  // location is their house, not the office -- which is exactly why the
+  // address hangs off the person rather than off the building or the number.
+  registerAt(
+    staffId,
+    extensions[1]?.name ?? 'Staff User',
+    { street: `${between(100, 4800)} ${pick(['Maple', 'Cedar', 'Ridgeway', 'Linden', 'Ashford'])} ${pick(['St', 'Ave', 'Ln'])}`,
+      unit: rnd() < 0.4 ? `Apt ${between(2, 40)}` : '',
+      city: t.site.city, state: t.site.state, zip: t.site.zip },
+    'verified',
+  );
 
   // A few more colleagues, so the directory is not just two rows. Most are on
   // the account's default plan; a couple sit on Starter, because a mixed bill
@@ -365,6 +400,13 @@ for (const t of TENANTS) {
       rnd() < 0.1 ? 'disabled' : 'active', `-${between(1, 200)} hours`,
     ).lastInsertRowid;
     assign.run(id, person.id);
+
+    // Not everyone: roughly one in five is left unregistered, and one address
+    // is left waiting on carrier validation. A demo where every seat is
+    // covered would never show the screen that matters.
+    const roll = rnd();
+    if (roll < 0.2) continue;
+    registerAt(id, person.name, { ...t.site, unit: `Floor ${between(1, 4)}` }, roll < 0.3 ? 'unverified' : 'verified');
   }
 
   // Caller ID follows the holder, so an assigned line shows the name of the

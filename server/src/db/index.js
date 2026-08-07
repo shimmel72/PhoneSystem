@@ -32,6 +32,8 @@ const ADDED_COLUMNS = [
   ['plans', 'wholesale_price_cents', 'INTEGER NOT NULL DEFAULT 0'],
   // Which earning model the reseller is on.
   ['resellers', 'reseller_plan_id', 'INTEGER REFERENCES reseller_plans(id) ON DELETE SET NULL'],
+  // Kari's Law: who on site is told when someone dials 911.
+  ['tenants', 'emergency_notify', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**

@@ -160,6 +160,44 @@ Two details that matter:
 - Cross-tenant reads return **404, not 403**, so the API never confirms which
   tenant ids exist.
 
+### Emergency calling (E911)
+
+**A dispatchable location belongs to a person, not to a phone number.** A
+number's billing address says nothing about where the human holding the
+handset is sitting, and a softphone moves with its owner. So each user has a
+registered location — company name, their name, and the full street address
+including the floor, suite or room needed to find them inside the building.
+
+Two US rules shape this:
+
+- **Kari's Law** (47 CFR 9.16) — 911 must be reachable by dialling 911, with
+  no prefix, and someone on site must be alerted when it happens. The
+  generated dialplan puts `exten => 911` first in the context so nothing can
+  shadow it, accepts `9911` as well (what the law forbids is *requiring* the
+  prefix), and calls the notification hook when the account has a 911 alert
+  recipient set.
+- **RAY BAUM'S Act §506** (47 CFR 9.8) — what reaches the PSAP must be a
+  validated street address plus enough detail to locate the caller. The
+  location is compiled into a per-caller lookup context, so the address that
+  travels with a 911 call is the one registered for whoever dialled it.
+
+A line whose holder has no registered location **still connects** — refusing
+to place a 911 call would be far worse — but it is tagged `UNREGISTERED` so
+the gap is visible to the carrier and in the logs rather than passing
+silently. `/e911/coverage` lists every line that would send nothing.
+
+Unlike plans or extension assignment, **a plain user may change their own
+location**: they are the one who moves, and making them file a ticket to
+correct the address an ambulance is sent to would be the less safe design.
+They cannot read a colleague's — a home address is not the office's business.
+Every change is audited with the previous address, because the question asked
+after an incident is what the system held at the time of the call.
+
+> Registering an address with the upstream carrier's ALI/NG911 database is a
+> separate step this software does not perform. It records the location,
+> supplies it to the switch, and shows you the gaps — it cannot make anyone
+> compliant on its own.
+
 ### Billing
 
 **A plan belongs to a person, not to an account.** Each user holds one
@@ -207,12 +245,14 @@ npm test
 npm run doctor       # toolchain: node, npm, python, native ABI
 ```
 
-52 tests run against the real HTTP surface with a throwaway database. They
+63 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
-a customer), each reseller earning model, the shared numbering space,
-idempotent invoicing, double payment, and the generated Asterisk config.
+a customer), each reseller earning model, emergency locations (911 dials
+direct, the caller's own address travels with the call, and a colleague's
+home address stays private), the shared numbering space, idempotent
+invoicing, double payment, and the generated Asterisk config.
 
 ---
 
@@ -237,6 +277,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Resellers | `GET/POST/PATCH/DELETE /resellers` |
 | Accounts | `GET/POST/PATCH/DELETE /tenants` |
 | PBX | `/extensions`, `/dids`, `/routing/{ring-groups,queues,ivrs}` |
+| Emergency | `GET/PUT/DELETE /e911/:userId`, `GET /e911`, `GET /e911/coverage` |
 | Calls | `/cdrs`, `/cdrs/summary`, `/cdrs/timeseries`, `/cdrs/top-extensions` |
 | Billing | `/billing/{plans,reseller-plans,reseller-earnings,invoices,usage,payment-methods,payments}` |
 | Carrier | `/platform/{trunks,rate-decks}` |

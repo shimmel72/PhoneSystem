@@ -1,8 +1,9 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, qs } from '../lib/api';
 import { useAuth, ROLE_LABEL, type Role } from '../lib/auth';
-import { useTenant } from '../lib/tenant';
+import { useTenant, useTenantScope } from '../lib/tenant';
 import { del, patch, post, useAction } from '../lib/hooks';
 import { money, relative } from '../lib/format';
 import {
@@ -41,12 +42,27 @@ const RANK: Record<string, number> = { customer_user: 1, customer_admin: 2, rese
 
 export function Users() {
   const { user, isSuper, isCustomer, canEdit } = useAuth();
-  const { tenants } = useTenant();
+  const { tenants, current } = useTenant();
   const [editing, setEditing] = useState<PortalUser | null>(null);
   const [creating, setCreating] = useState(false);
   const [resetting, setResetting] = useState<PortalUser | null>(null);
 
-  const { data: users = [], isLoading } = useQuery({ queryKey: ['users'], queryFn: () => api<PortalUser[]>('/users') });
+  // Scoped to the account being viewed, like every other tenant page. Without
+  // this an admin saw every login they administer at once -- the whole book
+  // for a reseller, the whole platform for the operator.
+  const { params, ready } = useTenantScope();
+  const { data: users = [], isLoading } = useQuery({
+    queryKey: ['users', params],
+    queryFn: () => api<PortalUser[]>(`/users${qs(params)}`),
+    enabled: ready,
+  });
+  const { data: e911 = [] } = useQuery({
+    queryKey: ['e911', params],
+    queryFn: () => api<{ user_id: number; dispatchable: boolean; status: string | null; formatted: string }[]>(
+      `/e911${qs(params)}`,
+    ),
+    enabled: ready,
+  });
 
   const remove = useAction({
     request: (u: PortalUser) => del(`/users/${u.id}`),
@@ -115,6 +131,35 @@ export function Users() {
     ...(!isCustomer
       ? [{ key: 'scope', header: 'Scope', render: (u: PortalUser) => <span className="text-xs">{u.tenant_name ?? u.reseller_name ?? 'Platform'}</span> } as Column<PortalUser>]
       : []),
+    {
+      key: 'e911',
+      header: 'E911',
+      // Surfaced next to the person because that is who has to be located,
+      // and because "nobody registered an address" is invisible until an
+      // emergency call is placed.
+      render: (u) => {
+        if (!u.tenant_id) return <span className="text-xs text-slate-400 dark:text-neutral-500">n/a</span>;
+        const loc = e911.find((l) => l.user_id === u.id);
+        if (loc?.dispatchable) {
+          return (
+            <Link to="/emergency" title={loc.formatted || 'Registered'}>
+              <Badge tone={loc.status === 'verified' ? 'good' : 'warning'}>
+                <StatusDot tone={loc.status === 'verified' ? 'good' : 'warning'} />
+                {loc.status === 'verified' ? 'registered' : 'unverified'}
+              </Badge>
+            </Link>
+          );
+        }
+        return (
+          <Link to="/emergency" title="No dispatchable location — a 911 call would carry no address">
+            <Badge tone="critical">
+              <StatusDot tone="critical" />
+              no location
+            </Badge>
+          </Link>
+        );
+      },
+    },
     {
       key: 'status', header: 'Status',
       render: (u) => (

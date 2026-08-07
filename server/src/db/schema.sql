@@ -90,6 +90,9 @@ CREATE TABLE IF NOT EXISTS tenants (
   address         TEXT    NOT NULL DEFAULT '',
   timezone        TEXT    NOT NULL DEFAULT 'America/New_York',
   status          TEXT    NOT NULL DEFAULT 'active',  -- active | suspended | trial
+  -- Kari's Law: dialling 911 must also alert someone on site. Email address
+  -- or internal extension that gets told a 911 call was placed, and by whom.
+  emergency_notify TEXT   NOT NULL DEFAULT '',
   max_channels    INTEGER NOT NULL DEFAULT 20,
   balance_cents   INTEGER NOT NULL DEFAULT 0,         -- negative => owes money
   created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
@@ -147,6 +150,45 @@ CREATE INDEX IF NOT EXISTS idx_ext_tenant ON extensions(tenant_id);
 -- idx_ext_user (and idx_users_plan) are created in migrate() instead: on a
 -- database predating those columns, this file runs before the ALTER that
 -- adds them.
+
+-- ------------------------------------------------------- E911 locations
+-- Where a person physically is, so an emergency call can be dispatched to
+-- them. This is a per-person record on purpose: a number's billing address
+-- says nothing about where the human holding the handset is sitting, and
+-- since RAY BAUM'S Act s.506 what has to reach the PSAP is a *dispatchable
+-- location* -- a validated street address plus enough detail (floor, suite,
+-- room) to actually find the caller in the building.
+--
+-- Non-fixed devices (a softphone on a laptop) move, so the person who holds
+-- the line may update their own record. Every change is written to the audit
+-- log, since "who changed this address and when" is the question asked after
+-- an incident.
+--
+-- What reaches the PSAP is caller_name + the address below. caller_name
+-- defaults to "Company - Person" so a dispatcher hears the organisation and
+-- the individual, and can be overridden where a site trades under another
+-- name.
+CREATE TABLE IF NOT EXISTS e911_locations (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id    INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id      INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+  caller_name  TEXT    NOT NULL DEFAULT '',
+  company_name TEXT    NOT NULL DEFAULT '',
+  street       TEXT    NOT NULL DEFAULT '',   -- house number and street
+  unit         TEXT    NOT NULL DEFAULT '',   -- floor / suite / room: the dispatchable part
+  city         TEXT    NOT NULL DEFAULT '',
+  state        TEXT    NOT NULL DEFAULT '',
+  postal_code  TEXT    NOT NULL DEFAULT '',
+  country      TEXT    NOT NULL DEFAULT 'US',
+  -- unverified until the carrier's address validation accepts it; a rejected
+  -- address must not be treated as usable
+  status       TEXT    NOT NULL DEFAULT 'unverified', -- unverified|verified|rejected
+  notes        TEXT    NOT NULL DEFAULT '',
+  verified_at  TEXT,
+  updated_at   TEXT    NOT NULL DEFAULT (datetime('now')),
+  created_at   TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_e911_tenant ON e911_locations(tenant_id);
 
 -- --------------------------------------------------------------------- DIDs
 -- A number lives in a reseller's inventory; tenant_id NULL = unassigned.
