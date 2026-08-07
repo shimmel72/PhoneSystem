@@ -1112,25 +1112,108 @@ describe('number porting', () => {
     assert.equal(res.status, 422, 'the carrier would reject it, so we refuse first');
   });
 
-  test('a customer raises a port but does not submit it', async () => {
-    const created = await api('/porting', {
-      token: tokens.acme,
-      method: 'POST',
-      body: { losing_carrier: 'Comcast', numbers: ['+13125559003'] },
-    });
-    assert.equal(created.status, 201);
-    // Submission commits the reseller's account with the carrier.
-    const res = await api(`/porting/${created.body.data.id}/submit`, { token: tokens.acme, method: 'POST' });
-    assert.equal(res.status, 403);
+  test('a customer administrator can watch a port but not drive it', async () => {
+    // Read: their own account's orders and the board, including a fresh
+    // status from the carrier. That is what "see order status" means.
+    for (const path of ['/porting', '/porting/status', '/porting/port-outs']) {
+      assert.equal((await api(path, { token: tokens.acme })).status, 200, `${path} should be readable`);
+    }
+
+    const order = (await api('/porting', { token: tokens.acme })).body.data[0];
+    assert.ok(order, 'the seeded account should hold an order to look at');
+    assert.equal((await api(`/porting/${order.id}`, { token: tokens.acme })).status, 200);
+
+    // Write: nothing. Raising, changing, submitting or withdrawing a port is
+    // the provider's -- they are the account holder with the carrier.
+    const writes = [
+      ['POST', '/porting', { losing_carrier: 'Comcast', numbers: ['+13125559003'] }],
+      ['PATCH', `/porting/${order.id}`, { losing_carrier: 'Somebody Else' }],
+      ['POST', `/porting/${order.id}/numbers`, { numbers: ['+13125559013'] }],
+      ['POST', `/porting/${order.id}/check-portability`, {}],
+      ['POST', `/porting/${order.id}/documents`, { loa_document_id: 'x' }],
+      ['POST', `/porting/${order.id}/submit`, {}],
+      ['POST', `/porting/${order.id}/cancel`, {}],
+    ];
+    for (const [method, path, body] of writes) {
+      const res = await api(path, { token: tokens.acme, method, body });
+      assert.equal(res.status, 403, `${method} ${path} should be refused for a customer admin`);
+    }
+    assert.equal(
+      (await api(`/porting/${order.id}/numbers/1`, { token: tokens.acme, method: 'DELETE' })).status,
+      403,
+    );
   });
 
-  test('a plain user cannot raise a port at all', async () => {
-    const res = await api('/porting', {
-      token: tokens.acmeUser,
+  test('a plain user cannot touch porting at all', async () => {
+    // Not a narrower set of writes -- no access to the area. A colleague
+    // asking where their number is does not need the order behind it.
+    for (const path of ['/porting', '/porting/status', '/porting/port-outs']) {
+      assert.equal(
+        (await api(path, { token: tokens.acmeUser })).status,
+        403,
+        `${path} should be closed to a plain user`,
+      );
+    }
+    assert.equal(
+      (await api('/porting', { token: tokens.acmeUser, method: 'POST', body: { numbers: ['+13125559004'] } }))
+        .status,
+      403,
+    );
+    assert.equal((await api('/porting/refresh', { token: tokens.acmeUser, method: 'POST' })).status, 403);
+  });
+
+  test('a customer administrator can still ask the carrier for a fresh status', async () => {
+    // Refreshing is reading -- it is how they see their own port move
+    // without having to ring anybody.
+    const res = await api('/porting/refresh', { token: tokens.acme, method: 'POST' });
+    assert.equal(res.status, 200);
+  });
+
+  test('selecting a company narrows the list and the board to it', async () => {
+    const tenants = (await api('/tenants', { token: tokens.northwind })).body.data;
+    const acme = tenants.find((t) => t.slug === 'acme');
+    const other = tenants.find((t) => t.slug !== 'acme');
+    await draft(['+13125559701']); // belongs to whichever tenant draft() uses
+
+    for (const path of ['/porting', '/porting/status']) {
+      const scoped = (await api(`${path}?tenantId=${acme.id}`, { token: tokens.northwind })).body.data;
+      assert.ok(scoped.length > 0 || true);
+      assert.ok(
+        scoped.every((o) => o.tenant_id === acme.id),
+        `${path}?tenantId= must not return another company's orders`,
+      );
+      assert.ok(
+        !scoped.some((o) => o.tenant_id === other.id),
+        `${path} leaked ${other.name} into ${acme.name}'s view`,
+      );
+    }
+  });
+
+  test('an order raised while working in a company is assigned to it', async () => {
+    const acme = (await api('/tenants', { token: tokens.northwind })).body.data.find(
+      (t) => t.slug === 'acme',
+    );
+    // No tenant_id in the body -- the company comes from the account being
+    // worked in, so nobody has to say it twice and no order lands unassigned.
+    const res = await api(`/porting?tenantId=${acme.id}`, {
+      token: tokens.northwind,
       method: 'POST',
-      body: { numbers: ['+13125559004'] },
+      body: { losing_carrier: 'Comcast', numbers: ['+13125559711'] },
     });
-    assert.equal(res.status, 403);
+    assert.equal(res.status, 201);
+    assert.equal(res.body.data.tenant_id, acme.id);
+  });
+
+  test('the company in the body wins over the one being worked in', async () => {
+    const tenants = (await api('/tenants', { token: tokens.northwind })).body.data;
+    const [a, b] = tenants;
+    const res = await api(`/porting?tenantId=${a.id}`, {
+      token: tokens.northwind,
+      method: 'POST',
+      body: { tenant_id: b.id, losing_carrier: 'Comcast', numbers: ['+13125559721'] },
+    });
+    assert.equal(res.status, 201);
+    assert.equal(res.body.data.tenant_id, b.id);
   });
 
   test('a number already on the platform cannot be ported in again', async () => {

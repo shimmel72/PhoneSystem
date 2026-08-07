@@ -166,13 +166,20 @@ export function Numbers() {
                 is followed over days, not read once -- and the status board
                 is a thing people leave open while they wait.
                 Raising an order and waiting on one are different jobs, so
-                they are two buttons rather than one screen doing both. */}
-            <Button as="a" href="/porting/status" target="_blank" rel="noopener noreferrer">
-              Port status
-            </Button>
-            <Button as="a" href="/porting" target="_blank" rel="noopener noreferrer">
-              Port a number in
-            </Button>
+                they are two buttons rather than one screen doing both.
+                A plain user gets neither: porting is not self-service. */}
+            {canEdit && (
+              <Button as="a" href="/porting/status" target="_blank" rel="noopener noreferrer">
+                Port status
+              </Button>
+            )}
+            {/* Only the provider raises an order -- they are the account
+                holder with the carrier. */}
+            {!isCustomer && (
+              <Button as="a" href="/porting" target="_blank" rel="noopener noreferrer">
+                Port a number in
+              </Button>
+            )}
             {!isCustomer && (
               <Button variant="primary" onClick={() => setAdding(true)}>
                 Add numbers

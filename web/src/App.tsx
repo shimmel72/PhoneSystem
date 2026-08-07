@@ -47,6 +47,7 @@ export function App() {
   }
 
   const isAdmin = user.role === 'super_admin' || user.role === 'reseller_admin';
+  const canEdit = user.role !== 'customer_user';
 
   return (
     <Routes>
@@ -62,9 +63,15 @@ export function App() {
         <Route path="users" element={<Users />} />
         <Route path="emergency" element={<Emergency />} />
         {/* Both reached from Phone numbers, each in its own tab: /porting to
-            raise and manage an order, /porting/status to watch one. */}
-        <Route path="porting" element={<Porting />} />
-        <Route path="porting/status" element={<PortStatus />} />
+            raise and manage an order, /porting/status to watch one.
+            Porting is not self-service — a plain user gets neither, and a
+            customer administrator watches rather than drives, so /porting
+            sends them to the board instead of a form they cannot submit.
+            The API enforces this too. */}
+        {canEdit && <Route path="porting/status" element={<PortStatus />} />}
+        {canEdit && (
+          <Route path="porting" element={isAdmin ? <Porting /> : <Navigate to="/porting/status" replace />} />
+        )}
         <Route path="devices" element={<Devices />} />
         <Route path="audit" element={<AuditLog />} />
         <Route path="settings" element={<Settings />} />

@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { useTenant, useTenantScope } from '../lib/tenant';
 import { post, useAction } from '../lib/hooks';
 import { date, phone, relative } from '../lib/format';
 import { StatTile } from '../components/charts';
@@ -84,20 +85,32 @@ const daysUntil = (iso: string | null) => {
  * to and how old that answer is.
  */
 export function PortStatus() {
-  const { isCustomer } = useAuth();
+  const { isCustomer, isSuper } = useAuth();
+  const { current, switchable } = useTenant();
+  const { params, ready } = useTenantScope();
   const [search, setSearch] = useState('');
+  const [scopeAll, setScopeAll] = useState(false);
   const number = useDebounced(search, 300);
 
+  // The selected company narrows the board, the same way it narrows every
+  // other screen -- looking at Acme and being shown everyone else's ports is
+  // not what picking a customer means. The escape hatch is explicit.
+  const scope = scopeAll ? {} : params;
+  const query = { ...scope, number };
+
   const { data: orders = [], isLoading, refetch } = useQuery({
-    queryKey: ['port-status', number],
-    queryFn: () => api<PortStatusOrder[]>(`/porting/status${qs({ number })}`),
+    queryKey: ['port-status', query],
+    queryFn: () => api<PortStatusOrder[]>(`/porting/status${qs(query)}`),
+    enabled: ready,
     // Opened in its own tab and left there, so it keeps itself current
     // rather than showing yesterday's answer to somebody who walked away.
     refetchInterval: 60_000,
   });
 
   const refresh = useAction({
-    request: () => post('/porting/refresh'),
+    // Scoped the same way the board is, so "check with carrier" asks about
+    // what is on screen rather than quietly polling every other customer.
+    request: () => post(`/porting/refresh${qs(scope)}`),
     invalidate: [['port-status'], ['porting']],
     success: (d: any) =>
       d.changed.length
@@ -124,13 +137,26 @@ export function PortStatus() {
         subtitle={
           isCustomer
             ? 'Where each number you are moving has got to'
-            : 'Every port in flight across the accounts you can see'
+            : scopeAll || !current
+              ? 'Every port in flight across the accounts you can see'
+              : `Ports for ${current.name}`
         }
         actions={
           <>
-            <Button as="a" href="/porting" target="_blank" rel="noopener noreferrer">
-              Manage orders
-            </Button>
+            {switchable && (
+              <Button onClick={() => setScopeAll((s) => !s)}>
+                {scopeAll
+                  ? `Show ${current?.name ?? 'selected customer'} only`
+                  : isSuper
+                    ? 'Show all accounts'
+                    : 'Show all my customers'}
+              </Button>
+            )}
+            {!isCustomer && (
+              <Button as="a" href="/porting" target="_blank" rel="noopener noreferrer">
+                Manage orders
+              </Button>
+            )}
             <Button variant="primary" disabled={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
               {refresh.isPending ? 'Asking the carrier...' : 'Check with carrier'}
             </Button>
@@ -216,7 +242,8 @@ export function PortStatus() {
             }
           />
         </Card>
-      ) : isCustomer ? (
+      ) : isCustomer || (!scopeAll && current) ? (
+        // One company's board needs no company headings.
         <div className="space-y-4">
           {orders.map((o) => (
             <OrderCard key={o.id} order={o} />

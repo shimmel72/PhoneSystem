@@ -3,7 +3,6 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
-import { requireCustomerAdmin } from './extensions.js';
 import {
   porting, applyStatus, recordEvent, missingForSubmission, isFinal,
 } from '../services/porting.js';
@@ -13,11 +12,46 @@ export const router = Router();
 /**
  * Porting numbers in from another carrier.
  *
- * A customer can raise and track an order for their own account -- they are
- * the ones who know their account number with the losing carrier -- but only
- * the reseller or the platform submits it, because submission is a
- * commitment made to a third party on the reseller's account.
+ * Who may do what, and why:
+ *
+ *   customer_user   nothing. Porting is not a self-service feature -- it
+ *                   commits an account to a change of carrier, and a call
+ *                   from a colleague asking where their number is does not
+ *                   need the order behind it.
+ *   customer_admin  read only. They watch their own account's ports and can
+ *                   ask the carrier for a fresh status; they do not raise,
+ *                   change or cancel one.
+ *   reseller/super  everything. Submitting a port is a commitment made to a
+ *                   third party on the reseller's account, under their
+ *                   carrier relationship -- so the reseller owns the order.
+ *
+ * That is a deliberate narrowing: a customer used to be able to raise their
+ * own order because they are the ones who know their account number with the
+ * losing carrier. In practice the reseller files it either way, and an order
+ * half-filled by somebody who then cannot submit it is worse than one the
+ * reseller owns from the start.
  */
+
+/** Porting is not visible to a plain user at all. */
+router.use((req, _res, next) => {
+  if (req.user.role === 'customer_user') {
+    return next(new HttpError(403, 'Porting is handled by your account administrator'));
+  }
+  next();
+});
+
+/**
+ * Guards everything that raises, changes, submits or withdraws an order.
+ * Reading is open to a customer administrator; driving the order is not.
+ */
+function requirePortingOperator(req) {
+  if (req.scope.isCustomer) {
+    throw new HttpError(
+      403,
+      'Number porting is handled by your provider -- contact them to raise or change an order',
+    );
+  }
+}
 
 router.get(
   '/',
@@ -143,14 +177,23 @@ router.post(
   '/refresh',
   wrap(async (req, res) => {
     const { where, params } = visibleOrders(req);
+    // Narrowed to one company when the caller is working in one, so this
+    // asks about what they are looking at rather than quietly polling the
+    // carrier for every other customer's orders as well.
+    const scoped = [];
+    if (req.query.tenantId) {
+      req.scope.assertTenant(req.query.tenantId);
+      scoped.push(Number(req.query.tenantId));
+    }
     const orders = db
       .prepare(
         `SELECT * FROM port_orders p
           WHERE ${where} AND p.status NOT IN ('completed','cancelled','rejected')
                          AND p.provider_order_id <> ''
+                         ${scoped.length ? 'AND p.tenant_id = ?' : ''}
           ORDER BY p.created_at LIMIT 50`,
       )
-      .all(...params);
+      .all(...params, ...scoped);
 
     const provider = porting();
     const markChecked = db.prepare(`UPDATE port_orders SET last_checked_at = datetime('now') WHERE id = ?`);
@@ -256,10 +299,13 @@ router.post(
   '/',
   wrap(async (req, res) => {
     const body = parse(orderSchema, req.body ?? {});
-    if (req.scope.isCustomer) requireCustomerAdmin(req);
+    requirePortingOperator(req);
 
-    // A customer only ever ports into their own account.
-    const tenantId = req.scope.isCustomer ? req.scope.tenantId : (body.tenant_id ?? null);
+    // The company this port is for. Taken from the body, and otherwise from
+    // the account the operator is currently working in -- raising an order
+    // while looking at one customer means it is for that customer, and having
+    // to say so a second time is how orders end up assigned to nobody.
+    const tenantId = body.tenant_id ?? (req.query.tenantId ? Number(req.query.tenantId) : null);
     let resellerId = req.scope.resellerId ?? null;
     if (tenantId) {
       const tenant = req.scope.assertTenant(tenantId);
@@ -316,7 +362,7 @@ router.patch(
   '/:id',
   wrap(async (req, res) => {
     const order = loadOrder(req);
-    if (req.scope.isCustomer) requireCustomerAdmin(req);
+    requirePortingOperator(req);
     // Once it is with the carrier, changing the details underneath it would
     // put the record here out of step with the order they are working.
     if (order.status !== 'draft') {
@@ -350,7 +396,7 @@ router.post(
   '/:id/numbers',
   wrap(async (req, res) => {
     const order = loadOrder(req);
-    if (req.scope.isCustomer) requireCustomerAdmin(req);
+    requirePortingOperator(req);
     if (order.status !== 'draft') throw new HttpError(409, 'Numbers can only be changed while the order is a draft');
     const { numbers } = parse(
       z.object({ numbers: z.array(z.string().regex(E164, 'Enter numbers in E.164 form')).min(1) }),
@@ -395,7 +441,7 @@ router.delete(
   '/:id/numbers/:numberId',
   wrap(async (req, res) => {
     const order = loadOrder(req);
-    if (req.scope.isCustomer) requireCustomerAdmin(req);
+    requirePortingOperator(req);
     if (order.status !== 'draft') throw new HttpError(409, 'Numbers can only be changed while the order is a draft');
     db.prepare('DELETE FROM port_numbers WHERE id = ? AND order_id = ?').run(
       Number(req.params.numberId),
@@ -415,6 +461,9 @@ router.post(
   '/:id/check-portability',
   wrap(async (req, res) => {
     const order = loadOrder(req);
+    // Writes portability back onto the numbers and spends a carrier call to
+    // do it, so it belongs with the rest of building the order.
+    requirePortingOperator(req);
     const numbers = db.prepare('SELECT * FROM port_numbers WHERE order_id = ?').all(order.id);
     if (!numbers.length) throw new HttpError(400, 'Add some numbers first');
 
@@ -467,7 +516,7 @@ router.post(
   '/:id/documents',
   wrap(async (req, res) => {
     const order = loadOrder(req);
-    if (req.scope.isCustomer) requireCustomerAdmin(req);
+    requirePortingOperator(req);
     const body = parse(
       z.object({
         loa_document_id: z.string().optional(),
@@ -497,9 +546,7 @@ router.post(
   '/:id/submit',
   wrap(async (req, res) => {
     const order = loadOrder(req);
-    if (req.scope.isCustomer) {
-      throw new HttpError(403, 'Your provider submits the port -- they are the account holder with the carrier');
-    }
+    requirePortingOperator(req);
     const numbers = db.prepare('SELECT * FROM port_numbers WHERE order_id = ?').all(order.id);
 
     const result = await porting().submit(order, numbers);
@@ -562,7 +609,7 @@ router.post(
   '/:id/cancel',
   wrap(async (req, res) => {
     const order = loadOrder(req);
-    if (req.scope.isCustomer) requireCustomerAdmin(req);
+    requirePortingOperator(req);
     const { reason } = parse(z.object({ reason: z.string().optional() }), req.body ?? {});
 
     // A draft was never with anybody, so it just stops. Anything already
