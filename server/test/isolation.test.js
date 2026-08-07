@@ -725,6 +725,205 @@ describe('emergency locations (E911)', () => {
   });
 });
 
+describe('number porting', () => {
+  // Porting is a slow conversation with another company, so the states and
+  // who may drive them matter more than any single request.
+  const draft = async (numbers = ['+13125550001']) => {
+    const tenant = (await api('/tenants', { token: tokens.northwind })).body.data[0];
+    const res = await api('/porting', {
+      token: tokens.northwind,
+      method: 'POST',
+      body: {
+        tenant_id: tenant.id,
+        losing_carrier: 'AT&T',
+        account_number: '12345678',
+        authorized_name: 'Dana Whitfield',
+        service_street: '1400 Carnegie Ave',
+        service_city: 'Cleveland',
+        service_state: 'OH',
+        service_postal: '44115',
+        numbers,
+      },
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    return res.body.data;
+  };
+
+  test('a new order starts as a draft with nothing sent', async () => {
+    const order = await draft(['+13125559001']);
+    assert.equal(order.status, 'draft');
+    assert.equal(order.provider_order_id, '');
+    const detail = (await api(`/porting/${order.id}`, { token: tokens.northwind })).body.data;
+    assert.equal(detail.can_submit, true);
+    assert.equal(detail.numbers.length, 1);
+    assert.equal(detail.events.at(-1).status, 'draft');
+  });
+
+  test('an order missing carrier details cannot be submitted', async () => {
+    const tenant = (await api('/tenants', { token: tokens.northwind })).body.data[0];
+    const bare = (
+      await api('/porting', {
+        token: tokens.northwind,
+        method: 'POST',
+        body: { tenant_id: tenant.id, numbers: ['+13125559002'] },
+      })
+    ).body.data;
+
+    const detail = (await api(`/porting/${bare.id}`, { token: tokens.northwind })).body.data;
+    assert.equal(detail.can_submit, false);
+    assert.ok(detail.blockers.length > 0);
+
+    const res = await api(`/porting/${bare.id}/submit`, { token: tokens.northwind, method: 'POST' });
+    assert.equal(res.status, 422, 'the carrier would reject it, so we refuse first');
+  });
+
+  test('a customer raises a port but does not submit it', async () => {
+    const created = await api('/porting', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { losing_carrier: 'Comcast', numbers: ['+13125559003'] },
+    });
+    assert.equal(created.status, 201);
+    // Submission commits the reseller's account with the carrier.
+    const res = await api(`/porting/${created.body.data.id}/submit`, { token: tokens.acme, method: 'POST' });
+    assert.equal(res.status, 403);
+  });
+
+  test('a plain user cannot raise a port at all', async () => {
+    const res = await api('/porting', {
+      token: tokens.acmeUser,
+      method: 'POST',
+      body: { numbers: ['+13125559004'] },
+    });
+    assert.equal(res.status, 403);
+  });
+
+  test('a number already on the platform cannot be ported in again', async () => {
+    const existing = (await api('/dids', { token: tokens.northwind })).body.data[0];
+    const order = await draft(['+13125559005']);
+    const res = await api(`/porting/${order.id}/numbers`, {
+      token: tokens.northwind,
+      method: 'POST',
+      body: { numbers: [existing.e164] },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.added.length, 0);
+    assert.match(res.body.data.skipped[0].reason, /already on this platform/);
+  });
+
+  test('the same number cannot sit on two live orders', async () => {
+    const first = await draft(['+13125559006']);
+    const second = await draft(['+13125559007']);
+    const res = await api(`/porting/${second.id}/numbers`, {
+      token: tokens.northwind,
+      method: 'POST',
+      body: { numbers: ['+13125559006'] },
+    });
+    assert.equal(res.body.data.added.length, 0);
+    assert.match(res.body.data.skipped[0].reason, new RegExp(first.reference));
+  });
+
+  test('numbers are refused unless they are E.164', async () => {
+    const order = await draft(['+13125559008']);
+    const res = await api(`/porting/${order.id}/numbers`, {
+      token: tokens.northwind,
+      method: 'POST',
+      body: { numbers: ['(216) 555-0100'] },
+    });
+    assert.equal(res.status, 422);
+  });
+
+  test('a submitted order can no longer be edited', async () => {
+    const order = await draft(['+13125559009']);
+    await api(`/porting/${order.id}/submit`, { token: tokens.northwind, method: 'POST' });
+
+    const edit = await api(`/porting/${order.id}`, {
+      token: tokens.northwind,
+      method: 'PATCH',
+      body: { losing_carrier: 'Someone else' },
+    });
+    assert.equal(edit.status, 409);
+
+    const add = await api(`/porting/${order.id}/numbers`, {
+      token: tokens.northwind,
+      method: 'POST',
+      body: { numbers: ['+13125559010'] },
+    });
+    assert.equal(add.status, 409);
+  });
+
+  test('submitting records the carrier reference and the event trail', async () => {
+    const order = await draft(['+13125559011']);
+    const res = await api(`/porting/${order.id}/submit`, { token: tokens.northwind, method: 'POST' });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.status, 'submitted');
+    assert.ok(res.body.data.provider_order_id, 'the provider handle is what status polling uses');
+
+    const detail = (await api(`/porting/${order.id}`, { token: tokens.northwind })).body.data;
+    assert.deepEqual(
+      detail.events.map((e) => e.status).reverse(),
+      ['draft', 'submitted'],
+      'history is the whole support story',
+    );
+  });
+
+  test('a port cannot skip from draft to completed', async () => {
+    const order = await draft(['+13125559012']);
+    // Nothing exposes an arbitrary status change; refreshing a draft that was
+    // never submitted must not advance it either.
+    const res = await api(`/porting/${order.id}/refresh`, { token: tokens.northwind, method: 'POST' });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.status, 'draft');
+    assert.equal(res.body.changed, false);
+  });
+
+  test('a cancelled port stays cancelled', async () => {
+    const order = await draft(['+13125559013']);
+    const cancelled = await api(`/porting/${order.id}/cancel`, { token: tokens.northwind, method: 'POST', body: {} });
+    assert.equal(cancelled.body.data.status, 'cancelled');
+
+    const submit = await api(`/porting/${order.id}/submit`, { token: tokens.northwind, method: 'POST' });
+    assert.equal(submit.status, 409, 'a withdrawn order cannot be revived by resubmitting');
+  });
+
+  test('a completed port turns its numbers into DIDs on the account', async () => {
+    // The seed carries a completed order, which is what proves the effect
+    // rather than the transition.
+    const orders = (await api('/porting', { token: tokens.northwind })).body.data;
+    const done = orders.find((o) => o.status === 'completed');
+    assert.ok(done, 'seed should include a completed port');
+
+    const detail = (await api(`/porting/${done.id}`, { token: tokens.northwind })).body.data;
+    assert.ok(detail.numbers.every((n) => n.status === 'ported'));
+
+    const dids = (await api(`/dids?tenantId=${done.tenant_id}`, { token: tokens.northwind })).body.data;
+    for (const n of detail.numbers) {
+      const did = dids.find((d) => d.e164 === n.e164);
+      assert.ok(did, `${n.e164} should exist as a DID`);
+      // Unrouted on purpose: a number that starts ringing somewhere arbitrary
+      // the second it lands is worse than one that says "not in service".
+      assert.equal(did.destination_type, 'unrouted');
+    }
+  });
+
+  test('port orders never cross a reseller boundary', async () => {
+    const mine = (await api('/porting', { token: tokens.northwind })).body.data;
+    const theirs = (await api('/porting', { token: tokens.beacon })).body.data;
+    assert.ok(mine.length && theirs.length);
+    assert.equal(mine.filter((o) => theirs.some((t) => t.id === o.id)).length, 0);
+    // 404, not 403 -- the API never confirms which order ids exist.
+    assert.equal((await api(`/porting/${theirs[0].id}`, { token: tokens.northwind })).status, 404);
+  });
+
+  test('a customer sees only their own account’s ports, without the PIN', async () => {
+    const seen = (await api('/porting', { token: tokens.acme })).body.data;
+    const me = (await api('/auth/me', { token: tokens.acme })).body.user;
+    assert.ok(seen.every((o) => o.tenant_id === me.tenant_id));
+    // The PIN is the credential to somebody's account with another carrier.
+    assert.ok(seen.every((o) => !o.account_pin || o.account_pin === '****'));
+  });
+});
+
 describe('reseller earning models', () => {
   // Each reseller picks how they get paid; the number on their dashboard has
   // to be the one their own agreement produces, not a single hard-coded rule.

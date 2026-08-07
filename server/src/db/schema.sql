@@ -209,6 +209,86 @@ CREATE TABLE IF NOT EXISTS dids (
 CREATE INDEX IF NOT EXISTS idx_dids_tenant   ON dids(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_dids_reseller ON dids(reseller_id);
 
+-- ------------------------------------------------------------- port orders
+-- Bringing numbers in from a losing carrier. One order covers the numbers
+-- moving together off a single account with that carrier, because that is
+-- the unit the carrier and the FCC both work in: one Letter of Authorisation,
+-- one bill copy, one firm order commitment date.
+--
+-- Statuses follow the industry flow rather than being invented here, so the
+-- upstream provider's states map onto them without translation loss:
+--
+--   draft        being filled in, nothing submitted
+--   submitted    sent to the carrier, awaiting their review
+--   pending      accepted, working through validation
+--   foc          firm order commitment -- carrier has agreed a cutover date
+--   completed    numbers now live on this platform
+--   rejected     carrier refused; reason recorded, may be corrected and resent
+--   cancelled    withdrawn by us
+--
+-- A number is only usable here once the order completes; until then it still
+-- rings on the losing carrier's network.
+CREATE TABLE IF NOT EXISTS port_orders (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  reseller_id       INTEGER NOT NULL REFERENCES resellers(id) ON DELETE CASCADE,
+  tenant_id         INTEGER REFERENCES tenants(id) ON DELETE SET NULL,
+  reference         TEXT    NOT NULL UNIQUE,     -- our own PORT-xxxx handle
+  provider          TEXT    NOT NULL DEFAULT 'telnyx',
+  -- The provider's own id for this order. Empty until submitted; this is the
+  -- handle used to poll status once the integration is live.
+  provider_order_id TEXT    NOT NULL DEFAULT '',
+  status            TEXT    NOT NULL DEFAULT 'draft',
+  -- Who the numbers belong to at the losing carrier. Has to match their
+  -- records exactly or the port is rejected, which is why it is captured
+  -- separately from the customer account's own details.
+  losing_carrier    TEXT    NOT NULL DEFAULT '',
+  account_number    TEXT    NOT NULL DEFAULT '',
+  account_pin       TEXT    NOT NULL DEFAULT '',
+  authorized_name   TEXT    NOT NULL DEFAULT '', -- the person signing the LOA
+  business_name     TEXT    NOT NULL DEFAULT '',
+  service_street    TEXT    NOT NULL DEFAULT '',
+  service_city      TEXT    NOT NULL DEFAULT '',
+  service_state     TEXT    NOT NULL DEFAULT '',
+  service_postal    TEXT    NOT NULL DEFAULT '',
+  requested_date    TEXT,                        -- desired cutover
+  foc_date          TEXT,                        -- date the carrier committed to
+  completed_at      TEXT,
+  notes             TEXT    NOT NULL DEFAULT '',
+  last_error        TEXT    NOT NULL DEFAULT '', -- rejection reason, verbatim
+  created_at        TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at        TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_port_reseller ON port_orders(reseller_id);
+CREATE INDEX IF NOT EXISTS idx_port_tenant   ON port_orders(tenant_id);
+
+-- The numbers on an order. Kept per number rather than as a list on the
+-- order, because carriers routinely accept some and reject others.
+CREATE TABLE IF NOT EXISTS port_numbers (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id   INTEGER NOT NULL REFERENCES port_orders(id) ON DELETE CASCADE,
+  e164       TEXT    NOT NULL,
+  status     TEXT    NOT NULL DEFAULT 'pending', -- pending|accepted|rejected|ported
+  -- Set when the number lands and a DID row is created for it.
+  did_id     INTEGER REFERENCES dids(id) ON DELETE SET NULL,
+  note       TEXT    NOT NULL DEFAULT '',
+  created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (order_id, e164)
+);
+CREATE INDEX IF NOT EXISTS idx_portnum_order ON port_numbers(order_id);
+
+-- Every status transition, ours or the carrier's. A port is a slow
+-- conversation with a third party, so "what happened and when" is the whole
+-- support story when a customer asks why their number has not moved yet.
+CREATE TABLE IF NOT EXISTS port_events (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id   INTEGER NOT NULL REFERENCES port_orders(id) ON DELETE CASCADE,
+  status     TEXT    NOT NULL,
+  source     TEXT    NOT NULL DEFAULT 'portal',  -- portal | provider | webhook
+  message    TEXT    NOT NULL DEFAULT '',
+  created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_portevent_order ON port_events(order_id, created_at);
+
 -- ------------------------------------------------------------------- trunks
 -- owner_type: platform | reseller
 CREATE TABLE IF NOT EXISTS trunks (

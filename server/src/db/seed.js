@@ -35,8 +35,9 @@ if (existing && !FORCE) {
 if (FORCE) {
   const tables = [
     'audit_log', 'payments', 'payment_methods', 'invoice_items', 'invoices', 'cdrs',
-    'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'dids', 'e911_locations',
-    'extensions', 'trunks', 'users', 'tenants', 'plans', 'resellers', 'reseller_plans',
+    'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'port_events', 'port_numbers',
+    'port_orders', 'dids', 'e911_locations', 'extensions', 'trunks', 'users', 'tenants',
+    'plans', 'resellers', 'reseller_plans',
   ];
   db.exec('PRAGMA foreign_keys = OFF');
   for (const t of tables) db.exec(`DELETE FROM ${t}; DELETE FROM sqlite_sequence WHERE name='${t}';`);
@@ -442,6 +443,94 @@ for (const r of resellers.slice(0, 2)) {
   for (let i = 0; i < 6; i++) {
     didStmt.run(r.id, null, `+1216555${String(didCounter++).padStart(4, '0')}`, 'Available inventory',
       'unrouted', null, 100, 0, '', 'active');
+  }
+}
+
+// ------------------------------------------------------------ port orders ---
+//
+// One order at each interesting stage, because the states that matter to a
+// support person are the awkward ones: waiting on a carrier, rejected for a
+// mismatched account number, and half-ported.
+
+const portStmt = insert(
+  `INSERT INTO port_orders (reseller_id, tenant_id, reference, provider, provider_order_id, status,
+                            losing_carrier, account_number, account_pin, authorized_name, business_name,
+                            service_street, service_city, service_state, service_postal,
+                            requested_date, foc_date, completed_at, last_error, notes)
+   VALUES (?,?,?,'simulated',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+);
+const portNumStmt = insert(`INSERT INTO port_numbers (order_id, e164, status, did_id) VALUES (?,?,?,?)`);
+const portEventStmt = insert(
+  `INSERT INTO port_events (order_id, status, source, message, created_at)
+   VALUES (?,?,?,?, datetime('now', ?))`,
+);
+
+const day = (offset) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+
+const PORTS = [
+  {
+    slug: 'acme', status: 'foc', carrier: 'Verizon Business', numbers: 4,
+    requested: day(6), foc: day(6), age: 9,
+    trail: [['draft', -9, 'Order created'], ['submitted', -8, 'Submitted to the carrier'],
+            ['pending', -7, 'Carrier validating the account details'], ['foc', -4, `Carrier committed to ${day(6)}`]],
+  },
+  {
+    slug: 'sunrise', status: 'pending', carrier: 'AT&T', numbers: 2,
+    requested: day(12), age: 3,
+    trail: [['draft', -3, 'Order created'], ['submitted', -2, 'Submitted to the carrier'],
+            ['pending', -1, 'Carrier validating the account details']],
+  },
+  {
+    // The failure everyone meets eventually, and the one the screens have to
+    // explain without a phone call.
+    slug: 'copper', status: 'rejected', carrier: 'Spectrum Business', numbers: 3,
+    requested: day(-2), age: 6,
+    error: 'Account number does not match the losing carrier’s records',
+    trail: [['draft', -6, 'Order created'], ['submitted', -5, 'Submitted to the carrier'],
+            ['rejected', -3, 'Carrier rejected the order']],
+  },
+  {
+    slug: 'vertex', status: 'completed', carrier: 'Comcast Business', numbers: 2,
+    requested: day(-10), foc: day(-10), completed: true, age: 21,
+    trail: [['draft', -21, 'Order created'], ['submitted', -20, 'Submitted to the carrier'],
+            ['pending', -18, 'Carrier validating the account details'],
+            ['foc', -14, `Carrier committed to ${day(-10)}`], ['completed', -10, 'Numbers ported']],
+  },
+  { slug: 'lakeshore', status: 'draft', carrier: '', numbers: 1, age: 1, trail: [['draft', -1, 'Order created']] },
+];
+
+let portCounter = 1;
+for (const p of PORTS) {
+  const t = tenants.find((x) => x.slug === p.slug);
+  if (!t) continue;
+  const reference = `PORT-${String(portCounter++).padStart(5, '0')}`;
+  const orderId = portStmt.run(
+    t.resellerId, t.id, reference, p.status === 'draft' ? '' : `SIM-${reference}`, p.status,
+    p.carrier, p.status === 'draft' ? '' : String(between(10000000, 99999999)),
+    p.status === 'draft' ? '' : String(between(1000, 9999)),
+    p.status === 'draft' ? '' : `${pick(FIRST)} ${pick(LAST)}`,
+    t.name, t.site.street, t.site.city, t.site.state, t.site.zip,
+    p.requested ?? null, p.foc ?? null,
+    p.completed ? new Date(Date.now() - 10 * 86400000).toISOString() : null,
+    p.error ?? '', '',
+  ).lastInsertRowid;
+
+  for (let i = 0; i < p.numbers; i++) {
+    const e164 = `+1216555${String(didCounter++).padStart(4, '0')}`;
+    if (p.completed) {
+      // A completed port leaves real DIDs behind, sitting unrouted in the
+      // customer's inventory until somebody points them somewhere.
+      const didId = didStmt.run(
+        t.resellerId, t.id, e164, `Ported ${reference}`, 'unrouted', null, 100, 0, t.city, 'active',
+      ).lastInsertRowid;
+      portNumStmt.run(orderId, e164, 'ported', didId);
+    } else {
+      portNumStmt.run(orderId, e164, p.status === 'rejected' ? 'rejected' : 'pending', null);
+    }
+  }
+
+  for (const [status, offset, message] of p.trail) {
+    portEventStmt.run(orderId, status, status === 'draft' ? 'portal' : 'provider', message, `${offset} days`);
   }
 }
 

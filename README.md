@@ -160,6 +160,42 @@ Two details that matter:
 - Cross-tenant reads return **404, not 403**, so the API never confirms which
   tenant ids exist.
 
+### Number porting
+
+Bringing numbers in from another carrier is a slow conversation with someone
+else's company, so it is modelled as an **order that accumulates state**
+rather than a request that returns an answer:
+
+```
+draft ──> submitted ──> pending ──> foc ──> completed
+   │           │            │         │
+   └───────────┴────────────┴─────────┴──> rejected / cancelled
+```
+
+Those names follow the industry flow rather than being invented here, so a
+provider's own states map on without translation loss. `foc` is the firm
+order commitment — the date the losing carrier has agreed to.
+
+- **Numbers are tracked individually**, not as a list on the order, because
+  carriers routinely accept some and reject others.
+- **Every transition is recorded**, ours and the carrier's. A port is slow
+  and someone will ask why their number has not moved yet.
+- **A completed port creates the DIDs**, assigned to the customer and left
+  `unrouted` — a number that starts ringing somewhere arbitrary the moment it
+  lands is worse than one that says "not in service".
+- A customer **raises and tracks** a port for their own account; the reseller
+  **submits** it, since it commits their account with the carrier. The
+  account PIN is withheld from customer-facing responses.
+
+The provider sits behind a driver, like the Asterisk one. Out of the box it
+is **simulated**: orders advance as a pure function of how long ago they were
+submitted, so the screens demo without credentials, and one order in twelve
+is rejected because a porting UI that has never displayed a rejection will
+meet its first one in production. `TelnyxPorting` in
+`server/src/services/porting.js` is the seam — implement `submit()` and
+`status()`, set `PORTING_DRIVER=telnyx` and `TELNYX_API_KEY`, and no route or
+screen changes.
+
 ### Emergency calling (E911)
 
 **A dispatchable location belongs to a person, not to a phone number.** A
@@ -245,14 +281,16 @@ npm test
 npm run doctor       # toolchain: node, npm, python, native ABI
 ```
 
-63 tests run against the real HTTP surface with a throwaway database. They
+77 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
 a customer), each reseller earning model, emergency locations (911 dials
 direct, the caller's own address travels with the call, and a colleague's
-home address stays private), the shared numbering space, idempotent
-invoicing, double payment, and the generated Asterisk config.
+home address stays private), number porting (the state machine, that a
+number cannot be ported twice, and that a completed port creates the DIDs),
+the shared numbering space, idempotent invoicing, double payment, and the
+generated Asterisk config.
 
 ---
 
@@ -278,6 +316,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Accounts | `GET/POST/PATCH/DELETE /tenants` |
 | PBX | `/extensions`, `/dids`, `/routing/{ring-groups,queues,ivrs}` |
 | Emergency | `GET/PUT/DELETE /e911/:userId`, `GET /e911`, `GET /e911/coverage` |
+| Porting | `GET/POST/PATCH /porting`, `/porting/:id/{numbers,submit,refresh,cancel}` |
 | Calls | `/cdrs`, `/cdrs/summary`, `/cdrs/timeseries`, `/cdrs/top-extensions` |
 | Billing | `/billing/{plans,reseller-plans,reseller-earnings,invoices,usage,payment-methods,payments}` |
 | Carrier | `/platform/{trunks,rate-decks}` |

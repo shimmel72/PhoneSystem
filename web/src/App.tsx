@@ -19,6 +19,7 @@ import { Trunks } from './pages/Trunks';
 import { RateDecks } from './pages/RateDecks';
 import { Users } from './pages/Users';
 import { Emergency } from './pages/Emergency';
+import { Porting } from './pages/Porting';
 import { AuditLog } from './pages/AuditLog';
 import { Settings } from './pages/Settings';
 
@@ -56,6 +57,7 @@ export function App() {
         <Route path="calls" element={<CallHistory />} />
         <Route path="users" element={<Users />} />
         <Route path="emergency" element={<Emergency />} />
+        <Route path="porting" element={<Porting />} />
         <Route path="audit" element={<AuditLog />} />
         <Route path="settings" element={<Settings />} />
 
