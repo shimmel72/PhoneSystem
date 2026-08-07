@@ -2,6 +2,8 @@ import { db } from '../db/index.js';
 import { AmiClient } from './ami.js';
 import { rateCall, defaultDeckFor } from './rating.js';
 import { locationFor, isDispatchable, formatAddress, callerName } from './e911.js';
+import { settingsFor, policyFor, storageRoot } from './recording.js';
+import { decide, extensionForChannel, record, recordSimulated } from './recording-store.js';
 
 /**
  * Asterisk integration.
@@ -163,27 +165,71 @@ class MockDriver {
       const r = deck
         ? rateCall({ deckId: deck.id, dialed: ch.connected, billsec, direction: ch.direction })
         : { millicentsPerMin: 0, costCents: 0 };
-      db.prepare(
-        `INSERT INTO cdrs (tenant_id, uniqueid, calldate, clid, src, dst, direction, channel,
-                           disposition, duration, billsec, rate_millicents, cost_cents)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      ).run(
-        ch.tenant_id,
-        ch.uniqueid,
-        new Date().toISOString().replace('T', ' ').slice(0, 19),
-        `"${ch.caller}" <${ch.caller}>`,
-        ch.caller,
-        ch.connected,
-        ch.direction,
-        ch.channel,
-        'ANSWERED',
-        ch.duration,
-        billsec,
-        r.millicentsPerMin,
-        r.costCents,
-      );
+      const info = db
+        .prepare(
+          `INSERT INTO cdrs (tenant_id, uniqueid, calldate, clid, src, dst, direction, channel,
+                             disposition, duration, billsec, rate_millicents, cost_cents)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        )
+        .run(
+          ch.tenant_id,
+          ch.uniqueid,
+          new Date().toISOString().replace('T', ' ').slice(0, 19),
+          `"${ch.caller}" <${ch.caller}>`,
+          ch.caller,
+          ch.connected,
+          ch.direction,
+          ch.channel,
+          'ANSWERED',
+          ch.duration,
+          billsec,
+          r.millicentsPerMin,
+          r.costCents,
+        );
+      this.#maybeRecord(ch, Number(info.lastInsertRowid), billsec);
     } catch (err) {
       console.error('[asterisk:mock] cdr write failed', err.message);
+    }
+  }
+
+  /**
+   * Applies the account's recording policy to a simulated call, and writes a
+   * real (if short) WAV when it says to.
+   *
+   * Playable audio rather than an empty file on purpose: a recordings page
+   * with a dead player looks finished and is not, and the player, the seek
+   * bar and the duration are exactly where these UIs go wrong.
+   */
+  #maybeRecord(ch, cdrId, billsec) {
+    // The extension the simulator picked for this call is the number on
+    // whichever end is ours.
+    const number = ch.direction === 'inbound' ? null : ch.caller;
+    const extension =
+      (number &&
+        db.prepare('SELECT * FROM extensions WHERE tenant_id=? AND number=?').get(ch.tenant_id, number)) ||
+      db.prepare('SELECT * FROM extensions WHERE tenant_id=? ORDER BY number LIMIT 1').get(ch.tenant_id);
+    if (!extension) return;
+
+    const { record: shouldStore } = decide({
+      tenantId: ch.tenant_id,
+      extension,
+      direction: ch.direction,
+    });
+    if (!shouldStore || billsec <= 0) return;
+
+    try {
+      recordSimulated({
+        tenantId: ch.tenant_id,
+        extension,
+        uniqueid: ch.uniqueid,
+        direction: ch.direction,
+        src: ch.caller,
+        dst: ch.connected,
+        startedAt: ch.started_at ?? new Date().toISOString(),
+        duration: billsec,
+      });
+    } catch (err) {
+      console.error('[asterisk:mock] recording write failed', err.message);
     }
   }
 }
@@ -255,25 +301,68 @@ class AmiDriver {
     const r = deck
       ? rateCall({ deckId: deck.id, dialed: e.Destination, billsec, direction })
       : { millicentsPerMin: 0, costCents: 0 };
-    db.prepare(
-      `INSERT INTO cdrs (tenant_id, uniqueid, calldate, clid, src, dst, direction, channel,
-                         disposition, duration, billsec, rate_millicents, cost_cents)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ).run(
-      tenantId,
-      e.UniqueID || e.Uniqueid || '',
-      e.StartTime || new Date().toISOString(),
-      e.CallerID || '',
-      e.Source || '',
-      e.Destination || '',
-      direction,
-      e.Channel || '',
-      e.Disposition || 'ANSWERED',
-      Number(e.Duration || 0),
-      billsec,
-      r.millicentsPerMin,
-      r.costCents,
-    );
+    const info = db
+      .prepare(
+        `INSERT INTO cdrs (tenant_id, uniqueid, calldate, clid, src, dst, direction, channel,
+                           disposition, duration, billsec, rate_millicents, cost_cents)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        tenantId,
+        e.UniqueID || e.Uniqueid || '',
+        e.StartTime || new Date().toISOString(),
+        e.CallerID || '',
+        e.Source || '',
+        e.Destination || '',
+        direction,
+        e.Channel || '',
+        e.Disposition || 'ANSWERED',
+        Number(e.Duration || 0),
+        billsec,
+        r.millicentsPerMin,
+        r.costCents,
+      );
+
+    this.#indexRecording(e, { tenantId, cdrId: Number(info.lastInsertRowid), direction, billsec });
+  }
+
+  /**
+   * Indexes the recording this call produced, if it produced one.
+   *
+   * The dialplan puts the path on the CDR user field (`rec:<relative path>`)
+   * when it starts MixMonitor, because the portal cannot reconstruct the
+   * filename afterwards -- it contains the channel's own uniqueid and the
+   * second the recording started.
+   *
+   * The path is treated as untrusted even though we generated it: it has
+   * been through a config file and a PBX, and resolveFile() in the store is
+   * what stops a doctored one reading outside the recordings directory.
+   */
+  #indexRecording(e, { tenantId, cdrId, direction, billsec }) {
+    const field = String(e.UserField || '');
+    if (!field.startsWith('rec:')) return;
+    const relative = field.slice(4).trim();
+    if (!relative) return;
+
+    try {
+      const extension = extensionForChannel(tenantId, e.Channel, e.Source);
+      record({
+        tenantId,
+        cdrId,
+        extension,
+        uniqueid: e.UniqueID || e.Uniqueid || '',
+        direction,
+        src: e.Source || '',
+        dst: e.Destination || '',
+        startedAt: e.StartTime || new Date().toISOString(),
+        duration: billsec,
+        relativePath: relative,
+      });
+    } catch (err) {
+      // A recording that exists on disk and not in the database is invisible
+      // to retention and to the people entitled to it, so this is loud.
+      console.error(`[asterisk] could not index recording ${relative}: ${err.message}`);
+    }
   }
 
   async status() {
@@ -597,6 +686,125 @@ function sanitize(value) {
   return String(value ?? '').replace(/["\r\n]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * Call recording, compiled per extension into its own context.
+ *
+ * Entered as Gosub(rec-<tenant>,<extension>,1(<direction>)) from wherever a
+ * call is about to be bridged. It sets REC_FILE when the call should be
+ * recorded and leaves it empty when it should not, so the caller can start
+ * MixMonitor without knowing any of the policy.
+ *
+ * The decision is compiled in rather than evaluated at call time: which
+ * directions an extension records is known when the config is generated, and
+ * a dialplan branch that reads a policy string would be a second place for
+ * the rule to live and drift.
+ *
+ * The filename must agree exactly with relativePathFor() in
+ * services/recording.js -- that is what lets the portal index the file
+ * afterwards. If one changes, so does the other.
+ */
+function renderRecording(tenant) {
+  const settings = settingsFor(tenant.id);
+  const exts = db
+    .prepare('SELECT * FROM extensions WHERE tenant_id = ? ORDER BY number')
+    .all(tenant.id);
+  const root = storageRoot();
+
+  const L = [
+    '',
+    `[rec-${tenant.id}]  ; call recording -- Gosub(rec-${tenant.id},<exten>,1(<direction>))`,
+    `; account default: ${settings.mode}; announcement: ${settings.announcement ? 'on' : 'off'};` +
+      ` beep: ${settings.beep ? 'on' : 'off'}; retention: ${
+        settings.retention_days > 0 ? `${settings.retention_days} days` : 'indefinite'
+      }`,
+    '',
+  ];
+
+  let recorded = 0;
+  for (const e of exts) {
+    const policy = policyFor(e, settings);
+    L.push(`exten => ${e.number},1,NoOp(recording policy for ${e.number}: ${policy})`);
+
+    if (policy === 'off') {
+      L.push(' same => n,Set(REC_FILE=)', ' same => n,Set(REC_ANNOUNCE=)', ' same => n,Return()', '');
+      continue;
+    }
+    recorded++;
+
+    // 'all' records whichever way the call is going, so it needs no test.
+    // The named directions get one, and jump to the same clean exit.
+    if (policy !== 'all') {
+      L.push(` same => n,GotoIf($["\${ARG1}" != "${policy}"]?skip)`);
+    }
+
+    // Built the same way relativePathFor() builds it: YYYY/MM/tenant-N/
+    // <timestamp>_<extension>_<direction>_<last 12 of uniqueid>.wav
+    const dir = `${root}/\${STRFTIME(\${EPOCH},UTC,%Y/%m)}/tenant-${tenant.id}`;
+    const name =
+      `\${STRFTIME(\${EPOCH},UTC,%Y-%m-%dT%H-%M-%S)}_${e.number}_\${ARG1}_` +
+      '${FILTER(A-Za-z0-9_-,${UNIQUEID}):-12}.wav';
+
+    L.push(
+      ` same => n,Set(REC_REL=\${STRFTIME(\${EPOCH},UTC,%Y/%m)}/tenant-${tenant.id}/${name})`,
+      // MixMonitor will not create the directory, and a month rolls over at
+      // midnight with nobody watching.
+      ` same => n,System(mkdir -p ${dir})`,
+      ` same => n,Set(REC_FILE=${root}/\${REC_REL})`,
+      // Carried on the CDR so the portal can index the file when the call
+      // ends, without having to guess the name back.
+      ' same => n,Set(CDR(userfield)=rec:${REC_REL})',
+    );
+
+    if (settings.announcement) {
+      const sound = sanitize(settings.announcement_sound || 'beep');
+      // Two parties, two ways of telling them. The one already on this
+      // channel hears it now; the one being called hears it on answer, via
+      // the A() option that whoever dials picks up from REC_ANNOUNCE.
+      L.push(` same => n,Playback(${sound})`, ` same => n,Set(REC_ANNOUNCE=${sound})`);
+    }
+
+    L.push(' same => n,Return()');
+    if (policy !== 'all') {
+      // The skip path clears both: a call this policy does not cover must not
+      // be recorded *and* must not be announced as though it were.
+      L.push(' same => n(skip),Set(REC_FILE=)', ' same => n,Set(REC_ANNOUNCE=)', ' same => n,Return()');
+    }
+    L.push('');
+  }
+
+  // An extension not in the table -- added since the last config push --
+  // must not silently start recording, and must not fail the call either.
+  L.push(
+    'exten => _[0-9a-z].,1,NoOp(no recording policy for ${EXTEN})',
+    ' same => n,Set(REC_FILE=)',
+    ' same => n,Set(REC_ANNOUNCE=)',
+    ' same => n,Return()',
+    '',
+  );
+
+  if (!recorded) {
+    L.push('; No extension on this account records calls.', '');
+  }
+  return L;
+}
+
+/**
+ * The MixMonitor call itself, emitted wherever a recorded call is bridged.
+ *
+ * `b` keeps only the bridged audio, so ringing and hold music are not stored
+ * -- less to keep, and less of it is somebody's private hold time.
+ */
+function startRecording(settings) {
+  const options = ['b'];
+  // Periodic beep while recording, which several states accept as notice on
+  // its own and which some call centres run alongside a spoken one.
+  // MixMonitor's B(interval) option; Asterisk 13 and later.
+  if (settings.beep) options.push(`B(${Number(process.env.RECORDING_BEEP_SECONDS || 15)})`);
+  return [
+    ' same => n,ExecIf($["${REC_FILE}" != ""]?' + `MixMonitor(\${REC_FILE},${options.join('')}))`,
+  ];
+}
+
 /** Renders the tenant's dialplan context: extensions, groups, queues, IVRs, DIDs. */
 export function renderDialplan(tenantId) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
@@ -619,13 +827,36 @@ export function renderDialplan(tenantId) {
       WHERE extension_id = ? AND status = 'active' ORDER BY id`,
   );
 
+  const recordingSettings = settingsFor(tenant.id);
+  const records = (e) => policyFor(e, recordingSettings) !== 'off';
+
   for (const e of exts) {
     const targets = devicesFor.all(e.id).map((d) => `PJSIP/${d.sip_username}`);
     L.push(`exten => ${e.number},1,NoOp(${e.display_name})`);
     if (e.dnd) L.push(` same => n,Goto(vm-${e.number},1)`);
     if (e.call_forward) L.push(` same => n,Dial(PJSIP/${e.call_forward}@outbound,30)`);
+    if (records(e)) {
+      // A call reaching an extension is inbound when it came off a DID and
+      // internal when it came from another handset. The DID block sets the
+      // variable; anything else defaults to internal.
+      L.push(
+        ` same => n,Gosub(rec-${tenant.id},\${EXTEN},1(\${IF($["\${CALL_DIRECTION}"=""]?internal:\${CALL_DIRECTION})}))`,
+        ...startRecording(recordingSettings),
+      );
+    }
     if (targets.length) {
-      L.push(` same => n,Dial(${targets.join('&')},20,tT)`);
+      if (records(e)) {
+        // A() announces to the party being called, who has not heard the
+        // notice played to the caller. Read from the variable rather than
+        // baked in, so a call the policy did not actually record is not
+        // announced as though it had been.
+        L.push(
+          ' same => n,Set(DIALOPTS=tT${IF($["${REC_ANNOUNCE}"!=""]?A(${REC_ANNOUNCE}))})',
+          ` same => n,Dial(${targets.join('&')},20,\${DIALOPTS})`,
+        );
+      } else {
+        L.push(` same => n,Dial(${targets.join('&')},20,tT)`);
+      }
     } else {
       // A line with no device cannot ring anywhere. Straight to voicemail is
       // the honest outcome; silence would look like a broken switch.
@@ -671,6 +902,9 @@ export function renderDialplan(tenantId) {
       L.push(
         `exten => ${d.e164},1,NoOp(Inbound ${d.label || d.e164})`,
         ` same => n,Set(CHANNEL(language)=en)`,
+        // Inherited by the channel (__) so the extension this lands on can
+        // tell a call off the street from one desk phone ringing another.
+        ' same => n,Set(__CALL_DIRECTION=inbound)',
         d.destination_type === 'unrouted'
           ? ' same => n,Playback(ss-noservice)'
           : ` same => n,Goto(tenant-${tenant.id},${d.destination_id},1)`,
@@ -680,8 +914,34 @@ export function renderDialplan(tenantId) {
     }
   }
 
-  // The location table lives in its own context, after the tenant's own.
+  // ---- outbound
+  //
+  // Recording an outbound call needs somewhere to hang the MixMonitor, and
+  // the tenant context is the only place that knows whose extension is
+  // dialling. Explicit extensions above always beat these patterns, so 911,
+  // 933 and every internal number keep their own handling.
+  //
+  // Deliberately specific patterns rather than _X. -- a catch-all would
+  // swallow mistyped extensions and send them to the carrier.
+  const outboundPatterns = ['_NXXNXXXXXX', '_1NXXNXXXXXX', '_011.', '_+.'];
+  L.push('; ---- outbound');
+  for (const pattern of outboundPatterns) {
+    L.push(
+      `exten => ${pattern},1,NoOp(Outbound \${EXTEN} from \${CHANNEL(endpoint)})`,
+      ' same => n,Set(__CALL_DIRECTION=outbound)',
+      // Which line is dialling, so the recording policy is that extension's
+      // and the row lands against the right person.
+      ` same => n,Gosub(rec-${tenant.id},\${CALLERID(num)},1(outbound))`,
+      ...startRecording(recordingSettings),
+      ' same => n,Goto(outbound,${EXTEN},1)',
+      '',
+    );
+  }
+
+  // The location and recording tables live in their own contexts, after the
+  // tenant's own.
   L.push(...renderEmergencyLocations(tenant));
+  L.push(...renderRecording(tenant));
   return L.join('\n') + '\n';
 }
 

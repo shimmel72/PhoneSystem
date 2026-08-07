@@ -1,0 +1,548 @@
+import { Router } from 'express';
+import fs from 'node:fs';
+import { z } from 'zod';
+import { db } from '../db/index.js';
+import { HttpError, wrap, parse } from '../lib/http.js';
+import { audit } from '../lib/audit.js';
+import { requireCustomerAdmin } from './extensions.js';
+import {
+  MODES, settingsFor, consentAdvice, metadataFilter, playbackDenial, playbackToken,
+  verifyPlaybackToken, resolveFile, mimeFor, expiryFor, sweepExpired,
+} from '../services/recording.js';
+import { reconcile } from '../services/recording-store.js';
+
+export const router = Router();
+
+/**
+ * The audio bytes, mounted *outside* the authenticated router.
+ *
+ * An <audio> element cannot put an Authorization header on its request, so
+ * this one route is authorised by the short-lived playback token in the URL
+ * instead of by the session. Everything else about recordings stays behind
+ * the normal session check.
+ *
+ * Only this single path is defined here, so any other /api/recordings request
+ * falls straight through to the secured router.
+ */
+export const audioRouter = Router();
+
+/**
+ * Call recordings.
+ *
+ * The audio is the most sensitive thing this platform holds -- a CDR says two
+ * numbers spoke, a recording is the conversation -- so this router is stricter
+ * than the rest of the API in three specific ways:
+ *
+ *   Listening is separated from listing. Being able to see that a call was
+ *   recorded is not the same permission as being able to hear it, and a
+ *   reseller has the first without the second unless the account grants it.
+ *
+ *   Every play and every download is audited, with who and when. That log is
+ *   the answer to "who has listened to this call", which is the question
+ *   asked after a complaint.
+ *
+ *   Deleting is bounded. A legal hold refuses deletion outright, and a
+ *   deleted recording leaves its row behind -- "recorded and destroyed on
+ *   schedule" and "no idea whether this was ever recorded" are different
+ *   answers, and only the first is any use later.
+ */
+
+// ------------------------------------------------------------------ list ---
+
+router.get(
+  '/',
+  wrap(async (req, res) => {
+    const { where, params } = listFilter(req);
+    const limit = Math.min(Number(req.query.limit) || 50, 500);
+    const offset = Number(req.query.offset) || 0;
+
+    const rows = db
+      .prepare(
+        `SELECT r.id, r.tenant_id, r.cdr_id, r.extension_id, r.user_id, r.uniqueid,
+                r.direction, r.src, r.dst, r.extension_number, r.started_at, r.duration,
+                r.format, r.bytes, r.sha256, r.status, r.consent, r.legal_hold,
+                r.hold_reason, r.expires_at, r.deleted_at, r.deleted_by,
+                t.name AS tenant_name, u.name AS user_name, e.display_name
+           FROM recordings r
+           JOIN tenants t          ON t.id = r.tenant_id
+           LEFT JOIN users u       ON u.id = r.user_id
+           LEFT JOIN extensions e  ON e.id = r.extension_id
+          WHERE ${where}
+          ORDER BY r.started_at DESC
+          LIMIT ? OFFSET ?`,
+      )
+      .all(...params, limit, offset);
+    const total = db.prepare(`SELECT count(*) AS n FROM recordings r WHERE ${where}`).get(...params).n;
+
+    // Whether *this* caller may play each row, worked out once here rather
+    // than left for the page to guess -- a play button that 403s is worse
+    // than one that is not there.
+    const settingsCache = new Map();
+    const data = rows.map((r) => {
+      if (!settingsCache.has(r.tenant_id)) settingsCache.set(r.tenant_id, settingsFor(r.tenant_id));
+      const denial = playbackDenial(req, r, settingsCache.get(r.tenant_id));
+      return { ...r, is_mine: r.user_id === req.user.id, playable: !denial, denial_reason: denial };
+    });
+
+    res.json({ data, total, limit, offset });
+  }),
+);
+
+router.get(
+  '/summary',
+  wrap(async (req, res) => {
+    const { where, params } = listFilter(req);
+    const row = db
+      .prepare(
+        `SELECT count(*) AS recordings,
+                coalesce(sum(CASE WHEN status='stored'  THEN 1 ELSE 0 END),0) AS stored,
+                coalesce(sum(CASE WHEN status='deleted' THEN 1 ELSE 0 END),0) AS deleted,
+                coalesce(sum(CASE WHEN status='missing' THEN 1 ELSE 0 END),0) AS missing,
+                coalesce(sum(legal_hold),0)      AS on_hold,
+                coalesce(sum(bytes),0)           AS bytes,
+                coalesce(sum(duration),0)        AS seconds,
+                coalesce(sum(CASE WHEN consent='none' THEN 1 ELSE 0 END),0) AS unannounced
+           FROM recordings r WHERE ${where}`,
+      )
+      .get(...params);
+
+    // Next to expire, so retention is visible before it acts rather than
+    // after somebody notices audio has gone.
+    const expiring = db
+      .prepare(
+        `SELECT count(*) AS n FROM recordings r
+          WHERE ${where} AND status='stored' AND legal_hold=0
+            AND expires_at IS NOT NULL AND expires_at <= datetime('now', '+7 days')`,
+      )
+      .get(...params).n;
+
+    res.json({ data: { ...row, expiring_within_7_days: expiring } });
+  }),
+);
+
+// -------------------------------------------------------------- settings ---
+
+router.get(
+  '/settings',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    res.json({ data: { ...settingsFor(tenant.id), consent: consentAdvice(tenant.id) } });
+  }),
+);
+
+const settingsSchema = z.object({
+  mode: z.enum(MODES).optional(),
+  consent_mode: z.enum(['all_party', 'one_party']).optional(),
+  announcement: z.coerce.boolean().optional(),
+  announcement_sound: z.string().max(120).optional(),
+  beep: z.coerce.boolean().optional(),
+  // 0 means keep indefinitely. Capped at ten years: an unbounded number here
+  // is nearly always a typo, and "forever" already has its own value.
+  retention_days: z.coerce.number().int().min(0).max(3650).optional(),
+  allow_provider_playback: z.coerce.boolean().optional(),
+  tenant_id: z.coerce.number().optional(),
+});
+
+router.put(
+  '/settings',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    // Recording the office is an account-level decision, not a personal one.
+    requireCustomerAdmin(req);
+    const body = parse(settingsSchema, req.body);
+    const before = settingsFor(tenant.id);
+    const next = { ...before, ...body };
+
+    // Only the account may open its own audio to its provider. A reseller
+    // granting itself access to its customer's calls is precisely the thing
+    // this flag exists to prevent.
+    if (
+      body.allow_provider_playback !== undefined &&
+      Boolean(body.allow_provider_playback) !== Boolean(before.allow_provider_playback) &&
+      !req.scope.isCustomer
+    ) {
+      throw new HttpError(
+        403,
+        'Only the account itself can grant or withdraw provider access to call audio',
+      );
+    }
+
+    db.prepare(
+      `INSERT INTO recording_settings
+         (tenant_id, mode, consent_mode, announcement, announcement_sound, beep,
+          retention_days, allow_provider_playback, updated_at)
+       VALUES (?,?,?,?,?,?,?,?, datetime('now'))
+       ON CONFLICT(tenant_id) DO UPDATE SET
+         mode = excluded.mode,
+         consent_mode = excluded.consent_mode,
+         announcement = excluded.announcement,
+         announcement_sound = excluded.announcement_sound,
+         beep = excluded.beep,
+         retention_days = excluded.retention_days,
+         allow_provider_playback = excluded.allow_provider_playback,
+         updated_at = datetime('now')`,
+    ).run(
+      tenant.id,
+      next.mode,
+      next.consent_mode,
+      next.announcement ? 1 : 0,
+      next.announcement_sound || 'beep',
+      next.beep ? 1 : 0,
+      Number(next.retention_days),
+      next.allow_provider_playback ? 1 : 0,
+    );
+
+    // Changing retention has to move the recordings already held, or the
+    // setting only applies to calls that have not happened yet -- which is
+    // not what anybody means by "keep these for 30 days".
+    let requeued = 0;
+    if (Number(next.retention_days) !== Number(before.retention_days)) {
+      const held = db
+        .prepare(`SELECT id, started_at FROM recordings WHERE tenant_id=? AND status='stored'`)
+        .all(tenant.id);
+      const update = db.prepare('UPDATE recordings SET expires_at=? WHERE id=?');
+      const apply = db.transaction(() => {
+        for (const r of held) update.run(expiryFor(r.started_at, next), r.id);
+      });
+      apply();
+      requeued = held.length;
+    }
+
+    audit(req, {
+      action: 'recording.settings_changed',
+      entity: 'recording_settings',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: {
+        from: pickSettings(before),
+        to: pickSettings(next),
+        recordings_requeued: requeued,
+      },
+    });
+
+    res.json({
+      data: { ...settingsFor(tenant.id), consent: consentAdvice(tenant.id), recordings_requeued: requeued },
+    });
+  }),
+);
+
+const pickSettings = (s) => ({
+  mode: s.mode,
+  consent_mode: s.consent_mode,
+  announcement: Boolean(s.announcement),
+  beep: Boolean(s.beep),
+  retention_days: Number(s.retention_days),
+  allow_provider_playback: Boolean(s.allow_provider_playback),
+});
+
+// -------------------------------------------------------------- one row ---
+
+router.get(
+  '/:id',
+  wrap(async (req, res) => {
+    const rec = load(req);
+    const settings = settingsFor(rec.tenant_id);
+    const denial = playbackDenial(req, rec, settings);
+    res.json({ data: { ...rec, playable: !denial, denial_reason: denial } });
+  }),
+);
+
+/**
+ * Mints a short-lived token for one recording.
+ *
+ * An <audio> element cannot send an Authorization header, so the credential
+ * has to ride in the URL. Issuing it here means the permission check happens
+ * against a real session, and what ends up in the URL is a two-minute key to
+ * exactly one file.
+ *
+ * The audit entry goes here, not on the byte-serving route: a player fetches
+ * a file in several ranged requests, and logging each one would bury the fact
+ * that a person listened under a pile of HTTP.
+ */
+router.post(
+  '/:id/playback-token',
+  wrap(async (req, res) => {
+    const rec = load(req);
+    const settings = settingsFor(rec.tenant_id);
+    const denial = playbackDenial(req, rec, settings);
+    if (denial) throw new HttpError(403, denial);
+
+    audit(req, {
+      action: 'recording.played',
+      entity: 'recording',
+      entityId: rec.id,
+      tenantId: rec.tenant_id,
+      detail: {
+        call: `${rec.src} -> ${rec.dst}`,
+        started_at: rec.started_at,
+        // Naming the listener's relationship to the account is the part that
+        // matters on review: a customer admin hearing their own company's
+        // call is routine, their supplier doing it is not.
+        listener_role: req.user.role,
+        own_call: rec.user_id === req.user.id,
+      },
+    });
+
+    res.json({
+      data: { token: playbackToken(rec.id, req.user.id), expires_in: 120, format: rec.format },
+    });
+  }),
+);
+
+/**
+ * The audio itself.
+ *
+ * Authorised by the playback token rather than the session, because this is
+ * the URL an <audio> tag fetches. Range requests are supported so the player
+ * can seek without pulling the whole file.
+ */
+audioRouter.get(
+  '/:id/audio',
+  wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const claims = verifyPlaybackToken(req.query.token, id);
+    if (!claims) throw new HttpError(401, 'Playback link is invalid or has expired');
+
+    const rec = db.prepare('SELECT * FROM recordings WHERE id = ?').get(id);
+    if (!rec) throw new HttpError(404, 'Recording not found');
+
+    // The token proves who asked for it; the permission is re-checked against
+    // the current state, so revoking access or deleting the recording takes
+    // effect inside the token's lifetime rather than two minutes later.
+    const listener = db.prepare('SELECT * FROM users WHERE id = ?').get(claims.userId);
+    if (!listener || listener.status !== 'active') throw new HttpError(401, 'Session is no longer valid');
+    // No req.scope on this route -- it is outside the scoping middleware --
+    // so tenancy is checked directly against the listener the token names.
+    if (!withinTenancy(listener, rec.tenant_id)) throw new HttpError(404, 'Recording not found');
+    const denial = playbackDenial({ user: listener }, rec, settingsFor(rec.tenant_id));
+    if (denial) throw new HttpError(403, denial);
+
+    const full = resolveFile(rec.path);
+    if (!full || !fs.existsSync(full)) {
+      db.prepare(`UPDATE recordings SET status='missing' WHERE id=?`).run(rec.id);
+      throw new HttpError(410, 'The audio file for this recording is no longer on disk');
+    }
+
+    const size = fs.statSync(full).size;
+    const type = mimeFor(rec.format);
+    const range = parseRange(req.headers.range, size);
+
+    res.setHeader('accept-ranges', 'bytes');
+    res.setHeader('content-type', type);
+    // Never let a proxy or the browser keep a copy of call audio.
+    res.setHeader('cache-control', 'private, no-store');
+
+    if (range) {
+      res.status(206);
+      res.setHeader('content-range', `bytes ${range.start}-${range.end}/${size}`);
+      res.setHeader('content-length', range.end - range.start + 1);
+      fs.createReadStream(full, { start: range.start, end: range.end }).pipe(res);
+      return;
+    }
+    res.setHeader('content-length', size);
+    fs.createReadStream(full).pipe(res);
+  }),
+);
+
+/** Downloading is a copy leaving the platform, so it is logged as its own act. */
+router.get(
+  '/:id/download',
+  wrap(async (req, res) => {
+    const rec = load(req);
+    const denial = playbackDenial(req, rec, settingsFor(rec.tenant_id));
+    if (denial) throw new HttpError(403, denial);
+
+    const full = resolveFile(rec.path);
+    if (!full || !fs.existsSync(full)) throw new HttpError(410, 'The audio file is no longer on disk');
+
+    audit(req, {
+      action: 'recording.downloaded',
+      entity: 'recording',
+      entityId: rec.id,
+      tenantId: rec.tenant_id,
+      detail: {
+        call: `${rec.src} -> ${rec.dst}`,
+        started_at: rec.started_at,
+        // A copy that leaves here is outside every control this system has,
+        // so the hash is worth keeping with the record of it going.
+        sha256: rec.sha256,
+        listener_role: req.user.role,
+      },
+    });
+
+    const name = `${rec.started_at.slice(0, 19).replace(/[:T]/g, '-')}_${rec.src}_${rec.dst}.${rec.format}`;
+    res.setHeader('content-type', mimeFor(rec.format));
+    res.setHeader('content-disposition', `attachment; filename="${name.replace(/[^\w.\-]/g, '_')}"`);
+    res.setHeader('cache-control', 'private, no-store');
+    fs.createReadStream(full).pipe(res);
+  }),
+);
+
+// ----------------------------------------------------------- legal holds ---
+
+const holdSchema = z.object({
+  legal_hold: z.coerce.boolean(),
+  reason: z.string().max(500).optional(),
+});
+
+/**
+ * A hold stops retention deleting a recording, which is the point: for a call
+ * under litigation, deleting on schedule is itself the problem.
+ */
+router.put(
+  '/:id/hold',
+  wrap(async (req, res) => {
+    const rec = load(req);
+    requireCustomerAdmin(req);
+    const body = parse(holdSchema, req.body);
+    if (rec.status === 'deleted') {
+      throw new HttpError(409, 'This recording has already been deleted -- a hold cannot bring it back');
+    }
+    if (body.legal_hold && !body.reason?.trim()) {
+      // An unexplained hold is one nobody can lift later with any confidence.
+      throw new HttpError(422, 'A reason is required when placing a recording under legal hold');
+    }
+
+    db.prepare('UPDATE recordings SET legal_hold=?, hold_reason=? WHERE id=?').run(
+      body.legal_hold ? 1 : 0,
+      body.legal_hold ? body.reason.trim() : '',
+      rec.id,
+    );
+    audit(req, {
+      action: body.legal_hold ? 'recording.hold_placed' : 'recording.hold_released',
+      entity: 'recording',
+      entityId: rec.id,
+      tenantId: rec.tenant_id,
+      detail: { reason: body.reason ?? '', call: `${rec.src} -> ${rec.dst}` },
+    });
+    res.json({ data: db.prepare('SELECT * FROM recordings WHERE id=?').get(rec.id) });
+  }),
+);
+
+/**
+ * Deletes the audio. The row stays, marked deleted and with who did it --
+ * losing the fact that a call was recorded is not the same as deleting the
+ * recording, and only one of those was asked for.
+ */
+router.delete(
+  '/:id',
+  wrap(async (req, res) => {
+    const rec = load(req);
+    requireCustomerAdmin(req);
+    if (rec.legal_hold) {
+      throw new HttpError(
+        409,
+        `This recording is under legal hold${rec.hold_reason ? `: ${rec.hold_reason}` : ''} -- release the hold first`,
+      );
+    }
+    if (rec.status === 'deleted') return res.json({ ok: true, already: true });
+
+    const full = resolveFile(rec.path);
+    if (full && fs.existsSync(full)) fs.unlinkSync(full);
+    db.prepare(
+      `UPDATE recordings SET status='deleted', deleted_at=datetime('now'), deleted_by=?, bytes=0 WHERE id=?`,
+    ).run(req.user.email, rec.id);
+
+    audit(req, {
+      action: 'recording.deleted',
+      entity: 'recording',
+      entityId: rec.id,
+      tenantId: rec.tenant_id,
+      detail: { call: `${rec.src} -> ${rec.dst}`, started_at: rec.started_at, sha256: rec.sha256 },
+    });
+    res.json({ ok: true });
+  }),
+);
+
+// ------------------------------------------------------------ maintenance ---
+
+/**
+ * Runs retention now, and checks that the files we think we hold are there.
+ *
+ * Scoped to one account and admin-only. The scheduled sweep in index.js does
+ * the same thing platform-wide; this is for when somebody has just shortened
+ * retention and wants it to have happened.
+ */
+router.post(
+  '/sweep',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    const checked = reconcile(tenant.id);
+    const swept = sweepExpired({ reason: `manual:${req.user.email}` });
+    audit(req, {
+      action: 'recording.sweep',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: { ...swept, ...checked },
+    });
+    res.json({ data: { ...swept, ...checked } });
+  }),
+);
+
+// ------------------------------------------------------------------ utils ---
+
+function listFilter(req) {
+  const { sql, params } = metadataFilter(req);
+  const where = [sql];
+  const values = [...params];
+
+  if (req.query.tenantId) {
+    req.scope.assertTenant(req.query.tenantId);
+    where.push('r.tenant_id = ?');
+    values.push(Number(req.query.tenantId));
+  }
+  if (req.query.from) (where.push('r.started_at >= ?'), values.push(req.query.from));
+  if (req.query.to) (where.push('r.started_at <= ?'), values.push(`${req.query.to}T23:59:59Z`));
+  if (req.query.direction) (where.push('r.direction = ?'), values.push(req.query.direction));
+  if (req.query.status) (where.push('r.status = ?'), values.push(req.query.status));
+  if (req.query.extension) (where.push('r.extension_number = ?'), values.push(req.query.extension));
+  if (req.query.hold === 'true') where.push('r.legal_hold = 1');
+  if (req.query.q) {
+    where.push('(r.src LIKE ? OR r.dst LIKE ? OR r.extension_number LIKE ?)');
+    values.push(`%${req.query.q}%`, `%${req.query.q}%`, `%${req.query.q}%`);
+  }
+  return { where: where.join(' AND '), params: values };
+}
+
+const withinTenancy = (user, tenantId) => {
+  if (user.role === 'super_admin') return true;
+  if (user.role === 'reseller_admin') {
+    const t = db.prepare('SELECT reseller_id FROM tenants WHERE id=?').get(tenantId);
+    return t?.reseller_id === user.reseller_id;
+  }
+  return user.tenant_id === tenantId;
+};
+
+/**
+ * Loads a recording the caller is allowed to know exists.
+ *
+ * 404 rather than 403 across a tenant boundary, as everywhere else, so the
+ * API never confirms which recording ids are real. A plain user asking for a
+ * colleague's recording gets the same 404 -- the id is not theirs to probe.
+ */
+function load(req) {
+  const rec = db.prepare('SELECT * FROM recordings WHERE id = ?').get(Number(req.params.id));
+  const missing = new HttpError(404, 'Recording not found');
+  if (!rec) throw missing;
+  req.scope.assertTenant(rec.tenant_id);
+  if (req.user.role === 'customer_user' && rec.user_id !== req.user.id) throw missing;
+  return rec;
+}
+
+/** `bytes=0-1023`. Returns null for absent, malformed or unsatisfiable ranges. */
+function parseRange(header, size) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(header ?? '').trim());
+  if (!m) return null;
+  const [, rawStart, rawEnd] = m;
+  if (rawStart === '' && rawEnd === '') return null;
+
+  // `bytes=-500` means the last 500 bytes, not "up to byte 500".
+  let start = rawStart === '' ? size - Number(rawEnd) : Number(rawStart);
+  let end = rawStart === '' ? size - 1 : rawEnd === '' ? size - 1 : Number(rawEnd);
+  start = Math.max(0, start);
+  end = Math.min(size - 1, end);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) return null;
+  return { start, end };
+}

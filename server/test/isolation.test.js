@@ -16,6 +16,9 @@ import { verifyTelnyxSignature } from '../src/lib/telnyx-signature.js';
 const PORT = 4123;
 const BASE = `http://127.0.0.1:${PORT}/api`;
 const DB_PATH = path.join(os.tmpdir(), `phonesystem-test-${Date.now()}.db`);
+// Recording audio is written to disk, so the suite needs its own directory --
+// otherwise seeding with --force would wipe the developer's real recordings.
+const RECORDINGS_DIR = path.join(os.tmpdir(), `phonesystem-test-rec-${Date.now()}`);
 // The webhook suite signs with a key pair it generates, so the server under
 // test has to be started holding the matching public key.
 const WEBHOOK_KEYS = crypto.generateKeyPairSync('ed25519');
@@ -31,6 +34,7 @@ const env = {
   DEMO_MODE: 'true',
   ASTERISK_DRIVER: 'mock',
   TELNYX_PUBLIC_KEY: WEBHOOK_PUBLIC_B64,
+  RECORDINGS_DIR,
 };
 
 let server;
@@ -90,6 +94,7 @@ before(async () => {
 after(() => {
   server?.kill();
   for (const suffix of ['', '-wal', '-shm']) fs.rmSync(DB_PATH + suffix, { force: true });
+  fs.rmSync(RECORDINGS_DIR, { recursive: true, force: true });
 });
 
 describe('authentication', () => {
@@ -1428,6 +1433,342 @@ describe('carrier webhooks', () => {
     assert.ok(row, 'the port-out should be visible to the reseller losing the numbers');
     assert.equal(row.tenant_id, tenant.id);
     assert.equal(row.carrier_name, 'Some Other Carrier');
+  });
+});
+
+describe('call recording', () => {
+  // Acme records everything and has granted nothing to its provider; Copper
+  // is the account that has. See the recording policies in seed.js.
+  const first = async (token, query = '') => {
+    const res = await api(`/recordings${query}`, { token });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body.data;
+  };
+
+  test('a recording belongs to the account whose call it was', async () => {
+    const mine = await first(tokens.acme);
+    assert.ok(mine.length, 'the seeded account should hold recordings');
+    const tenant = (await api('/tenants', { token: tokens.acme })).body.data[0];
+    assert.ok(
+      mine.every((r) => r.tenant_id === tenant.id),
+      'an account must never see another account\'s recordings',
+    );
+  });
+
+  test('a plain user sees only their own calls', async () => {
+    const rows = await first(tokens.acmeUser);
+    assert.ok(rows.length, 'the seeded user should have some recorded calls');
+    assert.ok(rows.every((r) => r.is_mine), 'a colleague\'s recording is not theirs to browse');
+  });
+
+  test("a plain user cannot open a colleague's recording by id", async () => {
+    const theirs = (await first(tokens.acmeUser))[0];
+    const somebodyElses = (await first(tokens.acme)).find((r) => r.user_id !== theirs.user_id);
+    assert.ok(somebodyElses, 'the account should hold a recording belonging to somebody else');
+
+    const res = await api(`/recordings/${somebodyElses.id}`, { token: tokens.acmeUser });
+    // 404 rather than 403: the id is not theirs to confirm exists.
+    assert.equal(res.status, 404);
+    const token = await api(`/recordings/${somebodyElses.id}/playback-token`, {
+      token: tokens.acmeUser,
+      method: 'POST',
+    });
+    assert.equal(token.status, 404);
+  });
+
+  test('a recording is invisible across a tenant boundary', async () => {
+    const acme = (await first(tokens.acme))[0];
+    // Beacon is the other reseller; Acme is not one of its accounts.
+    const res = await api(`/recordings/${acme.id}`, { token: tokens.beacon });
+    assert.equal(res.status, 404);
+  });
+
+  test('the reseller can see a recording exists but not hear it', async () => {
+    const rows = await first(tokens.northwind, '?tenantId=1');
+    assert.ok(rows.length);
+    assert.ok(
+      rows.every((r) => r.playable === false),
+      'this account has not granted provider playback',
+    );
+    assert.match(rows[0].denial_reason, /has not granted/);
+
+    const res = await api(`/recordings/${rows[0].id}/playback-token`, {
+      token: tokens.northwind,
+      method: 'POST',
+    });
+    assert.equal(res.status, 403);
+  });
+
+  test('the reseller can hear an account that has granted it', async () => {
+    // Copper Ridge Realty, on the Beacon reseller, has the flag on.
+    const copper = (await api('/tenants', { token: tokens.beacon })).body.data.find(
+      (t) => t.slug === 'copper',
+    );
+    const rows = await first(tokens.beacon, `?tenantId=${copper.id}&status=stored`);
+    assert.ok(rows.length, 'Copper should hold recordings');
+    assert.ok(rows.some((r) => r.playable), 'the granted account should be playable');
+  });
+
+  test('a reseller cannot grant itself access to its customer audio', async () => {
+    const res = await api('/recordings/settings?tenantId=1', {
+      token: tokens.northwind,
+      method: 'PUT',
+      body: { allow_provider_playback: true },
+    });
+    assert.equal(res.status, 403);
+    const after = await api('/recordings/settings?tenantId=1', { token: tokens.northwind });
+    assert.equal(after.body.data.allow_provider_playback, 0);
+  });
+
+  test('a playback token opens one recording and not the next', async () => {
+    const rows = await first(tokens.acme, '?status=stored&limit=2');
+    const minted = await api(`/recordings/${rows[0].id}/playback-token`, {
+      token: tokens.acme,
+      method: 'POST',
+    });
+    assert.equal(minted.status, 200);
+    const token = encodeURIComponent(minted.body.data.token);
+
+    const ok = await fetch(`${BASE}/recordings/${rows[0].id}/audio?token=${token}`);
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get('content-type'), 'audio/wav');
+    // Call audio must not be cached by a proxy or left in the browser's disk
+    // cache after the session ends.
+    assert.match(ok.headers.get('cache-control') ?? '', /no-store/);
+
+    const wrong = await fetch(`${BASE}/recordings/${rows[1].id}/audio?token=${token}`);
+    assert.equal(wrong.status, 401, 'a token is a key to one door');
+  });
+
+  test('the audio endpoint refuses an unsigned or tampered token', async () => {
+    const rec = (await first(tokens.acme, '?status=stored'))[0];
+    for (const bad of ['', 'nonsense', 'YWJj.ZGVm']) {
+      const res = await fetch(`${BASE}/recordings/${rec.id}/audio?token=${encodeURIComponent(bad)}`);
+      assert.equal(res.status, 401, `token "${bad}" should be refused`);
+    }
+  });
+
+  test('a player can seek without fetching the whole file', async () => {
+    const rec = (await first(tokens.acme, '?status=stored'))[0];
+    const minted = await api(`/recordings/${rec.id}/playback-token`, {
+      token: tokens.acme,
+      method: 'POST',
+    });
+    const url = `${BASE}/recordings/${rec.id}/audio?token=${encodeURIComponent(minted.body.data.token)}`;
+
+    const res = await fetch(url, { headers: { range: 'bytes=100-199' } });
+    assert.equal(res.status, 206);
+    assert.equal(res.headers.get('content-length'), '100');
+    assert.match(res.headers.get('content-range') ?? '', /^bytes 100-199\/\d+$/);
+  });
+
+  test('playing a recording is written to the activity log', async () => {
+    const rec = (await first(tokens.acme, '?status=stored'))[0];
+    await api(`/recordings/${rec.id}/playback-token`, { token: tokens.acme, method: 'POST' });
+
+    const log = await api('/system/audit?limit=50', { token: tokens.acme });
+    const entry = log.body.data.find(
+      (e) => e.action === 'recording.played' && String(e.entity_id) === String(rec.id),
+    );
+    // "Who has listened to this call" is the question asked after a
+    // complaint, and this log is the only thing that can answer it.
+    assert.ok(entry, 'a playback must be recorded against the person who did it');
+    assert.equal(entry.actor_email, 'admin@acme.demo.com');
+  });
+
+  test('a legal hold refuses deletion until it is released', async () => {
+    const held = (await first(tokens.acme, '?hold=true'))[0];
+    assert.ok(held, 'the seed places one recording under hold');
+
+    const refused = await api(`/recordings/${held.id}`, { token: tokens.acme, method: 'DELETE' });
+    assert.equal(refused.status, 409);
+    assert.match(refused.body.error, /legal hold/);
+
+    const released = await api(`/recordings/${held.id}/hold`, {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { legal_hold: false },
+    });
+    assert.equal(released.status, 200);
+    const gone = await api(`/recordings/${held.id}`, { token: tokens.acme, method: 'DELETE' });
+    assert.equal(gone.status, 200);
+  });
+
+  test('a hold has to say why', async () => {
+    const rec = (await first(tokens.acme, '?status=stored'))[0];
+    const res = await api(`/recordings/${rec.id}/hold`, {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { legal_hold: true },
+    });
+    assert.equal(res.status, 422);
+  });
+
+  test('deleting keeps the row and drops the audio', async () => {
+    const rows = await first(tokens.acme, '?status=stored');
+    const target = rows.find((r) => !r.legal_hold);
+    assert.equal((await api(`/recordings/${target.id}`, { token: tokens.acme, method: 'DELETE' })).status, 200);
+
+    const after = (await api(`/recordings/${target.id}`, { token: tokens.acme })).body.data;
+    // The record that a call was recorded and then destroyed is a different
+    // thing from having no idea whether it was ever recorded.
+    assert.equal(after.status, 'deleted');
+    assert.equal(after.bytes, 0);
+    assert.equal(after.deleted_by, 'admin@acme.demo.com');
+    assert.equal(after.playable, false);
+
+    const minted = await api(`/recordings/${target.id}/playback-token`, {
+      token: tokens.acme,
+      method: 'POST',
+    });
+    assert.equal(minted.status, 403);
+  });
+
+  test('a plain user cannot delete or place a hold', async () => {
+    const rec = (await first(tokens.acmeUser, '?status=stored'))[0];
+    assert.equal((await api(`/recordings/${rec.id}`, { token: tokens.acmeUser, method: 'DELETE' })).status, 403);
+    assert.equal(
+      (
+        await api(`/recordings/${rec.id}/hold`, {
+          token: tokens.acmeUser,
+          method: 'PUT',
+          body: { legal_hold: true, reason: 'because' },
+        })
+      ).status,
+      403,
+    );
+  });
+
+  test('changing retention re-dates the recordings already held', async () => {
+    const before = (await api('/recordings?status=stored&limit=1', { token: tokens.acme })).body.data[0];
+    const res = await api('/recordings/settings', {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { retention_days: 14 },
+    });
+    assert.equal(res.status, 200);
+    // A retention change that only applied to future calls would not be what
+    // anybody means by "keep these for 14 days".
+    assert.ok(res.body.data.recordings_requeued > 0);
+
+    const after = (await api(`/recordings/${before.id}`, { token: tokens.acme })).body.data;
+    const expected = new Date(after.started_at);
+    expected.setUTCDate(expected.getUTCDate() + 14);
+    assert.equal(after.expires_at.slice(0, 10), expected.toISOString().slice(0, 10));
+  });
+
+  test('retention set to indefinite clears the expiry', async () => {
+    await api('/recordings/settings', { token: tokens.acme, method: 'PUT', body: { retention_days: 0 } });
+    const rec = (await api('/recordings?status=stored&limit=1', { token: tokens.acme })).body.data[0];
+    assert.equal(rec.expires_at, null);
+  });
+
+  test('an account with recording off holds nothing of its own', async () => {
+    // Sunrise is not on a recording policy. Any recording it holds can only
+    // come from an extension explicitly set to record, never from the
+    // account default.
+    const sunrise = (await api('/tenants', { token: tokens.northwind })).body.data.find(
+      (t) => t.slug === 'sunrise',
+    );
+    const settings = (await api(`/recordings/settings?tenantId=${sunrise.id}`, { token: tokens.northwind }))
+      .body.data;
+    assert.equal(settings.mode, 'off');
+  });
+
+  test('consent advice names the all-party states this account has phones in', async () => {
+    // Orion Health Partners is in Massachusetts and records without an
+    // announcement -- the combination the warning exists for.
+    const orion = (await api('/tenants', { token: tokens.super })).body.data.find(
+      (t) => t.slug === 'orion',
+    );
+    const res = await api(`/recordings/settings?tenantId=${orion.id}`, { token: tokens.super });
+    const advice = res.body.data.consent;
+    assert.equal(advice.announcing, false);
+    assert.ok(advice.all_party_states.some((s) => s.state === 'MA'));
+    assert.ok(advice.warnings.length, 'recording silently into an all-party state must warn');
+  });
+
+  test('what the parties were told is stored with the call, not looked up later', async () => {
+    const rec = (await api('/recordings?limit=1', { token: tokens.acme })).body.data[0];
+    const consentAtTheTime = rec.consent;
+    // Turning the announcement off now must not rewrite what happened on a
+    // call that was announced at the time.
+    await api('/recordings/settings', {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { announcement: false, beep: false },
+    });
+    const after = (await api(`/recordings/${rec.id}`, { token: tokens.acme })).body.data;
+    assert.equal(after.consent, consentAtTheTime);
+  });
+});
+
+describe('recording policy resolution', () => {
+  test("an extension set to 'off' stays off an account that records everything", async () => {
+    const exts = (await api('/extensions', { token: tokens.acme })).body.data;
+    const target = exts[0];
+    await api(`/extensions/${target.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { call_recording: 'off' },
+    });
+    await api('/recordings/settings', { token: tokens.acme, method: 'PUT', body: { mode: 'all' } });
+
+    const after = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => e.id === target.id);
+    assert.equal(after.account_recording, 'all');
+    // This is how an HR or legal line stays off the tape.
+    assert.equal(after.effective_recording, 'off');
+  });
+
+  test("an extension set to 'inherit' follows the account in both directions", async () => {
+    const target = (await api('/extensions', { token: tokens.acme })).body.data[1];
+    await api(`/extensions/${target.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { call_recording: 'inherit' },
+    });
+
+    await api('/recordings/settings', { token: tokens.acme, method: 'PUT', body: { mode: 'all' } });
+    let after = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => e.id === target.id);
+    assert.equal(after.effective_recording, 'all');
+
+    await api('/recordings/settings', { token: tokens.acme, method: 'PUT', body: { mode: 'off' } });
+    after = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => e.id === target.id);
+    assert.equal(after.effective_recording, 'off');
+  });
+
+  test('an extension set to record does so on an account that does not', async () => {
+    const target = (await api('/extensions', { token: tokens.acme })).body.data[2];
+    await api('/recordings/settings', { token: tokens.acme, method: 'PUT', body: { mode: 'off' } });
+    await api(`/extensions/${target.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { call_recording: 'inbound' },
+    });
+    const after = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => e.id === target.id);
+    assert.equal(after.effective_recording, 'inbound');
+  });
+
+  test('the generated dialplan matches the resolved policy', async () => {
+    await api('/recordings/settings', { token: tokens.acme, method: 'PUT', body: { mode: 'all' } });
+    // Config endpoints return the file itself, not a JSON envelope.
+    const res = await fetch(`${BASE}/system/config/dialplan?tenantId=1`, {
+      headers: { authorization: `Bearer ${tokens.super}` },
+    });
+    assert.equal(res.status, 200);
+    const conf = await res.text();
+
+    assert.match(conf, /\[rec-1\]/, 'the recording context should be generated');
+    assert.match(conf, /MixMonitor\(\$\{REC_FILE\}/, 'a recorded call needs MixMonitor');
+    // The line switched off above must be compiled as off, not merely absent.
+    const exts = (await api('/extensions', { token: tokens.acme })).body.data;
+    const off = exts.find((e) => e.effective_recording === 'off');
+    if (off) {
+      assert.match(
+        conf,
+        new RegExp(`exten => ${off.number},1,NoOp\\(recording policy for ${off.number}: off\\)`),
+      );
+    }
   });
 });
 

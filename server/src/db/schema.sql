@@ -138,7 +138,13 @@ CREATE TABLE IF NOT EXISTS extensions (
   vm_to_email        INTEGER NOT NULL DEFAULT 1,
   call_forward       TEXT    NOT NULL DEFAULT '',
   dnd                INTEGER NOT NULL DEFAULT 0,
-  call_recording     TEXT    NOT NULL DEFAULT 'off', -- off | inbound | outbound | all
+  -- inherit | off | inbound | outbound | all
+  --
+  -- 'inherit' is the default and means "whatever the account records" -- so
+  -- an account switching recording on actually reaches its extensions. 'off'
+  -- is the opposite: this line is excluded even when the account records
+  -- everything, which is how a legal or HR line stays off the tape.
+  call_recording     TEXT    NOT NULL DEFAULT 'inherit',
   status             TEXT    NOT NULL DEFAULT 'active',
   created_at         TEXT    NOT NULL DEFAULT (datetime('now')),
   UNIQUE (tenant_id, number)
@@ -465,6 +471,95 @@ CREATE TABLE IF NOT EXISTS cdrs (
 );
 CREATE INDEX IF NOT EXISTS idx_cdr_tenant_date ON cdrs(tenant_id, calldate);
 
+-- ------------------------------------------------------- recording settings
+-- How one account records calls. One row per tenant; absent means the
+-- defaults in services/recording.js, which are the cautious ones.
+--
+-- `mode` is the account default. An extension's own call_recording overrides
+-- it, so a company can record the sales desk and not the rest of the office.
+--
+-- Consent is the part that is law rather than preference. Federal law
+-- (18 U.S.C. s.2511(2)(d)) needs one party to consent, and the recording
+-- party counts. Around a dozen states require *every* party to consent, and
+-- an interstate call can reach one of them from anywhere -- so the default
+-- here is all_party with the announcement on, which is the setting that is
+-- lawful in all of them. Turning it down is a decision the account has to
+-- make deliberately, and it is audited.
+CREATE TABLE IF NOT EXISTS recording_settings (
+  tenant_id       INTEGER PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  mode            TEXT    NOT NULL DEFAULT 'off',  -- off | inbound | outbound | all
+  consent_mode    TEXT    NOT NULL DEFAULT 'all_party', -- all_party | one_party
+  -- Plays "this call may be recorded" before the call connects.
+  announcement    INTEGER NOT NULL DEFAULT 1,
+  announcement_sound TEXT NOT NULL DEFAULT 'beep',  -- prompt file, sans extension
+  -- Periodic tone for the duration, which some states accept in place of a
+  -- spoken notice and which several call centres use as well as one.
+  beep            INTEGER NOT NULL DEFAULT 0,
+  -- Days a recording is kept before the sweep deletes it. 0 = keep forever,
+  -- which is a choice an account can make and not one it falls into.
+  retention_days  INTEGER NOT NULL DEFAULT 90,
+  -- Whether the reseller and the platform may *listen*. Off by default: the
+  -- audio contains this account's own customers, who never agreed to be heard
+  -- by their supplier's supplier. Metadata stays visible either way, so
+  -- support can still see that a call was recorded.
+  allow_provider_playback INTEGER NOT NULL DEFAULT 0,
+  updated_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+-- ------------------------------------------------------------- recordings
+-- One row per recorded call. The audio itself is a file on disk (or in
+-- object storage); this table is the index, the access control and the
+-- retention clock for it.
+--
+-- user_id is who the recording belongs to -- the holder of the extension
+-- that was recorded. It is what lets a plain user play their own calls back
+-- and not a colleague's.
+CREATE TABLE IF NOT EXISTS recordings (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  cdr_id        INTEGER REFERENCES cdrs(id)      ON DELETE SET NULL,
+  extension_id  INTEGER REFERENCES extensions(id) ON DELETE SET NULL,
+  user_id       INTEGER REFERENCES users(id)     ON DELETE SET NULL,
+  uniqueid      TEXT    NOT NULL DEFAULT '',     -- the call this came from
+  direction     TEXT    NOT NULL DEFAULT 'outbound',
+  src           TEXT    NOT NULL DEFAULT '',
+  dst           TEXT    NOT NULL DEFAULT '',
+  extension_number TEXT NOT NULL DEFAULT '',
+  started_at    TEXT    NOT NULL,
+  duration      INTEGER NOT NULL DEFAULT 0,      -- seconds of audio
+  -- Relative to the recordings root. Never absolute: an absolute path in the
+  -- database is a path traversal waiting for somebody to write it there.
+  path          TEXT    NOT NULL,
+  format        TEXT    NOT NULL DEFAULT 'wav',
+  bytes         INTEGER NOT NULL DEFAULT 0,
+  -- Proves the file is the one that was recorded. A recording offered as
+  -- evidence is worth much less if nobody can say it was not edited.
+  sha256        TEXT    NOT NULL DEFAULT '',
+  -- stored  -- the file is there
+  -- missing -- the row is there and the file is not, which is worth showing
+  --            rather than hiding behind a broken player
+  -- deleted -- retention or a person removed it; the row stays as the record
+  --            that a call was recorded and is now gone
+  status        TEXT    NOT NULL DEFAULT 'stored',
+  -- What the parties actually heard, recorded at the time: an announcement
+  -- setting changed next year does not tell you what happened on this call.
+  consent       TEXT    NOT NULL DEFAULT 'none', -- announced | beep | announced+beep | none
+  -- Blocks deletion, including by retention. For a call under litigation or
+  -- a regulatory hold, where deleting on schedule is itself the problem.
+  legal_hold    INTEGER NOT NULL DEFAULT 0,
+  hold_reason   TEXT    NOT NULL DEFAULT '',
+  expires_at    TEXT,                            -- NULL = kept indefinitely
+  deleted_at    TEXT,
+  deleted_by    TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  -- One row per file. Makes ingest idempotent: re-reading the spool directory
+  -- after a restart updates rather than duplicating.
+  UNIQUE (tenant_id, path)
+);
+CREATE INDEX IF NOT EXISTS idx_rec_tenant_date ON recordings(tenant_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_rec_expires     ON recordings(expires_at);
+CREATE INDEX IF NOT EXISTS idx_rec_user        ON recordings(user_id);
+
 -- --------------------------------------------------------------- rate decks
 CREATE TABLE IF NOT EXISTS rate_decks (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -581,13 +676,21 @@ CREATE VIEW ps_endpoints AS
     'yes'                           AS rewrite_contact,
     'yes'                           AS rtp_symmetric,
     d.transport                     AS transport,
-    CASE coalesce(e.call_recording, 'off') WHEN 'off' THEN 'no' ELSE 'yes' END AS record_calls,
+    -- The effective policy, not the extension's own field: 'inherit' means
+    -- the account decides, so the account has to be consulted here too.
+    CASE
+      WHEN e.call_recording IN ('inbound', 'outbound', 'all') THEN 'yes'
+      WHEN e.call_recording = 'off' THEN 'no'
+      WHEN coalesce(rs.mode, 'off') = 'off' THEN 'no'
+      ELSE 'yes'
+    END                             AS record_calls,
     -- A device on a disabled extension is disabled with it: the line is off,
     -- so the handset should not be registering either.
     CASE WHEN d.status = 'active' AND coalesce(e.status, 'active') = 'active'
          THEN 'yes' ELSE 'no' END   AS enabled
   FROM devices d
-  LEFT JOIN extensions e ON e.id = d.extension_id;
+  LEFT JOIN extensions e          ON e.id = d.extension_id
+  LEFT JOIN recording_settings rs ON rs.tenant_id = d.tenant_id;
 
 DROP VIEW IF EXISTS ps_auths;
 CREATE VIEW ps_auths AS

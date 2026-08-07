@@ -3,6 +3,9 @@ import bcrypt from 'bcryptjs';
 import { db, migrate, DB_PATH } from './index.js';
 import { generateInvoice, payInvoice, monthStart, addMonths } from '../services/billing.js';
 import { rateCall, defaultDeckFor } from '../services/rating.js';
+import fs from 'node:fs';
+import { settingsFor, storageRoot } from '../services/recording.js';
+import { decide, recordSimulated } from '../services/recording-store.js';
 import { sipSecret } from '../lib/slug.js';
 
 /**
@@ -34,7 +37,8 @@ if (existing && !FORCE) {
 
 if (FORCE) {
   const tables = [
-    'audit_log', 'payments', 'payment_methods', 'invoice_items', 'invoices', 'cdrs',
+    'audit_log', 'payments', 'payment_methods', 'invoice_items', 'invoices', 'recordings',
+    'recording_settings', 'cdrs',
     'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'port_events', 'port_numbers',
     'port_orders', 'dids', 'e911_locations', 'devices', 'extensions', 'trunks', 'users', 'tenants',
     'plans', 'resellers', 'reseller_plans',
@@ -42,6 +46,14 @@ if (FORCE) {
   db.exec('PRAGMA foreign_keys = OFF');
   for (const t of tables) db.exec(`DELETE FROM ${t}; DELETE FROM sqlite_sequence WHERE name='${t}';`);
   db.exec('PRAGMA foreign_keys = ON');
+
+  // The audio is on disk, not in the database, so clearing the rows on their
+  // own would leave orphaned recordings that nothing can reach or expire.
+  const audio = storageRoot();
+  if (fs.existsSync(audio)) {
+    fs.rmSync(audio, { recursive: true, force: true });
+    console.log('[seed] removed previously seeded recordings');
+  }
   console.log('[seed] cleared existing data');
 }
 
@@ -290,7 +302,10 @@ for (const t of TENANTS) {
       '',
       1,
       String(between(1000, 9999)),
-      rnd() < 0.2 ? 'all' : 'off',
+      // Most lines follow the account. A few are set by hand either way, so
+      // the screens have both an explicit opt-in on a non-recording account
+      // and an explicit opt-out on a recording one.
+      rnd() < 0.08 ? 'all' : rnd() < 0.08 ? 'off' : 'inherit',
       status,
     ).lastInsertRowid;
 
@@ -721,6 +736,111 @@ const writeCdrs = db.transaction(() => {
 });
 writeCdrs();
 
+// ------------------------------------------------------------- recordings ---
+
+// Recording policy per account, chosen to give the compliance screens
+// something real to say rather than eight identical rows:
+//
+//   acme    records everything and announces it -- the uncomplicated case
+//   orion   records with the announcement off, and its phones are in
+//           Massachusetts, an all-party consent state. That combination is
+//           what the warning on the settings page exists for.
+//   vertex  a law firm: records, and keeps for seven years
+//   copper  inbound only, beep instead of a spoken notice
+//   others  off, which is the default
+const RECORDING_POLICY = {
+  acme:    { mode: 'all',      announcement: 1, beep: 0, retention_days: 90,   consent_mode: 'all_party' },
+  orion:   { mode: 'all',      announcement: 0, beep: 0, retention_days: 30,   consent_mode: 'one_party' },
+  vertex:  { mode: 'all',      announcement: 1, beep: 1, retention_days: 2555, consent_mode: 'all_party' },
+  copper:  { mode: 'inbound',  announcement: 0, beep: 1, retention_days: 60,   consent_mode: 'all_party' },
+};
+
+const recSettingsStmt = insert(
+  `INSERT INTO recording_settings
+     (tenant_id, mode, consent_mode, announcement, announcement_sound, beep,
+      retention_days, allow_provider_playback)
+   VALUES (?,?,?,?,?,?,?,?)
+   ON CONFLICT(tenant_id) DO UPDATE SET
+     mode=excluded.mode, consent_mode=excluded.consent_mode,
+     announcement=excluded.announcement, beep=excluded.beep,
+     retention_days=excluded.retention_days`,
+);
+for (const t of tenants) {
+  const p = RECORDING_POLICY[t.slug];
+  recSettingsStmt.run(
+    t.id,
+    p?.mode ?? 'off',
+    p?.consent_mode ?? 'all_party',
+    p?.announcement ?? 1,
+    'beep',
+    p?.beep ?? 0,
+    p?.retention_days ?? 90,
+    // One account has let its reseller listen, so the permission is
+    // exercised in the demo rather than only described.
+    t.slug === 'copper' ? 1 : 0,
+  );
+}
+
+// Audio for the recent calls those policies cover. Real WAVs, not empty
+// files: a recordings page whose player does nothing looks finished and is
+// not, and the player is where these screens actually break.
+//
+// Only the last few days, and capped per account -- ninety days of demo
+// audio would be thousands of files for no extra insight.
+const RECORDING_DAYS = 5;
+const RECORDINGS_PER_TENANT = 24;
+
+let recordingCount = 0;
+for (const t of tenants) {
+  const settings = settingsFor(t.id);
+  if (settings.mode === 'off') continue;
+
+  const calls = db
+    .prepare(
+      `SELECT * FROM cdrs
+        WHERE tenant_id = ? AND disposition = 'ANSWERED' AND billsec > 20
+          AND calldate >= datetime('now', ?)
+        ORDER BY calldate DESC LIMIT ?`,
+    )
+    .all(t.id, `-${RECORDING_DAYS} days`, RECORDINGS_PER_TENANT * 3);
+
+  let made = 0;
+  for (const call of calls) {
+    if (made >= RECORDINGS_PER_TENANT) break;
+    const number = call.direction === 'inbound' ? call.dst : call.src;
+    const extension =
+      db.prepare('SELECT * FROM extensions WHERE tenant_id=? AND number=?').get(t.id, number) ??
+      db.prepare('SELECT * FROM extensions WHERE tenant_id=? AND number=?').get(t.id, call.src);
+    if (!extension) continue;
+    if (!decide({ tenantId: t.id, extension, direction: call.direction }).record) continue;
+
+    recordSimulated({
+      tenantId: t.id,
+      extension,
+      uniqueid: call.uniqueid,
+      direction: call.direction,
+      src: call.src,
+      dst: call.dst,
+      startedAt: new Date(`${call.calldate.replace(' ', 'T')}Z`).toISOString(),
+      duration: call.billsec,
+    });
+    made++;
+    recordingCount++;
+  }
+
+  // One call under legal hold per recording account, so the screens that
+  // have to refuse a deletion have something to refuse.
+  const first = db
+    .prepare(`SELECT id FROM recordings WHERE tenant_id=? ORDER BY started_at DESC LIMIT 1`)
+    .get(t.id);
+  if (first) {
+    db.prepare(`UPDATE recordings SET legal_hold=1, hold_reason=? WHERE id=?`).run(
+      'Retained for a customer billing dispute -- do not delete',
+      first.id,
+    );
+  }
+}
+
 // ---------------------------------------------------------------- invoices ---
 
 const cardStmt = insert(
@@ -787,6 +907,7 @@ const counts = {
   extensions: db.prepare('SELECT count(*) AS n FROM extensions').get().n,
   dids: db.prepare('SELECT count(*) AS n FROM dids').get().n,
   cdrs: db.prepare('SELECT count(*) AS n FROM cdrs').get().n,
+  recordings: db.prepare('SELECT count(*) AS n FROM recordings').get().n,
   invoices: db.prepare('SELECT count(*) AS n FROM invoices').get().n,
 };
 

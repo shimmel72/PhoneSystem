@@ -335,6 +335,71 @@ for it. If it reads back the wrong address, the registration did not take.
 > and show you the gaps. It cannot make you compliant on its own — Kari's Law
 > and RAY BAUM'S Act bind whoever operates the phone system.
 
+### Call recording
+
+A recording is the conversation, not just a record that it happened, so the
+whole design is about three questions kept deliberately separate: what gets
+recorded, whether the people on the call were told, and who may listen
+afterwards.
+
+**Policy resolves in two layers.** The account has a default — nothing,
+inbound, outbound or every call — and each extension is `inherit` (follow the
+account), `off`, or a direction of its own. `inherit` is the default so that
+switching an account on actually reaches the lines nobody has touched; `off`
+is an explicit exclusion that survives an account recording everything, which
+is how an HR or legal line stays off the tape. The resolved policy is compiled
+into the dialplan as a `[rec-<tenant>]` context, entered with
+`Gosub(rec-<tenant>,<exten>,1(<direction>))`, which sets `REC_FILE` or leaves
+it empty. Nothing reads a policy string at call time.
+
+**Consent is law, not preference.** Federal law (18 U.S.C. §2511(2)(d)) needs
+one party to consent and the recording party counts, but around a dozen states
+require every party to agree — and an interstate call is judged by the
+stricter end. So the defaults are all-party with the announcement on, and the
+settings screen warns when an account is recording silently. It works out
+which states to name from the E911 locations already registered against that
+account's devices, which is the one place the system knows where a phone is
+standing. What each call's parties actually heard is stored *on the
+recording*, so turning the announcement off next year does not rewrite what
+happened on a call that was announced.
+
+**Listening is a narrower permission than listing.** A plain user hears only
+their own calls. An account administrator hears their account's. A reseller or
+the platform can see that a recording exists — support needs that — and cannot
+hear it unless the account switches `allow_provider_playback` on, which only
+the account itself can do. The audio contains that account's own customers,
+who agreed to be recorded by their supplier and not by their supplier's
+supplier. Every play and every download is written to the activity log with
+who did it; that log is the answer to "who has listened to this call".
+
+**Playback URLs are worth as little as possible.** An `<audio>` element cannot
+send an Authorization header, so `GET /recordings/:id/audio` is authorised by
+a token in the query string instead — bound to one recording and one user,
+valid for two minutes, and signed with a key derived from the session secret
+rather than the secret itself, so it cannot be replayed as a session token in
+either direction. It serves range requests, so seeking does not pull the whole
+file. Stored paths are resolved against the recordings root and refused if
+they escape it.
+
+**Retention runs.** Recordings carry an `expires_at` and a sweep deletes the
+audio past it, hourly and once at startup. Changing retention re-dates the
+recordings already held, because a setting that only applied to future calls
+is not what anyone means by "keep these for 30 days". A deleted recording
+keeps its row, marked deleted and by whom — "recorded and destroyed on
+schedule" and "no idea whether this was ever recorded" are different answers,
+and only the first is any use later. A legal hold is absolute: it blocks both
+retention and manual deletion, and it has to say why.
+
+Set `RECORDINGS_DIR` to where Asterisk writes (default
+`server/data/recordings`), `RECORDING_SWEEP_MINUTES` for the retention
+interval, and `RECORDING_BEEP_SECONDS` for the periodic-beep interval. The
+simulated PBX writes real, playable WAVs so the player, the seek bar and the
+duration are exercised without a switch attached.
+
+> The periodic beep uses MixMonitor's `B(interval)` option, which needs
+> Asterisk 13 or later. It has not been run against a live switch from here —
+> see the note on Telnyx below for the same caveat.
+
 ### Billing
 
 **A plan belongs to a person, not to an account.** Each user holds one
@@ -401,7 +466,7 @@ creates a dynamic emergency address and endpoint then deletes both, and
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do.
 
-108 tests run against the real HTTP surface with a throwaway database. They
+134 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -413,8 +478,13 @@ laptop does not move the desk phone, and where a colleague works from stays
 private, and — the one that matters most — that an address recorded but never
 sent to the carrier does not read as covered), number porting (the state machine, that a
 number cannot be ported twice, and that a completed port creates the DIDs),
-webhook signatures (unsigned, forged and replayed deliveries are all
-refused),
+webhook signatures (unsigned, forged, replayed and body-edited deliveries are
+all refused, and an endpoint with no public key configured fails closed),
+call recording (a plain user hears only their own calls, a reseller sees that
+a recording exists and cannot play it unless granted, a playback token opens
+exactly one recording, a legal hold refuses deletion, deleting keeps the row,
+changing retention re-dates what is already held, and what the parties were
+told is fixed at the time of the call),
 the shared numbering space, idempotent invoicing, double payment, and the
 generated Asterisk config.
 
@@ -445,6 +515,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Porting | `GET/POST/PATCH /porting`, `/porting/port-outs`, `/porting/:id/{numbers,check-portability,loa,documents,submit,refresh,cancel}` |
 | Webhooks | `POST /webhooks/telnyx` (signature-verified, no session) |
 | Calls | `/cdrs`, `/cdrs/summary`, `/cdrs/timeseries`, `/cdrs/top-extensions` |
+| Recordings | `GET /recordings`, `/recordings/{summary,settings,sweep}`, `/recordings/:id/{playback-token,audio,download,hold}` |
 | Billing | `/billing/{plans,reseller-plans,reseller-earnings,invoices,usage,payment-methods,payments}` |
 | Carrier | `/platform/{trunks,rate-decks}` |
 | Switch | `/system/{status,channels,registrations,originate,reload,config,audit}` |
@@ -473,7 +544,8 @@ server/src/
                      (built from devices -- one endpoint per registering thing)
   db/seed.js         demo data generator
   middleware/        auth (JWT + RBAC), scope (tenancy)
-  services/          asterisk (AMI + simulator), rating, billing
+  services/          asterisk (AMI + simulator), rating, billing, e911,
+                     porting, telnyx, recording (policy/consent/retention)
   routes/            one file per resource area
 web/src/
   lib/               api client, auth + tenant context, formatters

@@ -10,6 +10,7 @@ import { authenticate } from './middleware/auth.js';
 import { attachScope } from './middleware/scope.js';
 import { errorHandler, HttpError } from './lib/http.js';
 import { asterisk } from './services/asterisk.js';
+import { sweepExpired } from './services/recording.js';
 
 import { router as authRoutes } from './routes/auth.js';
 import { router as dashboardRoutes } from './routes/dashboard.js';
@@ -24,6 +25,7 @@ import { router as billingRoutes } from './routes/billing.js';
 import { router as e911Routes } from './routes/e911.js';
 import { router as portingRoutes } from './routes/porting.js';
 import { router as deviceRoutes } from './routes/devices.js';
+import { router as recordingRoutes, audioRouter as recordingAudioRouter } from './routes/recordings.js';
 import { router as webhookRoutes } from './routes/webhooks.js';
 import { router as platformRoutes } from './routes/platform.js';
 import { router as systemRoutes } from './routes/system.js';
@@ -64,6 +66,13 @@ app.get('/api/health', (_req, res) =>
 
 app.use('/api/auth', authRoutes);
 
+// Recording audio, before the session check. An <audio> element cannot send
+// an Authorization header, so this one path is authorised by a short-lived,
+// single-recording token in the query string instead -- see
+// services/recording.js. Every other /api/recordings path falls through this
+// router to the secured one below.
+app.use('/api/recordings', recordingAudioRouter);
+
 // Everything below requires a session and carries a tenancy scope.
 const secured = express.Router();
 secured.use(authenticate, attachScope);
@@ -79,6 +88,7 @@ secured.use('/billing', billingRoutes);
 secured.use('/e911', e911Routes);
 secured.use('/porting', portingRoutes);
 secured.use('/devices', deviceRoutes);
+secured.use('/recordings', recordingRoutes);
 secured.use('/platform', platformRoutes);
 secured.use('/system', systemRoutes);
 app.use('/api', secured);
@@ -93,14 +103,44 @@ if (fs.existsSync(webDist)) {
 app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Endpoint not found')));
 app.use(errorHandler);
 
+/**
+ * Retention for call recordings.
+ *
+ * A retention policy nothing enforces is not a policy -- an account that set
+ * 30 days and still holds a year of audio has the worst of both: the promise
+ * and the liability. So the sweep runs on a timer, and once at startup so a
+ * machine that was off over the weekend catches up.
+ *
+ * Recordings under legal hold are skipped; see services/recording.js.
+ */
+const RETENTION_INTERVAL_MS = Number(process.env.RECORDING_SWEEP_MINUTES || 60) * 60_000;
+
+function runRetentionSweep() {
+  try {
+    const result = sweepExpired();
+    if (result.removed || result.failed) {
+      console.log(
+        `[recording] retention: deleted ${result.removed}, failed ${result.failed}, held ${result.held}`,
+      );
+    }
+  } catch (err) {
+    console.error('[recording] retention sweep failed:', err.message);
+  }
+}
+
 const server = app.listen(PORT, () => {
   console.log(`[api] listening on http://localhost:${PORT}`);
   console.log(`[api] database ${DB_PATH}`);
   asterisk(); // start the PBX driver (and the demo call simulator)
+  runRetentionSweep();
 });
+
+const retentionTimer = setInterval(runRetentionSweep, RETENTION_INTERVAL_MS);
+retentionTimer.unref?.();
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
+    clearInterval(retentionTimer);
     server.close(() => {
       db.close();
       process.exit(0);
