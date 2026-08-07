@@ -5,7 +5,7 @@ import { generateInvoice, payInvoice, monthStart, addMonths } from '../services/
 import { rateCall, defaultDeckFor } from '../services/rating.js';
 import fs from 'node:fs';
 import { settingsFor, storageRoot } from '../services/recording.js';
-import { decide, recordSimulated } from '../services/recording-store.js';
+import { decide, recordSimulated, resolveExtension } from '../services/recording-store.js';
 import { sipSecret } from '../lib/slug.js';
 
 /**
@@ -807,10 +807,16 @@ for (const t of tenants) {
   let made = 0;
   for (const call of calls) {
     if (made >= RECORDINGS_PER_TENANT) break;
-    const number = call.direction === 'inbound' ? call.dst : call.src;
-    const extension =
-      db.prepare('SELECT * FROM extensions WHERE tenant_id=? AND number=?').get(t.id, number) ??
-      db.prepare('SELECT * FROM extensions WHERE tenant_id=? AND number=?').get(t.id, call.src);
+    // From the channel, the same way the live drivers do it. Reading the
+    // number off an inbound call would attribute every one of them to
+    // whoever the DID happens to point at.
+    const extension = resolveExtension({
+      tenantId: t.id,
+      direction: call.direction,
+      channel: call.channel,
+      src: call.src,
+      dst: call.dst,
+    });
     if (!extension) continue;
     if (!decide({ tenantId: t.id, extension, direction: call.direction }).record) continue;
 

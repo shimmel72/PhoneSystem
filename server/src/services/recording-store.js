@@ -20,28 +20,60 @@ import {
  *                    arrived while the portal was down
  */
 
-/** The extension a channel belongs to, from the channel name Asterisk gives. */
-export function extensionForChannel(tenantId, channel, fallbackNumber) {
-  // PJSIP/acme-1001-00000042 -> the device's sip_username is `acme-1001`.
-  const m = /^PJSIP\/([^-]+(?:-[^-]+)*)-[0-9a-f]{8}$/i.exec(String(channel ?? ''));
-  const sipUsername = m?.[1];
-  if (sipUsername) {
-    const row = db
+/**
+ * The extension a channel belongs to.
+ *
+ * `PJSIP/acme-1001-3f2a1b` -- everything between the technology prefix and
+ * the final hyphen is the device's sip_username, which is what identifies the
+ * line. Split on the *last* hyphen so a tenant slug containing one still
+ * resolves; the suffix Asterisk appends varies in length, so it is not
+ * matched by shape.
+ */
+export function extensionForChannel(tenantId, channel) {
+  const name = String(channel ?? '').replace(/^[A-Za-z]+\//, '');
+  const cut = name.lastIndexOf('-');
+  if (cut <= 0) return null;
+  return (
+    db
       .prepare(
         `SELECT e.* FROM devices d JOIN extensions e ON e.id = d.extension_id
           WHERE d.tenant_id = ? AND d.sip_username = ?`,
       )
-      .get(Number(tenantId), sipUsername);
-    if (row) return row;
-  }
-  if (fallbackNumber) {
-    return (
-      db
+      .get(Number(tenantId), name.slice(0, cut)) ?? null
+  );
+}
+
+const extensionByNumber = (tenantId, number) =>
+  number
+    ? (db
         .prepare('SELECT * FROM extensions WHERE tenant_id = ? AND number = ?')
-        .get(Number(tenantId), String(fallbackNumber)) ?? null
-    );
+        .get(Number(tenantId), String(number)) ?? null)
+    : null;
+
+/**
+ * Whose line was recorded.
+ *
+ * This decides who can play the recording back, so guessing is worse than
+ * failing: attributing a call to the wrong person hands them somebody else's
+ * conversation. There is deliberately no "first extension on the account"
+ * fallback -- an unattributable recording is left with no holder, visible to
+ * the account's administrators and to nobody else.
+ *
+ * An inbound call arrives on the trunk's channel and is answered on the
+ * extension's, so for inbound the answering channel is the one that names the
+ * line. Outbound and internal are the other way round.
+ */
+export function resolveExtension({ tenantId, direction, channel, destChannel, src, dst }) {
+  const order =
+    direction === 'inbound' ? [destChannel, channel] : [channel, destChannel];
+  for (const c of order) {
+    const found = extensionForChannel(tenantId, c);
+    if (found) return found;
   }
-  return null;
+  // The dialled or calling number, when it is one of ours. An inbound call is
+  // dialled *to* an extension once the DID has been routed; an outbound one is
+  // placed *from* it.
+  return extensionByNumber(tenantId, direction === 'inbound' ? dst : src);
 }
 
 /**

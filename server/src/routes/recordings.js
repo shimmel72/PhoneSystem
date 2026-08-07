@@ -120,6 +120,43 @@ router.get(
   }),
 );
 
+/**
+ * The people this caller could filter by, and how many recordings each holds.
+ *
+ * Built from the recordings themselves rather than from the staff list, so
+ * the picker offers the dozen people who actually have calls instead of every
+ * login on the account. Scoped exactly like the list is -- a plain user gets
+ * only themselves, which is the honest answer to "whose recordings can I
+ * narrow to".
+ */
+router.get(
+  '/people',
+  wrap(async (req, res) => {
+    // Everything except the user narrowing itself -- a picker that filtered
+    // itself by the current selection would only ever offer one name.
+    const { where, params } = listFilter(req, { byUser: false });
+    const rows = db
+      .prepare(
+        `SELECT r.user_id, u.name, u.email, count(*) AS recordings
+           FROM recordings r
+           LEFT JOIN users u ON u.id = r.user_id
+          WHERE ${where}
+          GROUP BY r.user_id, u.name, u.email
+          ORDER BY (r.user_id IS NULL), u.name`,
+      )
+      .all(...params);
+    res.json({
+      data: rows.map((r) => ({
+        ...r,
+        // A shared line -- a lobby or conference phone -- has no holder, and
+        // saying so is more useful than a blank row.
+        name: r.user_id ? r.name : 'Shared lines (no holder)',
+        value: r.user_id ? String(r.user_id) : 'shared',
+      })),
+    });
+  }),
+);
+
 // -------------------------------------------------------------- settings ---
 
 router.get(
@@ -483,7 +520,7 @@ router.post(
 
 // ------------------------------------------------------------------ utils ---
 
-function listFilter(req) {
+function listFilter(req, { byUser = true } = {}) {
   const { sql, params } = metadataFilter(req);
   const where = [sql];
   const values = [...params];
@@ -492,6 +529,19 @@ function listFilter(req) {
     req.scope.assertTenant(req.query.tenantId);
     where.push('r.tenant_id = ?');
     values.push(Number(req.query.tenantId));
+  }
+  // Narrowing to one person. Ignored for a plain user, who is already pinned
+  // to their own by metadataFilter -- so passing somebody else's id widens
+  // nothing, it just adds a second condition they cannot satisfy.
+  if (byUser && req.query.userId) {
+    if (req.query.userId === 'shared') {
+      // Lines nobody holds -- a lobby or conference phone. Worth being able
+      // to single out, because no individual is accountable for them.
+      where.push('r.user_id IS NULL');
+    } else {
+      where.push('r.user_id = ?');
+      values.push(Number(req.query.userId));
+    }
   }
   if (req.query.from) (where.push('r.started_at >= ?'), values.push(req.query.from));
   if (req.query.to) (where.push('r.started_at <= ?'), values.push(`${req.query.to}T23:59:59Z`));

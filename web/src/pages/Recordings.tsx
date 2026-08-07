@@ -7,7 +7,7 @@ import { del, post, put, useAction } from '../lib/hooks';
 import { dateTime, duration, number, phone } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
-  Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, Field, Input, LoadingBlock,
+  Badge, Button, Card, CardHeader, Column, cx, DataTable, ErrorNote, Field, Input, LoadingBlock,
   Modal, PageHeader, Select, Toggle,
 } from '../components/ui';
 
@@ -37,6 +37,14 @@ type Recording = {
   is_mine: boolean;
   playable: boolean;
   denial_reason: string | null;
+};
+
+type Person = {
+  user_id: number | null;
+  name: string;
+  email: string | null;
+  recordings: number;
+  value: string;
 };
 
 type Settings = {
@@ -92,7 +100,9 @@ export function Recordings() {
   const { user, canEdit, isCustomer } = useAuth();
   const { current } = useTenant();
   const { params, ready } = useTenantScope();
-  const [filters, setFilters] = useState({ q: '', direction: '', status: '', from: '', to: '' });
+  const [filters, setFilters] = useState({
+    q: '', direction: '', status: '', from: '', to: '', userId: '',
+  });
   const [page, setPage] = useState(0);
   const [playing, setPlaying] = useState<Recording | null>(null);
   const [showSettings, setShowSettings] = useState(false);
@@ -113,6 +123,14 @@ export function Recordings() {
   const { data: settings } = useQuery({
     queryKey: ['recording-settings', params],
     queryFn: () => api<Settings>(`/recordings/settings${qs(params)}`),
+    enabled: ready && !isPlainUser,
+  });
+  // Only the people who actually hold recordings, not every login on the
+  // account. A plain user gets back only themselves, so the picker is hidden
+  // for them rather than offering a choice of one.
+  const { data: people = [] } = useQuery({
+    queryKey: ['recording-people', params, filters.direction, filters.status, filters.from, filters.to, filters.q],
+    queryFn: () => api<Person[]>(`/recordings/people${qs({ ...params, ...filters, userId: '' })}`),
     enabled: ready && !isPlainUser,
   });
 
@@ -309,7 +327,12 @@ export function Recordings() {
       )}
 
       <Card className="mb-6">
-        <div className="grid gap-3 border-b border-slate-200 p-4 sm:grid-cols-2 lg:grid-cols-5 dark:border-neutral-800">
+        <div
+          className={cx(
+            'grid gap-3 border-b border-slate-200 p-4 sm:grid-cols-2 dark:border-neutral-800',
+            isPlainUser ? 'lg:grid-cols-5' : 'lg:grid-cols-6',
+          )}
+        >
           <Field label="Search number">
             <Input
               value={filters.q}
@@ -320,6 +343,24 @@ export function Recordings() {
               placeholder="1001 or 216555"
             />
           </Field>
+          {!isPlainUser && (
+            <Field label="User">
+              <Select
+                value={filters.userId}
+                onChange={(e) => {
+                  setFilters((f) => ({ ...f, userId: e.target.value }));
+                  setPage(0);
+                }}
+              >
+                <option value="">Everyone</option>
+                {people.map((p) => (
+                  <option key={p.value} value={p.value}>
+                    {p.name} ({p.recordings})
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
           <Field label="Direction">
             <Select
               value={filters.direction}

@@ -3,7 +3,7 @@ import { AmiClient } from './ami.js';
 import { rateCall, defaultDeckFor } from './rating.js';
 import { locationFor, isDispatchable, formatAddress, callerName } from './e911.js';
 import { settingsFor, policyFor, storageRoot } from './recording.js';
-import { decide, extensionForChannel, record, recordSimulated } from './recording-store.js';
+import { decide, resolveExtension, record, recordSimulated } from './recording-store.js';
 
 /**
  * Asterisk integration.
@@ -201,13 +201,16 @@ class MockDriver {
    * bar and the duration are exactly where these UIs go wrong.
    */
   #maybeRecord(ch, cdrId, billsec) {
-    // The extension the simulator picked for this call is the number on
-    // whichever end is ours.
-    const number = ch.direction === 'inbound' ? null : ch.caller;
-    const extension =
-      (number &&
-        db.prepare('SELECT * FROM extensions WHERE tenant_id=? AND number=?').get(ch.tenant_id, number)) ||
-      db.prepare('SELECT * FROM extensions WHERE tenant_id=? ORDER BY number LIMIT 1').get(ch.tenant_id);
+    // Resolved from the channel, which names the line whichever way the call
+    // was going. Guessing here would attribute somebody's call to whoever
+    // happens to hold the lowest extension number.
+    const extension = resolveExtension({
+      tenantId: ch.tenant_id,
+      direction: ch.direction,
+      channel: ch.channel,
+      src: ch.caller,
+      dst: ch.connected,
+    });
     if (!extension) return;
 
     const { record: shouldStore } = decide({
@@ -345,7 +348,14 @@ class AmiDriver {
     if (!relative) return;
 
     try {
-      const extension = extensionForChannel(tenantId, e.Channel, e.Source);
+      const extension = resolveExtension({
+        tenantId,
+        direction,
+        channel: e.Channel,
+        destChannel: e.DestinationChannel,
+        src: e.Source,
+        dst: e.Destination,
+      });
       record({
         tenantId,
         cdrId,

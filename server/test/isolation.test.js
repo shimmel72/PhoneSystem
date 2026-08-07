@@ -1461,6 +1461,73 @@ describe('call recording', () => {
     assert.ok(rows.every((r) => r.is_mine), 'a colleague\'s recording is not theirs to browse');
   });
 
+  test('a recording is attributed to the line that was recorded, not a guess', async () => {
+    const rows = await first(tokens.acme, '?limit=200');
+    // The failure this guards against is a fallback that attributed every
+    // unresolvable call to the account's first extension -- which handed one
+    // person every inbound recording on the account as "their own".
+    const byUser = new Map();
+    for (const r of rows) byUser.set(r.user_id, (byUser.get(r.user_id) ?? 0) + 1);
+    const inbound = rows.filter((r) => r.direction === 'inbound');
+    assert.ok(inbound.length, 'the seed should produce inbound recordings');
+    assert.ok(
+      new Set(inbound.map((r) => r.extension_number)).size > 1,
+      'inbound recordings all landing on one extension means they are being guessed',
+    );
+    for (const r of rows) {
+      assert.ok(r.extension_number, 'a recording with no line cannot be scoped to anyone');
+    }
+  });
+
+  test('an admin can narrow the list to one person', async () => {
+    const people = (await api('/recordings/people', { token: tokens.acme })).body.data;
+    assert.ok(people.length > 1, 'the account should hold recordings for several holders');
+
+    const target = people.find((p) => p.user_id);
+    const narrowed = await first(tokens.acme, `?userId=${target.user_id}&limit=200`);
+    assert.ok(narrowed.length);
+    assert.ok(
+      narrowed.every((r) => r.user_id === target.user_id),
+      'the filter must not leak a neighbour into the results',
+    );
+    assert.equal(narrowed.length, target.recordings);
+  });
+
+  test('shared lines can be singled out and belong to nobody', async () => {
+    const shared = await first(tokens.acme, '?userId=shared&limit=200');
+    assert.ok(shared.length, 'the seed has conference and lobby phones');
+    assert.ok(shared.every((r) => r.user_id === null));
+  });
+
+  test('the user filter cannot widen what a plain user sees', async () => {
+    const mine = await first(tokens.acmeUser);
+    const colleague = (await first(tokens.acme, '?limit=200')).find(
+      (r) => r.user_id && r.user_id !== mine[0].user_id,
+    );
+    assert.ok(colleague, 'the account should hold somebody else\'s recording');
+
+    // Asking for a colleague by id must return nothing, not their calls.
+    const attempted = await first(tokens.acmeUser, `?userId=${colleague.user_id}`);
+    assert.equal(attempted.length, 0);
+    // And the picker offers them only themselves.
+    const people = (await api('/recordings/people', { token: tokens.acmeUser })).body.data;
+    assert.ok(people.every((p) => p.user_id === mine[0].user_id));
+  });
+
+  test('the people list is scoped to one account', async () => {
+    const acme = (await api('/recordings/people?tenantId=1', { token: tokens.super })).body.data;
+    const everyone = (await api('/recordings/people', { token: tokens.super })).body.data;
+    // The platform view spans accounts; asking for one must not include the
+    // holders of another's recordings.
+    assert.ok(everyone.length >= acme.length);
+    const acmeUserIds = new Set(
+      (await api('/users?tenantId=1', { token: tokens.super })).body.data.map((u) => u.id),
+    );
+    for (const p of acme) {
+      if (p.user_id) assert.ok(acmeUserIds.has(p.user_id), `${p.name} is not on this account`);
+    }
+  });
+
   test("a plain user cannot open a colleague's recording by id", async () => {
     const theirs = (await first(tokens.acmeUser))[0];
     const somebodyElses = (await first(tokens.acme)).find((r) => r.user_id !== theirs.user_id);

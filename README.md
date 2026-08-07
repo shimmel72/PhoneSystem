@@ -363,14 +363,26 @@ standing. What each call's parties actually heard is stored *on the
 recording*, so turning the announcement off next year does not rewrite what
 happened on a call that was announced.
 
-**Listening is a narrower permission than listing.** A plain user hears only
-their own calls. An account administrator hears their account's. A reseller or
-the platform can see that a recording exists — support needs that — and cannot
-hear it unless the account switches `allow_provider_playback` on, which only
-the account itself can do. The audio contains that account's own customers,
-who agreed to be recorded by their supplier and not by their supplier's
-supplier. Every play and every download is written to the activity log with
-who did it; that log is the answer to "who has listened to this call".
+**Listening is a narrower permission than listing.** A plain user sees and
+hears only their own calls — not a colleague's, and asking for one by id
+returns 404 rather than 403. An account administrator sees the whole account
+and can narrow to one person, or to the shared lines nobody holds. A reseller
+or the platform can see that a recording exists — support needs that — and
+cannot hear it unless the account switches `allow_provider_playback` on, which
+only the account itself can do. The audio contains that account's own
+customers, who agreed to be recorded by their supplier and not by their
+supplier's supplier. Every play and every download is written to the activity
+log with who did it; that log is the answer to "who has listened to this
+call".
+
+**Whose recording it is comes from the channel**, not from the numbers on the
+call. `resolveExtension()` reads the line out of the channel name — the
+answering channel for inbound, the originating one otherwise — and falls back
+to the dialled or calling number only when that number is one of ours. There
+is deliberately no "first extension on the account" fallback: a call that
+cannot be attributed is left with no holder, visible to administrators and to
+nobody else. Guessing here would hand one person everybody else's
+conversations.
 
 **Playback URLs are worth as little as possible.** An `<audio>` element cannot
 send an Authorization header, so `GET /recordings/:id/audio` is authorised by
@@ -466,7 +478,7 @@ creates a dynamic emergency address and endpoint then deletes both, and
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do.
 
-134 tests run against the real HTTP surface with a throwaway database. They
+139 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -480,11 +492,13 @@ sent to the carrier does not read as covered), number porting (the state machine
 number cannot be ported twice, and that a completed port creates the DIDs),
 webhook signatures (unsigned, forged, replayed and body-edited deliveries are
 all refused, and an endpoint with no public key configured fails closed),
-call recording (a plain user hears only their own calls, a reseller sees that
-a recording exists and cannot play it unless granted, a playback token opens
-exactly one recording, a legal hold refuses deletion, deleting keeps the row,
-changing retention re-dates what is already held, and what the parties were
-told is fixed at the time of the call),
+call recording (a plain user hears only their own calls and cannot widen that
+with the user filter, recordings are attributed to the line that was recorded
+rather than guessed, a reseller sees that a recording exists and cannot play
+it unless granted, a playback token opens exactly one recording, a legal hold
+refuses deletion, deleting keeps the row, changing retention re-dates what is
+already held, and what the parties were told is fixed at the time of the
+call),
 the shared numbering space, idempotent invoicing, double payment, and the
 generated Asterisk config.
 
@@ -515,7 +529,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Porting | `GET/POST/PATCH /porting`, `/porting/port-outs`, `/porting/:id/{numbers,check-portability,loa,documents,submit,refresh,cancel}` |
 | Webhooks | `POST /webhooks/telnyx` (signature-verified, no session) |
 | Calls | `/cdrs`, `/cdrs/summary`, `/cdrs/timeseries`, `/cdrs/top-extensions` |
-| Recordings | `GET /recordings`, `/recordings/{summary,settings,sweep}`, `/recordings/:id/{playback-token,audio,download,hold}` |
+| Recordings | `GET /recordings`, `/recordings/{summary,people,settings,sweep}`, `/recordings/:id/{playback-token,audio,download,hold}` |
 | Billing | `/billing/{plans,reseller-plans,reseller-earnings,invoices,usage,payment-methods,payments}` |
 | Carrier | `/platform/{trunks,rate-decks}` |
 | Switch | `/system/{status,channels,registrations,originate,reload,config,audit}` |
