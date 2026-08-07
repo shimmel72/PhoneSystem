@@ -13,6 +13,7 @@ import { Routing } from './pages/Routing';
 import { LiveCalls } from './pages/LiveCalls';
 import { CallHistory } from './pages/CallHistory';
 import { Recordings } from './pages/Recordings';
+import { Voicemail } from './pages/Voicemail';
 import { Plans } from './pages/Plans';
 import { Invoices } from './pages/Invoices';
 import { Billing } from './pages/Billing';
@@ -60,6 +61,7 @@ export function App() {
         <Route path="live" element={<LiveCalls />} />
         <Route path="calls" element={<CallHistory />} />
         <Route path="recordings" element={<Recordings />} />
+        <Route path="voicemail" element={<Voicemail />} />
         <Route path="users" element={<Users />} />
         <Route path="emergency" element={<Emergency />} />
         {/* Both reached from Phone numbers, each in its own tab: /porting to

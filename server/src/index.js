@@ -11,6 +11,7 @@ import { attachScope } from './middleware/scope.js';
 import { errorHandler, HttpError } from './lib/http.js';
 import { asterisk } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
+import { sweepExpired as sweepVoicemail } from './services/voicemail.js';
 
 import { router as authRoutes } from './routes/auth.js';
 import { router as dashboardRoutes } from './routes/dashboard.js';
@@ -26,6 +27,7 @@ import { router as e911Routes } from './routes/e911.js';
 import { router as portingRoutes } from './routes/porting.js';
 import { router as deviceRoutes } from './routes/devices.js';
 import { router as recordingRoutes, audioRouter as recordingAudioRouter } from './routes/recordings.js';
+import { router as voicemailRoutes, audioRouter as voicemailAudioRouter } from './routes/voicemail.js';
 import { router as webhookRoutes } from './routes/webhooks.js';
 import { router as platformRoutes } from './routes/platform.js';
 import { router as systemRoutes } from './routes/system.js';
@@ -72,6 +74,7 @@ app.use('/api/auth', authRoutes);
 // services/recording.js. Every other /api/recordings path falls through this
 // router to the secured one below.
 app.use('/api/recordings', recordingAudioRouter);
+app.use('/api/voicemail', voicemailAudioRouter);
 
 // Everything below requires a session and carries a tenancy scope.
 const secured = express.Router();
@@ -89,6 +92,7 @@ secured.use('/e911', e911Routes);
 secured.use('/porting', portingRoutes);
 secured.use('/devices', deviceRoutes);
 secured.use('/recordings', recordingRoutes);
+secured.use('/voicemail', voicemailRoutes);
 secured.use('/platform', platformRoutes);
 secured.use('/system', systemRoutes);
 app.use('/api', secured);
@@ -122,6 +126,12 @@ function runRetentionSweep() {
       console.log(
         `[recording] retention: deleted ${result.removed}, failed ${result.failed}, held ${result.held}`,
       );
+    }
+    // Voicemail runs on the same timer. Unheard messages are never swept,
+    // however old -- see services/voicemail.js.
+    const vm = sweepVoicemail();
+    if (vm.removed || vm.failed) {
+      console.log(`[voicemail] retention: deleted ${vm.removed}, failed ${vm.failed}, kept unheard ${vm.kept_unheard}`);
     }
   } catch (err) {
     console.error('[recording] retention sweep failed:', err.message);

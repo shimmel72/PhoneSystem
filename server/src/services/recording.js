@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db } from '../db/index.js';
-import { JWT_SECRET } from '../middleware/auth.js';
+import { mediaToken, verifyMediaToken } from '../lib/media-token.js';
 
 /**
  * Call recording.
@@ -354,50 +354,13 @@ export function playbackDenial(req, rec, settings) {
 // -------------------------------------------------------- playback tokens ---
 
 /**
- * A short-lived token that lets an <audio> element fetch one recording.
- *
- * The browser cannot put an Authorization header on an audio src, so the
- * credential has to travel in the URL -- which means it must be worth as
- * little as possible if it leaks into a log or a Referer. So it is:
- *
- *   - bound to one recording id and one user, so it opens nothing else
- *   - valid for two minutes
- *   - signed with a key *derived* from the session secret rather than the
- *     secret itself, so a playback token cannot be replayed as a session
- *     bearer token and a session token cannot be used as a playback token
+ * Playback tokens live in lib/media-token.js, shared with voicemail. The
+ * `kind` is baked into the signing key, so a recording token cannot open a
+ * voicemail message and vice versa.
  */
-const TOKEN_TTL_SECONDS = 120;
+export const playbackToken = (recordingId, userId) => mediaToken('recording', recordingId, userId);
 
-const tokenKey = () =>
-  crypto.createHash('sha256').update(`${JWT_SECRET}/recording-playback/v1`).digest();
-
-const b64 = (buf) => Buffer.from(buf).toString('base64url');
-
-export function playbackToken(recordingId, userId, ttlSeconds = TOKEN_TTL_SECONDS) {
-  const payload = `${Number(recordingId)}.${Number(userId)}.${Math.floor(Date.now() / 1000) + ttlSeconds}`;
-  const sig = crypto.createHmac('sha256', tokenKey()).update(payload).digest();
-  return `${b64(payload)}.${b64(sig)}`;
-}
-
-/** Returns { recordingId, userId } or null. Never throws on malformed input. */
 export function verifyPlaybackToken(token, expectedRecordingId) {
-  try {
-    const [body, sig] = String(token ?? '').split('.');
-    if (!body || !sig) return null;
-    const payload = Buffer.from(body, 'base64url').toString('utf8');
-    const expected = crypto.createHmac('sha256', tokenKey()).update(payload).digest();
-    const given = Buffer.from(sig, 'base64url');
-    if (given.length !== expected.length) return null;
-    if (!crypto.timingSafeEqual(given, expected)) return null;
-
-    const [rid, uid, exp] = payload.split('.').map(Number);
-    if (!Number.isFinite(rid) || !Number.isFinite(uid) || !Number.isFinite(exp)) return null;
-    if (exp < Math.floor(Date.now() / 1000)) return null;
-    // A valid signature for a *different* recording is still a no: the token
-    // is a key to one door.
-    if (Number(expectedRecordingId) !== rid) return null;
-    return { recordingId: rid, userId: uid };
-  } catch {
-    return null;
-  }
+  const claims = verifyMediaToken('recording', token, expectedRecordingId);
+  return claims && { recordingId: claims.id, userId: claims.userId };
 }

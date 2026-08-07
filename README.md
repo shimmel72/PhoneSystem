@@ -469,6 +469,57 @@ duration are exercised without a switch attached.
 > Asterisk 13 or later. It has not been run against a live switch from here —
 > see the note on Telnyx below for the same caveat.
 
+### Voicemail
+
+A message is somebody speaking to one person in confidence, believing only
+that person will hear it — **more** private than a call recording, which at
+least announces itself. So access is the narrowest in the platform: a plain
+user reaches their own mailbox and no other, an account administrator reaches
+any on the account (somebody has to, when a person leaves), and a reseller
+reaches none unless the account has granted provider playback — the same
+switch that governs recordings, because it is the same question.
+
+**The switch owns taking and retrieving messages**; `app_voicemail` is good at
+both. What it did not have was mailboxes. The dialplan had always generated
+`VoiceMail()` for every line with voicemail enabled, and nothing had ever
+created a mailbox for it to write into — so a caller was invited to leave a
+message the switch had nowhere to put. Mailboxes now live in the portal and
+are read live through a `voicemail` realtime view, so the PIN and the email
+settings the switch uses are the ones on screen, with no `voicemail.conf` copy
+to drift out of step. Add `voicemail => odbc,portal` to `extconfig.conf`.
+
+Two dialplan jumps were also dangling: `Goto(vm-<ext>)` for do-not-disturb and
+`Goto(fallback-<group>)` for an unanswered ring group both pointed at contexts
+that were never generated, so those calls fell off the end of the dialplan and
+hung up in silence. Both contexts are now emitted, along with `*97` (your own
+mailbox) and `*98` (any mailbox).
+
+**A mailbox is edited where its holder is** — the PIN, the message length and
+where messages are emailed sit in the **Users** form beside that person's plan
+and lines, because they are settings about a person. Somebody holding two
+lines gets two mailboxes there, each with its own. The Voicemail page keeps
+the messages and a mailbox overview; a mailbox nobody holds — a lobby phone, a
+department box — has no user page to live on, so that one is still set there.
+
+Who may change what follows the same line as everything else: a provider
+**provisions** a mailbox (name, PIN, message length) as ordinary support, and
+cannot change **where its messages go**. Pointing a mailbox at a different
+inbox, or having it delete the only copy once sent, is a quiet redirect of
+somebody's private messages and stays the account's own decision. A PIN can be
+reset by the provider and read back only by the account — like any other
+password.
+
+**Retention is 90 days from being listened to — never from arrival.** A
+message nobody has heard is not deleted on a timer however old it is: coming
+back from three months away should not mean coming back to an empty mailbox.
+
+Playback shares the token machinery with recordings (`lib/media-token.js`),
+with the *kind* baked into the signing key — so a recording token cannot fetch
+a voicemail message and the reverse, and there is one implementation of that
+crypto rather than two. Set `VOICEMAIL_DIR` to Asterisk's spool; the portal
+reads the same `msgNNNN.wav` / `.txt` pairs the handset does, so both show one
+inbox rather than two that disagree.
+
 ### Billing
 
 **A plan belongs to a person, not to an account.** Each user holds one
@@ -535,7 +586,7 @@ creates a dynamic emergency address and endpoint then deletes both, and
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do.
 
-154 tests run against the real HTTP surface with a throwaway database. They
+173 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -562,6 +613,11 @@ it unless granted, a playback token opens exactly one recording, a legal hold
 refuses deletion, deleting keeps the row, changing retention re-dates what is
 already held, and what the parties were told is fixed at the time of the
 call),
+voicemail (every line with voicemail on has a mailbox behind it, no dialplan
+jump lands in a context that does not exist, a plain user cannot reach a
+colleague's message, a recording token cannot open a voicemail, that a provider can
+provision a mailbox and not redirect it, and that retention never sweeps a
+message nobody has heard),
 the shared numbering space, idempotent invoicing, double payment, and the
 generated Asterisk config.
 
@@ -592,6 +648,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Porting | `GET/POST/PATCH /porting`, `/porting/{status,refresh,port-outs}`, `/porting/:id/{numbers,check-portability,loa,documents,submit,refresh,cancel}` |
 | Webhooks | `POST /webhooks/telnyx` (signature-verified, no session) |
 | Calls | `/cdrs`, `/cdrs/summary`, `/cdrs/timeseries`, `/cdrs/top-extensions` |
+| Voicemail | `GET /voicemail`, `/voicemail/{summary,boxes,sync}`, `/voicemail/boxes/:id{,/pin}`, `/voicemail/:id/{playback-token,audio,unread}` |
 | Recordings | `GET /recordings`, `/recordings/{summary,people,settings,sweep}`, `/recordings/:id/{playback-token,audio,download,hold}` |
 | Billing | `/billing/{plans,reseller-plans,reseller-earnings,invoices,usage,payment-methods,payments}` |
 | Carrier | `/platform/{trunks,rate-decks}` |

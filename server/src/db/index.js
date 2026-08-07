@@ -64,6 +64,33 @@ const ADDED_COLUMNS = [
  * install waking up with no rows is safe -- it is simply not recording. This
  * is here to make that explicit rather than accidental.
  */
+/**
+ * One mailbox per extension that has voicemail switched on.
+ *
+ * Not done through services/voicemail.js: migrate() runs before anything else
+ * is loaded, and importing a service that imports the database back would be
+ * a cycle. The INSERT ... SELECT is also one statement rather than a loop
+ * over every extension on the platform.
+ */
+function seedVoicemailBoxes() {
+  const { changes } = db
+    .prepare(
+      `INSERT INTO voicemail_boxes (tenant_id, extension_id, mailbox, name, pin, email)
+       SELECT e.tenant_id, e.id, e.number, e.display_name,
+              coalesce(nullif(e.voicemail_pin, ''), '1234'),
+              -- Only lines set to email their messages get an address on the
+              -- mailbox: app_voicemail sends whenever one is present.
+              CASE WHEN e.vm_to_email = 1 THEN e.email ELSE '' END
+         FROM extensions e
+        WHERE e.voicemail_enabled = 1
+          AND NOT EXISTS (SELECT 1 FROM voicemail_boxes b WHERE b.extension_id = e.id)
+          AND NOT EXISTS (SELECT 1 FROM voicemail_boxes b
+                           WHERE b.tenant_id = e.tenant_id AND b.mailbox = e.number)`,
+    )
+    .run();
+  if (changes) console.log(`[db] created ${changes} voicemail mailbox(es)`);
+}
+
 function seedRecordingSettings() {
   const { changes } = db
     .prepare(
@@ -186,6 +213,14 @@ export function migrate() {
 
   // Every account gets an explicit recording policy row, defaulting to off.
   seedRecordingSettings();
+
+  // Every line with voicemail switched on gets a mailbox.
+  //
+  // The dialplan has always generated VoiceMail() for these lines, and there
+  // was never a mailbox behind it -- so a caller was invited to leave a
+  // message the switch had nowhere to put. Creating them is what makes the
+  // generated dialplan true.
+  seedVoicemailBoxes();
 
   // call_recording gained an 'inherit' value, which is now the default.
   //
