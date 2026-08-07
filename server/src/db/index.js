@@ -53,6 +53,50 @@ const ADDED_COLUMNS = [
   // When the carrier was last asked where an order is, so the status board
   // can say how old the answer it is showing actually is.
   ['port_orders', 'last_checked_at', 'TEXT'],
+  // Queues gained the option surface app_queue actually has. Every default
+  // here is the behaviour an existing queue already had, so a database that
+  // predates them keeps working exactly as it did.
+  ['queues', 'description', "TEXT NOT NULL DEFAULT ''"],
+  ['queues', 'retry', 'INTEGER NOT NULL DEFAULT 5'],
+  ['queues', 'ring_in_use', 'INTEGER NOT NULL DEFAULT 0'],
+  ['queues', 'autofill', 'INTEGER NOT NULL DEFAULT 1'],
+  ['queues', 'member_delay', 'INTEGER NOT NULL DEFAULT 0'],
+  ['queues', 'penalty_limit', 'INTEGER NOT NULL DEFAULT 0'],
+  ['queues', 'join_announce', "TEXT NOT NULL DEFAULT ''"],
+  ['queues', 'announce_position_limit', 'INTEGER NOT NULL DEFAULT 0'],
+  ['queues', 'announce_hold_time', "TEXT NOT NULL DEFAULT 'no'"],
+  ['queues', 'announce_frequency', 'INTEGER NOT NULL DEFAULT 0'],
+  ['queues', 'min_announce_frequency', 'INTEGER NOT NULL DEFAULT 15'],
+  ['queues', 'announce_round_seconds', 'INTEGER NOT NULL DEFAULT 10'],
+  ['queues', 'periodic_announce', "TEXT NOT NULL DEFAULT ''"],
+  ['queues', 'periodic_announce_frequency', 'INTEGER NOT NULL DEFAULT 0'],
+  ['queues', 'agent_announce', "TEXT NOT NULL DEFAULT ''"],
+  ['queues', 'report_hold_time', 'INTEGER NOT NULL DEFAULT 0'],
+  ['queues', 'max_callers', 'INTEGER NOT NULL DEFAULT 0'],
+  ['queues', 'join_empty', "TEXT NOT NULL DEFAULT 'yes'"],
+  ['queues', 'leave_when_empty', "TEXT NOT NULL DEFAULT 'no'"],
+  ['queues', 'service_level', 'INTEGER NOT NULL DEFAULT 20'],
+  ['queues', 'weight', 'INTEGER NOT NULL DEFAULT 0'],
+  ['queues', 'overflow_type', "TEXT NOT NULL DEFAULT 'voicemail'"],
+  ['queues', 'overflow_id', 'INTEGER'],
+  ['queues', 'autopause', "TEXT NOT NULL DEFAULT 'no'"],
+  ['queues', 'autopause_delay', 'INTEGER NOT NULL DEFAULT 0'],
+  ['queues', 'record_calls', 'INTEGER NOT NULL DEFAULT 0'],
+  ['queues', 'status', "TEXT NOT NULL DEFAULT 'active'"],
+  ['queues', 'updated_at', "TEXT NOT NULL DEFAULT ''"],
+];
+
+/**
+ * announce_position used to be a 0/1 flag; app_queue takes
+ * no | yes | limit | more, and the extra two are worth having. SQLite has no
+ * ALTER COLUMN, so the value is rewritten in place -- 1 becomes 'yes', 0
+ * becomes 'no', and anything already textual is left alone.
+ */
+const REMOVED_QUEUE_COLUMNS = [
+  // Members are rows now: an agent has a penalty and a paused state, and
+  // neither fits in a JSON list of extension numbers. Dropped only after
+  // they are copied across, further down migrate().
+  ['queues', 'members'],
 ];
 
 /**
@@ -206,6 +250,52 @@ export function migrate() {
   }
 
   for (const [table, column] of REMOVED_COLUMNS) {
+    if (!hasColumn(table, column)) continue;
+    db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+    console.log(`[db] dropped ${table}.${column}`);
+  }
+
+  // Queue agents move from a JSON list on the queue to rows of their own,
+  // because an agent has state -- a penalty and whether they are paused --
+  // and neither fits in a list of extension numbers. The order in the list
+  // becomes the position, so a linear queue still rings people in the order
+  // somebody put them in.
+  //
+  // Must run *before* the drop below, which takes the column away.
+  if (hasColumn('queues', 'members')) {
+    const add = db.prepare(
+      `INSERT OR IGNORE INTO queue_members (queue_id, extension_id, position) VALUES (?,?,?)`,
+    );
+    const findExt = db.prepare('SELECT id FROM extensions WHERE tenant_id = ? AND number = ?');
+    let moved = 0;
+    for (const q of db.prepare('SELECT id, tenant_id, members FROM queues').all()) {
+      let numbers = [];
+      try {
+        numbers = JSON.parse(q.members || '[]');
+      } catch {
+        numbers = [];
+      }
+      numbers.forEach((number, i) => {
+        const ext = findExt.get(q.tenant_id, String(number));
+        // A queue listing an extension that has since been deleted simply
+        // loses that agent, which is what already happened at call time.
+        if (ext && add.run(q.id, ext.id, i).changes) moved++;
+      });
+    }
+    if (moved) console.log(`[db] moved ${moved} queue agent(s) onto queue_members`);
+  }
+
+  // announce_position was a 0/1 flag and is now app_queue's own vocabulary.
+  db.prepare(
+    `UPDATE queues SET announce_position =
+       CASE announce_position WHEN '1' THEN 'yes' WHEN '0' THEN 'no' ELSE announce_position END
+      WHERE announce_position IN ('0','1')`,
+  ).run();
+  // updated_at is added with an empty default, since SQLite will not take a
+  // non-constant one on ALTER. Backfilled so nothing shows as never touched.
+  db.prepare(`UPDATE queues SET updated_at = created_at WHERE updated_at = ''`).run();
+
+  for (const [table, column] of REMOVED_QUEUE_COLUMNS) {
     if (!hasColumn(table, column)) continue;
     db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
     console.log(`[db] dropped ${table}.${column}`);

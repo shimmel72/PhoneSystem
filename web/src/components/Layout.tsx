@@ -37,6 +37,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
       // in. /porting is still a route, so the link and any bookmark work.
       { to: '/numbers', label: 'Phone numbers', icon: 'hash' },
       { to: '/routing', label: 'Call routing', icon: 'shuffle' },
+      { to: '/queues', label: 'Call queues', icon: 'queue' },
       { to: '/emergency', label: 'Emergency (E911)', icon: 'shield' },
       { to: '/live', label: 'Live calls', icon: 'activity' },
       { to: '/calls', label: 'Call history', icon: 'clock' },
@@ -62,6 +63,7 @@ const ICONS: Record<string, ReactNode> = {
   user: <path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2M12 11a4 4 0 100-8 4 4 0 000 8z" />,
   phone: <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6A19.79 19.79 0 012.12 4.18 2 2 0 014.11 2h3a2 2 0 012 1.72c.13.96.36 1.9.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.9.34 1.85.57 2.81.7A2 2 0 0122 16.92z" />,
   hash: <path d="M4 9h16M4 15h16M10 3L8 21M16 3l-2 18" />,
+  queue: <path d="M3 6h18M3 12h12M3 18h6M17 14l4 4-4 4" />,
   shuffle: <path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5" />,
   activity: <path d="M22 12h-4l-3 9L9 3l-3 9H2" />,
   clock: <path d="M12 22a10 10 0 100-20 10 10 0 000 20zM12 6v6l4 2" />,

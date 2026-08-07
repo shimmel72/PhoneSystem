@@ -423,21 +423,163 @@ CREATE TABLE IF NOT EXISTS ring_groups (
 );
 
 -- ------------------------------------------------------------------- queues
+-- A call queue, with the option surface app_queue actually has.
+--
+-- Nearly every column maps to a queues.conf setting of the same meaning, and
+-- the ast_queues view at the bottom of this file renames them to what
+-- app_queue expects. Keeping our names readable here and doing the
+-- translation once, in the view, beats scattering `penaltymemberslimit`
+-- through the API and the UI.
 CREATE TABLE IF NOT EXISTS queues (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   name          TEXT    NOT NULL,
   number        TEXT    NOT NULL,
+  description   TEXT    NOT NULL DEFAULT '',
+
+  -- ---- distribution
+  -- ringall     every free agent at once
+  -- leastrecent the agent idle longest
+  -- fewestcalls the agent who has taken fewest
+  -- random      any free agent
+  -- rrmemory    round robin, remembering where it got to
+  -- rrordered   round robin in the configured order
+  -- linear      always from the top of the list, in penalty order
+  -- wrandom     random, weighted by penalty
   strategy      TEXT    NOT NULL DEFAULT 'leastrecent',
+  -- How long one agent's phone rings before moving on.
   timeout       INTEGER NOT NULL DEFAULT 30,
+  -- Pause between one agent not answering and trying the next.
+  retry         INTEGER NOT NULL DEFAULT 5,
+  -- Breathing space after a call before the same agent is offered another.
   wrapup_time   INTEGER NOT NULL DEFAULT 10,
-  max_wait      INTEGER NOT NULL DEFAULT 300,
+  -- Offer calls to an agent already on one. Off is nearly always right for
+  -- phones; on suits agents whose device handles its own call waiting.
+  ring_in_use   INTEGER NOT NULL DEFAULT 0,
+  -- Hand waiting callers to free agents in parallel rather than one at a
+  -- time. Off is app_queue's historical default and surprises people.
+  autofill      INTEGER NOT NULL DEFAULT 1,
+  -- Pause before the agent's phone actually rings, so they can settle.
+  member_delay  INTEGER NOT NULL DEFAULT 0,
+  -- Stop descending the penalty ladder once this many agents have been
+  -- tried. 0 = no limit.
+  penalty_limit INTEGER NOT NULL DEFAULT 0,
+
+  -- ---- what the caller hears
   music_class   TEXT    NOT NULL DEFAULT 'default',
-  announce_position INTEGER NOT NULL DEFAULT 1,
-  members       TEXT    NOT NULL DEFAULT '[]',
+  -- Played to the caller once, on joining.
+  join_announce TEXT    NOT NULL DEFAULT '',
+  -- no | yes | limit | more
+  announce_position TEXT NOT NULL DEFAULT 'yes',
+  -- Stop reading positions out past this place in the line. 0 = always.
+  announce_position_limit INTEGER NOT NULL DEFAULT 0,
+  -- no | yes | once
+  announce_hold_time TEXT NOT NULL DEFAULT 'no',
+  -- How often position/hold time is repeated, in seconds. 0 = only on entry.
+  announce_frequency INTEGER NOT NULL DEFAULT 0,
+  min_announce_frequency INTEGER NOT NULL DEFAULT 15,
+  -- Rounds spoken hold times, so callers hear "about two minutes".
+  announce_round_seconds INTEGER NOT NULL DEFAULT 10,
+  -- "Your call is important to us", on a loop.
+  periodic_announce TEXT NOT NULL DEFAULT '',
+  periodic_announce_frequency INTEGER NOT NULL DEFAULT 0,
+  -- Read to the *agent* when the call connects, so they know which queue it
+  -- came from before they speak.
+  agent_announce TEXT NOT NULL DEFAULT '',
+  -- Tells the agent how long the caller has been holding.
+  report_hold_time INTEGER NOT NULL DEFAULT 0,
+
+  -- ---- limits and overflow
+  -- Longest a caller waits before the queue gives up on them.
+  max_wait      INTEGER NOT NULL DEFAULT 300,
+  -- Most callers allowed to wait at once. 0 = unlimited.
+  max_callers   INTEGER NOT NULL DEFAULT 0,
+  -- What happens to a caller arriving when no agent could take the call.
+  -- yes | no | strict | loose | unavail
+  join_empty    TEXT    NOT NULL DEFAULT 'yes',
+  -- Whether a caller already waiting is ejected when the last agent goes.
+  leave_when_empty TEXT NOT NULL DEFAULT 'no',
+  -- The line the service level is measured against: answered within this
+  -- many seconds. Drives the SLA figure on the queue's stats.
+  service_level INTEGER NOT NULL DEFAULT 20,
+  -- Priority against other queues competing for the same agent.
+  weight        INTEGER NOT NULL DEFAULT 0,
+
+  -- Where a caller goes when the queue gives up on them -- timed out, full,
+  -- or nobody logged in. Without somewhere to go they are simply hung up on,
+  -- which is the worst answer available.
+  overflow_type TEXT    NOT NULL DEFAULT 'voicemail', -- voicemail|extension|ring_group|queue|hangup
+  overflow_id   INTEGER,
+
+  -- ---- agents
+  -- no | yes | all. Pauses an agent who misses a call, so the queue stops
+  -- offering to a phone nobody is sitting at.
+  autopause     TEXT    NOT NULL DEFAULT 'no',
+  autopause_delay INTEGER NOT NULL DEFAULT 0,
+
+  -- Queue calls do not pass through the agent's own extension block, so the
+  -- per-extension recording policy never sees them. This is the only place
+  -- a queue call can be recorded from.
+  record_calls  INTEGER NOT NULL DEFAULT 0,
+
+  status        TEXT    NOT NULL DEFAULT 'active',
   created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at    TEXT    NOT NULL DEFAULT (datetime('now')),
   UNIQUE (tenant_id, number)
 );
+
+-- Who answers a queue, and on what terms.
+--
+-- A row rather than a name in a JSON array, because an agent has state: a
+-- penalty that decides when they are reached, and whether they are paused.
+-- Both change during a shift, and neither fits in a list of numbers.
+CREATE TABLE IF NOT EXISTS queue_members (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  queue_id      INTEGER NOT NULL REFERENCES queues(id) ON DELETE CASCADE,
+  extension_id  INTEGER NOT NULL REFERENCES extensions(id) ON DELETE CASCADE,
+  -- Lower is reached first. Agents at the same penalty are picked between by
+  -- the queue's strategy; the next penalty up is only tried when everybody
+  -- below is busy -- which is how an escalation tier is built.
+  penalty       INTEGER NOT NULL DEFAULT 0,
+  -- Paused agents stay in the queue and are not offered calls: on a break,
+  -- in a meeting, or auto-paused for missing one.
+  paused        INTEGER NOT NULL DEFAULT 0,
+  paused_reason TEXT    NOT NULL DEFAULT '',
+  paused_at     TEXT,
+  -- Position for the strategies that care (linear, rrordered).
+  position      INTEGER NOT NULL DEFAULT 0,
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (queue_id, extension_id)
+);
+CREATE INDEX IF NOT EXISTS idx_qmember_queue ON queue_members(queue_id);
+
+-- One row per call that entered a queue. What makes a queue manageable:
+-- how long people waited, how many gave up, and whether the service level
+-- was met. Written by the AMI driver from app_queue's own events, and by the
+-- simulator so the screens have something true to show.
+CREATE TABLE IF NOT EXISTS queue_calls (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  queue_id      INTEGER NOT NULL REFERENCES queues(id) ON DELETE CASCADE,
+  uniqueid      TEXT    NOT NULL DEFAULT '',
+  caller_num    TEXT    NOT NULL DEFAULT '',
+  caller_name   TEXT    NOT NULL DEFAULT '',
+  entered_at    TEXT    NOT NULL,
+  -- answered | abandoned | timeout | full | joinempty | leaveempty
+  outcome       TEXT    NOT NULL DEFAULT 'answered',
+  -- Seconds on hold before it was answered or given up on. The number the
+  -- service level is measured against.
+  wait_seconds  INTEGER NOT NULL DEFAULT 0,
+  talk_seconds  INTEGER NOT NULL DEFAULT 0,
+  -- Which agent took it, where one did.
+  extension_id  INTEGER REFERENCES extensions(id) ON DELETE SET NULL,
+  agent_number  TEXT    NOT NULL DEFAULT '',
+  -- Place in the line on arrival, so "we were 9 deep" is answerable.
+  position      INTEGER NOT NULL DEFAULT 0,
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_qcall_queue ON queue_calls(queue_id, entered_at);
+CREATE INDEX IF NOT EXISTS idx_qcall_tenant ON queue_calls(tenant_id, entered_at);
 
 -- --------------------------------------------------------------------- IVRs
 CREATE TABLE IF NOT EXISTS ivrs (
@@ -840,3 +982,76 @@ CREATE VIEW voicemail AS
   FROM voicemail_boxes b
   LEFT JOIN extensions e ON e.id = b.extension_id
  WHERE b.status = 'active';
+
+-- app_queue realtime. Column names are app_queue's, not ours -- terse and
+-- inconsistent because that is queues.conf's schema and it is not ours to
+-- tidy. The translation happens here, once, so `penaltymemberslimit` never
+-- has to appear in the API or on a screen.
+--
+-- Mapped in extconfig.conf with an explicit table name, because the family
+-- app_queue asks for is also called `queues` and that is our own table:
+--   queues        => odbc,portal,ast_queues
+--   queue_members => odbc,portal,ast_queue_members
+--
+-- Without these two lines every Queue() in the generated dialplan joins a
+-- queue that does not exist, and the caller is dropped.
+DROP VIEW IF EXISTS ast_queues;
+CREATE VIEW ast_queues AS
+  SELECT
+    t.slug || '-' || q.number        AS name,
+    q.music_class                    AS musicclass,
+    nullif(q.join_announce, '')      AS announce,
+    'tenant-' || q.tenant_id         AS context,
+    q.timeout                        AS timeout,
+    CASE q.ring_in_use WHEN 1 THEN 'yes' ELSE 'no' END AS ringinuse,
+    q.strategy                       AS strategy,
+    q.retry                          AS retry,
+    q.wrapup_time                    AS wrapuptime,
+    q.max_wait                       AS timeoutrestart,
+    q.max_callers                    AS maxlen,
+    q.service_level                  AS servicelevel,
+    q.weight                         AS weight,
+    q.join_empty                     AS joinempty,
+    q.leave_when_empty               AS leavewhenempty,
+    q.member_delay                   AS memberdelay,
+    q.penalty_limit                  AS penaltymemberslimit,
+    CASE q.autofill WHEN 1 THEN 'yes' ELSE 'no' END AS autofill,
+    q.autopause                      AS autopause,
+    q.autopause_delay                AS autopausedelay,
+    q.announce_position              AS announce_position,
+    nullif(q.announce_position_limit, 0) AS announce_position_limit,
+    q.announce_hold_time             AS announce_holdtime,
+    q.announce_frequency             AS announce_frequency,
+    q.min_announce_frequency         AS min_announce_frequency,
+    q.announce_round_seconds         AS announce_round_seconds,
+    nullif(q.periodic_announce, '')  AS periodic_announce,
+    q.periodic_announce_frequency    AS periodic_announce_frequency,
+    nullif(q.agent_announce, '')     AS queue_callerannounce,
+    CASE q.report_hold_time WHEN 1 THEN 'yes' ELSE 'no' END AS reportholdtime,
+    -- Queue calls never traverse the agent's extension block, so the
+    -- per-extension recording policy cannot see them. This is where a queue
+    -- call gets recorded, or does not.
+    CASE q.record_calls WHEN 1 THEN 'MixMonitor' ELSE NULL END AS monitor_type,
+    CASE q.record_calls WHEN 1 THEN 'wav' ELSE NULL END        AS monitor_format
+  FROM queues q
+  JOIN tenants t ON t.id = q.tenant_id
+ WHERE q.status = 'active';
+
+DROP VIEW IF EXISTS ast_queue_members;
+CREATE VIEW ast_queue_members AS
+  SELECT
+    m.id                             AS uniqueid,
+    t.slug || '-' || q.number        AS queue_name,
+    -- The device is what rings. An agent with a desk phone and a softphone
+    -- appears once per device, so the queue reaches whichever they are at.
+    'PJSIP/' || d.sip_username       AS interface,
+    coalesce(e.display_name, e.number) AS membername,
+    m.penalty                        AS penalty,
+    m.paused                         AS paused,
+    'PJSIP/' || d.sip_username       AS state_interface
+  FROM queue_members m
+  JOIN queues q     ON q.id = m.queue_id
+  JOIN extensions e ON e.id = m.extension_id
+  JOIN tenants t    ON t.id = q.tenant_id
+  JOIN devices d    ON d.extension_id = e.id AND d.status = 'active'
+ WHERE q.status = 'active' AND e.status = 'active';

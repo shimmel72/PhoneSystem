@@ -469,6 +469,55 @@ duration are exercised without a switch attached.
 > Asterisk 13 or later. It has not been run against a live switch from here —
 > see the note on Telnyx below for the same caveat.
 
+### Call queues
+
+The most configurable thing on the system, and nearly every option is a trade
+between the caller's patience and the agents' time. The whole of app_queue's
+surface is exposed, grouped by the question each group answers rather than by
+queues.conf's ordering:
+
+| Group | Covers |
+|---|---|
+| **Distribution** | strategy (8 of them), ring time, retry gap, wrap-up, ring-in-use, autofill, member delay, penalty limit, weight |
+| **What callers hear** | hold music, join announcement, position and hold-time announcements with their frequencies and rounding, periodic announcement, what the *agent* hears on answering |
+| **Limits & overflow** | how long a caller may wait, how many may wait, join-empty and leave-when-empty, the answer target the service level is measured against, and where a caller goes when the queue gives up |
+| **Agents** | penalty tiers, pause state, auto-pause and its delay |
+
+**The queue had to exist before any of it mattered.** The dialplan has always
+generated `Queue(<slug>-<number>)`, and nothing ever defined that queue — so
+app_queue refused the call and the caller was dropped. Queues and their agents
+are now read live through the `ast_queues` and `ast_queue_members` views, which
+translate our readable column names into the ones queues.conf uses, so
+`penaltymemberslimit` never has to appear in the API or on a screen. Both need
+mapping in `extconfig.conf`, with explicit table names because the family
+app_queue asks for is also called `queues`.
+
+**Agents are rows, not a list of numbers.** An agent has state — a penalty
+deciding when they are reached, and whether they are paused — and both change
+during a shift. Penalty is what makes a tier an escalation rather than a bigger
+pool: the queue exhausts one tier before touching the next, so the UI groups by
+it. A member expands to one row per registered *device*, so an agent is
+reachable at their desk phone or their softphone.
+
+**Pausing is not an administrative edit.** It happens several times a day, so
+it is its own endpoint that an agent can call for themselves — and only for
+themselves. Making it an edit of the queue means either nobody does it and
+calls ring an empty desk, or everybody can reconfigure the queue.
+
+**A queue that gives up sends the caller somewhere.** Timed out, full, or
+nobody able to take it — app_queue hands the call back with `QUEUESTATUS` set,
+and with nothing after `Queue()` the caller is hung up on without a word. The
+overflow destination is part of the queue, and a queue without one is flagged.
+
+Queue calls **never traverse the agent's own extension**, so the per-extension
+recording policy cannot see them; recording a queue is a queue-level setting
+and the only place it can be done.
+
+`queue_calls` records what actually happened — offered, answered, abandoned,
+how long each waited. Service level is computed over everything offered, not
+just what was answered: excluding abandons flatters the figure by hiding
+exactly the callers who gave up waiting, which is the thing being measured.
+
 ### Voicemail
 
 A message is somebody speaking to one person in confidence, believing only
@@ -586,7 +635,7 @@ creates a dynamic emergency address and endpoint then deletes both, and
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do.
 
-173 tests run against the real HTTP surface with a throwaway database. They
+183 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -618,6 +667,10 @@ jump lands in a context that does not exist, a plain user cannot reach a
 colleague's message, a recording token cannot open a voicemail, that a provider can
 provision a mailbox and not redirect it, and that retention never sweeps a
 message nobody has heard),
+call queues (the switch is given a queue to join at all, a queue that gives up
+sends the caller somewhere, agents keep their tier and paused state, an agent
+can pause themselves and nobody else, settings that quietly do nothing are
+flagged, and the service level counts the callers who gave up),
 the shared numbering space, idempotent invoicing, double payment, and the
 generated Asterisk config.
 
@@ -643,7 +696,8 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Overview | `GET /dashboard` (returns the aggregate matching your role) |
 | Resellers | `GET/POST/PATCH/DELETE /resellers` |
 | Accounts | `GET/POST/PATCH/DELETE /tenants` |
-| PBX | `/extensions`, `/devices`, `/dids`, `/routing/{ring-groups,queues,ivrs}` |
+| PBX | `/extensions`, `/devices`, `/dids`, `/routing/{ring-groups,ivrs}` |
+| Queues | `GET/POST/PATCH/DELETE /queues`, `/queues/options`, `/queues/:id/{stats,calls}`, `/queues/:id/members{,/:extensionId,/:extensionId/pause}` |
 | Emergency | `GET/PUT/DELETE /e911/:deviceId`, `GET /e911`, `GET /e911/coverage` |
 | Porting | `GET/POST/PATCH /porting`, `/porting/{status,refresh,port-outs}`, `/porting/:id/{numbers,check-portability,loa,documents,submit,refresh,cancel}` |
 | Webhooks | `POST /webhooks/telnyx` (signature-verified, no session) |

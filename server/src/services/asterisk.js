@@ -789,6 +789,54 @@ function renderVoicemail(tenant) {
 }
 
 /**
+ * Where a queue sends a caller it could not answer.
+ *
+ * app_queue hands the call back to the dialplan with QUEUESTATUS set --
+ * TIMEOUT, FULL, JOINEMPTY, LEAVEEMPTY. Every one of those is a caller who
+ * waited and got nothing, so the one outcome worth avoiding is dropping them
+ * silently, which is what happens with no lines after Queue().
+ */
+function queueOverflow(tenant, queue) {
+  if (queue.overflow_type === 'hangup') {
+    return [' same => n,Playback(vm-goodbye)', ' same => n,Hangup()'];
+  }
+  if (!queue.overflow_id) {
+    return [
+      ` same => n,NoOp(WARNING no overflow set for queue ${queue.number} -- caller is being dropped)`,
+      ' same => n,Playback(vm-goodbye)',
+      ' same => n,Hangup()',
+    ];
+  }
+
+  if (queue.overflow_type === 'voicemail') {
+    const box = db
+      .prepare(`SELECT * FROM voicemail_boxes WHERE id = ? AND tenant_id = ? AND status = 'active'`)
+      .get(queue.overflow_id, tenant.id);
+    if (!box) {
+      return [
+        ` same => n,NoOp(WARNING queue ${queue.number} overflows to a mailbox that no longer exists)`,
+        ' same => n,Hangup()',
+      ];
+    }
+    return [` same => n,VoiceMail(${box.mailbox}@tenant-${tenant.id},u)`, ' same => n,Hangup()'];
+  }
+
+  // Extension, ring group or another queue -- all of them are a number in
+  // this tenant's own context.
+  const table = { extension: 'extensions', ring_group: 'ring_groups', queue: 'queues' }[queue.overflow_type];
+  const row = table
+    ? db.prepare(`SELECT number FROM ${table} WHERE id = ? AND tenant_id = ?`).get(queue.overflow_id, tenant.id)
+    : null;
+  if (!row) {
+    return [
+      ` same => n,NoOp(WARNING queue ${queue.number} overflows to a ${queue.overflow_type} that no longer exists)`,
+      ' same => n,Hangup()',
+    ];
+  }
+  return [` same => n,Goto(tenant-${tenant.id},${row.number},1)`];
+}
+
+/**
  * A DID that answers into a mailbox rather than ringing anything. The
  * destination is the mailbox row; a number pointed at a mailbox that has
  * since been deleted says so rather than dropping the caller silently.
@@ -1055,11 +1103,40 @@ export function renderDialplan(tenantId) {
   }
 
   for (const q of queues) {
+    if (q.status !== 'active') {
+      // A disabled queue still has to answer the number, or the caller hears
+      // nothing at all. Straight to the overflow is the honest outcome.
+      L.push(
+        `exten => ${q.number},1,NoOp(Queue ${sanitize(q.name)} is disabled)`,
+        ' same => n,Answer()',
+        ...queueOverflow(tenant, q),
+        '',
+      );
+      continue;
+    }
+
+    // t/T let either party transfer; the queue's own options come from the
+    // ast_queues realtime view, not from here -- one place for them, and it
+    // is the one app_queue actually reads.
+    const options = ['t', 'T'];
+    // A recorded queue call has to be recorded here: it never traverses the
+    // agent's extension block, so the per-extension policy cannot see it.
+    if (q.record_calls) options.push('x');
     L.push(
-      `exten => ${q.number},1,NoOp(Queue ${q.name})`,
+      `exten => ${q.number},1,NoOp(Queue ${sanitize(q.name)})`,
       ' same => n,Answer()',
-      ` same => n,Queue(${tenant.slug}-${q.number},t,,,${q.max_wait})`,
-      ' same => n,Hangup()',
+      ' same => n,Set(__CALL_DIRECTION=inbound)',
+      // Which queue the call came through, so an agent's phone and the CDR
+      // both say so rather than showing a bare caller id.
+      ` same => n,Set(CHANNEL(musicclass)=${sanitize(q.music_class || 'default')})`,
+      ` same => n,Set(__QUEUE_NAME=${sanitize(q.name)})`,
+      // max_wait 0 means wait indefinitely; app_queue reads an empty timeout
+      // that way, and passing a literal 0 would drop the caller at once.
+      ` same => n,Queue(${tenant.slug}-${q.number},${options.join('')},,,${q.max_wait > 0 ? q.max_wait : ''})`,
+      // Reached when the queue gives up: timed out, full, or nobody able to
+      // take it. Without this the caller is hung up on without a word.
+      ` same => n,NoOp(Queue ${sanitize(q.name)} did not answer -- QUEUESTATUS=\${QUEUESTATUS})`,
+      ...queueOverflow(tenant, q),
       '',
     );
   }

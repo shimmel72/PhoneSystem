@@ -2401,6 +2401,168 @@ describe('voicemail', () => {
   });
 });
 
+describe('call queues', () => {
+  const firstQueue = async (token = tokens.acme) => {
+    const res = await api('/queues', { token });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body.data[0];
+  };
+
+  test('the switch is given a queue to join', async () => {
+    // The dialplan has always generated Queue(<slug>-<number>), and nothing
+    // ever defined that queue -- so app_queue would refuse the call and the
+    // caller was dropped. The realtime view is what makes it exist.
+    const queue = await firstQueue();
+    const conf = await (
+      await fetch(`${BASE}/system/config/dialplan?tenantId=${queue.tenant_id}`, {
+        headers: { authorization: `Bearer ${tokens.super}` },
+      })
+    ).text();
+    assert.match(conf, new RegExp(`Queue\\([a-z]+-${queue.number},`), 'the queue is dialled');
+    // ...and it must not be dialled without an overflow behind it.
+    assert.match(conf, /QUEUESTATUS/, 'the dialplan handles the queue giving up');
+  });
+
+  test('a queue that gives up sends the caller somewhere', async () => {
+    const queue = await firstQueue();
+    const detail = (await api(`/queues/${queue.id}`, { token: tokens.acme })).body.data;
+    assert.ok(detail.overflow_label, 'the overflow is described in plain words');
+
+    const conf = await (
+      await fetch(`${BASE}/system/config/dialplan?tenantId=${queue.tenant_id}`, {
+        headers: { authorization: `Bearer ${tokens.super}` },
+      })
+    ).text();
+    const block = conf.slice(conf.indexOf(`exten => ${queue.number},1,`));
+    const afterQueue = block.slice(block.indexOf('QUEUESTATUS'));
+    // Something has to happen after the queue hands the call back, or the
+    // caller is hung up on without a word.
+    assert.ok(
+      /VoiceMail\(|Goto\(|Playback\(/.test(afterQueue.split('\n').slice(0, 4).join('\n')),
+      'a caller the queue could not answer must be sent somewhere',
+    );
+  });
+
+  test('agents are rows with a tier and a paused state', async () => {
+    const queue = await firstQueue();
+    const detail = (await api(`/queues/${queue.id}`, { token: tokens.acme })).body.data;
+    assert.ok(detail.members.length, 'the seeded queue has agents');
+    // Penalty tiers are how an escalation is built, so they have to survive
+    // the move off a JSON list of numbers.
+    assert.ok(detail.tiers.length > 1, 'the seed builds more than one tier');
+    assert.ok(detail.tiers[0].penalty < detail.tiers[1].penalty);
+    assert.ok(detail.members.some((m) => m.paused), 'somebody is on a break');
+  });
+
+  test('a queue nobody can answer says so', async () => {
+    const tenant = (await api('/tenants', { token: tokens.acme })).body.data[0];
+    const created = await api('/queues', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { name: 'Empty', number: '789', tenant_id: tenant.id },
+    });
+    assert.equal(created.status, 201);
+    const detail = (await api(`/queues/${created.body.data.id}`, { token: tokens.acme })).body.data;
+    assert.equal(detail.ready, false);
+    assert.match(detail.reason, /no agents/);
+    // And the config warnings name both problems rather than only the first.
+    assert.ok(detail.warnings.some((w) => /No agents/.test(w)));
+    assert.ok(detail.warnings.some((w) => /nowhere to go/.test(w)));
+  });
+
+  test('settings that will not do what they look like are called out', async () => {
+    const queue = await firstQueue();
+    await api(`/queues/${queue.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      // Legal, and each one quietly does nothing.
+      body: { announce_frequency: 5, min_announce_frequency: 30, timeout: 120, max_wait: 60 },
+    });
+    const detail = (await api(`/queues/${queue.id}`, { token: tokens.acme })).body.data;
+    assert.ok(detail.warnings.some((w) => /minimum gap/.test(w)), 'the ignored frequency is flagged');
+    assert.ok(detail.warnings.some((w) => /not every agent will be tried/.test(w)));
+  });
+
+  test('an agent can pause themselves and nobody else', async () => {
+    const queue = await firstQueue();
+    const detail = (await api(`/queues/${queue.id}`, { token: tokens.acme })).body.data;
+    const mine = detail.members.find((m) => m.user_id);
+    assert.ok(mine);
+
+    // Pausing is not an administrative edit: it happens several times a day,
+    // and making it one means either nobody does it or everybody can edit
+    // the queue.
+    const own = (await api('/extensions', { token: tokens.acmeUser })).body.data.find((e) => e.is_mine);
+    if (own && detail.members.some((m) => m.extension_id === own.id)) {
+      const res = await api(`/queues/${queue.id}/members/${own.id}/pause`, {
+        token: tokens.acmeUser,
+        method: 'PUT',
+        body: { paused: true, reason: 'Lunch' },
+      });
+      assert.equal(res.status, 200);
+    }
+
+    const colleague = detail.members.find((m) => m.user_id && m.user_id !== own?.user_id);
+    if (colleague) {
+      const res = await api(`/queues/${queue.id}/members/${colleague.extension_id}/pause`, {
+        token: tokens.acmeUser,
+        method: 'PUT',
+        body: { paused: true },
+      });
+      assert.equal(res.status, 403);
+    }
+  });
+
+  test('a queue is invisible across a tenant boundary', async () => {
+    const queue = await firstQueue();
+    assert.equal((await api(`/queues/${queue.id}`, { token: tokens.beacon })).status, 404);
+    assert.equal((await api(`/queues/${queue.id}/stats`, { token: tokens.beacon })).status, 404);
+    // And an agent cannot be added from another account.
+    const outsider = (await api('/extensions?tenantId=8', { token: tokens.super })).body.data[0];
+    const res = await api(`/queues/${queue.id}/members`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: { extension_id: outsider.id },
+    });
+    assert.equal(res.status, 404, 'an extension on another account is not addable');
+  });
+
+  test('a queue cannot take a number something else already answers', async () => {
+    const extension = (await api('/extensions', { token: tokens.acme })).body.data[0];
+    const tenant = (await api('/tenants', { token: tokens.acme })).body.data[0];
+    const res = await api('/queues', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { name: 'Clash', number: extension.number, tenant_id: tenant.id },
+    });
+    assert.equal(res.status, 409);
+  });
+
+  test('a plain user cannot create or reconfigure a queue', async () => {
+    const queue = await firstQueue();
+    assert.equal(
+      (await api(`/queues/${queue.id}`, { token: tokens.acmeUser, method: 'PATCH', body: { timeout: 99 } }))
+        .status,
+      403,
+    );
+    assert.equal(
+      (await api(`/queues/${queue.id}`, { token: tokens.acmeUser, method: 'DELETE' })).status,
+      403,
+    );
+  });
+
+  test('service level counts the callers who gave up', async () => {
+    const queue = await firstQueue();
+    const stats = (await api(`/queues/${queue.id}/stats?days=30`, { token: tokens.acme })).body.data;
+    assert.ok(stats.offered > 0, 'the seed writes queue history');
+    assert.equal(stats.offered, stats.answered + stats.abandoned + stats.overflowed);
+    // Excluding abandons would flatter the figure by hiding exactly the
+    // callers being measured, so it is computed over everything offered.
+    assert.ok(stats.service_level_pct <= Math.round((stats.answered / stats.offered) * 100));
+    assert.ok(stats.agents.length, 'per-agent totals are there');
+  });
+});
+
 describe('reseller earning models', () => {
   // Each reseller picks how they get paid; the number on their dashboard has
   // to be the one their own agreement produces, not a single hard-coded rule.
