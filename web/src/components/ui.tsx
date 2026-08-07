@@ -1,6 +1,7 @@
 import {
   createContext, useContext, useEffect, useState,
-  type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes,
+  type AnchorHTMLAttributes, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode,
+  type SelectHTMLAttributes,
 } from 'react';
 
 export const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(' ');
@@ -51,12 +52,19 @@ export function PageHeader({
 
 // ---------------------------------------------------------------- controls ---
 
-type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+type ButtonStyle = {
   variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
   size?: 'sm' | 'md';
 };
+// `as="a"` renders an anchor that looks like a button. A thing that navigates
+// should be a link, not a button with an onClick -- middle-click, open in a
+// new tab and "copy link" all come free, and screen readers announce it for
+// what it is.
+type ButtonProps =
+  | (ButtonHTMLAttributes<HTMLButtonElement> & ButtonStyle & { as?: 'button' })
+  | (AnchorHTMLAttributes<HTMLAnchorElement> & ButtonStyle & { as: 'a' });
 
-export function Button({ variant = 'secondary', size = 'md', className, ...props }: ButtonProps) {
+export function Button({ variant = 'secondary', size = 'md', className, as, ...props }: ButtonProps) {
   const variants = {
     primary: 'bg-indigo-600 text-white hover:bg-indigo-500 disabled:bg-indigo-400',
     secondary:
@@ -64,9 +72,10 @@ export function Button({ variant = 'secondary', size = 'md', className, ...props
     ghost: 'text-slate-600 hover:bg-slate-100 dark:text-neutral-300 dark:hover:bg-neutral-800',
     danger: 'bg-red-600 text-white hover:bg-red-500',
   };
+  const Tag = as === 'a' ? 'a' : 'button';
   return (
-    <button
-      {...props}
+    <Tag
+      {...(props as any)}
       className={cx(
         'inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition',
         'focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1',

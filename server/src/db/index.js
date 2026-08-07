@@ -53,6 +53,26 @@ const ADDED_COLUMNS = [
 ];
 
 /**
+ * Tables whose *rows* need seeding once, when the table first appears.
+ *
+ * Different problem from a new column: recording_settings has one row per
+ * tenant, and an account with no row falls back to the defaults in
+ * services/recording.js. Those defaults are the cautious ones, so an existing
+ * install waking up with no rows is safe -- it is simply not recording. This
+ * is here to make that explicit rather than accidental.
+ */
+function seedRecordingSettings() {
+  const { changes } = db
+    .prepare(
+      `INSERT INTO recording_settings (tenant_id)
+       SELECT id FROM tenants
+        WHERE NOT EXISTS (SELECT 1 FROM recording_settings s WHERE s.tenant_id = tenants.id)`,
+    )
+    .run();
+  if (changes) console.log(`[db] created recording settings for ${changes} account(s) -- recording is off`);
+}
+
+/**
  * Columns a table has stopped carrying. Same problem in reverse: editing the
  * CREATE TABLE removes them for new databases only.
  *
@@ -159,6 +179,26 @@ export function migrate() {
     if (!hasColumn(table, column)) continue;
     db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
     console.log(`[db] dropped ${table}.${column}`);
+  }
+
+  // Every account gets an explicit recording policy row, defaulting to off.
+  seedRecordingSettings();
+
+  // call_recording gained an 'inherit' value, which is now the default.
+  //
+  // Before it, the column defaulted to 'off' and there was no way to say
+  // "follow the account" -- so an account switching recording on reached
+  // nothing, because every untouched extension said off. Existing 'off' rows
+  // are the untouched ones and become 'inherit'.
+  //
+  // Safe in the only direction that matters: recording_settings.mode defaults
+  // to 'off' as well, so nothing starts recording because of this. An account
+  // that wants recording still has to ask for it.
+  if (!db.prepare(`SELECT count(*) AS n FROM extensions WHERE call_recording='inherit'`).get().n) {
+    const { changes } = db
+      .prepare(`UPDATE extensions SET call_recording='inherit' WHERE call_recording='off'`)
+      .run();
+    if (changes) console.log(`[db] ${changes} extension(s) now follow their account's recording policy`);
   }
 
   // Indexes on late-added columns; must run after the ALTERs above, which is

@@ -12,6 +12,7 @@ import { Numbers } from './pages/Numbers';
 import { Routing } from './pages/Routing';
 import { LiveCalls } from './pages/LiveCalls';
 import { CallHistory } from './pages/CallHistory';
+import { Recordings } from './pages/Recordings';
 import { Plans } from './pages/Plans';
 import { Invoices } from './pages/Invoices';
 import { Billing } from './pages/Billing';
@@ -56,6 +57,7 @@ export function App() {
         <Route path="routing" element={<Routing />} />
         <Route path="live" element={<LiveCalls />} />
         <Route path="calls" element={<CallHistory />} />
+        <Route path="recordings" element={<Recordings />} />
         <Route path="users" element={<Users />} />
         <Route path="emergency" element={<Emergency />} />
         <Route path="porting" element={<Porting />} />

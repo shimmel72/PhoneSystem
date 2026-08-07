@@ -160,6 +160,13 @@ export function Numbers() {
                 <option value="spare">Unassigned inventory</option>
               </Select>
             )}
+            {/* Porting lives here rather than in the sidebar: bringing a
+                number in is something you want while looking at the numbers
+                you already have. It opens in its own tab because a port order
+                is followed over days, not read once. */}
+            <Button as="a" href="/porting" target="_blank" rel="noopener noreferrer">
+              Port a number in
+            </Button>
             {!isCustomer && (
               <Button variant="primary" onClick={() => setAdding(true)}>
                 Add numbers

@@ -25,6 +25,10 @@ type Extension = {
   call_forward: string;
   dnd: number;
   call_recording: string;
+  // Resolved by the API: what actually applies once the account default and
+  // this line's own setting are combined.
+  effective_recording: string;
+  account_recording: string;
   status: string;
 };
 
@@ -32,7 +36,7 @@ const BLANK = {
   number: '',
   display_name: '',
   email: '',
-  call_recording: 'off',
+  call_recording: 'inherit',
   voicemail_enabled: true,
   vm_to_email: true,
   dnd: false,
@@ -107,7 +111,17 @@ export function Extensions() {
           {e.dnd ? <Badge tone="warning">DND</Badge> : null}
           {e.call_forward ? <Badge tone="info">→ {e.call_forward}</Badge> : null}
           {e.voicemail_enabled ? <Badge>voicemail</Badge> : <Badge tone="neutral">no voicemail</Badge>}
-          {e.call_recording !== 'off' ? <Badge tone="info">rec: {e.call_recording}</Badge> : null}
+          {/* The effective policy, not the field: 'inherit' on its own does
+              not tell anyone whether this line is being recorded. */}
+          {e.effective_recording && e.effective_recording !== 'off' ? (
+            <span title={e.call_recording === 'inherit' ? `Following the account (${e.account_recording})` : 'Set on this line'}>
+              <Badge tone="info">rec: {e.effective_recording}</Badge>
+            </span>
+          ) : e.call_recording === 'off' && e.account_recording !== 'off' ? (
+            <span title="This line is excluded from the account's recording policy">
+              <Badge tone="neutral">not recorded</Badge>
+            </span>
+          ) : null}
         </div>
       ),
     },
@@ -326,9 +340,19 @@ function ExtensionForm({
 
         {!selfServiceOnly && (
           <div className="grid gap-4 border-t border-slate-200 pt-4 sm:grid-cols-2 dark:border-neutral-800">
-            <Field label="Call recording">
+            <Field
+              label="Call recording"
+              hint={
+                form.call_recording === 'off'
+                  ? 'Excluded even if the account records everything'
+                  : form.call_recording === 'inherit'
+                    ? 'Follows the account setting on the Call recordings page'
+                    : 'Overrides the account setting for this line'
+              }
+            >
               <Select value={form.call_recording} onChange={(e) => set({ call_recording: e.target.value })}>
-                <option value="off">Off</option>
+                <option value="inherit">Follow the account</option>
+                <option value="off">Never record this line</option>
                 <option value="inbound">Inbound only</option>
                 <option value="outbound">Outbound only</option>
                 <option value="all">All calls</option>

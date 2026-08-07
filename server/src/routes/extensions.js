@@ -5,6 +5,7 @@ import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { sipSecret } from '../lib/slug.js';
 import { assertNumberFree } from '../lib/numbering.js';
+import { EXTENSION_MODES, settingsFor, policyFor } from '../services/recording.js';
 
 export const router = Router();
 
@@ -32,7 +33,19 @@ router.get(
       .all(tenant.id);
     // A plain user sees the company directory but is flagged their own lines,
     // which are the only ones they can change.
-    res.json({ data: rows.map((r) => ({ ...r, is_mine: r.user_id === req.user.id })) });
+    //
+    // effective_recording is resolved here rather than left to the page:
+    // 'inherit' on its own does not tell anyone whether this line is being
+    // recorded, and that is the thing people need to see at a glance.
+    const settings = settingsFor(tenant.id);
+    res.json({
+      data: rows.map((r) => ({
+        ...r,
+        is_mine: r.user_id === req.user.id,
+        effective_recording: policyFor(r, settings),
+        account_recording: settings.mode,
+      })),
+    });
   }),
 );
 
@@ -71,7 +84,7 @@ const extensionSchema = z.object({
   vm_to_email: z.coerce.boolean().optional(),
   call_forward: z.string().optional(),
   dnd: z.coerce.boolean().optional(),
-  call_recording: z.enum(['off', 'inbound', 'outbound', 'all']).optional(),
+  call_recording: z.enum(EXTENSION_MODES).optional(),
   status: z.enum(['active', 'disabled']).optional(),
   tenant_id: z.coerce.number().optional(),
   // null detaches the line, making it a shared/unassigned extension
