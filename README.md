@@ -219,6 +219,28 @@ be wrong for one of them. So each *device* has a registered location: company
 name, the holder's name, and the full street address including the floor,
 suite or room needed to find them inside the building.
 
+**Telnyx does the actual 911 delivery**, via *dynamic emergency endpoints*:
+one endpoint per device, pre-registered with an address and a callback
+number. Telnyx returns a `sip_from_id` and a `sip_geolocation_id`, and the
+dialplan puts those in `P-Asserted-Identity` and `Geolocation` on the INVITE
+to `911@sip.telnyx.com`. That is why locations are per device — Telnyx's
+static E911 keys an address to a *phone number*, which cannot distinguish a
+desk phone from a home softphone sharing one.
+
+**Recording an address is not the same as registering it.** An address typed
+into the portal that the carrier has never seen will not reach a PSAP, so the
+two states are tracked separately and the screens say which is which. Only a
+device that is both complete *and* registered counts as covered.
+
+```
+type in address ──> "Check address"  ──> "Save & register"  ──> covered
+                     (carrier         (carrier stores it and
+                      validates)       returns the SIP ids)
+```
+
+Changing the address afterwards clears the registration, because the carrier
+is now holding the wrong one.
+
 Two US rules shape this:
 
 - **Kari's Law** (47 CFR 9.16) — 911 must be reachable by dialling 911, with
@@ -247,10 +269,20 @@ office's business.
 Every change is audited with the previous address, because the question asked
 after an incident is what the system held at the time of the call.
 
-> Registering an address with the upstream carrier's ALI/NG911 database is a
-> separate step this software does not perform. It records the location,
-> supplies it to the switch, and shows you the gaps — it cannot make anyone
-> compliant on its own.
+Set `E911_PROVIDER=telnyx` and `TELNYX_API_KEY` to talk to Telnyx; the
+default is a simulator that validates addresses the way an MSAG lookup does
+(rejecting a PO box, or a street with no number) so the screens work without
+credentials. `deploy/asterisk/pjsip-emergency.conf` defines the endpoint the
+dialplan dials, and `deploy/asterisk/scripts/notify-911.sh` is the Kari's Law
+on-site alert — both have to be installed for 911 to work.
+
+**Test by dialling 933, never 911.** The dialplan generates a 933 entry that
+sends the same headers; Telnyx reads back the number and the address it holds
+for it. If it reads back the wrong address, the registration did not take.
+
+> This is the part software can do: hold the locations, put them on the call,
+> and show you the gaps. It cannot make you compliant on its own — Kari's Law
+> and RAY BAUM'S Act bind whoever operates the phone system.
 
 ### Billing
 
@@ -299,7 +331,7 @@ npm test
 npm run doctor       # toolchain: node, npm, python, native ABI
 ```
 
-92 tests run against the real HTTP surface with a throwaway database. They
+101 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -308,7 +340,8 @@ disturb the others, and a colleague's cannot be read), each reseller earning
 model, emergency locations (911 dials
 direct, the calling device's own address travels with the call, moving a
 laptop does not move the desk phone, and where a colleague works from stays
-private), number porting (the state machine, that a
+private, and — the one that matters most — that an address recorded but never
+sent to the carrier does not read as covered), number porting (the state machine, that a
 number cannot be ported twice, and that a completed port creates the DIDs),
 the shared numbering space, idempotent invoicing, double payment, and the
 generated Asterisk config.

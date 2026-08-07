@@ -3,7 +3,11 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
-import { coverage, locationFor, isDispatchable, formatAddress, callerName } from '../services/e911.js';
+import {
+  coverage, locationFor, isDispatchable, isComplete, isProvisioned, formatAddress, callerName,
+} from '../services/e911.js';
+import { emergencyProvider } from '../services/telnyx.js';
+import { requireCustomerAdmin } from './extensions.js';
 
 export const router = Router();
 
@@ -108,6 +112,9 @@ const locationSchema = z.object({
   postal_code: z.string().min(1, 'ZIP or postal code is required'),
   country: z.string().length(2, 'Use a two-letter country code').optional(),
   caller_name: z.string().optional(),
+  // What a PSAP rings back if the call drops. E.164, and it has to reach a
+  // human -- an internal extension is no use to a dispatcher.
+  callback_number: z.string().regex(/^\+?[1-9]\d{7,14}$/, 'Enter a callback number in E.164 form').optional().or(z.literal('')),
   notes: z.string().optional(),
   // Only the operator says an address passed carrier validation; a customer
   // marking their own address "verified" would mean nothing.
@@ -139,8 +146,8 @@ router.put(
     db.prepare(
       `INSERT INTO e911_locations
          (tenant_id, device_id, caller_name, company_name, street, unit, city, state,
-          postal_code, country, status, notes, verified_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?, datetime('now'))
+          postal_code, country, status, callback_number, notes, verified_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, datetime('now'))
        ON CONFLICT(device_id) DO UPDATE SET
          caller_name = excluded.caller_name,
          company_name = excluded.company_name,
@@ -151,6 +158,7 @@ router.put(
          postal_code = excluded.postal_code,
          country = excluded.country,
          status = excluded.status,
+         callback_number = excluded.callback_number,
          notes = excluded.notes,
          verified_at = excluded.verified_at,
          updated_at = datetime('now')`,
@@ -166,9 +174,23 @@ router.put(
       body.postal_code,
       (body.country ?? 'US').toUpperCase(),
       status,
+      body.callback_number ?? before?.callback_number ?? '',
       body.notes ?? '',
       status === 'verified' ? new Date().toISOString() : null,
     );
+
+    // A changed address is no longer the one the carrier holds, so the
+    // registration it gave us is stale. Clearing it makes the device show as
+    // not dispatchable until it is pushed again -- which is the truth.
+    if (addressChanged && before?.provider_endpoint_id) {
+      db.prepare(
+        `UPDATE e911_locations
+            SET provider_endpoint_id='', sip_from_id='', sip_geolocation_id='',
+                provisioned_at=NULL,
+                provider_error='Address changed since it was registered -- re-register with the carrier'
+          WHERE device_id = ?`,
+      ).run(device.id);
+    }
 
     const after = locationFor(device.id);
     audit(req, {
@@ -237,3 +259,110 @@ function loadDevice(req, { write }) {
   }
   return device;
 }
+
+// ------------------------------------------------------ carrier provisioning --
+
+/**
+ * Checks an address with the carrier without committing to it.
+ *
+ * Separate from provisioning because an address that fails an MSAG lookup
+ * needs correcting by a human, and finding that out mid-provision loses the
+ * reason it failed.
+ */
+router.post(
+  '/:deviceId/validate',
+  wrap(async (req, res) => {
+    const device = loadDevice(req, { write: true });
+    const body = parse(locationSchema, req.body);
+    const result = await emergencyProvider().validateAddress(body);
+    res.json({ data: { ...result, provider: emergencyProvider().name } });
+  }),
+);
+
+/**
+ * Registers this device's location with the carrier and stores the ids the
+ * dialplan needs.
+ *
+ * This is the step that makes an address real. Until it succeeds the address
+ * is a row in our database and nothing more -- a 911 call would reach the
+ * carrier with no location attached to it.
+ */
+router.post(
+  '/:deviceId/register',
+  wrap(async (req, res) => {
+    const device = loadDevice(req, { write: true });
+    // Registering commits something to a third party under the account's
+    // name, so it is an administrator's action even though editing the
+    // address is not.
+    requireCustomerAdmin(req);
+
+    const loc = locationFor(device.id);
+    if (!loc) throw new HttpError(400, 'Register an address for this device first');
+    if (!isComplete(loc)) {
+      throw new HttpError(422, 'The address is incomplete, so the carrier would reject it');
+    }
+    if (!loc.callback_number) {
+      throw new HttpError(422, 'A callback number is required -- a PSAP needs a number that rings back');
+    }
+
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(device.tenant_id);
+    const holder = device.user_id
+      ? db.prepare('SELECT name FROM users WHERE id = ?').get(device.user_id)
+      : null;
+    const provider = emergencyProvider();
+
+    let result;
+    try {
+      result = await provider.provision({
+        address: loc,
+        callbackNumber: loc.callback_number,
+        callerName: callerName(loc, { company: tenant.name, person: holder?.name ?? device.label }),
+      });
+    } catch (err) {
+      // The carrier's own words are what the person fixing this needs, so
+      // they are stored rather than flattened into "provisioning failed".
+      db.prepare(
+        `UPDATE e911_locations SET status='rejected', provider_error=?, provider=? WHERE device_id=?`,
+      ).run(err.message, provider.name, device.id);
+      audit(req, {
+        action: 'e911.register_failed',
+        entity: 'e911_location',
+        entityId: loc.id,
+        tenantId: device.tenant_id,
+        detail: { device: device.label, error: err.message },
+      });
+      throw err;
+    }
+
+    db.prepare(
+      `UPDATE e911_locations
+          SET provider=?, provider_address_id=?, provider_endpoint_id=?,
+              sip_from_id=?, sip_geolocation_id=?, provider_error='',
+              status='verified', verified_at=datetime('now'), provisioned_at=datetime('now')
+        WHERE device_id=?`,
+    ).run(
+      provider.name,
+      result.address_id,
+      result.endpoint_id,
+      result.sip_from_id,
+      result.sip_geolocation_id,
+      device.id,
+    );
+
+    audit(req, {
+      action: 'e911.registered_with_carrier',
+      entity: 'e911_location',
+      entityId: loc.id,
+      tenantId: device.tenant_id,
+      detail: {
+        device: device.label,
+        provider: provider.name,
+        address: formatAddress(loc),
+        endpoint_id: result.endpoint_id,
+      },
+    });
+
+    const after = locationFor(device.id);
+    res.json({ data: { location: after, dispatchable: isDispatchable(after), provisioned: isProvisioned(after) } });
+  }),
+);

@@ -30,15 +30,32 @@ export function locationFor(deviceId) {
 }
 
 /**
- * A location is only usable on a live call when it is complete and the
- * carrier has not rejected it. "Unverified but complete" still counts --
- * refusing to pass an address we hold, because validation is pending, would
- * send the call with *less* information than we have.
+ * Has somebody typed in a full address? Necessary, and on its own worth
+ * nothing to a caller in trouble.
  */
-export function isDispatchable(loc) {
+export function isComplete(loc) {
   if (!loc) return false;
   if (loc.status === 'rejected') return false;
   return REQUIRED.every((f) => String(loc[f] ?? '').trim().length > 0);
+}
+
+/**
+ * Has the carrier been told? This is the distinction that matters: an address
+ * sitting in our database that Telnyx has never seen will not reach a PSAP,
+ * however carefully it was typed. The endpoint id and the sip_from_id are the
+ * carrier's own receipt that the location is live.
+ */
+export function isProvisioned(loc) {
+  return Boolean(loc?.provider_endpoint_id && loc?.sip_from_id);
+}
+
+/**
+ * What a 911 call from this device would actually deliver. Both halves are
+ * required -- a complete address nobody has registered is not dispatchable,
+ * and neither is a registration whose address has since been emptied.
+ */
+export function isDispatchable(loc) {
+  return isComplete(loc) && isProvisioned(loc);
 }
 
 export function missingFields(loc) {
@@ -83,7 +100,8 @@ export function coverage(tenantId) {
               u.id AS user_id, u.name AS user_name,
               e.number, e.display_name,
               l.id AS location_id, l.caller_name, l.company_name, l.street, l.unit,
-              l.city, l.state, l.postal_code, l.country, l.status AS location_status
+              l.city, l.state, l.postal_code, l.country, l.status AS location_status,
+              l.callback_number, l.provider_endpoint_id, l.sip_from_id, l.provider_error
          FROM devices d
          LEFT JOIN users u          ON u.id = d.user_id
          LEFT JOIN extensions e     ON e.id = d.extension_id
@@ -114,9 +132,16 @@ export function coverage(tenantId) {
         : dispatchable
           ? null
           : loc.status === 'rejected'
-            ? 'address was rejected by the carrier'
-            : `incomplete address: missing ${missingFields(loc).join(', ')}`,
+            ? `address rejected by the carrier${r.provider_error ? `: ${r.provider_error}` : ''}`
+            : !isComplete(loc)
+              ? `incomplete address: missing ${missingFields(loc).join(', ')}`
+              : !r.callback_number
+                ? 'no callback number -- a PSAP would have nothing to ring back'
+                : 'address is not registered with the carrier yet',
       status: loc?.status ?? null,
+      complete: isComplete(loc),
+      provisioned: isProvisioned(loc),
+      callback_number: r.callback_number ?? '',
       address: dispatchable ? formatAddress(loc) : '',
       caller_name: dispatchable
         ? callerName(loc, { company: tenant?.name, person: r.user_name ?? r.label })
@@ -131,6 +156,9 @@ export function coverage(tenantId) {
     devices,
     total: devices.length,
     covered: devices.filter((d) => d.dispatchable).length,
+    // Typed in but never sent to the carrier. Called out separately because
+    // it looks finished on screen and is not.
+    awaiting_carrier: devices.filter((d) => d.complete && !d.provisioned).length,
     gaps: devices.filter((d) => !d.dispatchable),
   };
 }

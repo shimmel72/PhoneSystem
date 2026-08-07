@@ -34,6 +34,17 @@ const ADDED_COLUMNS = [
   ['resellers', 'reseller_plan_id', 'INTEGER REFERENCES reseller_plans(id) ON DELETE SET NULL'],
   // Kari's Law: who on site is told when someone dials 911.
   ['tenants', 'emergency_notify', "TEXT NOT NULL DEFAULT ''"],
+  // Carrier provisioning for a location. Until these are set, the address is
+  // recorded here and unknown to the carrier -- which means it would not
+  // reach a PSAP.
+  ['e911_locations', 'callback_number', "TEXT NOT NULL DEFAULT ''"],
+  ['e911_locations', 'provider', "TEXT NOT NULL DEFAULT ''"],
+  ['e911_locations', 'provider_address_id', "TEXT NOT NULL DEFAULT ''"],
+  ['e911_locations', 'provider_endpoint_id', "TEXT NOT NULL DEFAULT ''"],
+  ['e911_locations', 'sip_from_id', "TEXT NOT NULL DEFAULT ''"],
+  ['e911_locations', 'sip_geolocation_id', "TEXT NOT NULL DEFAULT ''"],
+  ['e911_locations', 'provider_error', "TEXT NOT NULL DEFAULT ''"],
+  ['e911_locations', 'provisioned_at', 'TEXT'],
 ];
 
 /**

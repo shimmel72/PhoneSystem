@@ -368,20 +368,39 @@ for (const t of TENANTS) {
   // is the case the whole per-device model exists for.
   const e911Stmt = insert(
     `INSERT INTO e911_locations (tenant_id, device_id, caller_name, company_name, street, unit,
-                                 city, state, postal_code, country, status, verified_at)
-     VALUES (?,?,?,?,?,?,?,?,?, 'US', ?, ?)`,
+                                 city, state, postal_code, country, status, callback_number,
+                                 provider, provider_address_id, provider_endpoint_id,
+                                 sip_from_id, sip_geolocation_id, verified_at, provisioned_at)
+     VALUES (?,?,?,?,?,?,?,?,?, 'US', ?,?,?,?,?,?,?,?,?)`,
   );
-  const registerDevice = (deviceId, personName, where, status = 'verified') =>
+  // An address typed into the portal is not the same thing as an address the
+  // carrier knows about, so the seed distinguishes them: most are registered
+  // with ids Telnyx would have returned, and some are left recorded-only --
+  // which is the state that looks finished and is not.
+  const registerDevice = (deviceId, personName, where, status = 'verified', provisioned = true) => {
+    const tag = `${t.slug}-${deviceId}`;
+    const now = new Date().toISOString();
     e911Stmt.run(
       tenantId, deviceId, `${t.name} - ${personName}`, t.name,
       where.street, where.unit ?? '', where.city, where.state, where.zip,
-      status, status === 'verified' ? new Date().toISOString() : null,
+      status,
+      `+1216555${String(between(1000, 9999))}`,
+      provisioned ? 'simulated' : '',
+      provisioned ? `sim-addr-${tag}` : '',
+      provisioned ? `sim-ep-${tag}` : '',
+      provisioned ? `sim-from-${tag}` : '',
+      provisioned ? `sim-geo-${tag}` : '',
+      status === 'verified' ? now : null,
+      provisioned ? now : null,
     );
+  };
   // Devices are created with the extension, before the holder exists, so
   // locations are registered by looking the device up from its line.
   const devicesOnLine = db.prepare('SELECT id, kind, label FROM devices WHERE extension_id = ?');
-  const registerLine = (extensionId, personName, where, status = 'verified') => {
-    for (const d of devicesOnLine.all(extensionId)) registerDevice(d.id, personName, where, status);
+  const registerLine = (extensionId, personName, where, status = 'verified', provisioned = true) => {
+    for (const d of devicesOnLine.all(extensionId)) {
+      registerDevice(d.id, personName, where, status, provisioned);
+    }
   };
 
   const adminId = userStmt.run(
@@ -432,7 +451,12 @@ for (const t of TENANTS) {
     // covered would never show the screen that matters.
     const roll = rnd();
     if (roll < 0.2) continue;
-    registerLine(person.id, person.name, { ...t.site, unit: `Floor ${between(1, 4)}` }, roll < 0.3 ? 'unverified' : 'verified');
+    // roll < 0.3 leaves the address typed in but never pushed to the carrier.
+    registerLine(
+      person.id, person.name, { ...t.site, unit: `Floor ${between(1, 4)}` },
+      roll < 0.3 ? 'unverified' : 'verified',
+      roll >= 0.3,
+    );
   }
 
   // Caller ID follows the holder, so an assigned line shows the name of the
@@ -487,6 +511,22 @@ for (const t of TENANTS) {
     // needs a location as much as a person's does.
     registerDevice(confId, 'Boardroom', { ...t.site, unit: 'Boardroom, Floor 3' });
   }
+
+  // Shared handsets are somewhere too, and a business that registers its
+  // people but not its lobby phone has a gap it cannot see. They sit at the
+  // main office; one is left recorded-but-not-registered, which is the state
+  // that looks finished on screen and would reach a PSAP with nothing.
+  const sharedDevices = db
+    .prepare(`SELECT id FROM devices WHERE tenant_id = ? AND user_id IS NULL ORDER BY id`)
+    .all(tenantId);
+  sharedDevices.forEach((d, i) => {
+    if (db.prepare('SELECT 1 FROM e911_locations WHERE device_id = ?').get(d.id)) return;
+    registerDevice(
+      d.id, 'Shared handset', { ...t.site, unit: 'Reception, Ground floor' },
+      i % 7 === 3 ? 'unverified' : 'verified',
+      i % 7 !== 3,
+    );
+  });
 
   // Lines nobody owns are shared handsets, not people.
   const SHARED = ['Conference Room', 'Front Desk', 'Break Room', 'Warehouse',

@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
-import { put, useAction } from '../lib/hooks';
+import { post, put, useAction } from '../lib/hooks';
 import { relative } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
@@ -30,6 +30,10 @@ type Location = {
   country: string | null;
   status: string | null;
   updated_at: string | null;
+  callback_number: string | null;
+  provider: string | null;
+  provider_endpoint_id: string | null;
+  provider_error: string | null;
   dispatchable: boolean;
   formatted: string;
 };
@@ -38,6 +42,7 @@ type Coverage = {
   emergency_notify: string;
   total: number;
   covered: number;
+  awaiting_carrier: number;
   devices: { device_id: number; label: string; number: string | null; reason: string | null; dispatchable: boolean }[];
   gaps: { device_id: number; label: string; number: string | null; reason: string }[];
 };
@@ -121,19 +126,45 @@ export function Emergency() {
     },
     {
       key: 'status',
-      header: 'Status',
-      render: (l) =>
-        l.status ? (
-          <Badge tone={STATUS_TONE[l.status] ?? 'neutral'}>
-            <StatusDot tone={STATUS_TONE[l.status] ?? 'neutral'} />
-            {l.status}
+      header: 'With the carrier',
+      // The distinction that matters: an address recorded here that the
+      // carrier has never seen will not reach a PSAP.
+      render: (l) => {
+        if (!l.location_id) {
+          return (
+            <Badge tone="critical">
+              <StatusDot tone="critical" />
+              missing
+            </Badge>
+          );
+        }
+        if (l.status === 'rejected') {
+          return (
+            <span title={l.provider_error ?? ''}>
+              <Badge tone="critical">
+                <StatusDot tone="critical" />
+                rejected
+              </Badge>
+            </span>
+          );
+        }
+        if (!l.provider_endpoint_id) {
+          return (
+            <span title="Typed in here, but the carrier has not been told — a 911 call would carry no address">
+              <Badge tone="warning">
+                <StatusDot tone="warning" />
+                not registered
+              </Badge>
+            </span>
+          );
+        }
+        return (
+          <Badge tone="good">
+            <StatusDot tone="good" />
+            registered
           </Badge>
-        ) : (
-          <Badge tone="critical">
-            <StatusDot tone="critical" />
-            missing
-          </Badge>
-        ),
+        );
+      },
     },
     { key: 'seen', header: 'Updated', render: (l) => <span className="text-xs">{relative(l.updated_at)}</span> },
     {
@@ -173,9 +204,14 @@ export function Emergency() {
               sub={missing ? `${missing} would send no usable location` : 'Every device has a dispatchable address'}
             />
             <StatTile
-              label="Distinct addresses"
-              value={String(new Set(locations.filter((l) => l.formatted).map((l) => l.formatted)).size)}
-              sub="A desk phone and a home softphone are two places"
+              label="Awaiting the carrier"
+              value={String(coverage.awaiting_carrier)}
+              tone={coverage.awaiting_carrier ? 'warning' : undefined}
+              sub={
+                coverage.awaiting_carrier
+                  ? 'Address on file, never sent — would reach 911 with nothing'
+                  : 'Every address on file is live with the carrier'
+              }
             />
             <StatTile
               label="On-site alert"
@@ -243,7 +279,10 @@ export function Emergency() {
 }
 
 function LocationModal({ target, onClose }: { target: Location; onClose: () => void }) {
-  const { isSuper, isCustomer } = useAuth();
+  const { isSuper, isCustomer, canEdit } = useAuth();
+  // Registering commits something to the carrier under the account's name, so
+  // it is an administrator's action even though editing the address is not.
+  const canRegister = canEdit;
   const [form, setForm] = useState<any>({
     street: target.street ?? '',
     unit: target.unit ?? '',
@@ -252,14 +291,35 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
     postal_code: target.postal_code ?? '',
     country: target.country ?? 'US',
     caller_name: target.caller_name ?? '',
+    callback_number: target.callback_number ?? '',
     status: target.status ?? 'unverified',
   });
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+  const [checked, setChecked] = useState<{ valid: boolean; errors: string[] } | null>(null);
+
+  const invalidate = [['e911'], ['e911-coverage']];
 
   const save = useAction({
     request: (body: any) => put(`/e911/${target.device_id}`, body),
-    invalidate: [['e911'], ['e911-coverage']],
+    invalidate,
     success: 'Emergency location saved',
+    onDone: onClose,
+  });
+
+  // Checking with the carrier before saving is what turns "the ZIP is wrong"
+  // into something the person filling this in can act on.
+  const check = useAction({
+    request: (body: any) => post(`/e911/${target.device_id}/validate`, body),
+    success: undefined,
+    onDone: (result: any) => setChecked(result),
+  });
+
+  // The step that makes the address real. Saving records it here; this sends
+  // it to the carrier and stores the ids a 911 call needs.
+  const register = useAction({
+    request: (body: any) => put(`/e911/${target.device_id}`, body).then(() => post(`/e911/${target.device_id}/register`)),
+    invalidate,
+    success: 'Registered with the carrier',
     onDone: onClose,
   });
 
@@ -273,14 +333,55 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
-            {save.isPending ? 'Saving...' : 'Save location'}
+          <Button disabled={check.isPending} onClick={() => check.mutate(form)}>
+            {check.isPending ? 'Checking...' : 'Check address'}
           </Button>
+          <Button disabled={save.isPending} onClick={() => save.mutate(form)}>
+            {save.isPending ? 'Saving...' : 'Save only'}
+          </Button>
+          {canRegister && (
+            <Button variant="primary" disabled={register.isPending} onClick={() => register.mutate(form)}>
+              {register.isPending ? 'Registering...' : 'Save & register with carrier'}
+            </Button>
+          )}
         </>
       }
     >
       <div className="space-y-4">
-        <ErrorNote error={save.error} />
+        <ErrorNote error={save.error || check.error || register.error} />
+
+        {checked && (
+          <div
+            className={
+              checked.valid
+                ? 'rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-300'
+                : 'rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300'
+            }
+          >
+            {checked.valid ? (
+              <p>The carrier recognises this address.</p>
+            ) : (
+              <>
+                <p className="font-medium">The carrier would not accept this address</p>
+                <ul className="mt-1 list-disc pl-4 text-xs">
+                  {checked.errors.map((e) => (
+                    <li key={e}>{e}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+        )}
+
+        {target.location_id && !target.provider_endpoint_id && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
+            <p className="font-medium">This address is not with the carrier yet</p>
+            <p className="mt-0.5 text-xs">
+              It is recorded here, but a 911 call from this device would carry no location until it is
+              registered.
+            </p>
+          </div>
+        )}
 
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Street address" className="sm:col-span-2" error={save.error?.details?.street}>
@@ -304,6 +405,17 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
           </Field>
           <Field label="Country">
             <Input value={form.country} onChange={(e) => set({ country: e.target.value.toUpperCase() })} maxLength={2} />
+          </Field>
+          <Field
+            label="Callback number"
+            hint="What a dispatcher rings if the call drops — must reach this person, not an internal extension"
+            error={save.error?.details?.callback_number}
+          >
+            <Input
+              value={form.callback_number}
+              onChange={(e) => set({ callback_number: e.target.value })}
+              placeholder="+12165550123"
+            />
           </Field>
           <Field
             label="Name sent to the dispatcher"

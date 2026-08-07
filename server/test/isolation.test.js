@@ -758,12 +758,15 @@ describe('emergency locations (E911)', () => {
     assert.ok(distinct.size > 1, 'the seed should put a softphone somewhere other than the desk');
   });
 
-  test('a user may register and correct their own device’s location', async () => {
+  test('a user may record and correct their own device’s address', async () => {
     const device = (await myDevices())[0];
     const res = await api(`/e911/${device.id}`, { token: tokens.acmeUser, method: 'PUT', body: ADDRESS });
     assert.equal(res.status, 200);
-    assert.equal(res.body.data.dispatchable, true);
     assert.match(res.body.data.formatted, /1400 Carnegie Ave, Suite 200, Cleveland, OH, 44115/);
+    // Recording it is not registering it -- see the carrier provisioning
+    // suite. Until the carrier has it, this device would reach 911 with no
+    // location, and saying otherwise here would be the dangerous lie.
+    assert.equal(res.body.data.dispatchable, false);
   });
 
   test('moving one device does not move the others', async () => {
@@ -860,7 +863,13 @@ describe('emergency locations (E911)', () => {
 
   test('the dialplan dials 911 direct and attaches the calling device’s location', async () => {
     const device = (await myDevices())[0];
-    await api(`/e911/${device.id}`, { token: tokens.acmeUser, method: 'PUT', body: ADDRESS });
+    await api(`/e911/${device.id}`, {
+      token: tokens.acmeUser,
+      method: 'PUT',
+      body: { ...ADDRESS, callback_number: '+12165550123' },
+    });
+    // The address only reaches the dialplan once the carrier has it.
+    await api(`/e911/${device.id}/register`, { token: tokens.acme, method: 'POST' });
 
     const res = await fetch(`${BASE}/system/config/dialplan`, {
       headers: { authorization: `Bearer ${tokens.acme}` },
@@ -873,7 +882,6 @@ describe('emergency locations (E911)', () => {
     // The lookup is keyed on the endpoint that placed the call, not the
     // number it rings as -- devices on one line can be in different places.
     assert.match(plan, /Gosub\(e911-loc-\d+,\$\{CHANNEL\(endpoint\)\},1\)/);
-    assert.match(plan, /X-Dispatchable-Location/);
     assert.match(plan, /Set\(E911_ADDRESS=1400 Carnegie Ave, Suite 200/);
     // A device with no registered location still connects, and says so.
     assert.match(plan, /Set\(E911_ADDRESS=UNREGISTERED\)/);
@@ -1105,6 +1113,136 @@ describe('number porting', () => {
     assert.ok(seen.every((o) => o.tenant_id === me.tenant_id));
     // The PIN is the credential to somebody's account with another carrier.
     assert.ok(seen.every((o) => !o.account_pin || o.account_pin === '****'));
+  });
+});
+
+describe('E911 carrier provisioning', () => {
+  // The distinction that matters: an address typed into the portal is not an
+  // address a PSAP will ever see. Only the carrier's registration makes it
+  // real, and these tests are about that gap.
+  const myDevices = async () =>
+    (await api('/devices', { token: tokens.acmeUser })).body.data.filter((d) => d.is_mine);
+  const GOOD = {
+    street: '1400 Carnegie Ave', unit: 'Suite 200', city: 'Cleveland', state: 'OH',
+    postal_code: '44115', callback_number: '+12165550123',
+  };
+
+  test('an address the carrier would reject is caught before saving', async () => {
+    const device = (await myDevices())[0];
+    const res = await api(`/e911/${device.id}/validate`, {
+      token: tokens.acmeUser,
+      method: 'POST',
+      body: { ...GOOD, street: 'PO Box 12' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.valid, false);
+    assert.ok(res.body.data.errors.some((e) => /PO box/i.test(e)));
+  });
+
+  test('a recorded address is not dispatchable until the carrier has it', async () => {
+    const device = (await myDevices())[0];
+    await api(`/e911/${device.id}`, { token: tokens.acmeUser, method: 'PUT', body: GOOD });
+
+    const before = (await api(`/e911/${device.id}`, { token: tokens.acmeUser })).body.data;
+    assert.equal(before.dispatchable, false, 'typed in is not the same as registered');
+
+    const reg = await api(`/e911/${device.id}/register`, { token: tokens.acme, method: 'POST' });
+    assert.equal(reg.status, 200);
+    assert.equal(reg.body.data.dispatchable, true);
+    // The ids the dialplan puts on the INVITE.
+    assert.ok(reg.body.data.location.sip_from_id);
+    assert.ok(reg.body.data.location.sip_geolocation_id);
+    assert.ok(reg.body.data.location.provider_endpoint_id);
+  });
+
+  test('registering without a callback number is refused', async () => {
+    const device = (await myDevices())[1];
+    await api(`/e911/${device.id}`, {
+      token: tokens.acmeUser,
+      method: 'PUT',
+      body: { ...GOOD, callback_number: '' },
+    });
+    const res = await api(`/e911/${device.id}/register`, { token: tokens.acme, method: 'POST' });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /callback number/i);
+  });
+
+  test('a plain user cannot register with the carrier', async () => {
+    const device = (await myDevices())[0];
+    const res = await api(`/e911/${device.id}/register`, { token: tokens.acmeUser, method: 'POST' });
+    assert.equal(res.status, 403);
+  });
+
+  test('changing the address invalidates the carrier registration', async () => {
+    const device = (await myDevices())[0];
+    await api(`/e911/${device.id}`, { token: tokens.acmeUser, method: 'PUT', body: GOOD });
+    await api(`/e911/${device.id}/register`, { token: tokens.acme, method: 'POST' });
+
+    // Moving house makes the address the carrier holds the wrong one.
+    const moved = await api(`/e911/${device.id}`, {
+      token: tokens.acmeUser,
+      method: 'PUT',
+      body: { ...GOOD, street: '77 Euclid Ave' },
+    });
+    assert.equal(moved.status, 200);
+
+    const after = (await api(`/e911/${device.id}`, { token: tokens.acmeUser })).body.data;
+    assert.equal(after.dispatchable, false, 'a stale registration must not read as covered');
+    assert.equal(after.location.sip_from_id, '');
+  });
+
+  test('a rejection keeps the carrier’s own words', async () => {
+    const device = (await myDevices())[1];
+    await api(`/e911/${device.id}`, {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { ...GOOD, street: 'No Number Street' },
+    });
+    const res = await api(`/e911/${device.id}/register`, { token: tokens.acme, method: 'POST' });
+    assert.equal(res.status, 422);
+
+    const after = (await api(`/e911/${device.id}`, { token: tokens.acme })).body.data;
+    assert.equal(after.location.status, 'rejected');
+    assert.match(after.location.provider_error, /house or building number/i);
+  });
+
+  test('coverage separates "not registered" from "no address at all"', async () => {
+    const cov = (await api('/e911/coverage', { token: tokens.acme })).body.data;
+    assert.ok(typeof cov.awaiting_carrier === 'number');
+    assert.ok(
+      cov.gaps.some((g) => /not registered with the carrier/.test(g.reason)),
+      'the seed should include an address that was never sent to the carrier',
+    );
+    // Every covered device is complete AND provisioned.
+    assert.ok(cov.devices.filter((d) => d.dispatchable).every((d) => d.complete && d.provisioned));
+  });
+
+  test('the dialplan sends the carrier ids, not a street address header', async () => {
+    const res = await fetch(`${BASE}/system/config/dialplan`, {
+      headers: { authorization: `Bearer ${tokens.acme}` },
+    });
+    const plan = await res.text();
+
+    // Telnyx dynamic E911: sip_from_id in the PAI, sip_geolocation_id in
+    // Geolocation. The address itself is a local variable for the on-site
+    // alert, never a made-up SIP header.
+    assert.match(plan, /P-Asserted-Identity\)=<sip:\$\{E911_FROM_ID\}@/);
+    assert.match(plan, /Geolocation\)=<\$\{E911_GEO_ID\}>/);
+    assert.doesNotMatch(plan, /X-Dispatchable-Location/, 'that header was invented and is gone');
+    assert.match(plan, /Set\(E911_FROM_ID=sim-from-/);
+    // 933 is the echo test; 911 must never be used for testing.
+    assert.match(plan, /^exten => 933,1,/m);
+    assert.match(plan, /Dial\(PJSIP\/911@telnyx-emergency/);
+  });
+
+  test('an unregistered device still reaches 911, with empty ids', async () => {
+    const res = await fetch(`${BASE}/system/config/dialplan`, {
+      headers: { authorization: `Bearer ${tokens.acme}` },
+    });
+    const plan = await res.text();
+    // Never block a 911 call -- but do not pretend to have a location.
+    assert.match(plan, /Set\(E911_FROM_ID=\)/);
+    assert.match(plan, /WARNING no registered location for/);
   });
 });
 

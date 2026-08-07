@@ -224,6 +224,21 @@ CREATE TABLE IF NOT EXISTS e911_locations (
   -- unverified until the carrier's address validation accepts it; a rejected
   -- address must not be treated as usable
   status       TEXT    NOT NULL DEFAULT 'unverified', -- unverified|verified|rejected
+  -- What a PSAP dials back if the call drops. Must be a real number that
+  -- reaches this caller -- an internal extension is no use to a dispatcher.
+  callback_number TEXT NOT NULL DEFAULT '',
+  -- Carrier provisioning. An address sitting in this table that the carrier
+  -- has never been told about will not reach a PSAP, so the ids it hands
+  -- back are what proves the location is actually live.
+  provider          TEXT NOT NULL DEFAULT '',
+  provider_address_id  TEXT NOT NULL DEFAULT '',
+  provider_endpoint_id TEXT NOT NULL DEFAULT '',
+  -- Travel on the INVITE: sip_from_id in From/P-Asserted-Identity, and
+  -- sip_geolocation_id in the Geolocation header.
+  sip_from_id        TEXT NOT NULL DEFAULT '',
+  sip_geolocation_id TEXT NOT NULL DEFAULT '',
+  provider_error     TEXT NOT NULL DEFAULT '',
+  provisioned_at     TEXT,
   notes        TEXT    NOT NULL DEFAULT '',
   verified_at  TEXT,
   updated_at   TEXT    NOT NULL DEFAULT (datetime('now')),

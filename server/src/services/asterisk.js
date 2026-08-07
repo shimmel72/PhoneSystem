@@ -446,6 +446,9 @@ export function renderPjsipConf(tenantId) {
  * data -- but it is tagged so the carrier and the logs both show the gap.
  */
 function renderEmergency(tenant) {
+  // Where emergency calls terminate. Telnyx's documented target for dynamic
+  // E911; overridable because the sandbox and some regions differ.
+  const trunkHost = process.env.E911_TRUNK_HOST || 'sip.telnyx.com';
   const L = [
     '; ================= emergency calling =================',
     "; 911 dials through with no prefix (Kari's Law, 47 CFR 9.16).",
@@ -463,8 +466,19 @@ function renderEmergency(tenant) {
     // the digits dialled, not by who dials.
     ` same => n,Gosub(e911-loc-${tenant.id},\${CHANNEL(endpoint)},1)`,
     ' same => n,Set(CALLERID(name)=${E911_NAME})',
+    // Telnyx dynamic E911: the endpoint we pre-registered for this device is
+    // identified by sip_from_id in the From/PAI, and its location by
+    // sip_geolocation_id in the Geolocation header. Telnyx resolves both to
+    // the address on file and routes to the right PSAP.
+    ' same => n,Set(CALLERID(num)=${E911_FROM_ID})',
+    ` same => n,Set(PJSIP_HEADER(add,P-Asserted-Identity)=<sip:\${E911_FROM_ID}@${trunkHost}>)`,
+    ' same => n,Set(PJSIP_HEADER(add,Geolocation)=<${E911_GEO_ID}>)',
     ' same => n,Set(PJSIP_HEADER(add,Geolocation-Routing)=yes)',
-    ' same => n,Set(PJSIP_HEADER(add,X-Dispatchable-Location)=${E911_ADDRESS})',
+    // A device we never registered has no ids to send. The call still goes --
+    // never block 911 -- but it goes as an unregistered caller, which the
+    // carrier treats as a location-unknown call rather than silently sending
+    // somebody else's address.
+    ' same => n,ExecIf($["${E911_FROM_ID}"=""]?NoOp(WARNING unregistered device placing 911 call))',
   ];
 
   if (tenant.emergency_notify) {
@@ -474,7 +488,20 @@ function renderEmergency(tenant) {
   }
 
   L.push(
-    ' same => n,Dial(PJSIP/911@emergency,,e)',
+    // Telnyx terminates emergency calls on a dedicated endpoint. See
+    // deploy/asterisk/pjsip-emergency.conf for the endpoint definition.
+    ' same => n,Dial(PJSIP/911@telnyx-emergency,,e)',
+    ' same => n,Hangup()',
+    '',
+    // 933 is the carrier's echo test: it reads back the number and the
+    // address on file, which is the only safe way to check a location.
+    // Never test with 911.
+    'exten => 933,1,NoOp(E911 echo test from ${CHANNEL(endpoint)})',
+    ` same => n,Gosub(e911-loc-${tenant.id},\${CHANNEL(endpoint)},1)`,
+    ' same => n,Set(CALLERID(num)=${E911_FROM_ID})',
+    ` same => n,Set(PJSIP_HEADER(add,P-Asserted-Identity)=<sip:\${E911_FROM_ID}@${trunkHost}>)`,
+    ' same => n,Set(PJSIP_HEADER(add,Geolocation)=<${E911_GEO_ID}>)',
+    ' same => n,Dial(PJSIP/933@telnyx-emergency,,e)',
     ' same => n,Hangup()',
     '',
     // Not required, and accepted anyway: people trained on the old system
@@ -528,13 +555,22 @@ function renderEmergencyLocations(tenant) {
     if (usable) {
       L.push(
         ` same => n,Set(E911_NAME=${sanitize(callerName(loc, { company: tenant.name, person: d.holder ?? d.label }))})`,
+        // Local channel variable, not a SIP header: Telnyx acts on the ids
+        // below, but the on-site alert needs somewhere to say "the call came
+        // from Floor 2".
         ` same => n,Set(E911_ADDRESS=${sanitize(formatAddress(loc))})`,
+        ` same => n,Set(E911_FROM_ID=${sanitize(loc.sip_from_id)})`,
+        ` same => n,Set(E911_GEO_ID=${sanitize(loc.sip_geolocation_id)})`,
       );
     } else {
       L.push(
         ` same => n,Set(E911_NAME=${sanitize(tenant.name)} - LOCATION UNKNOWN)`,
         ' same => n,Set(E911_ADDRESS=UNREGISTERED)',
-        ` same => n,NoOp(WARNING no dispatchable location for ${d.sip_username})`,
+        ' same => n,Set(E911_FROM_ID=)',
+        ' same => n,Set(E911_GEO_ID=)',
+        ` same => n,NoOp(WARNING no registered location for ${d.sip_username}${
+          loc ? ' -- address on file but not registered with the carrier' : ''
+        })`,
       );
     }
     L.push(' same => n,Return()', '');
@@ -548,6 +584,8 @@ function renderEmergencyLocations(tenant) {
     'exten => _[0-9a-z].,1,NoOp(WARNING emergency call from unknown endpoint ${EXTEN})',
     ` same => n,Set(E911_NAME=${sanitize(tenant.name)} - LOCATION UNKNOWN)`,
     ' same => n,Set(E911_ADDRESS=UNREGISTERED)',
+    ' same => n,Set(E911_FROM_ID=)',
+    ' same => n,Set(E911_GEO_ID=)',
     ' same => n,Return()',
     '',
   );
