@@ -24,6 +24,7 @@ import { router as billingRoutes } from './routes/billing.js';
 import { router as e911Routes } from './routes/e911.js';
 import { router as portingRoutes } from './routes/porting.js';
 import { router as deviceRoutes } from './routes/devices.js';
+import { router as webhookRoutes } from './routes/webhooks.js';
 import { router as platformRoutes } from './routes/platform.js';
 import { router as systemRoutes } from './routes/system.js';
 
@@ -38,6 +39,16 @@ if (isEmpty()) {
 const app = express();
 app.set('trust proxy', true);
 app.use(cors({ origin: process.env.CORS_ORIGIN || true }));
+
+// Webhooks are mounted *before* express.json, and with express.raw, because
+// the carrier's signature covers the exact bytes it sent. Letting the JSON
+// parser touch the body first replaces it with a parsed object, and every
+// signature then fails for a reason that looks like a crypto bug.
+//
+// They are also before the auth middleware: a webhook is unauthenticated by
+// definition, and the signature is what stands in for a session.
+app.use('/api/webhooks', express.raw({ type: '*/*', limit: '1mb' }), webhookRoutes);
+
 app.use(express.json({ limit: '1mb' }));
 
 app.get('/api/health', (_req, res) =>

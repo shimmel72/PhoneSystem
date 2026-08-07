@@ -37,8 +37,20 @@ type PortOrder = {
   updated_at: string;
 };
 
+type PortOut = {
+  id: number;
+  provider_order_id: string;
+  tenant_name: string | null;
+  carrier_name: string;
+  status: string;
+  foc_date: string | null;
+  numbers: string[];
+  subscriber: string;
+  updated_at: string;
+};
+
 type PortDetail = PortOrder & {
-  numbers: { id: number; e164: string; status: string; note: string }[];
+  numbers: { id: number; e164: string; status: string; note: string; portable: number | null; portability_note: string }[];
   events: { id: number; status: string; source: string; message: string; created_at: string }[];
   blockers: string[];
   can_submit: boolean;
@@ -52,6 +64,9 @@ const STATUS: Record<string, { tone: 'neutral' | 'info' | 'good' | 'warning' | '
   foc: { tone: 'good', label: 'date agreed', hint: 'Carrier has committed to a cutover date' },
   completed: { tone: 'good', label: 'ported', hint: 'Numbers are live on this platform' },
   rejected: { tone: 'critical', label: 'rejected', hint: 'Carrier refused — correct it and resubmit' },
+  // Not the same as cancelled: the losing carrier still has to be told, and a
+  // port occasionally completes anyway.
+  cancel_pending: { tone: 'warning', label: 'cancelling', hint: 'Cancellation requested — the carrier has not confirmed it yet' },
   cancelled: { tone: 'neutral', label: 'cancelled', hint: 'Withdrawn' },
 };
 
@@ -68,6 +83,13 @@ export function Porting() {
   const { data: orders = [], isLoading } = useQuery({
     queryKey: ['ports'],
     queryFn: () => api<PortOrder[]>('/porting'),
+  });
+
+  // Numbers leaving us. We do not approve these -- the winning carrier does --
+  // but the account has to be told and billing has to stop on the right day.
+  const { data: portOuts = [] } = useQuery({
+    queryKey: ['port-outs'],
+    queryFn: () => api<PortOut[]>('/porting/port-outs'),
   });
 
   const inFlight = orders.filter((o) => !['completed', 'cancelled', 'rejected'].includes(o.status));
@@ -192,6 +214,37 @@ export function Porting() {
         )}
       </Card>
 
+      {portOuts.length > 0 && (
+        <Card className="mt-6">
+          <CardHeader
+            title="Numbers leaving"
+            subtitle="Ports away from us. We cannot block these — but the account should know, and billing should stop on the cutover date."
+          />
+          <DataTable
+            rows={portOuts}
+            rowKey={(p: PortOut) => p.id}
+            dense
+            empty="Nothing on its way out"
+            columns={[
+              {
+                key: 'numbers',
+                header: 'Numbers',
+                render: (p: PortOut) => <span className="tnum text-xs">{p.numbers.join(', ')}</span>,
+              },
+              { key: 'tenant', header: 'Account', render: (p: PortOut) => <span className="text-xs">{p.tenant_name ?? 'unknown'}</span> },
+              { key: 'carrier', header: 'Going to', render: (p: PortOut) => <span className="text-xs">{p.carrier_name || 'unknown carrier'}</span> },
+              {
+                key: 'foc',
+                header: 'Cutover',
+                render: (p: PortOut) =>
+                  p.foc_date ? <span className="text-xs font-medium">{date(p.foc_date)}</span> : <span className="text-xs text-slate-400">—</span>,
+              },
+              { key: 'status', header: 'Status', render: (p: PortOut) => <Badge tone="warning">{p.status}</Badge> },
+            ]}
+          />
+        </Card>
+      )}
+
       {creating && <NewPortModal onClose={() => setCreating(false)} onCreated={(id) => setOpen(id)} />}
       {open !== null && <PortDetailModal id={open} onClose={() => setOpen(null)} />}
     </>
@@ -208,7 +261,7 @@ function PortDetailModal({ id, onClose }: { id: number; onClose: () => void }) {
     refetchInterval: 20_000,
   });
 
-  const invalidate = [['port', id] as any, ['ports'], ['dids']];
+  const invalidate = [['port', id] as any, ['ports'], ['dids'], ['port-outs']];
   const refresh = useAction({
     request: () => post(`/porting/${id}/refresh`),
     invalidate,
@@ -216,6 +269,12 @@ function PortDetailModal({ id, onClose }: { id: number; onClose: () => void }) {
   });
   const submit = useAction({ request: () => post(`/porting/${id}/submit`), invalidate, success: 'Sent to the carrier' });
   const cancel = useAction({ request: () => post(`/porting/${id}/cancel`, {}), invalidate, success: 'Port cancelled' });
+  const checkPortability = useAction({
+    request: () => post(`/porting/${id}/check-portability`),
+    invalidate,
+    success: 'Checked with the carrier',
+  });
+
   const addNumbers = useAction({
     request: (numbers: string[]) => post(`/porting/${id}/numbers`, { numbers }),
     invalidate,
@@ -244,6 +303,16 @@ function PortDetailModal({ id, onClose }: { id: number; onClose: () => void }) {
       footer={
         <>
           <Button onClick={onClose}>Close</Button>
+          {order.status === 'draft' && order.numbers.length > 0 && (
+            <Button disabled={checkPortability.isPending} onClick={() => checkPortability.mutate(undefined)}>
+              {checkPortability.isPending ? 'Checking...' : 'Check portability'}
+            </Button>
+          )}
+          {order.status === 'draft' && (
+            <a href={`/api/porting/${id}/loa`} target="_blank" rel="noreferrer">
+              <Button>Download LOA</Button>
+            </a>
+          )}
           {!['completed', 'cancelled'].includes(order.status) && (
             <Button disabled={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
               {refresh.isPending ? 'Checking...' : 'Check status'}
@@ -310,9 +379,17 @@ function PortDetailModal({ id, onClose }: { id: number; onClose: () => void }) {
               {order.numbers.map((n) => (
                 <div key={n.id} className="flex items-center justify-between gap-2 text-sm">
                   <span className="tnum">{n.e164}</span>
-                  <Badge tone={n.status === 'ported' ? 'good' : n.status === 'rejected' ? 'critical' : 'neutral'}>
-                    {n.status}
-                  </Badge>
+                  <span className="flex items-center gap-1.5">
+                    {n.portable === 0 && (
+                      <span title={n.portability_note}>
+                        <Badge tone="critical">cannot port</Badge>
+                      </span>
+                    )}
+                    {n.portable === 1 && <Badge tone="good">portable</Badge>}
+                    <Badge tone={n.status === 'ported' ? 'good' : n.status === 'rejected' ? 'critical' : 'neutral'}>
+                      {n.status}
+                    </Badge>
+                  </span>
                 </div>
               ))}
               {!order.numbers.length && (

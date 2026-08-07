@@ -20,25 +20,61 @@ import { HttpError } from '../lib/http.js';
 const FINAL = new Set(['completed', 'rejected', 'cancelled']);
 
 /**
- * Legal transitions. A port that could jump from draft to completed would
- * hide exactly the failure everyone cares about, so the path is explicit.
+ * How far along a port is. Forward moves are always allowed, backward ones
+ * never -- rather than an explicit adjacency list, which turned out to encode
+ * an ordering the carrier does not promise.
+ *
+ * The carrier can confirm an FOC date without ever reporting in-process, and
+ * a lost webhook can make the next one we see skip a step. Refusing those
+ * would leave us showing "submitted" for numbers that have already moved,
+ * which is the failure that actually hurts: reality is the carrier's to
+ * report, not ours to insist on.
+ *
+ * What the ordering still buys is refusing to go *backwards*, and refusing to
+ * move anything out of a terminal state.
  */
-const NEXT = {
-  draft: ['submitted', 'cancelled'],
-  submitted: ['pending', 'rejected', 'cancelled'],
-  pending: ['foc', 'rejected', 'cancelled'],
-  foc: ['completed', 'rejected', 'cancelled'],
-  completed: [],
-  rejected: ['draft'], // corrected and resubmitted
-  cancelled: [],
-};
+const RANK = { draft: 0, submitted: 1, pending: 2, foc: 3, completed: 4 };
+
+/** Not points on the line: a port can drop out to one of these at any time. */
+const OFF_RAMPS = new Set(['rejected', 'cancel_pending', 'cancelled']);
 
 export function isFinal(status) {
   return FINAL.has(status);
 }
 
 export function canTransition(from, to) {
-  return (NEXT[from] ?? []).includes(to);
+  if (from === to) return true;
+  // Nothing leaves a terminal state, except a rejection being corrected and
+  // started again.
+  if (FINAL.has(from)) return from === 'rejected' && to === 'draft';
+  // A cancellation request can still end up ported, rejected, or cancelled.
+  if (from === 'cancel_pending') return ['cancelled', 'completed', 'rejected'].includes(to);
+  if (OFF_RAMPS.has(to)) return true;
+  // A draft was never filed with anybody, so nothing can report it as
+  // ported. It has to be submitted first -- that is our own action, not the
+  // carrier's, and skipping it would mint DIDs for a port nobody ever made.
+  if (from === 'draft') return to === 'submitted';
+  if (RANK[to] === undefined || RANK[from] === undefined) return false;
+  return RANK[to] > RANK[from];
+}
+
+/**
+ * Telnyx's status vocabulary, mapped onto ours. Ours were named after the
+ * industry flow precisely so this table would be boring.
+ */
+const FROM_TELNYX = {
+  draft: 'draft',
+  'in-process': 'pending',
+  submitted: 'submitted',
+  exception: 'rejected',
+  'foc-date-confirmed': 'foc',
+  'cancel-pending': 'cancel_pending',
+  ported: 'completed',
+  cancelled: 'cancelled',
+};
+
+export function fromTelnyxStatus(status) {
+  return FROM_TELNYX[status] ?? null;
 }
 
 export function assertTransition(from, to) {
@@ -148,6 +184,22 @@ class SimulatedPorting {
     return 'simulated';
   }
 
+  /**
+   * Numbers ending 00 are treated as not portable, so the screens have a
+   * "this one cannot move" case that is reachable on demand rather than by
+   * luck.
+   */
+  async checkPortability(numbers) {
+    return numbers.map((e164) => {
+      const portable = !/00$/.test(e164);
+      return {
+        e164,
+        portable,
+        note: portable ? 'confirmed' : 'Number is not portable from the current carrier',
+      };
+    });
+  }
+
   async submit(order, numbers) {
     const gaps = missingForSubmission(order, numbers);
     if (gaps.length) throw new HttpError(422, `Not ready to submit: ${gaps.join(', ')}`);
@@ -156,6 +208,32 @@ class SimulatedPorting {
       status: 'submitted',
       message: 'Submitted to the simulated carrier',
     };
+  }
+
+  async loaTemplate(order) {
+    // Enough of a document to prove the plumbing: the route streams whatever
+    // the driver returns, so swapping in Telnyx's real PDF changes nothing
+    // downstream.
+    const body = Buffer.from(
+      [
+        'LETTER OF AUTHORIZATION (simulated)',
+        '',
+        `Order:            ${order.reference}`,
+        `Losing carrier:   ${order.losing_carrier}`,
+        `Account number:   ${order.account_number}`,
+        `Authorised by:    ${order.authorized_name}`,
+        `Business name:    ${order.business_name}`,
+        `Service address:  ${[order.service_street, order.service_city, order.service_state, order.service_postal].filter(Boolean).join(', ')}`,
+        '',
+        'Signature: ______________________   Date: ____________',
+      ].join('\n'),
+      'utf8',
+    );
+    return { contentType: 'text/plain; charset=utf-8', body };
+  }
+
+  async cancel() {
+    return { status: 'cancel_pending', message: 'Cancellation requested with the simulated carrier' };
   }
 
   /**
@@ -197,15 +275,23 @@ class SimulatedPorting {
 }
 
 /**
- * Telnyx goes here. The methods are the ones the routes already call, so
- * wiring it up is this class plus PORTING_DRIVER=telnyx -- no route, service
- * or UI change.
+ * Telnyx porting.
  *
- * Their porting API is order-shaped in the same way: create a porting order,
- * attach phone numbers, upload the LOA, activate. Their statuses
- * (draft/in-process/submitted/exception/foc-date-confirmed/ported/cancelled)
- * map onto ours, which is why ours are named after the industry flow rather
- * than invented.
+ * Their flow, and the reason the steps are separate here:
+ *
+ *   1. portability check   -- can these numbers move at all
+ *   2. create order        -- POST /porting_orders with the numbers
+ *   3. attach documents    -- the LOA and a bill copy, uploaded to
+ *                             /documents first and referenced by id
+ *   4. confirm             -- the order is only really submitted once
+ *                             confirmed; before that it sits in draft on
+ *                             their side too
+ *
+ * Status afterwards arrives by webhook (porting_order.status_changed). The
+ * status() poll below exists for reconciliation -- webhooks get lost, and a
+ * port that silently stopped moving is the failure customers notice.
+ *
+ * Docs: developers.telnyx.com/docs/numbers/porting/getting-started
  */
 class TelnyxPorting {
   get name() {
@@ -216,17 +302,151 @@ class TelnyxPorting {
     this.apiKey = apiKey;
   }
 
-  async submit() {
-    throw new HttpError(
-      501,
-      'The Telnyx porting integration is not wired up yet -- set PORTING_DRIVER=simulated to work against the simulator',
-    );
+  async #call(method, path, body) {
+    if (!this.apiKey) {
+      throw new HttpError(503, 'TELNYX_API_KEY is not set -- porting cannot reach Telnyx');
+    }
+    const res = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${this.apiKey}`,
+        ...(body ? { 'content-type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const detail =
+        payload?.errors?.map((e) => e.detail || e.title).filter(Boolean).join('; ') ||
+        `Telnyx returned ${res.status}`;
+      throw new HttpError(res.status === 422 ? 422 : 502, detail);
+    }
+    return payload.data;
   }
 
-  async status() {
-    throw new HttpError(501, 'The Telnyx porting integration is not wired up yet');
+  /**
+   * Can these numbers move? Asked before an order exists, because finding out
+   * a number is not portable after the customer has signed an LOA is a bad
+   * way to find out.
+   */
+  async checkPortability(numbers) {
+    const data = await this.#call('POST', '/portability_checks', {
+      phone_numbers: numbers.map(stripPlus),
+    });
+    return (data ?? []).map((r) => ({
+      e164: normalizeE164(r.phone_number),
+      portable: r.portable === true || r.portability_status === 'confirmed',
+      note: r.not_portable_reason || r.portability_status || '',
+    }));
+  }
+
+  async submit(order, numbers) {
+    const gaps = missingForSubmission(order, numbers);
+    if (gaps.length) throw new HttpError(422, `Not ready to submit: ${gaps.join(', ')}`);
+
+    const created = await this.#call('POST', '/porting_orders', {
+      phone_numbers: numbers.map((n) => ({ phone_number: stripPlus(n.e164) })),
+      customer_reference: order.reference,
+    });
+
+    // Telnyx returns one order per losing carrier when a batch spans several.
+    // We model one order per losing carrier already, so more than one back
+    // means our grouping was wrong and pretending otherwise would leave
+    // numbers on an order nobody is tracking.
+    const orders = Array.isArray(created) ? created : [created];
+    if (orders.length > 1) {
+      throw new HttpError(
+        422,
+        `Telnyx split these numbers across ${orders.length} orders -- they are not all with the same losing carrier. Raise one port per carrier.`,
+      );
+    }
+    const remote = orders[0];
+
+    await this.#call('PATCH', `/porting_orders/${remote.id}`, {
+      end_user: {
+        admin: {
+          entity_name: order.business_name || order.losing_carrier,
+          auth_person_name: order.authorized_name,
+          account_number: order.account_number,
+          ...(order.account_pin ? { pin_passcode: order.account_pin } : {}),
+        },
+        location: {
+          street_address: order.service_street,
+          locality: order.service_city,
+          administrative_area: order.service_state,
+          postal_code: order.service_postal,
+          country_code: 'US',
+        },
+      },
+      ...(order.requested_date
+        ? { activation_settings: { foc_datetime_requested: `${order.requested_date}T00:00:00Z` } }
+        : {}),
+      ...(order.loa_document_id || order.invoice_document_id
+        ? {
+            documents: {
+              ...(order.loa_document_id ? { loa: order.loa_document_id } : {}),
+              ...(order.invoice_document_id ? { invoice: order.invoice_document_id } : {}),
+            },
+          }
+        : {}),
+    });
+
+    // Nothing is actually with the losing carrier until this.
+    const confirmed = await this.#call('POST', `/porting_orders/${remote.id}/actions/confirm`, {});
+
+    return {
+      provider_order_id: remote.id,
+      status: fromTelnyxStatus(confirmed?.status?.value ?? confirmed?.status) ?? 'submitted',
+      message: 'Submitted to Telnyx and confirmed',
+    };
+  }
+
+  async status(order) {
+    if (!order.provider_order_id) return { status: order.status };
+    const remote = await this.#call('GET', `/porting_orders/${order.provider_order_id}`);
+    const status = fromTelnyxStatus(remote?.status?.value ?? remote?.status);
+    if (!status) return { status: order.status };
+
+    return {
+      status,
+      focDate: (remote?.activation_settings?.foc_datetime_actual ?? '').slice(0, 10) || undefined,
+      error: remote?.status?.details?.map((d) => d.description).join('; ') || undefined,
+      message: `Telnyx reports ${remote?.status?.value ?? status}`,
+    };
+  }
+
+  /**
+   * A pre-filled LOA for the customer to sign. Generated by Telnyx from the
+   * order, so the details on the form are the ones the losing carrier will
+   * be matching against -- rather than a template we fill in separately and
+   * get subtly wrong.
+   */
+  async loaTemplate(order) {
+    if (!order.provider_order_id) {
+      throw new HttpError(409, 'Submit the order to Telnyx before downloading its LOA');
+    }
+    const res = await fetch(
+      `${API_BASE}/porting_orders/${order.provider_order_id}/loa_template`,
+      { headers: { authorization: `Bearer ${this.apiKey}` } },
+    );
+    if (!res.ok) throw new HttpError(502, `Telnyx returned ${res.status} for the LOA template`);
+    return { contentType: res.headers.get('content-type') ?? 'application/pdf', body: Buffer.from(await res.arrayBuffer()) };
+  }
+
+  async cancel(order) {
+    if (!order.provider_order_id) return { status: 'cancelled' };
+    const data = await this.#call('POST', `/porting_orders/${order.provider_order_id}/actions/cancel`, {});
+    return {
+      status: fromTelnyxStatus(data?.status?.value ?? data?.status) ?? 'cancel_pending',
+      message: 'Cancellation requested with Telnyx',
+    };
   }
 }
+
+const API_BASE = process.env.TELNYX_API_URL || 'https://api.telnyx.com/v2';
+
+const stripPlus = (n) => String(n).replace(/^\+/, '');
+const normalizeE164 = (n) => (String(n).startsWith('+') ? String(n) : `+${n}`);
 
 /** Small stable hash, so simulated outcomes do not move between polls. */
 function hashRef(s) {

@@ -309,6 +309,11 @@ CREATE TABLE IF NOT EXISTS port_orders (
   requested_date    TEXT,                        -- desired cutover
   foc_date          TEXT,                        -- date the carrier committed to
   completed_at      TEXT,
+  -- Documents the losing carrier requires. Uploaded to the provider first,
+  -- which returns an id; we store the id rather than the file, because the
+  -- provider is the one who has to hand it over.
+  loa_document_id     TEXT  NOT NULL DEFAULT '',
+  invoice_document_id TEXT  NOT NULL DEFAULT '',
   notes             TEXT    NOT NULL DEFAULT '',
   last_error        TEXT    NOT NULL DEFAULT '', -- rejection reason, verbatim
   created_at        TEXT    NOT NULL DEFAULT (datetime('now')),
@@ -324,6 +329,10 @@ CREATE TABLE IF NOT EXISTS port_numbers (
   order_id   INTEGER NOT NULL REFERENCES port_orders(id) ON DELETE CASCADE,
   e164       TEXT    NOT NULL,
   status     TEXT    NOT NULL DEFAULT 'pending', -- pending|accepted|rejected|ported
+  -- Result of the portability check. NULL = never asked; 0 = the carrier says
+  -- this one cannot move, which is much better known before an LOA is signed.
+  portable   INTEGER,
+  portability_note TEXT NOT NULL DEFAULT '',
   -- Set when the number lands and a DID row is created for it.
   did_id     INTEGER REFERENCES dids(id) ON DELETE SET NULL,
   note       TEXT    NOT NULL DEFAULT '',
@@ -344,6 +353,30 @@ CREATE TABLE IF NOT EXISTS port_events (
   created_at TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_portevent_order ON port_events(order_id, created_at);
+
+-- --------------------------------------------------------- port-out requests
+-- Numbers leaving us for another carrier.
+--
+-- Tracked because the FCC expects a losing carrier not to obstruct a port,
+-- and because "a customer's number stopped working and nobody knew a port was
+-- in flight" is a support disaster. We do not approve these -- the winning
+-- carrier and Telnyx do -- but we must know, so the account can be told and
+-- billing can stop on the right day.
+CREATE TABLE IF NOT EXISTS port_out_requests (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  reseller_id       INTEGER REFERENCES resellers(id) ON DELETE SET NULL,
+  tenant_id         INTEGER REFERENCES tenants(id) ON DELETE SET NULL,
+  provider_order_id TEXT    NOT NULL UNIQUE,
+  carrier_name      TEXT    NOT NULL DEFAULT '',  -- who is taking them
+  status            TEXT    NOT NULL DEFAULT 'pending',
+  foc_date          TEXT,
+  numbers           TEXT    NOT NULL DEFAULT '[]', -- JSON array of E.164
+  subscriber        TEXT    NOT NULL DEFAULT '',
+  notes             TEXT    NOT NULL DEFAULT '',
+  created_at        TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at        TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_portout_tenant ON port_out_requests(tenant_id);
 
 -- ------------------------------------------------------------------- trunks
 -- owner_type: platform | reseller

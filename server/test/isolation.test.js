@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 
 /**
  * Tenancy isolation is the property this system lives or dies on, so it gets
@@ -14,7 +15,22 @@ import os from 'node:os';
 const PORT = 4123;
 const BASE = `http://127.0.0.1:${PORT}/api`;
 const DB_PATH = path.join(os.tmpdir(), `phonesystem-test-${Date.now()}.db`);
-const env = { ...process.env, DB_PATH, PORT: String(PORT), DEMO_MODE: 'true', ASTERISK_DRIVER: 'mock' };
+// The webhook suite signs with a key pair it generates, so the server under
+// test has to be started holding the matching public key.
+const WEBHOOK_KEYS = crypto.generateKeyPairSync('ed25519');
+const WEBHOOK_PUBLIC_B64 = WEBHOOK_KEYS.publicKey
+  .export({ type: 'spki', format: 'der' })
+  .subarray(12)
+  .toString('base64');
+
+const env = {
+  ...process.env,
+  DB_PATH,
+  PORT: String(PORT),
+  DEMO_MODE: 'true',
+  ASTERISK_DRIVER: 'mock',
+  TELNYX_PUBLIC_KEY: WEBHOOK_PUBLIC_B64,
+};
 
 let server;
 const tokens = {};
@@ -1243,6 +1259,144 @@ describe('E911 carrier provisioning', () => {
     // Never block a 911 call -- but do not pretend to have a location.
     assert.match(plan, /Set\(E911_FROM_ID=\)/);
     assert.match(plan, /WARNING no registered location for/);
+  });
+});
+
+describe('carrier webhooks', () => {
+  // The webhook endpoint is unauthenticated by definition, so the signature
+  // is the only thing between a stranger and "your port completed".
+  const sign = (body, timestamp) =>
+    crypto
+      .sign(null, Buffer.from(`${timestamp}|${body}`, 'utf8'), WEBHOOK_KEYS.privateKey)
+      .toString('base64');
+
+  const deliver = async (payload, { signature, timestamp, skipSignature } = {}) => {
+    const body = JSON.stringify(payload);
+    const ts = timestamp ?? Math.floor(Date.now() / 1000);
+    const res = await fetch(`${BASE}/webhooks/telnyx`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(skipSignature
+          ? {}
+          : {
+              'telnyx-signature-ed25519': signature ?? sign(body, ts),
+              'telnyx-timestamp': String(ts),
+            }),
+      },
+      body,
+    });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+
+  const statusEvent = (providerOrderId, status) => ({
+    data: {
+      event_type: 'porting_order.status_changed',
+      payload: { id: providerOrderId, status: { value: status } },
+    },
+  });
+
+  test('an unsigned delivery is refused', async () => {
+    const res = await deliver(statusEvent('whatever', 'ported'), { skipSignature: true });
+    assert.equal(res.status, 401);
+  });
+
+  test('a forged signature is refused', async () => {
+    const res = await deliver(statusEvent('whatever', 'ported'), {
+      signature: Buffer.from('not a real signature').toString('base64'),
+    });
+    assert.equal(res.status, 401);
+  });
+
+  test('a replayed old delivery is refused', async () => {
+    // Genuinely signed, but hours old -- a captured request replayed later.
+    const old = Math.floor(Date.now() / 1000) - 3600;
+    const res = await deliver(statusEvent('whatever', 'ported'), { timestamp: old });
+    assert.equal(res.status, 401);
+  });
+
+  test('a signed status change advances the order', async () => {
+    const tenant = (await api('/tenants', { token: tokens.northwind })).body.data[0];
+    const created = (
+      await api('/porting', {
+        token: tokens.northwind,
+        method: 'POST',
+        body: {
+          tenant_id: tenant.id,
+          losing_carrier: 'AT&T',
+          account_number: '12345678',
+          authorized_name: 'Dana Whitfield',
+          service_street: '1400 Carnegie Ave',
+          service_city: 'Cleveland',
+          service_state: 'OH',
+          service_postal: '44115',
+          numbers: ['+13125558801'],
+        },
+      })
+    ).body.data;
+    const submitted = await api(`/porting/${created.id}/submit`, { token: tokens.northwind, method: 'POST' });
+    assert.equal(submitted.status, 200);
+    const providerId = submitted.body.data.provider_order_id;
+
+    // Telnyx says the losing carrier has committed to a date.
+    const res = await deliver({
+      data: {
+        event_type: 'porting_order.status_changed',
+        payload: {
+          id: providerId,
+          status: { value: 'foc-date-confirmed' },
+          activation_settings: { foc_datetime_actual: '2026-09-01T00:00:00Z' },
+        },
+      },
+    });
+    assert.equal(res.status, 200);
+
+    const after = (await api(`/porting/${created.id}`, { token: tokens.northwind })).body.data;
+    assert.equal(after.status, 'foc');
+    assert.equal(after.foc_date, '2026-09-01');
+    assert.ok(after.events.some((e) => e.source === 'webhook'));
+  });
+
+  test('an event for an order we do not hold is ignored, not created', async () => {
+    const before = (await api('/porting', { token: tokens.super })).body.data.length;
+    const res = await deliver(statusEvent('telnyx-order-we-never-made', 'ported'));
+    assert.equal(res.status, 200, 'a genuine delivery is acknowledged even when unusable');
+    const after = (await api('/porting', { token: tokens.super })).body.data.length;
+    assert.equal(after, before, 'a webhook must never invent an order');
+  });
+
+  test('an unknown event type is acknowledged rather than retried at us', async () => {
+    const res = await deliver({ data: { event_type: 'something.invented', payload: {} } });
+    assert.equal(res.status, 200);
+  });
+
+  test('a port-out notice is recorded against the account that owns the numbers', async () => {
+    const tenant = (await api('/tenants', { token: tokens.northwind })).body.data[0];
+    const did = (await api(`/dids?tenantId=${tenant.id}`, { token: tokens.northwind })).body.data[0];
+
+    const res = await deliver({
+      data: {
+        event_type: 'portout.new_request',
+        payload: {
+          id: 'portout-1',
+          carrier_name: 'Some Other Carrier',
+          status: 'pending',
+          requested_foc_date: '2026-09-15T00:00:00Z',
+          phone_numbers: [did.e164],
+          subscriber: { name: 'Acme Manufacturing' },
+        },
+      },
+    });
+    assert.equal(res.status, 200);
+
+    // Recorded against the right account, looked up from our own DIDs rather
+    // than trusted from the payload.
+    const row = (await api('/porting/port-outs', { token: tokens.northwind })).body.data.find(
+      (p) => p.provider_order_id === 'portout-1',
+    );
+    assert.ok(row, 'the port-out should be visible to the reseller losing the numbers');
+    assert.equal(row.tenant_id, tenant.id);
+    assert.equal(row.carrier_name, 'Some Other Carrier');
   });
 });
 

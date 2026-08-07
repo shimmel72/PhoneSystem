@@ -58,6 +58,29 @@ router.get(
   }),
 );
 
+/**
+ * Numbers leaving us. We do not approve these -- the winning carrier does,
+ * and the FCC expects a losing carrier not to obstruct a port -- but the
+ * account has to be told, and billing has to stop on the right day.
+ */
+router.get(
+  '/port-outs',
+  wrap(async (req, res) => {
+    const { sql, params } = req.scope.tenantFilter('p.tenant_id');
+    const rows = db
+      .prepare(
+        `SELECT p.*, t.name AS tenant_name
+           FROM port_out_requests p
+           LEFT JOIN tenants t ON t.id = p.tenant_id
+          WHERE ${sql}
+          ORDER BY p.created_at DESC
+          LIMIT 200`,
+      )
+      .all(...params);
+    res.json({ data: rows.map((r) => ({ ...r, numbers: JSON.parse(r.numbers || '[]') })) });
+  }),
+);
+
 router.get(
   '/:id',
   wrap(async (req, res) => {
@@ -251,6 +274,91 @@ router.delete(
   }),
 );
 
+/**
+ * Asks the carrier whether these numbers can move at all.
+ *
+ * Before an LOA is signed, not after: discovering a number is not portable
+ * once the customer has signed paperwork is a bad way to find out.
+ */
+router.post(
+  '/:id/check-portability',
+  wrap(async (req, res) => {
+    const order = loadOrder(req);
+    const numbers = db.prepare('SELECT * FROM port_numbers WHERE order_id = ?').all(order.id);
+    if (!numbers.length) throw new HttpError(400, 'Add some numbers first');
+
+    const results = await porting().checkPortability(numbers.map((n) => n.e164));
+    const update = db.prepare('UPDATE port_numbers SET portable = ?, portability_note = ? WHERE id = ?');
+    const byNumber = new Map(results.map((r) => [r.e164, r]));
+    for (const n of numbers) {
+      const r = byNumber.get(n.e164);
+      if (r) update.run(r.portable ? 1 : 0, r.note ?? '', n.id);
+    }
+
+    const blocked = results.filter((r) => !r.portable);
+    recordEvent(
+      order.id,
+      order.status,
+      blocked.length
+        ? `Portability check: ${blocked.length} of ${results.length} cannot move`
+        : `Portability check: all ${results.length} numbers can move`,
+      'provider',
+    );
+    res.json({ data: { results, portable: results.length - blocked.length, blocked: blocked.length } });
+  }),
+);
+
+/**
+ * The Letter of Authorisation, pre-filled by the carrier from the order --
+ * so the details on the form are the ones the losing carrier matches
+ * against, rather than a template we fill in separately and get subtly wrong.
+ */
+router.get(
+  '/:id/loa',
+  wrap(async (req, res) => {
+    const order = loadOrder(req);
+    const { contentType, body } = await porting().loaTemplate(order);
+    audit(req, {
+      action: 'port.loa_downloaded',
+      entity: 'port_order',
+      entityId: order.id,
+      tenantId: order.tenant_id,
+      detail: { reference: order.reference },
+    });
+    res.setHeader('content-type', contentType);
+    res.setHeader('content-disposition', `attachment; filename="LOA-${order.reference}.${contentType.includes('pdf') ? 'pdf' : 'txt'}"`);
+    res.send(body);
+  }),
+);
+
+/** Records the ids of documents already uploaded to the carrier. */
+router.post(
+  '/:id/documents',
+  wrap(async (req, res) => {
+    const order = loadOrder(req);
+    if (req.scope.isCustomer) requireCustomerAdmin(req);
+    const body = parse(
+      z.object({
+        loa_document_id: z.string().optional(),
+        invoice_document_id: z.string().optional(),
+      }),
+      req.body,
+    );
+    const sets = [];
+    const params = [];
+    for (const key of ['loa_document_id', 'invoice_document_id']) {
+      if (body[key] === undefined) continue;
+      sets.push(`${key} = ?`);
+      params.push(body[key]);
+    }
+    if (!sets.length) throw new HttpError(400, 'No document ids were provided');
+    params.push(order.id);
+    db.prepare(`UPDATE port_orders SET ${sets.join(', ')}, updated_at=datetime('now') WHERE id = ?`).run(...params);
+    recordEvent(order.id, order.status, 'Documents attached', 'portal');
+    res.json({ data: db.prepare('SELECT * FROM port_orders WHERE id=?').get(order.id) });
+  }),
+);
+
 // ------------------------------------------------------------- transitions --
 
 /** Hands the order to the carrier. Reseller and up: it commits their account. */
@@ -319,7 +427,20 @@ router.post(
     const order = loadOrder(req);
     if (req.scope.isCustomer) requireCustomerAdmin(req);
     const { reason } = parse(z.object({ reason: z.string().optional() }), req.body ?? {});
-    const updated = applyStatus(order, 'cancelled', { message: reason || 'Cancelled in the portal' });
+
+    // A draft was never with anybody, so it just stops. Anything already
+    // submitted has to be withdrawn through the carrier, and stays in
+    // cancel_pending until they confirm -- ports do occasionally complete
+    // after a cancellation request, and showing "cancelled" while numbers are
+    // still moving is a lie somebody then has to unpick.
+    let next = 'cancelled';
+    let message = reason || 'Cancelled in the portal';
+    if (order.status !== 'draft') {
+      const result = await porting().cancel(order);
+      next = result.status ?? 'cancel_pending';
+      message = result.message ?? message;
+    }
+    const updated = applyStatus(order, next, { message, source: order.status === 'draft' ? 'portal' : 'provider' });
     audit(req, {
       action: 'port.cancelled',
       entity: 'port_order',

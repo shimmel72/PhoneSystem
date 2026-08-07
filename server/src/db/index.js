@@ -45,6 +45,11 @@ const ADDED_COLUMNS = [
   ['e911_locations', 'sip_geolocation_id', "TEXT NOT NULL DEFAULT ''"],
   ['e911_locations', 'provider_error', "TEXT NOT NULL DEFAULT ''"],
   ['e911_locations', 'provisioned_at', 'TEXT'],
+  // Documents the losing carrier requires, and whether a number can move.
+  ['port_orders', 'loa_document_id', "TEXT NOT NULL DEFAULT ''"],
+  ['port_orders', 'invoice_document_id', "TEXT NOT NULL DEFAULT ''"],
+  ['port_numbers', 'portable', 'INTEGER'],
+  ['port_numbers', 'portability_note', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**
