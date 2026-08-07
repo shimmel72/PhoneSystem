@@ -494,6 +494,21 @@ that were never generated, so those calls fell off the end of the dialplan and
 hung up in silence. Both contexts are now emitted, along with `*97` (your own
 mailbox) and `*98` (any mailbox).
 
+**A mailbox is edited where its holder is** — the PIN, the message length and
+where messages are emailed sit in the **Users** form beside that person's plan
+and lines, because they are settings about a person. Somebody holding two
+lines gets two mailboxes there, each with its own. The Voicemail page keeps
+the messages and a mailbox overview; a mailbox nobody holds — a lobby phone, a
+department box — has no user page to live on, so that one is still set there.
+
+Who may change what follows the same line as everything else: a provider
+**provisions** a mailbox (name, PIN, message length) as ordinary support, and
+cannot change **where its messages go**. Pointing a mailbox at a different
+inbox, or having it delete the only copy once sent, is a quiet redirect of
+somebody's private messages and stays the account's own decision. A PIN can be
+reset by the provider and read back only by the account — like any other
+password.
+
 **Retention is 90 days from being listened to — never from arrival.** A
 message nobody has heard is not deleted on a timer however old it is: coming
 back from three months away should not mean coming back to an empty mailbox.
@@ -571,7 +586,7 @@ creates a dynamic emergency address and endpoint then deletes both, and
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do.
 
-170 tests run against the real HTTP surface with a throwaway database. They
+173 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -600,8 +615,9 @@ already held, and what the parties were told is fixed at the time of the
 call),
 voicemail (every line with voicemail on has a mailbox behind it, no dialplan
 jump lands in a context that does not exist, a plain user cannot reach a
-colleague's message, a recording token cannot open a voicemail, and retention
-never sweeps a message nobody has heard),
+colleague's message, a recording token cannot open a voicemail, that a provider can
+provision a mailbox and not redirect it, and that retention never sweeps a
+message nobody has heard),
 the shared numbering space, idempotent invoicing, double payment, and the
 generated Asterisk config.
 

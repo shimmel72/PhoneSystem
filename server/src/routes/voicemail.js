@@ -66,7 +66,13 @@ router.get(
           pin: undefined,
           has_pin: Boolean(b.pin),
           is_mine: b.user_id === req.user.id,
-          shared: b.extension_id === null,
+          // "Nobody holds this" -- either a general mailbox with no line at
+          // all, or a line nobody owns, like a lobby or conference phone.
+          // Both are the same thing to a caller and to the UI: there is no
+          // person whose settings page it could live on, so it is managed
+          // where it is listed.
+          shared: b.user_id === null,
+          general: b.extension_id === null,
           ...counts(b.id),
         })),
     });
@@ -96,6 +102,18 @@ router.put(
     const box = loadBox(req, { write: true });
     const body = parse(boxSchema, req.body);
     const before = { ...box, pin: box.pin ? '****' : '' };
+
+    if (!req.scope.isCustomer) {
+      const attempted = ACCOUNT_ONLY_FIELDS.filter(
+        (f) => body[f] !== undefined && String(Number(body[f]) || body[f]) !== String(box[f]),
+      );
+      if (attempted.length) {
+        throw new HttpError(
+          403,
+          'Where voicemail is sent is the account’s own setting — you can change the mailbox, not where its messages go',
+        );
+      }
+    }
 
     const sets = [];
     const params = [];
@@ -137,6 +155,12 @@ router.get(
   '/boxes/:id/pin',
   wrap(async (req, res) => {
     const box = loadBox(req, { write: true });
+    // Setting a PIN is provisioning; reading one back is access to the
+    // mailbox, which is the account's. Same as any other password: a
+    // provider can reset it and cannot learn it.
+    if (!req.scope.isCustomer) {
+      throw new HttpError(403, 'Only the account can read its own voicemail PIN — you can reset it instead');
+    }
     audit(req, {
       action: 'voicemail.pin_read',
       entity: 'voicemail_box',
@@ -428,13 +452,21 @@ function loadBox(req, { write } = {}) {
   req.scope.assertTenant(box.tenant_id);
 
   if (req.user.role === 'customer_user' && holderOf(box) !== req.user.id) throw missing;
-  // Changing a PIN or an email address on somebody's mailbox is an account
-  // decision; a reseller does not quietly redirect a customer's messages.
-  if (write && !req.scope.isCustomer) {
-    throw new HttpError(403, 'Only the account can change its own mailbox settings');
-  }
   return box;
 }
+
+/**
+ * Two settings route messages *out* of the system, and they stay the
+ * account's own decision however much of the switch the provider runs.
+ *
+ * The line is between provisioning a mailbox and reading it. A reseller sets
+ * the PIN, the name and the message length as part of setting somebody up --
+ * ordinary support, and they configure the rest of the PBX anyway. Pointing
+ * the mailbox at a different inbox, or having it delete the only copy once
+ * sent, is not provisioning: it is a quiet redirect of somebody's private
+ * messages, and it is the account's to make.
+ */
+const ACCOUNT_ONLY_FIELDS = ['email', 'delete_after_email'];
 
 function loadMessage(req) {
   const message = db.prepare('SELECT * FROM voicemail_messages WHERE id = ?').get(Number(req.params.id));

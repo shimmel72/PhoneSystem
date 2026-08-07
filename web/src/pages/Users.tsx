@@ -4,11 +4,11 @@ import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth, ROLE_LABEL, type Role } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
-import { del, patch, post, useAction } from '../lib/hooks';
+import { del, patch, post, put, useAction } from '../lib/hooks';
 import { money, relative } from '../lib/format';
 import {
   Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
-  PageHeader, Select, StatusDot, statusTone,
+  PageHeader, Select, StatusDot, statusTone, Toggle,
 } from '../components/ui';
 
 type UserExtension = {
@@ -37,6 +37,18 @@ type PortalUser = {
 };
 
 type Plan = { id: number; name: string; monthly_price_cents: number; max_extensions: number };
+
+type Mailbox = {
+  id: number;
+  mailbox: string;
+  user_id: number | null;
+  extension_number: string | null;
+  email: string;
+  attach_audio: 0 | 1;
+  delete_after_email: 0 | 1;
+  max_seconds: number;
+  has_pin: boolean;
+};
 
 const RANK: Record<string, number> = { customer_user: 1, customer_admin: 2, reseller_admin: 3, super_admin: 4 };
 
@@ -244,26 +256,47 @@ function UserModal({ target, tenants, onClose }: { target: PortalUser | null; te
 
   const { data: plans = [] } = useQuery({ queryKey: ['plans'], queryFn: () => api<Plan[]>('/billing/plans') });
 
+  // The mailboxes on the lines this person holds. Usually one; somebody with
+  // a desk line and a direct line has two, and each has its own settings.
+  const { data: allBoxes = [] } = useQuery({
+    queryKey: ['voicemail-boxes', target?.tenant_id],
+    queryFn: () => api<Mailbox[]>(`/voicemail/boxes${qs(target?.tenant_id ? { tenantId: target.tenant_id } : {})}`),
+    enabled: Boolean(target),
+  });
+  const boxes = allBoxes.filter((b) => b.user_id === target?.id);
+  // Edits are collected per mailbox and saved with the rest of the form, so
+  // one Save means one save.
+  const [vm, setVm] = useState<Record<number, any>>({});
+  const setBox = (id: number, patchObj: any) =>
+    setVm((v) => ({ ...v, [id]: { ...(v[id] ?? {}), ...patchObj } }));
+
   // A plain user is not allowed to change a subscription, so their own edit
   // form must not send one -- see the reassignment rule on extensions.
   const canSubscribe = user!.role !== 'customer_user';
 
   const save = useAction({
-    request: (body: any) =>
-      target
-        ? patch(`/users/${target.id}`, {
+    request: async (body: any) => {
+      const saved = target
+        ? await patch(`/users/${target.id}`, {
             name: body.name,
             email: body.email,
             role: body.role,
             status: body.status,
             ...(canSubscribe ? { plan_id: body.plan_id === '' ? null : Number(body.plan_id) } : {}),
           })
-        : post('/users', {
+        : await post('/users', {
             ...body,
             tenant_id: body.tenant_id || undefined,
             plan_id: body.plan_id === '' ? undefined : Number(body.plan_id),
-          }),
-    invalidate: [['users']],
+          });
+      // Mailbox changes go after the user, so a failure here does not leave
+      // the person half-created.
+      for (const [id, changes] of Object.entries(vm)) {
+        if (Object.keys(changes).length) await put(`/voicemail/boxes/${id}`, changes);
+      }
+      return saved;
+    },
+    invalidate: [['users'], ['voicemail-boxes'], ['voicemail']],
     success: target ? 'User updated' : 'User invited',
     onDone: onClose,
   });
@@ -349,8 +382,119 @@ function UserModal({ target, tenants, onClose }: { target: PortalUser | null; te
             </Field>
           )}
         </div>
+
+        {target && boxes.length > 0 && (
+          <div className="space-y-4 border-t border-slate-200 pt-4 dark:border-neutral-800">
+            <div>
+              <p className="text-sm font-medium text-slate-800 dark:text-neutral-200">Voicemail</p>
+              <p className="text-xs text-slate-500 dark:text-neutral-400">
+                {boxes.length === 1
+                  ? `Mailbox ${boxes[0].mailbox}. Messages themselves are on the Voicemail page.`
+                  : `${boxes.length} mailboxes on the lines they hold. Messages are on the Voicemail page.`}
+              </p>
+            </div>
+            {boxes.map((box) => (
+              <MailboxFields
+                key={box.id}
+                box={box}
+                showHeading={boxes.length > 1}
+                values={vm[box.id] ?? {}}
+                onChange={(p) => setBox(box.id, p)}
+                canRoute={isCustomer}
+              />
+            ))}
+          </div>
+        )}
       </div>
     </Modal>
+  );
+}
+
+/**
+ * One mailbox's settings, inline in the user form.
+ *
+ * `canRoute` gates the two fields that send messages *out* of the system.
+ * A provider sets a mailbox up; where its messages go is the account's own
+ * decision, and the API refuses it either way.
+ */
+function MailboxFields({
+  box, values, onChange, canRoute, showHeading,
+}: {
+  box: Mailbox;
+  values: any;
+  onChange: (p: any) => void;
+  canRoute: boolean;
+  showHeading: boolean;
+}) {
+  const value = (key: string, fallback: any) => (values[key] !== undefined ? values[key] : fallback);
+
+  return (
+    <div className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+      {showHeading && (
+        <p className="tnum text-xs font-semibold text-slate-700 dark:text-neutral-300">
+          Mailbox {box.mailbox}
+          {box.extension_number && ` · extension ${box.extension_number}`}
+        </p>
+      )}
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field
+          label="Voicemail PIN"
+          hint={box.has_pin ? 'Leave blank to keep the current PIN' : 'Not set yet'}
+        >
+          <Input
+            value={value('pin', '')}
+            onChange={(e) => onChange({ pin: e.target.value })}
+            placeholder={box.has_pin ? '••••' : '4-10 digits'}
+            inputMode="numeric"
+          />
+        </Field>
+        <Field label="Longest message">
+          <Select
+            value={String(value('max_seconds', box.max_seconds))}
+            onChange={(e) => onChange({ max_seconds: Number(e.target.value) })}
+          >
+            <option value="60">1 minute</option>
+            <option value="120">2 minutes</option>
+            <option value="300">5 minutes</option>
+            <option value="600">10 minutes</option>
+          </Select>
+        </Field>
+        <Field
+          label="Email messages to"
+          className="sm:col-span-2"
+          hint={
+            canRoute
+              ? 'Leave blank to send nothing. An emailed message leaves this system entirely.'
+              : 'Only the account can change where its voicemail is sent'
+          }
+        >
+          <Input
+            type="email"
+            value={value('email', box.email)}
+            onChange={(e) => onChange({ email: e.target.value })}
+            disabled={!canRoute}
+            placeholder="not emailed"
+          />
+        </Field>
+      </div>
+      <Toggle
+        checked={Boolean(value('attach_audio', box.attach_audio))}
+        onChange={(v) => onChange({ attach_audio: v })}
+        label="Attach the recording to the email"
+      />
+      <Toggle
+        checked={Boolean(value('delete_after_email', box.delete_after_email))}
+        onChange={(v) => onChange({ delete_after_email: v })}
+        label="Delete from the mailbox once emailed"
+        disabled={!canRoute}
+      />
+      {Boolean(value('delete_after_email', box.delete_after_email)) && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
+          The email becomes the only copy. If it bounces or is filtered the message is gone, and it
+          will not appear on the Voicemail page or light the lamp on the handset.
+        </p>
+      )}
+    </div>
   );
 }
 

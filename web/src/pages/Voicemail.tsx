@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -264,7 +265,7 @@ export function Voicemail() {
         <Card className="mb-6">
           <CardHeader
             title="Mailboxes"
-            subtitle="A line with voicemail switched on has a mailbox here; the PIN opens it from any phone"
+            subtitle="One per line with voicemail on. A person’s settings live with them on Users; shared mailboxes are set here."
             action={
               // Most accounts have a mailbox per line and messages in a
               // handful, so listing every empty one buries the ones somebody
@@ -327,13 +328,26 @@ export function Voicemail() {
                 key: 'act',
                 header: '',
                 align: 'right',
+                // A mailbox belonging to somebody is edited where that person
+                // is edited -- on Users, alongside their plan and their lines.
+                // A shared mailbox has no user page to live on, so it keeps
+                // its own settings here.
                 render: (b: Box) =>
-                  isCustomer &&
-                  (canEdit || b.is_mine) && (
-                    <Button size="sm" onClick={() => setEditing(b)}>
-                      Settings
-                    </Button>
-                  ),
+                  b.shared ? (
+                    canEdit && (
+                      <Button size="sm" onClick={() => setEditing(b)}>
+                        Settings
+                      </Button>
+                    )
+                  ) : b.user_name ? (
+                    <Link
+                      to="/users"
+                      className="text-xs text-indigo-600 hover:underline dark:text-indigo-400"
+                      title={`Voicemail settings live with ${b.user_name} on the Users page`}
+                    >
+                      Settings on Users
+                    </Link>
+                  ) : null,
               },
             ]}
           />

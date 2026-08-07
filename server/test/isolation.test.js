@@ -2281,20 +2281,89 @@ describe('voicemail', () => {
     assert.ok(log.body.data.some((e) => e.action === 'voicemail.pin_read'));
   });
 
-  test('a reseller cannot redirect a customer’s messages or delete them', async () => {
+  test('a reseller may provision a mailbox but not redirect it', async () => {
     const box = (await api('/voicemail/boxes?tenantId=1', { token: tokens.northwind })).body.data[0];
-    // Changing where messages are emailed would quietly divert them.
+
+    // Setting somebody up is ordinary support, and the provider configures
+    // the rest of the PBX anyway.
+    const provision = await api(`/voicemail/boxes/${box.id}`, {
+      token: tokens.northwind,
+      method: 'PUT',
+      body: { pin: '5150', max_seconds: 120 },
+    });
+    assert.equal(provision.status, 200, JSON.stringify(provision.body));
+
+    // Pointing the mailbox at another inbox is not provisioning -- it is a
+    // quiet redirect of somebody's private messages.
     const redirect = await api(`/voicemail/boxes/${box.id}`, {
       token: tokens.northwind,
       method: 'PUT',
       body: { email: 'somewhere-else@example.com' },
     });
     assert.equal(redirect.status, 403);
+    const keep = await api(`/voicemail/boxes/${box.id}`, {
+      token: tokens.northwind,
+      method: 'PUT',
+      body: { delete_after_email: true },
+    });
+    assert.equal(keep.status, 403);
+
+    // A PIN can be reset and not read back, like any other password.
     assert.equal((await api(`/voicemail/boxes/${box.id}/pin`, { token: tokens.northwind })).status, 403);
 
     const message = (await messagesFor(tokens.northwind, '?tenantId=1&limit=1'))[0];
     // Hearing and destroying are different permissions.
     assert.equal((await api(`/voicemail/${message.id}`, { token: tokens.northwind, method: 'DELETE' })).status, 403);
+  });
+
+  test('sending the same email back is not treated as a redirect', async () => {
+    // The user form submits every field it shows, so a reseller saving
+    // somebody's details with the email untouched must not be refused.
+    const box = (await api('/voicemail/boxes?tenantId=1', { token: tokens.northwind })).body.data.find(
+      (b) => b.email,
+    );
+    assert.ok(box, 'the seed emails at least one mailbox');
+    const res = await api(`/voicemail/boxes/${box.id}`, {
+      token: tokens.northwind,
+      method: 'PUT',
+      body: { email: box.email, max_seconds: 300 },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+  });
+
+  test('a mailbox is reachable from the user who holds it', async () => {
+    // The settings now live on the Users page, so the boxes list has to say
+    // which person each mailbox belongs to.
+    const users = (await api('/users?tenantId=1', { token: tokens.acme })).body.data;
+    const boxes = (await api('/voicemail/boxes', { token: tokens.acme })).body.data;
+    const held = boxes.filter((b) => b.user_id);
+    assert.ok(held.length, 'lines with holders should have mailboxes');
+    for (const b of held) {
+      assert.ok(users.some((u) => u.id === b.user_id), `mailbox ${b.mailbox} names a user on this account`);
+      assert.equal(b.shared, false);
+    }
+    // A shared line's mailbox has no user page to live on, so it stays
+    // editable where it is listed.
+    assert.ok(boxes.some((b) => b.shared), 'shared mailboxes exist and belong to nobody');
+  });
+
+  test('a user can set the PIN on their own mailbox', async () => {
+    const mine = (await api('/voicemail/boxes', { token: tokens.acmeUser })).body.data[0];
+    const res = await api(`/voicemail/boxes/${mine.id}`, {
+      token: tokens.acmeUser,
+      method: 'PUT',
+      body: { pin: '8642' },
+    });
+    assert.equal(res.status, 200);
+    // And not on a colleague's.
+    const theirs = (await api('/voicemail/boxes', { token: tokens.acme })).body.data.find(
+      (b) => b.user_id && b.user_id !== mine.user_id,
+    );
+    assert.equal(
+      (await api(`/voicemail/boxes/${theirs.id}`, { token: tokens.acmeUser, method: 'PUT', body: { pin: '1111' } }))
+        .status,
+      404,
+    );
   });
 
   test('deleting keeps the row and drops the audio', async () => {
