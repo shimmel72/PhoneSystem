@@ -107,18 +107,38 @@ export function PortStatus() {
     refetchInterval: 60_000,
   });
 
+  // Orders the carrier refused to answer for on the last check.
+  //
+  // The API reports these per order and the page used to drop them, so a
+  // refresh where every single call was rejected showed a green "nothing has
+  // changed" -- indistinguishable from a carrier that answered and had no
+  // news. That is the worst possible way for an integration to be broken:
+  // silently, while reporting success.
+  const [refused, setRefused] = useState<{ reference: string; error: string }[]>([]);
+
   const refresh = useAction({
     // Scoped the same way the board is, so "check with carrier" asks about
     // what is on screen rather than quietly polling every other customer.
     request: () => post(`/porting/refresh${qs(scope)}`),
     invalidate: [['port-status'], ['porting']],
-    success: (d: any) =>
-      d.changed.length
-        ? `${d.changed.length} order(s) moved: ${d.changed.map((c: any) => `${c.reference} → ${c.to}`).join(', ')}`
-        : d.checked
-          ? `Asked the carrier about ${d.checked} order(s) — nothing has changed`
-          : 'Nothing in flight to check',
-    onDone: () => refetch(),
+    success: (d: any) => {
+      const failed = d.failed?.length ?? 0;
+      if (failed && !d.changed.length) {
+        // Not phrased as success, because it was not one.
+        return `The carrier refused all ${failed} check${failed === 1 ? '' : 's'} — see below`;
+      }
+      if (d.changed.length) {
+        const moved = `${d.changed.length} order(s) moved: ${d.changed.map((c: any) => `${c.reference} → ${c.to}`).join(', ')}`;
+        return failed ? `${moved} (${failed} could not be checked)` : moved;
+      }
+      return d.checked
+        ? `Asked the carrier about ${d.checked} order(s) — nothing has changed`
+        : 'Nothing in flight to check';
+    },
+    onDone: (d: any) => {
+      setRefused(d.failed ?? []);
+      refetch();
+    },
   });
 
   const inFlight = orders.filter((o) => o.in_flight);
@@ -165,6 +185,27 @@ export function PortStatus() {
       />
 
       <ErrorNote error={refresh.error} />
+
+      {refused.length > 0 && (
+        <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
+          <p className="font-medium">
+            The carrier would not answer for {refused.length} order{refused.length === 1 ? '' : 's'}
+          </p>
+          <ul className="mt-1.5 space-y-0.5 text-xs">
+            {refused.slice(0, 5).map((f) => (
+              <li key={f.reference}>
+                <span className="font-medium">{f.reference}</span> — {f.error}
+              </li>
+            ))}
+            {refused.length > 5 && <li>…and {refused.length - 5} more</li>}
+          </ul>
+          <p className="mt-2 text-xs">
+            Statuses below are the last ones we were told, and may be out of date. A 401 or 403 means
+            the carrier rejected the credentials rather than the order — check <code>TELNYX_API_KEY</code>{' '}
+            and that the account is enabled for porting.
+          </p>
+        </div>
+      )}
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatTile
