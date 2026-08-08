@@ -58,6 +58,35 @@ app.use('/api/webhooks', express.raw({ type: '*/*', limit: '1mb' }), webhookRout
 
 app.use(express.json({ limit: '1mb' }));
 
+/**
+ * Which carrier integrations are live, and whether they are configured.
+ *
+ * "Did my configuration take effect" is otherwise unanswerable without
+ * reading the source -- and the failure it guards against is the quiet one:
+ * a provider left simulated while every screen reports success, so port
+ * orders are never filed and caller-name listings never reach a database.
+ *
+ * `configured` is separate from `live` because setting a provider to telnyx
+ * without a key is its own distinct state: the switch is thrown and every
+ * call will fail with a 503, which looks nothing like being simulated.
+ *
+ * No key material here, obviously -- only whether one is present.
+ */
+const providerHealth = () => {
+  const key = Boolean(process.env.TELNYX_API_KEY);
+  const of = (...names) => {
+    const mode = (names.map((n) => process.env[n]).find(Boolean) || 'simulated').toLowerCase();
+    return { mode, live: mode !== 'simulated', configured: mode === 'simulated' || key };
+  };
+  return {
+    telnyx_key: key ? 'set' : 'missing',
+    telnyx_webhook_key: process.env.TELNYX_PUBLIC_KEY ? 'set' : 'missing',
+    e911: of('E911_PROVIDER'),
+    cnam: of('CNAM_PROVIDER'),
+    porting: of('PORTING_PROVIDER', 'PORTING_DRIVER'),
+  };
+};
+
 app.get('/api/health', (_req, res) =>
   res.json({
     ok: true,
@@ -65,6 +94,7 @@ app.get('/api/health', (_req, res) =>
     database: path.basename(DB_PATH),
     asterisk_driver: process.env.ASTERISK_DRIVER || 'mock',
     demo_mode: process.env.DEMO_MODE === 'true',
+    providers: providerHealth(),
     uptime_seconds: Math.round(process.uptime()),
   }),
 );
@@ -169,6 +199,17 @@ async function runCnamSweep() {
 const server = app.listen(PORT, () => {
   console.log(`[api] listening on http://localhost:${PORT}`);
   console.log(`[api] database ${DB_PATH}`);
+  // Said out loud at boot, because a provider left simulated is invisible
+  // otherwise: every screen reports success and nothing reaches a carrier.
+  const p = providerHealth();
+  for (const [name, state] of [['e911', p.e911], ['cnam', p.cnam], ['porting', p.porting]]) {
+    if (!state.live) continue;
+    console.log(
+      state.configured
+        ? `[${name}] LIVE via ${state.mode} -- calls will reach the carrier`
+        : `[${name}] set to ${state.mode} but TELNYX_API_KEY is missing -- every request will fail`,
+    );
+  }
   asterisk(); // start the PBX driver (and the demo call simulator)
   runRetentionSweep();
   runCnamSweep();

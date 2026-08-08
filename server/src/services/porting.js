@@ -458,7 +458,15 @@ function hashRef(s) {
 let driver;
 export function porting() {
   if (!driver) {
-    const kind = (process.env.PORTING_DRIVER || 'simulated').toLowerCase();
+    // PORTING_PROVIDER matches E911_PROVIDER and CNAM_PROVIDER; PORTING_DRIVER
+    // is what this one was originally called and is still honoured, because
+    // silently ignoring somebody's existing configuration would leave them
+    // simulated while every screen says otherwise.
+    const kind = (
+      process.env.PORTING_PROVIDER ||
+      process.env.PORTING_DRIVER ||
+      'simulated'
+    ).toLowerCase();
     driver =
       kind === 'telnyx'
         ? new TelnyxPorting({ apiKey: process.env.TELNYX_API_KEY })
