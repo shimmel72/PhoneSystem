@@ -4,6 +4,7 @@ import { Layout } from './components/Layout';
 import { LoadingBlock } from './components/ui';
 
 import { Login } from './pages/Login';
+import { PublicQuote } from './pages/PublicQuote';
 import { Dashboard } from './pages/Dashboard';
 import { Resellers } from './pages/Resellers';
 import { Customers } from './pages/Customers';
@@ -44,6 +45,9 @@ export function App() {
   if (!user) {
     return (
       <Routes>
+        {/* A prospect has no account and must not be bounced to a sign-in
+            page for a link that was sent to them. */}
+        <Route path="/q/:token" element={<PublicQuote />} />
         <Route path="/login" element={<Login />} />
         <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
@@ -55,6 +59,7 @@ export function App() {
 
   return (
     <Routes>
+      <Route path="/q/:token" element={<PublicQuote />} />
       <Route path="/login" element={<Navigate to="/" replace />} />
       <Route element={<Layout />}>
         <Route index element={<Dashboard />} />

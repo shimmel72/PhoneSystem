@@ -1022,6 +1022,40 @@ Retries share one policy with fax delivery (`nextDeliveryState()` in
 minutes and then gives up. Two things retrying mail on two schedules is one of
 them being wrong, silently, because nobody watches a backoff.
 
+**The prospect answers from their own link, not from an account.** They have
+none and will not be made to create one to say yes, so `/q/:token` is a page
+outside the portal entirely — no sidebar, no sign-in, no mention of who runs
+the switch. It renders the same proposal shape as everything else customer-
+facing, so there is no margin figure to leak.
+
+The token is **stored, not signed**, and that is the whole design: a signed
+blob is valid until it expires and cannot be taken back, while this one is
+revocable and — more importantly — **revoked automatically when the offer
+changes**. Editing a quote somebody is already holding a link to rotates it,
+because otherwise they could open it, see terms that had silently moved, and
+accept something they were never sent. Rotating on purpose is one click, and
+says out loud that the old link stops working.
+
+256 bits of randomness, so guessing is not a threat model and a plain equality
+lookup on an unauthenticated route is fine. It is kept in plaintext
+deliberately: hashing would protect nothing, since the token unlocks exactly
+one quote and anyone holding that table already has the quote — while costing
+the seller the ability to re-send the same link, which is the common case. The
+raw column never leaves over the API; responses carry the URL.
+
+The route takes **no id** — a `/public/:id?token=` shape would be one missing
+check away from serving quote 7 with quote 8's token, so the token *is* the
+identifier and there is no second thing to get wrong. A wrong token, a
+withdrawn one and a deleted quote all answer the same way, because the
+difference between "never existed" and "was taken back" is an oracle.
+
+Accepting records a **typed name, the time and the IP**. That is not
+verification and is not claimed to be — it is what a paper signature is, and
+saying more would be the dishonest part. A lapsed or already-answered link
+still opens, so the person can see what they missed or what they agreed to; it
+simply stops offering the buttons, and a second click cannot overwrite the
+first answer or its evidence.
+
 **Accepting and converting are separate acts.** Accepting is the customer's
 answer; converting opens the account. Doing it automatically would mean a
 mis-clicked status provisions a tenant. Conversion creates the account and its
@@ -1061,7 +1095,7 @@ creates a dynamic emergency address and endpoint then deletes both, and
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do.
 
-279 tests run against the real HTTP surface with a throwaway database. They
+288 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -1142,6 +1176,12 @@ draft rather than claiming it was sent; a greylisting 4xx queues a retry
 instead of writing it off; an unfinished quote is not emailed; and marking one
 sent by hand claims nothing about email) --- over real SMTP, against a mail
 server the suite runs,
+the prospect's own link (it opens the quote with no session and carries no
+cost figure, the raw token never appears in a list response, a wrong link says
+exactly what a withdrawn one says, holding it opens nothing else in the
+portal, accepting records who and cannot be done twice, changing a sent quote
+invalidates the link somebody is holding, and a lapsed or unsent link is
+readable but cannot be answered),
 the shared numbering space, idempotent invoicing, double payment, and the
 generated Asterisk config.
 
@@ -1179,7 +1219,8 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Voicemail | `GET /voicemail`, `/voicemail/{summary,boxes,sync}`, `/voicemail/boxes/:id{,/pin}`, `/voicemail/:id/{playback-token,audio,unread}` |
 | Recordings | `GET /recordings`, `/recordings/{summary,people,settings,sweep}`, `/recordings/:id/{playback-token,audio,download,hold}` |
 | Billing | `/billing/{plans,reseller-plans,reseller-earnings,invoices,usage,payment-methods,payments}` |
-| Quotes | `GET/POST /quotes`, `/quotes/options`, `GET/PATCH/DELETE /quotes/:id`, `GET /quotes/:id/proposal`, `POST /quotes/:id/{status,email,convert}` |
+| Quotes | `GET/POST /quotes`, `/quotes/options`, `GET/PATCH/DELETE /quotes/:id`, `GET /quotes/:id/proposal`, `POST /quotes/:id/{status,email,link,convert}` |
+| Quote link | `GET /quotes/public/:token`, `POST /quotes/public/:token/answer` (no session — the link is the credential) |
 | Carrier | `/platform/{trunks,rate-decks}` |
 | Switch | `/system/{status,channels,registrations,originate,reload,audit}`, `/system/config/{pjsip,dialplan,features}`, `POST /system/channels/:uniqueid/{hangup,record,record/stop}` |
 

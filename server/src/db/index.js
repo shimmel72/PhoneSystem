@@ -127,6 +127,14 @@ const ADDED_COLUMNS = [
   ['quotes', 'delivery_next_attempt_at', 'TEXT'],
   ['quotes', 'emailed_at', 'TEXT'],
   ['quotes', 'emailed_to', "TEXT NOT NULL DEFAULT ''"],
+  // The prospect's own link to read and answer a quote. No NOT NULL here:
+  // every quote that predates this has no link, and null is the honest value
+  // for that -- an empty string would collide under the unique index the
+  // moment a second one existed.
+  ['quotes', 'accept_token', 'TEXT'],
+  ['quotes', 'link_issued_at', 'TEXT'],
+  ['quotes', 'decided_by_name', "TEXT NOT NULL DEFAULT ''"],
+  ['quotes', 'decided_ip', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**
@@ -383,6 +391,9 @@ export function migrate() {
   db.exec(
     'CREATE INDEX IF NOT EXISTS idx_quotes_delivery ON quotes(delivery_status, delivery_next_attempt_at)',
   );
+  // The public link resolves by this and nothing else, on an unauthenticated
+  // route -- so it is the one lookup that must not degrade to a table scan.
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_quotes_token ON quotes(accept_token)');
 }
 
 function hasColumn(table, column) {

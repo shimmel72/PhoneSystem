@@ -1,0 +1,229 @@
+import { useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from '../lib/api';
+import { money } from '../lib/format';
+import { Button, Input, LoadingBlock, cx } from '../components/ui';
+
+/**
+ * A quote, as the person being sold to sees it.
+ *
+ * Outside the portal entirely: no sidebar, no sign-in, no mention of who runs
+ * the switch. Whoever opens this has no account and is not going to make one
+ * to say yes — the link they were sent is the credential, and it opens
+ * exactly one quote.
+ *
+ * Everything here comes from /quotes/public/:token, which is built from the
+ * same proposal shape the seller's "customer version" uses, so there is no
+ * wholesale price or margin figure to accidentally render.
+ */
+
+type PublicQuote = {
+  reference: string;
+  status: 'draft' | 'sent' | 'accepted' | 'declined' | 'expired';
+  prospect_name: string;
+  prospect_contact: string;
+  from: { name: string; email: string; phone: string };
+  valid_until: string | null;
+  term_months: number;
+  notes: string;
+  items: { description: string; quantity: number; unit_cents: number; amount_cents: number; recurring: number }[];
+  totals: { monthly_cents: number; onetime_cents: number; discount_cents: number };
+  can_answer: boolean;
+  why_not: string;
+  decided_by_name: string;
+  decided_at: string | null;
+};
+
+export function PublicQuote() {
+  const { token = '' } = useParams();
+  const qc = useQueryClient();
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState<'accepted' | 'declined' | null>(null);
+  const [problem, setProblem] = useState('');
+
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ['public-quote', token],
+    queryFn: () => api<PublicQuote>(`/quotes/public/${encodeURIComponent(token)}`),
+    retry: false,
+  });
+
+  async function answer(decision: 'accepted' | 'declined') {
+    setProblem('');
+    setBusy(decision);
+    try {
+      await api(`/quotes/public/${encodeURIComponent(token)}/answer`, {
+        method: 'POST',
+        body: { decision, name },
+      });
+      await qc.invalidateQueries({ queryKey: ['public-quote', token] });
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : 'Something went wrong');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  if (isLoading) {
+    return (
+      <Shell>
+        <LoadingBlock label="Opening your quote" />
+      </Shell>
+    );
+  }
+
+  // One message for a wrong link and a withdrawn one alike. Telling a stranger
+  // which links used to be real is telling them something.
+  if (isError || !data) {
+    return (
+      <Shell>
+        <h1 className="text-lg font-semibold text-slate-900 dark:text-neutral-100">This link is not valid</h1>
+        <p className="mt-2 text-sm text-slate-600 dark:text-neutral-300">
+          It may have expired, or the quote may have been updated and re-sent. Check for a newer email, or reply
+          to whoever sent it and ask for a fresh link.
+        </p>
+      </Shell>
+    );
+  }
+
+  const answered = data.status === 'accepted' || data.status === 'declined';
+
+  return (
+    <Shell>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-neutral-100">{data.from.name}</h1>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">
+            {data.from.email}
+            {data.from.phone ? ` · ${data.from.phone}` : ''}
+          </p>
+        </div>
+        <div className="text-right">
+          <p className="tnum text-sm font-medium text-slate-900 dark:text-neutral-100">{data.reference}</p>
+          {data.valid_until && (
+            <p className="text-xs text-slate-500 dark:text-neutral-400">Valid until {data.valid_until}</p>
+          )}
+        </div>
+      </div>
+
+      <div className="mt-6 border-t border-slate-200 pt-5 dark:border-neutral-800">
+        <p className="text-xs tracking-wide text-slate-500 uppercase dark:text-neutral-400">Prepared for</p>
+        <p className="font-medium text-slate-900 dark:text-neutral-100">{data.prospect_name}</p>
+        {data.prospect_contact && (
+          <p className="text-sm text-slate-600 dark:text-neutral-300">{data.prospect_contact}</p>
+        )}
+      </div>
+
+      <div className="mt-6 overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-slate-200 text-left text-xs tracking-wide text-slate-500 uppercase dark:border-neutral-800 dark:text-neutral-400">
+              <th className="py-2">Item</th>
+              <th className="py-2 text-right">Qty</th>
+              <th className="py-2 text-right">Unit</th>
+              <th className="py-2 text-right">Amount</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 dark:divide-neutral-800">
+            {data.items.map((i, n) => (
+              <tr key={n}>
+                <td className="py-2.5 text-slate-700 dark:text-neutral-300">{i.description}</td>
+                <td className="tnum py-2.5 text-right">{i.quantity}</td>
+                <td className="tnum py-2.5 text-right">
+                  {money(i.unit_cents)}
+                  {i.recurring ? <span className="text-xs text-slate-400">/mo</span> : null}
+                </td>
+                <td className="tnum py-2.5 text-right font-medium">{money(i.amount_cents)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <dl className="mt-4 space-y-1.5 border-t border-slate-200 pt-4 text-sm dark:border-neutral-800">
+        {data.totals.discount_cents > 0 && (
+          <Line label="Discount" value={`− ${money(data.totals.discount_cents)}`} />
+        )}
+        {/* Never one number over both: a one-time fee that reads as monthly is
+            the misunderstanding this page exists to avoid. */}
+        <Line label="Monthly" value={money(data.totals.monthly_cents)} strong />
+        <Line label="One-time" value={money(data.totals.onetime_cents)} strong />
+      </dl>
+
+      {data.notes && (
+        <p className="mt-5 text-sm whitespace-pre-wrap text-slate-600 dark:text-neutral-300">{data.notes}</p>
+      )}
+      <p className="mt-5 text-xs text-slate-400 dark:text-neutral-500">
+        {data.term_months} month term. Prices exclude taxes and regulatory fees.
+      </p>
+
+      <div className="mt-7 border-t border-slate-200 pt-6 dark:border-neutral-800">
+        {answered ? (
+          <p
+            className={cx(
+              'rounded-lg px-4 py-3 text-sm',
+              data.status === 'accepted'
+                ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                : 'bg-slate-100 text-slate-700 dark:bg-neutral-800 dark:text-neutral-300',
+            )}
+          >
+            {data.why_not} Nothing further is needed here — {data.from.name} has been told.
+          </p>
+        ) : !data.can_answer ? (
+          <p className="rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+            {data.why_not} Reply to {data.from.email || 'the sender'} and they will send an updated quote.
+          </p>
+        ) : (
+          <>
+            <p className="text-sm text-slate-600 dark:text-neutral-300">
+              Type your name to accept these terms. This is the same as signing the quote.
+            </p>
+            {problem && (
+              <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
+                {problem}
+              </p>
+            )}
+            <div className="mt-3 flex flex-wrap items-end gap-3">
+              <label className="min-w-56 flex-1">
+                <span className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-neutral-300">
+                  Your full name
+                </span>
+                <Input value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
+              </label>
+              <Button
+                variant="primary"
+                disabled={busy !== null || !name.trim()}
+                onClick={() => answer('accepted')}
+              >
+                {busy === 'accepted' ? 'Accepting…' : 'Accept this quote'}
+              </Button>
+              <Button disabled={busy !== null} onClick={() => answer('declined')}>
+                {busy === 'declined' ? 'Sending…' : 'Decline'}
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
+    </Shell>
+  );
+}
+
+function Line({ label, value, strong }: { label: string; value: string; strong?: boolean }) {
+  return (
+    <div className="flex justify-between gap-4">
+      <dt className="text-slate-500 dark:text-neutral-400">{label}</dt>
+      <dd className={cx('tnum', strong && 'font-semibold text-slate-900 dark:text-neutral-100')}>{value}</dd>
+    </div>
+  );
+}
+
+/** No navigation and no branding of ours — this page belongs to the seller. */
+function Shell({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="min-h-screen bg-slate-50 px-4 py-10 dark:bg-neutral-950">
+      <div className="mx-auto max-w-2xl rounded-xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8 dark:border-neutral-800 dark:bg-neutral-900">
+        {children}
+      </div>
+    </div>
+  );
+}

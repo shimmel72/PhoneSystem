@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { assertPlanUsable } from '../lib/plans.js';
@@ -150,8 +151,15 @@ export function detailFor(quoteId) {
 
   const items = itemsOf(quote.id);
   const totals = totalsFor(items, { discountPct: quote.discount_pct });
+  // The seller needs the link, to copy or re-send. They do not need the raw
+  // token, and a token in a response is a token in a browser history, a proxy
+  // log and whatever else sees the wire -- so what leaves here is the URL,
+  // built once, and the column itself never goes over the API.
+  const { accept_token, ...rest } = quote;
   return {
-    ...quote,
+    ...rest,
+    accept_url: acceptUrl(accept_token),
+    has_link: Boolean(accept_token),
     status: effectiveStatus(quote),
     stored_status: quote.status,
     items,
@@ -251,8 +259,11 @@ export function listQuotes({ resellerIds, status, q, limit = 100, offset = 0 } =
   const withStatus = rows.map((row) => {
     const items = itemsOf(row.id);
     const totals = totalsFor(items, { discountPct: row.discount_pct });
+    // A list of quotes is not a place to hand out links to all of them.
+    const { accept_token, ...rest } = row;
     return {
-      ...row,
+      ...rest,
+      has_link: Boolean(accept_token),
       status: effectiveStatus(row),
       stored_status: row.status,
       lines: items.length,
@@ -397,6 +408,11 @@ export function updateQuote(id, fields, items) {
   db.transaction(() => {
     if (sets.length) db.prepare(`UPDATE quotes SET ${sets.join(', ')} WHERE id = ?`).run(...params, quote.id);
     if (items) replaceItems(quote.id, items, quote.reseller_id);
+    // Changing a quote somebody is already holding a link to invalidates the
+    // link. Otherwise a prospect could open it, see terms that had silently
+    // changed, and accept something they were never sent -- which is the
+    // whole reason the token is revocable rather than signed.
+    if (quote.accept_token && quote.status === 'sent') issueAcceptLink(quote.id, { rotate: true });
     touch(quote.id);
   })();
 
@@ -440,6 +456,130 @@ export function setStatus(id, status, { by = '' } = {}) {
   return detailFor(quote.id);
 }
 
+// ------------------------------------------------------------ public link ---
+
+/**
+ * The link a prospect uses to read the quote and answer it.
+ *
+ * A bearer link, like every e-signature product: the person receiving it has
+ * no account here and will not be made to create one to say yes. What makes
+ * that acceptable is how little it is worth -- it opens exactly one quote,
+ * from one seller, and can be revoked.
+ *
+ * Three properties it has to have, and only a stored token gives all three:
+ *
+ *   revocable       -- a signed blob is valid until it expires, full stop
+ *   auto-revoked    -- editing a sent quote rotates it, so nobody accepts
+ *                      terms they were never shown
+ *   long-lived      -- weeks, until the quote itself expires
+ */
+export function issueAcceptLink(id, { rotate = false } = {}) {
+  const quote = db.prepare('SELECT * FROM quotes WHERE id = ?').get(Number(id));
+  if (!quote) throw new HttpError(404, 'Quote not found');
+  if (quote.accept_token && !rotate) return quote.accept_token;
+
+  // 256 bits. Guessing is not a threat model at this size, which is what
+  // makes a plain equality lookup on an unauthenticated route acceptable.
+  const token = crypto.randomBytes(32).toString('base64url');
+  db.prepare(
+    `UPDATE quotes SET accept_token = ?, link_issued_at = datetime('now'), updated_at = datetime('now')
+      WHERE id = ?`,
+  ).run(token, quote.id);
+  return token;
+}
+
+/** Where that link points. Null when the portal has no public address. */
+export function acceptUrl(token) {
+  const base = process.env.PUBLIC_BASE_URL;
+  if (!base || !token) return null;
+  return `${base.replace(/\/$/, '')}/q/${token}`;
+}
+
+const byToken = (token) =>
+  // An empty or missing token must never match a row. `accept_token` is
+  // nullable, so a bare equality on '' would be harmless -- but a caller
+  // passing undefined would build `= NULL`, which matches nothing by luck
+  // rather than by intent. Refusing early says it on purpose.
+  !token || String(token).length < 16
+    ? null
+    : db.prepare('SELECT * FROM quotes WHERE accept_token = ?').get(String(token));
+
+/**
+ * What the link shows.
+ *
+ * The offer, and whether it can still be answered -- never the margin, never
+ * another quote, never anything about the seller beyond the brand they chose
+ * to put on it. It keeps working after a decision so the person who answered
+ * can see what they answered; it simply stops offering the buttons.
+ */
+export function publicView(token) {
+  const quote = byToken(token);
+  // One response for a wrong token and a deleted quote alike: a link that
+  // reports "this quote no longer exists" tells a stranger which tokens are
+  // real.
+  if (!quote) throw new HttpError(404, 'This link is not valid');
+
+  const status = effectiveStatus(quote);
+  return {
+    ...proposalFor(quote.id),
+    status,
+    // The one thing the page needs beyond the offer itself.
+    can_answer: status === 'sent',
+    why_not:
+      status === 'expired'
+        ? `This quote expired on ${quote.valid_until}.`
+        : status === 'accepted'
+          ? `Accepted${quote.decided_by_name ? ` by ${quote.decided_by_name}` : ''} on ${String(quote.decided_at ?? '').slice(0, 10)}.`
+          : status === 'declined'
+            ? 'This quote was declined.'
+            : status === 'draft'
+              ? 'This quote has not been sent yet.'
+              : '',
+    decided_by_name: quote.decided_by_name,
+    decided_at: quote.decided_at,
+  };
+}
+
+/**
+ * The prospect's answer.
+ *
+ * Records who said it and from where, because "they accepted" with nothing
+ * behind it is not worth having when a deal is later disputed. The typed name
+ * is not verification -- it is the same thing a paper signature is, and
+ * calling it more would be the dishonest part.
+ */
+export function decideByToken(token, { decision, name = '', ip = '' }) {
+  const quote = byToken(token);
+  if (!quote) throw new HttpError(404, 'This link is not valid');
+  if (!['accepted', 'declined'].includes(decision)) throw new HttpError(422, 'Unknown answer');
+
+  const status = effectiveStatus(quote);
+  if (status === 'accepted' || status === 'declined') {
+    // Not an error worth alarming somebody with -- they most likely clicked
+    // the same link twice -- but it must not overwrite the first answer or
+    // its evidence.
+    throw new HttpError(409, 'This quote has already been answered.');
+  }
+  if (status === 'expired') {
+    throw new HttpError(409, `This quote expired on ${quote.valid_until}. Please ask for an updated one.`);
+  }
+  if (status !== 'sent') throw new HttpError(409, 'This quote is not open for an answer.');
+
+  const typed = String(name).trim().slice(0, 120);
+  if (decision === 'accepted' && !typed) {
+    throw new HttpError(422, 'Please type your name to accept.');
+  }
+
+  db.prepare(
+    `UPDATE quotes
+        SET status = ?, decided_at = datetime('now'),
+            decided_by_name = ?, decided_ip = ?, updated_at = datetime('now')
+      WHERE id = ?`,
+  ).run(decision, typed, String(ip).slice(0, 60), quote.id);
+
+  return publicView(token);
+}
+
 // ---------------------------------------------------------------- sending ---
 
 const dollars = (cents) =>
@@ -476,6 +616,9 @@ export function composeQuoteEmail(proposal) {
     proposal.valid_until ? `This quote is valid until ${proposal.valid_until}.` : '',
     proposal.notes ? `\n${proposal.notes}` : '',
     '',
+    proposal.accept_url
+      ? `To accept or decline, open:\n${proposal.accept_url}\n`
+      : '',
     'Reply to this email with any questions.',
     '',
     proposal.from.name,
@@ -519,6 +662,12 @@ export function composeQuoteEmail(proposal) {
     <tr><td style="color:#64748b">One-time</td><td style="text-align:right;font-weight:700">${dollars(proposal.totals.onetime_cents)}</td></tr>
   </table>
   ${proposal.notes ? `<p style="margin-top:20px;white-space:pre-wrap">${escapeHtml(proposal.notes)}</p>` : ''}
+  ${
+    proposal.accept_url
+      ? `<p style="margin-top:24px"><a href="${escapeHtml(proposal.accept_url)}"
+           style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600">Review and accept</a></p>`
+      : ''
+  }
   <p style="margin-top:22px;color:#94a3b8;font-size:12px">
     ${proposal.term_months} month term. Prices exclude taxes and regulatory fees.
   </p>
@@ -587,7 +736,10 @@ export async function emailQuote(id, { by = '' } = {}) {
     throw new HttpError(503, 'No mail transport is configured. Set SMTP_HOST, or send it yourself and mark it sent.');
   }
 
-  const proposal = proposalFor(quote.id);
+  // The link goes out with the message, so it has to exist by now. Minting
+  // it here rather than at create time means a quote that is never sent never
+  // has one -- there is nothing to leak from a draft.
+  const proposal = { ...proposalFor(quote.id), accept_url: acceptUrl(issueAcceptLink(quote.id)) };
   const attempts = quote.delivery_attempts + 1;
 
   try {

@@ -65,6 +65,11 @@ type Quote = {
   delivery_attempts: number;
   emailed_at: string | null;
   emailed_to: string;
+  accept_url: string | null;
+  has_link: boolean;
+  decided_by_name: string;
+  decided_ip: string;
+  decided_at: string | null;
   converted_tenant_id: number | null;
   converted_tenant_name: string | null;
   lines?: number;
@@ -322,6 +327,14 @@ function QuoteDetail({
     invalidate: [invalidate, ['quote', id], ['tenants']],
     success: (d: any) => `${d.converted_tenant_name} is open — add people and numbers next`,
   });
+  const link = useAction({
+    request: (rotate: boolean) => post(`/quotes/${id}/link`, { rotate }),
+    invalidate: [invalidate, ['quote', id]],
+    onDone: (d: any, rotate: boolean) => {
+      navigator.clipboard?.writeText(d.accept_url).catch(() => {});
+      toast(rotate ? 'New link copied — the old one no longer works' : 'Link copied', 'good');
+    },
+  });
   const remove = useAction({
     request: () => del(`/quotes/${id}`),
     invalidate: [invalidate],
@@ -368,6 +381,13 @@ function QuoteDetail({
               </Button>
             )}
             <Button onClick={() => setShowProposal(true)}>Customer version</Button>
+            {/* The prospect's own link. Minted on demand rather than at
+                create time, so a quote nobody sends never has one. */}
+            {!settled && (
+              <Button disabled={link.isPending} onClick={() => link.mutate(quote.has_link)}>
+                {link.isPending ? 'Copying…' : quote.has_link ? 'Copy a new link' : 'Copy the link'}
+              </Button>
+            )}
           </div>
           <div className="flex flex-wrap gap-2">
             {quote.status === 'draft' && (
@@ -435,6 +455,13 @@ function QuoteDetail({
         </Note>
       )}
       <DeliveryNote quote={quote} />
+      <LinkNote quote={quote} />
+      {quote.decided_by_name && (
+        <Note tone="good">
+          {quote.status === 'accepted' ? 'Accepted' : 'Declined'} by <strong>{quote.decided_by_name}</strong>
+          {quote.decided_ip ? ` from ${quote.decided_ip}` : ''} on {dateTime(quote.decided_at ?? '')}.
+        </Note>
+      )}
       {quote.converted_tenant_name && (
         <Note tone="good">
           Opened <strong>{quote.converted_tenant_name}</strong>. People and numbers are added on the account
@@ -495,6 +522,30 @@ function QuoteDetail({
         <MarginPanel quote={quote} />
       </div>
     </Modal>
+  );
+}
+
+/**
+ * The link the prospect holds, and what it currently opens.
+ *
+ * Shown rather than hidden behind the button because the consequence is not
+ * obvious: editing a sent quote rotates the link, so somebody who fixed a
+ * typo needs to know the email they already sent now leads nowhere.
+ */
+function LinkNote({ quote }: { quote: Quote }) {
+  if (!quote.has_link) return null;
+  if (!quote.accept_url) {
+    return (
+      <Note tone="warning">
+        A link exists but PUBLIC_BASE_URL is not set, so there is no address to send anyone to.
+      </Note>
+    );
+  }
+  return (
+    <p className="mb-4 text-xs break-all text-slate-500 dark:text-neutral-400">
+      Prospect link: <span className="font-mono">{quote.accept_url}</span>
+      {quote.status === 'sent' && ' — editing this quote will replace it, and the old one will stop working.'}
+    </p>
   );
 }
 

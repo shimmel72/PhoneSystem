@@ -3175,6 +3175,17 @@ describe('caller ID and CNAM', () => {
 
   test('a name becomes live only when the provider says so', async () => {
     const did = (await numbers())[2];
+    // Publishes its own listing rather than leaning on the previous test's.
+    // The simulated provider goes live one second after publication, so a
+    // test that inherited a listing published in an earlier test was racing
+    // however long everything in between happened to take -- and it lost as
+    // soon as the suite grew.
+    await api(`/caller-id/numbers/${did.id}`, {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { cnam: 'ACME LIVE', cnam_enabled: true },
+    });
+
     // Straight away, nothing has propagated.
     const early = await api(`/caller-id/numbers/${did.id}/refresh`, {
       token: tokens.acme,
@@ -3193,7 +3204,7 @@ describe('caller ID and CNAM', () => {
       body: {},
     });
     assert.equal(later.body.data.cnam_status, 'registered');
-    assert.equal(later.body.data.cnam_registered, 'ACME TOOLS');
+    assert.equal(later.body.data.cnam_registered, 'ACME LIVE');
     assert.ok(later.body.data.registered_at, 'when it went live is worth keeping');
     assert.equal(later.body.data.propagating, false);
   });
@@ -3204,7 +3215,7 @@ describe('caller ID and CNAM', () => {
     const res = await api(`/caller-id/numbers/${did.id}`, {
       token: tokens.acme,
       method: 'PUT',
-      body: { cnam: 'ACME TOOLS', cnam_enabled: true },
+      body: { cnam: 'ACME LIVE', cnam_enabled: true },
     });
     // Nothing is in flight -- what was asked for is what callers already see.
     assert.equal(res.body.data.cnam_status, 'registered');
@@ -4210,6 +4221,187 @@ describe('quotes', () => {
   test('a quote cannot be emailed across a reseller boundary', async () => {
     const res = await api(`/quotes/${quoteId}/email`, { token: tokens.beacon, method: 'POST', body: {} });
     assert.equal(res.status, 404);
+  });
+
+  // ------------------------------------------------- the prospect's link ---
+  //
+  // The one part of this system a stranger can reach. Everything here is
+  // about what that link is worth: exactly one quote, revocable, and no way
+  // to walk from it to anything else.
+
+  let linked;
+  let linkToken;
+
+  const publicGet = (token) => fetch(`${BASE}/quotes/public/${encodeURIComponent(token)}`);
+  const publicAnswer = (token, body) =>
+    fetch(`${BASE}/quotes/public/${encodeURIComponent(token)}/answer`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+  test('a link is minted on demand, and the raw token never leaves in a list', async () => {
+    const made = await create({
+      prospect_name: 'Linkworthy Ltd',
+      prospect_contact: 'Dana Vale',
+      prospect_email: 'dana@linkworthy.example',
+      valid_until: new Date(Date.now() + 25 * 864e5).toISOString().slice(0, 10),
+      items: [{ kind: 'seat', plan_id: plans[0].id, quantity: 7 }],
+    });
+    linked = made.body.data.id;
+    assert.equal(made.body.data.has_link, false, 'a draft nobody sent has nothing to leak');
+
+    const res = await api(`/quotes/${linked}/link`, { token: tokens.northwind, method: 'POST', body: {} });
+    assert.equal(res.status, 200);
+    assert.match(res.body.data.accept_url, /\/q\/[\w-]{20,}$/);
+    linkToken = res.body.data.accept_url.split('/q/')[1];
+
+    // The URL is enough for a seller to copy. The column itself is not
+    // something an API response, a proxy log or a browser history needs.
+    const listed = await api('/quotes', { token: tokens.northwind });
+    assert.ok(!JSON.stringify(listed.body).includes('accept_token'));
+    assert.ok(!JSON.stringify(listed.body).includes(linkToken));
+  });
+
+  test('the link opens the quote with no session at all', async () => {
+    await api(`/quotes/${linked}/status`, { token: tokens.northwind, method: 'POST', body: { status: 'sent' } });
+
+    const res = await publicGet(linkToken);
+    assert.equal(res.status, 200);
+    const body = (await res.json()).data;
+    assert.equal(body.reference.startsWith('QUO-'), true);
+    assert.equal(body.can_answer, true);
+    // It is the proposal, so there is nothing here that cost money to make.
+    const raw = JSON.stringify(body);
+    for (const leak of ['wholesale', 'earnings', 'margin', 'reseller_id', 'accept_token']) {
+      assert.ok(!raw.includes(leak), `the public view must not carry ${leak}`);
+    }
+  });
+
+  test('a wrong link is refused, and says nothing about what is real', async () => {
+    for (const bogus of ['x'.repeat(43), 'short', '../1', '1']) {
+      const res = await publicGet(bogus);
+      assert.equal(res.status, 404, bogus);
+      // Same words whatever the reason -- otherwise the difference between
+      // "never existed" and "was withdrawn" is an oracle.
+      assert.match((await res.json()).error, /not valid/);
+    }
+  });
+
+  test('the link cannot be walked back to the portal', async () => {
+    // It is a key to one door. Holding it must not open the seller's own
+    // view of the same quote, nor anything else.
+    assert.equal((await fetch(`${BASE}/quotes/${linked}`)).status, 401);
+    assert.equal(
+      (await fetch(`${BASE}/quotes/${linked}?token=${encodeURIComponent(linkToken)}`)).status,
+      401,
+    );
+    assert.equal((await fetch(`${BASE}/quotes`)).status, 401);
+  });
+
+  test('accepting from the link records who, and cannot be done twice', async () => {
+    const bare = await publicAnswer(linkToken, { decision: 'accepted' });
+    assert.equal(bare.status, 422, 'a signature with no name is not a signature');
+
+    const res = await publicAnswer(linkToken, { decision: 'accepted', name: 'Dana Vale' });
+    assert.equal(res.status, 200);
+    const body = (await res.json()).data;
+    assert.equal(body.status, 'accepted');
+    assert.equal(body.can_answer, false, 'the buttons go away once it is answered');
+
+    // The seller sees the evidence, which is the point of collecting it.
+    const seller = (await api(`/quotes/${linked}`, { token: tokens.northwind })).body.data;
+    assert.equal(seller.status, 'accepted');
+    assert.equal(seller.decided_by_name, 'Dana Vale');
+    assert.ok(seller.decided_ip);
+
+    // A second click must not overwrite the first answer or its evidence.
+    const again = await publicAnswer(linkToken, { decision: 'declined', name: 'Somebody Else' });
+    assert.equal(again.status, 409);
+    const unchanged = (await api(`/quotes/${linked}`, { token: tokens.northwind })).body.data;
+    assert.equal(unchanged.status, 'accepted');
+    assert.equal(unchanged.decided_by_name, 'Dana Vale');
+  });
+
+  test('changing a sent quote invalidates the link somebody is holding', async () => {
+    const made = await create({
+      prospect_name: 'Second Thoughts Co',
+      prospect_email: 'buyer@secondthoughts.example',
+      valid_until: new Date(Date.now() + 25 * 864e5).toISOString().slice(0, 10),
+      items: [{ kind: 'seat', plan_id: plans[0].id, quantity: 4 }],
+    });
+    const id = made.body.data.id;
+    await api(`/quotes/${id}/status`, { token: tokens.northwind, method: 'POST', body: { status: 'sent' } });
+    const first = (await api(`/quotes/${id}/link`, { token: tokens.northwind, method: 'POST', body: {} }))
+      .body.data.accept_url.split('/q/')[1];
+    assert.equal((await publicGet(first)).status, 200);
+
+    // The price moves. Whoever holds the old link was shown the old terms,
+    // and must not be able to accept the new ones from it.
+    await api(`/quotes/${id}`, { token: tokens.northwind, method: 'PATCH', body: { discount_pct: 25 } });
+    assert.equal((await publicGet(first)).status, 404);
+
+    const fresh = (await api(`/quotes/${id}`, { token: tokens.northwind })).body.data.accept_url.split('/q/')[1];
+    assert.notEqual(fresh, first);
+    assert.equal((await publicGet(fresh)).status, 200);
+  });
+
+  test('a lapsed link is readable but cannot be answered', async () => {
+    const made = await create({
+      prospect_name: 'Too Slow Ltd',
+      prospect_email: 'buyer@tooslow.example',
+      valid_until: '2020-01-01',
+      items: [{ kind: 'seat', plan_id: plans[0].id, quantity: 2 }],
+    });
+    const token = (await api(`/quotes/${made.body.data.id}/link`, {
+      token: tokens.northwind, method: 'POST', body: {},
+    })).body.data.accept_url.split('/q/')[1];
+
+    // Readable, so the person can see what they missed and ask for a new one.
+    const view = await publicGet(token);
+    assert.equal(view.status, 200);
+    const body = (await view.json()).data;
+    assert.equal(body.status, 'expired');
+    assert.equal(body.can_answer, false);
+
+    const res = await publicAnswer(token, { decision: 'accepted', name: 'Too Slow' });
+    assert.equal(res.status, 409);
+  });
+
+  test('a draft link cannot be answered before it is sent', async () => {
+    const made = await create({
+      prospect_name: 'Not Yours Yet',
+      prospect_email: 'buyer@notyet.example',
+      valid_until: new Date(Date.now() + 25 * 864e5).toISOString().slice(0, 10),
+      items: [{ kind: 'seat', plan_id: plans[0].id, quantity: 2 }],
+    });
+    const token = (await api(`/quotes/${made.body.data.id}/link`, {
+      token: tokens.northwind, method: 'POST', body: {},
+    })).body.data.accept_url.split('/q/')[1];
+
+    const body = (await (await publicGet(token)).json()).data;
+    assert.equal(body.can_answer, false);
+    assert.equal((await publicAnswer(token, { decision: 'accepted', name: 'Eager' })).status, 409);
+  });
+
+  test('emailing a quote puts the link in the message', async () => {
+    smtp.mode = 'accept';
+    smtp.received.length = 0;
+    const made = await create({
+      prospect_name: 'Link In Mail Co',
+      prospect_email: 'buyer@linkinmail.example',
+      valid_until: new Date(Date.now() + 25 * 864e5).toISOString().slice(0, 10),
+      items: [{ kind: 'seat', plan_id: plans[0].id, quantity: 3 }],
+    });
+    const res = await api(`/quotes/${made.body.data.id}/email`, {
+      token: tokens.northwind, method: 'POST', body: {},
+    });
+    assert.equal(res.body.data.delivery_status, 'sent');
+    assert.ok(res.body.data.has_link, 'sending mints the link');
+
+    // Quoted-printable wraps long lines, so the URL is checked by its path.
+    const mail = smtp.received.at(-1).replace(/=\r?\n/g, '');
+    assert.match(mail, /\/q\//, 'the message has to contain the link, or nobody can answer');
   });
 
   test('the platform sees every book and must say whose a quote is', async () => {

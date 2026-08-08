@@ -1087,6 +1087,24 @@ CREATE TABLE IF NOT EXISTS quotes (
   delivery_next_attempt_at TEXT,
   emailed_at    TEXT,
   emailed_to    TEXT    NOT NULL DEFAULT '',
+
+  -- The link a prospect uses to read and answer the quote.
+  --
+  -- Stored rather than signed, because the useful properties here are the
+  -- ones a signed blob cannot have: it must be revocable, and it must be
+  -- revoked automatically when the offer changes. 256 bits of randomness, so
+  -- guessing is not a threat and a lookup by equality is fine.
+  --
+  -- Kept in plaintext deliberately. Hashing it would protect nothing: it
+  -- unlocks exactly one quote, and anyone holding this table already has that
+  -- quote's contents. What it would cost is the seller's ability to re-send
+  -- the same link, which is the common case.
+  accept_token  TEXT    UNIQUE,
+  link_issued_at TEXT,
+  -- Who answered, from the link. The evidence a seller needs if the deal is
+  -- later disputed: a typed name, when, and from where.
+  decided_by_name TEXT  NOT NULL DEFAULT '',
+  decided_ip      TEXT  NOT NULL DEFAULT '',
   decided_at    TEXT,
   -- Accepting is a commercial answer; converting is a provisioning act. They
   -- are recorded separately because a deal can be won weeks before anybody

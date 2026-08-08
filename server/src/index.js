@@ -28,7 +28,7 @@ import { router as routingRoutes } from './routes/routing.js';
 import { router as queueRoutes } from './routes/queues.js';
 import { router as cdrRoutes } from './routes/cdrs.js';
 import { router as billingRoutes } from './routes/billing.js';
-import { router as quoteRoutes } from './routes/quotes.js';
+import { router as quoteRoutes, publicRouter as quotePublicRouter } from './routes/quotes.js';
 import { router as e911Routes } from './routes/e911.js';
 import { router as callerIdRoutes } from './routes/caller-id.js';
 import { router as resourceRoutes, documentRouter as faxDocumentRouter } from './routes/resources.js';
@@ -124,6 +124,11 @@ app.use('/api/voicemail', voicemailAudioRouter);
 // Fax images, likewise token-authorised: a browser tab and a carrier fetching
 // an outbound document both arrive without a session.
 app.use('/api/resources', faxDocumentRouter);
+// A prospect reading and answering a quote. They have no account here and
+// will not be made to create one to say yes; the link's randomness is the
+// credential. Every other /api/quotes path falls through to the secured
+// router below.
+app.use('/api/quotes', quotePublicRouter);
 
 // Everything below requires a session and carries a tenancy scope.
 const secured = express.Router();

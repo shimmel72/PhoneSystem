@@ -4,11 +4,55 @@ import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import {
-  ITEM_KINDS, STATUSES, convertQuote, createQuote, deleteQuote, detailFor,
-  emailQuote, listQuotes, proposalFor, setStatus, updateQuote,
+  ITEM_KINDS, STATUSES, acceptUrl, convertQuote, createQuote, decideByToken, deleteQuote,
+  detailFor, emailQuote, issueAcceptLink, listQuotes, proposalFor, publicView, setStatus,
+  updateQuote,
 } from '../services/quotes.js';
 
 export const router = Router();
+
+/**
+ * The prospect's side, mounted *outside* the session check.
+ *
+ * Whoever is reading a quote has no account here and will not be made to
+ * create one to answer it -- the same reason the fax document route sits
+ * outside: the person who needs it cannot present a session. The link's own
+ * randomness is the credential, and it opens exactly one quote.
+ *
+ * Nothing here takes an id. A route that accepted `/public/:id?token=` would
+ * be one missing check away from serving quote 7 with quote 8's token; the
+ * token *is* the identifier, so there is no second thing to get wrong.
+ */
+export const publicRouter = Router();
+
+publicRouter.get(
+  '/public/:token',
+  wrap(async (req, res) => {
+    res.json({ data: publicView(req.params.token) });
+  }),
+);
+
+publicRouter.post(
+  '/public/:token/answer',
+  wrap(async (req, res) => {
+    const body = parse(
+      z.object({
+        decision: z.enum(['accepted', 'declined']),
+        name: z.string().max(120).optional(),
+      }),
+      req.body,
+    );
+
+    const view = decideByToken(req.params.token, {
+      decision: body.decision,
+      name: body.name ?? '',
+      // Evidence, not authentication. `trust proxy` is on, so this is the
+      // client address rather than the load balancer's.
+      ip: req.ip ?? '',
+    });
+    res.json({ data: view });
+  }),
+);
 
 /**
  * Quoting.
@@ -264,6 +308,33 @@ router.post(
       },
     });
     res.json({ data: quote });
+  }),
+);
+
+/**
+ * The link to give the prospect, minted on demand.
+ *
+ * Separate from emailing so a seller can put it in their own message, or hand
+ * it over on a call. Rotating is an explicit act with an explicit cost, said
+ * out loud: whoever holds the old one is locked out.
+ */
+router.post(
+  '/:id/link',
+  wrap(async (req, res) => {
+    sellersOnly(req);
+    const existing = loadQuote(req);
+    const rotate = req.body?.rotate === true;
+    const token = issueAcceptLink(existing.id, { rotate });
+
+    audit(req, {
+      action: rotate ? 'quote.link_rotated' : 'quote.link_issued',
+      entity: 'quote',
+      entityId: existing.id,
+      // Deliberately no token in the audit detail. The log is read by more
+      // people than the quote is.
+      detail: { reference: existing.reference },
+    });
+    res.json({ data: { accept_url: acceptUrl(token), has_link: true } });
   }),
 );
 
