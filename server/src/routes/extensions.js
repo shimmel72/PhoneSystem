@@ -6,6 +6,7 @@ import { audit } from '../lib/audit.js';
 import { sipSecret } from '../lib/slug.js';
 import { assertNumberFree } from '../lib/numbering.js';
 import { EXTENSION_MODES, settingsFor, policyFor } from '../services/recording.js';
+import { holdsNumber, isE164, normalizeE164, presentedBy } from '../services/caller-id.js';
 
 export const router = Router();
 
@@ -39,12 +40,22 @@ router.get(
     // recorded, and that is the thing people need to see at a glance.
     const settings = settingsFor(tenant.id);
     res.json({
-      data: rows.map((r) => ({
-        ...r,
-        is_mine: r.user_id === req.user.id,
-        effective_recording: policyFor(r, settings),
-        account_recording: settings.mode,
-      })),
+      data: rows.map((r) => {
+        // Likewise: outbound_cid on its own does not say what goes out. A
+        // blank one follows the account, and one naming a number the account
+        // has since lost presents something else entirely -- so the resolved
+        // answer, and any warning with it, is computed once here.
+        const presented = presentedBy(r, tenant);
+        return {
+          ...r,
+          is_mine: r.user_id === req.user.id,
+          effective_recording: policyFor(r, settings),
+          account_recording: settings.mode,
+          presents_cid: presented.e164,
+          cid_source: presented.source,
+          cid_warning: presented.warning,
+        };
+      }),
     });
   }),
 );
@@ -183,8 +194,33 @@ router.patch(
       }
     }
 
-    // A plain customer_user may only tweak their own call handling.
-    const selfService = ['call_forward', 'dnd', 'voicemail_enabled', 'vm_to_email', 'voicemail_pin'];
+    // Which number this line presents when it calls out. Only ever one the
+    // account holds -- presenting somebody else's number is unlawful
+    // (47 U.S.C. s.227(e)) and costs the call its STIR/SHAKEN attestation, so
+    // it is checked here rather than trusted from a form. Blank means "follow
+    // the account default", which is a real choice and not a gap.
+    if (body.outbound_cid !== undefined && String(body.outbound_cid).trim()) {
+      const wanted = normalizeE164(body.outbound_cid);
+      if (!isE164(wanted)) {
+        throw new HttpError(422, 'Enter a caller ID in E.164 form, e.g. +12125550100');
+      }
+      if (!holdsNumber(ext.tenant_id, wanted)) {
+        throw new HttpError(
+          422,
+          `${wanted} is not an active number on this account, so it cannot be presented as its caller ID`,
+        );
+      }
+      body.outbound_cid = wanted;
+    }
+
+    // A plain customer_user may only tweak their own call handling -- which
+    // includes which of the account's own numbers their line shows, the same
+    // way it includes their call forwarding. The constraint that matters is
+    // that it has to be a number the account holds, and that is enforced
+    // above for everybody.
+    const selfService = [
+      'call_forward', 'dnd', 'voicemail_enabled', 'vm_to_email', 'voicemail_pin', 'outbound_cid',
+    ];
     const allowed =
       req.user.role === 'customer_user'
         ? selfService

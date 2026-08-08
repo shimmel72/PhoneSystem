@@ -93,6 +93,13 @@ CREATE TABLE IF NOT EXISTS tenants (
   -- Kari's Law: dialling 911 must also alert someone on site. Email address
   -- or internal extension that gets told a 911 call was placed, and by whom.
   emergency_notify TEXT   NOT NULL DEFAULT '',
+  -- What the account presents on an outbound call when the line placing it
+  -- has no number of its own. Stored as E.164 rather than a foreign key so
+  -- the dialplan can use it directly -- but it is re-checked against the
+  -- account's own numbers every time the config is generated, because a
+  -- number that has since been moved to another customer must stop being
+  -- presented rather than quietly keep going out.
+  default_outbound_cid TEXT NOT NULL DEFAULT '',
   max_channels    INTEGER NOT NULL DEFAULT 20,
   balance_cents   INTEGER NOT NULL DEFAULT 0,         -- negative => owes money
   created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
@@ -263,7 +270,31 @@ CREATE TABLE IF NOT EXISTS dids (
   destination_type    TEXT    NOT NULL DEFAULT 'unrouted', -- extension|ivr|ring_group|queue|voicemail|unrouted
   destination_id      INTEGER,
   monthly_price_cents INTEGER NOT NULL DEFAULT 100,
+
+  -- ---- caller name (CNAM)
+  --
+  -- In North America the name is *not* sent with the call. The terminating
+  -- carrier looks it up in a CNAM/LIDB database keyed by the calling number,
+  -- and displays whatever it finds there -- so the only way to change what a
+  -- called party sees is to publish the name to that database. Setting
+  -- CALLERID(name) on the way out is close to decorative.
+  --
+  -- Hence the split below. `cnam` is what this account wants published;
+  -- `cnam_registered` is what the database is actually serving right now.
+  -- They differ for the 24-72 hours a listing takes to propagate, and
+  -- collapsing them into one field is how a portal ends up telling somebody
+  -- their new name is live when every carrier is still serving the old one.
   cnam_enabled        INTEGER NOT NULL DEFAULT 0,
+  cnam                TEXT    NOT NULL DEFAULT '',  -- max 15 chars, upper case
+  cnam_registered     TEXT    NOT NULL DEFAULT '',  -- what the database holds
+  -- unset | pending | registered | rejected
+  cnam_status         TEXT    NOT NULL DEFAULT 'unset',
+  cnam_provider       TEXT    NOT NULL DEFAULT '',
+  cnam_provider_id    TEXT    NOT NULL DEFAULT '',
+  cnam_error          TEXT    NOT NULL DEFAULT '',
+  cnam_submitted_at   TEXT,
+  cnam_registered_at  TEXT,
+
   e911_address        TEXT    NOT NULL DEFAULT '',
   status              TEXT    NOT NULL DEFAULT 'active',
   created_at          TEXT    NOT NULL DEFAULT (datetime('now'))

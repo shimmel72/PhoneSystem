@@ -5,6 +5,7 @@ import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
+import { cnamState } from '../services/caller-id.js';
 
 export const router = Router();
 
@@ -45,7 +46,10 @@ router.get(
     }
 
     const rows = db.prepare(sql + ' ORDER BY d.e164').all(...params);
-    res.json({ data: rows.map(withDestinationLabel) });
+    // The listing state travels with the number: what a called party sees is
+    // a property of the number, and "CNAM" as a bare badge never said whether
+    // anything had actually been published.
+    res.json({ data: rows.map((d) => ({ ...withDestinationLabel(d), ...cnamState(d) })) });
   }),
 );
 
@@ -101,7 +105,6 @@ const routeSchema = z.object({
   destination_type: z.enum(['extension', 'ivr', 'ring_group', 'queue', 'voicemail', 'unrouted']),
   destination_id: z.coerce.number().nullable().optional(),
   label: z.string().optional(),
-  cnam_enabled: z.coerce.boolean().optional(),
   e911_address: z.string().optional(),
   tenant_id: z.coerce.number().nullable().optional(),
   monthly_price_cents: z.coerce.number().min(0).optional(),
@@ -133,8 +136,13 @@ router.patch(
       if (!target) throw new HttpError(422, 'That destination does not exist for this account');
     }
 
+    // cnam_enabled is deliberately not here. Switching a listing on is not a
+    // column edit: it has to reach a CNAM database before any caller sees a
+    // difference, and setting the flag alone would show "CNAM" against a
+    // number nothing has been published for. PUT /caller-id/numbers/:didId
+    // owns it, and publishes.
     const fields = [
-      'destination_type', 'destination_id', 'label', 'cnam_enabled',
+      'destination_type', 'destination_id', 'label',
       'e911_address', 'tenant_id', 'monthly_price_cents', 'status',
     ];
     const sets = [];

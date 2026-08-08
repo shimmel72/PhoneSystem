@@ -414,8 +414,16 @@ for (const t of TENANTS) {
   ).lastInsertRowid;
 
   // --- DIDs: a main number on the IVR, a couple of direct lines
+  //
+  // The main number carries the account's published caller name, and every
+  // line falls back to it -- which is how a real account is set up, and it
+  // means the demo shows a listing that is actually reachable from the
+  // extensions rather than a badge on a number nobody presents.
   const mainNumber = `+1216555${String(didCounter++).padStart(4, '0')}`;
-  didStmt.run(reseller.id, tenantId, mainNumber, `${t.name} main line`, 'ivr', ivrId, 100, 1, t.city, 'active');
+  const mainDidId = didStmt.run(
+    reseller.id, tenantId, mainNumber, `${t.name} main line`, 'ivr', ivrId, 100, 1, t.city, 'active',
+  ).lastInsertRowid;
+  db.prepare('UPDATE tenants SET default_outbound_cid = ? WHERE id = ?').run(mainNumber, tenantId);
   for (let i = 0; i < Math.min(3, Math.ceil(t.exts / 8)); i++) {
     const ext = extensions[i];
     didStmt.run(
@@ -626,6 +634,71 @@ for (const r of resellers.slice(0, 2)) {
       'unrouted', null, 100, 0, '', 'active');
   }
 }
+
+// ------------------------------------------------------- caller name (CNAM) ---
+//
+// Every state a listing can be in, because each one looks different on the
+// screen and only one of them is "done":
+//
+//   registered  -- live, and what callers actually see
+//   pending     -- accepted and still propagating, which takes 24-72 hours
+//   unset       -- a name typed in and never published, the failure that
+//                  looks finished and reaches nobody
+//   rejected    -- refused, with the reason kept
+//
+// A demo where every listing is green is a demo that never shows the two
+// states somebody has to act on.
+function shortenForCnam(name) {
+  const words = name.toUpperCase().replace(/[^A-Z0-9 &.'-]/g, '').split(/\s+/).filter(Boolean);
+  while (words.length > 1 && words.join(' ').length > 15) words.pop();
+  return words.join(' ').slice(0, 15);
+}
+
+// SQLite datetime('now') form, which is what the CNAM columns hold.
+const daysAgo = (n) =>
+  new Date(Date.now() - n * 86400000).toISOString().replace('T', ' ').slice(0, 19);
+
+const cnamStates = [
+  ['registered', true], ['registered', true], ['pending', true],
+  ['unset', true], ['rejected', true], ['registered', true], ['unset', false],
+];
+const listingStmt = insert(
+  `UPDATE dids SET cnam_enabled=?, cnam=?, cnam_registered=?, cnam_status=?,
+                   cnam_provider=?, cnam_provider_id=?, cnam_error=?,
+                   cnam_submitted_at=?, cnam_registered_at=?
+     WHERE e164 = ?`,
+);
+tenants.forEach((t, i) => {
+  const [status, enabled] = cnamStates[i % cnamStates.length];
+  // Fifteen characters, upper case -- the shape of a real LIDB record. Whole
+  // words are dropped from the end until it fits, rather than the string
+  // being cut, because that is what somebody setting this up would do:
+  // "ORION HEALTH" reads as a company and "ORION HEALTH PA" reads as a bug.
+  const listing = shortenForCnam(t.name);
+  // A pending listing is seeded as submitted *just now*, not a day ago: the
+  // propagation sweep runs at startup and would rightly promote anything
+  // older, and then the demo would never show the state people actually ring
+  // up about. It goes live on its own after
+  // CNAM_SIMULATED_PROPAGATION_SECONDS, which is the whole point of it.
+  const submitted = status === 'unset' ? null : daysAgo(status === 'pending' ? 0 : 40);
+  listingStmt.run(
+    enabled ? 1 : 0,
+    enabled ? listing : '',
+    // Only a registered listing has anything live. A pending one is the
+    // interesting case: the account asked for a name and callers still see
+    // nothing, which is exactly what the screen has to be able to say.
+    status === 'registered' ? listing : '',
+    status,
+    status === 'unset' ? '' : 'simulated',
+    status === 'unset' ? '' : `sim-cnam-${t.mainNumber.replace(/\D/g, '')}`,
+    status === 'rejected'
+      ? 'The listing was refused by the LIDB administrator: the business name does not match the registered subscriber for this number'
+      : '',
+    submitted,
+    status === 'registered' ? daysAgo(38) : null,
+    t.mainNumber,
+  );
+});
 
 // ------------------------------------------------------------ port orders ---
 //

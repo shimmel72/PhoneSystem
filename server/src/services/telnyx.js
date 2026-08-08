@@ -26,6 +26,38 @@ import { HttpError } from '../lib/http.js';
 
 const API = process.env.TELNYX_API_URL || 'https://api.telnyx.com/v2';
 
+/**
+ * One request to Telnyx.
+ *
+ * Shared with the CNAM driver rather than copied: the part worth having in
+ * one place is the error handling. Telnyx returns
+ * `{ errors: [{ detail, title }] }` and their words are specific -- "address
+ * not found in the MSAG", "listing rejected by the LIDB provider" -- so they
+ * are surfaced rather than flattened into "the request failed".
+ */
+export async function telnyxRequest({ apiKey, method, path, body, what = 'Telnyx' }) {
+  if (!apiKey) {
+    throw new HttpError(503, `TELNYX_API_KEY is not set -- ${what} cannot reach Telnyx`);
+  }
+  const res = await fetch(`${API}${path}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${apiKey}`,
+      ...(body ? { 'content-type': 'application/json' } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail =
+      payload?.errors?.map((e) => e.detail || e.title).filter(Boolean).join('; ') ||
+      `Telnyx returned ${res.status}`;
+    throw new HttpError(res.status === 422 ? 422 : 502, detail);
+  }
+  return payload.data;
+}
+
 class TelnyxEmergency {
   get name() {
     return 'telnyx';

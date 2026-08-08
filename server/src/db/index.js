@@ -93,6 +93,19 @@ const ADDED_COLUMNS = [
   // automatic -- that was the only way to make one before this.
   ['recordings', 'trigger_type', "TEXT NOT NULL DEFAULT 'automatic'"],
   ['recordings', 'started_by', "TEXT NOT NULL DEFAULT ''"],
+  // Caller name. `cnam_enabled` already existed as a flag nothing acted on;
+  // these are the fields that make it mean something. `cnam_registered` is
+  // deliberately separate from `cnam` -- see the comment on the table.
+  ['dids', 'cnam', "TEXT NOT NULL DEFAULT ''"],
+  ['dids', 'cnam_registered', "TEXT NOT NULL DEFAULT ''"],
+  ['dids', 'cnam_status', "TEXT NOT NULL DEFAULT 'unset'"],
+  ['dids', 'cnam_provider', "TEXT NOT NULL DEFAULT ''"],
+  ['dids', 'cnam_provider_id', "TEXT NOT NULL DEFAULT ''"],
+  ['dids', 'cnam_error', "TEXT NOT NULL DEFAULT ''"],
+  ['dids', 'cnam_submitted_at', 'TEXT'],
+  ['dids', 'cnam_registered_at', 'TEXT'],
+  // The number an account presents when the line placing the call has none.
+  ['tenants', 'default_outbound_cid', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**
