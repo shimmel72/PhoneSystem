@@ -728,6 +728,20 @@ CREATE TABLE IF NOT EXISTS recording_settings (
   -- Periodic tone for the duration, which some states accept in place of a
   -- spoken notice and which several call centres use as well as one.
   beep            INTEGER NOT NULL DEFAULT 0,
+  -- Whether a person on a call may start recording it themselves, part-way
+  -- through -- the feature code below on their handset, or the button on the
+  -- live calls page. On by default, because the calls it covers are the ones
+  -- automatic recording deliberately does not: the one that turned difficult,
+  -- the one where somebody started reading out an address.
+  --
+  -- It never applies to a call already being recorded automatically, and never
+  -- to a line whose own policy is an explicit 'off' -- that setting is how an
+  -- HR or legal line stays off the tape, and a feature code must not defeat it.
+  on_demand       TEXT    NOT NULL DEFAULT 'on',   -- off | on
+  -- What to dial. *3 is Asterisk's own default for automixmon; it is per
+  -- account here because a dial plan already using *3 for something else is
+  -- a real thing and it is the account that knows.
+  on_demand_code  TEXT    NOT NULL DEFAULT '*3',
   -- Days a recording is kept before the sweep deletes it. 0 = keep forever,
   -- which is a choice an account can make and not one it falls into.
   retention_days  INTEGER NOT NULL DEFAULT 90,
@@ -777,6 +791,15 @@ CREATE TABLE IF NOT EXISTS recordings (
   -- What the parties actually heard, recorded at the time: an announcement
   -- setting changed next year does not tell you what happened on this call.
   consent       TEXT    NOT NULL DEFAULT 'none', -- announced | beep | announced+beep | none
+  -- How the recording came to exist. 'automatic' is the account's standing
+  -- policy; 'on_demand' is somebody deciding part-way through a call that this
+  -- one should be kept. Worth distinguishing: the second is a deliberate act by
+  -- a named person, and it is the one asked about afterwards.
+  trigger_type  TEXT    NOT NULL DEFAULT 'automatic', -- automatic | on_demand
+  -- Who started it. Empty for an automatic recording (nobody did -- the policy
+  -- did), 'handset' for a feature code pressed on a phone, or the email of the
+  -- person who pressed the button in the portal.
+  started_by    TEXT    NOT NULL DEFAULT '',
   -- Blocks deletion, including by retention. For a call under litigation or
   -- a regulatory hold, where deleting on schedule is itself the problem.
   legal_hold    INTEGER NOT NULL DEFAULT 0,
@@ -1031,6 +1054,11 @@ CREATE VIEW ast_queues AS
     -- Queue calls never traverse the agent's extension block, so the
     -- per-extension recording policy cannot see them. This is where a queue
     -- call gets recorded, or does not.
+    --
+    -- This is *automatic* recording, and it is the only thing that produces
+    -- it. The Queue() `x`/`X` options are a different feature entirely -- they
+    -- let a person start a recording mid-call -- and using one for the other
+    -- gives a queue that records nothing until somebody presses a key.
     CASE q.record_calls WHEN 1 THEN 'MixMonitor' ELSE NULL END AS monitor_type,
     CASE q.record_calls WHEN 1 THEN 'wav' ELSE NULL END        AS monitor_format
   FROM queues q

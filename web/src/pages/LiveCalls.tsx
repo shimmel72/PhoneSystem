@@ -37,6 +37,22 @@ export function LiveCalls() {
     success: 'Channel hung up',
   });
 
+  // Recording a call that is already in progress -- the same act as dialling
+  // the feature code on a handset, for the person on a headset with no keypad
+  // in reach. Both parties hear it start, which is the whole reason this is
+  // lawful on a conversation that has been going on unrecorded.
+  const record = useAction({
+    request: (c: any) => post(`/system/channels/${c.uniqueid}/record`),
+    invalidate: [['channels']],
+    success: 'Recording started — both parties were told',
+  });
+
+  const stopRecording = useAction({
+    request: (c: any) => post(`/system/channels/${c.uniqueid}/record/stop`),
+    invalidate: [['channels'], ['recordings'], ['recordings-summary']],
+    success: 'Recording stopped',
+  });
+
   const reload = useAction({
     request: () => post('/system/reload'),
     success: (d: any) => d.message ?? 'Asterisk reloaded',
@@ -94,10 +110,20 @@ export function LiveCalls() {
               {
                 key: 'state', header: 'State',
                 render: (c: any) => (
-                  <Badge tone={statusTone(c.state)}>
-                    <StatusDot tone={statusTone(c.state)} />
-                    {c.state}
-                  </Badge>
+                  <div className="flex items-center gap-1.5">
+                    <Badge tone={statusTone(c.state)}>
+                      <StatusDot tone={statusTone(c.state)} />
+                      {c.state}
+                    </Badge>
+                    {/* Only what this portal started. A feature code pressed
+                        on a handset never reaches us, so the absence of this
+                        is not a promise that nothing is recording. */}
+                    {c.recording && (
+                      <span title="Recording started from the portal">
+                        <Badge tone="warning">recording</Badge>
+                      </span>
+                    )}
+                  </div>
                 ),
               },
               { key: 'dur', header: 'Duration', align: 'right', render: (c: any) => <span className="tnum">{duration(c.duration)}</span> },
@@ -105,18 +131,44 @@ export function LiveCalls() {
                 key: 'channel', header: 'Channel',
                 render: (c: any) => <code className="text-[11px] text-slate-500 dark:text-neutral-400">{c.channel}</code>,
               },
-              ...(canEdit
-                ? [
-                    {
-                      key: 'act', header: '', align: 'right' as const,
-                      render: (c: any) => (
-                        <Button size="sm" variant="ghost" onClick={() => hangup.mutate(c)}>
-                          Hang up
+              {
+                key: 'act', header: '', align: 'right' as const,
+                render: (c: any) => (
+                  <div className="flex justify-end gap-1">
+                    {/* can_record comes from the API, which knows the
+                        account's policy and whose call this is. A plain user
+                        sees their colleagues' calls on this page and may
+                        record only their own. */}
+                    {c.recording ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={stopRecording.isPending}
+                        onClick={() => stopRecording.mutate(c)}
+                      >
+                        Stop recording
+                      </Button>
+                    ) : (
+                      c.can_record && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={record.isPending}
+                          title="Starts recording from now. Both parties hear a tone."
+                          onClick={() => record.mutate(c)}
+                        >
+                          Record
                         </Button>
-                      ),
-                    },
-                  ]
-                : []),
+                      )
+                    )}
+                    {canEdit && (
+                      <Button size="sm" variant="ghost" onClick={() => hangup.mutate(c)}>
+                        Hang up
+                      </Button>
+                    )}
+                  </div>
+                ),
+              },
             ]}
           />
         )}

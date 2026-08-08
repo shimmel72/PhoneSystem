@@ -29,6 +29,8 @@ type Recording = {
   sha256: string;
   status: 'stored' | 'deleted' | 'missing';
   consent: string;
+  trigger_type: 'automatic' | 'on_demand';
+  started_by: string;
   legal_hold: 0 | 1;
   hold_reason: string;
   expires_at: string | null;
@@ -53,6 +55,8 @@ type Settings = {
   announcement: 0 | 1;
   announcement_sound: string;
   beep: 0 | 1;
+  on_demand: 'off' | 'on';
+  on_demand_code: string;
   retention_days: number;
   allow_provider_playback: 0 | 1;
   consent: {
@@ -172,14 +176,34 @@ export function Recordings() {
       header: 'Notice given',
       // What the parties actually heard on this call, stored at the time --
       // not what the setting says today.
-      render: (r) =>
-        r.consent === 'none' ? (
-          <span title="Recorded with no announcement and no beep">
-            <Badge tone="warning">none</Badge>
-          </span>
-        ) : (
-          <Badge tone="neutral">{r.consent.replace('+', ' + ')}</Badge>
-        ),
+      render: (r) => (
+        <div className="flex items-center gap-1.5">
+          {r.consent === 'none' ? (
+            <span title="Recorded with no announcement and no beep">
+              <Badge tone="warning">none</Badge>
+            </span>
+          ) : (
+            <Badge tone="neutral">{r.consent.replace('+', ' + ')}</Badge>
+          )}
+          {/* Somebody decided to make this recording part-way through a call,
+              rather than the account's policy making it. Worth showing: it is
+              the one a person is asked about afterwards, and who started it
+              is a fact only this kind has. */}
+          {r.trigger_type === 'on_demand' && (
+            <span
+              title={
+                r.started_by === 'handset'
+                  ? 'Started during the call, by feature code on a handset'
+                  : r.started_by
+                    ? `Started during the call by ${r.started_by}`
+                    : 'Started during the call'
+              }
+            >
+              <Badge tone="info">on demand</Badge>
+            </span>
+          )}
+        </div>
+      ),
     },
     {
       key: 'state',
@@ -618,6 +642,8 @@ function SettingsModal({ settings, onClose }: { settings: Settings; onClose: () 
     consent_mode: settings.consent_mode,
     announcement: Boolean(settings.announcement),
     beep: Boolean(settings.beep),
+    on_demand: settings.on_demand ?? 'on',
+    on_demand_code: settings.on_demand_code ?? '*3',
     retention_days: settings.retention_days,
     allow_provider_playback: Boolean(settings.allow_provider_playback),
   });
@@ -736,6 +762,43 @@ function SettingsModal({ settings, onClose }: { settings: Settings; onClose: () 
                 </>
               )}
             </p>
+          )}
+        </div>
+
+        <div className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+          <p className="text-sm font-medium text-slate-800 dark:text-neutral-200">
+            Recording a call as it happens
+          </p>
+          <Toggle
+            checked={form.on_demand === 'on'}
+            onChange={(v) => set({ on_demand: v ? 'on' : 'off' })}
+            label="Let people start recording a call part-way through"
+          />
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            For the call that turned difficult, or the one where somebody started reading out an account
+            number — the calls a standing policy cannot anticipate. Both parties hear a tone when it
+            starts and another when it stops, and that is not optional: everything said before the key
+            press is neither recorded nor announced, so the recording has to announce itself.
+          </p>
+          {form.on_demand === 'on' && (
+            <>
+              <Field
+                label="Feature code"
+                hint="Dialled during the call to start recording, and again to stop. Also a button on the live calls page."
+              >
+                <Input
+                  value={form.on_demand_code}
+                  onChange={(e) => set({ on_demand_code: e.target.value })}
+                  placeholder="*3"
+                  className="max-w-[10rem] tnum"
+                />
+              </Field>
+              <p className="text-xs text-slate-500 dark:text-neutral-400">
+                Never offered to the outside party, and never on a call already being recorded — the
+                code toggles, so somebody who could start a recording there could also stop one. An
+                extension set to <strong>never record</strong> is excluded from this as well.
+              </p>
+            </>
           )}
         </div>
 

@@ -524,11 +524,17 @@ function DistributionTab({ values, set, options, save }: any) {
         <Toggle
           checked={Boolean(values.record_calls)}
           onChange={(v) => set({ record_calls: v })}
-          label="Record calls answered through this queue"
+          label="Record every call answered through this queue"
         />
         <p className="text-xs text-slate-500 dark:text-neutral-400">
           Queue calls never pass through the agent's own extension, so the per-extension recording policy
-          cannot see them. This is the only place a queue call gets recorded.
+          cannot see them. This is the only place a queue call gets recorded automatically.
+        </p>
+        <p className="text-xs text-slate-500 dark:text-neutral-400">
+          Leave it off and agents can still record an individual call as it happens, with the feature code
+          on their handset — that is set for the whole account, under Recordings. On a queue that records
+          everything the key is withheld, because it toggles and would let an agent switch off a recording
+          the account asked for.
         </p>
       </div>
     </div>

@@ -109,6 +109,12 @@ export function record({
   relativePath,
   format = 'wav',
   settings = null,
+  // How this recording came to exist. An on-demand one carries its own consent
+  // label and the person who started it, because "the policy did" is not the
+  // answer for a recording somebody chose to make part-way through a call.
+  triggerType = 'automatic',
+  startedBy = '',
+  consent = null,
 }) {
   const cfg = settings ?? settingsFor(tenantId);
   const full = resolveFile(relativePath);
@@ -120,14 +126,20 @@ export function record({
       `INSERT INTO recordings
          (tenant_id, cdr_id, extension_id, user_id, uniqueid, direction, src, dst,
           extension_number, started_at, duration, path, format, bytes, sha256,
-          status, consent, expires_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+          status, consent, trigger_type, started_by, expires_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(tenant_id, path) DO UPDATE SET
          cdr_id       = coalesce(excluded.cdr_id, recordings.cdr_id),
          duration     = excluded.duration,
          bytes        = excluded.bytes,
          sha256       = excluded.sha256,
-         status       = excluded.status`,
+         status       = excluded.status,
+         -- Not overwritten with the default on a re-index: the spool sweep
+         -- knows a file exists and nothing about who asked for it, so it must
+         -- not erase what the person who started it already told us.
+         trigger_type = excluded.trigger_type,
+         started_by   = CASE WHEN excluded.started_by <> '' THEN excluded.started_by
+                             ELSE recordings.started_by END`,
     )
     .run(
       Number(tenantId),
@@ -148,7 +160,9 @@ export function record({
       // Hashing it later would only prove it matches itself.
       stat ? sha256File(full) : '',
       stat ? 'stored' : 'missing',
-      consentLabel(cfg),
+      consent ?? consentLabel(cfg),
+      triggerType,
+      String(startedBy ?? ''),
       expiryFor(startedAt, cfg),
     );
 
@@ -223,13 +237,19 @@ export function writeWav(absolutePath, { seconds = 3, sampleRate = 8000, tone = 
 }
 
 /** Convenience for the mock driver: build the path, write the file, index it. */
-export function recordSimulated({ tenantId, extension, uniqueid, direction, src, dst, startedAt, duration }) {
+export function recordSimulated({
+  tenantId, extension, uniqueid, direction, src, dst, startedAt, duration,
+  triggerType = 'automatic', startedBy = '', consent = null,
+}) {
   const relative = relativePathFor({
     tenantId,
     extensionNumber: extension?.number,
     direction,
     startedAt,
     uniqueid,
+    // Matches the dialplan's own naming, so a simulated one-touch recording
+    // sits alongside the automatic one exactly as a real pair would.
+    suffix: triggerType === 'on_demand' ? 'otr' : '',
   });
   const full = resolveFile(relative);
   if (!full) return null;
@@ -238,7 +258,7 @@ export function recordSimulated({ tenantId, extension, uniqueid, direction, src,
   writeWav(full, { seconds: Math.min(6, Math.max(1, duration / 20)), tone: 380 + ((extension?.id ?? 1) % 6) * 40 });
   return record({
     tenantId, extension, uniqueid, direction, src, dst, startedAt, duration,
-    relativePath: relative,
+    relativePath: relative, triggerType, startedBy, consent,
   });
 }
 

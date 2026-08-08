@@ -84,6 +84,15 @@ const ADDED_COLUMNS = [
   ['queues', 'record_calls', 'INTEGER NOT NULL DEFAULT 0'],
   ['queues', 'status', "TEXT NOT NULL DEFAULT 'active'"],
   ['queues', 'updated_at', "TEXT NOT NULL DEFAULT ''"],
+  // One-touch recording: a person on the call deciding part-way through that
+  // this one should be kept. Defaults to on, which changes nothing about what
+  // is recorded automatically -- it only makes the feature code work.
+  ['recording_settings', 'on_demand', "TEXT NOT NULL DEFAULT 'on'"],
+  ['recording_settings', 'on_demand_code', "TEXT NOT NULL DEFAULT '*3'"],
+  // How a recording came to exist, and who decided. Existing rows are all
+  // automatic -- that was the only way to make one before this.
+  ['recordings', 'trigger_type', "TEXT NOT NULL DEFAULT 'automatic'"],
+  ['recordings', 'started_by', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**

@@ -61,7 +61,8 @@ router.get(
       .prepare(
         `SELECT r.id, r.tenant_id, r.cdr_id, r.extension_id, r.user_id, r.uniqueid,
                 r.direction, r.src, r.dst, r.extension_number, r.started_at, r.duration,
-                r.format, r.bytes, r.sha256, r.status, r.consent, r.legal_hold,
+                r.format, r.bytes, r.sha256, r.status, r.consent, r.trigger_type,
+                r.started_by, r.legal_hold,
                 r.hold_reason, r.expires_at, r.deleted_at, r.deleted_by,
                 t.name AS tenant_name, u.name AS user_name, e.display_name
            FROM recordings r
@@ -174,6 +175,10 @@ const settingsSchema = z.object({
   announcement: z.coerce.boolean().optional(),
   announcement_sound: z.string().max(120).optional(),
   beep: z.coerce.boolean().optional(),
+  on_demand: z.enum(['off', 'on']).optional(),
+  // Digits and the two keys a phone has beyond them. Anything else cannot be
+  // dialled, so accepting it would only produce a code nobody can press.
+  on_demand_code: z.string().regex(/^[*#0-9]{1,6}$/, 'A feature code is 1-6 digits, * or #').optional(),
   // 0 means keep indefinitely. Capped at ten years: an unbounded number here
   // is nearly always a typo, and "forever" already has its own value.
   retention_days: z.coerce.number().int().min(0).max(3650).optional(),
@@ -208,14 +213,16 @@ router.put(
     db.prepare(
       `INSERT INTO recording_settings
          (tenant_id, mode, consent_mode, announcement, announcement_sound, beep,
-          retention_days, allow_provider_playback, updated_at)
-       VALUES (?,?,?,?,?,?,?,?, datetime('now'))
+          on_demand, on_demand_code, retention_days, allow_provider_playback, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?, datetime('now'))
        ON CONFLICT(tenant_id) DO UPDATE SET
          mode = excluded.mode,
          consent_mode = excluded.consent_mode,
          announcement = excluded.announcement,
          announcement_sound = excluded.announcement_sound,
          beep = excluded.beep,
+         on_demand = excluded.on_demand,
+         on_demand_code = excluded.on_demand_code,
          retention_days = excluded.retention_days,
          allow_provider_playback = excluded.allow_provider_playback,
          updated_at = datetime('now')`,
@@ -226,6 +233,8 @@ router.put(
       next.announcement ? 1 : 0,
       next.announcement_sound || 'beep',
       next.beep ? 1 : 0,
+      next.on_demand === 'off' ? 'off' : 'on',
+      next.on_demand_code || '*3',
       Number(next.retention_days),
       next.allow_provider_playback ? 1 : 0,
     );
@@ -269,6 +278,8 @@ const pickSettings = (s) => ({
   consent_mode: s.consent_mode,
   announcement: Boolean(s.announcement),
   beep: Boolean(s.beep),
+  on_demand: s.on_demand,
+  on_demand_code: s.on_demand_code,
   retention_days: Number(s.retention_days),
   allow_provider_playback: Boolean(s.allow_provider_playback),
 });
@@ -547,6 +558,8 @@ function listFilter(req, { byUser = true } = {}) {
   if (req.query.from) (where.push('r.started_at >= ?'), values.push(req.query.from));
   if (req.query.to) (where.push('r.started_at <= ?'), values.push(`${req.query.to}T23:59:59Z`));
   if (req.query.direction) (where.push('r.direction = ?'), values.push(req.query.direction));
+  // Recordings somebody chose to make, as against the ones the policy made.
+  if (req.query.trigger) (where.push('r.trigger_type = ?'), values.push(req.query.trigger));
   if (req.query.status) (where.push('r.status = ?'), values.push(req.query.status));
   if (req.query.extension) (where.push('r.extension_number = ?'), values.push(req.query.extension));
   if (req.query.hold === 'true') where.push('r.legal_hold = 1');

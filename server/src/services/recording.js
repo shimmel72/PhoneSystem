@@ -33,6 +33,8 @@ export const DEFAULTS = {
   announcement: 1,
   announcement_sound: 'beep',
   beep: 0,
+  on_demand: 'on',
+  on_demand_code: '*3',
   retention_days: 90,
   allow_provider_playback: 0,
 };
@@ -64,6 +66,60 @@ export function policyFor(extension, settings) {
   const own = extension?.call_recording;
   if (own && own !== 'inherit' && MODES.includes(own)) return own;
   return settings?.mode ?? DEFAULTS.mode;
+}
+
+// ------------------------------------------------------------- on demand ---
+
+/**
+ * Whether somebody on a call may start recording it part-way through -- the
+ * feature code on their handset, or the button on the live calls page.
+ *
+ * Separate from the standing policy on purpose, and it answers a different
+ * question. The policy decides what is recorded before anybody knows how the
+ * call will go; this is for the call that turned difficult, or the one where
+ * the customer started reading out a card number. An account that records
+ * nothing automatically still wants this, which is why it is on by default.
+ *
+ * Two things switch it off for a given line, and both are deliberate:
+ *
+ *   The account setting, for an account that does not want ad-hoc recordings
+ *   appearing at all.
+ *
+ *   An extension whose own policy is an explicit 'off'. That value is how an
+ *   HR or legal line stays off the tape, and a feature code that defeated it
+ *   would make the setting worthless. 'inherit' on an account that records
+ *   nothing is *not* the same thing -- that line has simply never been
+ *   configured, and one-touch is exactly what it is for.
+ */
+export function onDemandAllowed(extension, settings) {
+  if ((settings?.on_demand ?? DEFAULTS.on_demand) !== 'on') return false;
+  return extension?.call_recording !== 'off';
+}
+
+/**
+ * What the parties hear when a recording starts mid-call.
+ *
+ * Always something, and not tied to the `announcement` setting. That setting
+ * governs a notice at call *setup*, which by definition cannot cover a
+ * recording that starts ten minutes in -- the parties have already been
+ * talking, unrecorded, and a recording that begins in silence is the exact
+ * case an all-party state is written about. So one-touch announces itself at
+ * the start and again at the stop, and there is no switch to turn that off.
+ */
+export const touchSounds = (settings) => ({
+  start: sanitizeSound(settings?.announcement_sound) || 'beep',
+  stop: 'beep',
+});
+
+const sanitizeSound = (value) => String(value ?? '').replace(/[^A-Za-z0-9/_-]/g, '');
+
+/**
+ * The feature code, checked into a shape a dialplan can carry. Asterisk's own
+ * default for automixmon is *3.
+ */
+export function touchCode(settings) {
+  const raw = String(settings?.on_demand_code ?? DEFAULTS.on_demand_code).trim();
+  return /^[*#0-9]{1,6}$/.test(raw) ? raw : DEFAULTS.on_demand_code;
 }
 
 /** Does `policy` cover a call going this way? */
@@ -168,6 +224,15 @@ const tenantRecordsAnyExtension = (tenantId) =>
     .prepare(`SELECT count(*) AS n FROM extensions WHERE tenant_id = ? AND call_recording <> 'off'`)
     .get(Number(tenantId)).n > 0;
 
+/**
+ * What a one-touch recording's parties were told. Its own value rather than
+ * plain 'announced', because when they were told is the whole difference:
+ * everything before the key press is not on the recording and was not
+ * announced, and a row that claimed otherwise would be misleading in the one
+ * situation where somebody reads it carefully.
+ */
+export const ON_DEMAND_CONSENT = 'announced-mid-call';
+
 /** What the parties were told on a given call, stored with the recording. */
 export function consentLabel(settings) {
   const parts = [];
@@ -190,8 +255,16 @@ export function storageRoot() {
   );
 }
 
-/** `2026/08/tenant-3/1723040000-1001-out.wav` -- sortable, and sharded by month. */
-export function relativePathFor({ tenantId, extensionNumber, direction, startedAt, uniqueid, format = 'wav' }) {
+/**
+ * `2026/08/tenant-3/1723040000-1001-out.wav` -- sortable, and sharded by month.
+ *
+ * `suffix` distinguishes a one-touch recording from the automatic one on the
+ * same call. Both can exist: an account recording inbound calls only, whose
+ * agent presses the key on an outbound one, has two files from two decisions
+ * -- and the UNIQUE (tenant_id, path) that makes ingest idempotent would
+ * collapse them into one row if they shared a name.
+ */
+export function relativePathFor({ tenantId, extensionNumber, direction, startedAt, uniqueid, format = 'wav', suffix = '' }) {
   const when = new Date(startedAt);
   const yyyy = when.getUTCFullYear();
   const mm = String(when.getUTCMonth() + 1).padStart(2, '0');
@@ -201,7 +274,9 @@ export function relativePathFor({ tenantId, extensionNumber, direction, startedA
     `${yyyy}`,
     mm,
     `tenant-${Number(tenantId)}`,
-    `${stamp}_${safe(extensionNumber)}_${safe(direction)}_${safe(uniqueid).slice(-12)}.${safe(format)}`,
+    `${stamp}_${safe(extensionNumber)}_${safe(direction)}_${safe(uniqueid).slice(-12)}${
+      suffix ? `-${safe(suffix)}` : ''
+    }.${safe(format)}`,
   );
 }
 
@@ -233,6 +308,38 @@ export const mimeFor = (format) =>
   ({ wav: 'audio/wav', mp3: 'audio/mpeg', ogg: 'audio/ogg', gsm: 'audio/gsm' })[
     String(format || '').toLowerCase()
   ] ?? 'application/octet-stream';
+
+/**
+ * How many seconds of audio a WAV actually holds, read from its header.
+ *
+ * For a recording somebody started part-way through a call, the call's billed
+ * seconds are not its length -- the file is the only thing that knows, and a
+ * duration that disagreed with the player would make every one of these look
+ * broken.
+ *
+ * Returns null for anything it cannot read confidently, so the caller can fall
+ * back rather than showing a made-up number.
+ */
+export function wavSeconds(relative) {
+  const full = resolveFile(relative);
+  if (!full || !fs.existsSync(full)) return null;
+  let fd;
+  try {
+    fd = fs.openSync(full, 'r');
+    const header = Buffer.alloc(44);
+    if (fs.readSync(fd, header, 0, 44, 0) < 44) return null;
+    if (header.toString('ascii', 0, 4) !== 'RIFF' || header.toString('ascii', 8, 12) !== 'WAVE') return null;
+    const byteRate = header.readUInt32LE(28);
+    if (!byteRate) return null;
+    // Measured from the file rather than the header's data chunk size: a
+    // recording cut short by a hangup leaves the declared length stale.
+    return Math.max(0, Math.round((fs.fstatSync(fd).size - 44) / byteRate));
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
 
 export function sha256File(absolute) {
   const hash = crypto.createHash('sha256');
