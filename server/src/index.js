@@ -139,17 +139,20 @@ if (fs.existsSync(webDist)) {
   app.get(/^(?!\/api).*/, (_req, res) => res.sendFile(path.join(webDist, 'index.html')));
 } else {
   /**
-   * The front end has not been built.
+   * The front end is not there.
    *
-   * `npm run start` starts the API and nothing else; it is `npm run demo` that
-   * builds the SPA first. Without this, opening the browser gives Express's
-   * bare "Cannot GET /", which reads as a broken server rather than as a
-   * missing build step -- and the API underneath is running perfectly.
+   * `npm run start` builds it first (scripts/build-web-if-needed.mjs, wired in
+   * as prestart), so reaching this means the build did not happen: vite is not
+   * installed because devDependencies were pruned, SKIP_WEB_BUILD is set, or
+   * the server was started directly rather than through npm.
    *
-   * 503 rather than 404: the page is not missing, it is not built yet, and a
+   * Without this, the browser gets Express's bare "Cannot GET /", which reads
+   * as a broken server while the API underneath is answering perfectly.
+   *
+   * 503 rather than 404: the page is not missing, it is not built, and a
    * health check pointed at / should not see this as success.
    */
-  console.log('[web] web/dist not found -- serving the API only. `npm run demo` builds the interface.');
+  console.log('[web] web/dist not found -- serving the API only. `npm run build` makes the interface.');
 
   app.get(/^(?!\/api).*/, (_req, res) =>
     res.status(503).type('html').send(`<!doctype html>
@@ -169,11 +172,13 @@ if (fs.existsSync(webDist)) {
 </style>
 <h1>The interface has not been built</h1>
 <p class="ok">The API is running normally &mdash; <code>/api/health</code> is responding.</p>
-<p>What is missing is the front end. <code>npm run start</code> starts the API on its own;
-   building the interface is a separate step:</p>
-<pre>npm run demo    <span style="opacity:.6"># build the interface, then serve everything</span></pre>
+<p><code>npm run start</code> normally builds the interface before starting. Reaching this page
+   means that did not happen &mdash; most often because <code>devDependencies</code> were pruned,
+   so <code>vite</code> is not installed to run the build.</p>
+<pre>npm install &amp;&amp; npm run build   <span style="opacity:.6"># then restart</span></pre>
 <p>Or, for development with hot reload:</p>
-<pre>npm run dev     <span style="opacity:.6"># API on :4000, interface on :5173</span></pre>
+<pre>npm run dev                    <span style="opacity:.6"># API on :4000, interface on :5173</span></pre>
+<p style="opacity:.6;font-size:.9em">If the build is done elsewhere, set <code>SKIP_WEB_BUILD=1</code> to stop trying on boot.</p>
 `),
   );
 }

@@ -54,9 +54,11 @@ npm run seed         # loads demo data (3 resellers, 8 customers, ~21k CDRs)
 npm run demo         # builds the SPA and serves everything on :4000
 ```
 
-`npm run demo` is the one to use: `npm run start` runs the API on its own,
-without building the interface, so a browser pointed at it gets a page saying
-so rather than the portal.
+`npm run start` builds the interface first if it is missing or out of date, so
+it serves the whole portal rather than the API on its own. That check costs a
+directory walk and nothing else once the build is current, which is every
+restart of a running deployment. `npm run demo` forces a rebuild regardless;
+`SKIP_WEB_BUILD=1` turns the whole thing off, for images that build separately.
 
 
 Or `npm run setup` to install, seed and check the toolchain in one go.

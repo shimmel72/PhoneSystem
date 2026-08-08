@@ -14,6 +14,7 @@
     "reset": "npm run reset --workspace @phonesystem/server",
     "dev": "npm run dev --workspace @phonesystem/server & npm run dev --workspace @phonesystem/web",
     "build": "npm run build --workspace @phonesystem/web",
+    "prestart": "node scripts/build-web-if-needed.mjs",
     "start": "npm run start --workspace @phonesystem/server",
     "demo": "npm run build && npm run start",
     "test": "npm test --workspace @phonesystem/server",
