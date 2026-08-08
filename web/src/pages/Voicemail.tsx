@@ -79,7 +79,7 @@ export function Voicemail() {
   const isPlainUser = user?.role === 'customer_user';
   const query = { ...params, ...filters };
 
-  const paging = usePaging(query);
+  const paging = usePaging('voicemail', query);
   const { data: listed, isLoading } = useQuery({
     queryKey: ['voicemail', query, paging.offset, paging.limit],
     queryFn: () => apiPage<Message>(`/voicemail${qs({ ...query, limit: paging.limit, offset: paging.offset })}`),
@@ -286,7 +286,7 @@ export function Voicemail() {
             rows={showAllBoxes ? boxes : withMessages}
             rowKey={(b) => b.id}
             dense
-            paginate
+            paginate="voicemail-boxes"
             empty="No mailbox on this account has any messages"
             columns={[
               {

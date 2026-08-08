@@ -224,7 +224,7 @@ export function Resources() {
             }
           />
         ) : (
-          <DataTable columns={columns} rows={rows} rowKey={(r) => r.ref} paginate />
+          <DataTable columns={columns} rows={rows} rowKey={(r) => r.ref} paginate="resources" />
         )}
       </Card>
 
@@ -527,7 +527,7 @@ function FaxLog({ params, canEdit, lines }: { params: any; canEdit: boolean; lin
   const [direction, setDirection] = useState('');
 
   const query = { ...params, ...(direction ? { direction } : {}) };
-  const paging = usePaging(query);
+  const paging = usePaging('fax-log', query);
   const key = ['fax-messages', query, paging.offset, paging.limit];
   const { data } = useQuery({
     queryKey: key,

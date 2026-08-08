@@ -94,7 +94,7 @@ export function Trunks() {
       />
 
       <Card>
-        {isLoading ? <LoadingBlock /> : <DataTable columns={columns} rows={trunks} rowKey={(t) => t.id} empty="No trunks configured" paginate />}
+        {isLoading ? <LoadingBlock /> : <DataTable columns={columns} rows={trunks} rowKey={(t) => t.id} empty="No trunks configured" paginate="trunks" />}
       </Card>
 
       {(creating || editing) && (

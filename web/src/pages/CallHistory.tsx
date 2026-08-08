@@ -33,7 +33,7 @@ export function CallHistory() {
   // Reset to the first page whenever the filters change: asking for rows
   // 300-350 of a result that now has four is a blank screen on a list that
   // plainly has matches.
-  const paging = usePaging(query);
+  const paging = usePaging('call-history', query);
   const { data, isLoading } = useQuery({
     queryKey: ['cdrs', query, paging.offset, paging.limit],
     queryFn: () => apiPage<any>(`/cdrs${qs({ ...query, limit: paging.limit, offset: paging.offset })}`),

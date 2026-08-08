@@ -221,7 +221,7 @@ export function Users() {
       />
 
       <Card>
-        {isLoading ? <LoadingBlock /> : <DataTable columns={columns} rows={users} rowKey={(u) => u.id} empty="No users" paginate />}
+        {isLoading ? <LoadingBlock /> : <DataTable columns={columns} rows={users} rowKey={(u) => u.id} empty="No users" paginate="users" />}
       </Card>
 
       {(creating || editing) && (

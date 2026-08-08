@@ -135,16 +135,28 @@ on the footer of the table. It lives in `DataTable` rather than in each page,
 so a list cannot be added without it and the control cannot drift between
 screens.
 
+**The chosen size is remembered per table.** Per table rather than one setting
+for the portal, because the answer genuinely differs — a hundred phone numbers
+at a time is useful and a hundred invoices is not — and re-picking it on every
+visit is the kind of small friction nobody reports and everybody feels. Which
+is why every paging table names itself: an unnamed one would silently share a
+neighbour's setting, or silently forget. Only the size is kept; restoring a
+page *number* would drop somebody on page seven of a list that has changed
+since they last looked. A stored value that is not currently on offer falls
+back to 10 rather than putting an unreachable option in the select.
+
 Two modes, and which one a table uses depends on where the rows come from:
 
-- **Client-side** (`paginate`) for lists the API returns whole — extensions,
-  devices, numbers, users, resellers, customers, resources, routing, queues,
-  trunks, registrations, live channels, rate decks, port orders.
+- **Client-side** (`paginate="devices"`) for lists the API returns whole —
+  extensions, devices, numbers, users, resellers, customers, resources,
+  routing, queues, trunks, registrations, live channels, rate decks, port
+  orders.
 - **Server-side** (`paginate={{ ...paging, total }}`) for lists that are
   fetched a page at a time — call history, recordings, voicemail, the activity
-  log and the fax log. `usePaging()` holds the state and takes what the query
-  depends on, because **narrowing a filter while on page seven** asks for rows
-  that no longer exist and blanks a list that plainly has matches.
+  log and the fax log. `usePaging(name, query)` holds the state, takes the same
+  name, and takes what the query depends on — because **narrowing a filter
+  while on page seven** asks for rows that no longer exist and blanks a list
+  that plainly has matches.
 
 Deliberately not paged: the dashboard's "top five" and "recent ten" panels, and
 the payment-methods table. Those are summaries with a fixed size, and a footer

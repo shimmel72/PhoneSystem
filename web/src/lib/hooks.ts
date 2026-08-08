@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useMutation, useQueryClient, type QueryKey } from '@tanstack/react-query';
 import { api, ApiError } from './api';
-import { DEFAULT_PAGE_SIZE, useToast } from '../components/ui';
+import { usePageSize, useToast } from '../components/ui';
 
 /**
  * Mutation + cache invalidation + toast in one call, so pages don't repeat
@@ -37,17 +37,18 @@ export function useAction<TVars = any, TData = any>({
 /**
  * Paging state for a list the server returns one page at a time.
  *
+ * `name` is what the chosen row count is remembered under, and has to match
+ * nothing else on the screen -- the same rule as `paginate` on DataTable,
+ * which is where a table that fetches all its rows at once gets this instead.
+ *
  * `resetOn` is the load-bearing part. Narrowing a filter while sitting on page
  * seven asks the server for rows 60-70 of a result that now has four, and the
  * screen goes blank on a list that plainly has matches -- so any change to
  * what is being asked for puts you back on the first page.
- *
- * Tables whose rows all arrive at once need none of this: `paginate` on
- * DataTable handles those itself.
  */
-export function usePaging(resetOn?: unknown) {
+export function usePaging(name: string, resetOn?: unknown) {
   const [page, setPage] = useState(0);
-  const [pageSize, setSize] = useState(DEFAULT_PAGE_SIZE);
+  const [pageSize, setSize] = usePageSize(name);
 
   const key = JSON.stringify(resetOn ?? null);
   const seen = useRef(key);

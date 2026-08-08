@@ -149,7 +149,7 @@ export function Resellers() {
         {isLoading ? (
           <LoadingBlock />
         ) : (
-          <DataTable columns={columns} rows={resellers} rowKey={(r) => r.id} empty="No resellers yet" paginate />
+          <DataTable columns={columns} rows={resellers} rowKey={(r) => r.id} empty="No resellers yet" paginate="resellers" />
         )}
       </Card>
 

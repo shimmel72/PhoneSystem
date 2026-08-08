@@ -15,7 +15,7 @@ const TONE = (action: string) =>
 /** Who changed what, scoped the same way as everything else. */
 export function AuditLog() {
   const { isCustomer } = useAuth();
-  const paging = usePaging();
+  const paging = usePaging('audit');
   const { data, isLoading } = useQuery({
     queryKey: ['audit', paging.offset, paging.limit],
     queryFn: () => apiPage<any>(`/system/audit?limit=${paging.limit}&offset=${paging.offset}`),

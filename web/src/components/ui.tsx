@@ -1,5 +1,5 @@
 import {
-  createContext, useContext, useEffect, useState,
+  createContext, useContext, useEffect, useRef, useState,
   type AnchorHTMLAttributes, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode,
   type SelectHTMLAttributes,
 } from 'react';
@@ -208,10 +208,64 @@ export type Column<T> = {
 export const PAGE_SIZES = [10, 25, 50, 100];
 export const DEFAULT_PAGE_SIZE = 10;
 
+const ROWS_KEY = 'phonesystem.rows';
+
+/**
+ * How many rows somebody wants to see, remembered per table.
+ *
+ * Per table rather than one setting for the whole portal, because the answer
+ * genuinely differs: a full page of phone numbers is useful and a full page of
+ * invoices is not. Which is also why every paging table has to name itself --
+ * an unnamed one would quietly share a neighbour's setting or quietly forget.
+ *
+ * Only the size is kept. Restoring a page *number* would drop somebody on
+ * page seven of a list that has changed since they last looked, which is
+ * disorienting in a way that a row count is not.
+ */
+function storedSize(key: string) {
+  try {
+    const n = Number(localStorage.getItem(`${ROWS_KEY}.${key}`));
+    // Anything that is not currently on offer -- a hand-edited value, a size
+    // this build no longer has -- falls back rather than putting an
+    // unreachable option in the select.
+    return PAGE_SIZES.includes(n) ? n : DEFAULT_PAGE_SIZE;
+  } catch {
+    // Storage can be unavailable or full. A remembered preference is not
+    // worth failing a page render over.
+    return DEFAULT_PAGE_SIZE;
+  }
+}
+
+export function usePageSize(key: string): [number, (n: number) => void] {
+  const [size, setSize] = useState(() => storedSize(key));
+
+  // The key can change under a mounted table -- a route that swaps which list
+  // it is showing. Read during render rather than in an effect, so the first
+  // frame is not the previous table's size.
+  const seen = useRef(key);
+  if (seen.current !== key) {
+    seen.current = key;
+    const next = storedSize(key);
+    if (next !== size) setSize(next);
+  }
+
+  return [
+    size,
+    (n: number) => {
+      setSize(n);
+      try {
+        localStorage.setItem(`${ROWS_KEY}.${key}`, String(n));
+      } catch {
+        // Not remembering it is a smaller problem than throwing on a click.
+      }
+    },
+  ];
+}
+
 /**
  * Server-side paging state for a table whose rows are fetched a page at a
- * time. Client-side paging needs none of this -- `paginate` on its own is
- * enough, and DataTable keeps the state itself.
+ * time -- what usePaging() returns, plus the count. A table whose rows all
+ * arrive at once needs none of this: its name is enough.
  */
 export type Paging = {
   page: number;
@@ -232,19 +286,22 @@ export function DataTable<T>({
   onRowClick?: (row: T) => void;
   dense?: boolean;
   /**
-   * `true` pages the rows it was given. A Paging object means the caller
-   * fetches one page at a time and owns the state; the rows passed in are
-   * already the page, and `total` says how many there are altogether.
+   * A name pages the rows it was given, and remembers the chosen size under
+   * that name -- so it has to be unique and stable, not "table2". A Paging
+   * object means the caller fetches one page at a time and owns the state
+   * (usePaging takes the same name); the rows passed in are already the page,
+   * and `total` says how many there are altogether.
    */
-  paginate?: boolean | Paging;
+  paginate?: string | Paging;
 }) {
-  // Client-side state, unused when the caller owns it. Declared either way,
-  // because hooks cannot be conditional.
-  const [ownSize, setOwnSize] = useState(DEFAULT_PAGE_SIZE);
-  const [ownPage, setOwnPage] = useState(0);
-
   const server = typeof paginate === 'object' ? paginate : null;
-  const client = paginate === true;
+  const client = typeof paginate === 'string' ? paginate : null;
+
+  // Client-side state, unused when the caller owns it. Declared either way,
+  // because hooks cannot be conditional -- hence the placeholder name, which
+  // nothing reads unless this table is paging its own rows.
+  const [ownSize, setOwnSize] = usePageSize(client ?? '_unused');
+  const [ownPage, setOwnPage] = useState(0);
 
   const pageSize = server ? server.pageSize : client ? ownSize : rows.length;
   const total = server ? server.total : rows.length;

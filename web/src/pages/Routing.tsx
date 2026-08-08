@@ -141,7 +141,7 @@ export function Routing() {
         {isLoading ? (
           <LoadingBlock />
         ) : (
-          <DataTable columns={allColumns} rows={rows} rowKey={(r: any) => r.id} empty="Nothing configured yet" paginate />
+          <DataTable columns={allColumns} rows={rows} rowKey={(r: any) => r.id} empty="Nothing configured yet" paginate="routing" />
         )}
       </Card>
 

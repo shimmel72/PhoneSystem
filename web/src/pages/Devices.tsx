@@ -183,7 +183,7 @@ export function Devices() {
         {isLoading ? (
           <LoadingBlock />
         ) : (
-          <DataTable columns={columns} rows={devices} rowKey={(d) => d.id} empty="No devices yet" paginate />
+          <DataTable columns={columns} rows={devices} rowKey={(d) => d.id} empty="No devices yet" paginate="devices" />
         )}
       </Card>
 

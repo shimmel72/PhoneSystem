@@ -261,7 +261,7 @@ export function Emergency() {
         {isLoading ? (
           <LoadingBlock />
         ) : (
-          <DataTable columns={columns} rows={rows} rowKey={(l) => l.device_id} empty="Nobody on this account yet" paginate />
+          <DataTable columns={columns} rows={rows} rowKey={(l) => l.device_id} empty="Nobody on this account yet" paginate="emergency" />
         )}
       </Card>
 

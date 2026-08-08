@@ -120,7 +120,7 @@ export function Invoices() {
       </div>
 
       <Card>
-        {isLoading ? <LoadingBlock /> : <DataTable columns={columns} rows={invoices} rowKey={(i) => i.id} empty="No invoices yet -- run billing to create the first batch" paginate />}
+        {isLoading ? <LoadingBlock /> : <DataTable columns={columns} rows={invoices} rowKey={(i) => i.id} empty="No invoices yet -- run billing to create the first batch" paginate="invoices" />}
       </Card>
 
       {open && <InvoiceDetail invoiceId={open} onClose={() => setOpen(null)} adminView />}
