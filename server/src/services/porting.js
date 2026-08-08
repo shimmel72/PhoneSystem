@@ -298,7 +298,7 @@ class TelnyxPorting {
     return 'telnyx';
   }
 
-  constructor({ apiKey } = {}) {
+  constructor({ apiKey = 'KEY019FDF6838FA3D22CBBAB2A0A0A43A26_YLcxXwEdvPnoIVS9FACtN7' } = {}) {
     this.apiKey = apiKey;
   }
 
