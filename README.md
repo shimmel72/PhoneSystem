@@ -614,6 +614,63 @@ bar and the duration are exercised without a switch attached.
 > Asterisk 12 or later, and a switch that does not honour it falls back to the
 > code in `features.conf` rather than losing the feature.
 
+### Resources
+
+Everything on an account that is not a person: fax adapters, forward-only
+numbers, mailboxes a department shares, fax lines with no hardware at all.
+
+They are one screen because of how they fail rather than what they are.
+Nobody holds them, so nobody notices when one stops working — and they arrive
+in tens rather than one at a time, because a practice moving in brings forty
+fax numbers.
+
+**The column that matters is "working", not "status".** A row that exists is
+not a thing that functions: a fax line with no number receives nothing, a web
+fax with no delivery address answers and throws away what it receives, a
+virtual line that neither forwards nor takes messages rings out to nothing.
+Each gap is computed per resource, and there is a filter for exactly the ones
+that have one — the same distinction the E911 and CNAM screens draw between
+typed in and actually live.
+
+**Three of the four already existed and could not be told apart from a
+half-finished setup.** An extension with no device was indistinguishable from
+a user line somebody forgot to provision; both are empty and only one is a
+gap. `extensions.kind` records the intent, so a virtual line stops looking
+like an unfinished one.
+
+**Bulk creation is the centre of it.** The block of numbers is allocated up
+front and the whole run is one transaction — a run that fails halfway leaves
+somebody to work out which twenty of the forty exist, with the numbering
+already moved under them. Numbers already taken are stepped over, checked
+against extensions, ring groups, queues and IVRs together, so a block can be
+laid across a range with a queue in the middle. The form asks what is free
+while you type, so a range that will not fit is known before the run.
+
+Fax gets its own table rather than a flag on extensions, because a fax number
+need not be dialable internally — most are reached only by DID, and inventing
+an extension number for them would put a number in the dialplan that exists
+solely to satisfy a foreign key. Two shapes:
+
+*A fax adapter* has a fax machine on it. The switch gets out of the way: no
+`Answer()` before handing over, `ulaw,alaw` only and no Opus, because fax does
+not survive a compressing codec.
+
+*A web fax* has no hardware, so the switch is the fax machine — `ReceiveFax`
+answers, demodulates, and writes a TIFF whose path goes on the CDR user field
+the same way a recording's does. Answering is not optional: a sending machine
+waits for CED and gives up without it, so a fax line that merely rings
+receives nothing.
+
+Two things the dialplan does differently for fax, neither cosmetic:
+
+- **No MixMonitor on a fax line.** Recording inserts itself into the media
+  path, and that alone is enough to break a T.38 negotiation — a recorded fax
+  line is a fax line that does not work.
+- **No voicemail.** A caller who reaches it hears tones, and the mailbox would
+  collect a minute of them per call.
+
+`FAX_DIR` sets where received faxes land (default beside the recordings tree).
+
 ### Call queues
 
 The most configurable thing on the system, and nearly every option is a trade
@@ -811,6 +868,13 @@ it unless granted, a playback token opens exactly one recording, a legal hold
 refuses deletion, deleting keeps the row, changing retention re-dates what is
 already held, and what the parties were told is fixed at the time of the
 call),
+resources (a bulk run creates a contiguous block and steps over numbers a
+queue already answers on, a run that cannot fit creates nothing rather than
+half of it, a web fax with nowhere to deliver is refused rather than silently
+discarding what it receives, what is missing is reported per resource, a plain
+user cannot create any of them, a fax line is invisible across a tenant
+boundary and only accepts a number the account holds, and the dialplan keeps
+MixMonitor and voicemail away from a fax line),
 caller ID (a line may only present a number the account holds, a number the
 account has since lost stops being presented and says so rather than blocking
 the call, a plain user may set their own line and not a colleague's, a listing
@@ -857,6 +921,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | PBX | `/extensions`, `/devices`, `/dids`, `/routing/{ring-groups,ivrs}` |
 | Queues | `GET/POST/PATCH/DELETE /queues`, `/queues/options`, `/queues/:id/{stats,calls}`, `/queues/:id/members{,/:extensionId,/:extensionId/pause}` |
 | Emergency | `GET/PUT/DELETE /e911/:deviceId`, `GET /e911`, `GET /e911/coverage` |
+| Resources | `GET /resources`, `/resources/{options,next-numbers}`, `POST /resources/bulk`, `PATCH/DELETE /resources/fax/:id` |
 | Caller ID | `GET /caller-id`, `/caller-id/numbers`, `PUT /caller-id/default`, `PUT/DELETE /caller-id/numbers/:didId`, `POST /caller-id/numbers/:didId/{publish,refresh}` |
 | Porting | `GET/POST/PATCH /porting`, `/porting/{status,refresh,port-outs}`, `/porting/:id/{numbers,check-portability,loa,documents,submit,refresh,cancel}` |
 | Webhooks | `POST /webhooks/telnyx` (signature-verified, no session) |
