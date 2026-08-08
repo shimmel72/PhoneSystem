@@ -46,6 +46,58 @@ export class MailError extends Error {
 export const outboxRoot = () =>
   path.resolve(process.env.MAIL_OUTBOX || path.join(storageRoot(), '..', 'outbox'));
 
+// ------------------------------------------------------------- retrying ---
+
+/** Minutes to wait before attempt n+1. The last value repeats if the cap is raised. */
+const BACKOFF_MINUTES = [1, 5, 15, 60, 240];
+export const maxAttempts = () => Math.max(1, Number(process.env.MAIL_MAX_ATTEMPTS || 5));
+
+/** SQLite's `datetime('now')` shape, in UTC -- what every table stores. */
+export const sqlTime = (value) =>
+  new Date(value ?? Date.now()).toISOString().replace('T', ' ').replace(/\.\d+Z$/, '');
+
+/**
+ * What to record after one delivery attempt, and whether to try again.
+ *
+ * Shared by everything this sends, because two things that retry mail on two
+ * different policies is two things to reason about and one of them will be
+ * wrong -- and the wrong one is silent, since nobody watches a backoff.
+ *
+ * Called with the error from a failed send, or with none after a success.
+ */
+export function nextDeliveryState({ attempts, error, driver }) {
+  if (!error) {
+    return {
+      // `filed` is not `sent`. The file driver wrote a message to disk and
+      // nothing carried it anywhere; saying otherwise would make a demo
+      // indistinguishable from a working mail server.
+      status: driver === 'file' ? 'filed' : 'sent',
+      error: '',
+      attempts,
+      nextAttemptAt: null,
+    };
+  }
+
+  if (error.permanent || attempts >= maxAttempts()) {
+    return {
+      status: 'failed',
+      error: error.permanent
+        ? error.message
+        : `Gave up after ${attempts} attempts. Last error: ${error.message}`,
+      attempts,
+      nextAttemptAt: null,
+    };
+  }
+
+  const wait = BACKOFF_MINUTES[Math.min(attempts - 1, BACKOFF_MINUTES.length - 1)];
+  return {
+    status: 'pending',
+    error: `Attempt ${attempts} failed, retrying in ${wait} min: ${error.message}`,
+    attempts,
+    nextAttemptAt: sqlTime(Date.now() + wait * 60_000),
+  };
+}
+
 const envelopeFrom = () => process.env.MAIL_FROM || 'PhoneSystem <no-reply@localhost>';
 
 /**

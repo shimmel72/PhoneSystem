@@ -770,9 +770,10 @@ pages attached — and `delivery_status` is deliberately a **separate axis from
 waiting for it. Those are two different failures with two different fixes, and
 one column would have made the mail problem look like a carrier problem.
 
-**Setting `SMTP_HOST` is enough to turn it on.** `MAIL_DRIVER` overrides:
-`smtp` really sends, `file` composes the identical message and writes it to
-`MAIL_OUTBOX`, and `none` is the default. Composition is nodemailer's in both
+**Setting `SMTP_HOST` is enough to turn it on**, for this and for emailing a
+quote to a prospect — one transport, one retry policy, two callers.
+`MAIL_DRIVER` overrides: `smtp` really sends, `file` composes the identical
+message and writes it to `MAIL_OUTBOX`, and `none` is the default. Composition is nodemailer's in both
 cases, so the file driver writes byte-for-byte what SMTP would have
 transmitted — a file driver with its own MIME writer tests something other
 than what ships.
@@ -999,6 +1000,28 @@ wrong between sweeps, and that window is exactly when somebody honours a lapsed
 price. Accepting an expired quote is refused with the date rather than quietly
 allowed.
 
+**Sending is two different claims, and the portal only makes one of them.**
+"I sent it myself" records that a person sent it — from their own mail client,
+on a call, however they did. **Email it** hands the message to a mail server
+and moves the quote to `sent` only once one has accepted it; a refusal leaves
+the quote exactly where it was, in draft, with the server's reason on it.
+Both exist because both happen, and neither may borrow the other's evidence —
+which is why the delivery columns are separate from the status. A quote marked
+sent by hand reports no delivery state at all, rather than an invented one.
+
+The email is built from the same `proposalFor()` as the customer version, so it
+cannot carry a wholesale price or a margin figure even by accident. It goes out
+as text *and* HTML: a quote is a table, and a table in plain text is unreadable
+while HTML alone is what a spam filter likes least. The envelope stays
+`MAIL_FROM` with the reseller's display name and **Reply-To** — sending as the
+reseller's own domain would fail their SPF and land the quote in a junk folder,
+while a reply still needs to reach them.
+
+Retries share one policy with fax delivery (`nextDeliveryState()` in
+`services/mailer.js`): a 5xx is final, everything else backs off 1/5/15/60/240
+minutes and then gives up. Two things retrying mail on two schedules is one of
+them being wrong, silently, because nobody watches a backoff.
+
 **Accepting and converting are separate acts.** Accepting is the customer's
 answer; converting opens the account. Doing it automatically would mean a
 mis-clicked status provisions a tenant. Conversion creates the account and its
@@ -1038,7 +1061,7 @@ creates a dynamic emergency address and endpoint then deletes both, and
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do.
 
-273 tests run against the real HTTP surface with a throwaway database. They
+279 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -1113,6 +1136,12 @@ version carries no cost or margin figure, a seat count is counted rather than
 squared, a discount never touches a one-time fee, an unfinished quote cannot be
 sent, a lapsed one reports itself expired and cannot be accepted, an answered
 one can no longer be edited, and a won one opens exactly one account),
+emailing a quote (it really reaches a mail server, with both a text and an HTML
+part and no wholesale figure in either; a refused address leaves the quote in
+draft rather than claiming it was sent; a greylisting 4xx queues a retry
+instead of writing it off; an unfinished quote is not emailed; and marking one
+sent by hand claims nothing about email) --- over real SMTP, against a mail
+server the suite runs,
 the shared numbering space, idempotent invoicing, double payment, and the
 generated Asterisk config.
 
@@ -1150,7 +1179,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Voicemail | `GET /voicemail`, `/voicemail/{summary,boxes,sync}`, `/voicemail/boxes/:id{,/pin}`, `/voicemail/:id/{playback-token,audio,unread}` |
 | Recordings | `GET /recordings`, `/recordings/{summary,people,settings,sweep}`, `/recordings/:id/{playback-token,audio,download,hold}` |
 | Billing | `/billing/{plans,reseller-plans,reseller-earnings,invoices,usage,payment-methods,payments}` |
-| Quotes | `GET/POST /quotes`, `/quotes/options`, `GET/PATCH/DELETE /quotes/:id`, `GET /quotes/:id/proposal`, `POST /quotes/:id/{status,convert}` |
+| Quotes | `GET/POST /quotes`, `/quotes/options`, `GET/PATCH/DELETE /quotes/:id`, `GET /quotes/:id/proposal`, `POST /quotes/:id/{status,email,convert}` |
 | Carrier | `/platform/{trunks,rate-decks}` |
 | Switch | `/system/{status,channels,registrations,originate,reload,audit}`, `/system/config/{pjsip,dialplan,features}`, `POST /system/channels/:uniqueid/{hangup,record,record/stop}` |
 

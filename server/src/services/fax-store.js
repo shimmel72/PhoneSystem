@@ -4,7 +4,7 @@ import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { faxProvider, guessPages } from './fax-provider.js';
 import { storageRoot } from './recording.js';
-import { mailer } from './mailer.js';
+import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
 import { mediaToken } from '../lib/media-token.js';
 
 /**
@@ -51,10 +51,6 @@ export const MIME = {
 };
 
 export const mimeFor = (p) => MIME[path.extname(String(p ?? '')).toLowerCase()] ?? 'application/octet-stream';
-
-/** SQLite's `datetime('now')` shape, in UTC -- what every other table stores. */
-const sqlTime = (value) =>
-  new Date(value ?? Date.now()).toISOString().replace('T', ' ').replace(/\.\d+Z$/, '');
 
 // -------------------------------------------------------------- inbound ---
 
@@ -367,9 +363,6 @@ export async function sweepInFlight({ limit = 100 } = {}) {
  * look like the first.
  */
 
-/** Minutes to wait before attempt n+1. The last value repeats if the cap is raised. */
-const BACKOFF_MINUTES = [1, 5, 15, 60, 240];
-const maxAttempts = () => Math.max(1, Number(process.env.MAIL_MAX_ATTEMPTS || 5));
 const maxAttachBytes = () => Number(process.env.MAIL_MAX_ATTACHMENT_MB || 10) * 1024 * 1024;
 
 export function settleDelivery(id, { status, error = '', attempts, nextAttemptAt = null } = {}) {
@@ -475,35 +468,13 @@ export async function deliverInbound(id) {
   const attempts = msg.delivery_attempts + 1;
 
   try {
-    const { detail } = await driver.send(composeFaxEmail(msg, { attachable, filename: attachmentName(msg), bytes }));
+    await driver.send(composeFaxEmail(msg, { attachable, filename: attachmentName(msg), bytes }));
     return settleDelivery(msg.id, {
-      // `filed` is not `sent`. The file driver wrote a message to disk and
-      // nothing carried it anywhere, and saying otherwise would make a demo
-      // indistinguishable from a working mail server.
-      status: driver.name === 'file' ? 'filed' : 'sent',
+      ...nextDeliveryState({ attempts, driver: driver.name }),
       error: attachable ? '' : 'The document was too large to attach; the email links to the portal instead.',
-      attempts,
-      nextAttemptAt: null,
     });
   } catch (err) {
-    const givingUp = err.permanent || attempts >= maxAttempts();
-    if (givingUp) {
-      return settleDelivery(msg.id, {
-        status: 'failed',
-        error: err.permanent
-          ? err.message
-          : `Gave up after ${attempts} attempts. Last error: ${err.message}`,
-        attempts,
-        nextAttemptAt: null,
-      });
-    }
-    const wait = BACKOFF_MINUTES[Math.min(attempts - 1, BACKOFF_MINUTES.length - 1)];
-    return settleDelivery(msg.id, {
-      status: 'pending',
-      error: `Attempt ${attempts} failed, retrying in ${wait} min: ${err.message}`,
-      attempts,
-      nextAttemptAt: sqlTime(Date.now() + wait * 60_000),
-    });
+    return settleDelivery(msg.id, nextDeliveryState({ attempts, error: err, driver: driver.name }));
   }
 }
 

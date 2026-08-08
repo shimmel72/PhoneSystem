@@ -4102,6 +4102,116 @@ describe('quotes', () => {
     assert.equal((await api(`/quotes/${quoteId}`, { token: tokens.northwind, method: 'DELETE' })).status, 409);
   });
 
+  test('emailing a quote actually hands it to a mail server', async () => {
+    smtp.mode = 'accept';
+    smtp.received.length = 0;
+
+    const made = await create({
+      prospect_name: 'Emailed Co',
+      prospect_contact: 'Sam Reed',
+      prospect_email: 'sam@emailed.example',
+      valid_until: new Date(Date.now() + 20 * 864e5).toISOString().slice(0, 10),
+      items: [{ kind: 'seat', plan_id: plans[0].id, quantity: 4 }],
+    });
+    const res = await api(`/quotes/${made.body.data.id}/email`, {
+      token: tokens.northwind, method: 'POST', body: {},
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.data.delivery_status, 'sent');
+    // The status moves because a server took it, not because a button was
+    // pressed -- which is the whole distinction this route exists for.
+    assert.equal(res.body.data.status, 'sent');
+    assert.ok(res.body.data.emailed_at);
+
+    const mail = smtp.received.at(-1);
+    assert.ok(mail, 'the mail server should have received something');
+    assert.match(mail, /^To: sam@emailed\.example$/m);
+    assert.match(mail, /^Subject: .*Emailed Co/m);
+    // Sending as the reseller's own domain would fail their SPF, so the
+    // envelope stays ours and a reply goes to them.
+    assert.match(mail, /^Reply-To: /m);
+    // Both parts, because a table in plain text is unreadable and HTML alone
+    // is what a spam filter likes least.
+    assert.match(mail, /text\/plain/);
+    assert.match(mail, /text\/html/);
+    // And it is the proposal, so it cannot carry cost.
+    assert.ok(!/wholesale/i.test(mail));
+  });
+
+  test('a refused quote email does not claim the quote was sent', async () => {
+    smtp.mode = 'permanent';
+    const made = await create({
+      prospect_name: 'Bad Address Ltd',
+      prospect_email: 'nobody@bad.example',
+      valid_until: new Date(Date.now() + 20 * 864e5).toISOString().slice(0, 10),
+      items: [{ kind: 'seat', plan_id: plans[0].id, quantity: 2 }],
+    });
+    const id = made.body.data.id;
+    const res = await api(`/quotes/${id}/email`, { token: tokens.northwind, method: 'POST', body: {} });
+    assert.equal(res.status, 502);
+    assert.match(res.body.error, /550/);
+
+    const after = (await api(`/quotes/${id}`, { token: tokens.northwind })).body.data;
+    assert.equal(after.status, 'draft', 'a quote nobody received is not sent');
+    assert.equal(after.delivery_status, 'failed');
+  });
+
+  test('a mail server having a bad moment leaves the quote queued, not failed', async () => {
+    smtp.mode = 'temporary';
+    const made = await create({
+      prospect_name: 'Greylisted Inc',
+      prospect_email: 'buyer@greylisted.example',
+      valid_until: new Date(Date.now() + 20 * 864e5).toISOString().slice(0, 10),
+      items: [{ kind: 'seat', plan_id: plans[0].id, quantity: 2 }],
+    });
+    const id = made.body.data.id;
+    // Not an error the caller has to handle -- it is scheduled.
+    const res = await api(`/quotes/${id}/email`, { token: tokens.northwind, method: 'POST', body: {} });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.delivery_status, 'pending');
+    assert.equal(res.body.data.status, 'draft');
+    assert.ok(res.body.data.delivery_next_attempt_at);
+
+    // And once the server recovers, the same route gets it out.
+    smtp.mode = 'accept';
+    const again = await api(`/quotes/${id}/email`, { token: tokens.northwind, method: 'POST', body: {} });
+    assert.equal(again.body.data.delivery_status, 'sent');
+    assert.equal(again.body.data.status, 'sent');
+    assert.equal(again.body.data.delivery_attempts, 2);
+  });
+
+  test('an unfinished quote is not emailed either', async () => {
+    smtp.mode = 'accept';
+    const bare = await create({ prospect_name: 'Half Built', prospect_email: 'a@b.example' });
+    const res = await api(`/quotes/${bare.body.data.id}/email`, {
+      token: tokens.northwind, method: 'POST', body: {},
+    });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /not ready to send/i);
+  });
+
+  test('marking a quote sent by hand claims nothing about email', async () => {
+    // Both routes exist because both happen. What neither may do is borrow
+    // the other's evidence.
+    const made = await create({
+      prospect_name: 'Sent By Hand Co',
+      prospect_email: 'hand@example.com',
+      valid_until: new Date(Date.now() + 20 * 864e5).toISOString().slice(0, 10),
+      items: [{ kind: 'seat', plan_id: plans[0].id, quantity: 3 }],
+    });
+    const res = await api(`/quotes/${made.body.data.id}/status`, {
+      token: tokens.northwind, method: 'POST', body: { status: 'sent' },
+    });
+    assert.equal(res.body.data.status, 'sent');
+    assert.equal(res.body.data.delivery_status, '', 'we did not email it, so we say nothing about email');
+    assert.equal(res.body.data.emailed_at, null);
+  });
+
+  test('a quote cannot be emailed across a reseller boundary', async () => {
+    const res = await api(`/quotes/${quoteId}/email`, { token: tokens.beacon, method: 'POST', body: {} });
+    assert.equal(res.status, 404);
+  });
+
   test('the platform sees every book and must say whose a quote is', async () => {
     const all = await api('/quotes', { token: tokens.super });
     assert.ok(all.body.data.some((q) => q.id === quoteId));

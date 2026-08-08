@@ -7,7 +7,7 @@ import { dateTime, money, number } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, EmptyState, ErrorNote, Field, Input,
-  LoadingBlock, Modal, PageHeader, Select, cx,
+  LoadingBlock, Modal, PageHeader, Select, cx, useToast,
 } from '../components/ui';
 
 /**
@@ -58,6 +58,13 @@ type Quote = {
   notes: string;
   created_by: string;
   created_at: string;
+  // Separate from `status` on purpose: "somebody sent it" and "a mail server
+  // took it from us" are different claims, and only the second is ours.
+  delivery_status: '' | 'pending' | 'sent' | 'filed' | 'skipped' | 'failed';
+  delivery_error: string;
+  delivery_attempts: number;
+  emailed_at: string | null;
+  emailed_to: string;
   converted_tenant_id: number | null;
   converted_tenant_name: string | null;
   lines?: number;
@@ -182,6 +189,11 @@ export function Quotes() {
           {q.status === 'sent' && q.valid_until && (
             <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">until {q.valid_until}</p>
           )}
+          {['failed', 'pending', 'skipped'].includes(q.delivery_status) && (
+            <p className="mt-0.5 text-xs text-amber-600 dark:text-amber-400" title={q.delivery_error}>
+              not emailed
+            </p>
+          )}
         </div>
       ),
     },
@@ -277,6 +289,7 @@ export function Quotes() {
 function QuoteDetail({
   id, options, invalidate, onClose,
 }: { id: number; options?: Options; invalidate: any[]; onClose: () => void }) {
+  const toast = useToast();
   const [editing, setEditing] = useState(false);
   const [showProposal, setShowProposal] = useState(false);
 
@@ -289,6 +302,20 @@ function QuoteDetail({
     request: (status: string) => post(`/quotes/${id}/status`, { status }),
     invalidate: [invalidate, ['quote', id]],
     success: (_d: any, status: string) => `Marked ${status}`,
+  });
+  const email = useAction({
+    request: () => post(`/quotes/${id}/email`),
+    invalidate: [invalidate, ['quote', id]],
+    // A queued retry is not a send, and a green toast saying otherwise is the
+    // failure this whole column exists to prevent. A permanent refusal comes
+    // back as an error and is toasted by useAction itself.
+    onDone: (d: any) => {
+      const went = d.delivery_status === 'sent' || d.delivery_status === 'filed';
+      toast(
+        went ? `Emailed to ${d.emailed_to}` : d.delivery_error || 'Not sent yet — it will be retried',
+        went ? 'good' : 'warning',
+      );
+    },
   });
   const convert = useAction({
     request: () => post(`/quotes/${id}/convert`),
@@ -344,13 +371,31 @@ function QuoteDetail({
           </div>
           <div className="flex flex-wrap gap-2">
             {quote.status === 'draft' && (
-              <Button
-                variant="primary"
-                disabled={move.isPending || quote.gaps.length > 0}
-                title={quote.gaps.length ? `Not ready: ${quote.gaps.join(', ')}` : undefined}
-                onClick={() => move.mutate('sent')}
-              >
-                Mark sent
+              <>
+                {/* Two ways to send, and they claim different things. This
+                    one hands it to a mail server; the other records that
+                    somebody sent it themselves. */}
+                <Button
+                  disabled={move.isPending || quote.gaps.length > 0}
+                  title={quote.gaps.length ? `Not ready: ${quote.gaps.join(', ')}` : undefined}
+                  onClick={() => move.mutate('sent')}
+                >
+                  I sent it myself
+                </Button>
+                <Button
+                  variant="primary"
+                  disabled={email.isPending || quote.gaps.length > 0}
+                  title={quote.gaps.length ? `Not ready: ${quote.gaps.join(', ')}` : undefined}
+                  onClick={() => email.mutate(undefined)}
+                >
+                  {email.isPending ? 'Sending…' : 'Email it'}
+                </Button>
+              </>
+            )}
+            {/* Nothing went out, and it could. */}
+            {quote.status !== 'draft' && ['failed', 'skipped', 'pending'].includes(quote.delivery_status) && (
+              <Button disabled={email.isPending} onClick={() => email.mutate(undefined)}>
+                {email.isPending ? 'Sending…' : 'Try emailing again'}
               </Button>
             )}
             {(quote.status === 'sent' || quote.status === 'expired') && (
@@ -389,6 +434,7 @@ function QuoteDetail({
           extend the date first if that is not what you meant.
         </Note>
       )}
+      <DeliveryNote quote={quote} />
       {quote.converted_tenant_name && (
         <Note tone="good">
           Opened <strong>{quote.converted_tenant_name}</strong>. People and numbers are added on the account
@@ -449,6 +495,36 @@ function QuoteDetail({
         <MarginPanel quote={quote} />
       </div>
     </Modal>
+  );
+}
+
+/**
+ * Whether the portal itself emailed this, and what came of it.
+ *
+ * Blank when it did not try, which is the common case -- a quote marked sent
+ * by hand has no delivery state, and inventing one would make "we emailed it"
+ * indistinguishable from "somebody says they did".
+ */
+function DeliveryNote({ quote }: { quote: Quote }) {
+  if (!quote.delivery_status) return null;
+
+  if (quote.delivery_status === 'sent' || quote.delivery_status === 'filed') {
+    return (
+      <p className="mb-4 text-xs text-slate-500 dark:text-neutral-400">
+        {quote.delivery_status === 'filed' ? 'Written to the mail outbox' : 'Emailed'} to{' '}
+        {quote.emailed_to} on {dateTime(quote.emailed_at ?? '')}
+      </p>
+    );
+  }
+  return (
+    <Note tone="warning">
+      {quote.delivery_status === 'pending'
+        ? `Not emailed yet — attempt ${quote.delivery_attempts} did not go through, and it will be retried. `
+        : quote.delivery_status === 'skipped'
+          ? 'Not emailed — no mail server is configured. '
+          : 'The mail server refused it. '}
+      {quote.delivery_error}
+    </Note>
   );
 }
 

@@ -118,6 +118,15 @@ const ADDED_COLUMNS = [
   ['fax_messages', 'delivery_attempts', 'INTEGER NOT NULL DEFAULT 0'],
   ['fax_messages', 'delivery_next_attempt_at', 'TEXT'],
   ['fax_messages', 'delivered_at', 'TEXT'],
+  // Emailing a quote to the prospect. Same shape as the fax delivery columns
+  // and for the same reason -- the retry policy is shared, so the state it
+  // reads and writes has to be too.
+  ['quotes', 'delivery_status', "TEXT NOT NULL DEFAULT ''"],
+  ['quotes', 'delivery_error', "TEXT NOT NULL DEFAULT ''"],
+  ['quotes', 'delivery_attempts', 'INTEGER NOT NULL DEFAULT 0'],
+  ['quotes', 'delivery_next_attempt_at', 'TEXT'],
+  ['quotes', 'emailed_at', 'TEXT'],
+  ['quotes', 'emailed_to', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**
@@ -370,6 +379,9 @@ export function migrate() {
   // What the delivery sweep asks for: pending, and due.
   db.exec(
     'CREATE INDEX IF NOT EXISTS idx_faxmsg_delivery ON fax_messages(delivery_status, delivery_next_attempt_at)',
+  );
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS idx_quotes_delivery ON quotes(delivery_status, delivery_next_attempt_at)',
   );
 }
 

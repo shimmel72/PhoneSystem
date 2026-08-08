@@ -5,7 +5,7 @@ import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import {
   ITEM_KINDS, STATUSES, convertQuote, createQuote, deleteQuote, detailFor,
-  listQuotes, proposalFor, setStatus, updateQuote,
+  emailQuote, listQuotes, proposalFor, setStatus, updateQuote,
 } from '../services/quotes.js';
 
 export const router = Router();
@@ -213,9 +213,12 @@ router.patch(
 /**
  * Sent, accepted, declined.
  *
- * `sent` records that somebody sent it -- the portal does not mail a quote,
- * and a status that claims otherwise is the failure this codebase keeps
- * finding. Accepting a lapsed quote is refused rather than quietly honoured.
+ * `sent` here records that *somebody* sent it -- from their own mail client,
+ * on a call, however they did it. POST /:id/email is the portal doing the
+ * sending, and only that one can claim a mail server took the message.
+ * Keeping both is the honest arrangement: a reseller who emailed it
+ * themselves really has sent it, and neither route may borrow the other's
+ * evidence. Accepting a lapsed quote is refused rather than quietly honoured.
  */
 router.post(
   '/:id/status',
@@ -230,6 +233,35 @@ router.post(
       entity: 'quote',
       entityId: quote.id,
       detail: { reference: quote.reference, monthly_cents: quote.totals.monthly_cents },
+    });
+    res.json({ data: quote });
+  }),
+);
+
+/**
+ * Emails the quote to the prospect.
+ *
+ * Separate from marking it sent, and the distinction is the point: a reseller
+ * who emailed it from their own client has genuinely sent it and may record
+ * that, but only this can claim a mail server took the message. The status
+ * moves to `sent` when one actually did, and not before.
+ */
+router.post(
+  '/:id/email',
+  wrap(async (req, res) => {
+    sellersOnly(req);
+    const existing = loadQuote(req);
+    const quote = await emailQuote(existing.id, { by: req.user.email });
+
+    audit(req, {
+      action: 'quote.emailed',
+      entity: 'quote',
+      entityId: quote.id,
+      detail: {
+        reference: quote.reference,
+        to: quote.prospect_email,
+        result: quote.delivery_status,
+      },
     });
     res.json({ data: quote });
   }),

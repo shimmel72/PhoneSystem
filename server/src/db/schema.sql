@@ -1076,7 +1076,17 @@ CREATE TABLE IF NOT EXISTS quotes (
   created_by    TEXT    NOT NULL DEFAULT '',
   created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
   updated_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  -- When somebody marked it sent. Deliberately separate from the columns
+  -- below: "I emailed this from my own client" and "the portal handed it to
+  -- a mail server" are different claims, and only the second is ours to
+  -- make. A status that meant either would mean neither.
   sent_at       TEXT,
+  delivery_status TEXT  NOT NULL DEFAULT '',  -- '' | pending | sent | filed | skipped | failed
+  delivery_error  TEXT  NOT NULL DEFAULT '',
+  delivery_attempts        INTEGER NOT NULL DEFAULT 0,
+  delivery_next_attempt_at TEXT,
+  emailed_at    TEXT,
+  emailed_to    TEXT    NOT NULL DEFAULT '',
   decided_at    TEXT,
   -- Accepting is a commercial answer; converting is a provisioning act. They
   -- are recorded separately because a deal can be won weeks before anybody

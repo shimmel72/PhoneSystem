@@ -15,6 +15,7 @@ import { sweepExpired as sweepVoicemail } from './services/voicemail.js';
 import { sweepPending as sweepCnam } from './services/cnam-store.js';
 import { sweepInFlight as sweepFaxes, sweepDeliveries } from './services/fax-store.js';
 import { mailer } from './services/mailer.js';
+import { sweepQuoteEmails } from './services/quotes.js';
 
 import { router as authRoutes } from './routes/auth.js';
 import { router as dashboardRoutes } from './routes/dashboard.js';
@@ -264,6 +265,16 @@ async function runFaxSweep() {
     if (mail.sent || mail.failed || mail.retrying) {
       console.log(
         `[fax] email: ${mail.sent} sent, ${mail.retrying} retrying, ${mail.failed} gave up, of ${mail.due} due`,
+      );
+    }
+
+    // Quotes a mail server refused for a reason that might pass. Same tick
+    // and the same retry policy as the fax deliveries -- two mail backoffs
+    // running to two schedules is one of them being wrong, silently.
+    const quotes = await sweepQuoteEmails();
+    if (quotes.sent || quotes.failed || quotes.retrying) {
+      console.log(
+        `[quotes] email: ${quotes.sent} sent, ${quotes.retrying} retrying, ${quotes.failed} gave up, of ${quotes.due} due`,
       );
     }
   } catch (err) {

@@ -2,6 +2,7 @@ import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { assertPlanUsable } from '../lib/plans.js';
 import { earningsOn, resellerAgreement } from './billing.js';
+import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
 
 /**
  * Quoting: what a deal would cost, and what it would earn, before it exists.
@@ -405,9 +406,11 @@ export function updateQuote(id, fields, items) {
 /**
  * Moves a quote along.
  *
- * `sent` is not a mail send -- the portal ships no mail transport for this,
- * and pretending otherwise is the failure mode this codebase keeps finding.
- * It records that somebody sent it, which is what a pipeline needs to know.
+ * `sent` here is a claim about a person, not about this system: somebody sent
+ * it, by whatever means. emailQuote() is the system sending it, and it sets
+ * the same status only once a mail server has accepted the message. Two ways
+ * in, because both happen -- and neither gets to borrow the other's evidence,
+ * which is why the delivery columns are separate from the status.
  */
 export function setStatus(id, status, { by = '' } = {}) {
   const quote = db.prepare('SELECT * FROM quotes WHERE id = ?').get(Number(id));
@@ -435,6 +438,215 @@ export function setStatus(id, status, { by = '' } = {}) {
   ).run(status, status, status, by, quote.id);
 
   return detailFor(quote.id);
+}
+
+// ---------------------------------------------------------------- sending ---
+
+const dollars = (cents) =>
+  `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+const escapeHtml = (s) =>
+  String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+/**
+ * The email a prospect receives.
+ *
+ * Built from proposalFor(), so it cannot carry a wholesale price or a margin
+ * figure even by accident -- the safety is in which function produced the
+ * data, not in this template remembering what to leave out.
+ *
+ * Text and HTML both, because a quote is a table and a table in plain text is
+ * a mess, while HTML-only mail is what a spam filter is most suspicious of.
+ */
+export function composeQuoteEmail(proposal) {
+  const line = (i) =>
+    `${i.description} — ${i.quantity} × ${dollars(i.unit_cents)}${i.recurring ? '/mo' : ''} = ${dollars(i.amount_cents)}${i.recurring ? '/mo' : ''}`;
+
+  const text = [
+    `${proposal.prospect_contact ? `${proposal.prospect_contact},` : 'Hello,'}`,
+    '',
+    `Here is the quote for ${proposal.prospect_name}, reference ${proposal.reference}.`,
+    '',
+    ...proposal.items.map((i) => `  ${line(i)}`),
+    '',
+    `  Monthly:  ${dollars(proposal.totals.monthly_cents)}`,
+    `  One-time: ${dollars(proposal.totals.onetime_cents)}`,
+    '',
+    `${proposal.term_months} month term. Prices exclude taxes and regulatory fees.`,
+    proposal.valid_until ? `This quote is valid until ${proposal.valid_until}.` : '',
+    proposal.notes ? `\n${proposal.notes}` : '',
+    '',
+    'Reply to this email with any questions.',
+    '',
+    proposal.from.name,
+    [proposal.from.email, proposal.from.phone].filter(Boolean).join(' · '),
+    '',
+  ]
+    .filter((l) => l !== null)
+    .join('\n');
+
+  const rows = proposal.items
+    .map(
+      (i) => `<tr>
+        <td style="padding:8px 0;border-bottom:1px solid #e2e8f0">${escapeHtml(i.description)}</td>
+        <td style="padding:8px 0;border-bottom:1px solid #e2e8f0;text-align:right">${i.quantity}</td>
+        <td style="padding:8px 0;border-bottom:1px solid #e2e8f0;text-align:right">${dollars(i.unit_cents)}${i.recurring ? '<span style="color:#94a3b8">/mo</span>' : ''}</td>
+        <td style="padding:8px 0;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:600">${dollars(i.amount_cents)}</td>
+      </tr>`,
+    )
+    .join('');
+
+  // Inline styles and a table layout on purpose: mail clients strip <style>
+  // blocks and most of them have never heard of flexbox.
+  const html = `<div style="font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#0f172a;max-width:640px">
+  <h2 style="margin:0 0 2px;font-size:18px">${escapeHtml(proposal.from.name)}</h2>
+  <p style="margin:0 0 20px;color:#64748b;font-size:13px">
+    ${escapeHtml(proposal.reference)}${proposal.valid_until ? ` · valid until ${escapeHtml(proposal.valid_until)}` : ''}
+  </p>
+  <p style="margin:0 0 4px;color:#64748b;font-size:12px;text-transform:uppercase;letter-spacing:.04em">Prepared for</p>
+  <p style="margin:0 0 20px;font-weight:600">${escapeHtml(proposal.prospect_name)}</p>
+  <table style="width:100%;border-collapse:collapse;font-size:14px">
+    <thead><tr style="color:#64748b;font-size:12px;text-transform:uppercase;letter-spacing:.04em">
+      <th style="text-align:left;padding-bottom:6px">Item</th>
+      <th style="text-align:right;padding-bottom:6px">Qty</th>
+      <th style="text-align:right;padding-bottom:6px">Unit</th>
+      <th style="text-align:right;padding-bottom:6px">Amount</th>
+    </tr></thead>
+    <tbody>${rows}</tbody>
+  </table>
+  <table style="width:100%;margin-top:14px;font-size:14px">
+    <tr><td style="color:#64748b">Monthly</td><td style="text-align:right;font-weight:700">${dollars(proposal.totals.monthly_cents)}</td></tr>
+    <tr><td style="color:#64748b">One-time</td><td style="text-align:right;font-weight:700">${dollars(proposal.totals.onetime_cents)}</td></tr>
+  </table>
+  ${proposal.notes ? `<p style="margin-top:20px;white-space:pre-wrap">${escapeHtml(proposal.notes)}</p>` : ''}
+  <p style="margin-top:22px;color:#94a3b8;font-size:12px">
+    ${proposal.term_months} month term. Prices exclude taxes and regulatory fees.
+  </p>
+  <p style="margin-top:18px;font-size:13px;color:#475569">
+    ${escapeHtml(proposal.from.name)}<br>
+    ${[proposal.from.email, proposal.from.phone].filter(Boolean).map(escapeHtml).join(' · ')}
+  </p>
+</div>`;
+
+  return {
+    to: proposal.prospect_email,
+    subject: `Quote ${proposal.reference} for ${proposal.prospect_name}`,
+    // The envelope stays whatever MAIL_FROM is -- sending as the reseller's
+    // own domain would fail their SPF and land the quote in a spam folder.
+    // The display name and Reply-To are theirs, so an answer reaches them.
+    replyTo: proposal.from.email || undefined,
+    text,
+    html,
+  };
+}
+
+function markDelivery(id, state, { to } = {}) {
+  db.prepare(
+    `UPDATE quotes
+        SET delivery_status = ?, delivery_error = ?,
+            delivery_attempts = ?, delivery_next_attempt_at = ?,
+            emailed_to = CASE WHEN ? <> '' THEN ? ELSE emailed_to END,
+            emailed_at = CASE WHEN ? IN ('sent','filed') THEN datetime('now') ELSE emailed_at END,
+            updated_at = datetime('now')
+      WHERE id = ?`,
+  ).run(
+    state.status, state.error, state.attempts, state.nextAttemptAt,
+    to ?? '', to ?? '', state.status, Number(id),
+  );
+}
+
+/**
+ * Emails the quote to the prospect.
+ *
+ * This is what makes `sent` mean something the portal can vouch for. It stays
+ * separate from the plain "mark sent" status, because a reseller who emailed
+ * the quote from their own client has genuinely sent it and should be able to
+ * record that -- what neither may do is claim the other's evidence.
+ *
+ * The status only moves to `sent` when a mail server actually accepted the
+ * message. A refusal leaves the quote where it was, with the reason on it.
+ */
+export async function emailQuote(id, { by = '' } = {}) {
+  const quote = db.prepare('SELECT * FROM quotes WHERE id = ?').get(Number(id));
+  if (!quote) throw new HttpError(404, 'Quote not found');
+  if (!quote.prospect_email) throw new HttpError(422, 'This quote has no email address to send to');
+
+  const { gaps } = gapsFor(quote, itemsOf(quote.id));
+  if (gaps.length) throw new HttpError(422, `This quote is not ready to send: ${gaps.join(', ')}`);
+
+  const driver = mailer();
+  if (!driver.configured) {
+    // Not a failure of this quote -- there is nothing to fail with. Left as
+    // its own state so it can be picked up the moment mail is configured.
+    markDelivery(quote.id, {
+      status: 'skipped',
+      error: 'No mail transport is configured, so nothing was sent. Send it yourself and mark it sent.',
+      attempts: quote.delivery_attempts,
+      nextAttemptAt: null,
+    });
+    throw new HttpError(503, 'No mail transport is configured. Set SMTP_HOST, or send it yourself and mark it sent.');
+  }
+
+  const proposal = proposalFor(quote.id);
+  const attempts = quote.delivery_attempts + 1;
+
+  try {
+    await driver.send(composeQuoteEmail(proposal));
+  } catch (err) {
+    const state = nextDeliveryState({ attempts, error: err, driver: driver.name });
+    markDelivery(quote.id, state);
+    // A retry that is already scheduled is not an error the caller has to
+    // handle, but a permanent refusal is something they must see now.
+    if (state.status === 'failed') throw new HttpError(502, state.error);
+    return detailFor(quote.id);
+  }
+
+  const state = nextDeliveryState({ attempts, driver: driver.name });
+  db.transaction(() => {
+    markDelivery(quote.id, state, { to: quote.prospect_email });
+    // Only now is it sent, and only for a driver that really sent it.
+    if (state.status === 'sent' && quote.status === 'draft') {
+      db.prepare(
+        `UPDATE quotes SET status = 'sent', sent_at = datetime('now'),
+                           created_by = CASE WHEN created_by = '' THEN ? ELSE created_by END
+          WHERE id = ?`,
+      ).run(by, quote.id);
+    }
+  })();
+
+  return detailFor(quote.id);
+}
+
+/**
+ * Retries the ones a mail server refused for a reason that might pass.
+ *
+ * Bounded per pass, and only picks what is due -- the same rule the fax
+ * delivery sweep follows, because it is the same policy.
+ */
+export async function sweepQuoteEmails({ limit = 25 } = {}) {
+  const due = db
+    .prepare(
+      `SELECT id FROM quotes
+        WHERE delivery_status = 'pending'
+          AND (delivery_next_attempt_at IS NULL OR delivery_next_attempt_at <= ?)
+        ORDER BY created_at LIMIT ?`,
+    )
+    .all(sqlTime(), limit);
+
+  const out = { due: due.length, sent: 0, failed: 0, retrying: 0 };
+  for (const row of due) {
+    try {
+      const after = await emailQuote(row.id);
+      if (after.delivery_status === 'sent' || after.delivery_status === 'filed') out.sent++;
+      else if (after.delivery_status === 'failed') out.failed++;
+      else out.retrying++;
+    } catch (err) {
+      // A permanent refusal throws, and is already written down.
+      if (err.status === 502) out.failed++;
+      else console.error(`[quotes] could not email quote ${row.id}: ${err.message}`);
+    }
+  }
+  return out;
 }
 
 /**
