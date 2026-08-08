@@ -241,6 +241,7 @@ export function Extensions() {
             columns={columns}
             rows={rows}
             rowKey={(e) => e.id}
+            paginate
             empty={search ? 'No extensions match that search' : 'No extensions yet -- add the first one'}
           />
         )}

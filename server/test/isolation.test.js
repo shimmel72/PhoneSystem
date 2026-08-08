@@ -3827,3 +3827,93 @@ describe('fax sending and the fax log', () => {
     assert.equal(res.status, 401);
   });
 });
+
+/**
+ * Paging, on the endpoints that do it server-side.
+ *
+ * The list screens all show ten rows and offer 10/25/50/100, and the count in
+ * the footer is only meaningful if the endpoint reports how many rows there
+ * are altogether. Counting what came back gives the size of the page -- which
+ * on a list of three thousand calls reads as "1-50 of 50".
+ */
+describe('paged lists', () => {
+  test('a page reports the size of the whole list, not of the page', async () => {
+    const first = await api('/cdrs?limit=10', { token: tokens.acme });
+    assert.equal(first.status, 200);
+    assert.equal(first.body.data.length, 10);
+    assert.ok(first.body.total > 10, `expected more calls than one page, got ${first.body.total}`);
+    assert.equal(first.body.limit, 10);
+    assert.equal(first.body.offset, 0);
+  });
+
+  test('each page is a different slice, and the count does not move', async () => {
+    const a = await api('/cdrs?limit=10&offset=0', { token: tokens.acme });
+    const b = await api('/cdrs?limit=10&offset=10', { token: tokens.acme });
+    assert.equal(a.body.total, b.body.total, 'the total is a property of the list, not of the page');
+    const overlap = a.body.data.filter((r) => b.body.data.some((o) => o.id === r.id));
+    assert.equal(overlap.length, 0, 'the second page repeated rows from the first');
+  });
+
+  test('a filter changes the count as well as the rows', async () => {
+    const all = await api('/cdrs?limit=10', { token: tokens.acme });
+    const inbound = await api('/cdrs?limit=10&direction=inbound', { token: tokens.acme });
+    assert.ok(inbound.body.total < all.body.total, 'a narrower filter has to report a smaller total');
+    assert.ok(inbound.body.data.every((c) => c.direction === 'inbound'));
+  });
+
+  test('every page size the screen offers is honoured', async () => {
+    for (const size of [10, 25, 50, 100]) {
+      const res = await api(`/cdrs?limit=${size}`, { token: tokens.acme });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.data.length, Math.min(size, res.body.total), `limit=${size}`);
+    }
+  });
+
+  test('the activity log pages, rather than only truncating', async () => {
+    // It used to take a limit and nothing else, so the screen could show the
+    // first hundred entries and no way to reach the hundred-and-first.
+    const first = await api('/system/audit?limit=5', { token: tokens.acme });
+    assert.equal(first.status, 200);
+    assert.ok(typeof first.body.total === 'number', 'no total means no page numbers');
+
+    const second = await api('/system/audit?limit=5&offset=5', { token: tokens.acme });
+    assert.equal(second.body.total, first.body.total);
+    const repeated = second.body.data.filter((r) => first.body.data.some((o) => o.id === r.id));
+    assert.equal(repeated.length, 0);
+  });
+
+  test('voicemail reports how many messages there are', async () => {
+    const res = await api('/voicemail?limit=2', { token: tokens.acme });
+    assert.equal(res.status, 200);
+    assert.ok(typeof res.body.total === 'number');
+    assert.ok(res.body.total >= res.body.data.length);
+  });
+
+  test('a search still counts what matched, across the join', async () => {
+    // The voicemail filter reaches into the mailbox, so the count has to carry
+    // the same joins -- otherwise searching is exactly when it breaks.
+    const res = await api('/voicemail?limit=5&q=555', { token: tokens.acme });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.ok(typeof res.body.total === 'number');
+  });
+
+  test('the fax log pages, and says what is in flight across all of it', async () => {
+    const res = await api('/resources/fax-messages?limit=2', { token: tokens.acme });
+    assert.equal(res.status, 200);
+    assert.ok(res.body.data.messages.length <= 2);
+    assert.ok(res.body.data.total >= res.body.data.messages.length);
+    // Counted over the whole list rather than the page: the screen stops
+    // polling when this is zero, and a page of settled faxes would freeze a
+    // list that still had one moving.
+    assert.ok(typeof res.body.data.in_flight === 'number');
+  });
+
+  test('paging cannot be used to read another account', async () => {
+    const mine = await api('/cdrs?limit=100', { token: tokens.acme });
+    assert.ok(mine.body.data.every((c) => c.tenant_id === mine.body.data[0].tenant_id));
+    // A wide page from a customer is still their own rows and their own count.
+    const theirs = await api('/cdrs?limit=1000', { token: tokens.beacon });
+    const overlap = theirs.body.data.filter((c) => mine.body.data.some((m) => m.id === c.id));
+    assert.equal(overlap.length, 0);
+  });
+});

@@ -104,6 +104,7 @@ export function Billing() {
             rows={invoices}
             rowKey={(i: any) => i.id}
             dense
+            paginate
             empty="No invoices yet"
             columns={[
               { key: 'num', header: 'Invoice', render: (i: any) => <span className="tnum font-medium">{i.number}</span> },

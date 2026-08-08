@@ -227,6 +227,7 @@ export function Numbers() {
             columns={columns}
             rows={dids}
             rowKey={(d) => d.id}
+            paginate
             empty={filter === 'spare' ? 'No spare numbers -- add some to inventory' : 'No numbers yet'}
           />
         )}

@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api, qs } from '../lib/api';
+import { api, apiPage, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
 import { dateTime, duration, money, number, percent, phone } from '../lib/format';
 import { LineChart, StatTile } from '../components/charts';
+import { usePaging } from '../lib/hooks';
 import {
   Badge, Button, Card, CardHeader, DataTable, Field, Input, LoadingBlock, PageHeader, Select, statusTone,
 } from '../components/ui';
@@ -15,7 +16,6 @@ export function CallHistory() {
   const { isCustomer, isSuper } = useAuth();
   const { tenantId, switchable } = useTenant();
   const [filters, setFilters] = useState({ q: '', direction: '', disposition: '', from: '', to: '' });
-  const [page, setPage] = useState(0);
   const [scopeAll, setScopeAll] = useState(false);
 
   // Admins default to the selected customer, with an "everything" escape hatch.
@@ -30,17 +30,21 @@ export function CallHistory() {
     queryKey: ['cdr-series', query],
     queryFn: () => api<any[]>(`/cdrs/timeseries${qs({ ...query, days: 30 })}`),
   });
+  // Reset to the first page whenever the filters change: asking for rows
+  // 300-350 of a result that now has four is a blank screen on a list that
+  // plainly has matches.
+  const paging = usePaging(query);
   const { data, isLoading } = useQuery({
-    queryKey: ['cdrs', query, page],
-    queryFn: () => api<any>(`/cdrs${qs({ ...query, limit: 50, offset: page * 50 })}`).then((d) => d),
+    queryKey: ['cdrs', query, paging.offset, paging.limit],
+    queryFn: () => apiPage<any>(`/cdrs${qs({ ...query, limit: paging.limit, offset: paging.offset })}`),
   });
   const { data: top = [] } = useQuery({
     queryKey: ['cdr-top', query],
     queryFn: () => api<any[]>(`/cdrs/top-extensions${qs(query)}`),
   });
 
-  const rows = (data as any)?.data ?? data ?? [];
-  const total = (data as any)?.total ?? rows.length;
+  const rows = data?.data ?? [];
+  const total = data?.total ?? 0;
 
   return (
     <>
@@ -85,10 +89,7 @@ export function CallHistory() {
           <Field label="Search number">
             <Input
               value={filters.q}
-              onChange={(e) => {
-                setFilters((f) => ({ ...f, q: e.target.value }));
-                setPage(0);
-              }}
+              onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
               placeholder="1001 or 216555"
             />
           </Field>
@@ -143,22 +144,9 @@ export function CallHistory() {
                 render: (c: any) => <span className="tnum">{c.cost_cents ? money(c.cost_cents) : '--'}</span>,
               },
             ]}
+            paginate={{ ...paging, total }}
           />
         )}
-
-        <div className="flex items-center justify-between border-t border-slate-200 px-4 py-3 text-xs text-slate-500 dark:border-neutral-800 dark:text-neutral-400">
-          <span className="tnum">
-            {total ? `${page * 50 + 1}-${Math.min((page + 1) * 50, total)} of ${number(total)}` : 'No results'}
-          </span>
-          <div className="flex gap-2">
-            <Button size="sm" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>
-              Previous
-            </Button>
-            <Button size="sm" disabled={(page + 1) * 50 >= total} onClick={() => setPage((p) => p + 1)}>
-              Next
-            </Button>
-          </div>
-        </div>
       </Card>
 
       <Card>

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { api, qs } from '../lib/api';
+import { api, apiPage, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
-import { del, fieldErrors, post, put, useAction } from '../lib/hooks';
+import { del, fieldErrors, post, put, useAction, usePaging } from '../lib/hooks';
 import { dateTime, duration, number, phone, relative } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
@@ -79,11 +79,13 @@ export function Voicemail() {
   const isPlainUser = user?.role === 'customer_user';
   const query = { ...params, ...filters };
 
-  const { data: messages = [], isLoading } = useQuery({
-    queryKey: ['voicemail', query],
-    queryFn: () => api<Message[]>(`/voicemail${qs({ ...query, limit: 100 })}`),
+  const paging = usePaging(query);
+  const { data: listed, isLoading } = useQuery({
+    queryKey: ['voicemail', query, paging.offset, paging.limit],
+    queryFn: () => apiPage<Message>(`/voicemail${qs({ ...query, limit: paging.limit, offset: paging.offset })}`),
     enabled: ready,
   });
+  const messages = listed?.data ?? [];
   const { data: summary } = useQuery({
     queryKey: ['voicemail-summary', query],
     queryFn: () => api<any>(`/voicemail/summary${qs(query)}`),
@@ -257,6 +259,7 @@ export function Voicemail() {
             rows={messages}
             rowKey={(m) => m.id}
             empty={filters.unheard ? 'No new messages' : 'No voicemail'}
+            paginate={{ ...paging, total: listed?.total ?? 0 }}
           />
         )}
       </Card>
@@ -283,6 +286,7 @@ export function Voicemail() {
             rows={showAllBoxes ? boxes : withMessages}
             rowKey={(b) => b.id}
             dense
+            paginate
             empty="No mailbox on this account has any messages"
             columns={[
               {

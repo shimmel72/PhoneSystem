@@ -186,7 +186,7 @@ export function Queues() {
             }
           />
         ) : (
-          <DataTable columns={columns} rows={queues} rowKey={(q) => q.id} />
+          <DataTable columns={columns} rows={queues} rowKey={(q) => q.id} paginate />
         )}
       </Card>
 
@@ -815,6 +815,7 @@ function PerformanceTab({ id }: { id: number }) {
           rows={stats.agents}
           rowKey={(a: any, i) => `${a.extension_id}-${i}`}
           dense
+          paginate
           empty="Nothing answered in this period"
           columns={[
             {

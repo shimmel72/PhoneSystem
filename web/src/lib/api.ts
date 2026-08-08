@@ -14,7 +14,7 @@ export class ApiError extends Error {
   }
 }
 
-type Options = { method?: string; body?: unknown; raw?: boolean };
+type Options = { method?: string; body?: unknown; raw?: boolean; envelope?: boolean };
 
 /**
  * Single entry point for the API. Attaches the bearer token, unwraps the
@@ -22,7 +22,7 @@ type Options = { method?: string; body?: unknown; raw?: boolean };
  * show field-level messages.
  */
 export async function api<T = any>(path: string, options: Options = {}): Promise<T> {
-  const { method = 'GET', body, raw } = options;
+  const { method = 'GET', body, raw, envelope } = options;
   const token = getToken();
 
   const res = await fetch(`/api${path}`, {
@@ -49,7 +49,32 @@ export async function api<T = any>(path: string, options: Options = {}): Promise
   if (!res.ok) {
     throw new ApiError(res.status, payload.error || `Request failed (${res.status})`, payload.details);
   }
+  if (envelope) return payload as T;
   return (payload.data !== undefined ? payload.data : payload) as T;
+}
+
+/**
+ * A list endpoint that pages, keeping the envelope instead of unwrapping it.
+ *
+ * api() returns `payload.data`, which is right for almost everything and
+ * silently loses `total` for the handful of endpoints that report one. Asking
+ * for the rows and then counting them gives the size of the page -- so the
+ * footer says "1-50 of 50" on a list of nine thousand, which is worse than
+ * saying nothing.
+ */
+export async function apiPage<T = any>(
+  path: string,
+): Promise<{ data: T[]; total: number; limit: number; offset: number }> {
+  const payload = await api<any>(path, { envelope: true });
+  const rows: T[] = Array.isArray(payload) ? payload : (payload?.data ?? []);
+  return {
+    data: rows,
+    // An endpoint that does not report one is not paging on the server, so
+    // what came back is all there is.
+    total: typeof payload?.total === 'number' ? payload.total : rows.length,
+    limit: payload?.limit ?? rows.length,
+    offset: payload?.offset ?? 0,
+  };
 }
 
 /** Builds `?a=1&b=2`, skipping empty values. */

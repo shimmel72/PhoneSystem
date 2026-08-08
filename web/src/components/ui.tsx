@@ -205,8 +205,25 @@ export type Column<T> = {
   className?: string;
 };
 
+export const PAGE_SIZES = [10, 25, 50, 100];
+export const DEFAULT_PAGE_SIZE = 10;
+
+/**
+ * Server-side paging state for a table whose rows are fetched a page at a
+ * time. Client-side paging needs none of this -- `paginate` on its own is
+ * enough, and DataTable keeps the state itself.
+ */
+export type Paging = {
+  page: number;
+  pageSize: number;
+  /** Rows on the server, not rows in hand -- the count the footer reports. */
+  total: number;
+  setPage: (page: number) => void;
+  setPageSize: (size: number) => void;
+};
+
 export function DataTable<T>({
-  columns, rows, empty = 'Nothing here yet', rowKey, onRowClick, dense,
+  columns, rows, empty = 'Nothing here yet', rowKey, onRowClick, dense, paginate,
 }: {
   columns: Column<T>[];
   rows: T[];
@@ -214,13 +231,62 @@ export function DataTable<T>({
   rowKey: (row: T, i: number) => string | number;
   onRowClick?: (row: T) => void;
   dense?: boolean;
+  /**
+   * `true` pages the rows it was given. A Paging object means the caller
+   * fetches one page at a time and owns the state; the rows passed in are
+   * already the page, and `total` says how many there are altogether.
+   */
+  paginate?: boolean | Paging;
 }) {
-  if (!rows.length) {
+  // Client-side state, unused when the caller owns it. Declared either way,
+  // because hooks cannot be conditional.
+  const [ownSize, setOwnSize] = useState(DEFAULT_PAGE_SIZE);
+  const [ownPage, setOwnPage] = useState(0);
+
+  const server = typeof paginate === 'object' ? paginate : null;
+  const client = paginate === true;
+
+  const pageSize = server ? server.pageSize : client ? ownSize : rows.length;
+  const total = server ? server.total : rows.length;
+  const pageCount = Math.max(1, Math.ceil(total / (pageSize || 1)));
+  // A filter that shrinks the results can leave the page number past the end.
+  // Clamping shows the last page rather than an empty table with no hint that
+  // the rows are elsewhere.
+  const page = server ? server.page : client ? Math.min(ownPage, pageCount - 1) : 0;
+
+  const shown = client ? rows.slice(page * pageSize, page * pageSize + pageSize) : rows;
+
+  const footer = paginate ? (
+    <TableFooter
+      page={page}
+      pageSize={pageSize}
+      total={total}
+      setPage={server ? server.setPage : setOwnPage}
+      setPageSize={(n) => {
+        if (server) server.setPageSize(n);
+        else {
+          setOwnSize(n);
+          // Holding the page number while the page grows scrolls somebody past
+          // what they were reading; the first row is the one they can find again.
+          setOwnPage(0);
+        }
+      }}
+    />
+  ) : null;
+
+  if (!shown.length) {
     return (
-      <div className="px-5 py-12 text-center text-sm text-slate-500 dark:text-neutral-400">{empty}</div>
+      <>
+        <div className="px-5 py-12 text-center text-sm text-slate-500 dark:text-neutral-400">{empty}</div>
+        {/* Only when there is something to page back to. An empty list needs
+            no controls; a page past the end of a filtered one needs the way
+            back, or the rows are unreachable. */}
+        {total > 0 ? footer : null}
+      </>
     );
   }
   return (
+    <>
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
         <thead>
@@ -240,7 +306,7 @@ export function DataTable<T>({
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100 dark:divide-neutral-800">
-          {rows.map((row, i) => (
+          {shown.map((row, i) => (
             <tr
               key={rowKey(row, i)}
               onClick={onRowClick ? () => onRowClick(row) : undefined}
@@ -267,6 +333,61 @@ export function DataTable<T>({
           ))}
         </tbody>
       </table>
+    </div>
+    {footer}
+    </>
+  );
+}
+
+/**
+ * How many rows are in view, which page of them, and how to move.
+ *
+ * The count is spelled out ("11-20 of 214") rather than shown as a page
+ * number alone: on a filtered list the useful question is how much matched,
+ * and a bare "page 2" answers neither half of it.
+ */
+function TableFooter({
+  page, pageSize, total, setPage, setPageSize,
+}: Paging & { page: number; pageSize: number; total: number }) {
+  const pageCount = Math.max(1, Math.ceil(total / (pageSize || 1)));
+  const first = total === 0 ? 0 : page * pageSize + 1;
+  const last = Math.min((page + 1) * pageSize, total);
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 dark:border-neutral-800">
+      <label className="flex items-center gap-2 text-xs text-slate-500 dark:text-neutral-400">
+        Rows
+        <Select
+          value={pageSize}
+          onChange={(e) => setPageSize(Number(e.target.value))}
+          className="w-auto py-1 text-xs"
+          aria-label="Rows per page"
+        >
+          {/* A size somebody arrived with -- a saved link, an older default --
+              stays selectable rather than silently snapping to another. */}
+          {(PAGE_SIZES.includes(pageSize) ? PAGE_SIZES : [...PAGE_SIZES, pageSize].sort((a, b) => a - b)).map(
+            (n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ),
+          )}
+        </Select>
+      </label>
+
+      <div className="flex items-center gap-3">
+        <span className="tnum text-xs text-slate-500 dark:text-neutral-400">
+          {total ? `${first}–${last} of ${total.toLocaleString()}` : 'Nothing to show'}
+        </span>
+        <div className="flex gap-1">
+          <Button size="sm" disabled={page === 0} onClick={() => setPage(page - 1)}>
+            Previous
+          </Button>
+          <Button size="sm" disabled={page + 1 >= pageCount} onClick={() => setPage(page + 1)}>
+            Next
+          </Button>
+        </div>
+      </div>
     </div>
   );
 }

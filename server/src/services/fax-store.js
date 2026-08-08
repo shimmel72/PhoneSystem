@@ -585,8 +585,16 @@ export function listMessages(tenantId, { direction, faxLineId, limit = 100, offs
     // What somebody is actually waiting on, which is the reason to look --
     // and a fax waiting to be emailed on counts, because that is the half
     // the person expecting it is actually waiting for.
-    in_flight: rows.filter(
-      (m) => m.status === 'queued' || m.status === 'sending' || m.delivery_status === 'pending',
-    ).length,
+    //
+    // Counted over everything that matched, not over the page: the screen
+    // stops polling when this is zero, and a second page of settled faxes
+    // would freeze the first page while it still had faxes moving on it.
+    in_flight: db
+      .prepare(
+        `SELECT count(*) AS n FROM fax_messages m
+          WHERE ${where.join(' AND ')}
+            AND (m.status IN ('queued','sending') OR m.delivery_status = 'pending')`,
+      )
+      .get(...params).n,
   };
 }

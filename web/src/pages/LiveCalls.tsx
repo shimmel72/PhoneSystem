@@ -96,6 +96,7 @@ export function LiveCalls() {
             rows={channels}
             rowKey={(c) => c.uniqueid}
             dense
+            paginate
             empty="The switch is quiet -- no calls in progress"
             columns={[
               ...(isSuper
@@ -180,6 +181,7 @@ export function LiveCalls() {
           rows={registrations}
           rowKey={(r) => r.endpoint}
           dense
+          paginate
           empty="No endpoints provisioned"
           columns={[
             { key: 'ext', header: 'Extension', render: (r: any) => <span className="tnum font-medium">{r.extension}</span> },

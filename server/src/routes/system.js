@@ -306,13 +306,18 @@ router.get(
       params.push(Number(req.query.tenantId));
     }
     const limit = Math.min(Number(req.query.limit) || 100, 500);
+    const offset = Number(req.query.offset) || 0;
     const rows = db
       .prepare(
         `SELECT a.*, t.name AS tenant_name FROM audit_log a
            LEFT JOIN tenants t ON t.id = a.tenant_id
-          WHERE ${where} ORDER BY a.id DESC LIMIT ?`,
+          WHERE ${where} ORDER BY a.id DESC LIMIT ? OFFSET ?`,
       )
-      .all(...params, limit);
-    res.json({ data: rows });
+      .all(...params, limit, offset);
+    // The count is what makes a page number mean anything. Without it the
+    // screen could only report the rows it happened to be handed, which on a
+    // truncated query is a smaller number than the truth.
+    const total = db.prepare(`SELECT count(*) AS n FROM audit_log a WHERE ${where}`).get(...params).n;
+    res.json({ data: rows, total, limit, offset });
   }),
 );

@@ -236,6 +236,7 @@ export function Porting() {
             columns={columns}
             rows={orders}
             rowKey={(o) => o.id}
+            paginate
             empty="No port requests yet — start one to bring numbers over from another carrier"
           />
         )}
@@ -251,6 +252,7 @@ export function Porting() {
             rows={portOuts}
             rowKey={(p: PortOut) => p.id}
             dense
+            paginate
             empty="Nothing on its way out"
             columns={[
               {

@@ -156,7 +156,7 @@ export function Customers() {
         {isLoading ? (
           <LoadingBlock />
         ) : (
-          <DataTable columns={columns} rows={rows} rowKey={(t) => t.id} empty="No customer accounts yet" />
+          <DataTable columns={columns} rows={rows} rowKey={(t) => t.id} empty="No customer accounts yet" paginate />
         )}
       </Card>
 

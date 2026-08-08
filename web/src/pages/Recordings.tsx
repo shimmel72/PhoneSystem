@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api, getToken, qs } from '../lib/api';
+import { api, apiPage, getToken, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
-import { del, post, put, useAction } from '../lib/hooks';
+import { del, post, put, useAction, usePaging } from '../lib/hooks';
 import { dateTime, duration, number, phone } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
@@ -107,18 +107,21 @@ export function Recordings() {
   const [filters, setFilters] = useState({
     q: '', direction: '', status: '', from: '', to: '', userId: '',
   });
-  const [page, setPage] = useState(0);
   const [playing, setPlaying] = useState<Recording | null>(null);
   const [showSettings, setShowSettings] = useState(false);
 
   const isPlainUser = user?.role === 'customer_user';
   const query = { ...params, ...filters };
 
-  const { data: rows = [], isLoading } = useQuery({
-    queryKey: ['recordings', query, page],
-    queryFn: () => api<Recording[]>(`/recordings${qs({ ...query, limit: 25, offset: page * 25 })}`),
+  // Back to the first page whenever the filters change, or narrowing one
+  // while deep in the list asks for rows that no longer exist.
+  const paging = usePaging(query);
+  const { data: listed, isLoading } = useQuery({
+    queryKey: ['recordings', query, paging.offset, paging.limit],
+    queryFn: () => apiPage<Recording>(`/recordings${qs({ ...query, limit: paging.limit, offset: paging.offset })}`),
     enabled: ready,
   });
+  const rows = listed?.data ?? [];
   const { data: summary } = useQuery({
     queryKey: ['recordings-summary', query],
     queryFn: () => api<any>(`/recordings/summary${qs(query)}`),
@@ -141,7 +144,9 @@ export function Recordings() {
   // api() unwraps the { data } envelope, so the list's own `total` does not
   // survive the call. The summary runs the same filter, so its count is the
   // filtered total -- which is what the pager needs.
-  const total: number = summary?.recordings ?? rows.length;
+  // From the list rather than the summary: the two count different things
+  // once a filter is on, and the footer has to match what it is paging.
+  const total: number = listed?.total ?? 0;
 
   const columns: Column<Recording>[] = [
     {
@@ -360,10 +365,7 @@ export function Recordings() {
           <Field label="Search number">
             <Input
               value={filters.q}
-              onChange={(e) => {
-                setFilters((f) => ({ ...f, q: e.target.value }));
-                setPage(0);
-              }}
+              onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
               placeholder="1001 or 216555"
             />
           </Field>
@@ -371,10 +373,7 @@ export function Recordings() {
             <Field label="User">
               <Select
                 value={filters.userId}
-                onChange={(e) => {
-                  setFilters((f) => ({ ...f, userId: e.target.value }));
-                  setPage(0);
-                }}
+                onChange={(e) => setFilters((f) => ({ ...f, userId: e.target.value }))}
               >
                 <option value="">Everyone</option>
                 {people.map((p) => (
@@ -425,22 +424,9 @@ export function Recordings() {
                 ? 'Nothing recorded — this account is not recording calls'
                 : 'No recordings match these filters'
             }
+            paginate={{ ...paging, total }}
           />
         )}
-
-        <div className="flex items-center justify-between border-t border-slate-200 px-4 py-3 text-xs text-slate-500 dark:border-neutral-800 dark:text-neutral-400">
-          <span className="tnum">
-            {total ? `${page * 25 + 1}-${Math.min((page + 1) * 25, total)} of ${number(total)}` : 'No results'}
-          </span>
-          <div className="flex gap-2">
-            <Button size="sm" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>
-              Previous
-            </Button>
-            <Button size="sm" disabled={(page + 1) * 25 >= total} onClick={() => setPage((p) => p + 1)}>
-              Next
-            </Button>
-          </div>
-        </div>
       </Card>
 
       <p className="mt-4 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">

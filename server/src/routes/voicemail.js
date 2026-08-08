@@ -197,8 +197,26 @@ router.get(
       )
       .all(...params, limit, offset);
 
+    // The same joins as the query above, because the filter reaches into the
+    // mailbox: a count over messages alone would fail the moment somebody
+    // searched, which is exactly when the number matters.
+    const total = db
+      .prepare(
+        `SELECT count(*) AS n
+           FROM voicemail_messages m
+           JOIN voicemail_boxes b ON b.id = m.box_id
+           JOIN tenants t         ON t.id = m.tenant_id
+           LEFT JOIN extensions e ON e.id = b.extension_id
+           LEFT JOIN users u      ON u.id = e.user_id
+          WHERE ${where}`,
+      )
+      .get(...params).n;
+
     const settingsCache = new Map();
     res.json({
+      total,
+      limit,
+      offset,
       data: rows.map((m) => {
         if (!settingsCache.has(m.tenant_id)) {
           settingsCache.set(m.tenant_id, recordingSettingsFor(m.tenant_id));

@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api, qs } from '../lib/api';
+import { api, apiPage, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenantParam } from '../lib/tenant';
-import { del, patch, post, useAction } from '../lib/hooks';
+import { del, patch, post, useAction, usePaging } from '../lib/hooks';
 import { dateTime, phone } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
@@ -224,7 +224,7 @@ export function Resources() {
             }
           />
         ) : (
-          <DataTable columns={columns} rows={rows} rowKey={(r) => r.ref} />
+          <DataTable columns={columns} rows={rows} rowKey={(r) => r.ref} paginate />
         )}
       </Card>
 
@@ -527,11 +527,12 @@ function FaxLog({ params, canEdit, lines }: { params: any; canEdit: boolean; lin
   const [direction, setDirection] = useState('');
 
   const query = { ...params, ...(direction ? { direction } : {}) };
-  const key = ['fax-messages', query];
+  const paging = usePaging(query);
+  const key = ['fax-messages', query, paging.offset, paging.limit];
   const { data } = useQuery({
     queryKey: key,
     queryFn: () => api<{ messages: FaxMessage[]; total: number; in_flight: number }>(
-      `/resources/fax-messages${qs(query as any)}`,
+      `/resources/fax-messages${qs({ ...query, limit: paging.limit, offset: paging.offset } as any)}`,
     ),
     // Only while something is actually moving. Polling a log that cannot
     // change is a request every few seconds for no reason.
@@ -639,6 +640,7 @@ function FaxLog({ params, canEdit, lines }: { params: any; canEdit: boolean; lin
                 ),
               },
             ]}
+            paginate={{ ...paging, total: data?.total ?? 0 }}
           />
         )}
       </Card>

@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { apiPage } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { usePaging } from '../lib/hooks';
 import { dateTime } from '../lib/format';
 import { Badge, Card, DataTable, LoadingBlock, PageHeader } from '../components/ui';
 
@@ -14,10 +15,12 @@ const TONE = (action: string) =>
 /** Who changed what, scoped the same way as everything else. */
 export function AuditLog() {
   const { isCustomer } = useAuth();
-  const { data: entries = [], isLoading } = useQuery({
-    queryKey: ['audit'],
-    queryFn: () => api<any[]>('/system/audit?limit=200'),
+  const paging = usePaging();
+  const { data, isLoading } = useQuery({
+    queryKey: ['audit', paging.offset, paging.limit],
+    queryFn: () => apiPage<any>(`/system/audit?limit=${paging.limit}&offset=${paging.offset}`),
   });
+  const entries = data?.data ?? [];
 
   return (
     <>
@@ -34,6 +37,7 @@ export function AuditLog() {
             rowKey={(e) => e.id}
             dense
             empty="Nothing recorded yet"
+            paginate={{ ...paging, total: data?.total ?? 0 }}
             columns={[
               { key: 'when', header: 'When', render: (e) => <span className="text-xs whitespace-nowrap">{dateTime(e.created_at)}</span> },
               {

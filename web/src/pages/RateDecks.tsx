@@ -110,6 +110,7 @@ export function RateDecks() {
                 rows={rates}
                 rowKey={(r) => r.id}
                 dense
+                paginate
                 empty="No rates in this deck"
                 columns={[
                   { key: 'prefix', header: 'Prefix', render: (r) => <span className="tnum font-medium">{r.prefix}</span> },

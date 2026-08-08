@@ -128,6 +128,37 @@ server/  Node 24 + Express + SQLite (better-sqlite3), JWT auth, zod validation
 No build step on the server, no ORM, no external services. The API serves the
 built SPA, so production is one process and one file on disk.
 
+### Lists and paging
+
+Every list that grows with use shows **10 rows**, with **10 / 25 / 50 / 100**
+on the footer of the table. It lives in `DataTable` rather than in each page,
+so a list cannot be added without it and the control cannot drift between
+screens.
+
+Two modes, and which one a table uses depends on where the rows come from:
+
+- **Client-side** (`paginate`) for lists the API returns whole — extensions,
+  devices, numbers, users, resellers, customers, resources, routing, queues,
+  trunks, registrations, live channels, rate decks, port orders.
+- **Server-side** (`paginate={{ ...paging, total }}`) for lists that are
+  fetched a page at a time — call history, recordings, voicemail, the activity
+  log and the fax log. `usePaging()` holds the state and takes what the query
+  depends on, because **narrowing a filter while on page seven** asks for rows
+  that no longer exist and blanks a list that plainly has matches.
+
+Deliberately not paged: the dashboard's "top five" and "recent ten" panels, and
+the payment-methods table. Those are summaries with a fixed size, and a footer
+under three rows is furniture.
+
+**The count in the footer is the whole list, not the page.** That needs the
+endpoint to report a `total` alongside the rows, and needs the client to keep
+it: `api()` unwraps the `{ data }` envelope, which quietly dropped `total`, so
+the call-history footer counted the rows it held and said "1–50 of 50" on a
+list of three thousand. `apiPage()` keeps the envelope. `/system/audit` gained
+`offset` and `total` at the same time — it took a limit and nothing else, so
+the screen could show the first hundred entries with no way to reach the
+hundred-and-first.
+
 ### Tenancy model
 
 ```
@@ -944,7 +975,7 @@ creates a dynamic emergency address and endpoint then deletes both, and
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do.
 
-251 tests run against the real HTTP surface with a throwaway database. They
+260 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -1009,6 +1040,10 @@ call queues (the switch is given a queue to join at all, a queue that gives up
 sends the caller somewhere, agents keep their tier and paused state, an agent
 can pause themselves and nobody else, settings that quietly do nothing are
 flagged, and the service level counts the callers who gave up),
+paged lists (a page reports the size of the whole list rather than of the
+page, each page is a different slice, a filter moves the count as well as the
+rows, every size the screen offers is honoured, and a wide page is still only
+one account's rows),
 the shared numbering space, idempotent invoicing, double payment, and the
 generated Asterisk config.
 
