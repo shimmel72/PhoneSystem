@@ -106,6 +106,12 @@ const ADDED_COLUMNS = [
   ['dids', 'cnam_registered_at', 'TEXT'],
   // The number an account presents when the line placing the call has none.
   ['tenants', 'default_outbound_cid', "TEXT NOT NULL DEFAULT ''"],
+  // What a line is for. Everything that exists today is a user line -- that
+  // was the only kind there was -- so the default backfills correctly and
+  // nothing changes behaviour.
+  ['extensions', 'kind', "TEXT NOT NULL DEFAULT 'user'"],
+  // How fax travels on an ATA. Empty on everything that carries speech.
+  ['devices', 'fax_mode', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**

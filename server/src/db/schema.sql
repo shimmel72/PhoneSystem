@@ -136,6 +136,18 @@ CREATE TABLE IF NOT EXISTS extensions (
   user_id            INTEGER REFERENCES users(id) ON DELETE SET NULL,
   number             TEXT    NOT NULL,
   display_name       TEXT    NOT NULL,
+  -- What this line is for, which is not something the system can infer.
+  --
+  --   user    -- a person, with handsets that ring
+  --   virtual -- deliberately has no device: a forward-only number, a
+  --              voicemail-only line, a hunt target
+  --   fax     -- carries fax, not speech
+  --
+  -- The distinction that matters is `virtual` versus a user line nobody has
+  -- provisioned yet. Both have no device; only one of them is a gap. Without
+  -- this the readiness screens cannot tell them apart, and every empty line
+  -- looks like an unfinished setup.
+  kind               TEXT    NOT NULL DEFAULT 'user',
   email              TEXT    NOT NULL DEFAULT '',
   -- SIP credentials are not here: they belong to the devices that register
   -- as this extension. See the devices table.
@@ -183,7 +195,16 @@ CREATE TABLE IF NOT EXISTS devices (
   user_id        INTEGER REFERENCES users(id) ON DELETE SET NULL,
   extension_id   INTEGER REFERENCES extensions(id) ON DELETE SET NULL,
   label          TEXT    NOT NULL DEFAULT '',      -- "Dana's desk phone"
-  kind           TEXT    NOT NULL DEFAULT 'desk_phone', -- desk_phone|softphone|mobile|ata|conference
+  kind           TEXT    NOT NULL DEFAULT 'desk_phone', -- desk_phone|softphone|mobile|ata|fax_ata|conference
+  -- How fax travels on this device, for an ATA with a fax machine on it.
+  -- Empty for anything that carries speech.
+  --
+  --   t38         -- fax is demodulated and carried as T.38 packets. What a
+  --                  carrier wants, and what survives a lossy path.
+  --   passthrough -- the fax tones ride inside the audio as G.711. Works
+  --                  only on a clean path with no transcoding, and fails in
+  --                  a way that looks like a broken fax machine.
+  fax_mode       TEXT    NOT NULL DEFAULT '',
   vendor         TEXT    NOT NULL DEFAULT '',
   model          TEXT    NOT NULL DEFAULT '',
   mac_address    TEXT    NOT NULL DEFAULT '',      -- for zero-touch provisioning
@@ -843,6 +864,49 @@ CREATE TABLE IF NOT EXISTS recordings (
   -- after a restart updates rather than duplicating.
   UNIQUE (tenant_id, path)
 );
+-- ---------------------------------------------------------------- fax lines
+--
+-- A fax number, with or without a fax machine behind it.
+--
+-- Two shapes, and they are genuinely different things rather than a setting:
+--
+--   ata -- a fax machine plugged into an analogue adapter. Real paper comes
+--          out. The device carries it, so this row is mostly the fax
+--          settings the ATA needs; see devices.fax_mode.
+--
+--   web -- no hardware at all. The switch answers, receives the fax itself
+--          (ReceiveFax) and emails the result. Most "we still have a fax
+--          number" requirements are satisfied by this, and it is the one
+--          people actually want once they learn it exists.
+--
+-- Kept out of extensions because a fax line need not be dialable internally:
+-- plenty are reached only from the outside, by DID, and inventing an
+-- extension number for them would put a number in the dialplan that exists
+-- solely to satisfy a foreign key.
+CREATE TABLE IF NOT EXISTS fax_lines (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  -- Reachable internally, when somebody wanted that. Usually NULL.
+  extension_id  INTEGER REFERENCES extensions(id) ON DELETE SET NULL,
+  -- The number the outside world sends to. A fax line with no number can be
+  -- configured and cannot receive anything, which the readiness check says.
+  did_id        INTEGER REFERENCES dids(id) ON DELETE SET NULL,
+  name          TEXT    NOT NULL DEFAULT '',
+  mode          TEXT    NOT NULL DEFAULT 'web',   -- web | ata
+  -- Where a received fax is delivered. Required for a web fax -- without it
+  -- the switch answers, spends a minute receiving, and has nowhere to put
+  -- the result.
+  deliver_to    TEXT    NOT NULL DEFAULT '',
+  -- Printed across the top of every page sent, which the FCC requires on a
+  -- fax sent for a commercial purpose (47 CFR 64.1200(a)(4)(iii)): who sent
+  -- it, and a number to reach them on.
+  header        TEXT    NOT NULL DEFAULT '',
+  status        TEXT    NOT NULL DEFAULT 'active',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_fax_tenant ON fax_lines(tenant_id);
+
 CREATE INDEX IF NOT EXISTS idx_rec_tenant_date ON recordings(tenant_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_rec_expires     ON recordings(expires_at);
 CREATE INDEX IF NOT EXISTS idx_rec_user        ON recordings(user_id);

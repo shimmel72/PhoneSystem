@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { db } from '../db/index.js';
 import { AmiClient } from './ami.js';
 import { rateCall, defaultDeckFor } from './rating.js';
@@ -1149,6 +1150,69 @@ function didVoicemail(tenant, did) {
 }
 
 /**
+ * A DID that answers into a fax line.
+ *
+ * Two shapes behind it, and they need opposite things from the dialplan:
+ *
+ *   ata -- there is a fax machine on an adapter. The switch gets out of the
+ *          way and passes the call to the device. T.38 negotiation happens
+ *          between the endpoints; all this has to do is not transcode.
+ *
+ *   web -- there is no hardware, so the switch is the fax machine.
+ *          ReceiveFax answers, spends a minute demodulating, and drops a TIFF
+ *          where the portal can pick it up and email it.
+ *
+ * Answering is not optional for the web case: a fax sender waits for CED and
+ * gives up without it, so a fax line that rings is a fax line that never
+ * receives anything.
+ */
+function didFax(tenant, did) {
+  const line = db
+    .prepare(`SELECT * FROM fax_lines WHERE id = ? AND tenant_id = ? AND status = 'active'`)
+    .get(did.destination_id, tenant.id);
+  if (!line) return ` same => n,NoOp(WARNING ${did.e164} points at a fax line that no longer exists)`;
+
+  if (line.mode === 'ata') {
+    const ext = line.extension_id
+      ? db.prepare('SELECT number FROM extensions WHERE id = ?').get(line.extension_id)
+      : null;
+    if (!ext) return ` same => n,NoOp(WARNING fax line ${sanitize(line.name)} has no extension to ring)`;
+    // Straight to the line, and deliberately no Answer() first: answering
+    // here would put the switch in the middle of a T.38 negotiation it has no
+    // part in.
+    return ` same => n,Goto(tenant-${tenant.id},${ext.number},1)`;
+  }
+
+  if (!line.deliver_to) {
+    // Receiving a fax and having nowhere to put it wastes a minute of the
+    // sender's time and produces nothing, which is worse than not answering.
+    return ` same => n,NoOp(WARNING fax line ${sanitize(line.name)} has nowhere to deliver -- not answering)\n same => n,Hangup()`;
+  }
+
+  const dir = `${faxRoot()}/tenant-${tenant.id}`;
+  const file = `${dir}/\${STRFTIME(\${EPOCH},UTC,%Y-%m-%dT%H-%M-%S)}_${line.id}_\${FILTER(A-Za-z0-9_-,\${UNIQUEID}):-12}.tif`;
+  return [
+    ' same => n,Answer()',
+    // Give the sending machine a moment before ReceiveFax starts listening;
+    // without it the first tones are missed often enough to matter.
+    ' same => n,Wait(1)',
+    ` same => n,Set(FAXOPT(ecm)=yes)`,
+    ` same => n,Set(FAXOPT(headerinfo)=${sanitize(line.header || tenant.name)})`,
+    ` same => n,Set(FAXOPT(localstationid)=${sanitize(did.e164)})`,
+    ...ensureDir(dir),
+    ` same => n,Set(FAX_FILE=${file})`,
+    // Carried on the CDR the same way a recording's path is, so the portal
+    // can find what was received without reconstructing the filename.
+    ' same => n,Set(CDR(userfield)=fax:${FAX_FILE})',
+    ' same => n,ReceiveFax(${FAX_FILE})',
+  ].join('\n');
+}
+
+/** Where received faxes land. Beside the recordings tree, not inside it. */
+const faxRoot = () =>
+  path.resolve(process.env.FAX_DIR || path.join(storageRoot(), '..', 'fax'));
+
+/**
  * Retrieval. *97 checks your own mailbox from your own handset; *98 asks
  * which mailbox, for a shared phone or somebody covering a colleague.
  *
@@ -1519,6 +1583,23 @@ export function renderDialplan(tenantId) {
   for (const e of exts) {
     const targets = devicesFor.all(e.id).map((d) => `PJSIP/${d.sip_username}`);
     L.push(`exten => ${e.number},1,NoOp(${e.display_name})`);
+
+    // A fax line carries fax, not speech, and the differences are not
+    // cosmetic. MixMonitor puts itself in the media path, which is enough to
+    // break a T.38 negotiation -- so a recorded fax line is a fax line that
+    // does not work. Voicemail is no better: a caller who reaches it hears
+    // tones, and the mailbox collects a minute of them per call.
+    if (e.kind === 'fax') {
+      L.push(
+        ' same => n,Set(FAXOPT(ecm)=yes)',
+        targets.length
+          ? ` same => n,Dial(${targets.join('&')},30)`
+          : ` same => n,NoOp(no fax adapter registered for ${e.number})`,
+        ' same => n,Hangup()',
+        '',
+      );
+      continue;
+    }
     // Do-not-disturb: straight to the mailbox without ringing anything.
     if (e.dnd) L.push(` same => n,Goto(vm-${e.number},s,1)`);
     if (e.call_forward) L.push(` same => n,Dial(PJSIP/${e.call_forward}@outbound,30)`);
@@ -1560,7 +1641,15 @@ export function renderDialplan(tenantId) {
     } else {
       // A line with no device cannot ring anywhere. Straight to voicemail is
       // the honest outcome; silence would look like a broken switch.
-      L.push(` same => n,NoOp(no device registered for ${e.number})`);
+      //
+      // For a virtual line that is the design rather than a gap, and the log
+      // should not call it a fault -- somebody reading it at 2am should not
+      // go looking for a handset that was never meant to exist.
+      L.push(
+        e.kind === 'virtual'
+          ? ` same => n,NoOp(virtual line ${e.number} -- no handset by design)`
+          : ` same => n,NoOp(no device registered for ${e.number})`,
+      );
     }
     // `u` is the unavailable greeting -- the phone rang and nobody picked
     // up, which is what "unavailable" means. A line with voicemail enabled
@@ -1651,7 +1740,9 @@ export function renderDialplan(tenantId) {
         ' same => n,Set(__CALL_DIRECTION=inbound)',
         d.destination_type === 'unrouted'
           ? ' same => n,Playback(ss-noservice)'
-          : d.destination_type === 'voicemail'
+          : d.destination_type === 'fax'
+            ? didFax(tenant, d)
+            : d.destination_type === 'voicemail'
             ? // Straight to a mailbox: an out-of-hours line, or a number
               // taking messages with no handset behind it. destination_id is
               // the mailbox row, not an extension number.

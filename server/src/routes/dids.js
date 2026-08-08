@@ -16,6 +16,11 @@ const DEST_TABLES = {
   queue: 'queues',
 };
 
+// A fax line is a destination too, but it is not in the dialable numbering
+// space -- most are reached only from outside -- so it resolves by name
+// rather than by number and is checked separately.
+const FAX_DEST = 'fax';
+
 /**
  * Phone numbers. Resellers hold inventory (tenant_id NULL = unassigned);
  * customers see and route only the numbers assigned to them.
@@ -102,7 +107,7 @@ router.post(
 );
 
 const routeSchema = z.object({
-  destination_type: z.enum(['extension', 'ivr', 'ring_group', 'queue', 'voicemail', 'unrouted']),
+  destination_type: z.enum(['extension', 'ivr', 'ring_group', 'queue', 'voicemail', 'fax', 'unrouted']),
   destination_id: z.coerce.number().nullable().optional(),
   label: z.string().optional(),
   e911_address: z.string().optional(),
@@ -128,7 +133,12 @@ router.patch(
       req.scope.assertTenant(body.tenant_id);
     }
 
-    if (body.destination_type && body.destination_type !== 'unrouted' && body.destination_type !== 'voicemail') {
+    if (body.destination_type === FAX_DEST) {
+      const line = db
+        .prepare('SELECT id FROM fax_lines WHERE id = ? AND tenant_id = ?')
+        .get(body.destination_id, did.tenant_id);
+      if (!line) throw new HttpError(422, 'That fax line does not exist for this account');
+    } else if (body.destination_type && body.destination_type !== 'unrouted' && body.destination_type !== 'voicemail') {
       const table = DEST_TABLES[body.destination_type];
       const target = db
         .prepare(`SELECT id FROM ${table} WHERE id = ? AND tenant_id = ?`)
@@ -193,6 +203,15 @@ function loadDid(req) {
 /** Resolves destination_id into something a UI can print. */
 function withDestinationLabel(did) {
   if (!did) return did;
+  if (did.destination_type === FAX_DEST) {
+    const line = db.prepare('SELECT name, mode FROM fax_lines WHERE id = ?').get(did.destination_id);
+    return {
+      ...did,
+      destination_label: line
+        ? `${line.name} (${line.mode === 'ata' ? 'fax adapter' : 'web fax'})`
+        : 'Missing fax line',
+    };
+  }
   const table = DEST_TABLES[did.destination_type];
   if (!table || !did.destination_id) {
     return { ...did, destination_label: did.destination_type === 'voicemail' ? 'Voicemail' : 'Not routed' };
