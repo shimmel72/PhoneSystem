@@ -2,6 +2,12 @@ node_modules/
 dist/
 server/data/
 server/.env
+# Every variant of a real env file, because the near-miss is what actually
+# happens: server/env, server/.env.local, a stray copy beside the template.
+# server/.env.example is the tracked template and must stay blank.
+server/env
+server/.env.*
+!server/.env.example
 *.db
 *.db-wal
 *.db-shm
