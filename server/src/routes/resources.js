@@ -10,7 +10,7 @@ import {
   FAX_MODES, KINDS, allocateNumbers, createBulk, gapsFor, listResources,
 } from '../services/resources.js';
 import {
-  listMessages, mimeFor, queueOutbound, refreshMessage, resolveFax,
+  deliverInbound, listMessages, mimeFor, queueOutbound, redeliver, refreshMessage, resolveFax,
 } from '../services/fax-store.js';
 import { mediaToken, verifyMediaToken } from '../lib/media-token.js';
 
@@ -363,6 +363,33 @@ router.post(
   wrap(async (req, res) => {
     const msg = loadMessage(req);
     res.json({ data: await refreshMessage(msg.id) });
+  }),
+);
+
+/**
+ * Emails a received fax again.
+ *
+ * The case this exists for is a mail server that was missing or misconfigured
+ * when a batch arrived: the faxes are all sitting there marked not emailed,
+ * and after the fix somebody needs a way to actually send them without
+ * re-receiving anything. Tries immediately rather than waiting for the sweep,
+ * because the person pressing it is watching to see whether the fix worked.
+ */
+router.post(
+  '/fax-messages/:id/redeliver',
+  wrap(async (req, res) => {
+    const msg = loadMessage(req);
+    requireCustomerAdmin(req);
+    redeliver(msg.id);
+    const after = await deliverInbound(msg.id);
+    audit(req, {
+      action: 'fax.redelivered',
+      entity: 'fax_message',
+      entityId: msg.id,
+      tenantId: msg.tenant_id,
+      detail: { to: after.delivered_to, result: after.delivery_status },
+    });
+    res.json({ data: after });
   }),
 );
 

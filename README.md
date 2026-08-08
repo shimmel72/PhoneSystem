@@ -718,13 +718,61 @@ permission check and the audit entry happen — and is short-lived and bound to
 one message; the HMAC key is derived per media kind, so a recording token
 cannot open a fax and a fax token cannot open a voicemail.
 
-**Inbound delivery to an address is honest about not happening.** A fax line
-with a delivery address marks each received fax `pending`, and the sweep turns
-that into `skipped` with the reason: the portal ships no mail transport
-(app_voicemail does its own emailing inside Asterisk, and nothing here has
-needed SMTP). The image is in the log either way. Wiring a real sender means
-replacing one function — what it must not do is show a green "delivered" for
-mail nothing ever sent.
+#### Emailing a received fax on
+
+Receiving a fax and telling nobody is most of the way to not receiving it.
+A fax line with a delivery address emails each received fax to it, with the
+pages attached — and `delivery_status` is deliberately a **separate axis from
+`status`**, because a fax can arrive perfectly and still not reach the person
+waiting for it. Those are two different failures with two different fixes, and
+one column would have made the mail problem look like a carrier problem.
+
+**Setting `SMTP_HOST` is enough to turn it on.** `MAIL_DRIVER` overrides:
+`smtp` really sends, `file` composes the identical message and writes it to
+`MAIL_OUTBOX`, and `none` is the default. Composition is nodemailer's in both
+cases, so the file driver writes byte-for-byte what SMTP would have
+transmitted — a file driver with its own MIME writer tests something other
+than what ships.
+
+**Every state says what to do about it**, which is the whole reason the column
+exists:
+
+| | what it means |
+|---|---|
+| `sent` | a mail server accepted it. Not "it reached an inbox", which nobody can know |
+| `filed` | the `file` driver wrote it to the outbox. **Not** `sent`, because nothing carried it anywhere |
+| `pending` | queued, or waiting out a retry |
+| `failed` | permanently rejected, or out of attempts — with the server's own reason |
+| `skipped` | no mail transport configured. The one state that is not this fax's fault |
+
+**A 5xx is an answer; a 4xx is a hiccup.** The SMTP reply code decides, and it
+has to be checked *before* the error code — nodemailer raises `EENVELOPE` for
+any rejected recipient, so treating that as permanent turns a 451 (standard
+greylisting, which succeeds on the retry) into a fax nobody ever receives.
+Permanent failures stop immediately; everything else backs off 1, 5, 15, 60,
+240 minutes and then gives up saying so. The attempt count and next attempt
+live on the row, so a restart mid-backoff neither drops the delivery nor
+restarts the clock.
+
+**"Email again" is for the afternoon somebody fixes the mail server.** A batch
+of faxes sitting at `skipped` needs a way to actually go out without
+re-receiving anything, so the resend clears the attempt count and tries
+immediately rather than waiting for the sweep — the person pressing it is
+watching to see whether the fix worked. It is also honest when it does not:
+the request succeeding is not the mail going out, so a resend against a server
+that is still refusing reports the failure rather than a green toast.
+
+**No credential is ever mailed.** The email links to the fax log page, which
+asks for a login — never to the document URL. A media token in an email
+outlives the email and would sit in an inbox indefinitely. Attachments over
+`MAIL_MAX_ATTACHMENT_MB` are dropped in favour of that link, because a bounce
+for an oversized attachment is worse than a notification.
+
+One thing to know before pointing this at real recipients: fax pages are
+**TIFF**, which is what `ReceiveFax` writes, and most mail clients will not
+preview a TIFF inline — recipients get an attachment they must open in
+something else. Converting to PDF on the way out is the usual answer and is
+not built here.
 
 ### Call queues
 
@@ -896,7 +944,7 @@ creates a dynamic emergency address and endpoint then deletes both, and
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do.
 
-244 tests run against the real HTTP surface with a throwaway database. They
+251 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -936,6 +984,13 @@ still in the log, nothing a fax machine cannot render is accepted, a plain
 user cannot send, the log stops at the account boundary, the document needs a
 token and the token opens exactly that one fax, and a recording token cannot
 open a fax),
+emailing a received fax on (it goes out with the page attached and no
+credential in the message, a rejected address is not retried and says why, a
+mail server having a bad moment is retried rather than written off, a line
+with nowhere to deliver does not claim to have emailed anything, a resend
+gets a backlog moving after the transport is fixed, and neither a plain user
+nor another account can re-send somebody's fax) --- over real SMTP, against a
+mail server the suite runs, rather than a stub of one,
 caller ID (a line may only present a number the account holds, a number the
 account has since lost stops being presented and says so rather than blocking
 the call, a plain user may set their own line and not a colleague's, a listing
@@ -983,7 +1038,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Queues | `GET/POST/PATCH/DELETE /queues`, `/queues/options`, `/queues/:id/{stats,calls}`, `/queues/:id/members{,/:extensionId,/:extensionId/pause}` |
 | Emergency | `GET/PUT/DELETE /e911/:deviceId`, `GET /e911`, `GET /e911/coverage` |
 | Resources | `GET /resources`, `/resources/{options,next-numbers}`, `POST /resources/bulk`, `PATCH/DELETE /resources/fax/:id` |
-| Fax | `GET/POST /resources/fax-messages`, `POST /resources/fax-messages/:id/{refresh,document-token}`, `GET /resources/fax-messages/:id/document` (token, no session) |
+| Fax | `GET/POST /resources/fax-messages`, `POST /resources/fax-messages/:id/{refresh,redeliver,document-token}`, `GET /resources/fax-messages/:id/document` (token, no session) |
 | Caller ID | `GET /caller-id`, `/caller-id/numbers`, `PUT /caller-id/default`, `PUT/DELETE /caller-id/numbers/:didId`, `POST /caller-id/numbers/:didId/{publish,refresh}` |
 | Porting | `GET/POST/PATCH /porting`, `/porting/{status,refresh,port-outs}`, `/porting/:id/{numbers,check-portability,loa,documents,submit,refresh,cancel}` |
 | Webhooks | `POST /webhooks/telnyx` (signature-verified, no session) |

@@ -4,6 +4,7 @@ import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { faxProvider, guessPages } from './fax-provider.js';
 import { storageRoot } from './recording.js';
+import { mailer } from './mailer.js';
 import { mediaToken } from '../lib/media-token.js';
 
 /**
@@ -51,6 +52,10 @@ export const MIME = {
 
 export const mimeFor = (p) => MIME[path.extname(String(p ?? '')).toLowerCase()] ?? 'application/octet-stream';
 
+/** SQLite's `datetime('now')` shape, in UTC -- what every other table stores. */
+const sqlTime = (value) =>
+  new Date(value ?? Date.now()).toISOString().replace('T', ' ').replace(/\.\d+Z$/, '');
+
 // -------------------------------------------------------------- inbound ---
 
 /**
@@ -67,6 +72,12 @@ export const mimeFor = (p) => MIME[path.extname(String(p ?? '')).toLowerCase()] 
 export function recordInbound({ tenantId, relativePath, from = '', to = '', faxLineId = null, receivedAt }) {
   const full = resolveFax(relativePath);
   if (!full) throw new Error(`Refusing to index a fax outside the storage root: ${relativePath}`);
+
+  // Every other timestamp in the database is SQLite's `datetime('now')`
+  // shape. An ISO string here would sort *after* one of those for the same
+  // instant ('T' > ' '), which puts a fax received at noon above one received
+  // at midnight -- in a log whose only ordering is time.
+  const at = sqlTime(receivedAt);
 
   const line = faxLineId
     ? db.prepare('SELECT * FROM fax_lines WHERE id = ?').get(faxLineId)
@@ -96,11 +107,104 @@ export function recordInbound({ tenantId, relativePath, from = '', to = '', faxL
     stat?.size ?? 0,
     line?.deliver_to ?? '',
     line?.deliver_to ? 'pending' : '',
-    receivedAt ?? new Date().toISOString(),
-    receivedAt ?? new Date().toISOString(),
+    at,
+    at,
   );
 
   return db.prepare('SELECT * FROM fax_messages WHERE tenant_id = ? AND path = ?').get(Number(tenantId), relativePath);
+}
+
+/**
+ * Writes a real multi-page TIFF, the way ReceiveFax would.
+ *
+ * Real rather than an empty file with the right extension, for the same
+ * reason the voicemail seed writes playable WAVs: the page count is read out
+ * of the IFD chain and the browser has to render it, so a placeholder would
+ * exercise the plumbing and not the thing people actually look at.
+ *
+ * Bilevel, uncompressed, black margin on white -- which is a fax.
+ */
+function writeTiff(full, { pages = 1, width = 512, height = 320 } = {}) {
+  const rowBytes = Math.ceil(width / 8);
+  const stripBytes = rowBytes * height;
+
+  // Photometric 0 is WhiteIsZero, so a zero bit is white and a set bit is ink.
+  const page = Buffer.alloc(stripBytes, 0x00);
+  for (let y = 0; y < height; y++) {
+    const row = y * rowBytes;
+    // A frame, so a rendered page is obviously a page and not a blank.
+    if (y < 8 || y >= height - 8) page.fill(0xff, row, row + rowBytes);
+    else (page[row] = 0xff), (page[row + rowBytes - 1] = 0xff);
+  }
+
+  const TAGS = 8;
+  const IFD_BYTES = 2 + TAGS * 12 + 4;
+  const header = Buffer.alloc(8);
+  header.write('II', 0, 'ascii');
+  header.writeUInt16LE(42, 2);
+  header.writeUInt32LE(8, 4); // first IFD follows the header
+
+  const parts = [header];
+  // Each page is [IFD][strip], so an IFD's offsets are known before it is written.
+  for (let p = 0; p < pages; p++) {
+    const ifdAt = 8 + p * (IFD_BYTES + stripBytes);
+    const stripAt = ifdAt + IFD_BYTES;
+    const nextIfd = p === pages - 1 ? 0 : stripAt + stripBytes;
+
+    const ifd = Buffer.alloc(IFD_BYTES);
+    ifd.writeUInt16LE(TAGS, 0);
+    let at = 2;
+    const entry = (tag, type, value) => {
+      ifd.writeUInt16LE(tag, at);
+      ifd.writeUInt16LE(type, at + 2);
+      ifd.writeUInt32LE(1, at + 4);
+      // A SHORT lives in the first two bytes of the value field, not the last.
+      if (type === 3) ifd.writeUInt16LE(value, at + 8);
+      else ifd.writeUInt32LE(value, at + 8);
+      at += 12;
+    };
+    entry(256, 3, width); // ImageWidth
+    entry(257, 3, height); // ImageLength
+    entry(258, 3, 1); // BitsPerSample
+    entry(259, 3, 1); // Compression: none
+    entry(262, 3, 0); // Photometric: 0 is white
+    entry(273, 4, stripAt); // StripOffsets
+    entry(278, 3, height); // RowsPerStrip
+    entry(279, 4, stripBytes); // StripByteCounts
+    ifd.writeUInt32LE(nextIfd, 2 + TAGS * 12);
+
+    parts.push(ifd, page);
+  }
+
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, Buffer.concat(parts));
+}
+
+/**
+ * Files a received fax with a real image behind it, for the seed and the
+ * simulated switch.
+ *
+ * Without this the demo has only the sending half, and the half that matters
+ * for delivery -- a fax arriving and being emailed on -- is never exercised
+ * by anything.
+ */
+export function receiveSimulated({ tenantId, line, from, pages = 2, receivedAt }) {
+  const at = receivedAt ?? new Date().toISOString();
+  const stamp = new Date(at).toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
+  const relative = path.join(`tenant-${tenantId}`, `in-${line.id}-${stamp}.tif`);
+  const full = resolveFax(relative);
+  if (!full) return null;
+
+  writeTiff(full, { pages });
+  const did = line.did_id ? db.prepare('SELECT e164 FROM dids WHERE id = ?').get(line.did_id) : null;
+  return recordInbound({
+    tenantId,
+    relativePath: relative,
+    from,
+    to: did?.e164 ?? '',
+    faxLineId: line.id,
+    receivedAt: at,
+  });
 }
 
 // ------------------------------------------------------------- outbound ---
@@ -251,32 +355,205 @@ export async function sweepInFlight({ limit = 100 } = {}) {
   return { checked: due.length, delivered: settled, failed };
 }
 
+// ------------------------------------------------------------- delivery ---
+
 /**
- * Marks what happened to the email delivery of an inbound fax.
+ * Emailing a received fax on to whoever the line delivers to.
  *
- * The portal ships no mailer -- app_voicemail does its own emailing inside
- * Asterisk, and nothing here has ever needed SMTP. So rather than pretend,
- * an inbound fax on a line with a delivery address is marked `skipped` with
- * the reason, and the image is available in the log either way. Wiring a
- * real sender means replacing this one function.
+ * This is deliberately a separate axis from `status`. A fax can arrive
+ * perfectly and still not reach the person waiting for it, and those are
+ * different failures with different fixes -- one is a carrier problem, the
+ * other is a mail problem, and a single column would have made the second
+ * look like the first.
  */
-export function settleDelivery(id, { status, error = '' } = {}) {
-  db.prepare('UPDATE fax_messages SET delivery_status = ?, delivery_error = ? WHERE id = ?')
-    .run(status, error, Number(id));
+
+/** Minutes to wait before attempt n+1. The last value repeats if the cap is raised. */
+const BACKOFF_MINUTES = [1, 5, 15, 60, 240];
+const maxAttempts = () => Math.max(1, Number(process.env.MAIL_MAX_ATTEMPTS || 5));
+const maxAttachBytes = () => Number(process.env.MAIL_MAX_ATTACHMENT_MB || 10) * 1024 * 1024;
+
+export function settleDelivery(id, { status, error = '', attempts, nextAttemptAt = null } = {}) {
+  db.prepare(
+    `UPDATE fax_messages
+        SET delivery_status = ?,
+            delivery_error = ?,
+            delivery_attempts = COALESCE(?, delivery_attempts),
+            delivery_next_attempt_at = ?,
+            delivered_at = CASE WHEN ? IN ('sent','filed') THEN datetime('now') ELSE delivered_at END
+      WHERE id = ?`,
+  ).run(status, error, attempts ?? null, nextAttemptAt, status, Number(id));
   return db.prepare('SELECT * FROM fax_messages WHERE id = ?').get(Number(id));
 }
 
-export function sweepDeliveries({ limit = 100 } = {}) {
-  const pending = db
-    .prepare(`SELECT id FROM fax_messages WHERE delivery_status = 'pending' LIMIT ?`)
-    .all(limit);
-  for (const row of pending) {
-    settleDelivery(row.id, {
+/**
+ * What the person receiving it sees.
+ *
+ * Plain text on purpose: the payload is the attachment, and a fax notification
+ * is one of the few emails where nobody wants a layout. Everything in the
+ * subject line is what somebody scanning an inbox needs to decide whether to
+ * open it -- who it came from and how long it is.
+ */
+function composeFaxEmail(msg, { attachable, filename, bytes }) {
+  const when = new Date(`${String(msg.created_at).replace(' ', 'T')}Z`);
+  const pages = msg.pages === 1 ? '1 page' : `${msg.pages || 0} pages`;
+  const lines = [
+    `A fax arrived on ${msg.line_name || msg.to_number || 'your fax line'}.`,
+    '',
+    `From:   ${msg.from_number || 'unknown'}`,
+    `To:     ${msg.to_number || ''}`,
+    `Pages:  ${msg.pages || 0}`,
+    `Received: ${Number.isNaN(when.valueOf()) ? msg.created_at : when.toUTCString()}`,
+  ];
+
+  if (!attachable) {
+    // Mail servers refuse large attachments outright, and a bounce is a worse
+    // outcome than a notification -- the fax is in the portal either way.
+    lines.push(
+      '',
+      `The document is ${(bytes / 1024 / 1024).toFixed(1)} MB, too large to attach, so it is not on this message.`,
+      'It is in the fax log in the portal.',
+    );
+  }
+  // A link to the page, never to the document: a media token in an email
+  // outlives the email, and this one would sit in an inbox indefinitely.
+  if (process.env.PUBLIC_BASE_URL) {
+    lines.push('', `Fax log: ${process.env.PUBLIC_BASE_URL.replace(/\/$/, '')}/resources`);
+  }
+
+  return {
+    to: msg.delivered_to,
+    subject: `Fax from ${msg.from_number || 'unknown'} — ${pages}`,
+    text: `${lines.join('\n')}\n`,
+    attachments: attachable ? [{ filename, path: resolveFax(msg.path) }] : [],
+  };
+}
+
+/** A name a person can find later, rather than the switch's spool filename. */
+function attachmentName(msg) {
+  const stamp = String(msg.created_at ?? '').replace(/[^\d]/g, '').slice(0, 12) || 'fax';
+  const who = String(msg.from_number || 'unknown').replace(/[^\d+]/g, '') || 'unknown';
+  return `fax-${who}-${stamp}${path.extname(msg.path) || '.tif'}`;
+}
+
+/**
+ * Tries once to email one received fax, and writes down what happened.
+ *
+ * Every outcome is recorded, including "we did not try", because the whole
+ * point of the delivery column is that nobody should have to guess whether
+ * the person waiting on a fax got it.
+ */
+export async function deliverInbound(id) {
+  const msg = db
+    .prepare(
+      `SELECT m.*, f.name AS line_name FROM fax_messages m
+         LEFT JOIN fax_lines f ON f.id = m.fax_line_id WHERE m.id = ?`,
+    )
+    .get(Number(id));
+  if (!msg) throw new HttpError(404, 'Fax not found');
+  if (msg.direction !== 'inbound' || !msg.delivered_to) return msg;
+
+  const driver = mailer();
+  if (!driver.configured) {
+    // Not a failure of this fax -- there is nothing to fail with. Left as a
+    // separate state so `redeliver` can pick it up the moment mail is set up.
+    return settleDelivery(msg.id, {
       status: 'skipped',
       error: 'No mail transport is configured, so the fax was not emailed. It is in the fax log.',
     });
   }
-  return { skipped: pending.length };
+
+  const full = resolveFax(msg.path);
+  if (!full || !fs.existsSync(full)) {
+    return settleDelivery(msg.id, {
+      status: 'failed',
+      error: 'The received file is missing, so there was nothing to email.',
+    });
+  }
+
+  const bytes = fs.statSync(full).size;
+  const attachable = bytes <= maxAttachBytes();
+  const attempts = msg.delivery_attempts + 1;
+
+  try {
+    const { detail } = await driver.send(composeFaxEmail(msg, { attachable, filename: attachmentName(msg), bytes }));
+    return settleDelivery(msg.id, {
+      // `filed` is not `sent`. The file driver wrote a message to disk and
+      // nothing carried it anywhere, and saying otherwise would make a demo
+      // indistinguishable from a working mail server.
+      status: driver.name === 'file' ? 'filed' : 'sent',
+      error: attachable ? '' : 'The document was too large to attach; the email links to the portal instead.',
+      attempts,
+      nextAttemptAt: null,
+    });
+  } catch (err) {
+    const givingUp = err.permanent || attempts >= maxAttempts();
+    if (givingUp) {
+      return settleDelivery(msg.id, {
+        status: 'failed',
+        error: err.permanent
+          ? err.message
+          : `Gave up after ${attempts} attempts. Last error: ${err.message}`,
+        attempts,
+        nextAttemptAt: null,
+      });
+    }
+    const wait = BACKOFF_MINUTES[Math.min(attempts - 1, BACKOFF_MINUTES.length - 1)];
+    return settleDelivery(msg.id, {
+      status: 'pending',
+      error: `Attempt ${attempts} failed, retrying in ${wait} min: ${err.message}`,
+      attempts,
+      nextAttemptAt: sqlTime(Date.now() + wait * 60_000),
+    });
+  }
+}
+
+/**
+ * Puts a fax back in the delivery queue.
+ *
+ * The case this exists for: mail was not configured (or was configured
+ * wrongly) when a batch of faxes came in, somebody fixes it, and every fax
+ * that was skipped should now go out. Resetting the attempt count is the
+ * point -- the previous failures were about the transport, not this message.
+ */
+export function redeliver(id) {
+  const msg = db.prepare('SELECT * FROM fax_messages WHERE id = ?').get(Number(id));
+  if (!msg) throw new HttpError(404, 'Fax not found');
+  if (msg.direction !== 'inbound') throw new HttpError(422, 'Only a received fax is emailed on');
+  if (!msg.delivered_to) throw new HttpError(422, 'This fax line has no delivery address, so there is nowhere to send it');
+  return settleDelivery(msg.id, { status: 'pending', error: '', attempts: 0, nextAttemptAt: null });
+}
+
+/**
+ * Sends everything that is due.
+ *
+ * Due means pending with no scheduled retry, or a retry whose time has come.
+ * Bounded per pass so a backlog of a thousand faxes does not become a
+ * thousand SMTP connections in one tick of the timer.
+ */
+export async function sweepDeliveries({ limit = 25 } = {}) {
+  const due = db
+    .prepare(
+      `SELECT id FROM fax_messages
+        WHERE delivery_status = 'pending'
+          AND (delivery_next_attempt_at IS NULL OR delivery_next_attempt_at <= ?)
+        ORDER BY created_at LIMIT ?`,
+    )
+    .all(sqlTime(), limit);
+
+  const out = { due: due.length, sent: 0, failed: 0, retrying: 0, skipped: 0 };
+  for (const row of due) {
+    try {
+      const after = await deliverInbound(row.id);
+      if (after.delivery_status === 'sent' || after.delivery_status === 'filed') out.sent++;
+      else if (after.delivery_status === 'failed') out.failed++;
+      else if (after.delivery_status === 'skipped') out.skipped++;
+      else out.retrying++;
+    } catch (err) {
+      // One message that throws unexpectedly must not stop the rest.
+      console.error(`[fax] could not email message ${row.id}: ${err.message}`);
+    }
+  }
+  return out;
 }
 
 // --------------------------------------------------------------- listing ---
@@ -305,7 +582,11 @@ export function listMessages(tenantId, { direction, faxLineId, limit = 100, offs
   return {
     messages: rows.map((m) => ({ ...m, has_document: Boolean(m.path && resolveFax(m.path) && fs.existsSync(resolveFax(m.path))) })),
     total,
-    // What somebody is actually waiting on, which is the reason to look.
-    in_flight: rows.filter((m) => m.status === 'queued' || m.status === 'sending').length,
+    // What somebody is actually waiting on, which is the reason to look --
+    // and a fax waiting to be emailed on counts, because that is the half
+    // the person expecting it is actually waiting for.
+    in_flight: rows.filter(
+      (m) => m.status === 'queued' || m.status === 'sending' || m.delivery_status === 'pending',
+    ).length,
   };
 }

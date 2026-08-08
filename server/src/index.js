@@ -14,6 +14,7 @@ import { sweepExpired } from './services/recording.js';
 import { sweepExpired as sweepVoicemail } from './services/voicemail.js';
 import { sweepPending as sweepCnam } from './services/cnam-store.js';
 import { sweepInFlight as sweepFaxes, sweepDeliveries } from './services/fax-store.js';
+import { mailer } from './services/mailer.js';
 
 import { router as authRoutes } from './routes/auth.js';
 import { router as dashboardRoutes } from './routes/dashboard.js';
@@ -86,6 +87,14 @@ const providerHealth = () => {
     e911: of('E911_PROVIDER'),
     cnam: of('CNAM_PROVIDER'),
     porting: of('PORTING_PROVIDER', 'PORTING_DRIVER'),
+    fax: { mode: (process.env.FAX_PROVIDER || 'simulated').toLowerCase() },
+    // Whether a received fax can actually be emailed on. Worth reporting for
+    // the same reason as the rest: a fax line with a delivery address looks
+    // finished, and with no transport behind it nothing ever leaves.
+    mail: (() => {
+      const driver = mailer();
+      return { mode: driver.name, live: driver.configured };
+    })(),
   };
 };
 
@@ -246,10 +255,15 @@ async function runFaxSweep() {
     if (result.delivered || result.failed) {
       console.log(`[fax] ${result.delivered} delivered, ${result.failed} failed, of ${result.checked} in flight`);
     }
-    // Inbound faxes waiting to be emailed. The portal ships no mailer, so
-    // this marks them skipped with the reason rather than leaving them
-    // pending forever -- see settleDelivery() in services/fax-store.js.
-    sweepDeliveries();
+    // Inbound faxes waiting to be emailed on. Same tick as the carrier sweep
+    // because they answer the same question -- "did it get there" -- and a
+    // received fax nobody was told about is as good as not received.
+    const mail = await sweepDeliveries();
+    if (mail.sent || mail.failed || mail.retrying) {
+      console.log(
+        `[fax] email: ${mail.sent} sent, ${mail.retrying} retrying, ${mail.failed} gave up, of ${mail.due} due`,
+      );
+    }
   } catch (err) {
     console.error('[fax] sweep failed:', err.message);
   }

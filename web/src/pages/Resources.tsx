@@ -8,7 +8,7 @@ import { dateTime, phone } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, EmptyState, ErrorNote, Field, Input,
-  LoadingBlock, Modal, PageHeader, Select, StatusDot, statusTone,
+  LoadingBlock, Modal, PageHeader, Select, StatusDot, statusTone, useToast,
 } from '../components/ui';
 
 type Resource = {
@@ -497,8 +497,10 @@ type FaxMessage = {
   error: string;
   sent_by: string;
   line_name: string | null;
-  delivery_status: string;
+  delivered_to: string;
+  delivery_status: '' | 'pending' | 'sent' | 'filed' | 'skipped' | 'failed';
   delivery_error: string;
+  delivery_attempts: number;
   has_document: boolean;
   created_at: string;
   completed_at: string | null;
@@ -609,11 +611,7 @@ function FaxLog({ params, canEdit, lines }: { params: any; canEdit: boolean; lin
                     )}
                     {/* A fax can arrive perfectly and still not reach the
                         person waiting for it. Different failure, different fix. */}
-                    {m.delivery_status === 'skipped' && (
-                      <p className="mt-0.5 text-xs text-amber-600 dark:text-amber-400" title={m.delivery_error}>
-                        not emailed
-                      </p>
-                    )}
+                    <DeliveryNote message={m} />
                   </div>
                 ),
               },
@@ -631,8 +629,14 @@ function FaxLog({ params, canEdit, lines }: { params: any; canEdit: boolean; lin
                 key: 'doc',
                 header: '',
                 align: 'right',
-                render: (m: FaxMessage) =>
-                  m.has_document ? <OpenDocument id={m.id} /> : null,
+                render: (m: FaxMessage) => (
+                  <div className="flex justify-end gap-1">
+                    {canEdit && NEEDS_RESEND.has(m.delivery_status) && (
+                      <Redeliver id={m.id} invalidate={key} />
+                    )}
+                    {m.has_document ? <OpenDocument id={m.id} /> : null}
+                  </div>
+                ),
               },
             ]}
           />
@@ -754,6 +758,67 @@ function SendFaxModal({
  * minted against the real session first and travels in the URL instead —
  * the same shape recordings use for audio.
  */
+/**
+ * Whether a received fax reached the person waiting for it.
+ *
+ * Deliberately distinct from the fax's own result: "received" and "emailed
+ * on" are two different things that fail for different reasons, and the one
+ * somebody notices is the second. Every state says what to do about it —
+ * an unexplained blank here was the whole problem.
+ */
+function DeliveryNote({ message: m }: { message: FaxMessage }) {
+  if (m.direction !== 'inbound' || !m.delivered_to) return null;
+
+  const note: Record<string, { text: string; className: string }> = {
+    sent: { text: `emailed to ${m.delivered_to}`, className: 'text-slate-500 dark:text-neutral-400' },
+    filed: { text: 'email written to the outbox', className: 'text-slate-500 dark:text-neutral-400' },
+    pending: {
+      text: m.delivery_attempts ? `emailing — retry ${m.delivery_attempts}` : 'emailing…',
+      className: 'text-slate-500 dark:text-neutral-400',
+    },
+    skipped: { text: 'not emailed — no mail server', className: 'text-amber-600 dark:text-amber-400' },
+    failed: { text: 'not emailed', className: 'text-red-600 dark:text-red-400' },
+  };
+  const shown = note[m.delivery_status];
+  if (!shown) return null;
+
+  return (
+    <p className={`mt-0.5 max-w-[18rem] text-xs ${shown.className}`} title={m.delivery_error || undefined}>
+      {shown.text}
+      {/* The reason, where there is one. Somebody has to be able to tell a bad
+          address from a mail server that was down. */}
+      {m.delivery_status === 'failed' && m.delivery_error ? `: ${m.delivery_error}` : ''}
+    </p>
+  );
+}
+
+/** The states worth offering a resend for: nothing was sent, and could be. */
+const NEEDS_RESEND = new Set(['skipped', 'failed']);
+
+function Redeliver({ id, invalidate }: { id: number; invalidate: any[] }) {
+  const toast = useToast();
+  const again = useAction({
+    request: () => post(`/resources/fax-messages/${id}/redeliver`),
+    invalidate: [invalidate],
+    // The request succeeding is not the mail going out: a resend against a
+    // mail server that is still refusing returns 200 with a failure on the
+    // row, and toasting that green is exactly the lie this screen exists to
+    // avoid.
+    onDone: (d: any) => {
+      const went = d.delivery_status === 'sent' || d.delivery_status === 'filed';
+      toast(
+        went ? `Emailed to ${d.delivered_to}` : d.delivery_error || 'Still could not email it',
+        went ? 'good' : 'critical',
+      );
+    },
+  });
+  return (
+    <Button size="sm" variant="ghost" disabled={again.isPending} onClick={() => again.mutate(undefined)}>
+      {again.isPending ? 'Emailing...' : 'Email again'}
+    </Button>
+  );
+}
+
 function OpenDocument({ id }: { id: number }) {
   const open = useAction({
     request: () => post(`/resources/fax-messages/${id}/document-token`),

@@ -948,13 +948,21 @@ CREATE TABLE IF NOT EXISTS fax_messages (
   -- from `status`: a fax can arrive perfectly and still not reach the person
   -- waiting for it, and those are different failures with different fixes.
   delivered_to  TEXT    NOT NULL DEFAULT '',
-  delivery_status TEXT  NOT NULL DEFAULT '',    -- '' | pending | sent | skipped | failed
+  delivery_status TEXT  NOT NULL DEFAULT '',    -- '' | pending | sent | filed | skipped | failed
   delivery_error  TEXT  NOT NULL DEFAULT '',
+  -- Retry state, kept on the row rather than in memory so a restart in the
+  -- middle of a backoff neither drops the delivery nor restarts the clock.
+  delivery_attempts        INTEGER NOT NULL DEFAULT 0,
+  delivery_next_attempt_at TEXT,
+  delivered_at             TEXT,
   created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
   completed_at  TEXT,
   UNIQUE (tenant_id, path)
 );
 CREATE INDEX IF NOT EXISTS idx_faxmsg_tenant ON fax_messages(tenant_id, created_at);
+-- The index over the delivery columns is in migrate(), not here: this file
+-- runs before the ALTERs that add them, so an existing database would fail on
+-- an index over a column it does not have yet.
 CREATE INDEX IF NOT EXISTS idx_faxmsg_line   ON fax_messages(fax_line_id);
 
 CREATE INDEX IF NOT EXISTS idx_rec_tenant_date ON recordings(tenant_id, started_at);

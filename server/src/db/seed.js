@@ -8,6 +8,7 @@ import { settingsFor, storageRoot } from '../services/recording.js';
 import { decide, recordSimulated, resolveExtension } from '../services/recording-store.js';
 import { storageRoot as voicemailRoot, syncBoxes } from '../services/voicemail.js';
 import { leaveSimulated } from '../services/voicemail-store.js';
+import { faxRoot, receiveSimulated } from '../services/fax-store.js';
 import { sipSecret } from '../lib/slug.js';
 
 /**
@@ -41,7 +42,7 @@ if (FORCE) {
   const tables = [
     'audit_log', 'payments', 'payment_methods', 'invoice_items', 'invoices', 'recordings',
     'recording_settings', 'voicemail_messages', 'voicemail_boxes', 'queue_calls',
-    'queue_members', 'cdrs',
+    'queue_members', 'cdrs', 'fax_messages', 'fax_lines',
     'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'port_events', 'port_numbers',
     'port_orders', 'dids', 'e911_locations', 'devices', 'extensions', 'trunks', 'users', 'tenants',
     'plans', 'resellers', 'reseller_plans',
@@ -52,7 +53,14 @@ if (FORCE) {
 
   // The audio is on disk, not in the database, so clearing the rows on their
   // own would leave orphaned recordings that nothing can reach or expire.
-  for (const [label, dir] of [['recordings', storageRoot()], ['voicemail', voicemailRoot()]]) {
+  // Foreign keys are off for the truncation above, so nothing cascades --
+  // every table with rows has to be named, or a re-seed leaves them pointing
+  // at accounts that no longer exist.
+  for (const [label, dir] of [
+    ['recordings', storageRoot()],
+    ['voicemail', voicemailRoot()],
+    ['faxes', faxRoot()],
+  ]) {
     if (!fs.existsSync(dir)) continue;
     fs.rmSync(dir, { recursive: true, force: true });
     console.log(`[seed] removed previously seeded ${label}`);
@@ -1026,6 +1034,73 @@ for (const t of tenants) {
     }
   }
 }
+
+// -------------------------------------------------------------------- fax ---
+
+// A fax line on the accounts that would plausibly have one, and faxes that
+// actually arrived on them. Without this the Resources tab is a list of
+// mailboxes and the fax log only ever shows what the demo sent -- so the
+// received half, which is where email delivery lives, was never visible.
+//
+// Real TIFFs behind the rows, like the recordings and the voicemail: the page
+// count is read out of the file and the browser has to render it.
+const FAX_SENDERS = [
+  '+12165550188', '+13305550142', '+12165550101', '+16145550170', '+12165550199',
+];
+
+let faxLineCount = 0;
+let faxCount = 0;
+for (const t of tenants) {
+  // Manufacturing and a dental practice both still fax. Two of the eight, so
+  // an account with no fax line at all is on screen somewhere too.
+  if (!['acme', 'sunrise'].includes(t.slug)) continue;
+
+  // A number of its own rather than one of the account's routed DIDs. A fax
+  // line and a phone line cannot share a number: whichever answers first
+  // wins, and a fax that lands on the auto attendant is lost.
+  const e164 = `+1216555${String(didCounter++).padStart(4, '0')}`;
+  const didId = Number(
+    didStmt.run(
+      t.resellerId, t.id, e164, `${t.name} fax line`, 'unrouted', null, 100, 0, t.city, 'active',
+    ).lastInsertRowid,
+  );
+  const did = { id: didId, e164 };
+
+  const lineId = Number(
+    db
+      .prepare(
+        `INSERT INTO fax_lines (tenant_id, name, mode, did_id, deliver_to, header, status)
+         VALUES (?,?,?,?,?,?, 'active')`,
+      )
+      .run(
+        t.id,
+        `${t.name} fax`,
+        'web',
+        did.id,
+        // Acme's goes to a person; Sunrise's has nowhere to go, which is the
+        // gap the Resources tab is meant to point at.
+        t.slug === 'acme' ? `faxes@${t.slug}.demo.com` : '',
+        t.name.slice(0, 30),
+      ).lastInsertRowid,
+  );
+  db.prepare(`UPDATE dids SET destination_type = 'fax', destination_id = ? WHERE id = ?`)
+    .run(lineId, did.id);
+  faxLineCount++;
+
+  const line = db.prepare('SELECT * FROM fax_lines WHERE id = ?').get(lineId);
+  for (let i = 0; i < between(3, 6); i++) {
+    const ago = between(30, 12 * 24 * 60); // within a fortnight
+    receiveSimulated({
+      tenantId: t.id,
+      line,
+      from: pick(FAX_SENDERS),
+      pages: between(1, 4),
+      receivedAt: new Date(now - ago * 60000).toISOString(),
+    });
+    faxCount++;
+  }
+}
+console.log(`[seed] created ${faxLineCount} fax line(s) and ${faxCount} received fax(es)`);
 
 // ------------------------------------------------------------- queue calls ---
 

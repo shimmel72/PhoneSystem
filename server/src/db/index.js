@@ -112,6 +112,12 @@ const ADDED_COLUMNS = [
   ['extensions', 'kind', "TEXT NOT NULL DEFAULT 'user'"],
   // How fax travels on an ATA. Empty on everything that carries speech.
   ['devices', 'fax_mode', "TEXT NOT NULL DEFAULT ''"],
+  // Emailing a received fax on to somebody. Retries are tracked on the row
+  // rather than in memory, so a restart mid-backoff does not either lose the
+  // delivery or start hammering a mail server that is already struggling.
+  ['fax_messages', 'delivery_attempts', 'INTEGER NOT NULL DEFAULT 0'],
+  ['fax_messages', 'delivery_next_attempt_at', 'TEXT'],
+  ['fax_messages', 'delivered_at', 'TEXT'],
 ];
 
 /**
@@ -361,6 +367,10 @@ export function migrate() {
   // why they are not in schema.sql.
   db.exec('CREATE INDEX IF NOT EXISTS idx_ext_user ON extensions(user_id)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_users_plan ON users(plan_id)');
+  // What the delivery sweep asks for: pending, and due.
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS idx_faxmsg_delivery ON fax_messages(delivery_status, delivery_next_attempt_at)',
+  );
 }
 
 function hasColumn(table, column) {

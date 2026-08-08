@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import net from 'node:net';
 import { verifyTelnyxSignature } from '../src/lib/telnyx-signature.js';
 
 /**
@@ -20,6 +21,10 @@ const DB_PATH = path.join(os.tmpdir(), `phonesystem-test-${Date.now()}.db`);
 // otherwise seeding with --force would wipe the developer's real recordings.
 const RECORDINGS_DIR = path.join(os.tmpdir(), `phonesystem-test-rec-${Date.now()}`);
 const VOICEMAIL_DIR = path.join(os.tmpdir(), `phonesystem-test-vm-${Date.now()}`);
+// Its own directory rather than the default beside the recordings tree, which
+// resolves to a fixed path two runs would share.
+const FAX_DIR = path.join(os.tmpdir(), `phonesystem-test-fax-${Date.now()}`);
+const SMTP_PORT = 4124;
 // The webhook suite signs with a key pair it generates, so the server under
 // test has to be started holding the matching public key.
 const WEBHOOK_KEYS = crypto.generateKeyPairSync('ed25519');
@@ -50,7 +55,63 @@ const env = {
   // between the assertion that it is queued and the one that it is not.
   FAX_SIMULATED_SECONDS: '1',
   FAX_SWEEP_SECONDS: '36000',
+  FAX_DIR,
+  // Delivery goes over real SMTP to a server this file runs, so what is
+  // asserted is the transport and not a stub of it -- including the two
+  // replies that have to be told apart, a 5xx that must never be retried and
+  // a 4xx that must be.
+  SMTP_HOST: '127.0.0.1',
+  SMTP_PORT: String(SMTP_PORT),
+  MAIL_FROM: 'PhoneSystem <fax@test.invalid>',
+  PUBLIC_BASE_URL: 'https://portal.test.invalid',
 };
+
+/**
+ * A mail server for the delivery tests: captures what was sent, and can be
+ * told to refuse permanently or temporarily between tests.
+ */
+const smtp = {
+  mode: 'accept', // accept | permanent | temporary
+  received: [],
+  server: null,
+};
+
+function startSmtp() {
+  smtp.server = net.createServer((socket) => {
+    let inData = false;
+    let body = '';
+    socket.write('220 test ESMTP\r\n');
+    socket.on('data', (chunk) => {
+      for (const line of chunk.toString().split(/\r?\n/)) {
+        if (inData) {
+          if (line === '.') {
+            inData = false;
+            smtp.received.push(body);
+            body = '';
+            socket.write('250 OK queued\r\n');
+          } else body += `${line}\n`;
+          continue;
+        }
+        if (!line) continue;
+        const verb = line.slice(0, 4).toUpperCase();
+        if (verb === 'EHLO' || verb === 'HELO') socket.write('250-test\r\n250 SIZE 20000000\r\n');
+        else if (verb === 'RCPT') {
+          if (smtp.mode === 'permanent') socket.write('550 No such user here\r\n');
+          else if (smtp.mode === 'temporary') socket.write('451 Try again later\r\n');
+          else socket.write('250 OK\r\n');
+        } else if (verb === 'DATA') {
+          inData = true;
+          socket.write('354 Go ahead\r\n');
+        } else if (verb === 'QUIT') {
+          socket.write('221 Bye\r\n');
+          socket.end();
+        } else socket.write('250 OK\r\n');
+      }
+    });
+    socket.on('error', () => {});
+  });
+  return new Promise((resolve) => smtp.server.listen(SMTP_PORT, '127.0.0.1', resolve));
+}
 
 let server;
 const tokens = {};
@@ -81,6 +142,7 @@ const login = async (email) => {
 };
 
 before(async () => {
+  await startSmtp();
   await run(new URL('../src/db/seed.js', import.meta.url).pathname);
 
   server = spawn(process.execPath, [new URL('../src/index.js', import.meta.url).pathname], {
@@ -108,9 +170,11 @@ before(async () => {
 
 after(() => {
   server?.kill();
+  smtp.server?.close();
   for (const suffix of ['', '-wal', '-shm']) fs.rmSync(DB_PATH + suffix, { force: true });
   fs.rmSync(RECORDINGS_DIR, { recursive: true, force: true });
   fs.rmSync(VOICEMAIL_DIR, { recursive: true, force: true });
+  fs.rmSync(FAX_DIR, { recursive: true, force: true });
 });
 
 describe('authentication', () => {
@@ -3614,6 +3678,136 @@ describe('fax sending and the fax log', () => {
       );
       assert.equal(wrong.status, 401);
     }
+  });
+
+  // --------------------------------------------------------- delivery ---
+  //
+  // The second half of a received fax: it arrived, and somebody has to be
+  // told. A fax that is on disk and reached nobody is the failure this whole
+  // column exists to make visible.
+
+  /** The seeded received faxes on the account whose line delivers to a person. */
+  const inbound = async () => (await log('?direction=inbound')).messages;
+
+  test('a received fax is emailed on, with the page attached', async () => {
+    smtp.mode = 'accept';
+    smtp.received.length = 0;
+
+    const fax = (await inbound()).find((m) => m.delivered_to);
+    assert.ok(fax, 'the seed should leave a received fax on a line with a delivery address');
+
+    const res = await api(`/resources/fax-messages/${fax.id}/redeliver`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.data.delivery_status, 'sent');
+    assert.ok(res.body.data.delivered_at, 'a delivery that happened says when');
+
+    const mail = smtp.received.at(-1);
+    assert.ok(mail, 'the mail server should have received something');
+    assert.match(mail, /^To: faxes@acme\.demo\.com$/m);
+    assert.match(mail, /Content-Type: image\/tiff/, 'the fax itself has to be on the message');
+    assert.match(mail, new RegExp(`From:\\s+\\${fax.from_number}`), 'who sent it');
+
+    // A media token in an email outlives the email, sitting in an inbox
+    // indefinitely. The link goes to the page, which asks for a login.
+    assert.ok(!/[?&]token=/.test(mail), 'no document credential may be mailed out');
+  });
+
+  test('a fax line with no delivery address does not claim to have emailed anything', async () => {
+    // The seed gives one account a fax line with nowhere to deliver, because
+    // that is the gap the resources screen is meant to point at.
+    const customers = (await api('/tenants', { token: tokens.northwind })).body.data;
+    let orphan;
+    for (const t of customers) {
+      const found = (await log(`?tenantId=${t.id}&direction=inbound`, tokens.northwind)).messages.find(
+        (m) => !m.delivered_to,
+      );
+      if (found) (orphan = found);
+    }
+    assert.ok(orphan, 'the seed should leave a fax line with no delivery address');
+    assert.equal(orphan.delivery_status, '', 'nothing to deliver to is not a delivery state');
+
+    const res = await api(`/resources/fax-messages/${orphan.id}/redeliver?tenantId=${orphan.tenant_id}`, {
+      token: tokens.northwind,
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /nowhere to send/);
+  });
+
+  test('a rejected address is not retried, and says why', async () => {
+    smtp.mode = 'permanent';
+    const fax = (await inbound()).find((m) => m.delivered_to);
+
+    const res = await api(`/resources/fax-messages/${fax.id}/redeliver`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(res.status, 200);
+    // 550 is the server's answer, not a hiccup. Retrying it just collects the
+    // same rejection every few minutes.
+    assert.equal(res.body.data.delivery_status, 'failed');
+    assert.match(res.body.data.delivery_error, /550/);
+    assert.equal(res.body.data.delivery_next_attempt_at, null, 'a permanent failure schedules nothing');
+  });
+
+  test('a mail server having a bad moment is retried, not written off', async () => {
+    smtp.mode = 'temporary';
+    const fax = (await inbound()).find((m) => m.delivered_to);
+
+    const res = await api(`/resources/fax-messages/${fax.id}/redeliver`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(res.status, 200);
+    // 451 is standard greylisting -- the retry is the whole point of it, and
+    // treating this like a 5xx is a fax nobody ever receives.
+    assert.equal(res.body.data.delivery_status, 'pending', res.body.data.delivery_error);
+    assert.equal(res.body.data.delivery_attempts, 1);
+    assert.ok(res.body.data.delivery_next_attempt_at, 'a retry has to be scheduled, or it never happens');
+    assert.match(res.body.data.delivery_error, /retrying/);
+  });
+
+  test('a fix to the mail server gets the backlog moving again', async () => {
+    // The case this is for: mail was misconfigured when a batch arrived, and
+    // after the fix those faxes have to actually go out.
+    smtp.mode = 'accept';
+    const fax = (await inbound()).find((m) => m.delivered_to);
+
+    const res = await api(`/resources/fax-messages/${fax.id}/redeliver`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(res.body.data.delivery_status, 'sent');
+    assert.equal(res.body.data.delivery_attempts, 1, 'a resend starts the count over');
+    assert.equal(res.body.data.delivery_error, '');
+  });
+
+  test('a plain user cannot re-send somebody a fax', async () => {
+    const fax = (await inbound()).find((m) => m.delivered_to);
+    const res = await api(`/resources/fax-messages/${fax.id}/redeliver`, {
+      token: tokens.acmeUser,
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(res.status, 403);
+  });
+
+  test('a fax cannot be re-sent across an account boundary', async () => {
+    const fax = (await inbound()).find((m) => m.delivered_to);
+    const res = await api(`/resources/fax-messages/${fax.id}/redeliver`, {
+      token: tokens.beacon,
+      method: 'POST',
+      body: {},
+    });
+    assert.ok([403, 404].includes(res.status), `expected a refusal, got ${res.status}`);
   });
 
   test('a recording token cannot open a fax', async () => {
