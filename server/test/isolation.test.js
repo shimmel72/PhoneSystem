@@ -3719,7 +3719,10 @@ describe('fax sending and the fax log', () => {
     const mail = smtp.received.at(-1);
     assert.ok(mail, 'the mail server should have received something');
     assert.match(mail, /^To: faxes@acme\.demo\.com$/m);
-    assert.match(mail, /Content-Type: image\/tiff/, 'the fax itself has to be on the message');
+    // Converted on the way out: a fax is a TIFF, and almost no mail client
+    // will preview one -- so the attachment is a PDF built from it.
+    assert.match(mail, /Content-Type: application\/pdf/, 'the fax itself has to be on the message');
+    assert.match(mail, /filename=fax-.*\.pdf/);
     assert.match(mail, new RegExp(`From:\\s+\\${fax.from_number}`), 'who sent it');
 
     // A media token in an email outlives the email, sitting in an inbox
@@ -4402,6 +4405,164 @@ describe('quotes', () => {
     // Quoted-printable wraps long lines, so the URL is checked by its path.
     const mail = smtp.received.at(-1).replace(/=\r?\n/g, '');
     assert.match(mail, /\/q\//, 'the message has to contain the link, or nobody can answer');
+  });
+
+  // ------------------------------------------------ tax, terms, reminders ---
+
+  test('a quote with no billing state shows no tax, and says the state is unknown', async () => {
+    const made = await create({
+      prospect_name: 'Stateless Co',
+      prospect_email: 'a@stateless.example',
+      valid_until: new Date(Date.now() + 20 * 864e5).toISOString().slice(0, 10),
+      items: [{ kind: 'seat', plan_id: plans[0].id, quantity: 10 }],
+    });
+    const t = made.body.data.totals;
+    // Not zero -- unknown. Quietly applying somebody else's rate is worse
+    // than showing none, because a number with no caveat is the one signed.
+    assert.equal(t.tax.known, false);
+    assert.equal(t.tax.total_cents, 0);
+    assert.equal(t.monthly_with_tax_cents, t.monthly_cents);
+  });
+
+  test('tax is per state, and 911 is per line rather than a percentage', async () => {
+    const seats = 20;
+    const body = (state) => ({
+      prospect_name: `Taxed in ${state}`,
+      prospect_email: 'a@taxed.example',
+      billing_state: state,
+      valid_until: new Date(Date.now() + 20 * 864e5).toISOString().slice(0, 10),
+      items: [{ kind: 'seat', plan_id: plans[0].id, quantity: seats }],
+    });
+
+    const oh = (await create(body('OH'))).body.data.totals;
+    const or = (await create(body('OR'))).body.data.totals;
+
+    assert.equal(oh.tax.known, true);
+    assert.equal(oh.tax.tax_cents, Math.round((oh.monthly_cents * oh.tax.tax_pct) / 100));
+    // The part a single percentage gets wrong: a flat fee times the lines.
+    assert.equal(oh.tax.e911_cents, oh.tax.e911_cents_per_line * seats);
+    assert.equal(oh.monthly_with_tax_cents, oh.monthly_cents + oh.tax.total_cents);
+
+    // Oregon charges no sales tax and still charges 911 -- so a portal that
+    // modelled tax as one number would bill nothing there.
+    assert.equal(or.tax.tax_cents, 0);
+    assert.ok(or.tax.e911_cents > 0, 'a no-sales-tax state still levies 911');
+  });
+
+  test('an unknown state is refused rather than silently untaxed', async () => {
+    const res = await create({
+      prospect_name: 'Nowhere Ltd',
+      billing_state: 'ZZ',
+      items: [{ kind: 'seat', plan_id: plans[0].id, quantity: 1 }],
+    });
+    // ZZ passes the two-letter shape, so it is accepted as a value but has no
+    // rate -- and the quote says so rather than pretending.
+    assert.equal(res.status, 201);
+    assert.equal(res.body.data.totals.tax.known, false);
+  });
+
+  test('the terms that were signed reach the account, and the first invoice', async () => {
+    const seats = 12;
+    const made = await create({
+      prospect_name: 'Terms Travel Ltd',
+      prospect_email: 'buyer@termstravel.example',
+      billing_state: 'TX',
+      discount_pct: 15,
+      valid_until: new Date(Date.now() + 20 * 864e5).toISOString().slice(0, 10),
+      items: [{ kind: 'seat', plan_id: plans[0].id, quantity: seats }],
+    });
+    const id = made.body.data.id;
+    const quoted = made.body.data.totals;
+    assert.ok(quoted.discount_cents > 0);
+
+    await api(`/quotes/${id}/status`, { token: tokens.northwind, method: 'POST', body: { status: 'sent' } });
+    await api(`/quotes/${id}/status`, { token: tokens.northwind, method: 'POST', body: { status: 'accepted' } });
+    const conv = await api(`/quotes/${id}/convert`, { token: tokens.northwind, method: 'POST', body: {} });
+    assert.equal(conv.status, 201);
+
+    // The account carries what was agreed, not what the plan lists.
+    const tenantId = conv.body.data.converted_tenant_id;
+    const tenant = (await api(`/tenants/${tenantId}`, { token: tokens.northwind })).body.data;
+    assert.equal(tenant.discount_pct, 15);
+    assert.equal(tenant.billing_state, 'TX');
+    // Nobody is invented -- a quote says how many people, never who, and
+    // logins with made-up addresses would be worse than an empty account.
+    // But the number sold is not lost either.
+    assert.equal(tenant.sold_seats, seats);
+    const people = await api(`/users?tenantId=${tenantId}`, { token: tokens.northwind });
+    assert.equal(people.body.data.length, 0, 'converting must not invent logins');
+  });
+
+  test('a prospect accepting tells the reseller, at their registered address', async () => {
+    smtp.mode = 'accept';
+    smtp.received.length = 0;
+
+    const made = await create({
+      prospect_name: 'Tell The Seller Co',
+      prospect_contact: 'Robin Vale',
+      prospect_email: 'robin@tellseller.example',
+      billing_state: 'OH',
+      valid_until: new Date(Date.now() + 20 * 864e5).toISOString().slice(0, 10),
+      items: [{ kind: 'seat', plan_id: plans[0].id, quantity: 6 }],
+    });
+    const id = made.body.data.id;
+    await api(`/quotes/${id}/status`, { token: tokens.northwind, method: 'POST', body: { status: 'sent' } });
+    const token = (await api(`/quotes/${id}/link`, { token: tokens.northwind, method: 'POST', body: {} }))
+      .body.data.accept_url.split('/q/')[1];
+
+    const res = await fetch(`${BASE}/quotes/public/${token}/answer`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ decision: 'accepted', name: 'Robin Vale' }),
+    });
+    assert.equal(res.status, 200);
+
+    const mail = smtp.received.at(-1);
+    assert.ok(mail, 'the seller has to be told');
+    // The reseller's own registered address -- the one the quote told the
+    // prospect to reply to, so the answer lands where the conversation is.
+    const reseller = (await api('/resellers', { token: tokens.super })).body.data.find(
+      (r) => r.id === made.body.data.reseller_id,
+    );
+    assert.match(mail, new RegExp(`^To: ${reseller.support_email}$`, 'm'));
+    assert.match(mail, /Accepted/);
+    assert.match(mail, /Robin Vale/);
+  });
+
+  test('a prospect is reminded before the quote lapses, once per stage', async () => {
+    smtp.mode = 'accept';
+    smtp.received.length = 0;
+
+    const made = await create({
+      prospect_name: 'Nudge Me Ltd',
+      prospect_contact: 'Sam',
+      prospect_email: 'sam@nudgeme.example',
+      billing_state: 'OH',
+      // Inside the first threshold (7 days) but not the second.
+      valid_until: new Date(Date.now() + 5 * 864e5).toISOString().slice(0, 10),
+      items: [{ kind: 'seat', plan_id: plans[0].id, quantity: 3 }],
+    });
+    const id = made.body.data.id;
+    await api(`/quotes/${id}/status`, { token: tokens.northwind, method: 'POST', body: { status: 'sent' } });
+    await api(`/quotes/${id}/link`, { token: tokens.northwind, method: 'POST', body: {} });
+
+    const first = await api('/quotes/reminders/run', { token: tokens.super, method: 'POST', body: {} });
+    assert.equal(first.status, 200);
+    assert.ok(first.body.data.sent >= 1);
+    const mail = smtp.received.at(-1);
+    assert.match(mail, /^To: sam@nudgeme\.example$/m);
+    assert.match(mail, /expires in 5 days/);
+    // The link goes with it, or the reminder is just a nag.
+    assert.match(mail.replace(/=\r?\n/g, ''), /\/q\//);
+
+    // The same stage does not fire twice.
+    smtp.received.length = 0;
+    const again = await api('/quotes/reminders/run', { token: tokens.super, method: 'POST', body: {} });
+    assert.equal(
+      again.body.data.sent,
+      0,
+      'a prospect nudged today must not be nudged again for the same stage',
+    );
   });
 
   test('the platform sees every book and must say whose a quote is', async () => {

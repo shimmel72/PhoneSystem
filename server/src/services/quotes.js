@@ -4,6 +4,7 @@ import { HttpError } from '../lib/http.js';
 import { assertPlanUsable } from '../lib/plans.js';
 import { earningsOn, resellerAgreement } from './billing.js';
 import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
+import { taxOn } from './tax.js';
 
 /**
  * Quoting: what a deal would cost, and what it would earn, before it exists.
@@ -48,7 +49,7 @@ export const effectiveStatus = (quote) => (isExpired(quote) ? 'expired' : quote.
  * month, and it is not recoverable afterwards -- by then the customer has the
  * number.
  */
-export function totalsFor(items, { discountPct = 0 } = {}) {
+export function totalsFor(items, { discountPct = 0, billingState = '' } = {}) {
   // Extends a line: quantity times unit price. Not for counting quantities --
   // that is `count` below, and using this one for seats squares the seat
   // count, which a flat-margin agreement then pays out on.
@@ -66,13 +67,25 @@ export function totalsFor(items, { discountPct = 0 } = {}) {
   const discount = round((monthlyList * discountPct) / 100);
   const creditCents = round(sum(credits, 'unit_cents'));
 
+  const monthly = round(monthlyList) - discount;
+  const seats = count(items.filter((i) => i.kind === 'seat'));
+  // Tax is on the recurring service. A one-time install is taxed differently
+  // (often not at all as a communications service), and guessing at it would
+  // be inventing a number rather than estimating one.
+  const tax = taxOn({ state: billingState, subtotalCents: monthly, seats });
+
   return {
     monthly_list_cents: round(monthlyList),
     discount_cents: discount,
-    monthly_cents: round(monthlyList) - discount,
+    monthly_cents: monthly,
     onetime_cents: round(onceList) - creditCents,
     credit_cents: creditCents,
-    seats: count(items.filter((i) => i.kind === 'seat')),
+    seats,
+    tax,
+    // What the customer actually pays each month. Kept beside the pre-tax
+    // figure rather than replacing it, because the seller prices against one
+    // and the customer budgets against the other.
+    monthly_with_tax_cents: monthly + tax.total_cents,
     // What the platform charges the reseller for the same service. Internal.
     wholesale_monthly_cents: round(sum(recurring, 'wholesale_unit_cents')),
   };
@@ -92,6 +105,9 @@ export function marginFor(quote, totals) {
   const agreement = resellerAgreement(reseller ?? {});
 
   const book = {
+    // Pre-tax throughout. Tax is collected on somebody else's behalf and is
+    // not revenue -- counting it would inflate every earnings figure on the
+    // platform by whatever the prospect's state happens to charge.
     retailCents: totals.monthly_cents,
     wholesaleCents: totals.wholesale_monthly_cents,
     seats: totals.seats,
@@ -150,7 +166,7 @@ export function detailFor(quoteId) {
   if (!quote) throw new HttpError(404, 'Quote not found');
 
   const items = itemsOf(quote.id);
-  const totals = totalsFor(items, { discountPct: quote.discount_pct });
+  const totals = totalsFor(items, { discountPct: quote.discount_pct, billingState: quote.billing_state });
   // The seller needs the link, to copy or re-send. They do not need the raw
   // token, and a token in a response is a token in a browser history, a proxy
   // log and whatever else sees the wire -- so what leaves here is the URL,
@@ -258,7 +274,7 @@ export function listQuotes({ resellerIds, status, q, limit = 100, offset = 0 } =
   // quote as still open.
   const withStatus = rows.map((row) => {
     const items = itemsOf(row.id);
-    const totals = totalsFor(items, { discountPct: row.discount_pct });
+    const totals = totalsFor(items, { discountPct: row.discount_pct, billingState: row.billing_state });
     // A list of quotes is not a place to hand out links to all of them.
     const { accept_token, ...rest } = row;
     return {
@@ -299,7 +315,7 @@ function nextReference() {
   return `QUO-${year}-${String(n).padStart(4, '0')}`;
 }
 
-export function createQuote({ resellerId, prospectName, prospectContact = '', prospectEmail = '', tenantId = null, validUntil = null, termMonths = 12, discountPct = 0, notes = '', createdBy = '', items = [] }) {
+export function createQuote({ resellerId, prospectName, prospectContact = '', prospectEmail = '', tenantId = null, validUntil = null, termMonths = 12, discountPct = 0, billingState = '', notes = '', createdBy = '', items = [] }) {
   const reseller = db.prepare('SELECT id FROM resellers WHERE id = ?').get(Number(resellerId));
   if (!reseller) throw new HttpError(422, 'That reseller does not exist');
 
@@ -308,8 +324,9 @@ export function createQuote({ resellerId, prospectName, prospectContact = '', pr
       db
         .prepare(
           `INSERT INTO quotes (reference, reseller_id, prospect_name, prospect_contact, prospect_email,
-                               tenant_id, valid_until, term_months, discount_pct, notes, created_by)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+                               tenant_id, valid_until, term_months, discount_pct, billing_state,
+                               notes, created_by)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
         )
         .run(
           nextReference(),
@@ -321,6 +338,7 @@ export function createQuote({ resellerId, prospectName, prospectContact = '', pr
           validUntil,
           termMonths,
           discountPct,
+          String(billingState || '').toUpperCase().slice(0, 2),
           notes,
           createdBy,
         ).lastInsertRowid,
@@ -396,7 +414,7 @@ export function updateQuote(id, fields, items) {
     throw new HttpError(409, `This quote has been ${quote.status} and can no longer be changed`);
   }
 
-  const allowed = ['prospect_name', 'prospect_contact', 'prospect_email', 'tenant_id', 'valid_until', 'term_months', 'discount_pct', 'notes'];
+  const allowed = ['prospect_name', 'prospect_contact', 'prospect_email', 'tenant_id', 'valid_until', 'term_months', 'discount_pct', 'billing_state', 'notes'];
   const sets = [];
   const params = [];
   for (const key of allowed) {
@@ -548,7 +566,7 @@ export function publicView(token) {
  * is not verification -- it is the same thing a paper signature is, and
  * calling it more would be the dishonest part.
  */
-export function decideByToken(token, { decision, name = '', ip = '' }) {
+export async function decideByToken(token, { decision, name = '', ip = '' }) {
   const quote = byToken(token);
   if (!quote) throw new HttpError(404, 'This link is not valid');
   if (!['accepted', 'declined'].includes(decision)) throw new HttpError(422, 'Unknown answer');
@@ -576,6 +594,12 @@ export function decideByToken(token, { decision, name = '', ip = '' }) {
             decided_by_name = ?, decided_ip = ?, updated_at = datetime('now')
       WHERE id = ?`,
   ).run(decision, typed, String(ip).slice(0, 60), quote.id);
+
+  // The seller is told after the answer is safely recorded, and a failure to
+  // tell them cannot undo it. Awaited so a test can observe it, but its
+  // result is deliberately not part of the prospect's response -- they do not
+  // need to know whether the seller's mail server was up.
+  await notifyDecision(quote.id);
 
   return publicView(token);
 }
@@ -610,9 +634,22 @@ export function composeQuoteEmail(proposal) {
     ...proposal.items.map((i) => `  ${line(i)}`),
     '',
     `  Monthly:  ${dollars(proposal.totals.monthly_cents)}`,
+    ...(proposal.totals.tax?.known
+      ? [
+          `  ${proposal.totals.tax.state} tax (${proposal.totals.tax.tax_pct}%): ${dollars(proposal.totals.tax.tax_cents)}`,
+          ...(proposal.totals.tax.e911_cents
+            ? [`  911 fees (${proposal.totals.seats} lines): ${dollars(proposal.totals.tax.e911_cents)}`]
+            : []),
+          `  Monthly total: ${dollars(proposal.totals.monthly_with_tax_cents)}`,
+        ]
+      : []),
     `  One-time: ${dollars(proposal.totals.onetime_cents)}`,
     '',
-    `${proposal.term_months} month term. Prices exclude taxes and regulatory fees.`,
+    `${proposal.term_months} month term. ${
+      proposal.totals.tax?.known
+        ? 'Tax and 911 fees are estimated from state rates and may vary by locality.'
+        : 'Prices exclude taxes and regulatory fees.'
+    }`,
     proposal.valid_until ? `This quote is valid until ${proposal.valid_until}.` : '',
     proposal.notes ? `\n${proposal.notes}` : '',
     '',
@@ -770,6 +807,156 @@ export async function emailQuote(id, { by = '' } = {}) {
 }
 
 /**
+ * Tells the seller their prospect answered.
+ *
+ * Goes to the reseller's registered support address -- the same one the quote
+ * told the prospect to reply to, so the answer lands where the conversation
+ * already is. Best effort by design: the prospect's answer is recorded before
+ * this is attempted and must not depend on it. Somebody clicking Accept
+ * cannot be made to fail because a mail server was down.
+ */
+export async function notifyDecision(quoteId) {
+  const quote = detailFor(quoteId);
+  const to = quote.support_email;
+  if (!to) return { sent: false, reason: 'the reseller has no registered email address' };
+
+  const driver = mailer();
+  if (!driver.configured) return { sent: false, reason: 'no mail transport is configured' };
+
+  const accepted = quote.status === 'accepted';
+  const t = quote.totals;
+  const lines = [
+    `${quote.prospect_name} ${accepted ? 'accepted' : 'declined'} ${quote.reference}.`,
+    '',
+    `Answered by: ${quote.decided_by_name || 'unknown'}`,
+    `From:        ${quote.decided_ip || 'unknown'}`,
+    '',
+    `Monthly:  ${dollars(t.monthly_cents)}${t.tax?.known ? ` + ${dollars(t.tax.total_cents)} ${t.tax.state} tax` : ''}`,
+    `One-time: ${dollars(t.onetime_cents)}`,
+    `Seats:    ${t.seats}`,
+    '',
+    accepted
+      ? 'Open the quote in the portal to turn it into an account.'
+      : 'Nothing further happens automatically.',
+    '',
+  ];
+
+  try {
+    await driver.send({
+      to,
+      subject: `${accepted ? 'Accepted' : 'Declined'}: ${quote.reference} — ${quote.prospect_name}`,
+      text: lines.join('\n'),
+    });
+    return { sent: true, to };
+  } catch (err) {
+    // Not retried and not recorded on the row: this is a notification about
+    // something that already happened, and a stale one a day later is worth
+    // less than the log line saying it did not go.
+    console.error(`[quotes] could not notify ${to} about ${quote.reference}: ${err.message}`);
+    return { sent: false, reason: err.message };
+  }
+}
+
+// -------------------------------------------------------------- reminders ---
+
+/** How many days before a quote lapses somebody gets a nudge. */
+const REMIND_DAYS = () =>
+  String(process.env.QUOTE_REMIND_DAYS || '7,1')
+    .split(',')
+    .map((n) => Number(n.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0)
+    .sort((a, b) => b - a);
+
+/**
+ * Whole calendar days from today to the expiry date.
+ *
+ * Date to date, not hours to hours. An offer valid through tomorrow is
+ * "tomorrow" all day today -- measuring elapsed time instead means it reads
+ * as two days at nine in the morning and one day at midnight, and the email
+ * says the wrong thing for most of the day it is sent.
+ */
+const daysUntil = (date) => {
+  const now = new Date();
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const end = Date.parse(`${date}T00:00:00Z`);
+  return Math.round((end - today) / 86_400_000);
+};
+
+/**
+ * Nudges prospects whose quote is about to lapse.
+ *
+ * An offer with a date on it and no reminder is a deal lost to a full inbox.
+ * Sent to the prospect, from the seller, with the same link.
+ *
+ * `reminders_sent` counts up rather than storing which dates were used: the
+ * only question is "have they had this one yet", and a counter answers it
+ * without a second table. Runs on the same sweep as everything else.
+ */
+export async function sweepQuoteReminders({ limit = 50 } = {}) {
+  const driver = mailer();
+  const out = { due: 0, sent: 0, skipped: 0 };
+  if (!driver.configured) return { ...out, skipped: -1 };
+
+  const stages = REMIND_DAYS();
+  const candidates = db
+    .prepare(
+      `SELECT * FROM quotes
+        WHERE status = 'sent' AND valid_until IS NOT NULL AND prospect_email <> ''
+          AND accept_token IS NOT NULL
+        ORDER BY valid_until LIMIT ?`,
+    )
+    .all(limit);
+
+  for (const quote of candidates) {
+    const left = daysUntil(quote.valid_until);
+    // Already lapsed is not a reminder, it is a different conversation.
+    if (left < 0) continue;
+    // How many thresholds this quote is now inside -- not which one it first
+    // crossed. With stages of 7 and 1 days, a quote one day out is inside
+    // both, so it is owed two nudges; asking for the first threshold it
+    // satisfies always answers "7" and the final reminder never goes at all.
+    const passed = stages.filter((d) => left <= d).length;
+    if (passed <= quote.reminders_sent) continue;
+
+    out.due++;
+    const proposal = { ...proposalFor(quote.id), accept_url: acceptUrl(quote.accept_token) };
+    const when = left === 0 ? 'today' : left === 1 ? 'tomorrow' : `in ${left} days`;
+
+    try {
+      await driver.send({
+        to: quote.prospect_email,
+        replyTo: proposal.from.email || undefined,
+        subject: `Reminder: quote ${quote.reference} expires ${when}`,
+        text: [
+          `${quote.prospect_contact ? `${quote.prospect_contact},` : 'Hello,'}`,
+          '',
+          `A quick reminder that quote ${quote.reference} for ${quote.prospect_name} expires ${when}, on ${quote.valid_until}.`,
+          '',
+          `Monthly:  ${dollars(proposal.totals.monthly_cents)}`,
+          `One-time: ${dollars(proposal.totals.onetime_cents)}`,
+          '',
+          proposal.accept_url ? `To accept or decline:\n${proposal.accept_url}\n` : '',
+          'If you need more time, reply and we will send an updated quote.',
+          '',
+          proposal.from.name,
+          [proposal.from.email, proposal.from.phone].filter(Boolean).join(' · '),
+          '',
+        ].join('\n'),
+      });
+      db.prepare(
+        `UPDATE quotes SET reminders_sent = ?, last_reminded_at = datetime('now') WHERE id = ?`,
+      ).run(passed, quote.id);
+      out.sent++;
+    } catch (err) {
+      // Left un-counted, so the next sweep tries again -- a reminder is only
+      // useful before the date it is reminding about.
+      console.error(`[quotes] reminder for ${quote.reference} failed: ${err.message}`);
+    }
+  }
+  return out;
+}
+
+/**
  * Retries the ones a mail server refused for a reason that might pass.
  *
  * Bounded per pass, and only picks what is due -- the same rule the fax
@@ -834,8 +1021,9 @@ export function convertQuote(id, { by = '' } = {}) {
     const tenantId = Number(
       db
         .prepare(
-          `INSERT INTO tenants (reseller_id, plan_id, name, slug, sip_domain, billing_email, status)
-           VALUES (?,?,?,?,?,?, 'active')`,
+          `INSERT INTO tenants (reseller_id, plan_id, name, slug, sip_domain, billing_email,
+                                billing_state, discount_pct, sold_seats, status)
+           VALUES (?,?,?,?,?,?,?,?,?, 'active')`,
         )
         .run(
           quote.reseller_id,
@@ -844,6 +1032,18 @@ export function convertQuote(id, { by = '' } = {}) {
           slug,
           `${slug}.${process.env.SIP_ROOT_DOMAIN || 'sip.example.com'}`,
           quote.prospect_email,
+          quote.billing_state,
+          // The terms somebody signed, carried onto the account that has to
+          // honour them. Without this the discount lived only on the quote:
+          // every user added afterwards billed at plan list price, and the
+          // deal that was agreed was not the deal that got invoiced.
+          quote.discount_pct,
+          // How many seats were sold. Nobody is created here -- a quote says
+          // how many people, never who, and inventing logins with made-up
+          // addresses is worse than an account that is honestly empty. What
+          // this does is let the account say "40 sold, 0 provisioned"
+          // instead of losing the number entirely.
+          seats.reduce((t, seat) => t + seat.quantity, 0),
         ).lastInsertRowid,
     );
 

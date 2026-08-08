@@ -3,9 +3,11 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
+import { listRates } from '../services/tax.js';
 import {
   ITEM_KINDS, STATUSES, acceptUrl, convertQuote, createQuote, decideByToken, deleteQuote,
   detailFor, emailQuote, issueAcceptLink, listQuotes, proposalFor, publicView, setStatus,
+  sweepQuoteReminders,
   updateQuote,
 } from '../services/quotes.js';
 
@@ -43,7 +45,7 @@ publicRouter.post(
       req.body,
     );
 
-    const view = decideByToken(req.params.token, {
+    const view = await decideByToken(req.params.token, {
       decision: body.decision,
       name: body.name ?? '',
       // Evidence, not authentication. `trust proxy` is on, so this is the
@@ -111,6 +113,7 @@ const quoteSchema = z.object({
   valid_until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   term_months: z.coerce.number().int().min(1).max(120).optional(),
   discount_pct: z.coerce.number().min(0).max(100).optional(),
+  billing_state: z.string().length(2).or(z.literal('')).optional(),
   notes: z.string().max(4000).optional(),
   items: z.array(itemSchema).max(100).optional(),
 });
@@ -170,12 +173,34 @@ router.get(
           .all(...(req.scope.isReseller ? [req.scope.resellerId] : [])),
         statuses: STATUSES,
         item_kinds: ITEM_KINDS,
+        // Where the service is billed decides the tax, so the form needs the
+        // list -- and it comes from the same table the arithmetic uses,
+        // rather than a copy in the page that could drift from it.
+        states: listRates().map((r) => ({ state: r.state, name: r.name, tax_pct: r.tax_pct, e911_cents: r.e911_cents })),
         // A typical local number, so a quote does not start with a blank
         // price for the one line every deal has.
         default_number_cents:
           db.prepare(`SELECT monthly_price_cents AS c FROM dids WHERE monthly_price_cents > 0 LIMIT 1`).get()?.c ?? 100,
       },
     });
+  }),
+);
+
+/**
+ * Runs the expiry reminder sweep now.
+ *
+ * The timer does this on its own; this exists so it can be triggered
+ * deliberately -- after fixing a mail server, or to prove it works without
+ * waiting for a tick. Platform-only, because it sends mail on behalf of every
+ * reseller at once.
+ *
+ * Mounted above /:id so `reminders` is never read as a quote id.
+ */
+router.post(
+  '/reminders/run',
+  wrap(async (req, res) => {
+    if (!req.scope.isSuper) throw new HttpError(403, 'Only the platform can run the reminder sweep');
+    res.json({ data: await sweepQuoteReminders() });
   }),
 );
 
@@ -220,6 +245,7 @@ router.post(
       validUntil: body.valid_until ?? null,
       termMonths: body.term_months ?? 12,
       discountPct: body.discount_pct ?? 0,
+      billingState: body.billing_state ?? '',
       notes: body.notes ?? '',
       createdBy: req.user.email,
       items: body.items ?? [],

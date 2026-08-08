@@ -28,7 +28,22 @@ type PublicQuote = {
   term_months: number;
   notes: string;
   items: { description: string; quantity: number; unit_cents: number; amount_cents: number; recurring: number }[];
-  totals: { monthly_cents: number; onetime_cents: number; discount_cents: number };
+  totals: {
+    monthly_cents: number;
+    onetime_cents: number;
+    discount_cents: number;
+    seats: number;
+    monthly_with_tax_cents: number;
+    tax: {
+      known: boolean;
+      state: string;
+      tax_pct: number;
+      tax_cents: number;
+      e911_cents_per_line: number;
+      e911_cents: number;
+      total_cents: number;
+    };
+  };
   can_answer: boolean;
   why_not: string;
   decided_by_name: string;
@@ -146,7 +161,26 @@ export function PublicQuote() {
         )}
         {/* Never one number over both: a one-time fee that reads as monthly is
             the misunderstanding this page exists to avoid. */}
-        <Line label="Monthly" value={money(data.totals.monthly_cents)} strong />
+        <Line label="Monthly" value={money(data.totals.monthly_cents)} />
+        {data.totals.tax?.known && (
+          <>
+            <Line
+              label={`${data.totals.tax.state} tax (${data.totals.tax.tax_pct}%)`}
+              value={money(data.totals.tax.tax_cents)}
+            />
+            {data.totals.tax.e911_cents > 0 && (
+              <Line
+                label={`911 fee (${money(data.totals.tax.e911_cents_per_line)} × ${data.totals.seats})`}
+                value={money(data.totals.tax.e911_cents)}
+              />
+            )}
+          </>
+        )}
+        <Line
+          label={data.totals.tax?.known ? 'Monthly total' : 'Monthly'}
+          value={money(data.totals.monthly_with_tax_cents ?? data.totals.monthly_cents)}
+          strong
+        />
         <Line label="One-time" value={money(data.totals.onetime_cents)} strong />
       </dl>
 
@@ -154,7 +188,10 @@ export function PublicQuote() {
         <p className="mt-5 text-sm whitespace-pre-wrap text-slate-600 dark:text-neutral-300">{data.notes}</p>
       )}
       <p className="mt-5 text-xs text-slate-400 dark:text-neutral-500">
-        {data.term_months} month term. Prices exclude taxes and regulatory fees.
+        {data.term_months} month term.{' '}
+        {data.totals.tax?.known
+          ? 'Tax and 911 fees are estimated from state rates and may vary by locality.'
+          : 'Prices exclude taxes and regulatory fees.'}
       </p>
 
       <div className="mt-7 border-t border-slate-200 pt-6 dark:border-neutral-800">

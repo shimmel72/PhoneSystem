@@ -20,6 +20,17 @@ import {
  * separate click.
  */
 
+type Tax = {
+  state: string;
+  state_name?: string;
+  known: boolean;
+  tax_pct: number;
+  tax_cents: number;
+  e911_cents_per_line: number;
+  e911_cents: number;
+  total_cents: number;
+};
+
 type Totals = {
   monthly_list_cents: number;
   discount_cents: number;
@@ -27,6 +38,8 @@ type Totals = {
   onetime_cents: number;
   credit_cents: number;
   seats: number;
+  tax: Tax;
+  monthly_with_tax_cents: number;
   wholesale_monthly_cents?: number;
 };
 
@@ -55,6 +68,7 @@ type Quote = {
   valid_until: string | null;
   term_months: number;
   discount_pct: number;
+  billing_state: string;
   notes: string;
   created_by: string;
   created_at: string;
@@ -90,6 +104,7 @@ type Options = {
   plans: { id: number; reseller_id: number | null; name: string; monthly_price_cents: number; wholesale_price_cents: number }[];
   resellers: { id: number; name: string; brand_name: string }[];
   tenants: { id: number; name: string; reseller_id: number }[];
+  states: { state: string; name: string; tax_pct: number; e911_cents: number }[];
   default_number_cents: number;
 };
 
@@ -505,12 +520,16 @@ function QuoteDetail({
               </>
             )}
             <Row label="Monthly" value={money(t.monthly_cents)} strong />
+            <TaxRows tax={t.tax} seats={t.seats} />
+            {t.tax.known && (
+              <Row label="Monthly with tax" value={money(t.monthly_with_tax_cents)} strong />
+            )}
             {/* Kept apart the whole way through: one number that mixed these
                 would turn an install fee into a subscription. */}
             <Row label="One-time" value={money(t.onetime_cents)} strong />
             <Row
               label={`Over ${quote.term_months} months`}
-              value={money(t.monthly_cents * quote.term_months + t.onetime_cents)}
+              value={money(t.monthly_with_tax_cents * quote.term_months + t.onetime_cents)}
             />
           </dl>
 
@@ -576,6 +595,39 @@ function DeliveryNote({ quote }: { quote: Quote }) {
           : 'The mail server refused it. '}
       {quote.delivery_error}
     </Note>
+  );
+}
+
+/**
+ * The tax lines, or an honest blank.
+ *
+ * Two lines rather than one because they are two different things: a
+ * percentage of the bill, and a flat fee per line. Folding 911 into the
+ * percentage would be wrong in opposite directions on a cheap and an
+ * expensive plan at once.
+ *
+ * When the state is unset the figure is not zero, it is unknown -- and the
+ * screen says so, because a total with no tax on it reads as the price.
+ */
+function TaxRows({ tax, seats }: { tax: Tax; seats: number }) {
+  if (!tax?.known) {
+    return (
+      <div className="flex justify-between gap-4 text-xs text-amber-600 dark:text-amber-400">
+        <span>Tax</span>
+        <span>set a billing state to estimate it</span>
+      </div>
+    );
+  }
+  return (
+    <>
+      <Row label={`${tax.state} tax (${tax.tax_pct}%)`} value={money(tax.tax_cents)} />
+      {tax.e911_cents > 0 && (
+        <Row
+          label={`911 fee (${money(tax.e911_cents_per_line)} × ${seats})`}
+          value={money(tax.e911_cents)}
+        />
+      )}
+    </>
   );
 }
 
@@ -752,7 +804,13 @@ function Proposal({ id, onClose }: { id: number; onClose: () => void }) {
             {data.totals.discount_cents > 0 && (
               <Row label="Discount" value={`− ${money(data.totals.discount_cents)}`} />
             )}
-            <Row label="Monthly" value={money(data.totals.monthly_cents)} strong />
+            <Row label="Monthly" value={money(data.totals.monthly_cents)} />
+            <TaxRows tax={data.totals.tax} seats={data.totals.seats} />
+            <Row
+              label={data.totals.tax?.known ? 'Monthly total' : 'Monthly'}
+              value={money(data.totals.monthly_with_tax_cents ?? data.totals.monthly_cents)}
+              strong
+            />
             <Row label="One-time" value={money(data.totals.onetime_cents)} strong />
           </dl>
 
@@ -760,7 +818,10 @@ function Proposal({ id, onClose }: { id: number; onClose: () => void }) {
             <p className="mt-5 text-sm whitespace-pre-wrap text-slate-600 dark:text-neutral-300">{data.notes}</p>
           )}
           <p className="mt-5 text-xs text-slate-400 dark:text-neutral-500">
-            {data.term_months} month term. Prices exclude taxes and regulatory fees.
+            {data.term_months} month term.{' '}
+            {data.totals.tax?.known
+              ? 'Tax and 911 fees are estimated from state rates and may vary by locality.'
+              : 'Prices exclude taxes and regulatory fees.'}
           </p>
         </div>
       )}
@@ -796,6 +857,7 @@ function QuoteEditor({
     valid_until: quote?.valid_until ?? new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10),
     term_months: quote?.term_months ?? 12,
     discount_pct: quote?.discount_pct ?? 0,
+    billing_state: quote?.billing_state ?? '',
     notes: quote?.notes ?? '',
   });
   const [items, setItems] = useState<Item[]>(
@@ -903,6 +965,19 @@ function QuoteEditor({
             value={form.term_months}
             onChange={(e) => set({ term_months: Number(e.target.value) })}
           />
+        </Field>
+        <Field
+          label="Billed in"
+          hint="Decides the tax, and travels to the account when this is won"
+        >
+          <Select value={form.billing_state} onChange={(e) => set({ billing_state: e.target.value })}>
+            <option value="">Not set — no tax shown</option>
+            {options.states.map((st) => (
+              <option key={st.state} value={st.state}>
+                {st.name} — {st.tax_pct}% + {money(st.e911_cents)}/line
+              </option>
+            ))}
+          </Select>
         </Field>
         <Field label="Deal discount %" hint="Applies to the monthly, not to one-time fees">
           <Input

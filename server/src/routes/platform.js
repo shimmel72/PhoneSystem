@@ -4,6 +4,7 @@ import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
+import { listRates, upsertRate } from '../services/tax.js';
 import { rerateTenant } from '../services/rating.js';
 
 export const router = Router();
@@ -235,3 +236,53 @@ function loadDeck(req, { forWrite = false } = {}) {
   if (!forWrite && deck.owner_type === 'platform') return deck;
   throw new HttpError(403, 'Platform rate decks can only be changed by the platform operator');
 }
+
+// ------------------------------------------------------------- tax rates ---
+
+/**
+ * What a quote and an invoice are taxed at, by state.
+ *
+ * Readable by anybody who sells, because a reseller quoting into Texas needs
+ * to see the rate they are quoting. Writable only by the platform: a reseller
+ * editing their own tax rate is a reseller deciding how much tax to collect,
+ * which is not theirs to decide.
+ */
+router.get(
+  '/tax-rates',
+  wrap(async (req, res) => {
+    if (!req.scope.isSuper && !req.scope.isReseller) {
+      throw new HttpError(403, 'Tax rates are for the platform and its resellers');
+    }
+    res.json({ data: listRates() });
+  }),
+);
+
+router.put(
+  '/tax-rates/:state',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const body = parse(
+      z.object({
+        name: z.string().min(1).max(60),
+        tax_pct: z.coerce.number().min(0).max(100),
+        e911_cents: z.coerce.number().int().min(0).max(10000),
+        note: z.string().max(200).optional(),
+      }),
+      req.body,
+    );
+    const rate = upsertRate({
+      state: req.params.state,
+      name: body.name,
+      taxPct: body.tax_pct,
+      e911Cents: body.e911_cents,
+      note: body.note ?? '',
+    });
+
+    audit(req, {
+      action: 'tax_rate.updated',
+      entity: 'tax_rate',
+      detail: { state: rate.state, tax_pct: rate.tax_pct, e911_cents: rate.e911_cents },
+    });
+    res.json({ data: rate });
+  }),
+);

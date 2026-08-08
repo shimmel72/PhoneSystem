@@ -812,11 +812,27 @@ outlives the email and would sit in an inbox indefinitely. Attachments over
 `MAIL_MAX_ATTACHMENT_MB` are dropped in favour of that link, because a bounce
 for an oversized attachment is worse than a notification.
 
-One thing to know before pointing this at real recipients: fax pages are
-**TIFF**, which is what `ReceiveFax` writes, and most mail clients will not
-preview a TIFF inline — recipients get an attachment they must open in
-something else. Converting to PDF on the way out is the usual answer and is
-not built here.
+**Faxes are emailed as PDF, converted from the TIFF.** A fax is a TIFF because
+that is what `ReceiveFax` writes, and almost no mail client will preview one —
+so the person waiting on a purchase order gets an attachment they have to find
+software for.
+
+The conversion is a **re-wrap, not a re-encode**. PDF has supported
+`CCITTFaxDecode` since 1993 with exactly the parameters fax uses, so a Group 4
+page's compressed bytes are copied into the PDF untouched and the viewer
+decodes them: no image library, no quality loss, no decoding of a format whose
+decoders have a long history of memory bugs, and output about the size of the
+input. Pages are laid out at their real physical size — fax resolution is
+asymmetric (204×196, or 204×391 for fine), so converting both axes through
+their own resolution is what stops a received page coming out as a wide smear.
+
+The trap is `/BlackIs1`: TIFF photometric 0 means a zero bit is white, and
+PDF's CCITT decoder defaults to the opposite, so getting it backwards produces
+a page that is perfectly readable and entirely inverted. Nothing in the parser
+trusts the input either — every offset is bounds-checked and self-referencing
+IFD chains terminate — and anything it cannot handle falls back to attaching
+the original TIFF, because a PDF built from a file we did not fully understand
+is worse than an awkward attachment. `FAX_EMAIL_PDF=false` turns it off.
 
 ### Call queues
 
@@ -1056,6 +1072,47 @@ still opens, so the person can see what they missed or what they agreed to; it
 simply stops offering the buttons, and a second click cannot overwrite the
 first answer or its evidence.
 
+**Tax is per state, and it is two numbers.** A percentage covers state sales
+and communications tax; **911 is levied per line, per month, as a flat fee**.
+Folding the second into the first under-bills a cheap plan and over-bills an
+expensive one — wrong in opposite directions at once, which is the kind of
+wrong nobody spots. `tax_rates` carries both for all fifty states and DC,
+seeded on first migrate and editable by the platform.
+
+A quote with no billing state shows **no tax and says the state is unknown**,
+rather than falling back to a default: quietly applying somebody else's rate is
+worse than showing none, because a number with no caveat on it is the number
+that gets signed. Margin is computed pre-tax throughout — tax is collected on
+somebody else's behalf and is not revenue.
+
+This is an **estimate and is labelled as one on every screen**. Real
+communications tax is federal USF plus state USF plus state, county and city
+surcharges, varies well below state level, and depends on how the service is
+classified. Anyone billing at scale wires in a tax engine; this stops a quote
+being confidently wrong by omission.
+
+**The terms that were signed reach the account.** Converting carries the
+billing state, the negotiated discount and the seat count onto the tenant, and
+`generateInvoice` applies the discount as a credit line and the state's rate as
+the tax. Before this the discount lived only on the quote and every user added
+afterwards billed at plan list price — the deal that was signed was not the
+deal that got invoiced. The quoted monthly and the first invoice now agree to
+the cent.
+
+Nobody is created by conversion. A quote says *how many* people, never who, and
+logins with invented addresses would be worse than an honestly empty account —
+so `sold_seats` records what was sold and the account can say how much of it
+has actually been provisioned.
+
+**Answers and deadlines both send mail.** A prospect accepting or declining
+notifies the reseller at their registered support address — the same one the
+quote told the prospect to reply to. It is best effort by design: the answer is
+recorded before the mail is attempted, because somebody clicking Accept cannot
+be made to fail because a mail server was down. Quotes approaching their expiry
+nudge the prospect on the same sweep, at `QUOTE_REMIND_DAYS` (default 7 and 1
+day out), counted in whole calendar days so "expires tomorrow" reads correctly
+all day.
+
 **Accepting and converting are separate acts.** Accepting is the customer's
 answer; converting opens the account. Doing it automatically would mean a
 mis-clicked status provisions a tenant. Conversion creates the account and its
@@ -1095,7 +1152,7 @@ creates a dynamic emergency address and endpoint then deletes both, and
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do.
 
-288 tests run against the real HTTP surface with a throwaway database. They
+294 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -1182,6 +1239,14 @@ exactly what a withdrawn one says, holding it opens nothing else in the
 portal, accepting records who and cannot be done twice, changing a sent quote
 invalidates the link somebody is holding, and a lapsed or unsent link is
 readable but cannot be answered),
+tax and terms (a quote with no billing state shows no tax and says the state is
+unknown rather than applying a default, tax is per state with 911 charged per
+line rather than as a percentage, a no-sales-tax state still levies 911, and
+the billing state, negotiated discount and seat count all reach the account and
+the first invoice -- which matches the quoted figure to the cent),
+quote notifications (a prospect accepting tells the reseller at their
+registered address, and a prospect is reminded before the quote lapses, once
+per stage),
 the shared numbering space, idempotent invoicing, double payment, and the
 generated Asterisk config.
 
@@ -1219,9 +1284,10 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Voicemail | `GET /voicemail`, `/voicemail/{summary,boxes,sync}`, `/voicemail/boxes/:id{,/pin}`, `/voicemail/:id/{playback-token,audio,unread}` |
 | Recordings | `GET /recordings`, `/recordings/{summary,people,settings,sweep}`, `/recordings/:id/{playback-token,audio,download,hold}` |
 | Billing | `/billing/{plans,reseller-plans,reseller-earnings,invoices,usage,payment-methods,payments}` |
-| Quotes | `GET/POST /quotes`, `/quotes/options`, `GET/PATCH/DELETE /quotes/:id`, `GET /quotes/:id/proposal`, `POST /quotes/:id/{status,email,link,convert}` |
+| Quotes | `GET/POST /quotes`, `/quotes/options`, `GET/PATCH/DELETE /quotes/:id`, `GET /quotes/:id/proposal`, `POST /quotes/:id/{status,email,link,convert}`, `POST /quotes/reminders/run` |
 | Quote link | `GET /quotes/public/:token`, `POST /quotes/public/:token/answer` (no session — the link is the credential) |
 | Carrier | `/platform/{trunks,rate-decks}` |
+| Tax | `GET /platform/tax-rates`, `PUT /platform/tax-rates/:state` (platform writes only) |
 | Switch | `/system/{status,channels,registrations,originate,reload,audit}`, `/system/config/{pjsip,dialplan,features}`, `POST /system/channels/:uniqueid/{hangup,record,record/stop}` |
 
 ---

@@ -135,6 +135,23 @@ const ADDED_COLUMNS = [
   ['quotes', 'link_issued_at', 'TEXT'],
   ['quotes', 'decided_by_name', "TEXT NOT NULL DEFAULT ''"],
   ['quotes', 'decided_ip', "TEXT NOT NULL DEFAULT ''"],
+  // Where the service is billed. Decides the tax on the quote, and travels
+  // to the account when the quote is converted.
+  ['quotes', 'billing_state', "TEXT NOT NULL DEFAULT ''"],
+  ['tenants', 'billing_state', "TEXT NOT NULL DEFAULT ''"],
+  // What was actually negotiated. Without this a quoted discount reaches
+  // nothing: the account bills at plan list price and the deal somebody
+  // signed is not the deal they get.
+  ['tenants', 'discount_pct', 'REAL NOT NULL DEFAULT 0'],
+  // How many seats the deal was for. Kept so an account opened from a quote
+  // can say how much of what was sold has actually been provisioned --
+  // otherwise "40 seats" lives only in a quote nobody looks at again.
+  ['tenants', 'sold_seats', 'INTEGER NOT NULL DEFAULT 0'],
+  // How many expiry nudges a prospect has had. A counter rather than a table
+  // of dates, because the only question asked of it is "have they had this
+  // one yet".
+  ['quotes', 'reminders_sent', 'INTEGER NOT NULL DEFAULT 0'],
+  ['quotes', 'last_reminded_at', 'TEXT'],
 ];
 
 /**
@@ -384,6 +401,11 @@ export function migrate() {
   // why they are not in schema.sql.
   db.exec('CREATE INDEX IF NOT EXISTS idx_ext_user ON extensions(user_id)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_users_plan ON users(plan_id)');
+  // Tax rates, loaded once. A table with no rows in it means every quote
+  // shows no tax and says the state is unknown -- correct, but useless out of
+  // the box, so the starting estimates go in on first migrate.
+  taxSeed();
+
   // What the delivery sweep asks for: pending, and due.
   db.exec(
     'CREATE INDEX IF NOT EXISTS idx_faxmsg_delivery ON fax_messages(delivery_status, delivery_next_attempt_at)',
@@ -394,6 +416,29 @@ export function migrate() {
   // The public link resolves by this and nothing else, on an unauthenticated
   // route -- so it is the one lookup that must not degrade to a table scan.
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_quotes_token ON quotes(accept_token)');
+}
+
+/**
+ * Loads the starting tax table.
+ *
+ * Inlined rather than imported from services/tax.js because that module
+ * imports `db` from here -- and a migration that depends on a service that
+ * depends on the migration is a cycle waiting to bite. The rates themselves
+ * live there; this only puts them in once.
+ */
+function taxSeed() {
+  if (db.prepare('SELECT count(*) AS n FROM tax_rates').get().n) return;
+  const rows = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '..', 'data', 'tax-rates.json'), 'utf8'),
+  );
+  const insert = db.prepare(
+    `INSERT INTO tax_rates (state, name, tax_pct, e911_cents, note)
+     VALUES (?,?,?,?, 'Starting estimate -- combined state-level rate')`,
+  );
+  db.transaction(() => {
+    for (const r of rows) insert.run(r.state, r.name, r.tax_pct, r.e911_cents);
+  })();
+  console.log(`[db] loaded ${rows.length} starting tax rate(s)`);
 }
 
 function hasColumn(table, column) {

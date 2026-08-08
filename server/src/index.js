@@ -15,7 +15,7 @@ import { sweepExpired as sweepVoicemail } from './services/voicemail.js';
 import { sweepPending as sweepCnam } from './services/cnam-store.js';
 import { sweepInFlight as sweepFaxes, sweepDeliveries } from './services/fax-store.js';
 import { mailer } from './services/mailer.js';
-import { sweepQuoteEmails } from './services/quotes.js';
+import { sweepQuoteEmails, sweepQuoteReminders } from './services/quotes.js';
 
 import { router as authRoutes } from './routes/auth.js';
 import { router as dashboardRoutes } from './routes/dashboard.js';
@@ -282,6 +282,11 @@ async function runFaxSweep() {
         `[quotes] email: ${quotes.sent} sent, ${quotes.retrying} retrying, ${quotes.failed} gave up, of ${quotes.due} due`,
       );
     }
+
+    // Prospects whose quote is about to lapse. An offer with a date on it and
+    // no reminder is a deal lost to a full inbox.
+    const nudges = await sweepQuoteReminders();
+    if (nudges.sent) console.log(`[quotes] reminded ${nudges.sent} prospect(s) of ${nudges.due} due`);
   } catch (err) {
     console.error('[fax] sweep failed:', err.message);
   }

@@ -5,6 +5,7 @@ import { HttpError } from '../lib/http.js';
 import { faxProvider, guessPages } from './fax-provider.js';
 import { storageRoot } from './recording.js';
 import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
+import { tiffToPdf } from './tiff-to-pdf.js';
 import { mediaToken } from '../lib/media-token.js';
 
 /**
@@ -386,7 +387,7 @@ export function settleDelivery(id, { status, error = '', attempts, nextAttemptAt
  * subject line is what somebody scanning an inbox needs to decide whether to
  * open it -- who it came from and how long it is.
  */
-function composeFaxEmail(msg, { attachable, filename, bytes }) {
+function composeFaxEmail(msg, { attachable, attachment, bytes }) {
   const when = new Date(`${String(msg.created_at).replace(' ', 'T')}Z`);
   const pages = msg.pages === 1 ? '1 page' : `${msg.pages || 0} pages`;
   const lines = [
@@ -417,15 +418,42 @@ function composeFaxEmail(msg, { attachable, filename, bytes }) {
     to: msg.delivered_to,
     subject: `Fax from ${msg.from_number || 'unknown'} — ${pages}`,
     text: `${lines.join('\n')}\n`,
-    attachments: attachable ? [{ filename, path: resolveFax(msg.path) }] : [],
+    attachments: attachable ? [attachment] : [],
   };
 }
 
 /** A name a person can find later, rather than the switch's spool filename. */
-function attachmentName(msg) {
+function attachmentName(msg, ext) {
   const stamp = String(msg.created_at ?? '').replace(/[^\d]/g, '').slice(0, 12) || 'fax';
   const who = String(msg.from_number || 'unknown').replace(/[^\d+]/g, '') || 'unknown';
-  return `fax-${who}-${stamp}${path.extname(msg.path) || '.tif'}`;
+  return `fax-${who}-${stamp}${ext || path.extname(msg.path) || '.tif'}`;
+}
+
+/**
+ * What to actually attach.
+ *
+ * A fax is a TIFF, and almost no mail client will preview one -- so the
+ * person waiting on a purchase order gets an attachment they have to find
+ * software for. Converting to PDF is a re-wrap rather than a re-encode (see
+ * services/tiff-to-pdf.js), so it costs nothing and loses nothing.
+ *
+ * If the conversion cannot handle the file, the original goes out unchanged.
+ * A TIFF somebody has to work at opening is a poor attachment; a PDF built
+ * from a file we did not fully understand is a broken one.
+ */
+export function attachmentFor(msg, full) {
+  const isTiff = /\.tiff?$/i.test(msg.path);
+  if (!isTiff || process.env.FAX_EMAIL_PDF === 'false') {
+    return { path: full, filename: attachmentName(msg), converted: false };
+  }
+  try {
+    const pdf = tiffToPdf(fs.readFileSync(full));
+    if (!pdf) return { path: full, filename: attachmentName(msg), converted: false };
+    return { content: pdf, filename: attachmentName(msg, '.pdf'), converted: true };
+  } catch (err) {
+    console.error(`[fax] could not convert ${msg.path} to PDF: ${err.message}`);
+    return { path: full, filename: attachmentName(msg), converted: false };
+  }
 }
 
 /**
@@ -466,9 +494,10 @@ export async function deliverInbound(id) {
   const bytes = fs.statSync(full).size;
   const attachable = bytes <= maxAttachBytes();
   const attempts = msg.delivery_attempts + 1;
+  const attachment = attachable ? attachmentFor(msg, full) : null;
 
   try {
-    await driver.send(composeFaxEmail(msg, { attachable, filename: attachmentName(msg), bytes }));
+    await driver.send(composeFaxEmail(msg, { attachable, attachment, bytes }));
     return settleDelivery(msg.id, {
       ...nextDeliveryState({ attempts, driver: driver.name }),
       error: attachable ? '' : 'The document was too large to attach; the email links to the portal instead.',

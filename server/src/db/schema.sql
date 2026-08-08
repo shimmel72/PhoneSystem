@@ -1041,6 +1041,32 @@ CREATE TABLE IF NOT EXISTS payments (
   created_at   TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
+-- -------------------------------------------------------------- tax rates
+--
+-- Sales/communications tax by US state, as a rate and a per-line fee.
+--
+-- Two columns rather than one because telecom is not taxed like a coffee.
+-- A percentage covers state sales and communications tax; 911 is levied per
+-- *line*, per month, as a flat amount -- so a portal that modelled it as a
+-- percentage would under-bill a cheap plan and over-bill an expensive one,
+-- and be wrong in opposite directions at the same time.
+--
+-- This is an estimate and is labelled as one everywhere it is shown. Real
+-- communications tax is federal USF plus state USF plus state and local
+-- surcharges, varies below state level, and depends on how a service is
+-- classified. Anyone billing at scale wires in a tax engine; this table is
+-- what makes a quote approximately honest until they do.
+CREATE TABLE IF NOT EXISTS tax_rates (
+  state         TEXT    PRIMARY KEY,       -- two-letter code
+  name          TEXT    NOT NULL,
+  -- Applied to the recurring subtotal.
+  tax_pct       REAL    NOT NULL DEFAULT 0,
+  -- Per seat, per month, on top.
+  e911_cents    INTEGER NOT NULL DEFAULT 0,
+  note          TEXT    NOT NULL DEFAULT '',
+  updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
 -- ------------------------------------------------------------------ quotes
 --
 -- What a deal would cost before it exists. Sits alongside billing rather than
@@ -1069,6 +1095,10 @@ CREATE TABLE IF NOT EXISTS quotes (
   -- An offer with no end is a price somebody can hold you to next year.
   valid_until   TEXT,
   term_months   INTEGER NOT NULL DEFAULT 12,
+  -- Where the service is billed, which is what decides the tax. Empty means
+  -- the quote shows no tax and says so, rather than quietly applying
+  -- somebody else's rate.
+  billing_state TEXT    NOT NULL DEFAULT '',
   -- A deal-level concession, on top of whatever the plan already prices at.
   discount_pct  REAL    NOT NULL DEFAULT 0,
   notes         TEXT    NOT NULL DEFAULT '',
@@ -1105,6 +1135,9 @@ CREATE TABLE IF NOT EXISTS quotes (
   -- later disputed: a typed name, when, and from where.
   decided_by_name TEXT  NOT NULL DEFAULT '',
   decided_ip      TEXT  NOT NULL DEFAULT '',
+  -- Expiry nudges already sent, as a count of stages passed.
+  reminders_sent   INTEGER NOT NULL DEFAULT 0,
+  last_reminded_at TEXT,
   decided_at    TEXT,
   -- Accepting is a commercial answer; converting is a provisioning act. They
   -- are recorded separately because a deal can be won weeks before anybody

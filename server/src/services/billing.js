@@ -1,7 +1,16 @@
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
+import { taxOn } from './tax.js';
 
-const TAX_RATE = Number(process.env.TAX_RATE ?? 0.07); // demo: flat telecom tax
+/**
+ * Fallback rate, for an account whose billing state is unset or unknown.
+ *
+ * Per-state rates live in `tax_rates` and are what an invoice uses whenever
+ * the account says where it is billed. This is only what is left when it does
+ * not -- a single number that is wrong everywhere, kept so an invoice never
+ * silently drops tax entirely.
+ */
+const TAX_RATE = Number(process.env.TAX_RATE ?? 0.07);
 
 /**
  * The subscriptions an account is paying for: one row per plan, with the
@@ -64,7 +73,14 @@ export function usageSummary(tenantId, periodStart, periodEnd) {
     .get(tenantId).n;
 
   const seats = plans.reduce((n, p) => n + p.seats, 0);
-  const subtotal = subscriptionTotal(plans);
+  const listTotal = subscriptionTotal(plans);
+  // Same discount and same tax the invoice will apply. This screen and the
+  // invoice are built from different code paths and have to agree, or a
+  // customer reads one number all month and is billed another.
+  const discount = Math.round((listTotal * (tenant.discount_pct || 0)) / 100);
+  const subtotal = listTotal - discount;
+  const rated = taxOn({ state: tenant.billing_state, subtotalCents: subtotal, seats });
+  const taxCents = rated.known ? rated.total_cents : Math.round(subtotal * TAX_RATE);
 
   return {
     tenant_id: tenantId,
@@ -80,12 +96,16 @@ export function usageSummary(tenantId, periodStart, periodEnd) {
     unlimited_minutes: true,
     extensions,
     dids,
+    subscription_list_cents: listTotal,
+    discount_pct: tenant.discount_pct || 0,
+    discount_cents: discount,
     subscription_cents: subtotal,
     // What those minutes cost the platform to carry. Margin reporting only --
     // this is never billed on.
     carrier_cost_cents: Math.round(calls.cost_cents),
-    tax_cents: Math.round(subtotal * TAX_RATE),
-    estimated_total_cents: subtotal + Math.round(subtotal * TAX_RATE),
+    tax: rated,
+    tax_cents: taxCents,
+    estimated_total_cents: subtotal + taxCents,
   };
 }
 
@@ -134,8 +154,31 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
       unit_cents: p.monthly_price_cents,
     }));
 
-  const subtotal = Math.round(items.reduce((t, i) => t + i.quantity * i.unit_cents, 0));
-  const tax = Math.round(subtotal * TAX_RATE);
+  const listTotal = Math.round(items.reduce((t, i) => t + i.quantity * i.unit_cents, 0));
+
+  // What was actually negotiated. An account converted from a quote carries
+  // the discount that was signed; without this line the invoice quietly
+  // charges list price and nobody notices until the customer does.
+  const discount = Math.round((listTotal * (tenant.discount_pct || 0)) / 100);
+  if (discount > 0) {
+    items.push({
+      kind: 'credit',
+      description: `Agreed discount (${tenant.discount_pct}%)`,
+      quantity: 1,
+      unit_cents: -discount,
+    });
+  }
+  const subtotal = listTotal - discount;
+
+  const seats = plans.reduce((t, p) => t + p.seats, 0);
+  // Per-state when the account says where it is billed, so the invoice agrees
+  // with the quote the customer signed. The flat rate is the fallback for an
+  // account that does not say.
+  // The 911 fee belongs inside tax rather than beside it as a line item: the
+  // items have to add up to the subtotal, and a line whose amount lives in
+  // tax_cents would make them add up to something else.
+  const rated = taxOn({ state: tenant.billing_state, subtotalCents: subtotal, seats });
+  const tax = rated.known ? rated.total_cents : Math.round(subtotal * TAX_RATE);
   const number = `INV-${periodStart.slice(0, 7).replace('-', '')}-${String(tenantId).padStart(4, '0')}`;
 
   const create = db.transaction(() => {

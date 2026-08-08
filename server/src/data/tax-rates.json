@@ -1,0 +1,308 @@
+[
+  {
+    "state": "AL",
+    "name": "Alabama",
+    "tax_pct": 6.5,
+    "e911_cents": 198
+  },
+  {
+    "state": "AK",
+    "name": "Alaska",
+    "tax_pct": 1.8,
+    "e911_cents": 200
+  },
+  {
+    "state": "AZ",
+    "name": "Arizona",
+    "tax_pct": 8.4,
+    "e911_cents": 20
+  },
+  {
+    "state": "AR",
+    "name": "Arkansas",
+    "tax_pct": 9.5,
+    "e911_cents": 130
+  },
+  {
+    "state": "CA",
+    "name": "California",
+    "tax_pct": 8.9,
+    "e911_cents": 30
+  },
+  {
+    "state": "CO",
+    "name": "Colorado",
+    "tax_pct": 7.8,
+    "e911_cents": 150
+  },
+  {
+    "state": "CT",
+    "name": "Connecticut",
+    "tax_pct": 6.4,
+    "e911_cents": 68
+  },
+  {
+    "state": "DE",
+    "name": "Delaware",
+    "tax_pct": 0,
+    "e911_cents": 60
+  },
+  {
+    "state": "DC",
+    "name": "District of Columbia",
+    "tax_pct": 6,
+    "e911_cents": 76
+  },
+  {
+    "state": "FL",
+    "name": "Florida",
+    "tax_pct": 7,
+    "e911_cents": 40
+  },
+  {
+    "state": "GA",
+    "name": "Georgia",
+    "tax_pct": 7.4,
+    "e911_cents": 100
+  },
+  {
+    "state": "HI",
+    "name": "Hawaii",
+    "tax_pct": 4.4,
+    "e911_cents": 66
+  },
+  {
+    "state": "ID",
+    "name": "Idaho",
+    "tax_pct": 6,
+    "e911_cents": 100
+  },
+  {
+    "state": "IL",
+    "name": "Illinois",
+    "tax_pct": 8.8,
+    "e911_cents": 150
+  },
+  {
+    "state": "IN",
+    "name": "Indiana",
+    "tax_pct": 7,
+    "e911_cents": 100
+  },
+  {
+    "state": "IA",
+    "name": "Iowa",
+    "tax_pct": 7,
+    "e911_cents": 100
+  },
+  {
+    "state": "KS",
+    "name": "Kansas",
+    "tax_pct": 8.7,
+    "e911_cents": 82
+  },
+  {
+    "state": "KY",
+    "name": "Kentucky",
+    "tax_pct": 6,
+    "e911_cents": 70
+  },
+  {
+    "state": "LA",
+    "name": "Louisiana",
+    "tax_pct": 9.6,
+    "e911_cents": 85
+  },
+  {
+    "state": "ME",
+    "name": "Maine",
+    "tax_pct": 5.5,
+    "e911_cents": 45
+  },
+  {
+    "state": "MD",
+    "name": "Maryland",
+    "tax_pct": 6,
+    "e911_cents": 25
+  },
+  {
+    "state": "MA",
+    "name": "Massachusetts",
+    "tax_pct": 6.3,
+    "e911_cents": 75
+  },
+  {
+    "state": "MI",
+    "name": "Michigan",
+    "tax_pct": 6,
+    "e911_cents": 25
+  },
+  {
+    "state": "MN",
+    "name": "Minnesota",
+    "tax_pct": 7.5,
+    "e911_cents": 95
+  },
+  {
+    "state": "MS",
+    "name": "Mississippi",
+    "tax_pct": 7.1,
+    "e911_cents": 100
+  },
+  {
+    "state": "MO",
+    "name": "Missouri",
+    "tax_pct": 8.3,
+    "e911_cents": 100
+  },
+  {
+    "state": "MT",
+    "name": "Montana",
+    "tax_pct": 0,
+    "e911_cents": 100
+  },
+  {
+    "state": "NE",
+    "name": "Nebraska",
+    "tax_pct": 6.9,
+    "e911_cents": 50
+  },
+  {
+    "state": "NV",
+    "name": "Nevada",
+    "tax_pct": 8.2,
+    "e911_cents": 25
+  },
+  {
+    "state": "NH",
+    "name": "New Hampshire",
+    "tax_pct": 0,
+    "e911_cents": 75
+  },
+  {
+    "state": "NJ",
+    "name": "New Jersey",
+    "tax_pct": 6.6,
+    "e911_cents": 90
+  },
+  {
+    "state": "NM",
+    "name": "New Mexico",
+    "tax_pct": 7.7,
+    "e911_cents": 51
+  },
+  {
+    "state": "NY",
+    "name": "New York",
+    "tax_pct": 8.5,
+    "e911_cents": 120
+  },
+  {
+    "state": "NC",
+    "name": "North Carolina",
+    "tax_pct": 7,
+    "e911_cents": 65
+  },
+  {
+    "state": "ND",
+    "name": "North Dakota",
+    "tax_pct": 7,
+    "e911_cents": 100
+  },
+  {
+    "state": "OH",
+    "name": "Ohio",
+    "tax_pct": 7.2,
+    "e911_cents": 40
+  },
+  {
+    "state": "OK",
+    "name": "Oklahoma",
+    "tax_pct": 9,
+    "e911_cents": 75
+  },
+  {
+    "state": "OR",
+    "name": "Oregon",
+    "tax_pct": 0,
+    "e911_cents": 75
+  },
+  {
+    "state": "PA",
+    "name": "Pennsylvania",
+    "tax_pct": 6.3,
+    "e911_cents": 165
+  },
+  {
+    "state": "RI",
+    "name": "Rhode Island",
+    "tax_pct": 7,
+    "e911_cents": 100
+  },
+  {
+    "state": "SC",
+    "name": "South Carolina",
+    "tax_pct": 7.4,
+    "e911_cents": 62
+  },
+  {
+    "state": "SD",
+    "name": "South Dakota",
+    "tax_pct": 6.4,
+    "e911_cents": 125
+  },
+  {
+    "state": "TN",
+    "name": "Tennessee",
+    "tax_pct": 9.5,
+    "e911_cents": 100
+  },
+  {
+    "state": "TX",
+    "name": "Texas",
+    "tax_pct": 8.2,
+    "e911_cents": 50
+  },
+  {
+    "state": "UT",
+    "name": "Utah",
+    "tax_pct": 7.2,
+    "e911_cents": 82
+  },
+  {
+    "state": "VT",
+    "name": "Vermont",
+    "tax_pct": 6.3,
+    "e911_cents": 100
+  },
+  {
+    "state": "VA",
+    "name": "Virginia",
+    "tax_pct": 5.7,
+    "e911_cents": 75
+  },
+  {
+    "state": "WA",
+    "name": "Washington",
+    "tax_pct": 9.4,
+    "e911_cents": 25
+  },
+  {
+    "state": "WV",
+    "name": "West Virginia",
+    "tax_pct": 6.6,
+    "e911_cents": 335
+  },
+  {
+    "state": "WI",
+    "name": "Wisconsin",
+    "tax_pct": 5.4,
+    "e911_cents": 75
+  },
+  {
+    "state": "WY",
+    "name": "Wyoming",
+    "tax_pct": 5.4,
+    "e911_cents": 75
+  }
+]
