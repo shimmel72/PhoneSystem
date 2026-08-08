@@ -21,7 +21,7 @@ router.get(
     const rows = db
       .prepare(
         `SELECT e.id, e.tenant_id, e.user_id, e.number, e.display_name, e.email,
-                e.outbound_cid, e.voicemail_enabled, e.vm_to_email,
+                e.kind, e.outbound_cid, e.voicemail_enabled, e.vm_to_email,
                 e.call_forward, e.dnd, e.call_recording, e.status, e.created_at,
                 u.name AS user_name, u.email AS user_email, u.role AS user_role,
                 -- What actually rings when this number is dialled.

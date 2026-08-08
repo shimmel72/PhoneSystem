@@ -11,6 +11,7 @@ import { Extensions } from './pages/Extensions';
 import { Numbers } from './pages/Numbers';
 import { Routing } from './pages/Routing';
 import { Queues } from './pages/Queues';
+import { Resources } from './pages/Resources';
 import { LiveCalls } from './pages/LiveCalls';
 import { CallHistory } from './pages/CallHistory';
 import { Recordings } from './pages/Recordings';
@@ -60,6 +61,7 @@ export function App() {
         <Route path="numbers" element={<Numbers />} />
         <Route path="routing" element={<Routing />} />
         <Route path="queues" element={<Queues />} />
+        <Route path="resources" element={<Resources />} />
         <Route path="live" element={<LiveCalls />} />
         <Route path="calls" element={<CallHistory />} />
         <Route path="recordings" element={<Recordings />} />

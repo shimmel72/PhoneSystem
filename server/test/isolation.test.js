@@ -3276,3 +3276,193 @@ describe('caller ID and CNAM', () => {
     assert.ok(cov.unset >= 3, 'and the coverage report should say how many lines that is');
   });
 });
+
+describe('resources', () => {
+  const list = async (token = tokens.acme, query = '') =>
+    (await api(`/resources${query}`, { token })).body.data;
+
+  const bulk = (body, token = tokens.acme) =>
+    api('/resources/bulk', { token, method: 'POST', body });
+
+  test('a bulk run creates a contiguous block of free numbers', async () => {
+    const res = await bulk({ kind: 'virtual', count: 5, start_number: 8500, prefix: 'Overflow' });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.equal(res.body.data.count, 5);
+    const numbers = res.body.data.created.map((c) => c.number);
+    assert.deepEqual(numbers, ['8500', '8501', '8502', '8503', '8504']);
+
+    // And they are real extensions, not a parallel world -- a virtual line is
+    // an extension and belongs on the extensions screen too.
+    const exts = (await api('/extensions', { token: tokens.acme })).body.data;
+    for (const n of numbers) assert.ok(exts.find((e) => e.number === n), `${n} should be an extension`);
+  });
+
+  test('the block skips numbers already in use', async () => {
+    // 8500-8504 are gone from the run above, so a request starting there has
+    // to step over them rather than collide or refuse.
+    const res = await bulk({ kind: 'virtual', count: 3, start_number: 8500 });
+    assert.equal(res.status, 201);
+    assert.deepEqual(res.body.data.created.map((c) => c.number), ['8505', '8506', '8507']);
+  });
+
+  test('a bulk run that cannot fit creates nothing at all', async () => {
+    // A partial run is worse than a failed one: it leaves somebody to work
+    // out which of the forty exist, with the numbering already moved.
+    const before = (await api('/extensions', { token: tokens.acme })).body.data.length;
+    const res = await bulk({ kind: 'virtual', count: 200, start_number: 9995 });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /free number/);
+    const after = (await api('/extensions', { token: tokens.acme })).body.data.length;
+    assert.equal(after, before, 'nothing should have been created');
+  });
+
+  test('a bulk run cannot take a number a queue already answers on', async () => {
+    const queues = (await api('/queues', { token: tokens.acme })).body.data;
+    assert.ok(queues.length, 'the account should have a queue');
+    const taken = Number(queues[0].number);
+    const res = await bulk({ kind: 'virtual', count: 1, start_number: taken });
+    assert.equal(res.status, 201);
+    // Stepped over it rather than shadowing it -- Asterisk resolves one
+    // number in one context, so both would be a coin toss at call time.
+    assert.notEqual(res.body.data.created[0].number, String(taken));
+  });
+
+  test('a web fax with nowhere to deliver is refused', async () => {
+    // It would answer, spend a minute receiving the whole fax, and throw it
+    // away -- which looks exactly like working.
+    const res = await bulk({ kind: 'web_fax', count: 2 });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /delivery email/i);
+  });
+
+  test('a fax adapter gets a line, a credential and fax-safe codecs', async () => {
+    const res = await bulk({
+      kind: 'fax_ata', count: 2, start_number: 8600, prefix: 'Front office fax', fax_mode: 't38',
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    const made = res.body.data.created;
+    assert.ok(made[0].sip_username, 'an adapter has to register, so it needs a credential');
+
+    const devices = (await api('/devices', { token: tokens.acme })).body.data;
+    const dev = devices.find((d) => d.sip_username === made[0].sip_username);
+    assert.ok(dev, 'the adapter should appear on the devices screen');
+    assert.equal(dev.kind, 'fax_ata');
+  });
+
+  test('what is missing is reported per resource', async () => {
+    const data = await list();
+    const faxes = data.resources.filter((r) => r.kind === 'fax_ata');
+    assert.ok(faxes.length);
+    // Created without a number pointed at them, which is the normal state
+    // straight after a bulk run and the thing the screen exists to show.
+    assert.ok(faxes.every((f) => f.gaps.some((g) => /no number/.test(g))));
+    assert.ok(data.incomplete >= faxes.length);
+  });
+
+  test('a virtual line that reaches nothing is called out', async () => {
+    const data = await list(tokens.acme, '?kind=virtual');
+    const bare = data.resources.find((r) => !r.call_forward && !r.mailbox);
+    assert.ok(bare, 'a freshly created virtual line forwards nowhere yet');
+    assert.match(bare.gaps.join(' '), /calls reach nothing/);
+  });
+
+  test('the needs-attention filter returns only what is incomplete', async () => {
+    const data = await list(tokens.acme, '?incomplete=true');
+    assert.ok(data.resources.length);
+    assert.ok(data.resources.every((r) => r.gaps.length));
+  });
+
+  test('a plain user cannot create resources', async () => {
+    // None of these is anybody's personal setting -- which is exactly why
+    // they need a screen of their own rather than living on a profile.
+    const res = await bulk({ kind: 'virtual', count: 1, start_number: 8700 }, tokens.acmeUser);
+    assert.equal(res.status, 403);
+  });
+
+  test('a fax line is invisible across a tenant boundary', async () => {
+    const mine = (await list()).resources.find((r) => r.kind === 'fax_ata');
+    assert.ok(mine);
+    // Beacon is the other reseller, so this is a real boundary rather than
+    // two accounts under the same provider.
+    const res = await api(`/resources/fax/${mine.id}`, {
+      token: tokens.beacon,
+      method: 'PATCH',
+      body: { name: 'not mine' },
+    });
+    assert.ok([403, 404].includes(res.status), `expected a refusal, got ${res.status}`);
+  });
+
+  test('a fax line only accepts a number the account holds', async () => {
+    const faxes = (await list()).resources.filter((r) => r.kind === 'web_fax' || r.kind === 'fax_ata');
+    const line = faxes[0];
+    const all = (await api('/dids', { token: tokens.super })).body.data;
+    const notMine = all.find((d) => d.tenant_id && d.tenant_id !== 1);
+
+    const res = await api(`/resources/fax/${line.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { did_id: notMine.id },
+    });
+    assert.equal(res.status, 422);
+
+    const mineDid = all.find((d) => d.tenant_id === 1);
+    const ok = await api(`/resources/fax/${line.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { did_id: mineDid.id, deliver_to: 'faxes@acme.example' },
+    });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    // Pointing a number at it also routes the number, or the fax line would
+    // be configured and still unreachable.
+    const did = (await api('/dids', { token: tokens.acme })).body.data.find((d) => d.id === mineDid.id);
+    assert.equal(did.destination_type, 'fax');
+  });
+
+  test('the dialplan keeps recording away from a fax line', async () => {
+    // MixMonitor puts itself in the media path, and that alone is enough to
+    // break a T.38 negotiation -- so a recorded fax line does not work.
+    await api('/recordings/settings', { token: tokens.acme, method: 'PUT', body: { mode: 'all' } });
+    const res = await fetch(`${BASE}/system/config/dialplan?tenantId=1`, {
+      headers: { authorization: `Bearer ${tokens.super}` },
+    });
+    const conf = await res.text();
+
+    const faxExt = (await api('/extensions', { token: tokens.acme })).body.data.find(
+      (e) => e.kind === 'fax',
+    );
+    assert.ok(faxExt, 'the fax adapters created above should be fax-kind extensions');
+
+    const start = conf.indexOf(`exten => ${faxExt.number},1,NoOp(`);
+    const block = conf.slice(start, conf.indexOf('\n\n', start));
+    assert.doesNotMatch(block, /MixMonitor/, 'a fax line must not be recorded');
+    assert.doesNotMatch(block, /VoiceMail\(/, 'a fax caller hears tones, not a greeting');
+    assert.match(block, /FAXOPT\(ecm\)=yes/);
+  });
+
+  test('a web fax answers, receives and says where it went', async () => {
+    // Set one up completely, rather than hoping an earlier test happened to
+    // finish a web fax rather than an adapter.
+    const made = await bulk({ kind: 'web_fax', count: 1, deliver_to: 'faxes@acme.example' });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    const line = made.body.data.created[0];
+    const spare = (await api('/dids', { token: tokens.acme })).body.data.find(
+      (d) => d.destination_type === 'unrouted',
+    );
+    assert.ok(spare, 'the account should have a spare number');
+    const point = await api(`/resources/fax/${line.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { did_id: spare.id },
+    });
+    assert.equal(point.status, 200, JSON.stringify(point.body));
+
+    const res = await fetch(`${BASE}/system/config/dialplan?tenantId=1`, {
+      headers: { authorization: `Bearer ${tokens.super}` },
+    });
+    const conf = await res.text();
+    // A sending machine waits for CED and gives up without it, so a fax line
+    // that merely rings receives nothing.
+    assert.match(conf, /ReceiveFax\(\$\{FAX_FILE\}\)/);
+    assert.match(conf, /Set\(CDR\(userfield\)=fax:\$\{FAX_FILE\}\)/);
+  });
+});

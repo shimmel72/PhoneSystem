@@ -38,6 +38,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
       { to: '/numbers', label: 'Phone numbers', icon: 'hash' },
       { to: '/routing', label: 'Call routing', icon: 'shuffle' },
       { to: '/queues', label: 'Call queues', icon: 'queue' },
+      { to: '/resources', label: 'Resources', icon: 'layers' },
       { to: '/emergency', label: 'Emergency (E911)', icon: 'shield' },
       { to: '/live', label: 'Live calls', icon: 'activity' },
       { to: '/calls', label: 'Call history', icon: 'clock' },
