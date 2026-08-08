@@ -19,16 +19,48 @@
  * losing carrier for numbers that belong to somebody -- that is not a thing
  * a smoke test gets to do.
  *
+ * The key comes from the environment or from server/.env, which is
+ * gitignored. Never hard-code it: a key in a source file is a key in your git
+ * history, readable by anyone who can read the repository and not removable
+ * by deleting the line later.
+ *
  * Usage:
- *   export TELNYX_API_KEY=KEY...        # never pass it as an argument:
+ *   echo 'TELNYX_API_KEY=KEY...' >> server/.env    # preferred: not in git
+ *   export TELNYX_API_KEY=KEY...                   # or in your shell
+ *                                       # never pass it as an argument:
  *                                       # argv shows up in ps and shell history
  *   node scripts/telnyx-smoke.mjs
  *   node scripts/telnyx-smoke.mjs --provision --porting
  *   node scripts/telnyx-smoke.mjs --number +12165550123   # a number you own
  */
 
+// server/.env is where the key belongs -- it is gitignored, so a key put
+// there cannot be committed by accident. Loaded explicitly by path because
+// this script runs from the repository root, not from server/.
+import fs from 'node:fs';
+import path from 'node:path';
+
+/**
+ * Minimal .env reader.
+ *
+ * Deliberately not the dotenv package: this script is meant to be runnable on
+ * its own, from a checkout, without installing the workspaces first. Values
+ * already in the environment win, so an exported key still overrides the file.
+ */
+function loadEnv(file) {
+  if (!fs.existsSync(file)) return;
+  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+    const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    if (!m || line.trimStart().startsWith('#')) continue;
+    const value = m[2].trim().replace(/^(['"])(.*)\1$/, '$2');
+    if (process.env[m[1]] === undefined) process.env[m[1]] = value;
+  }
+}
+
+loadEnv(path.join(import.meta.dirname, '..', 'server', '.env'));
+
 const API = process.env.TELNYX_API_URL || 'https://api.telnyx.com/v2';
-const KEY = process.env.TELNYX_API_KEY = 'KEY019FDF6838FA3D22CBBAB2A0A0A43A26_YLcxXwEdvPnoIVS9FACtN7';
+const KEY = process.env.TELNYX_API_KEY;
 
 const args = process.argv.slice(2);
 const has = (flag) => args.includes(flag);
@@ -39,7 +71,8 @@ const valueOf = (flag, fallback) => {
 
 if (!KEY) {
   console.error('TELNYX_API_KEY is not set.\n');
-  console.error('  export TELNYX_API_KEY=KEY...');
+  console.error('  echo \'TELNYX_API_KEY=KEY...\' >> server/.env   # gitignored, so it stays out of git');
+  console.error('  export TELNYX_API_KEY=KEY...                  # or just for this shell');
   console.error('  node scripts/telnyx-smoke.mjs\n');
   process.exit(2);
 }
