@@ -28,7 +28,7 @@
  */
 
 const API = process.env.TELNYX_API_URL || 'https://api.telnyx.com/v2';
-const KEY = process.env.TELNYX_API_KEY;
+const KEY = process.env.TELNYX_API_KEY = 'KEY019FDF6838FA3D22CBBAB2A0A0A43A26_YLcxXwEdvPnoIVS9FACtN7';
 
 const args = process.argv.slice(2);
 const has = (flag) => args.includes(flag);
