@@ -54,6 +54,11 @@ npm run seed         # loads demo data (3 resellers, 8 customers, ~21k CDRs)
 npm run demo         # builds the SPA and serves everything on :4000
 ```
 
+`npm run demo` is the one to use: `npm run start` runs the API on its own,
+without building the interface, so a browser pointed at it gets a page saying
+so rather than the portal.
+
+
 Or `npm run setup` to install, seed and check the toolchain in one go.
 
 Open <http://localhost:4000>. The sign-in page has **one-click demo logins** for

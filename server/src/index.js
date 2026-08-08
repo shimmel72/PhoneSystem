@@ -137,6 +137,45 @@ const webDist = path.join(__dirname, '..', '..', 'web', 'dist');
 if (fs.existsSync(webDist)) {
   app.use(express.static(webDist));
   app.get(/^(?!\/api).*/, (_req, res) => res.sendFile(path.join(webDist, 'index.html')));
+} else {
+  /**
+   * The front end has not been built.
+   *
+   * `npm run start` starts the API and nothing else; it is `npm run demo` that
+   * builds the SPA first. Without this, opening the browser gives Express's
+   * bare "Cannot GET /", which reads as a broken server rather than as a
+   * missing build step -- and the API underneath is running perfectly.
+   *
+   * 503 rather than 404: the page is not missing, it is not built yet, and a
+   * health check pointed at / should not see this as success.
+   */
+  console.log('[web] web/dist not found -- serving the API only. `npm run demo` builds the interface.');
+
+  app.get(/^(?!\/api).*/, (_req, res) =>
+    res.status(503).type('html').send(`<!doctype html>
+<meta charset="utf-8">
+<title>PhoneSystem - interface not built</title>
+<style>
+  body { font: 15px/1.6 ui-sans-serif, system-ui, sans-serif; max-width: 34rem;
+         margin: 12vh auto; padding: 0 1.5rem; color: #1e293b; }
+  code { background: #f1f5f9; padding: .15em .4em; border-radius: 4px; font-size: .9em; }
+  pre  { background: #f1f5f9; padding: .8rem 1rem; border-radius: 8px; overflow-x: auto; }
+  .ok  { color: #15803d; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #0a0a0a; color: #e5e5e5; }
+    code, pre { background: #1c1c1c; }
+    .ok { color: #4ade80; }
+  }
+</style>
+<h1>The interface has not been built</h1>
+<p class="ok">The API is running normally &mdash; <code>/api/health</code> is responding.</p>
+<p>What is missing is the front end. <code>npm run start</code> starts the API on its own;
+   building the interface is a separate step:</p>
+<pre>npm run demo    <span style="opacity:.6"># build the interface, then serve everything</span></pre>
+<p>Or, for development with hot reload:</p>
+<pre>npm run dev     <span style="opacity:.6"># API on :4000, interface on :5173</span></pre>
+`),
+  );
 }
 
 app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Endpoint not found')));
