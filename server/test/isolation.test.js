@@ -1925,7 +1925,11 @@ describe('call recording', () => {
   });
 
   test('a plain user cannot delete or place a hold', async () => {
-    const rec = (await first(tokens.acmeUser, '?status=stored'))[0];
+    // Any recording of theirs, not only a stored one: the answer is 403 either
+    // way, and pinning this to 'stored' made it depend on whether an earlier
+    // test in this file had already deleted the one it found.
+    const rec = (await first(tokens.acmeUser))[0];
+    assert.ok(rec, 'the plain user should hold at least one recording');
     assert.equal((await api(`/recordings/${rec.id}`, { token: tokens.acmeUser, method: 'DELETE' })).status, 403);
     assert.equal(
       (
@@ -2066,7 +2070,7 @@ describe('recording policy resolution', () => {
     if (off) {
       assert.match(
         conf,
-        new RegExp(`exten => ${off.number},1,NoOp\\(recording policy for ${off.number}: off\\)`),
+        new RegExp(`exten => ${off.number},1,NoOp\\(recording policy for ${off.number}: off;`),
       );
       // ...and it must still run the gosub, because the colleague ringing it
       // may be the one recording. Gating that on this line's own policy is
@@ -2093,6 +2097,306 @@ describe('recording policy resolution', () => {
     );
     // The outbound block asks for the caller's line directly.
     assert.match(conf, /Gosub\(rec-1,\$\{CALLERID\(num\)\},1\(outbound\)\)/);
+  });
+});
+
+describe('on-demand recording', () => {
+  const dialplan = async (tenantId = 1) => {
+    const res = await fetch(`${BASE}/system/config/dialplan?tenantId=${tenantId}`, {
+      headers: { authorization: `Bearer ${tokens.super}` },
+    });
+    assert.equal(res.status, 200);
+    return res.text();
+  };
+
+  const settings = (body) =>
+    api('/recordings/settings', { token: tokens.acme, method: 'PUT', body });
+
+  test('a call nobody is recording can still be recorded from the handset', async () => {
+    await settings({ mode: 'off', on_demand: 'on' });
+    const conf = await dialplan();
+
+    // The whole point: the account records nothing automatically, and the
+    // person on the call can still start one. Before this, an account with
+    // mode 'off' produced a dialplan with no way to record anything at all.
+    assert.match(conf, /Set\(TOUCH_MIXMONITOR=/, 'the one-touch file has to be named');
+    assert.match(conf, /Set\(TOUCH_MIXMONITOR_FORMAT=wav\)/);
+    assert.match(conf, /Set\(REC_TOUCH_OPT=/, 'the Dial option has to be offered');
+    assert.match(conf, /Set\(DIALOPTS=tT\$\{REC_TOUCH_OPT\}/, 'and reach the Dial');
+  });
+
+  test('the file it names is one the portal can find again', async () => {
+    await settings({ mode: 'off', on_demand: 'on' });
+    const conf = await dialplan();
+    // Left to itself Asterisk invents a name in the monitor spool, where the
+    // portal never finds it -- so the recording exists, is indexed nowhere,
+    // expires never, and is visible to nobody entitled to it.
+    assert.match(conf, /Set\(CDR\(userfield\)=otr:\$\{OTR_REL\}\.wav\)/);
+    assert.match(conf, /Set\(OTR_REL=.*tenant-1\//);
+  });
+
+  test('both parties are told, and there is no way to switch that off', async () => {
+    // The announcement setting covers a notice at call setup, which cannot
+    // possibly cover a recording that begins ten minutes in. So one-touch
+    // announces itself regardless of it.
+    await settings({ mode: 'off', on_demand: 'on', announcement: false, beep: false });
+    const conf = await dialplan();
+    assert.match(conf, /Set\(TOUCH_MIXMONITOR_MESSAGE_START=\w+\)/);
+    assert.match(conf, /Set\(TOUCH_MIXMONITOR_MESSAGE_STOP=\w+\)/);
+  });
+
+  test('a call already being recorded does not offer the key', async () => {
+    await settings({ mode: 'all', on_demand: 'on' });
+    const exts = (await api('/extensions', { token: tokens.acme })).body.data;
+    // A line that actually records under this policy, rather than a number
+    // picked out -- an earlier test may have set 1001 to never record.
+    const on = exts.find((e) => e.effective_recording === 'all');
+    assert.ok(on, 'an account recording everything should have a line that does');
+
+    const rec = (await dialplan()).split('[rec-1]')[1];
+    const start = rec.indexOf(`exten => ${on.number},1,NoOp(recording policy`);
+    const block = rec.slice(start, rec.indexOf('\n\n', start));
+
+    // automixmon toggles, and StopMixMonitor stops every MixMonitor on the
+    // channel -- so somebody handed the key on a recorded call could switch
+    // off the recording the account decided to make.
+    assert.match(block, /Set\(CDR\(userfield\)=rec:/, 'this line records automatically');
+    assert.match(block, /Set\(TOUCH_MIXMONITOR=\)/, 'so the one-touch file must be cleared');
+    assert.match(block, /Set\(REC_TOUCH_OPT=\)/, 'and the option withheld');
+    assert.doesNotMatch(block, /TOUCH_MIXMONITOR=\/.*-otr/, 'no file should be named on it');
+  });
+
+  test("a line set never to record is not reachable by feature code either", async () => {
+    await settings({ mode: 'off', on_demand: 'on' });
+    const exts = (await api('/extensions', { token: tokens.acme })).body.data;
+    const line = exts[0];
+    await api(`/extensions/${line.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { call_recording: 'off' },
+    });
+
+    const rec = (await dialplan()).split('[rec-1]')[1];
+    const block = rec.slice(rec.indexOf(`exten => ${line.number},`));
+    const mine = block.slice(0, block.indexOf('\n\n'));
+    // 'off' on a line is how an HR or legal line stays off the tape. A feature
+    // code that defeated it would make the setting worthless.
+    assert.match(mine, /Set\(TOUCH_MIXMONITOR=\)/);
+    assert.doesNotMatch(mine, /TOUCH_MIXMONITOR_FORMAT/);
+
+    await api(`/extensions/${line.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { call_recording: 'inherit' },
+    });
+  });
+
+  test('switching it off at the account takes it away from every line', async () => {
+    await settings({ mode: 'off', on_demand: 'off' });
+    const conf = await dialplan();
+    assert.doesNotMatch(conf, /TOUCH_MIXMONITOR_FORMAT/);
+    assert.match(conf, /No extension on this account can start a recording mid-call/);
+  });
+
+  test('the outside party is never the one offered it', async () => {
+    await settings({ mode: 'off', on_demand: 'on' });
+    const conf = await dialplan();
+    // x is the called party, X the calling one -- and the one we mean is
+    // whichever is ours. On an inbound call that is the person answering; on
+    // anything else it is the person who dialled.
+    assert.match(conf, /Set\(REC_TOUCH_OPT=\$\{IF\(\$\["\$\{ARG1\}"="inbound"\]\?x:X\)\}\)/);
+  });
+
+  test('a queue offers it to the agent, and only when it is not already recording', async () => {
+    await settings({ mode: 'off', on_demand: 'on' });
+    const queues = (await api('/queues', { token: tokens.acme })).body.data;
+    const q = queues[0];
+
+    await api(`/queues/${q.id}`, { token: tokens.acme, method: 'PATCH', body: { record_calls: false } });
+    let conf = await dialplan();
+    let line = conf.split('\n').find((l) => l.includes(`Queue(acme-${q.number},`));
+    assert.match(line, /Queue\(acme-\d+,tTx,/, 'an unrecorded queue offers the agent the key');
+
+    await api(`/queues/${q.id}`, { token: tokens.acme, method: 'PATCH', body: { record_calls: true } });
+    conf = await dialplan();
+    line = conf.split('\n').find((l) => l.includes(`Queue(acme-${q.number},`));
+    // The bug this replaced: `x` was pushed for record_calls, which meant a
+    // queue set to record everything recorded nothing until an agent pressed
+    // a key -- and the agent could then press it again to stop.
+    assert.match(line, /Queue\(acme-\d+,tT,/, 'a recorded queue withholds it');
+
+    // Automatic recording of a queue is monitor_type in the realtime view,
+    // and the file needs a name the portal can find -- app_queue would
+    // otherwise write into the monitor spool under a name of its own.
+    const block = conf.slice(conf.indexOf(`exten => ${q.number},1,NoOp(Queue`));
+    assert.match(block.slice(0, 1200), /Set\(MONITOR_FILENAME=/);
+    assert.match(block.slice(0, 1200), /Set\(CDR\(userfield\)=rec:\$\{QREC_REL\}\.wav\)/);
+  });
+
+  test('the feature code is generated into features.conf', async () => {
+    // Stock Asterisk ships automixmon commented out. Without this file the key
+    // press is silently ignored and no recording ever appears.
+    const res = await fetch(`${BASE}/system/config/features`, {
+      headers: { authorization: `Bearer ${tokens.super}` },
+    });
+    assert.equal(res.status, 200);
+    const conf = await res.text();
+    assert.match(conf, /\[featuremap\]/);
+    assert.match(conf, /^automixmon => \*3$/m);
+  });
+
+  test('feature codes are the platform\'s to see, not an account\'s', async () => {
+    // The file names every account using a code of its own.
+    const res = await fetch(`${BASE}/system/config/features`, {
+      headers: { authorization: `Bearer ${tokens.acme}` },
+    });
+    assert.equal(res.status, 403);
+  });
+
+  test('an account can use a different code, and the dialplan carries it', async () => {
+    await settings({ mode: 'off', on_demand: 'on', on_demand_code: '*77' });
+    const conf = await dialplan();
+    assert.match(conf, /Set\(AUTOMIXMON=\*77\)/);
+
+    const res = await fetch(`${BASE}/system/config/features`, {
+      headers: { authorization: `Bearer ${tokens.super}` },
+    });
+    assert.match(await res.text(), /\*77 {2}Acme Manufacturing/);
+    await settings({ on_demand_code: '*3' });
+  });
+
+  test('a code nobody can dial is refused', async () => {
+    const res = await settings({ on_demand_code: 'record please' });
+    assert.equal(res.status, 422);
+  });
+
+  /**
+   * A call up on the switch belonging to a named extension.
+   *
+   * The simulated driver churns channels every few seconds, so a test that
+   * picked whatever happened to be up would pass or fail depending on timing.
+   * Placing one is the only way to know whose call is being recorded, which is
+   * the thing under test.
+   */
+  const liveCallFrom = async (extensionNumber) => {
+    const res = await api('/system/originate', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { from: extensionNumber, to: '15550001234' },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body.data.uniqueid;
+  };
+
+  test('a plain user can record their own live call and not a colleague\'s', async () => {
+    await settings({ mode: 'off', on_demand: 'on' });
+    const exts = (await api('/extensions', { token: tokens.acmeUser })).body.data;
+    const mine = exts.find((e) => e.is_mine);
+    const theirs = exts.find((e) => e.user_id && !e.is_mine);
+    assert.ok(mine && theirs, 'the account should have a line of theirs and one of a colleague');
+
+    const ours = await liveCallFrom(mine.number);
+    const other = await liveCallFrom(theirs.number);
+
+    // The page is told which it may record, the same way the recordings list
+    // is told which rows are playable -- a button that 403s is worse than one
+    // that is not there.
+    const channels = (await api('/system/channels', { token: tokens.acmeUser })).body.data;
+    const byId = new Map(channels.map((c) => [c.uniqueid, c]));
+    assert.equal(byId.get(ours)?.can_record, true, 'their own call is recordable');
+    assert.equal(byId.get(other)?.can_record, false, "a colleague's is not");
+
+    const res = await api(`/system/channels/${other}/record`, {
+      token: tokens.acmeUser,
+      method: 'POST',
+      body: {},
+    });
+    // 404, not 403: the API never confirms that somebody else's call is up.
+    assert.equal(res.status, 404);
+  });
+
+  test('recording a live call is written to the activity log', async () => {
+    await settings({ mode: 'off', on_demand: 'on' });
+    const exts = (await api('/extensions', { token: tokens.acme })).body.data;
+    const line = exts.find((e) => e.effective_recording !== 'off' || e.call_recording === 'inherit');
+    const uniqueid = await liveCallFrom(line.number);
+    const target = (await api('/system/channels', { token: tokens.acme })).body.data.find(
+      (c) => c.uniqueid === uniqueid,
+    );
+    assert.ok(target?.can_record, 'the call just placed should be recordable');
+
+    const res = await api(`/system/channels/${target.uniqueid}/record`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.data.announced_to_both_parties, true);
+
+    const log = (await api('/system/audit?limit=20', { token: tokens.acme })).body.data;
+    const entry = log.find((a) => a.action === 'recording.on_demand_started');
+    assert.ok(entry, 'starting a recording mid-call has to be logged');
+    assert.equal(entry.entity_id, target.uniqueid);
+
+    // ...and stopping it files a real recording, attributed to a person
+    // rather than to the policy.
+    const stop = await api(`/system/channels/${target.uniqueid}/record/stop`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(stop.status, 200, JSON.stringify(stop.body));
+
+    const filed = (await api('/recordings?trigger=on_demand', { token: tokens.acme })).body.data;
+    assert.ok(filed.length, 'the recording should be indexed, not left loose on disk');
+    assert.ok(
+      filed.every((r) => r.trigger_type === 'on_demand'),
+      'the filter should return only recordings somebody chose to make',
+    );
+    assert.ok(
+      filed.some((r) => r.started_by === 'admin@acme.demo.com'),
+      'and it should name who started it',
+    );
+    assert.ok(
+      filed.every((r) => r.consent !== 'none'),
+      'a recording that began mid-conversation is never unannounced',
+    );
+  });
+
+  test('an account that does not allow it refuses the request', async () => {
+    await settings({ mode: 'off', on_demand: 'off' });
+    const exts = (await api('/extensions', { token: tokens.acme })).body.data;
+    const uniqueid = await liveCallFrom(exts[0].number);
+
+    const channels = (await api('/system/channels', { token: tokens.acme })).body.data;
+    assert.ok(
+      channels.filter((c) => c.tenant_id === 1).every((c) => !c.can_record),
+      'nothing on this account should be offered as recordable',
+    );
+    const res = await api(`/system/channels/${uniqueid}/record`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(res.status, 403);
+    await settings({ on_demand: 'on' });
+  });
+
+  test('retention and access apply to these exactly as to any other recording', async () => {
+    const filed = (await api('/recordings?trigger=on_demand', { token: tokens.acme })).body.data;
+    if (!filed.length) return;
+    // The failure this guards against is a recording that lands outside the
+    // index: it would never expire, and nobody entitled to it could hear it.
+    // Changing retention has to move it, exactly as it moves the rest.
+    await settings({ retention_days: 30 });
+    const rec = (await api('/recordings?trigger=on_demand', { token: tokens.acme })).body.data[0];
+    assert.ok(rec.expires_at, 'it has to be on the retention clock');
+    assert.equal(rec.status, 'stored');
+
+    // And a colleague still cannot hear it.
+    const res = await api(`/recordings/${rec.id}`, { token: tokens.acmeUser });
+    if (res.status === 200) assert.equal(res.body.data.user_id, rec.user_id);
+    else assert.equal(res.status, 404);
   });
 });
 
@@ -2398,6 +2702,168 @@ describe('voicemail', () => {
     assert.equal(res.status, 200);
     const after = (await api(`/voicemail/${unheard.id}`, { token: tokens.acme })).body.data;
     assert.equal(after.status, 'stored', 'an unheard message must survive the sweep');
+  });
+});
+
+describe('call queues', () => {
+  const firstQueue = async (token = tokens.acme) => {
+    const res = await api('/queues', { token });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body.data[0];
+  };
+
+  test('the switch is given a queue to join', async () => {
+    // The dialplan has always generated Queue(<slug>-<number>), and nothing
+    // ever defined that queue -- so app_queue would refuse the call and the
+    // caller was dropped. The realtime view is what makes it exist.
+    const queue = await firstQueue();
+    const conf = await (
+      await fetch(`${BASE}/system/config/dialplan?tenantId=${queue.tenant_id}`, {
+        headers: { authorization: `Bearer ${tokens.super}` },
+      })
+    ).text();
+    assert.match(conf, new RegExp(`Queue\\([a-z]+-${queue.number},`), 'the queue is dialled');
+    // ...and it must not be dialled without an overflow behind it.
+    assert.match(conf, /QUEUESTATUS/, 'the dialplan handles the queue giving up');
+  });
+
+  test('a queue that gives up sends the caller somewhere', async () => {
+    const queue = await firstQueue();
+    const detail = (await api(`/queues/${queue.id}`, { token: tokens.acme })).body.data;
+    assert.ok(detail.overflow_label, 'the overflow is described in plain words');
+
+    const conf = await (
+      await fetch(`${BASE}/system/config/dialplan?tenantId=${queue.tenant_id}`, {
+        headers: { authorization: `Bearer ${tokens.super}` },
+      })
+    ).text();
+    const block = conf.slice(conf.indexOf(`exten => ${queue.number},1,`));
+    const afterQueue = block.slice(block.indexOf('QUEUESTATUS'));
+    // Something has to happen after the queue hands the call back, or the
+    // caller is hung up on without a word.
+    assert.ok(
+      /VoiceMail\(|Goto\(|Playback\(/.test(afterQueue.split('\n').slice(0, 4).join('\n')),
+      'a caller the queue could not answer must be sent somewhere',
+    );
+  });
+
+  test('agents are rows with a tier and a paused state', async () => {
+    const queue = await firstQueue();
+    const detail = (await api(`/queues/${queue.id}`, { token: tokens.acme })).body.data;
+    assert.ok(detail.members.length, 'the seeded queue has agents');
+    // Penalty tiers are how an escalation is built, so they have to survive
+    // the move off a JSON list of numbers.
+    assert.ok(detail.tiers.length > 1, 'the seed builds more than one tier');
+    assert.ok(detail.tiers[0].penalty < detail.tiers[1].penalty);
+    assert.ok(detail.members.some((m) => m.paused), 'somebody is on a break');
+  });
+
+  test('a queue nobody can answer says so', async () => {
+    const tenant = (await api('/tenants', { token: tokens.acme })).body.data[0];
+    const created = await api('/queues', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { name: 'Empty', number: '789', tenant_id: tenant.id },
+    });
+    assert.equal(created.status, 201);
+    const detail = (await api(`/queues/${created.body.data.id}`, { token: tokens.acme })).body.data;
+    assert.equal(detail.ready, false);
+    assert.match(detail.reason, /no agents/);
+    // And the config warnings name both problems rather than only the first.
+    assert.ok(detail.warnings.some((w) => /No agents/.test(w)));
+    assert.ok(detail.warnings.some((w) => /nowhere to go/.test(w)));
+  });
+
+  test('settings that will not do what they look like are called out', async () => {
+    const queue = await firstQueue();
+    await api(`/queues/${queue.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      // Legal, and each one quietly does nothing.
+      body: { announce_frequency: 5, min_announce_frequency: 30, timeout: 120, max_wait: 60 },
+    });
+    const detail = (await api(`/queues/${queue.id}`, { token: tokens.acme })).body.data;
+    assert.ok(detail.warnings.some((w) => /minimum gap/.test(w)), 'the ignored frequency is flagged');
+    assert.ok(detail.warnings.some((w) => /not every agent will be tried/.test(w)));
+  });
+
+  test('an agent can pause themselves and nobody else', async () => {
+    const queue = await firstQueue();
+    const detail = (await api(`/queues/${queue.id}`, { token: tokens.acme })).body.data;
+    const mine = detail.members.find((m) => m.user_id);
+    assert.ok(mine);
+
+    // Pausing is not an administrative edit: it happens several times a day,
+    // and making it one means either nobody does it or everybody can edit
+    // the queue.
+    const own = (await api('/extensions', { token: tokens.acmeUser })).body.data.find((e) => e.is_mine);
+    if (own && detail.members.some((m) => m.extension_id === own.id)) {
+      const res = await api(`/queues/${queue.id}/members/${own.id}/pause`, {
+        token: tokens.acmeUser,
+        method: 'PUT',
+        body: { paused: true, reason: 'Lunch' },
+      });
+      assert.equal(res.status, 200);
+    }
+
+    const colleague = detail.members.find((m) => m.user_id && m.user_id !== own?.user_id);
+    if (colleague) {
+      const res = await api(`/queues/${queue.id}/members/${colleague.extension_id}/pause`, {
+        token: tokens.acmeUser,
+        method: 'PUT',
+        body: { paused: true },
+      });
+      assert.equal(res.status, 403);
+    }
+  });
+
+  test('a queue is invisible across a tenant boundary', async () => {
+    const queue = await firstQueue();
+    assert.equal((await api(`/queues/${queue.id}`, { token: tokens.beacon })).status, 404);
+    assert.equal((await api(`/queues/${queue.id}/stats`, { token: tokens.beacon })).status, 404);
+    // And an agent cannot be added from another account.
+    const outsider = (await api('/extensions?tenantId=8', { token: tokens.super })).body.data[0];
+    const res = await api(`/queues/${queue.id}/members`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: { extension_id: outsider.id },
+    });
+    assert.equal(res.status, 404, 'an extension on another account is not addable');
+  });
+
+  test('a queue cannot take a number something else already answers', async () => {
+    const extension = (await api('/extensions', { token: tokens.acme })).body.data[0];
+    const tenant = (await api('/tenants', { token: tokens.acme })).body.data[0];
+    const res = await api('/queues', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { name: 'Clash', number: extension.number, tenant_id: tenant.id },
+    });
+    assert.equal(res.status, 409);
+  });
+
+  test('a plain user cannot create or reconfigure a queue', async () => {
+    const queue = await firstQueue();
+    assert.equal(
+      (await api(`/queues/${queue.id}`, { token: tokens.acmeUser, method: 'PATCH', body: { timeout: 99 } }))
+        .status,
+      403,
+    );
+    assert.equal(
+      (await api(`/queues/${queue.id}`, { token: tokens.acmeUser, method: 'DELETE' })).status,
+      403,
+    );
+  });
+
+  test('service level counts the callers who gave up', async () => {
+    const queue = await firstQueue();
+    const stats = (await api(`/queues/${queue.id}/stats?days=30`, { token: tokens.acme })).body.data;
+    assert.ok(stats.offered > 0, 'the seed writes queue history');
+    assert.equal(stats.offered, stats.answered + stats.abandoned + stats.overflowed);
+    // Excluding abandons would flatter the figure by hiding exactly the
+    // callers being measured, so it is computed over everything offered.
+    assert.ok(stats.service_level_pct <= Math.round((stats.answered / stats.offered) * 100));
+    assert.ok(stats.agents.length, 'per-agent totals are there');
   });
 });
 

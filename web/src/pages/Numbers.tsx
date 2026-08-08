@@ -236,7 +236,7 @@ function RouteModal({ did, onClose, invalidate }: { did: Did; onClose: () => voi
   });
   const { data: queues = [] } = useQuery({
     queryKey: ['queues', scoped],
-    queryFn: () => api<any[]>(`/routing/queues${qs(scoped as any)}`),
+    queryFn: () => api<any[]>(`/queues${qs(scoped as any)}`),
     enabled: !!tenantId,
   });
   const { data: ivrs = [] } = useQuery({

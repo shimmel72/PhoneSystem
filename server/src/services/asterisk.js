@@ -2,7 +2,10 @@ import { db } from '../db/index.js';
 import { AmiClient } from './ami.js';
 import { rateCall, defaultDeckFor } from './rating.js';
 import { locationFor, isDispatchable, formatAddress, callerName } from './e911.js';
-import { settingsFor, policyFor, storageRoot } from './recording.js';
+import {
+  settingsFor, policyFor, storageRoot, onDemandAllowed, touchSounds, touchCode,
+  ON_DEMAND_CONSENT, relativePathFor, fileExists, wavSeconds,
+} from './recording.js';
 import { decide, resolveExtension, record, recordSimulated } from './recording-store.js';
 
 /**
@@ -48,7 +51,12 @@ class MockDriver {
   }
 
   async listChannels(tenantIds = null) {
-    const all = [...this.channels.values()];
+    // on_demand carries who started the recording, which is nobody's business
+    // outside this driver -- the page needs to know only that one is running.
+    const all = [...this.channels.values()].map(({ on_demand, ...c }) => ({
+      ...c,
+      recording: Boolean(on_demand),
+    }));
     if (!tenantIds) return all;
     const set = new Set(tenantIds);
     return all.filter((c) => set.has(c.tenant_id));
@@ -109,6 +117,31 @@ class MockDriver {
   async hangup(uniqueid) {
     const existed = this.channels.delete(uniqueid);
     return { success: existed };
+  }
+
+  /**
+   * Starts recording a call already in progress.
+   *
+   * The audio is written when the call ends, not now, because the recording
+   * runs from this moment to the hangup and its length is not known until
+   * then. Pressing stop finishes it early, which is the same thing happening
+   * sooner.
+   */
+  async recordChannel({ uniqueid, startedBy = '' }) {
+    const ch = this.channels.get(uniqueid);
+    if (!ch) return { success: false, message: 'That call has already ended' };
+    if (ch.on_demand) return { success: true, already: true, message: 'This call is already being recorded' };
+    ch.on_demand = { started_at: new Date().toISOString(), at_second: ch.duration, started_by: startedBy };
+    return { success: true, message: 'Recording started' };
+  }
+
+  async stopRecordChannel({ uniqueid }) {
+    const ch = this.channels.get(uniqueid);
+    if (!ch) return { success: false, message: 'That call has already ended' };
+    if (!ch.on_demand) return { success: false, message: 'This call is not being recorded' };
+    this.#writeOnDemand(ch, null);
+    ch.on_demand = null;
+    return { success: true, message: 'Recording stopped' };
   }
 
   async reload() {
@@ -187,8 +220,51 @@ class MockDriver {
           r.costCents,
         );
       this.#maybeRecord(ch, Number(info.lastInsertRowid), billsec);
+      // A one-touch recording still running when the call ended finishes here.
+      if (ch.on_demand) {
+        this.#writeOnDemand(ch, Number(info.lastInsertRowid));
+        ch.on_demand = null;
+      }
     } catch (err) {
       console.error('[asterisk:mock] cdr write failed', err.message);
+    }
+  }
+
+  /**
+   * Files a recording somebody started part-way through a call.
+   *
+   * Its own row rather than an extension of the automatic one: it covers a
+   * different span of the call, it was a person's decision rather than the
+   * account's policy, and both can exist on the same call.
+   */
+  #writeOnDemand(ch, cdrId) {
+    const started = ch.on_demand;
+    if (!started) return;
+    const extension = resolveExtension({
+      tenantId: ch.tenant_id,
+      direction: ch.direction,
+      channel: ch.channel,
+      src: ch.caller,
+      dst: ch.connected,
+    });
+    const seconds = Math.max(1, ch.duration - started.at_second);
+    try {
+      const rec = recordSimulated({
+        tenantId: ch.tenant_id,
+        extension,
+        uniqueid: ch.uniqueid,
+        direction: ch.direction,
+        src: ch.caller,
+        dst: ch.connected,
+        startedAt: started.started_at,
+        duration: seconds,
+        triggerType: 'on_demand',
+        startedBy: started.started_by,
+        consent: ON_DEMAND_CONSENT,
+      });
+      if (rec && cdrId) db.prepare('UPDATE recordings SET cdr_id=? WHERE id=?').run(cdrId, rec.id);
+    } catch (err) {
+      console.error('[asterisk:mock] on-demand recording write failed', err.message);
     }
   }
 
@@ -330,49 +406,157 @@ class AmiDriver {
   }
 
   /**
-   * Indexes the recording this call produced, if it produced one.
+   * Indexes the recordings this call produced, if it produced any.
    *
-   * The dialplan puts the path on the CDR user field (`rec:<relative path>`)
-   * when it starts MixMonitor, because the portal cannot reconstruct the
-   * filename afterwards -- it contains the channel's own uniqueid and the
-   * second the recording started.
+   * The dialplan puts the paths on the CDR user field, because the portal
+   * cannot reconstruct a filename afterwards -- it contains the channel's own
+   * uniqueid and the second the recording started. Two kinds, comma
+   * separated, and a call can carry one of each:
    *
-   * The path is treated as untrusted even though we generated it: it has
-   * been through a config file and a PBX, and resolveFile() in the store is
-   * what stops a doctored one reading outside the recordings directory.
+   *   rec:<path>  -- the account's policy recorded this call
+   *   otr:<path>  -- somebody *may* have started a recording part-way through,
+   *                  by feature code or from the portal. The dialplan names
+   *                  the file up front and has no way to know whether the key
+   *                  was ever pressed, so the file existing on disk is the
+   *                  answer. That is why this one is skipped when it is not
+   *                  there, rather than filed as missing audio.
+   *   otrby:<id>   -- the portal user who pressed the button, when it was
+   *                  pressed there. A feature code on a handset carries no
+   *                  such thing, and the id rather than the address because a
+   *                  CDR user field is not long enough to spend on an email.
+   *
+   * The paths are treated as untrusted even though we generated them: they
+   * have been through a config file and a PBX, and resolveFile() in the store
+   * is what stops a doctored one reading outside the recordings directory.
    */
   #indexRecording(e, { tenantId, cdrId, direction, billsec }) {
-    const field = String(e.UserField || '');
-    if (!field.startsWith('rec:')) return;
-    const relative = field.slice(4).trim();
-    if (!relative) return;
+    const fields = String(e.UserField || '')
+      .split(',')
+      .map((t) => t.trim());
+    const tokens = fields.filter((t) => /^(rec|otr):/.test(t));
+    if (!tokens.length) return;
 
-    try {
-      const extension = resolveExtension({
-        tenantId,
-        direction,
-        channel: e.Channel,
-        destChannel: e.DestinationChannel,
-        src: e.Source,
-        dst: e.Destination,
-      });
-      record({
-        tenantId,
-        cdrId,
-        extension,
-        uniqueid: e.UniqueID || e.Uniqueid || '',
-        direction,
-        src: e.Source || '',
-        dst: e.Destination || '',
-        startedAt: e.StartTime || new Date().toISOString(),
-        duration: billsec,
-        relativePath: relative,
-      });
-    } catch (err) {
-      // A recording that exists on disk and not in the database is invisible
-      // to retention and to the people entitled to it, so this is loud.
-      console.error(`[asterisk] could not index recording ${relative}: ${err.message}`);
+    const byId = Number(fields.find((t) => /^otrby:\d+$/.test(t))?.slice(6));
+    const startedBy = byId
+      ? (db.prepare('SELECT email FROM users WHERE id = ?').get(byId)?.email ?? '')
+      : '';
+
+    const extension = resolveExtension({
+      tenantId,
+      direction,
+      channel: e.Channel,
+      destChannel: e.DestinationChannel,
+      src: e.Source,
+      dst: e.Destination,
+    });
+
+    for (const token of tokens) {
+      const onDemand = token.startsWith('otr:');
+      const relative = token.slice(4).trim();
+      if (!relative) continue;
+      // Named up front, written only if somebody pressed the key.
+      if (onDemand && !fileExists(relative)) continue;
+
+      try {
+        record({
+          tenantId,
+          cdrId,
+          extension,
+          uniqueid: e.UniqueID || e.Uniqueid || '',
+          direction,
+          src: e.Source || '',
+          dst: e.Destination || '',
+          startedAt: e.StartTime || new Date().toISOString(),
+          // The billed seconds are the whole call. A one-touch recording
+          // covers part of it, and the file is the only thing that knows how
+          // much -- so it is measured rather than assumed.
+          duration: onDemand ? wavSeconds(relative) ?? billsec : billsec,
+          relativePath: relative,
+          triggerType: onDemand ? 'on_demand' : 'automatic',
+          // A feature code on a handset does not say who pressed it, and
+          // saying so is better than leaving the field blank as though the
+          // policy had made this recording.
+          startedBy: onDemand ? startedBy || 'handset' : '',
+          consent: onDemand ? ON_DEMAND_CONSENT : null,
+        });
+      } catch (err) {
+        // A recording that exists on disk and not in the database is invisible
+        // to retention and to the people entitled to it, so this is loud.
+        console.error(`[asterisk] could not index recording ${relative}: ${err.message}`);
+      }
     }
+  }
+
+  /**
+   * Starts recording a call already in progress, from the portal.
+   *
+   * The path goes onto the CDR user field first, so the recording is indexed
+   * by the same route as every other one when the call ends. Doing it the
+   * other way round would leave a window where the audio exists and nothing
+   * knows to expire it.
+   */
+  async recordChannel({ uniqueid, channel, file, format = 'wav', startedByUserId = null }) {
+    // Asked of the channel rather than of anything this process remembers: a
+    // feature code pressed on a handset never reaches the portal, and a second
+    // MixMonitor on the same channel would give two files of one conversation.
+    const running = await this.client.action({
+      Action: 'Getvar',
+      Channel: channel,
+      Variable: 'MIXMONITOR_FILENAME',
+    });
+    if (String(running.Value ?? '').replace(/^\(null\)$/, '')) {
+      return { success: false, message: 'This call is already being recorded' };
+    }
+
+    const existing = await this.client.action({
+      Action: 'Getvar',
+      Channel: channel,
+      Variable: 'CDR(userfield)',
+    });
+    const current = String(existing.Value ?? '').replace(/^\(null\)$/, '');
+    const marker = `otr:${file}.${format}`;
+    if (!current.includes(marker)) {
+      // Replaces any otr: the dialplan pre-named for the feature code: the
+      // recording is the one starting now, and two names for one file would
+      // leave a row pointing at nothing.
+      const kept = current
+        .split(',')
+        .map((t) => t.trim())
+        .filter((t) => t && !/^otr(by)?:/.test(t));
+      const next = [...kept, marker, startedByUserId ? `otrby:${Number(startedByUserId)}` : '']
+        .filter(Boolean)
+        .join(',');
+      await this.client.action({
+        Action: 'Setvar',
+        Channel: channel,
+        Variable: 'CDR(userfield)',
+        Value: next,
+      });
+    }
+
+    const res = await this.client.action({
+      Action: 'MixMonitor',
+      Channel: channel,
+      File: `${storageRoot()}/${file}.${format}`,
+      // b -- only the bridged audio, matching what the dialplan records.
+      Options: 'b',
+    });
+    const success = /success/i.test(res.Response || '');
+    if (success) {
+      const live = this.live.get(uniqueid);
+      if (live) live.recording = true;
+    }
+    return { success, message: res.Message };
+  }
+
+  async stopRecordChannel({ uniqueid, channel }) {
+    const res = await this.client.action({ Action: 'StopMixMonitor', Channel: channel });
+    const success = /success/i.test(res.Response || '');
+    if (success) {
+      const live = this.live.get(uniqueid);
+      if (live) live.recording = false;
+    }
+    return { success, message: res.Message };
   }
 
   async status() {
@@ -403,6 +587,11 @@ class AmiDriver {
       state: r.ChannelStateDesc,
       duration: Number(r.Duration?.split(':').reduce((a, b) => a * 60 + Number(b), 0) || 0),
       direction: 'unknown',
+      // What this portal started, which is not the same as what is recording.
+      // A feature code pressed on a handset does not come through AMI, so null
+      // means "not known here" rather than "not recording" -- the start action
+      // asks the channel itself before doing anything.
+      recording: this.live.get(r.Uniqueid)?.recording ?? null,
     }));
     if (!tenantIds) return rows;
     const set = new Set(tenantIds);
@@ -522,6 +711,58 @@ export function renderPjsipConf(tenantId) {
   }
   return out.filter((l) => l !== '').join('\n') + '\n';
 }
+
+/**
+ * features.conf -- the DTMF codes people press during a call.
+ *
+ * One file for the whole switch, not one per account: featuremap is global in
+ * Asterisk, and the per-account code in recording_settings is applied as a
+ * channel variable in the dialplan instead (see touchSetup). This is the
+ * default every account falls back to, and the file without which one-touch
+ * recording does nothing at all -- stock Asterisk ships automixmon commented
+ * out, so the key press is simply ignored.
+ *
+ * The accounts using a different code are listed as comments, so an operator
+ * looking at this file can see at a glance what is actually in use.
+ */
+export function renderFeatures() {
+  const code = platformTouchCode();
+  const overrides = db
+    .prepare(
+      `SELECT t.name, t.slug, s.on_demand_code
+         FROM recording_settings s JOIN tenants t ON t.id = s.tenant_id
+        WHERE s.on_demand = 'on' AND s.on_demand_code <> ? ORDER BY t.name`,
+    )
+    .all(code);
+
+  const L = [
+    '; ---- generated by PhoneSystem portal -- do not edit by hand',
+    `; ${new Date().toISOString()}`,
+    '',
+    '[general]',
+    '',
+    '[featuremap]',
+    '; One-touch call recording. A party on the call dials this and a',
+    '; MixMonitor starts; dialling it again stops it. Which parties are',
+    "; offered it is the Dial()/Queue() x and X options, set per call by the",
+    '; generated dialplan -- an outside caller is never given it.',
+    `automixmon => ${code}`,
+    '',
+  ];
+
+  if (overrides.length) {
+    L.push('; Accounts using a different code, applied per channel by the dialplan:');
+    for (const o of overrides) L.push(`;   ${o.on_demand_code}  ${o.name} (${o.slug})`);
+    L.push('');
+  }
+  return L.join('\n') + '\n';
+}
+
+/** The switch-wide code. Asterisk's own default for automixmon is *3. */
+const platformTouchCode = () => {
+  const raw = String(process.env.RECORDING_TOUCH_CODE || '*3').trim();
+  return /^[*#0-9]{1,6}$/.test(raw) ? raw : '*3';
+};
 
 /**
  * Emergency calling, generated first so it sits above every other pattern in
@@ -691,6 +932,20 @@ function renderEmergencyLocations(tenant) {
   return L;
 }
 
+/**
+ * Makes sure the month's directory exists before something tries to write a
+ * recording into it. MixMonitor will not create it, and a month rolls over at
+ * midnight with nobody watching.
+ *
+ * Guarded on STAT rather than run unconditionally, because with one-touch
+ * recording available by default this sits on the path of very nearly every
+ * call -- and a fork per call, to run mkdir on a directory that has existed
+ * since the first of the month, is a real cost on a busy switch.
+ */
+const ensureDir = (dir) => [
+  ` same => n,ExecIf($["\${STAT(d,${dir})}" = "0"]?System(mkdir -p ${dir}))`,
+];
+
 /** Keeps generated dialplan values on one line and free of quote breakage. */
 function sanitize(value) {
   return String(value ?? '').replace(/["\r\n]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -789,6 +1044,97 @@ function renderVoicemail(tenant) {
 }
 
 /**
+ * Where a queue sends a caller it could not answer.
+ *
+ * app_queue hands the call back to the dialplan with QUEUESTATUS set --
+ * TIMEOUT, FULL, JOINEMPTY, LEAVEEMPTY. Every one of those is a caller who
+ * waited and got nothing, so the one outcome worth avoiding is dropping them
+ * silently, which is what happens with no lines after Queue().
+ */
+function queueOverflow(tenant, queue) {
+  if (queue.overflow_type === 'hangup') {
+    return [' same => n,Playback(vm-goodbye)', ' same => n,Hangup()'];
+  }
+  if (!queue.overflow_id) {
+    return [
+      ` same => n,NoOp(WARNING no overflow set for queue ${queue.number} -- caller is being dropped)`,
+      ' same => n,Playback(vm-goodbye)',
+      ' same => n,Hangup()',
+    ];
+  }
+
+  if (queue.overflow_type === 'voicemail') {
+    const box = db
+      .prepare(`SELECT * FROM voicemail_boxes WHERE id = ? AND tenant_id = ? AND status = 'active'`)
+      .get(queue.overflow_id, tenant.id);
+    if (!box) {
+      return [
+        ` same => n,NoOp(WARNING queue ${queue.number} overflows to a mailbox that no longer exists)`,
+        ' same => n,Hangup()',
+      ];
+    }
+    return [` same => n,VoiceMail(${box.mailbox}@tenant-${tenant.id},u)`, ' same => n,Hangup()'];
+  }
+
+  // Extension, ring group or another queue -- all of them are a number in
+  // this tenant's own context.
+  const table = { extension: 'extensions', ring_group: 'ring_groups', queue: 'queues' }[queue.overflow_type];
+  const row = table
+    ? db.prepare(`SELECT number FROM ${table} WHERE id = ? AND tenant_id = ?`).get(queue.overflow_id, tenant.id)
+    : null;
+  if (!row) {
+    return [
+      ` same => n,NoOp(WARNING queue ${queue.number} overflows to a ${queue.overflow_type} that no longer exists)`,
+      ' same => n,Hangup()',
+    ];
+  }
+  return [` same => n,Goto(tenant-${tenant.id},${row.number},1)`];
+}
+
+/**
+ * Recording a queue call, which nothing else in the dialplan can do for it.
+ *
+ * A queue call never traverses the agent's extension block -- app_queue rings
+ * the member interface directly -- so the per-extension policy and the
+ * rec-<tenant> context both miss it entirely. Everything a queue call needs is
+ * set here, on the caller's channel, before it joins.
+ *
+ * Automatic recording itself is switched on by monitor_type in the ast_queues
+ * realtime view, not from here. What is missing without this is the *name*:
+ * left alone, app_queue writes into the monitor spool under a name of its own
+ * invention, where the portal never finds it -- so the recording exists, is
+ * indexed nowhere, expires never, and is visible to no one entitled to it.
+ * MONITOR_FILENAME puts it in our tree, and the CDR user field carries the
+ * path back the same way an extension recording's does.
+ */
+function queueRecording(tenant, queue, settings, touch) {
+  const root = storageRoot();
+  const dir = `${root}/\${STRFTIME(\${EPOCH},UTC,%Y/%m)}/tenant-${tenant.id}`;
+
+  if (queue.record_calls) {
+    // Named for the queue rather than an agent: which agent takes the call is
+    // not known yet. The row is attributed to whoever answered when the CDR
+    // is indexed, from the channel.
+    const base =
+      `\${STRFTIME(\${EPOCH},UTC,%Y-%m-%dT%H-%M-%S)}_q${queue.number}_inbound_` +
+      '${FILTER(A-Za-z0-9_-,${UNIQUEID}):-12}';
+    return [
+      ` same => n,Set(QREC_REL=\${STRFTIME(\${EPOCH},UTC,%Y/%m)}/tenant-${tenant.id}/${base})`,
+      ...ensureDir(dir),
+      // No extension: app_queue appends monitor_format to it.
+      ` same => n,Set(MONITOR_FILENAME=${root}/\${QREC_REL})`,
+      ' same => n,Set(CDR(userfield)=rec:${QREC_REL}.wav)',
+      ...touchClear(),
+    ];
+  }
+
+  if (!touch) return touchClear();
+  // The agent is the called party on a queue call, always -- hence x, fixed,
+  // rather than the inbound/outbound test an extension needs.
+  return touchSetup(tenant, settings, `q${queue.number}`, { direction: 'inbound', option: 'x' });
+}
+
+/**
  * A DID that answers into a mailbox rather than ringing anything. The
  * destination is the mailbox row; a number pointed at a mailbox that has
  * since been deleted says so rather than dropping the caller silently.
@@ -862,12 +1208,24 @@ function renderRecording(tenant) {
   ];
 
   let recorded = 0;
+  let touchable = 0;
   for (const e of exts) {
     const policy = policyFor(e, settings);
-    L.push(`exten => ${e.number},1,NoOp(recording policy for ${e.number}: ${policy})`);
+    // Whether this line's holder may start a recording part-way through a
+    // call. Independent of the policy above, and it applies precisely where
+    // the policy does not -- see onDemandAllowed() for why an explicit 'off'
+    // is the one thing that takes it away.
+    const touch = onDemandAllowed(e, settings);
+    if (touch) touchable++;
+    L.push(
+      `exten => ${e.number},1,NoOp(recording policy for ${e.number}: ${policy};` +
+        ` one-touch: ${touch ? touchCode(settings) : 'not available'})`,
+    );
 
     if (policy === 'off') {
-      L.push(' same => n,Set(REC_FILE=)', ' same => n,Set(REC_ANNOUNCE=)', ' same => n,Return()', '');
+      L.push(' same => n,Set(REC_FILE=)', ' same => n,Set(REC_ANNOUNCE=)');
+      L.push(...(touch ? touchSetup(tenant, settings, e.number) : touchClear()));
+      L.push(' same => n,Return()', '');
       continue;
     }
     recorded++;
@@ -889,7 +1247,7 @@ function renderRecording(tenant) {
       ` same => n,Set(REC_REL=\${STRFTIME(\${EPOCH},UTC,%Y/%m)}/tenant-${tenant.id}/${name})`,
       // MixMonitor will not create the directory, and a month rolls over at
       // midnight with nobody watching.
-      ` same => n,System(mkdir -p ${dir})`,
+      ...ensureDir(dir),
       ` same => n,Set(REC_FILE=${root}/\${REC_REL})`,
       // Carried on the CDR so the portal can index the file when the call
       // ends, without having to guess the name back.
@@ -904,11 +1262,22 @@ function renderRecording(tenant) {
       L.push(` same => n,Playback(${sound})`, ` same => n,Set(REC_ANNOUNCE=${sound})`);
     }
 
+    // This call is already being recorded, so one-touch is not offered on it.
+    //
+    // Not an oversight and not tidiness: automixmon toggles, and StopMixMonitor
+    // stops every MixMonitor on the channel. Handing the key to somebody on a
+    // call the account has decided to record would let them switch that
+    // recording off, which is exactly what the policy exists to prevent.
+    L.push(...touchClear());
     L.push(' same => n,Return()');
     if (policy !== 'all') {
       // The skip path clears both: a call this policy does not cover must not
-      // be recorded *and* must not be announced as though it were.
-      L.push(' same => n(skip),Set(REC_FILE=)', ' same => n,Set(REC_ANNOUNCE=)', ' same => n,Return()');
+      // be recorded *and* must not be announced as though it were. It is also
+      // where one-touch belongs -- an inbound-only line placing an outbound
+      // call is not being recorded, so the key is available on it.
+      L.push(' same => n(skip),Set(REC_FILE=)', ' same => n,Set(REC_ANNOUNCE=)');
+      L.push(...(touch ? touchSetup(tenant, settings, e.number) : touchClear()));
+      L.push(' same => n,Return()');
     }
     L.push('');
   }
@@ -919,15 +1288,77 @@ function renderRecording(tenant) {
     'exten => _[0-9a-z].,1,NoOp(no recording policy for ${EXTEN})',
     ' same => n,Set(REC_FILE=)',
     ' same => n,Set(REC_ANNOUNCE=)',
+    ...touchClear(),
     ' same => n,Return()',
     '',
   );
 
   if (!recorded) {
-    L.push('; No extension on this account records calls.', '');
+    L.push('; No extension on this account records calls automatically.', '');
+  }
+  if (!touchable) {
+    L.push('; No extension on this account can start a recording mid-call.', '');
   }
   return L;
 }
+
+/**
+ * The channel variables that make one-touch recording work on this call.
+ *
+ * Asterisk's automixmon feature starts a MixMonitor when the party holding it
+ * dials the feature code. Left to itself it invents a filename in the monitor
+ * spool, which the portal would never find -- so TOUCH_MIXMONITOR names the
+ * file in our own tree, and the path goes onto the CDR user field the same way
+ * an automatic recording's does. The indexer treats that entry as a maybe: the
+ * name is written now, the file only appears if somebody presses the key.
+ *
+ * The suffix keeps it distinct from the automatic recording of the same call.
+ * Both can exist -- an inbound-only account whose agent records an outbound
+ * call has two files from two separate decisions.
+ *
+ * MESSAGE_START and MESSAGE_STOP are not optional and not tied to the
+ * announcement setting. That setting covers a notice at call setup, which
+ * cannot possibly cover a recording that begins ten minutes in.
+ */
+function touchSetup(tenant, settings, lineNumber, { direction = '${ARG1}', option = null } = {}) {
+  const root = storageRoot();
+  const dir = `${root}/\${STRFTIME(\${EPOCH},UTC,%Y/%m)}/tenant-${tenant.id}`;
+  const sounds = touchSounds(settings);
+  // No extension on the end: TOUCH_MIXMONITOR is the base name, and Asterisk
+  // appends TOUCH_MIXMONITOR_FORMAT to it.
+  const base =
+    `\${STRFTIME(\${EPOCH},UTC,%Y-%m-%dT%H-%M-%S)}_${lineNumber}_${direction}_` +
+    '${FILTER(A-Za-z0-9_-,${UNIQUEID}):-12}-otr';
+
+  return [
+    ` same => n,Set(OTR_REL=\${STRFTIME(\${EPOCH},UTC,%Y/%m)}/tenant-${tenant.id}/${base})`,
+    // MixMonitor will not create the directory, and a month rolls over at
+    // midnight with nobody watching.
+    ...ensureDir(dir),
+    ` same => n,Set(TOUCH_MIXMONITOR=${root}/\${OTR_REL})`,
+    ' same => n,Set(TOUCH_MIXMONITOR_FORMAT=wav)',
+    ` same => n,Set(TOUCH_MIXMONITOR_MESSAGE_START=${sounds.start})`,
+    ` same => n,Set(TOUCH_MIXMONITOR_MESSAGE_STOP=${sounds.stop})`,
+    // Per-channel override of the featuremap code (Asterisk 12 and later).
+    // features.conf carries the platform-wide default; this is what lets one
+    // account use a different code because *3 is already taken on its phones.
+    // A switch that does not honour it simply uses the global code.
+    ` same => n,Set(AUTOMIXMON=${touchCode(settings)})`,
+    ' same => n,Set(CDR(userfield)=otr:${OTR_REL}.wav)',
+    // Which Dial() option offers the key, and to whom. `x` is the *called*
+    // party, `X` the *calling* one -- and the party we mean is whichever one
+    // is ours. On an inbound call that is the person answering; on an internal
+    // or outbound call it is the person who dialled, which is the same line
+    // this gosub was entered for. The outside caller is never given it.
+    ` same => n,Set(REC_TOUCH_OPT=${option ?? '${IF($["${ARG1}"="inbound"]?x:X)}'})`,
+  ];
+}
+
+/** No one-touch on this call -- and say so in every variable that decides it. */
+const touchClear = () => [
+  ' same => n,Set(REC_TOUCH_OPT=)',
+  ' same => n,Set(TOUCH_MIXMONITOR=)',
+];
 
 /**
  * The MixMonitor call itself, emitted wherever a recorded call is bridged.
@@ -969,14 +1400,22 @@ export function renderDialplan(tenantId) {
   );
 
   const recordingSettings = settingsFor(tenant.id);
-  // Whether *anybody* on the account records, not whether this line does.
+  // Whether recording is in play *anywhere* on the account, not whether this
+  // line records.
   //
   // On an internal call the policy that applies is the caller's, so the
   // extension being dialled cannot decide whether to consult it -- a line
   // that never records still has to run the gosub, because the person
   // ringing it may. The rec-<tenant> context is the single place that
   // decides, and it returns an empty REC_FILE when the answer is no.
-  const anyRecording = exts.some((e) => policyFor(e, recordingSettings) !== 'off');
+  //
+  // One-touch counts here too: an account that records nothing automatically
+  // but lets people record a call as it happens still needs the gosub, or
+  // there is nowhere for the touch variables to be set.
+  const anyRecording = exts.some(
+    (e) =>
+      policyFor(e, recordingSettings) !== 'off' || onDemandAllowed(e, recordingSettings),
+  );
 
   const mailboxes = new Map(
     db
@@ -1020,8 +1459,12 @@ export function renderDialplan(tenantId) {
         // notice played to the caller. Read from the variable rather than
         // baked in, so a call the policy did not actually record is not
         // announced as though it had been.
+        //
+        // REC_TOUCH_OPT is the x or X that offers the one-touch key, and is
+        // empty on a call that is already being recorded or on a line that
+        // may not. Both come out of the rec-<tenant> gosub above.
         L.push(
-          ' same => n,Set(DIALOPTS=tT${IF($["${REC_ANNOUNCE}"!=""]?A(${REC_ANNOUNCE}))})',
+          ' same => n,Set(DIALOPTS=tT${REC_TOUCH_OPT}${IF($["${REC_ANNOUNCE}"!=""]?A(${REC_ANNOUNCE}))})',
           ` same => n,Dial(${targets.join('&')},20,\${DIALOPTS})`,
         );
       } else {
@@ -1055,11 +1498,49 @@ export function renderDialplan(tenantId) {
   }
 
   for (const q of queues) {
+    if (q.status !== 'active') {
+      // A disabled queue still has to answer the number, or the caller hears
+      // nothing at all. Straight to the overflow is the honest outcome.
+      L.push(
+        `exten => ${q.number},1,NoOp(Queue ${sanitize(q.name)} is disabled)`,
+        ' same => n,Answer()',
+        ...queueOverflow(tenant, q),
+        '',
+      );
+      continue;
+    }
+
+    // t/T let either party transfer; the queue's own options come from the
+    // ast_queues realtime view, not from here -- one place for them, and it
+    // is the one app_queue actually reads.
+    const options = ['t', 'T'];
+    // `x` lets the *called* party -- the agent -- start a recording part-way
+    // through the call. It is the one-touch key and nothing else: automatic
+    // recording of a queue comes from monitor_type in the ast_queues view,
+    // and using this option for it would give a queue that records nothing
+    // until an agent presses something.
+    //
+    // Offered only when the queue is not already being recorded, for the same
+    // reason as on an extension: automixmon toggles, and an agent who can
+    // start a recording on a recorded call can also stop one.
+    const queueTouch = !q.record_calls && recordingSettings.on_demand === 'on';
+    if (queueTouch) options.push('x');
     L.push(
-      `exten => ${q.number},1,NoOp(Queue ${q.name})`,
+      `exten => ${q.number},1,NoOp(Queue ${sanitize(q.name)})`,
       ' same => n,Answer()',
-      ` same => n,Queue(${tenant.slug}-${q.number},t,,,${q.max_wait})`,
-      ' same => n,Hangup()',
+      ' same => n,Set(__CALL_DIRECTION=inbound)',
+      // Which queue the call came through, so an agent's phone and the CDR
+      // both say so rather than showing a bare caller id.
+      ` same => n,Set(CHANNEL(musicclass)=${sanitize(q.music_class || 'default')})`,
+      ` same => n,Set(__QUEUE_NAME=${sanitize(q.name)})`,
+      ...queueRecording(tenant, q, recordingSettings, queueTouch),
+      // max_wait 0 means wait indefinitely; app_queue reads an empty timeout
+      // that way, and passing a literal 0 would drop the caller at once.
+      ` same => n,Queue(${tenant.slug}-${q.number},${options.join('')},,,${q.max_wait > 0 ? q.max_wait : ''})`,
+      // Reached when the queue gives up: timed out, full, or nobody able to
+      // take it. Without this the caller is hung up on without a word.
+      ` same => n,NoOp(Queue ${sanitize(q.name)} did not answer -- QUEUESTATUS=\${QUEUESTATUS})`,
+      ...queueOverflow(tenant, q),
       '',
     );
   }

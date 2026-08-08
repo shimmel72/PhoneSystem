@@ -294,7 +294,7 @@ function IvrOptions({ form, set, extensions, params }: { form: any; set: (p: any
   });
   const { data: queues = [] } = useQuery({
     queryKey: ['queues', params],
-    queryFn: () => api<any[]>(`/routing/queues${qs(params)}`),
+    queryFn: () => api<any[]>(`/queues${qs(params)}`),
   });
 
   const targets = (type: string) =>

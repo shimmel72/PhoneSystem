@@ -441,6 +441,54 @@ that cannot be attributed is left with no holder, visible to administrators
 and to nobody else. Guessing here would hand one person everybody else's
 conversations.
 
+**Anybody on a call can start recording it part-way through.** A standing
+policy is decided before anybody knows how a call will go, and the calls worth
+keeping are often the ones nobody anticipated — the one that turned difficult,
+the one where a customer started reading out an account number. So one-touch
+recording is a separate switch from the policy, on by default, and it works on
+an account that records nothing automatically. Two ways in, producing the same
+kind of recording: the feature code on a handset (`*3` by default, per
+account), or the Record button on the live calls page.
+
+Three things about it are deliberate:
+
+*It always announces itself, at the start and again at the stop, and there is
+no setting to turn that off.* The announcement setting governs a notice at
+call setup, which cannot possibly cover a recording that begins ten minutes
+in — everything before the key press is neither recorded nor announced. The
+row is stored with `announced-mid-call` rather than plain `announced`, because
+when the parties were told is the whole difference.
+
+*It is never offered on a call already being recorded.* `automixmon` toggles,
+and `StopMixMonitor` stops every MixMonitor on the channel — so somebody handed
+the key on a recorded call could switch off the recording the account decided
+to make. The `[rec-<tenant>]` context clears `TOUCH_MIXMONITOR` and
+`REC_TOUCH_OPT` on exactly those calls.
+
+*It is never offered to the outside party.* `x` on `Dial()`/`Queue()` is the
+called party and `X` the calling one; the dialplan picks whichever is ours —
+`x` on an inbound call, `X` on an internal or outbound one. An extension whose
+own policy is an explicit `off` is excluded too: that value is how a line stays
+off the tape, and a feature code that defeated it would make it worthless.
+
+The file is named up front by `TOUCH_MIXMONITOR` and carried on the CDR user
+field as `otr:<path>`, alongside `rec:<path>` for an automatic recording — a
+call can produce one of each. Left to itself Asterisk would invent a name in
+the monitor spool, where the portal never finds it: the recording would exist,
+be indexed nowhere, expire never, and be visible to nobody entitled to it. The
+dialplan cannot know whether the key was pressed, so at index time the file
+existing on disk is the answer. `GET /system/config/features` generates
+`features.conf`; without `automixmon` in `[featuremap]` — which stock Asterisk
+ships commented out — the key press is silently ignored.
+
+**Queue calls are recorded from the queue, and the two kinds are not the same
+setting.** A queue call never traverses the agent's extension block, so neither
+the per-extension policy nor `[rec-<tenant>]` sees it. Recording every call
+through a queue is `monitor_type` in the `ast_queues` realtime view; the queue
+block sets `MONITOR_FILENAME` so the audio lands in the portal's tree rather
+than the monitor spool. One-touch on a queue is the `x` option on `Queue()`,
+offered to the agent and only on a queue that is not already recording.
+
 **Playback URLs are worth as little as possible.** An `<audio>` element cannot
 send an Authorization header, so `GET /recordings/:id/audio` is authorised by
 a token in the query string instead — bound to one recording and one user,
@@ -461,13 +509,75 @@ retention and manual deletion, and it has to say why.
 
 Set `RECORDINGS_DIR` to where Asterisk writes (default
 `server/data/recordings`), `RECORDING_SWEEP_MINUTES` for the retention
-interval, and `RECORDING_BEEP_SECONDS` for the periodic-beep interval. The
-simulated PBX writes real, playable WAVs so the player, the seek bar and the
-duration are exercised without a switch attached.
+interval, `RECORDING_BEEP_SECONDS` for the periodic-beep interval, and
+`RECORDING_TOUCH_CODE` for the switch-wide one-touch code that
+`features.conf` is generated with. The simulated PBX writes real, playable
+WAVs — including for a recording started mid-call — so the player, the seek
+bar and the duration are exercised without a switch attached.
 
+> Two things here have not been run against a live switch from this
+> environment — see the note on Telnyx below for the same caveat:
+>
 > The periodic beep uses MixMonitor's `B(interval)` option, which needs
-> Asterisk 13 or later. It has not been run against a live switch from here —
-> see the note on Telnyx below for the same caveat.
+> Asterisk 13 or later.
+>
+> `Set(AUTOMIXMON=<code>)` overrides the featuremap code per channel, which is
+> what lets one account use a code other than the switch-wide one. It needs
+> Asterisk 12 or later, and a switch that does not honour it falls back to the
+> code in `features.conf` rather than losing the feature.
+
+### Call queues
+
+The most configurable thing on the system, and nearly every option is a trade
+between the caller's patience and the agents' time. The whole of app_queue's
+surface is exposed, grouped by the question each group answers rather than by
+queues.conf's ordering:
+
+| Group | Covers |
+|---|---|
+| **Distribution** | strategy (8 of them), ring time, retry gap, wrap-up, ring-in-use, autofill, member delay, penalty limit, weight |
+| **What callers hear** | hold music, join announcement, position and hold-time announcements with their frequencies and rounding, periodic announcement, what the *agent* hears on answering |
+| **Limits & overflow** | how long a caller may wait, how many may wait, join-empty and leave-when-empty, the answer target the service level is measured against, and where a caller goes when the queue gives up |
+| **Agents** | penalty tiers, pause state, auto-pause and its delay |
+
+**The queue had to exist before any of it mattered.** The dialplan has always
+generated `Queue(<slug>-<number>)`, and nothing ever defined that queue — so
+app_queue refused the call and the caller was dropped. Queues and their agents
+are now read live through the `ast_queues` and `ast_queue_members` views, which
+translate our readable column names into the ones queues.conf uses, so
+`penaltymemberslimit` never has to appear in the API or on a screen. Both need
+mapping in `extconfig.conf`, with explicit table names because the family
+app_queue asks for is also called `queues`.
+
+**Agents are rows, not a list of numbers.** An agent has state — a penalty
+deciding when they are reached, and whether they are paused — and both change
+during a shift. Penalty is what makes a tier an escalation rather than a bigger
+pool: the queue exhausts one tier before touching the next, so the UI groups by
+it. A member expands to one row per registered *device*, so an agent is
+reachable at their desk phone or their softphone.
+
+**Pausing is not an administrative edit.** It happens several times a day, so
+it is its own endpoint that an agent can call for themselves — and only for
+themselves. Making it an edit of the queue means either nobody does it and
+calls ring an empty desk, or everybody can reconfigure the queue.
+
+**A queue that gives up sends the caller somewhere.** Timed out, full, or
+nobody able to take it — app_queue hands the call back with `QUEUESTATUS` set,
+and with nothing after `Queue()` the caller is hung up on without a word. The
+overflow destination is part of the queue, and a queue without one is flagged.
+
+Queue calls **never traverse the agent's own extension**, so the per-extension
+recording policy cannot see them; recording a queue is a queue-level setting
+and the only place it can be done. Automatic recording is `monitor_type` in
+the realtime view — not the `Queue()` `x` option, which is the one-touch key
+and gives a queue that records nothing until an agent presses something. An
+agent can still record an individual call on a queue that does not record
+everything; see [Call recording](#call-recording).
+
+`queue_calls` records what actually happened — offered, answered, abandoned,
+how long each waited. Service level is computed over everything offered, not
+just what was answered: excluding abandons flatters the figure by hiding
+exactly the callers who gave up waiting, which is the thing being measured.
 
 ### Voicemail
 
@@ -586,7 +696,7 @@ creates a dynamic emergency address and endpoint then deletes both, and
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do.
 
-173 tests run against the real HTTP surface with a throwaway database. They
+183 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -618,6 +728,10 @@ jump lands in a context that does not exist, a plain user cannot reach a
 colleague's message, a recording token cannot open a voicemail, that a provider can
 provision a mailbox and not redirect it, and that retention never sweeps a
 message nobody has heard),
+call queues (the switch is given a queue to join at all, a queue that gives up
+sends the caller somewhere, agents keep their tier and paused state, an agent
+can pause themselves and nobody else, settings that quietly do nothing are
+flagged, and the service level counts the callers who gave up),
 the shared numbering space, idempotent invoicing, double payment, and the
 generated Asterisk config.
 
@@ -643,7 +757,8 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Overview | `GET /dashboard` (returns the aggregate matching your role) |
 | Resellers | `GET/POST/PATCH/DELETE /resellers` |
 | Accounts | `GET/POST/PATCH/DELETE /tenants` |
-| PBX | `/extensions`, `/devices`, `/dids`, `/routing/{ring-groups,queues,ivrs}` |
+| PBX | `/extensions`, `/devices`, `/dids`, `/routing/{ring-groups,ivrs}` |
+| Queues | `GET/POST/PATCH/DELETE /queues`, `/queues/options`, `/queues/:id/{stats,calls}`, `/queues/:id/members{,/:extensionId,/:extensionId/pause}` |
 | Emergency | `GET/PUT/DELETE /e911/:deviceId`, `GET /e911`, `GET /e911/coverage` |
 | Porting | `GET/POST/PATCH /porting`, `/porting/{status,refresh,port-outs}`, `/porting/:id/{numbers,check-portability,loa,documents,submit,refresh,cancel}` |
 | Webhooks | `POST /webhooks/telnyx` (signature-verified, no session) |
@@ -652,7 +767,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Recordings | `GET /recordings`, `/recordings/{summary,people,settings,sweep}`, `/recordings/:id/{playback-token,audio,download,hold}` |
 | Billing | `/billing/{plans,reseller-plans,reseller-earnings,invoices,usage,payment-methods,payments}` |
 | Carrier | `/platform/{trunks,rate-decks}` |
-| Switch | `/system/{status,channels,registrations,originate,reload,config,audit}` |
+| Switch | `/system/{status,channels,registrations,originate,reload,audit}`, `/system/config/{pjsip,dialplan,features}`, `POST /system/channels/:uniqueid/{hangup,record,record/stop}` |
 
 ---
 

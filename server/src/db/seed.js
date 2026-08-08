@@ -40,7 +40,8 @@ if (existing && !FORCE) {
 if (FORCE) {
   const tables = [
     'audit_log', 'payments', 'payment_methods', 'invoice_items', 'invoices', 'recordings',
-    'recording_settings', 'voicemail_messages', 'voicemail_boxes', 'cdrs',
+    'recording_settings', 'voicemail_messages', 'voicemail_boxes', 'queue_calls',
+    'queue_members', 'cdrs',
     'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'port_events', 'port_numbers',
     'port_orders', 'dids', 'e911_locations', 'devices', 'extensions', 'trunks', 'users', 'tenants',
     'plans', 'resellers', 'reseller_plans',
@@ -339,15 +340,65 @@ for (const t of TENANTS) {
     JSON.stringify(extensions.slice(2, Math.min(7, extensions.length)).map((e) => e.number)),
   ).lastInsertRowid;
 
+  // Queues, deliberately not identical: a front-line queue with a tiered
+  // escalation and a support queue on a different strategy, so the screens
+  // have to cope with penalties, pauses and two ways of picking an agent.
+  const queueIds = [];
   let queueId = null;
   if (t.exts >= 12) {
-    queueId = insert(
-      `INSERT INTO queues (tenant_id, name, number, strategy, timeout, max_wait, members)
-       VALUES (?,?,?,?,?,?,?)`,
-    ).run(
-      tenantId, `${pick(DEPTS)} Queue`, '700', 'leastrecent', 30, 600,
-      JSON.stringify(extensions.slice(0, Math.min(8, extensions.length)).map((e) => e.number)),
+    const queueStmt = insert(
+      `INSERT INTO queues (tenant_id, name, number, description, strategy, timeout, retry,
+                           wrapup_time, max_wait, max_callers, service_level, music_class,
+                           announce_position, announce_hold_time, announce_frequency,
+                           periodic_announce, periodic_announce_frequency, join_empty,
+                           leave_when_empty, autopause, record_calls, ring_in_use, autofill)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    );
+    const memberStmt = insert(
+      `INSERT OR IGNORE INTO queue_members (queue_id, extension_id, penalty, position, paused, paused_reason)
+       VALUES (?,?,?,?,?,?)`,
+    );
+
+    queueId = queueStmt.run(
+      tenantId, `${pick(DEPTS)} Queue`, '700',
+      'Front line — everything that is not already with somebody',
+      'leastrecent', 25, 5, 15, 300, 0, 20, 'default',
+      'yes', 'once', 60, `custom/${t.slug}-hold`, 90, 'yes', 'no', 'no', 1, 0, 1,
     ).lastInsertRowid;
+    queueIds.push(queueId);
+
+    // Two tiers: the front line, then whoever picks up what they cannot.
+    // Penalty is what makes that an escalation rather than a bigger pool.
+    extensions.slice(0, Math.min(6, extensions.length)).forEach((e, i) => {
+      memberStmt.run(queueId, e.id, 0, i, 0, '');
+    });
+    extensions.slice(6, Math.min(9, extensions.length)).forEach((e, i) => {
+      memberStmt.run(queueId, e.id, 1, i, 0, '');
+    });
+    // Somebody is always on a break, and a queue whose screens never show a
+    // paused agent has not been tested against a real shift. An UPDATE, not
+    // another INSERT: they are already in the tier above, and OR IGNORE would
+    // silently drop the pause.
+    const onBreak = extensions[1];
+    if (onBreak) {
+      insert(
+        `UPDATE queue_members SET paused = 1, paused_reason = 'Lunch', paused_at = datetime('now')
+          WHERE queue_id = ? AND extension_id = ?`,
+      ).run(queueId, onBreak.id);
+    }
+
+    if (t.exts >= 24) {
+      const second = queueStmt.run(
+        tenantId, 'Support Queue', '701',
+        'Second line — round robin so the same person is not always first',
+        'rrmemory', 30, 10, 30, 600, 12, 45, 'default',
+        'limit', 'yes', 45, '', 0, 'strict', 'loose', 'yes', 0, 0, 1,
+      ).lastInsertRowid;
+      queueIds.push(second);
+      extensions.slice(9, Math.min(15, extensions.length)).forEach((e, i) => {
+        memberStmt.run(second, e.id, 0, i, 0, '');
+      });
+    }
   }
 
   const ivrId = insert(
@@ -565,7 +616,7 @@ for (const t of TENANTS) {
     renameDevice.run(`${label}${suffix} phone`, row.id);
   });
 
-  tenants.push({ ...t, id: tenantId, resellerId: reseller.id, extensions, mainNumber });
+  tenants.push({ ...t, id: tenantId, resellerId: reseller.id, extensions, mainNumber, queueIds });
 }
 
 // Spare inventory each reseller can assign to a new customer.
@@ -903,6 +954,95 @@ for (const t of tenants) {
   }
 }
 
+// ------------------------------------------------------------- queue calls ---
+
+// Overflow destinations, set now that the mailboxes exist. A queue with
+// nowhere to send a caller it could not answer just drops them, so every
+// seeded queue points somewhere -- which is also what makes the config
+// warning on the settings screen mean something when one does not.
+const overflowStmt = insert('UPDATE queues SET overflow_type=?, overflow_id=? WHERE id=?');
+for (const t of tenants) {
+  const box = db
+    .prepare('SELECT id FROM voicemail_boxes WHERE tenant_id = ? ORDER BY mailbox LIMIT 1')
+    .get(t.id);
+  for (const [i, qid] of (t.queueIds ?? []).entries()) {
+    // The front line overflows to voicemail; the second queue is deliberately
+    // left without one, so the screens have a real gap to complain about.
+    if (i === 0 && box) overflowStmt.run('voicemail', box.id, qid);
+  }
+}
+
+// History, so the service level and the abandon rate are computed from
+// something rather than displayed as dashes. Shaped like a real queue day:
+// a morning peak, a lunch dip, and abandons that cluster where the waits are
+// longest -- which is the correlation the staffing screens exist to show.
+const queueCallStmt = insert(
+  `INSERT INTO queue_calls (tenant_id, queue_id, uniqueid, caller_num, caller_name, entered_at,
+                            outcome, wait_seconds, talk_seconds, extension_id, agent_number, position)
+   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+);
+
+let queueCallCount = 0;
+const writeQueueCalls = db.transaction(() => {
+  for (const t of tenants) {
+    for (const qid of t.queueIds ?? []) {
+      const queue = db.prepare('SELECT * FROM queues WHERE id=?').get(qid);
+      const agents = db
+        .prepare(
+          `SELECT m.extension_id, e.number FROM queue_members m
+             JOIN extensions e ON e.id = m.extension_id
+            WHERE m.queue_id = ? AND m.paused = 0`,
+        )
+        .all(qid);
+      if (!agents.length) continue;
+
+      for (let d = 30; d >= 0; d--) {
+        const date = new Date(now - d * 86400000);
+        const dow = date.getUTCDay();
+        if (dow === 0 || dow === 6) continue; // queues are a working-day thing
+
+        for (let hour = 8; hour < 18; hour++) {
+          // Busiest mid-morning and mid-afternoon, quiet over lunch.
+          const load = hour === 12 ? 0.35 : hour < 10 || hour > 16 ? 0.6 : 1;
+          const volume = Math.round(between(1, 6) * load);
+
+          for (let c = 0; c < volume; c++) {
+            const entered = new Date(
+              Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), hour, between(0, 59), between(0, 59)),
+            );
+            // Waits are usually short and occasionally awful, which is what
+            // an average alone hides -- hence the long tail.
+            const wait = rnd() < 0.75 ? between(0, 25) : between(26, 240);
+            // The longer somebody waits the likelier they hang up. Roughly
+            // linear past the first half-minute.
+            const abandonChance = Math.min(0.85, Math.max(0, (wait - 20) / 260));
+            const abandoned = rnd() < abandonChance;
+            const timedOut = !abandoned && wait >= queue.max_wait;
+            const agent = pick(agents);
+
+            queueCallStmt.run(
+              t.id,
+              qid,
+              `q-${qid}-${d}-${hour}-${c}`,
+              `1${pick(areaCodes)}${String(between(2000000, 9999999))}`,
+              '',
+              entered.toISOString(),
+              abandoned ? 'abandoned' : timedOut ? 'timeout' : 'answered',
+              wait,
+              abandoned || timedOut ? 0 : between(30, 900),
+              abandoned || timedOut ? null : agent.extension_id,
+              abandoned || timedOut ? '' : agent.number,
+              between(1, 9),
+            );
+            queueCallCount++;
+          }
+        }
+      }
+    }
+  }
+});
+writeQueueCalls();
+
 // ---------------------------------------------------------------- invoices ---
 
 const cardStmt = insert(
@@ -970,6 +1110,8 @@ const counts = {
   dids: db.prepare('SELECT count(*) AS n FROM dids').get().n,
   cdrs: db.prepare('SELECT count(*) AS n FROM cdrs').get().n,
   recordings: db.prepare('SELECT count(*) AS n FROM recordings').get().n,
+  queues: db.prepare('SELECT count(*) AS n FROM queues').get().n,
+  queue_calls: db.prepare('SELECT count(*) AS n FROM queue_calls').get().n,
   mailboxes: db.prepare('SELECT count(*) AS n FROM voicemail_boxes').get().n,
   voicemails: db.prepare('SELECT count(*) AS n FROM voicemail_messages').get().n,
   invoices: db.prepare('SELECT count(*) AS n FROM invoices').get().n,

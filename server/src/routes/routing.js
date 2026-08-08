@@ -9,9 +9,13 @@ import { assertNumberFree } from '../lib/numbering.js';
 export const router = Router();
 
 /**
- * Call routing objects. Ring groups, queues and IVRs share a shape --
- * tenant-scoped, keyed by a dialable number -- so one definition table
- * drives all three resources instead of three near-identical files.
+ * Call routing objects. Ring groups and IVRs share a shape -- tenant-scoped,
+ * keyed by a dialable number -- so one definition table drives both instead
+ * of two near-identical files.
+ *
+ * Queues used to be here too. They outgrew it: a queue carries the whole of
+ * app_queue's option surface plus agents with their own state, none of which
+ * fits a shared three-field form. See routes/queues.js.
  */
 const RESOURCES = {
   'ring-groups': {
@@ -26,22 +30,6 @@ const RESOURCES = {
       members: z.array(z.string()).optional(),
       fallback_type: z.enum(['voicemail', 'extension', 'hangup']).optional(),
       fallback_id: z.coerce.number().nullable().optional(),
-    }),
-  },
-  queues: {
-    table: 'queues',
-    label: 'Queue',
-    jsonFields: ['members'],
-    schema: z.object({
-      name: z.string().min(1, 'Name is required'),
-      number: z.string().regex(/^\d{2,6}$/, 'Use 2-6 digits'),
-      strategy: z.enum(['ringall', 'leastrecent', 'fewestcalls', 'random', 'rrmemory']).optional(),
-      timeout: z.coerce.number().min(5).max(300).optional(),
-      wrapup_time: z.coerce.number().min(0).max(300).optional(),
-      max_wait: z.coerce.number().min(30).max(3600).optional(),
-      music_class: z.string().optional(),
-      announce_position: z.coerce.boolean().optional(),
-      members: z.array(z.string()).optional(),
     }),
   },
   ivrs: {
@@ -198,4 +186,4 @@ function load(req, def) {
 }
 
 const normalize = (v) => (typeof v === 'boolean' ? (v ? 1 : 0) : v);
-const singular = (table) => ({ ring_groups: 'ring_group', queues: 'queue', ivrs: 'ivr' })[table];
+const singular = (table) => ({ ring_groups: 'ring_group', ivrs: 'ivr' })[table];

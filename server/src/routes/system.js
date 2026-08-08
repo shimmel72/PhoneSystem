@@ -1,10 +1,14 @@
 import { Router } from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { wrap, parse, HttpError } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
-import { asterisk, renderPjsipConf, renderDialplan } from '../services/asterisk.js';
+import { asterisk, renderPjsipConf, renderDialplan, renderFeatures } from '../services/asterisk.js';
+import { settingsFor, onDemandAllowed, relativePathFor, storageRoot } from '../services/recording.js';
+import { extensionForChannel } from '../services/recording-store.js';
 
 export const router = Router();
 
@@ -36,7 +40,24 @@ router.get(
       const tenant = req.scope.assertTenant(req.query.tenantId);
       channels = channels.filter((c) => c.tenant_id === tenant.id);
     }
-    res.json({ data: channels });
+    // Whether this caller may start recording each call, worked out here
+    // rather than left for the page to guess -- the same reason the recordings
+    // list says which rows are playable. A record button that 403s is worse
+    // than one that is not there, and a plain user sees their colleagues'
+    // calls on this page without being entitled to record them.
+    const settingsCache = new Map();
+    const data = channels.map((c) => {
+      if (!settingsCache.has(c.tenant_id)) settingsCache.set(c.tenant_id, settingsFor(c.tenant_id));
+      const settings = settingsCache.get(c.tenant_id);
+      const extension = extensionForChannel(c.tenant_id, c.channel);
+      const mine = extension?.user_id === req.user.id;
+      const allowed =
+        settings.on_demand === 'on' &&
+        (!extension || onDemandAllowed(extension, settings)) &&
+        (req.user.role !== 'customer_user' || mine);
+      return { ...c, mine, can_record: allowed };
+    });
+    res.json({ data });
   }),
 );
 
@@ -91,6 +112,139 @@ router.post(
   }),
 );
 
+/**
+ * Starts recording a call that is already in progress.
+ *
+ * The same act as pressing the feature code on a handset, from a page instead
+ * -- for the person on a headset with no keypad in reach, and for the
+ * supervisor watching a call go wrong. It produces the same kind of recording,
+ * on the same terms.
+ *
+ * Three things have to be true, and all of them are the account's decision
+ * rather than this route's:
+ *
+ *   the account allows on-demand recording at all;
+ *   the line is not one whose own policy is an explicit 'off', which is how a
+ *   legal or HR line stays off the tape;
+ *   the caller is entitled to this particular call -- a plain user may record
+ *   their own and nobody else's, exactly as they may play back their own and
+ *   nobody else's.
+ *
+ * A call already being recorded is refused rather than doubled: the recording
+ * the account asked for is already running, and starting a second MixMonitor
+ * on the channel would give two files of the same conversation.
+ */
+router.post(
+  '/channels/:uniqueid/record',
+  wrap(async (req, res) => {
+    const { target, tenant, extension, settings } = await recordable(req);
+
+    const relative = relativePathFor({
+      tenantId: tenant.id,
+      extensionNumber: extension?.number ?? target.caller,
+      direction: target.direction === 'inbound' ? 'inbound' : 'outbound',
+      startedAt: new Date().toISOString(),
+      uniqueid: target.uniqueid,
+      suffix: 'otr',
+    });
+    // MixMonitor will not create the directory it is asked to write into, and
+    // the tree is sharded by month -- so the first recording of a new month
+    // would fail silently without this.
+    fs.mkdirSync(path.dirname(path.join(storageRoot(), relative)), { recursive: true });
+
+    const result = await asterisk().recordChannel({
+      uniqueid: target.uniqueid,
+      channel: target.channel,
+      // The driver appends the format; the row is indexed under the full name.
+      file: relative.replace(/\.wav$/, ''),
+      format: 'wav',
+      startedByUserId: req.user.id,
+      startedBy: req.user.email,
+    });
+    if (!result.success) throw new HttpError(409, result.message || 'Could not start recording');
+
+    audit(req, {
+      action: 'recording.on_demand_started',
+      entity: 'channel',
+      entityId: target.uniqueid,
+      tenantId: tenant.id,
+      detail: {
+        call: `${target.caller} -> ${target.connected}`,
+        extension: extension?.number ?? null,
+        seconds_into_call: target.duration,
+        path: relative,
+        // Both parties hear the recording start. Worth stating in the log:
+        // it is the answer to "was anybody told", and for a recording that
+        // begins mid-conversation that is the whole question.
+        announced: true,
+      },
+    });
+    res.json({ data: { ...result, path: relative, announced_to_both_parties: true } });
+  }),
+);
+
+router.post(
+  '/channels/:uniqueid/record/stop',
+  wrap(async (req, res) => {
+    const { target, tenant } = await recordable(req, { starting: false });
+    const result = await asterisk().stopRecordChannel({
+      uniqueid: target.uniqueid,
+      channel: target.channel,
+    });
+    if (!result.success) throw new HttpError(409, result.message || 'Could not stop recording');
+
+    audit(req, {
+      action: 'recording.on_demand_stopped',
+      entity: 'channel',
+      entityId: target.uniqueid,
+      tenantId: tenant.id,
+      detail: { call: `${target.caller} -> ${target.connected}` },
+    });
+    res.json({ data: result });
+  }),
+);
+
+/**
+ * The channel this request is about, and whether the caller may record it.
+ *
+ * Shared by start and stop so the two cannot drift: being allowed to start a
+ * recording and being allowed to stop one are the same permission, and a stop
+ * that checked less would let a passer-by end somebody else's.
+ */
+async function recordable(req, { starting = true } = {}) {
+  const channels = await asterisk().listChannels(req.scope.isSuper ? null : req.scope.tenantIds());
+  const target = channels.find((c) => c.uniqueid === req.params.uniqueid);
+  // 404 rather than 403 across the boundary, as everywhere else -- the API
+  // never confirms that somebody else's call is in progress.
+  if (!target) throw new HttpError(404, 'Channel not found or not yours');
+
+  const tenant = req.scope.assertTenant(target.tenant_id);
+  const settings = settingsFor(tenant.id);
+  const extension = extensionForChannel(tenant.id, target.channel);
+
+  // A plain user records their own calls and nobody else's, which is the same
+  // rule that governs playing them back afterwards.
+  if (req.user.role === 'customer_user' && extension?.user_id !== req.user.id) {
+    throw new HttpError(404, 'Channel not found or not yours');
+  }
+
+  if (starting) {
+    if (settings.on_demand !== 'on') {
+      throw new HttpError(403, 'This account does not allow calls to be recorded on demand');
+    }
+    // An extension set to 'off' is deliberately off the tape. 'inherit' on an
+    // account that records nothing is not the same thing -- that line has
+    // simply never been configured, and this is what it is for.
+    if (extension && !onDemandAllowed(extension, settings)) {
+      throw new HttpError(
+        403,
+        `Extension ${extension.number} is set never to be recorded, so this call cannot be recorded either`,
+      );
+    }
+  }
+  return { target, tenant, extension, settings };
+}
+
 router.post(
   '/reload',
   requireRole('super_admin'),
@@ -108,6 +262,19 @@ router.post(
 router.get(
   '/config/:kind',
   wrap(async (req, res) => {
+    // Asked for before the tenant is resolved: featuremap is global in
+    // Asterisk, so this one file belongs to the switch and not to an account
+    // -- requiring a tenantId for it would be asking which account's copy of a
+    // thing there is only one of.
+    if (req.params.kind === 'features') {
+      // It names every account with a code of its own, so only the platform
+      // may read it.
+      if (req.user.role !== 'super_admin') {
+        throw new HttpError(403, 'Feature codes are configured for the whole switch');
+      }
+      return res.type('text/plain').send(renderFeatures());
+    }
+
     const tenant = req.scope.resolveTenant(req);
     if (req.params.kind === 'pjsip') {
       // SIP secrets live in this output, so admins only.
@@ -115,7 +282,7 @@ router.get(
       return res.type('text/plain').send(renderPjsipConf(tenant.id));
     }
     if (req.params.kind === 'dialplan') return res.type('text/plain').send(renderDialplan(tenant.id));
-    throw new HttpError(404, 'Unknown config type -- try pjsip or dialplan');
+    throw new HttpError(404, 'Unknown config type -- try pjsip, dialplan or features');
   }),
 );
 
