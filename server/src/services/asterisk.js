@@ -7,6 +7,7 @@ import {
   ON_DEMAND_CONSENT, relativePathFor, fileExists, wavSeconds,
 } from './recording.js';
 import { decide, resolveExtension, record, recordSimulated } from './recording-store.js';
+import { presentableNumbers, presentedBy } from './caller-id.js';
 
 /**
  * Asterisk integration.
@@ -1174,6 +1175,92 @@ function renderVoicemailAccess(tenant) {
 }
 
 /**
+ * Outbound caller ID, compiled per extension into its own context.
+ *
+ * Entered as `Gosub(cid-<tenant>,<extension>,1)` from the outbound patterns,
+ * just before the call leaves for the trunk. Compiled in rather than resolved
+ * at call time, for the same reason the recording policy is: which number a
+ * line presents is known when the config is generated, and a dialplan that
+ * read it from a database mid-call would be a second place for the rule to
+ * live.
+ *
+ * The number is re-checked against the account's own inventory as this is
+ * generated -- see presentedBy() in services/caller-id.js. A line configured
+ * with a number that has since been moved to another customer falls back to
+ * the account default rather than carrying on presenting somebody else's
+ * number, which is both the lawful answer (47 U.S.C. s.227(e)) and what keeps
+ * the call's STIR/SHAKEN attestation intact.
+ *
+ * Only CALLERID is set here, and that is deliberate. Two things it might look
+ * like it should also do, and why it does not:
+ *
+ *   *P-Asserted-Identity* is not added as a header. Setting PJSIP_HEADER on
+ *   the calling channel adds headers to that channel's own messages, not to
+ *   the INVITE of the leg Dial() is about to create -- so a line here would
+ *   look right and do nothing. PAI on the trunk comes from `send_pai=yes` on
+ *   the trunk endpoint, which makes Asterisk build it from the caller ID
+ *   below. See docs/asterisk-integration.md.
+ *
+ *   The *name* is set, and is very nearly decorative on a PSTN call: in North
+ *   America the terminating carrier discards it and looks the number up in a
+ *   CNAM database instead. It is set because some SIP interconnects do carry
+ *   it, and because a call that never reaches the PSTN should still say who it
+ *   was from. What actually changes a displayed name is publishing to the
+ *   database -- services/cnam-provider.js.
+ */
+function renderCallerId(tenant) {
+  const exts = db
+    .prepare('SELECT * FROM extensions WHERE tenant_id = ? ORDER BY number')
+    .all(tenant.id);
+  const numbers = new Map(presentableNumbers(tenant.id).map((n) => [n.e164, n]));
+  const fallback = presentedBy(null, tenant);
+
+  const L = [
+    '',
+    `[cid-${tenant.id}]  ; outbound caller id -- Gosub(cid-${tenant.id},<exten>,1)`,
+    `; account default: ${fallback.e164 || 'none -- the carrier substitutes one'}`,
+    '; The name below is not what a US called party sees: their carrier looks',
+    '; the *number* up in a CNAM database and shows that. The portal publishes',
+    '; those listings; this only matters where the name survives the',
+    '; interconnect. P-Asserted-Identity comes from send_pai on the trunk',
+    '; endpoint, built from the caller id set here -- not from a header line.',
+    '',
+  ];
+
+  for (const e of exts) {
+    const presented = presentedBy(e, tenant);
+    const listing = presented.e164 ? numbers.get(presented.e164) : null;
+    // The published listing, not this extension's display name: the far end
+    // sees whatever is registered against the *number* being presented, so
+    // putting the person's name here would disagree with what callers get.
+    const name = listing && listing.cnam_enabled ? listing.cnam_registered || listing.cnam : '';
+
+    L.push(
+      `exten => ${e.number},1,NoOp(Caller ID for ${e.number}: ${presented.e164 || 'unset'} (${presented.source}))`,
+    );
+    if (presented.warning) L.push(` same => n,NoOp(WARNING ${sanitize(presented.warning)})`);
+    if (presented.e164) {
+      L.push(` same => n,Set(CALLERID(num)=${presented.e164})`);
+    } else {
+      // Nothing to present. The trunk provider substitutes its own default,
+      // which is normal and worth logging rather than papering over.
+      L.push(` same => n,NoOp(no caller id set for ${e.number} -- the trunk will substitute)`);
+    }
+    if (name) L.push(` same => n,Set(CALLERID(name)=${sanitize(name)})`);
+    L.push(' same => n,Return()', '');
+  }
+
+  // A line added since the last config push gets the account default, which
+  // is what every other unconfigured line gets. Presenting nothing here would
+  // look like a trunk fault rather than a stale config.
+  L.push('exten => _[0-9a-z].,1,NoOp(no caller id compiled for ${EXTEN} -- using the account default)');
+  if (fallback.e164) L.push(` same => n,Set(CALLERID(num)=${fallback.e164})`);
+  L.push(' same => n,Return()', '');
+
+  return L;
+}
+
+/**
  * Call recording, compiled per extension into its own context.
  *
  * Entered as Gosub(rec-<tenant>,<extension>,1(<direction>)) from wherever a
@@ -1591,10 +1678,19 @@ export function renderDialplan(tenantId) {
     L.push(
       `exten => ${pattern},1,NoOp(Outbound \${EXTEN} from \${CHANNEL(endpoint)})`,
       ' same => n,Set(__CALL_DIRECTION=outbound)',
+      // The line placing the call, captured before anything rewrites the
+      // caller id. Everything below keys off this rather than off
+      // CALLERID(num), which is about to stop being the extension number.
+      ' same => n,Set(CALLER_LINE=${CALLERID(num)})',
       // Which line is dialling, so the recording policy is that extension's
       // and the row lands against the right person.
-      ` same => n,Gosub(rec-${tenant.id},\${CALLERID(num)},1(outbound))`,
+      ` same => n,Gosub(rec-${tenant.id},\${CALLER_LINE},1(outbound))`,
       ...startRecording(recordingSettings),
+      // Caller id last, after the recording gosub has had the extension
+      // number it needs. Ordering is load-bearing: presenting the DID first
+      // would send rec-<tenant> looking up an extension called +12125550100,
+      // and the call would silently stop being recorded.
+      ` same => n,Gosub(cid-${tenant.id},\${CALLER_LINE},1)`,
       ' same => n,Goto(outbound,${EXTEN},1)',
       '',
     );
@@ -1603,6 +1699,7 @@ export function renderDialplan(tenantId) {
   // The location, recording and voicemail tables live in their own contexts,
   // after the tenant's own.
   L.push(...renderEmergencyLocations(tenant));
+  L.push(...renderCallerId(tenant));
   L.push(...renderRecording(tenant));
   L.push(...renderVoicemail(tenant));
   return L.join('\n') + '\n';

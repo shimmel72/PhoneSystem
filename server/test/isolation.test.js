@@ -37,6 +37,13 @@ const env = {
   TELNYX_PUBLIC_KEY: WEBHOOK_PUBLIC_B64,
   RECORDINGS_DIR,
   VOICEMAIL_DIR,
+  // A CNAM listing really takes 24-72 hours to propagate, and the simulated
+  // provider models that. One second here, so the pending -> registered
+  // transition is exercised rather than described.
+  CNAM_SIMULATED_PROPAGATION_SECONDS: '1',
+  // The sweep would otherwise race the tests, flipping a listing to live
+  // between the assertion that it is pending and the one that it is not.
+  CNAM_SWEEP_MINUTES: '600',
 };
 
 let server;
@@ -2095,8 +2102,11 @@ describe('recording policy resolution', () => {
       conf,
       /Set\(REC_LINE=\$\{IF\(\$\["\$\{CALL_DIRECTION\}"="inbound"\]\?\$\{EXTEN\}:\$\{CALLERID\(num\)\}\)\}\)/,
     );
-    // The outbound block asks for the caller's line directly.
-    assert.match(conf, /Gosub\(rec-1,\$\{CALLERID\(num\)\},1\(outbound\)\)/);
+    // The outbound block asks for the caller's line directly -- captured into
+    // CALLER_LINE first, because caller ID rewrites CALLERID(num) later in
+    // the same block and the recording gosub needs the extension number.
+    assert.match(conf, /Set\(CALLER_LINE=\$\{CALLERID\(num\)\}\)/);
+    assert.match(conf, /Gosub\(rec-1,\$\{CALLER_LINE\},1\(outbound\)\)/);
   });
 });
 
@@ -2909,5 +2919,360 @@ describe('reseller earning models', () => {
   test('a customer cannot see the reseller agreement catalogue', async () => {
     assert.equal((await api('/billing/reseller-plans', { token: tokens.acme })).status, 403);
     assert.equal((await api('/billing/reseller-earnings', { token: tokens.acme })).status, 403);
+  });
+});
+
+describe('caller ID and CNAM', () => {
+  const dialplan = async (tenantId = 1) => {
+    const res = await fetch(`${BASE}/system/config/dialplan?tenantId=${tenantId}`, {
+      headers: { authorization: `Bearer ${tokens.super}` },
+    });
+    assert.equal(res.status, 200);
+    return res.text();
+  };
+
+  const numbers = async (token = tokens.acme) =>
+    (await api('/caller-id/numbers', { token })).body.data;
+
+  const coverage = async (token = tokens.acme) => (await api('/caller-id', { token })).body.data;
+
+  // ------------------------------------------------------------- the number ---
+
+  test('a line may only present a number the account holds', async () => {
+    const exts = (await api('/extensions', { token: tokens.acme })).body.data;
+    const mine = (await numbers())[0];
+
+    const ok = await api(`/extensions/${exts[0].id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { outbound_cid: mine.e164 },
+    });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+
+    // Not a format check -- this number is perfectly well formed. Presenting
+    // a number you do not hold is unlawful and costs the call its
+    // attestation, so the inventory is what decides.
+    const refused = await api(`/extensions/${exts[0].id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { outbound_cid: '+15550001111' },
+    });
+    assert.equal(refused.status, 422);
+    assert.match(refused.body.error, /not an active number on this account/);
+  });
+
+  test('a line with no caller ID of its own follows the account', async () => {
+    const exts = (await api('/extensions', { token: tokens.acme })).body.data;
+    const line = exts[1];
+    await api(`/extensions/${line.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { outbound_cid: '' },
+    });
+    const after = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => e.id === line.id);
+    const cov = await coverage();
+    assert.equal(after.cid_source, 'account');
+    assert.equal(after.presents_cid, cov.default_outbound_cid);
+    assert.ok(after.presents_cid, 'the account should have a default to fall back to');
+  });
+
+  test('a number the account has lost stops being presented', async () => {
+    // The case this guards against: a number moved to another customer, or
+    // suspended, while a line is still configured to present it. Carrying on
+    // would send somebody else's number.
+    const exts = (await api('/extensions', { token: tokens.acme })).body.data;
+    const line = exts[2];
+    const spare = (await numbers())[1];
+    await api(`/extensions/${line.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { outbound_cid: spare.e164 },
+    });
+
+    // Suspend it upstream, the way a provider would.
+    await api(`/dids/${spare.id}`, { token: tokens.super, method: 'PATCH', body: { status: 'suspended' } });
+
+    const after = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => e.id === line.id);
+    assert.notEqual(after.presents_cid, spare.e164, 'the lost number must not still go out');
+    assert.match(after.cid_warning ?? '', /no longer one of this account's numbers/);
+    // And the call still goes: falling back beats refusing to dial.
+    assert.equal(after.cid_source, 'account');
+
+    const conf = await dialplan();
+    const block = conf.slice(conf.indexOf(`[cid-1]`));
+    assert.match(block, /NoOp\(WARNING .* no longer one of this account/);
+
+    await api(`/dids/${spare.id}`, { token: tokens.super, method: 'PATCH', body: { status: 'active' } });
+    await api(`/extensions/${line.id}`, { token: tokens.acme, method: 'PATCH', body: { outbound_cid: '' } });
+  });
+
+  test('the account default has to be a number the account holds', async () => {
+    const res = await api('/caller-id/default', {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { e164: '+15550002222' },
+    });
+    assert.equal(res.status, 422);
+
+    // Clearing it is allowed: preferring the trunk's own default is a real
+    // choice, and refusing to let anybody unset it would be worse.
+    const cleared = await api('/caller-id/default', { token: tokens.acme, method: 'PUT', body: { e164: '' } });
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.body.data.default_outbound_cid, '');
+
+    const restore = (await numbers())[0].e164;
+    await api('/caller-id/default', { token: tokens.acme, method: 'PUT', body: { e164: restore } });
+  });
+
+  test('a plain user may set their own line and not a colleague\'s', async () => {
+    const exts = (await api('/extensions', { token: tokens.acmeUser })).body.data;
+    const mine = exts.find((e) => e.is_mine);
+    const theirs = exts.find((e) => e.user_id && !e.is_mine);
+    const number = (await numbers(tokens.acmeUser))[0];
+    assert.ok(mine && theirs && number);
+
+    // Self-service, the same way call forwarding is: wanting your calls to
+    // show the main number is an ordinary thing to want, and the constraint
+    // that matters -- it must be a number the account holds -- still applies.
+    const ok = await api(`/extensions/${mine.id}`, {
+      token: tokens.acmeUser,
+      method: 'PATCH',
+      body: { outbound_cid: number.e164 },
+    });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+
+    const nope = await api(`/extensions/${theirs.id}`, {
+      token: tokens.acmeUser,
+      method: 'PATCH',
+      body: { outbound_cid: number.e164 },
+    });
+    assert.equal(nope.status, 403);
+  });
+
+  // --------------------------------------------------------------- the name ---
+
+  test('a listing longer than a CNAM record is refused, not truncated', async () => {
+    const did = (await numbers())[0];
+    const res = await api(`/caller-id/numbers/${did.id}`, {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { cnam: 'ACME MANUFACTURING INTERNATIONAL', cnam_enabled: true },
+    });
+    assert.equal(res.status, 422);
+    // Silently cutting somebody's company name to something they did not
+    // choose is worse than telling them to pick the abbreviation themselves.
+    assert.match(res.body.error, /15 characters/);
+  });
+
+  test('a listing the provider refuses keeps the reason', async () => {
+    const did = (await numbers())[1];
+    const res = await api(`/caller-id/numbers/${did.id}`, {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { cnam: 'IRS', cnam_enabled: true },
+    });
+    assert.equal(res.status, 422);
+
+    // A rejection is a state the number is now in, not just an error on one
+    // response -- it has to be findable tomorrow.
+    const after = (await numbers()).find((n) => n.id === did.id);
+    assert.equal(after.cnam_status, 'rejected');
+    assert.equal(after.rejected, true);
+    assert.ok(after.error, 'the reason is the only part anybody can act on');
+    assert.match(after.error, /may not suggest/);
+  });
+
+  test('publishing does not make a name live', async () => {
+    const did = (await numbers())[2];
+    const before = did.live;
+
+    const res = await api(`/caller-id/numbers/${did.id}`, {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { cnam: 'ACME TOOLS', cnam_enabled: true },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+
+    // The whole point of storing what we asked for separately from what is
+    // being served: for a day or three they differ, and a portal that
+    // conflated them would tell somebody their new name is live while every
+    // carrier still serves the old one.
+    assert.equal(res.body.data.cnam_status, 'pending');
+    assert.equal(res.body.data.cnam, 'ACME TOOLS');
+    assert.equal(res.body.data.cnam_registered, before);
+    assert.equal(res.body.data.propagating, true);
+  });
+
+  test('a name becomes live only when the provider says so', async () => {
+    const did = (await numbers())[2];
+    // Straight away, nothing has propagated.
+    const early = await api(`/caller-id/numbers/${did.id}/refresh`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(early.status, 200);
+    assert.equal(early.body.data.cnam_status, 'pending');
+
+    // The simulated provider propagates after CNAM_SIMULATED_PROPAGATION_SECONDS,
+    // which the test harness sets to 1.
+    await new Promise((r) => setTimeout(r, 1400));
+    const later = await api(`/caller-id/numbers/${did.id}/refresh`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(later.body.data.cnam_status, 'registered');
+    assert.equal(later.body.data.cnam_registered, 'ACME TOOLS');
+    assert.ok(later.body.data.registered_at, 'when it went live is worth keeping');
+    assert.equal(later.body.data.propagating, false);
+  });
+
+  test('re-publishing a name that is already live does not invent a wait', async () => {
+    const did = (await numbers())[2];
+    assert.equal(did.cnam_status, 'registered');
+    const res = await api(`/caller-id/numbers/${did.id}`, {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { cnam: 'ACME TOOLS', cnam_enabled: true },
+    });
+    // Nothing is in flight -- what was asked for is what callers already see.
+    assert.equal(res.body.data.cnam_status, 'registered');
+    assert.equal(res.body.data.propagating, false);
+  });
+
+  test('withdrawing a listing takes the name away', async () => {
+    const did = (await numbers())[2];
+    const res = await api(`/caller-id/numbers/${did.id}`, { token: tokens.acme, method: 'DELETE' });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.cnam_enabled, false);
+    assert.equal(res.body.data.cnam_registered, '');
+  });
+
+  test('a listing typed in and never published is called out', async () => {
+    const did = (await numbers())[3];
+    const res = await api(`/caller-id/numbers/${did.id}`, {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { cnam: 'ACME PARTS', cnam_enabled: true, publish: false },
+    });
+    assert.equal(res.status, 200);
+    // The same failure as an E911 address the carrier has never seen: it
+    // looks finished on screen and reaches nobody.
+    assert.equal(res.body.data.cnam_status, 'unset');
+    assert.equal(res.body.data.unsubmitted, true);
+    assert.ok((await coverage()).unsubmitted >= 1);
+  });
+
+  test('publishing is an administrator\'s action', async () => {
+    const did = (await numbers(tokens.acmeUser))[0];
+    // Committing a name to a third-party database under the account's
+    // identity is not self-service, even though picking which of the
+    // account's numbers your own line shows is.
+    const res = await api(`/caller-id/numbers/${did.id}`, {
+      token: tokens.acmeUser,
+      method: 'PUT',
+      body: { cnam: 'NOT MINE', cnam_enabled: true },
+    });
+    assert.equal(res.status, 403);
+  });
+
+  test('a listing cannot be set on somebody else\'s number', async () => {
+    const all = (await api('/dids', { token: tokens.super })).body.data;
+    const other = all.find((d) => d.tenant_id && d.tenant_id !== 1);
+    const spare = all.find((d) => !d.tenant_id);
+
+    // 404 across the boundary, as everywhere else.
+    assert.equal(
+      (await api(`/caller-id/numbers/${other.id}`, { token: tokens.acme, method: 'PUT', body: { cnam: 'X' } })).status,
+      404,
+    );
+    // And an unassigned number has no company to be listed under -- publishing
+    // a name against one is exactly the misattribution the rules exist to stop.
+    const res = await api(`/caller-id/numbers/${spare.id}`, {
+      token: tokens.super,
+      method: 'PUT',
+      body: { cnam: 'ANYONE' },
+    });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /not assigned to an account/);
+  });
+
+  test('the listing state never overwrites the number\'s own status', async () => {
+    // cnamState() is spread over a DID row to build the response, and `status`
+    // on that row already means whether the number is active. A listing state
+    // landing on top of it turned a suspended number into a "registered" one.
+    const dids = (await api('/dids', { token: tokens.acme })).body.data;
+    for (const d of dids) {
+      assert.ok(['active', 'suspended'].includes(d.status), `did status was ${d.status}`);
+      assert.ok(['unset', 'pending', 'registered', 'rejected'].includes(d.cnam_status));
+    }
+  });
+
+  // -------------------------------------------------------------- dialplan ---
+
+  test('the dialplan presents the number and the published name', async () => {
+    const number = (await numbers())[0];
+    await api(`/caller-id/numbers/${number.id}`, {
+      token: tokens.acme,
+      method: 'PUT',
+      body: { cnam: 'ACME', cnam_enabled: true },
+    });
+    await new Promise((r) => setTimeout(r, 1400));
+    await api(`/caller-id/numbers/${number.id}/refresh`, { token: tokens.acme, method: 'POST', body: {} });
+
+    const exts = (await api('/extensions', { token: tokens.acme })).body.data;
+    await api(`/extensions/${exts[0].id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { outbound_cid: number.e164 },
+    });
+
+    const conf = await dialplan();
+    assert.match(conf, /\[cid-1\]/, 'the caller id context should be generated');
+    const block = conf.slice(conf.indexOf(`exten => ${exts[0].number},1,NoOp(Caller ID`));
+    const mine = block.slice(0, block.indexOf('\n\n'));
+    assert.match(mine, new RegExp(`Set\\(CALLERID\\(num\\)=\\${number.e164}\\)`));
+    // The name comes from the listing on the number being presented, not from
+    // this extension's display name -- the far end sees the former.
+    assert.match(mine, /Set\(CALLERID\(name\)=ACME\)/);
+  });
+
+  test('setting caller id does not break recording attribution', async () => {
+    const conf = await dialplan();
+    const outbound = conf.slice(conf.indexOf('; ---- outbound'));
+    // Ordering is load-bearing. The recording gosub identifies the *line* by
+    // its extension number; running the caller id gosub first would hand it
+    // "+12165550100" and the call would silently stop being recorded.
+    assert.match(outbound, /Set\(CALLER_LINE=\$\{CALLERID\(num\)\}\)/);
+    const rec = outbound.indexOf('Gosub(rec-1,${CALLER_LINE}');
+    const cid = outbound.indexOf('Gosub(cid-1,${CALLER_LINE}');
+    assert.ok(rec > 0 && cid > 0, 'both gosubs should be present');
+    assert.ok(rec < cid, 'the recording gosub has to run before caller id is rewritten');
+  });
+
+  test('caller id never reaches an emergency call', async () => {
+    const conf = await dialplan();
+    const emergency = conf.slice(conf.indexOf('exten => 911,1'), conf.indexOf('exten => 933,1'));
+    // 911 sets its own caller id from the registered E911 endpoint, and is
+    // generated above every other pattern so nothing can shadow it. A vanity
+    // caller ID on an emergency call would send the wrong location.
+    assert.match(emergency, /Set\(CALLERID\(num\)=\$\{E911_FROM_ID\}\)/);
+    assert.doesNotMatch(emergency, /Gosub\(cid-1/, 'the caller id context must not touch 911');
+  });
+
+  test('an account with no default still generates a usable dialplan', async () => {
+    await api('/caller-id/default', { token: tokens.acme, method: 'PUT', body: { e164: '' } });
+    const exts = (await api('/extensions', { token: tokens.acme })).body.data;
+    for (const e of exts.slice(0, 3)) {
+      await api(`/extensions/${e.id}`, { token: tokens.acme, method: 'PATCH', body: { outbound_cid: '' } });
+    }
+    const conf = await dialplan();
+    // Nothing to present is not a failure: the trunk substitutes its own
+    // number. What must not happen is a broken context or a silent gap.
+    assert.match(conf, /\[cid-1\]/);
+    assert.match(conf, /no caller id set for \d+ -- the trunk will substitute/);
+    const cov = await coverage();
+    assert.ok(cov.unset >= 3, 'and the coverage report should say how many lines that is');
   });
 });

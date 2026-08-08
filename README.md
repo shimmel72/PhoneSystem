@@ -386,6 +386,87 @@ for it. If it reads back the wrong address, the registration did not take.
 > and show you the gaps. It cannot make you compliant on its own — Kari's Law
 > and RAY BAUM'S Act bind whoever operates the phone system.
 
+### Caller ID and caller name (CNAM)
+
+Two things that look like one field and are not, carried by two completely
+different mechanisms. Getting this wrong is the single most common
+misunderstanding in telephony, so the code keeps them apart everywhere.
+
+**The number travels with the call. The name does not.** In North America the
+caller *name* is not sent at all: the terminating carrier takes the calling
+number, dips a shared CNAM/LIDB database, and shows whatever it finds there.
+Setting `CALLERID(name)` on the way out is close to decorative — most carriers
+discard it. The only way to change what somebody sees is to **publish** the
+name to that database, keyed by the number. That is why there is a publish
+step, a provider driver, and a background sweep, rather than a text field.
+
+**So the name belongs to the number, not the person.** Two extensions
+presenting the same number get the same displayed name, and no setting can
+separate them — that is how the lookup works, not a limitation here. CNAM
+therefore lives on the DID; which number a line presents lives on the
+extension.
+
+**Publishing is slow, so what was asked for and what is being served are
+stored separately.** `cnam` is what the account wants; `cnam_registered` is
+what the databases actually hold. They differ for the 24–72 hours a listing
+takes to propagate, and longer where carriers cache. Collapsing them into one
+field is how a portal ends up telling somebody their new name is live while
+every carrier still serves the old one — so the screen leads with *what
+callers currently see* and names the gap explicitly. A sweep re-checks pending
+listings on a timer, because nobody comes back on Sunday to press refresh.
+
+Four states, and only one means done: `unset` (typed in, never published —
+the failure that looks finished and reaches nobody), `pending`, `registered`,
+and `rejected`, which keeps the provider's own reason because that is the only
+part anybody can act on.
+
+**A line may only present a number the account holds.** Not house style:
+47 U.S.C. §227(e) and 47 CFR 64.1604 make transmitting misleading caller ID
+unlawful, and STIR/SHAKEN gives a call presenting a number the originating
+carrier cannot vouch for a lower attestation — increasingly the difference
+between ringing and being labelled a nuisance. So it is a picker over the
+account's own inventory, not a text box, and the number is **re-checked when
+the config is generated**, not only when it is saved. A line configured with a
+number that has since been moved to another customer falls back to the account
+default and says so, rather than carrying on presenting somebody else's
+number. It never blocks the call: refusing to dial because a number moved
+would be a far worse failure.
+
+Picking which of the account's numbers your own line shows is self-service,
+the same way call forwarding is. Publishing a listing is not — it writes a
+name into a third-party database under the account's identity, which is the
+same reasoning that makes registering an E911 address an administrator's
+action.
+
+The resolved answer is compiled into a `[cid-<tenant>]` context and entered
+with `Gosub(cid-<tenant>,<exten>,1)` from the outbound patterns. **Ordering is
+load-bearing:** the outbound block captures the extension number into
+`CALLER_LINE` first, because the recording gosub identifies the line by that
+number and running caller ID first would hand it `+12125550100` — the call
+would generate cleanly and silently stop being recorded. Emergency calls are
+untouched: 911 sets its own caller ID from the registered E911 endpoint and is
+generated above every other pattern.
+
+`P-Asserted-Identity` is deliberately *not* added as a header. Setting
+`PJSIP_HEADER` on the calling channel adds headers to that channel's own
+messages, not to the INVITE `Dial()` is about to create — a line there would
+look right and do nothing. PAI on the trunk comes from `send_pai=yes` on the
+trunk endpoint, which makes Asterisk build it from the caller ID the context
+sets.
+
+Set `CNAM_PROVIDER=telnyx` with `TELNYX_API_KEY` to publish for real;
+otherwise a simulated provider stands in. It models the two things a UI has to
+cope with and that instant success would hide: listings go `pending` before
+they go live (`CNAM_SIMULATED_PROPAGATION_SECONDS`, default 90 so the change
+can be watched rather than described), and some are refused — the rule
+modelled is the real one, a name that misrepresents who is calling.
+`CNAM_SWEEP_MINUTES` sets how often pending listings are re-checked.
+
+> A CNAM record holds **15 characters**, upper case. Carriers truncate rather
+> than reject, so a longer name reaches a handset cut off mid-word — the API
+> refuses it instead and says so, on the grounds that you should choose where
+> your own company name gets shortened.
+
 ### Call recording
 
 A recording is the conversation, not just a record that it happened, so the
@@ -723,6 +804,15 @@ it unless granted, a playback token opens exactly one recording, a legal hold
 refuses deletion, deleting keeps the row, changing retention re-dates what is
 already held, and what the parties were told is fixed at the time of the
 call),
+caller ID (a line may only present a number the account holds, a number the
+account has since lost stops being presented and says so rather than blocking
+the call, a plain user may set their own line and not a colleague's, a listing
+too long for a CNAM record is refused rather than truncated, a refused listing
+keeps the provider's reason, publishing does not make a name live and only the
+provider saying so does, re-publishing a live name does not invent a wait, the
+listing state never overwrites the number's own status, and the caller ID
+gosub runs after the recording gosub so attribution survives — with 911
+untouched by any of it),
 voicemail (every line with voicemail on has a mailbox behind it, no dialplan
 jump lands in a context that does not exist, a plain user cannot reach a
 colleague's message, a recording token cannot open a voicemail, that a provider can
@@ -760,6 +850,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | PBX | `/extensions`, `/devices`, `/dids`, `/routing/{ring-groups,ivrs}` |
 | Queues | `GET/POST/PATCH/DELETE /queues`, `/queues/options`, `/queues/:id/{stats,calls}`, `/queues/:id/members{,/:extensionId,/:extensionId/pause}` |
 | Emergency | `GET/PUT/DELETE /e911/:deviceId`, `GET /e911`, `GET /e911/coverage` |
+| Caller ID | `GET /caller-id`, `/caller-id/numbers`, `PUT /caller-id/default`, `PUT/DELETE /caller-id/numbers/:didId`, `POST /caller-id/numbers/:didId/{publish,refresh}` |
 | Porting | `GET/POST/PATCH /porting`, `/porting/{status,refresh,port-outs}`, `/porting/:id/{numbers,check-portability,loa,documents,submit,refresh,cancel}` |
 | Webhooks | `POST /webhooks/telnyx` (signature-verified, no session) |
 | Calls | `/cdrs`, `/cdrs/summary`, `/cdrs/timeseries`, `/cdrs/top-extensions` |

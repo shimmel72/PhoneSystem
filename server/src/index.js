@@ -12,6 +12,7 @@ import { errorHandler, HttpError } from './lib/http.js';
 import { asterisk } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
 import { sweepExpired as sweepVoicemail } from './services/voicemail.js';
+import { sweepPending as sweepCnam } from './services/cnam-store.js';
 
 import { router as authRoutes } from './routes/auth.js';
 import { router as dashboardRoutes } from './routes/dashboard.js';
@@ -25,6 +26,7 @@ import { router as queueRoutes } from './routes/queues.js';
 import { router as cdrRoutes } from './routes/cdrs.js';
 import { router as billingRoutes } from './routes/billing.js';
 import { router as e911Routes } from './routes/e911.js';
+import { router as callerIdRoutes } from './routes/caller-id.js';
 import { router as portingRoutes } from './routes/porting.js';
 import { router as deviceRoutes } from './routes/devices.js';
 import { router as recordingRoutes, audioRouter as recordingAudioRouter } from './routes/recordings.js';
@@ -91,6 +93,7 @@ secured.use('/queues', queueRoutes);
 secured.use('/cdrs', cdrRoutes);
 secured.use('/billing', billingRoutes);
 secured.use('/e911', e911Routes);
+secured.use('/caller-id', callerIdRoutes);
 secured.use('/porting', portingRoutes);
 secured.use('/devices', deviceRoutes);
 secured.use('/recordings', recordingRoutes);
@@ -140,19 +143,51 @@ function runRetentionSweep() {
   }
 }
 
+/**
+ * Caller-name listings still waiting to propagate.
+ *
+ * A CNAM listing is accepted at once and takes a day or three to reach the
+ * carriers that do the lookup, so there is a window where the portal knows
+ * only what it asked for. Nobody comes back on Sunday to press refresh -- so
+ * this asks, and the screen stops saying "waiting" the moment it is not.
+ *
+ * Quiet when nothing is pending, which on most accounts is every run.
+ */
+async function runCnamSweep() {
+  try {
+    const result = await sweepCnam();
+    if (result.registered || result.failed) {
+      console.log(
+        `[cnam] propagation: ${result.registered} now live, ${result.failed} could not be checked, of ${result.checked} pending`,
+      );
+    }
+  } catch (err) {
+    console.error('[cnam] propagation sweep failed:', err.message);
+  }
+}
+
 const server = app.listen(PORT, () => {
   console.log(`[api] listening on http://localhost:${PORT}`);
   console.log(`[api] database ${DB_PATH}`);
   asterisk(); // start the PBX driver (and the demo call simulator)
   runRetentionSweep();
+  runCnamSweep();
 });
 
 const retentionTimer = setInterval(runRetentionSweep, RETENTION_INTERVAL_MS);
 retentionTimer.unref?.();
 
+// Faster than retention on purpose: a listing going live is a state somebody
+// is actively waiting on, and an hour of the screen saying otherwise is an
+// hour of them thinking it did not work.
+const CNAM_INTERVAL_MS = Number(process.env.CNAM_SWEEP_MINUTES || 15) * 60_000;
+const cnamTimer = setInterval(runCnamSweep, CNAM_INTERVAL_MS);
+cnamTimer.unref?.();
+
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     clearInterval(retentionTimer);
+    clearInterval(cnamTimer);
     server.close(() => {
       db.close();
       process.exit(0);
