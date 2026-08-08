@@ -203,13 +203,43 @@ export function resellerAgreement(reseller) {
 }
 
 /**
- * What a reseller bills and what they keep this month, under whichever
- * earning model they chose.
+ * What an earning model pays on a given book of business.
  *
  *   markup       retail is theirs to set; they keep retail - wholesale
  *   discount     they pay list minus rate%, so they keep rate% of retail
  *   fixed_margin a flat rate cents per subscribed user
  *   revshare     rate% of what was actually collected, not merely billed
+ *
+ * Pure, and separate from the query that gathers the book, because two
+ * callers need the same arithmetic over different books: this month's live
+ * subscriptions, and a deal that does not exist yet. A quote that priced
+ * margin its own way would drift from the dashboard the moment either
+ * changed, and the number a reseller decides a deal on would stop matching
+ * the number they are actually paid.
+ */
+export function earningsOn(agreement, { retailCents = 0, wholesaleCents = 0, seats = 0, collectedCents = 0 }) {
+  let earnings;
+  switch (agreement.model) {
+    case 'markup':
+      earnings = retailCents - wholesaleCents;
+      break;
+    case 'fixed_margin':
+      earnings = agreement.rate * seats;
+      break;
+    case 'revshare':
+      earnings = (collectedCents * agreement.rate) / 100;
+      break;
+    case 'discount':
+    default:
+      earnings = (retailCents * agreement.rate) / 100;
+  }
+  // Never negative: a reseller who prices below wholesale eats the
+  // difference, but it should not be reported as income.
+  return Math.max(0, Math.round(earnings));
+}
+
+/**
+ * What a reseller bills and what they keep this month.
  *
  * Retail and wholesale both come from the plans their customers' users are
  * on, so this moves with subscriptions rather than with account count.
@@ -241,31 +271,18 @@ export function resellerEarnings(resellerId) {
     )
     .get(resellerId, monthStart()).cents;
 
-  let earnings;
-  switch (agreement.model) {
-    case 'markup':
-      earnings = book.retail_cents - book.wholesale_cents;
-      break;
-    case 'fixed_margin':
-      earnings = agreement.rate * book.seats;
-      break;
-    case 'revshare':
-      earnings = (collected * agreement.rate) / 100;
-      break;
-    case 'discount':
-    default:
-      earnings = (book.retail_cents * agreement.rate) / 100;
-  }
-
   return {
     agreement,
     seats: book.seats,
     mrr_cents: book.retail_cents,
     wholesale_cents: book.wholesale_cents,
     collected_cents: collected,
-    // Never negative: a reseller who prices below wholesale eats the
-    // difference, but the dashboard shouldn't report it as income.
-    earnings_cents: Math.max(0, Math.round(earnings)),
+    earnings_cents: earningsOn(agreement, {
+      retailCents: book.retail_cents,
+      wholesaleCents: book.wholesale_cents,
+      seats: book.seats,
+      collectedCents: collected,
+    }),
   };
 }
 

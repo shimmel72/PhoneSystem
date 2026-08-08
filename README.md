@@ -956,6 +956,57 @@ longest-prefix matching against a rate deck (platform decks, or a reseller's
 own marked-up deck) and applies carrier-style billing increments. Invoice
 generation is idempotent per `(tenant, period)`.
 
+### Quoting
+
+What a deal would cost, and what it would earn, before it exists. A **selling**
+tool, so it belongs to the two roles that sell — the platform and its
+resellers. A customer administers what they already bought; pipeline and
+margin are the seller's business, and there is no filtered view of this for
+them.
+
+Quotes sit beside billing rather than inside it: an invoice is a demand for
+money owed on service delivered, a quote is an offer for service not yet sold,
+and conflating them puts unsold business in the revenue figures.
+
+**Two audiences, two shapes, built separately.** The seller sees the offer plus
+what it costs and what it pays. The customer sees the offer. `proposalFor()` is
+its own function on the server rather than the same object with columns the UI
+is trusted to hide — the shape that leaves the building has to be safe by
+construction, not by remembering. It also carries the *reseller's* brand, so a
+prospect never learns from a document who actually runs the switch.
+
+**Prices are captured when the line is added,** not read through to `plans` at
+display time. A quote is a price somebody was given: if list pricing moves next
+week, a quote sitting in an inbox must not move with it. Same rule the
+recording notice follows — what the parties were told is fixed at the time they
+were told it.
+
+**Recurring and one-time never merge.** They are separate the whole way
+through, and a deal discount applies only to the monthly. A single total over
+both is the mistake that turns a $450 install fee into $450 a month, and by the
+time anyone notices the customer has the number.
+
+**Margin is the same arithmetic as the earnings dashboard.** `earningsOn()` is
+pure and shared, so the figure a reseller decides a deal on is the figure they
+are actually paid. The panel also prices the deal under all four agreements at
+once — the platform uses it to set a reseller's terms; a reseller sees what
+their own choice is worth against the alternatives. Revenue share says out loud
+that it assumes the customer pays, because nothing has been collected on a deal
+that has not closed.
+
+**Expiry is computed, never stored.** A status column that has to be swept is
+wrong between sweeps, and that window is exactly when somebody honours a lapsed
+price. Accepting an expired quote is refused with the date rather than quietly
+allowed.
+
+**Accepting and converting are separate acts.** Accepting is the customer's
+answer; converting opens the account. Doing it automatically would mean a
+mis-clicked status provisions a tenant. Conversion creates the account and its
+default plan and nothing else — a quote says *how many* seats and numbers,
+never *which*, so extensions and DIDs are still assigned where they always
+were. It refuses to run twice, and a converted quote can no longer be deleted:
+it is the record of what those people were actually sold.
+
 ---
 
 ## Tests
@@ -987,7 +1038,7 @@ creates a dynamic emergency address and endpoint then deletes both, and
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do.
 
-260 tests run against the real HTTP surface with a throwaway database. They
+273 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -1056,6 +1107,12 @@ paged lists (a page reports the size of the whole list rather than of the
 page, each page is a different slice, a filter moves the count as well as the
 rows, every size the screen offers is honoured, and a wide page is still only
 one account's rows),
+quoting (a customer cannot reach it at all, a quote is invisible across a
+reseller boundary, a reseller may only quote plans they can sell, the customer
+version carries no cost or margin figure, a seat count is counted rather than
+squared, a discount never touches a one-time fee, an unfinished quote cannot be
+sent, a lapsed one reports itself expired and cannot be accepted, an answered
+one can no longer be edited, and a won one opens exactly one account),
 the shared numbering space, idempotent invoicing, double payment, and the
 generated Asterisk config.
 
@@ -1093,6 +1150,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Voicemail | `GET /voicemail`, `/voicemail/{summary,boxes,sync}`, `/voicemail/boxes/:id{,/pin}`, `/voicemail/:id/{playback-token,audio,unread}` |
 | Recordings | `GET /recordings`, `/recordings/{summary,people,settings,sweep}`, `/recordings/:id/{playback-token,audio,download,hold}` |
 | Billing | `/billing/{plans,reseller-plans,reseller-earnings,invoices,usage,payment-methods,payments}` |
+| Quotes | `GET/POST /quotes`, `/quotes/options`, `GET/PATCH/DELETE /quotes/:id`, `GET /quotes/:id/proposal`, `POST /quotes/:id/{status,convert}` |
 | Carrier | `/platform/{trunks,rate-decks}` |
 | Switch | `/system/{status,channels,registrations,originate,reload,audit}`, `/system/config/{pjsip,dialplan,features}`, `POST /system/channels/:uniqueid/{hangup,record,record/stop}` |
 

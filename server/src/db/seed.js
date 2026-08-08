@@ -42,7 +42,7 @@ if (FORCE) {
   const tables = [
     'audit_log', 'payments', 'payment_methods', 'invoice_items', 'invoices', 'recordings',
     'recording_settings', 'voicemail_messages', 'voicemail_boxes', 'queue_calls',
-    'queue_members', 'cdrs', 'fax_messages', 'fax_lines',
+    'queue_members', 'cdrs', 'fax_messages', 'fax_lines', 'quote_items', 'quotes',
     'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'port_events', 'port_numbers',
     'port_orders', 'dids', 'e911_locations', 'devices', 'extensions', 'trunks', 'users', 'tenants',
     'plans', 'resellers', 'reseller_plans',
@@ -1102,6 +1102,76 @@ for (const t of tenants) {
 }
 console.log(`[seed] created ${faxLineCount} fax line(s) and ${faxCount} received fax(es)`);
 
+// ----------------------------------------------------------------- quotes ---
+
+// Deals in every state, because each one looks different on the screen and
+// only two of them are anybody's to act on: a draft still being built, one
+// sent and waiting, one that expired while nobody chased it, one declined,
+// and one accepted that opened an account.
+const QUOTE_DEALS = [
+  { reseller: 0, name: 'Meridian Dental Partners', contact: 'Erin Vasquez', status: 'sent',
+    seats: 18, plan: 'business', numbers: 20, setup: 45000, days: 21, discount: 0 },
+  { reseller: 0, name: 'Halcyon Legal LLP', contact: 'Tom Bright', status: 'draft',
+    seats: 6, plan: 'starter', numbers: 6, setup: 0, days: 30, discount: 0 },
+  { reseller: 1, name: 'Pinebrook Realty Group', contact: 'Alicia Moss', status: 'accepted',
+    seats: 32, plan: 'business', numbers: 34, setup: 90000, days: 14, discount: 10 },
+  { reseller: 1, name: 'Castlegate Manufacturing', contact: 'Ray Okonkwo', status: 'sent',
+    // Already lapsed: the state somebody has to notice and chase.
+    seats: 12, plan: 'business', numbers: 12, setup: 30000, days: -9, discount: 0 },
+  { reseller: 2, name: 'Rowan & Fisk Advisory', contact: 'Nina Rowan', status: 'declined',
+    seats: 9, plan: 'enterprise', numbers: 10, setup: 25000, days: -30, discount: 5 },
+];
+
+const quoteStmt = insert(
+  `INSERT INTO quotes (reference, reseller_id, prospect_name, prospect_contact, prospect_email,
+                       status, valid_until, term_months, discount_pct, notes, created_by,
+                       created_at, sent_at, decided_at)
+   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+);
+const quoteItemStmt = insert(
+  `INSERT INTO quote_items (quote_id, kind, plan_id, description, quantity,
+                            unit_cents, wholesale_unit_cents, recurring, sort_order)
+   VALUES (?,?,?,?,?,?,?,?,?)`,
+);
+
+let quoteCount = 0;
+QUOTE_DEALS.forEach((deal, i) => {
+  const reseller = resellers[deal.reseller];
+  const plan = db.prepare('SELECT * FROM plans WHERE id = ?').get(plans[deal.plan]);
+  const madeAt = new Date(now - between(3, 40) * 24 * 60 * 60 * 1000);
+  const validUntil = new Date(now + deal.days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const stamp = (d) => d.toISOString().replace('T', ' ').slice(0, 19);
+  const decided = deal.status === 'accepted' || deal.status === 'declined';
+
+  const id = quoteStmt.run(
+    `QUO-${madeAt.getUTCFullYear()}-${String(i + 1).padStart(4, '0')}`,
+    reseller.id,
+    deal.name,
+    deal.contact,
+    `${deal.contact.split(' ')[0].toLowerCase()}@${deal.name.split(' ')[0].toLowerCase()}.example`,
+    deal.status,
+    validUntil,
+    12,
+    deal.discount,
+    '',
+    `admin@${reseller.slug}.demo.com`,
+    stamp(madeAt),
+    deal.status === 'draft' ? null : stamp(madeAt),
+    decided ? stamp(new Date(madeAt.getTime() + 5 * 24 * 60 * 60 * 1000)) : null,
+  ).lastInsertRowid;
+
+  // Prices copied onto the line, the way the service does it: a quote is a
+  // price somebody was given, not a live lookup.
+  quoteItemStmt.run(id, 'seat', plan.id, `${plan.name} — per user, per month`,
+    deal.seats, plan.monthly_price_cents, plan.wholesale_price_cents, 1, 0);
+  quoteItemStmt.run(id, 'number', null, 'Local numbers', deal.numbers, 100, 40, 1, 1);
+  if (deal.setup) {
+    quoteItemStmt.run(id, 'onetime', null, 'Installation and number porting', 1, deal.setup, 0, 0, 2);
+  }
+  quoteCount++;
+});
+console.log(`[seed] created ${quoteCount} quote(s)`);
+
 // ------------------------------------------------------------- queue calls ---
 
 // Overflow destinations, set now that the mailboxes exist. A queue with
@@ -1263,6 +1333,7 @@ const counts = {
   mailboxes: db.prepare('SELECT count(*) AS n FROM voicemail_boxes').get().n,
   voicemails: db.prepare('SELECT count(*) AS n FROM voicemail_messages').get().n,
   invoices: db.prepare('SELECT count(*) AS n FROM invoices').get().n,
+  quotes: db.prepare('SELECT count(*) AS n FROM quotes').get().n,
 };
 
 console.log(`\n[seed] demo data written to ${DB_PATH}`);

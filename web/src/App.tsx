@@ -18,6 +18,7 @@ import { Recordings } from './pages/Recordings';
 import { Voicemail } from './pages/Voicemail';
 import { Plans } from './pages/Plans';
 import { Invoices } from './pages/Invoices';
+import { Quotes } from './pages/Quotes';
 import { Billing } from './pages/Billing';
 import { Trunks } from './pages/Trunks';
 import { RateDecks } from './pages/RateDecks';
@@ -89,6 +90,7 @@ export function App() {
         {isAdmin && <Route path="customers" element={<Customers />} />}
         {isAdmin && <Route path="plans" element={<Plans />} />}
         {isAdmin && <Route path="invoices" element={<Invoices />} />}
+        {isAdmin && <Route path="quotes" element={<Quotes />} />}
         {isAdmin && <Route path="trunks" element={<Trunks />} />}
         {isAdmin && <Route path="rates" element={<RateDecks />} />}
         {user.role === 'super_admin' && <Route path="resellers" element={<Resellers />} />}

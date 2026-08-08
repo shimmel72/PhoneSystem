@@ -72,3 +72,40 @@ body {
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+
+/*
+ * Printing a quote.
+ *
+ * "Print" on the customer version means the offer, not a screenshot of the
+ * portal around it -- a proposal that arrives with a navigation sidebar and a
+ * modal border down the side is not a document anybody sends. Everything is
+ * hidden and the quote alone is promoted to the page, so what comes out of
+ * the printer (or the PDF) is the same thing the screen was showing inside
+ * the dialog.
+ */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .print-quote,
+  .print-quote * {
+    visibility: visible;
+  }
+  .print-quote {
+    position: absolute;
+    inset: 0 auto auto 0;
+    width: 100%;
+    border: 0;
+    padding: 0;
+    /* Dark mode is a screen preference. Ink is black on white. */
+    background: #fff;
+    color: #0f172a;
+  }
+  .print-quote * {
+    color: inherit !important;
+    background: transparent !important;
+  }
+  @page {
+    margin: 18mm;
+  }
+}

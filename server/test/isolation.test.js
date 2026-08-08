@@ -3917,3 +3917,201 @@ describe('paged lists', () => {
     assert.equal(overlap.length, 0);
   });
 });
+
+/**
+ * Quoting.
+ *
+ * A selling tool, which makes the interesting cases the ones about who may
+ * see what: a customer must not reach it at all, a reseller must not see a
+ * competitor's pipeline, and the version that goes to a prospect must not
+ * carry what the deal cost to make.
+ */
+describe('quotes', () => {
+  let quoteId;
+  let plans;
+
+  const create = (body, token = tokens.northwind) =>
+    api('/quotes', { token, method: 'POST', body });
+
+  test('a customer cannot reach quoting at all', async () => {
+    // Not a filtered view of their own -- there is nothing here that is
+    // theirs. Pipeline and margin are the seller's business.
+    for (const path of ['/quotes', '/quotes/options']) {
+      assert.equal((await api(path, { token: tokens.acme })).status, 403, path);
+    }
+    assert.equal((await api('/quotes', { token: tokens.acmeUser })).status, 403);
+  });
+
+  test('a quote prices itself from the catalogue', async () => {
+    plans = (await api('/quotes/options', { token: tokens.northwind })).body.data.plans;
+    const plan = plans.find((p) => p.monthly_price_cents > 0);
+
+    const res = await create({
+      prospect_name: 'Ashgrove Veterinary',
+      prospect_email: 'buyer@ashgrove.example',
+      valid_until: new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10),
+      items: [
+        { kind: 'seat', plan_id: plan.id, quantity: 10 },
+        { kind: 'number', quantity: 12, unit_cents: 100, wholesale_unit_cents: 40 },
+        { kind: 'onetime', description: 'Install', quantity: 1, unit_cents: 45000 },
+      ],
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    quoteId = res.body.data.id;
+
+    const t = res.body.data.totals;
+    assert.equal(t.monthly_cents, plan.monthly_price_cents * 10 + 1200);
+    // The one that would be expensive to get wrong: an install fee billed
+    // every month for a year.
+    assert.equal(t.onetime_cents, 45000);
+    assert.equal(t.seats, 10);
+  });
+
+  test('a seat count is counted, not squared', async () => {
+    // A flat-margin agreement pays per seat, so a seat total computed like a
+    // line extension pays out on quantity times quantity.
+    const q = (await api(`/quotes/${quoteId}`, { token: tokens.northwind })).body.data;
+    assert.equal(q.totals.seats, 10);
+    const flat = q.margin.models.find((m) => m.model === 'fixed_margin');
+    if (flat) assert.equal(flat.earnings_cents, flat.rate * 10);
+  });
+
+  test('margin uses the same arithmetic as the earnings dashboard', async () => {
+    const q = (await api(`/quotes/${quoteId}`, { token: tokens.northwind })).body.data;
+    const mine = q.margin.models.find((m) => m.id === q.margin.agreement.id);
+    assert.ok(mine, "the reseller's own agreement should be among the models");
+    assert.equal(mine.earnings_cents, q.margin.earnings_cents);
+    assert.equal(q.margin.gross_cents, q.totals.monthly_cents - q.margin.wholesale_cents);
+  });
+
+  test('the customer version carries no cost and no margin', async () => {
+    const res = await api(`/quotes/${quoteId}/proposal`, { token: tokens.northwind });
+    assert.equal(res.status, 200);
+    const raw = JSON.stringify(res.body);
+    for (const leak of ['wholesale', 'earnings', 'margin', 'platform_cents']) {
+      assert.ok(!raw.includes(leak), `the proposal must not carry ${leak}`);
+    }
+    // It is the reseller's document: their customer should not learn who runs
+    // the switch from a page they were sent.
+    assert.ok(res.body.data.from.name);
+    assert.ok(res.body.data.totals.monthly_cents > 0);
+  });
+
+  test('a discount applies to the monthly, never to a one-time fee', async () => {
+    const before = (await api(`/quotes/${quoteId}`, { token: tokens.northwind })).body.data;
+    const res = await api(`/quotes/${quoteId}`, {
+      token: tokens.northwind,
+      method: 'PATCH',
+      body: { discount_pct: 10 },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.totals.onetime_cents, before.totals.onetime_cents);
+    assert.equal(
+      res.body.data.totals.monthly_cents,
+      before.totals.monthly_list_cents - Math.round(before.totals.monthly_list_cents * 0.1),
+    );
+  });
+
+  test('a quote is invisible across a reseller boundary', async () => {
+    for (const [method, body] of [['GET'], ['PATCH', { notes: 'mine' }], ['DELETE']]) {
+      const res = await api(`/quotes/${quoteId}`, { token: tokens.beacon, method, body });
+      assert.equal(res.status, 404, `${method} should 404, got ${res.status}`);
+    }
+    assert.equal((await api(`/quotes/${quoteId}/proposal`, { token: tokens.beacon })).status, 404);
+
+    const theirs = await api('/quotes', { token: tokens.beacon });
+    assert.ok(theirs.body.data.every((q) => q.id !== quoteId));
+  });
+
+  test('a reseller can only quote plans they may sell', async () => {
+    const ownPlan = plans.find((p) => p.reseller_id);
+    if (!ownPlan) return;
+    const res = await create(
+      { prospect_name: 'Poaching Co', items: [{ kind: 'seat', plan_id: ownPlan.id, quantity: 1 }] },
+      tokens.beacon,
+    );
+    assert.equal(res.status, 403);
+    // And it is not on offer in the first place.
+    const offered = (await api('/quotes/options', { token: tokens.beacon })).body.data.plans;
+    assert.ok(offered.every((p) => p.id !== ownPlan.id));
+  });
+
+  test('an unfinished quote cannot be sent', async () => {
+    const bare = await create({ prospect_name: 'Nothing Yet' });
+    const res = await api(`/quotes/${bare.body.data.id}/status`, {
+      token: tokens.northwind,
+      method: 'POST',
+      body: { status: 'sent' },
+    });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /nothing on it yet/);
+  });
+
+  test('a lapsed offer reports itself expired, and cannot be accepted', async () => {
+    const stale = await create({
+      prospect_name: 'Late Reply Ltd',
+      prospect_email: 'late@example.com',
+      valid_until: '2020-01-01',
+      items: [{ kind: 'seat', plan_id: plans[0].id, quantity: 2 }],
+    });
+    const id = stale.body.data.id;
+    // Computed rather than swept, so it is never briefly wrong.
+    assert.equal(stale.body.data.status, 'expired');
+
+    const res = await api(`/quotes/${id}/status`, {
+      token: tokens.northwind,
+      method: 'POST',
+      body: { status: 'accepted' },
+    });
+    assert.equal(res.status, 409);
+    assert.match(res.body.error, /expired/);
+  });
+
+  test('an answered quote can no longer be edited', async () => {
+    await api(`/quotes/${quoteId}/status`, { token: tokens.northwind, method: 'POST', body: { status: 'sent' } });
+    const accepted = await api(`/quotes/${quoteId}/status`, {
+      token: tokens.northwind, method: 'POST', body: { status: 'accepted' },
+    });
+    assert.equal(accepted.status, 200);
+    assert.equal(accepted.body.data.status, 'accepted');
+
+    // What they agreed to is the record of what they agreed to.
+    const edit = await api(`/quotes/${quoteId}`, {
+      token: tokens.northwind, method: 'PATCH', body: { discount_pct: 90 },
+    });
+    assert.equal(edit.status, 409);
+  });
+
+  test('a won quote opens the account, once', async () => {
+    const res = await api(`/quotes/${quoteId}/convert`, { token: tokens.northwind, method: 'POST', body: {} });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    const tenantId = res.body.data.converted_tenant_id;
+    assert.ok(tenantId);
+
+    // It is a real account on the seller's book, not a note on the quote.
+    const tenant = await api(`/tenants/${tenantId}`, { token: tokens.northwind });
+    assert.equal(tenant.status, 200);
+    assert.equal(tenant.body.data.name, 'Ashgrove Veterinary');
+
+    // Converting again would open a second account for one sale.
+    assert.equal(
+      (await api(`/quotes/${quoteId}/convert`, { token: tokens.northwind, method: 'POST', body: {} })).status,
+      409,
+    );
+    // And the quote is now part of the record of what was sold.
+    assert.equal((await api(`/quotes/${quoteId}`, { token: tokens.northwind, method: 'DELETE' })).status, 409);
+  });
+
+  test('the platform sees every book and must say whose a quote is', async () => {
+    const all = await api('/quotes', { token: tokens.super });
+    assert.ok(all.body.data.some((q) => q.id === quoteId));
+    assert.ok(new Set(all.body.data.map((q) => q.reseller_id)).size > 1, 'more than one seller expected');
+
+    // "Every reseller" is a sensible listing and a nonsensical quote.
+    const missing = await api('/quotes', {
+      token: tokens.super, method: 'POST', body: { prospect_name: 'Unattributed Co' },
+    });
+    assert.equal(missing.status, 400);
+    assert.match(missing.body.error, /reseller_id is required/);
+  });
+});

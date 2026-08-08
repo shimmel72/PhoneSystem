@@ -1,0 +1,276 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { db } from '../db/index.js';
+import { HttpError, wrap, parse } from '../lib/http.js';
+import { audit } from '../lib/audit.js';
+import {
+  ITEM_KINDS, STATUSES, convertQuote, createQuote, deleteQuote, detailFor,
+  listQuotes, proposalFor, setStatus, updateQuote,
+} from '../services/quotes.js';
+
+export const router = Router();
+
+/**
+ * Quoting.
+ *
+ * A selling tool, so it belongs to the two roles that sell: the platform and
+ * its resellers. A customer administers what they already bought and has no
+ * business seeing a pipeline -- least of all somebody else's, and least of
+ * all the margin on their own account.
+ */
+function sellersOnly(req) {
+  if (!req.scope.isSuper && !req.scope.isReseller) {
+    throw new HttpError(403, 'Quoting is for the platform and its resellers');
+  }
+}
+
+/**
+ * Which reseller's book this request touches.
+ *
+ * A reseller is pinned to their own regardless of what they send -- the same
+ * rule the tenant scope follows. The platform picks, and defaults to nothing,
+ * because "every reseller" is a sensible listing and a nonsensical quote.
+ */
+function sellingReseller(req, raw) {
+  if (req.scope.isReseller) return req.scope.resellerId;
+  if (raw === undefined || raw === null || raw === '') {
+    throw new HttpError(400, 'reseller_id is required — a quote is sold by somebody');
+  }
+  return req.scope.assertReseller(raw).id;
+}
+
+/** Loads a quote the caller is allowed to see, 404 either way if not. */
+function loadQuote(req) {
+  const quote = db.prepare('SELECT * FROM quotes WHERE id = ?').get(Number(req.params.id));
+  const denied = new HttpError(404, 'Quote not found');
+  if (!quote) throw denied;
+  if (req.scope.isReseller && quote.reseller_id !== req.scope.resellerId) throw denied;
+  return quote;
+}
+
+const itemSchema = z.object({
+  kind: z.enum(ITEM_KINDS),
+  plan_id: z.coerce.number().optional().nullable(),
+  description: z.string().max(200).optional(),
+  quantity: z.coerce.number().min(0).max(100000),
+  unit_cents: z.coerce.number().min(0).optional(),
+  wholesale_unit_cents: z.coerce.number().min(0).optional(),
+  recurring: z.boolean().optional(),
+});
+
+const quoteSchema = z.object({
+  reseller_id: z.coerce.number().optional(),
+  prospect_name: z.string().min(1).max(120),
+  prospect_contact: z.string().max(120).optional(),
+  prospect_email: z.string().email().or(z.literal('')).optional(),
+  tenant_id: z.coerce.number().nullable().optional(),
+  valid_until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  term_months: z.coerce.number().int().min(1).max(120).optional(),
+  discount_pct: z.coerce.number().min(0).max(100).optional(),
+  notes: z.string().max(4000).optional(),
+  items: z.array(itemSchema).max(100).optional(),
+});
+
+router.get(
+  '/',
+  wrap(async (req, res) => {
+    sellersOnly(req);
+    res.json(
+      listQuotes({
+        // Undefined means no restriction, which is only ever the platform.
+        resellerIds: req.scope.isReseller ? [req.scope.resellerId] : undefined,
+        status: req.query.status,
+        q: req.query.q,
+        limit: Math.min(Number(req.query.limit) || 100, 500),
+        offset: Number(req.query.offset) || 0,
+      }),
+    );
+  }),
+);
+
+/**
+ * What can go on a quote: the plans this seller may sell, and the earning
+ * models. Served rather than hard-coded in the page, so the form cannot offer
+ * a plan that would be refused on save.
+ */
+router.get(
+  '/options',
+  wrap(async (req, res) => {
+    sellersOnly(req);
+    const resellerId = req.scope.isReseller ? req.scope.resellerId : Number(req.query.reseller_id) || null;
+    if (resellerId) req.scope.assertReseller(resellerId);
+
+    const plans = db
+      .prepare(
+        `SELECT id, reseller_id, name, description, monthly_price_cents, wholesale_price_cents, max_extensions
+           FROM plans
+          WHERE status = 'active' AND (reseller_id IS NULL ${resellerId ? 'OR reseller_id = ?' : ''})
+          ORDER BY monthly_price_cents`,
+      )
+      .all(...(resellerId ? [resellerId] : []));
+
+    res.json({
+      data: {
+        plans,
+        // Only the platform picks who is selling; a reseller is always
+        // themselves, so the form has nothing to choose from.
+        resellers: req.scope.isSuper
+          ? db.prepare(`SELECT id, name, brand_name FROM resellers WHERE status = 'active' ORDER BY name`).all()
+          : [],
+        // Somewhere to point a quote at an existing customer, for an expansion
+        // rather than a new logo.
+        tenants: db
+          .prepare(
+            `SELECT id, name, reseller_id FROM tenants ${req.scope.isReseller ? 'WHERE reseller_id = ?' : ''} ORDER BY name`,
+          )
+          .all(...(req.scope.isReseller ? [req.scope.resellerId] : [])),
+        statuses: STATUSES,
+        item_kinds: ITEM_KINDS,
+        // A typical local number, so a quote does not start with a blank
+        // price for the one line every deal has.
+        default_number_cents:
+          db.prepare(`SELECT monthly_price_cents AS c FROM dids WHERE monthly_price_cents > 0 LIMIT 1`).get()?.c ?? 100,
+      },
+    });
+  }),
+);
+
+router.get(
+  '/:id',
+  wrap(async (req, res) => {
+    sellersOnly(req);
+    const quote = loadQuote(req);
+    res.json({ data: detailFor(quote.id) });
+  }),
+);
+
+/**
+ * The version that goes to the customer.
+ *
+ * Built by its own function on the server rather than by hiding columns in
+ * the browser, because this is the shape that leaves the building.
+ */
+router.get(
+  '/:id/proposal',
+  wrap(async (req, res) => {
+    sellersOnly(req);
+    const quote = loadQuote(req);
+    res.json({ data: proposalFor(quote.id) });
+  }),
+);
+
+router.post(
+  '/',
+  wrap(async (req, res) => {
+    sellersOnly(req);
+    const body = parse(quoteSchema, req.body);
+    const resellerId = sellingReseller(req, body.reseller_id);
+    if (body.tenant_id) req.scope.assertTenant(body.tenant_id);
+
+    const quote = createQuote({
+      resellerId,
+      prospectName: body.prospect_name,
+      prospectContact: body.prospect_contact ?? '',
+      prospectEmail: body.prospect_email ?? '',
+      tenantId: body.tenant_id ?? null,
+      validUntil: body.valid_until ?? null,
+      termMonths: body.term_months ?? 12,
+      discountPct: body.discount_pct ?? 0,
+      notes: body.notes ?? '',
+      createdBy: req.user.email,
+      items: body.items ?? [],
+    });
+
+    audit(req, {
+      action: 'quote.created',
+      entity: 'quote',
+      entityId: quote.id,
+      detail: { reference: quote.reference, prospect: quote.prospect_name, monthly_cents: quote.totals.monthly_cents },
+    });
+    res.status(201).json({ data: quote });
+  }),
+);
+
+router.patch(
+  '/:id',
+  wrap(async (req, res) => {
+    sellersOnly(req);
+    const existing = loadQuote(req);
+    const body = parse(quoteSchema.partial({ prospect_name: true }), req.body);
+    if (body.tenant_id) req.scope.assertTenant(body.tenant_id);
+
+    const quote = updateQuote(existing.id, body, body.items);
+    audit(req, {
+      action: 'quote.updated',
+      entity: 'quote',
+      entityId: quote.id,
+      detail: { reference: quote.reference, monthly_cents: quote.totals.monthly_cents },
+    });
+    res.json({ data: quote });
+  }),
+);
+
+/**
+ * Sent, accepted, declined.
+ *
+ * `sent` records that somebody sent it -- the portal does not mail a quote,
+ * and a status that claims otherwise is the failure this codebase keeps
+ * finding. Accepting a lapsed quote is refused rather than quietly honoured.
+ */
+router.post(
+  '/:id/status',
+  wrap(async (req, res) => {
+    sellersOnly(req);
+    const existing = loadQuote(req);
+    const body = parse(z.object({ status: z.enum(['draft', 'sent', 'accepted', 'declined']) }), req.body);
+
+    const quote = setStatus(existing.id, body.status, { by: req.user.email });
+    audit(req, {
+      action: `quote.${body.status}`,
+      entity: 'quote',
+      entityId: quote.id,
+      detail: { reference: quote.reference, monthly_cents: quote.totals.monthly_cents },
+    });
+    res.json({ data: quote });
+  }),
+);
+
+/**
+ * Opens the account a won quote describes.
+ *
+ * Separate from accepting on purpose: accepting is the customer's answer, and
+ * this creates something. A mis-clicked status should not provision.
+ */
+router.post(
+  '/:id/convert',
+  wrap(async (req, res) => {
+    sellersOnly(req);
+    const existing = loadQuote(req);
+    const result = convertQuote(existing.id, { by: req.user.email });
+
+    audit(req, {
+      action: 'quote.converted',
+      entity: 'quote',
+      entityId: existing.id,
+      tenantId: result.tenant_id,
+      detail: { reference: existing.reference, seats: result.seats },
+    });
+    res.status(201).json({ data: detailFor(existing.id) });
+  }),
+);
+
+router.delete(
+  '/:id',
+  wrap(async (req, res) => {
+    sellersOnly(req);
+    const existing = loadQuote(req);
+    deleteQuote(existing.id);
+    audit(req, {
+      action: 'quote.deleted',
+      entity: 'quote',
+      entityId: existing.id,
+      detail: { reference: existing.reference },
+    });
+    res.json({ ok: true });
+  }),
+);

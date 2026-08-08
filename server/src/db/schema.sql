@@ -1041,6 +1041,78 @@ CREATE TABLE IF NOT EXISTS payments (
   created_at   TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
+-- ------------------------------------------------------------------ quotes
+--
+-- What a deal would cost before it exists. Sits alongside billing rather than
+-- inside it: an invoice is a demand for money owed on service delivered, and
+-- a quote is an offer for service not yet sold. They share arithmetic and
+-- nothing else, and conflating them would put unsold business in the revenue
+-- figures.
+--
+-- Only resellers and the platform have these. A customer does not quote.
+CREATE TABLE IF NOT EXISTS quotes (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  reference     TEXT    NOT NULL UNIQUE,
+  -- Who is selling. Always set: the platform sells through its own house
+  -- account, so there is no quote without a reseller behind it.
+  reseller_id   INTEGER NOT NULL REFERENCES resellers(id) ON DELETE CASCADE,
+  -- Who is being sold to. A prospect is a name and an email and nothing
+  -- else -- creating an account for somebody who has not agreed to buy is
+  -- how a customer list fills with accounts that were never customers.
+  prospect_name    TEXT NOT NULL,
+  prospect_contact TEXT NOT NULL DEFAULT '',
+  prospect_email   TEXT NOT NULL DEFAULT '',
+  -- Set when quoting more service for somebody who is already a customer.
+  tenant_id     INTEGER REFERENCES tenants(id) ON DELETE SET NULL,
+
+  status        TEXT    NOT NULL DEFAULT 'draft', -- draft|sent|accepted|declined
+  -- An offer with no end is a price somebody can hold you to next year.
+  valid_until   TEXT,
+  term_months   INTEGER NOT NULL DEFAULT 12,
+  -- A deal-level concession, on top of whatever the plan already prices at.
+  discount_pct  REAL    NOT NULL DEFAULT 0,
+  notes         TEXT    NOT NULL DEFAULT '',
+
+  created_by    TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  sent_at       TEXT,
+  decided_at    TEXT,
+  -- Accepting is a commercial answer; converting is a provisioning act. They
+  -- are recorded separately because a deal can be won weeks before anybody
+  -- builds the account, and "sold" and "live" are different questions.
+  converted_tenant_id INTEGER REFERENCES tenants(id) ON DELETE SET NULL,
+  converted_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_quotes_reseller ON quotes(reseller_id, created_at);
+
+-- One line of the offer.
+--
+-- Prices are copied here rather than read through to `plans` at display time,
+-- and that is the point: a quote is a price somebody was given. If list
+-- pricing moves next week, a quote in somebody's inbox must not silently move
+-- with it -- the same rule the recording notice follows, where what the
+-- parties were told is fixed at the time they were told it.
+CREATE TABLE IF NOT EXISTS quote_items (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  quote_id      INTEGER NOT NULL REFERENCES quotes(id) ON DELETE CASCADE,
+  kind          TEXT    NOT NULL DEFAULT 'seat',   -- seat|number|onetime|credit
+  -- Set for seat lines, so an accepted quote knows what to subscribe people
+  -- to. Null on anything that is not a subscription.
+  plan_id       INTEGER REFERENCES plans(id) ON DELETE SET NULL,
+  description   TEXT    NOT NULL,
+  quantity      REAL    NOT NULL DEFAULT 1,
+  unit_cents            REAL NOT NULL DEFAULT 0,
+  -- What the platform charges the reseller for the same line. Never leaves
+  -- the internal view.
+  wholesale_unit_cents  REAL NOT NULL DEFAULT 0,
+  -- Monthly, or a one-off. Mixing the two into a single total is how a
+  -- $450 install fee turns into $450 a month.
+  recurring     INTEGER NOT NULL DEFAULT 1,
+  sort_order    INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_quote_items ON quote_items(quote_id, sort_order);
+
 -- --------------------------------------------------------------- audit log
 CREATE TABLE IF NOT EXISTS audit_log (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
