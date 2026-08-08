@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
@@ -7,8 +9,25 @@ import { requireCustomerAdmin } from './extensions.js';
 import {
   FAX_MODES, KINDS, allocateNumbers, createBulk, gapsFor, listResources,
 } from '../services/resources.js';
+import {
+  listMessages, mimeFor, queueOutbound, refreshMessage, resolveFax,
+} from '../services/fax-store.js';
+import { mediaToken, verifyMediaToken } from '../lib/media-token.js';
 
 export const router = Router();
+
+/**
+ * The fax image, mounted *outside* the session check.
+ *
+ * Two callers need it and neither can present a session: a browser opening it
+ * in a new tab, and -- for a real carrier -- Telnyx, which fetches the
+ * document itself over the public internet rather than accepting an upload.
+ *
+ * So it is authorised by the same short-lived, single-object media token that
+ * serves recording audio and voicemail, with 'fax' as the kind. The kind is
+ * baked into the signing key, so a recording token cannot open a fax.
+ */
+export const documentRouter = Router();
 
 /**
  * Resources: what is on the account besides people.
@@ -256,4 +275,169 @@ function withGaps(id) {
   const line = db.prepare('SELECT * FROM fax_lines WHERE id = ?').get(id);
   const found = listResources(line.tenant_id).resources.find((r) => r.ref === `fax:${line.id}`);
   return found ?? { ...line, gaps: gapsFor({ kind: line.mode === 'ata' ? 'fax_ata' : 'web_fax', ...line }) };
+}
+
+// ----------------------------------------------------------- fax messages ---
+//
+// "Did it go" is the only question anybody asks about a fax, and it cannot be
+// answered at the moment somebody presses send -- the carrier has to dial,
+// wait for the far machine and come back. So the log is where the answer
+// appears, and it holds both directions because the questions are the same.
+
+router.get(
+  '/fax-messages',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    res.json({
+      data: listMessages(tenant.id, {
+        direction: req.query.direction,
+        faxLineId: req.query.faxLineId,
+        limit: Number(req.query.limit) || 100,
+        offset: Number(req.query.offset) || 0,
+      }),
+    });
+  }),
+);
+
+const sendSchema = z.object({
+  fax_line_id: z.coerce.number(),
+  to: z.string().regex(/^\+?[\d\s().-]{7,20}$/, 'Enter a number to send to'),
+  // The document, base64. Faxes are small and this keeps the whole thing one
+  // request -- a multipart upload endpoint would be a second auth surface
+  // for one form.
+  document: z.string().min(1),
+  filename: z.string().max(200).optional(),
+});
+
+router.post(
+  '/fax-messages',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    const body = parse(sendSchema, req.body);
+
+    const raw = Buffer.from(body.document.replace(/^data:[^,]*,/, ''), 'base64');
+    if (!raw.length) throw new HttpError(422, 'The document is empty');
+    if (raw.length > 12 * 1024 * 1024) throw new HttpError(413, 'That document is too large to fax');
+    // Only what a fax machine can actually render. Anything else would be
+    // accepted here and rejected minutes later by the carrier, which is the
+    // worst place to find out.
+    const ext = (path.extname(body.filename ?? '') || '.pdf').toLowerCase();
+    if (!['.pdf', '.tif', '.tiff'].includes(ext)) {
+      throw new HttpError(422, 'A fax has to be a PDF or a TIFF');
+    }
+
+    const relative = path.posix.join(
+      `tenant-${tenant.id}`,
+      'outbound',
+      `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}_${Math.random().toString(36).slice(2, 8)}${ext}`,
+    );
+    const full = resolveFax(relative);
+    if (!full) throw new HttpError(500, 'Could not place the document in the fax store');
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, raw);
+
+    const to = body.to.replace(/[^\d+]/g, '');
+    const msg = await queueOutbound({
+      tenantId: tenant.id,
+      faxLineId: body.fax_line_id,
+      to,
+      relativePath: relative,
+      sentBy: req.user.email,
+    });
+
+    audit(req, {
+      action: 'fax.sent',
+      entity: 'fax_message',
+      entityId: msg.id,
+      tenantId: tenant.id,
+      detail: { to, from: msg.from_number, pages: msg.pages, provider: msg.provider },
+    });
+    res.status(201).json({ data: msg });
+  }),
+);
+
+/** Asks the carrier where one fax got to. A sweep does the same on a timer. */
+router.post(
+  '/fax-messages/:id/refresh',
+  wrap(async (req, res) => {
+    const msg = loadMessage(req);
+    res.json({ data: await refreshMessage(msg.id) });
+  }),
+);
+
+/**
+ * The image itself.
+ *
+ * Also the URL a carrier fetches an outbound document from, which is why it
+ * accepts a signed token as well as a session -- Telnyx has no login here.
+ * The token is bound to one message and is short-lived, exactly like a
+ * recording playback token.
+ */
+/**
+ * Mints a token for one fax image.
+ *
+ * The permission check happens here, against a real session; what ends up in
+ * the URL is a short-lived key to exactly one document. The audit entry goes
+ * here rather than on the byte-serving route, so a carrier retrying a fetch
+ * does not fill the log.
+ */
+router.post(
+  '/fax-messages/:id/document-token',
+  wrap(async (req, res) => {
+    const msg = loadMessage(req);
+    audit(req, {
+      action: 'fax.opened',
+      entity: 'fax_message',
+      entityId: msg.id,
+      tenantId: msg.tenant_id,
+      detail: { direction: msg.direction, from: msg.from_number, to: msg.to_number },
+    });
+    res.json({ data: { token: mediaToken('fax', msg.id, req.user.id), expires_in: 120 } });
+  }),
+);
+
+documentRouter.get(
+  '/fax-messages/:id/document',
+  wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const claims = verifyMediaToken('fax', req.query.token, id);
+    if (!claims) throw new HttpError(401, 'That link is invalid or has expired');
+
+    const msg = db.prepare('SELECT * FROM fax_messages WHERE id = ?').get(id);
+    if (!msg) throw new HttpError(404, 'Fax not found');
+    // No req.scope out here, so tenancy is checked against the user the token
+    // names -- and re-checked now, so revoking access takes effect inside the
+    // token's lifetime rather than two minutes later.
+    const viewer = db.prepare('SELECT * FROM users WHERE id = ?').get(claims.userId);
+    if (!viewer || viewer.status !== 'active') throw new HttpError(401, 'Session is no longer valid');
+    if (!withinTenancy(viewer, msg.tenant_id)) throw new HttpError(404, 'Fax not found');
+
+    const full = resolveFax(msg.path);
+    if (!full || !fs.existsSync(full)) throw new HttpError(410, 'The document is no longer on disk');
+
+    res.setHeader('content-type', mimeFor(msg.path));
+    res.setHeader('cache-control', 'private, no-store');
+    res.setHeader(
+      'content-disposition',
+      `inline; filename="fax-${msg.id}${path.extname(msg.path) || '.tif'}"`,
+    );
+    fs.createReadStream(full).pipe(res);
+  }),
+);
+
+const withinTenancy = (user, tenantId) => {
+  if (user.role === 'super_admin') return true;
+  if (user.role === 'reseller_admin') {
+    const t = db.prepare('SELECT reseller_id FROM tenants WHERE id = ?').get(tenantId);
+    return t?.reseller_id === user.reseller_id;
+  }
+  return user.tenant_id === tenantId;
+};
+
+function loadMessage(req) {
+  const msg = db.prepare('SELECT * FROM fax_messages WHERE id = ?').get(Number(req.params.id));
+  if (!msg) throw new HttpError(404, 'Fax not found');
+  req.scope.assertTenant(msg.tenant_id);
+  return msg;
 }

@@ -4,7 +4,7 @@ import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenantParam } from '../lib/tenant';
 import { del, patch, post, useAction } from '../lib/hooks';
-import { phone } from '../lib/format';
+import { dateTime, phone } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, EmptyState, ErrorNote, Field, Input,
@@ -227,6 +227,8 @@ export function Resources() {
           <DataTable columns={columns} rows={rows} rowKey={(r) => r.ref} />
         )}
       </Card>
+
+      <FaxLog params={params} canEdit={canEdit} lines={rows.filter((r) => r.kind === 'web_fax' || r.kind === 'fax_ata')} />
 
       {creating && <BulkModal onClose={() => setCreating(false)} invalidate={key} params={params} />}
       {editing && <FaxModal line={editing} onClose={() => setEditing(null)} invalidate={key} params={params} />}
@@ -482,5 +484,285 @@ function FaxModal({
         )}
       </div>
     </Modal>
+  );
+}
+
+type FaxMessage = {
+  id: number;
+  direction: 'inbound' | 'outbound';
+  from_number: string;
+  to_number: string;
+  pages: number;
+  status: 'queued' | 'sending' | 'delivered' | 'received' | 'failed';
+  error: string;
+  sent_by: string;
+  line_name: string | null;
+  delivery_status: string;
+  delivery_error: string;
+  has_document: boolean;
+  created_at: string;
+  completed_at: string | null;
+};
+
+const STATUS_TONE: Record<string, any> = {
+  delivered: 'good',
+  received: 'good',
+  failed: 'critical',
+  queued: 'info',
+  sending: 'info',
+};
+
+/**
+ * Every fax in and out.
+ *
+ * "Did it go" is the only question anybody asks about a fax, and it cannot be
+ * answered when send is pressed — the carrier has to dial, wait for the far
+ * machine and come back. So this polls while anything is in flight, and stops
+ * once nothing is.
+ */
+function FaxLog({ params, canEdit, lines }: { params: any; canEdit: boolean; lines: Resource[] }) {
+  const [sending, setSending] = useState(false);
+  const [direction, setDirection] = useState('');
+
+  const query = { ...params, ...(direction ? { direction } : {}) };
+  const key = ['fax-messages', query];
+  const { data } = useQuery({
+    queryKey: key,
+    queryFn: () => api<{ messages: FaxMessage[]; total: number; in_flight: number }>(
+      `/resources/fax-messages${qs(query as any)}`,
+    ),
+    // Only while something is actually moving. Polling a log that cannot
+    // change is a request every few seconds for no reason.
+    refetchInterval: (q) => ((q.state.data as any)?.in_flight ? 5000 : false),
+  });
+
+  const messages = data?.messages ?? [];
+
+  return (
+    <>
+      <Card className="mt-6">
+        <CardHeader
+          title="Fax activity"
+          subtitle={
+            data?.in_flight
+              ? `${data.in_flight} still in flight — this updates on its own`
+              : `${data?.total ?? 0} in and out`
+          }
+          action={
+            <div className="flex gap-2">
+              <Select value={direction} onChange={(e) => setDirection(e.target.value)} className="w-40">
+                <option value="">Both ways</option>
+                <option value="inbound">Received</option>
+                <option value="outbound">Sent</option>
+              </Select>
+              {canEdit && (
+                <Button variant="primary" onClick={() => setSending(true)} disabled={!lines.length}>
+                  Send a fax
+                </Button>
+              )}
+            </div>
+          }
+        />
+        {messages.length === 0 ? (
+          <EmptyState
+            title="No faxes yet"
+            hint={
+              lines.length
+                ? 'Received faxes appear here, and so does anything sent from the portal.'
+                : 'Create a fax line first — there is nothing to send from yet.'
+            }
+          />
+        ) : (
+          <DataTable
+            rows={messages}
+            rowKey={(m) => m.id}
+            dense
+            columns={[
+              {
+                key: 'dir',
+                header: '',
+                render: (m: FaxMessage) => (
+                  <Badge tone="neutral">{m.direction === 'inbound' ? 'in' : 'out'}</Badge>
+                ),
+              },
+              {
+                key: 'party',
+                header: 'From / to',
+                render: (m: FaxMessage) => (
+                  <div className="tnum text-sm">
+                    <p className="text-slate-800 dark:text-neutral-200">
+                      {phone(m.direction === 'inbound' ? m.from_number : m.to_number)}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-neutral-400">{m.line_name ?? ''}</p>
+                  </div>
+                ),
+              },
+              { key: 'pages', header: 'Pages', align: 'right', render: (m: FaxMessage) => <span className="tnum">{m.pages || '—'}</span> },
+              {
+                key: 'status',
+                header: 'Result',
+                render: (m: FaxMessage) => (
+                  <div>
+                    <Badge tone={STATUS_TONE[m.status] ?? 'neutral'}>{m.status}</Badge>
+                    {m.error && (
+                      <p className="mt-0.5 max-w-[18rem] text-xs text-red-600 dark:text-red-400">{m.error}</p>
+                    )}
+                    {/* A fax can arrive perfectly and still not reach the
+                        person waiting for it. Different failure, different fix. */}
+                    {m.delivery_status === 'skipped' && (
+                      <p className="mt-0.5 text-xs text-amber-600 dark:text-amber-400" title={m.delivery_error}>
+                        not emailed
+                      </p>
+                    )}
+                  </div>
+                ),
+              },
+              {
+                key: 'when',
+                header: 'When',
+                render: (m: FaxMessage) => (
+                  <span className="text-xs text-slate-500 dark:text-neutral-400">
+                    {dateTime(m.created_at)}
+                    {m.sent_by ? ` · ${m.sent_by}` : ''}
+                  </span>
+                ),
+              },
+              {
+                key: 'doc',
+                header: '',
+                align: 'right',
+                render: (m: FaxMessage) =>
+                  m.has_document ? <OpenDocument id={m.id} /> : null,
+              },
+            ]}
+          />
+        )}
+      </Card>
+
+      {sending && <SendFaxModal lines={lines} params={params} invalidate={key} onClose={() => setSending(false)} />}
+    </>
+  );
+}
+
+/** Sending one. The document goes up base64 — faxes are small, and this keeps it one request. */
+function SendFaxModal({
+  lines,
+  params,
+  invalidate,
+  onClose,
+}: {
+  lines: Resource[];
+  params: any;
+  invalidate: any[];
+  onClose: () => void;
+}) {
+  const sendable = lines.filter((l) => l.did_e164);
+  const [form, setForm] = useState({ fax_line_id: sendable[0]?.id ?? 0, to: '' });
+  const [file, setFile] = useState<{ name: string; data: string; size: number } | null>(null);
+
+  const send = useAction({
+    request: () =>
+      post(`/resources/fax-messages${qs(params)}`, {
+        ...form,
+        document: file?.data,
+        filename: file?.name,
+      }),
+    invalidate: [invalidate, ['fax-messages']],
+    success: 'Queued — the carrier is dialling. The log updates when it settles.',
+    onDone: onClose,
+  });
+
+  const pick = async (f: File | undefined) => {
+    if (!f) return setFile(null);
+    const buf = await f.arrayBuffer();
+    let binary = '';
+    const bytes = new Uint8Array(buf);
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    setFile({ name: f.name, data: btoa(binary), size: f.size });
+  };
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Send a fax"
+      description="A PDF or TIFF, to a fax number"
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant="primary"
+            disabled={send.isPending || !file || !form.to || !form.fax_line_id}
+            onClick={() => send.mutate(undefined)}
+          >
+            {send.isPending ? 'Sending...' : 'Send'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={send.error} />
+
+        {sendable.length === 0 ? (
+          <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
+            {/* Carriers reject a fax with no valid sending number, and the FCC
+                requires the sender's number on the page. */}
+            No fax line has a number yet, so there is nothing to send from. Point a number at one first.
+          </p>
+        ) : (
+          <>
+            <Field label="Send from">
+              <Select
+                value={form.fax_line_id}
+                onChange={(e) => setForm((f) => ({ ...f, fax_line_id: Number(e.target.value) }))}
+              >
+                {sendable.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name} — {phone(l.did_e164!)}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+
+            <Field label="To" hint="A fax number, not a person's mobile">
+              <Input
+                value={form.to}
+                onChange={(e) => setForm((f) => ({ ...f, to: e.target.value }))}
+                placeholder="+1 212 555 0100"
+              />
+            </Field>
+
+            <Field label="Document" hint="PDF or TIFF. Anything else is refused here rather than minutes later by the carrier.">
+              <Input type="file" accept=".pdf,.tif,.tiff" onChange={(e: any) => pick(e.target.files?.[0])} />
+            </Field>
+            {file && (
+              <p className="text-xs text-slate-500 dark:text-neutral-400">
+                {file.name} · {Math.ceil(file.size / 1024)} KB
+              </p>
+            )}
+          </>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * Opens a fax image in a new tab.
+ *
+ * A tab cannot carry an Authorization header, so a short-lived token is
+ * minted against the real session first and travels in the URL instead —
+ * the same shape recordings use for audio.
+ */
+function OpenDocument({ id }: { id: number }) {
+  const open = useAction({
+    request: () => post(`/resources/fax-messages/${id}/document-token`),
+    onDone: (d: any) =>
+      window.open(`/api/resources/fax-messages/${id}/document?token=${encodeURIComponent(d.token)}`, '_blank'),
+  });
+  return (
+    <Button size="sm" variant="ghost" disabled={open.isPending} onClick={() => open.mutate(undefined)}>
+      {open.isPending ? 'Opening...' : 'Open'}
+    </Button>
   );
 }

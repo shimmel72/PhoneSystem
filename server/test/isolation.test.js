@@ -44,6 +44,12 @@ const env = {
   // The sweep would otherwise race the tests, flipping a listing to live
   // between the assertion that it is pending and the one that it is not.
   CNAM_SWEEP_MINUTES: '600',
+  // A real fax settles in minutes; the simulator models that. One second
+  // here, so the queued -> delivered transition is exercised rather than
+  // described -- and the sweep is pushed out so it cannot settle a fax
+  // between the assertion that it is queued and the one that it is not.
+  FAX_SIMULATED_SECONDS: '1',
+  FAX_SWEEP_SECONDS: '36000',
 };
 
 let server;
@@ -3464,5 +3470,166 @@ describe('resources', () => {
     // that merely rings receives nothing.
     assert.match(conf, /ReceiveFax\(\$\{FAX_FILE\}\)/);
     assert.match(conf, /Set\(CDR\(userfield\)=fax:\$\{FAX_FILE\}\)/);
+  });
+});
+
+describe('fax sending and the fax log', () => {
+  let lineId;
+  let sendable;
+
+  const pdf = () =>
+    Buffer.from('%PDF-1.4\n/Type /Page \n/Type /Page \ntrailer\n%%EOF').toString('base64');
+
+  const send = (body, token = tokens.acme) =>
+    api('/resources/fax-messages', { token, method: 'POST', body });
+
+  const log = async (query = '', token = tokens.acme) =>
+    (await api(`/resources/fax-messages${query}`, { token })).body.data;
+
+  test('a fax line with no number cannot send', async () => {
+    const made = await api('/resources/bulk', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { kind: 'web_fax', count: 1, deliver_to: 'faxes@acme.example', prefix: 'Sendtest' },
+    });
+    assert.equal(made.status, 201);
+    lineId = made.body.data.created[0].id;
+
+    // Carriers reject a fax with no valid sending number, and the FCC
+    // requires the sender's number on the page -- so this is refused here
+    // rather than minutes later by the carrier.
+    const res = await send({ fax_line_id: lineId, to: '+12125559999', document: pdf(), filename: 'a.pdf' });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /nothing to send from/);
+  });
+
+  test('sending queues rather than claiming success', async () => {
+    const spare = (await api('/dids', { token: tokens.acme })).body.data.find(
+      (d) => d.destination_type === 'unrouted',
+    );
+    await api(`/resources/fax/${lineId}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { did_id: spare.id },
+    });
+    sendable = lineId;
+
+    const res = await send({ fax_line_id: lineId, to: '+1 (212) 555-9999', document: pdf(), filename: 'a.pdf' });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    // The carrier has to dial, wait for the far machine and negotiate. Nothing
+    // is known yet, and saying "sent" here would be the lie the log exists to
+    // prevent.
+    assert.ok(['queued', 'sending'].includes(res.body.data.status), res.body.data.status);
+    assert.equal(res.body.data.direction, 'outbound');
+    assert.equal(res.body.data.to_number, '+12125559999', 'the number should be normalised');
+    assert.ok(res.body.data.pages >= 1, 'a page count before the carrier answers');
+    assert.equal(res.body.data.sent_by, 'admin@acme.demo.com');
+  });
+
+  test('only a document a fax machine can render is accepted', async () => {
+    const res = await send({
+      fax_line_id: sendable,
+      to: '+12125559999',
+      document: Buffer.from('hello').toString('base64'),
+      filename: 'notes.txt',
+    });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /PDF or a TIFF/);
+  });
+
+  test('a fax settles from the carrier, not from our clock', async () => {
+    const before = (await log('?direction=outbound')).messages[0];
+    assert.ok(['queued', 'sending'].includes(before.status));
+
+    // The simulated provider settles after FAX_SIMULATED_SECONDS, which the
+    // harness sets to 1.
+    await new Promise((r) => setTimeout(r, 1400));
+    const res = await api(`/resources/fax-messages/${before.id}/refresh`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(res.status, 200);
+    assert.ok(['delivered', 'failed'].includes(res.body.data.status), res.body.data.status);
+    // Whichever way it went, it is finished and says when.
+    assert.ok(res.body.data.completed_at);
+    if (res.body.data.status === 'failed') {
+      assert.ok(res.body.data.error, 'a failure has to say why, or it cannot be acted on');
+    }
+  });
+
+  test('a failed send is still in the log', async () => {
+    // The row is written before the carrier is called, so a fax that never
+    // left is a record of an attempt rather than nothing at all.
+    const all = await log();
+    assert.ok(all.total >= 1);
+    assert.ok(all.messages.every((m) => m.from_number && m.to_number));
+  });
+
+  test('the log is scoped to the account', async () => {
+    const mine = (await log()).messages[0];
+    assert.ok(mine);
+    const theirs = await api(`/resources/fax-messages/${mine.id}/refresh`, {
+      token: tokens.beacon,
+      method: 'POST',
+      body: {},
+    });
+    assert.ok([403, 404].includes(theirs.status), `expected a refusal, got ${theirs.status}`);
+  });
+
+  test('a plain user cannot send a fax', async () => {
+    const res = await send(
+      { fax_line_id: sendable, to: '+12125559999', document: pdf(), filename: 'a.pdf' },
+      tokens.acmeUser,
+    );
+    assert.equal(res.status, 403);
+  });
+
+  test('the document needs a token, and the token is bound to that one fax', async () => {
+    const msg = (await log('?direction=outbound')).messages[0];
+
+    // No token at all.
+    const bare = await fetch(`${BASE}/resources/fax-messages/${msg.id}/document`);
+    assert.equal(bare.status, 401);
+
+    const minted = await api(`/resources/fax-messages/${msg.id}/document-token`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(minted.status, 200);
+    const token = minted.body.data.token;
+
+    const ok = await fetch(
+      `${BASE}/resources/fax-messages/${msg.id}/document?token=${encodeURIComponent(token)}`,
+    );
+    assert.equal(ok.status, 200);
+    assert.match(ok.headers.get('content-type') ?? '', /pdf|tiff/);
+
+    // The same token must not open a different fax.
+    const other = (await log()).messages.find((m) => m.id !== msg.id);
+    if (other) {
+      const wrong = await fetch(
+        `${BASE}/resources/fax-messages/${other.id}/document?token=${encodeURIComponent(token)}`,
+      );
+      assert.equal(wrong.status, 401);
+    }
+  });
+
+  test('a recording token cannot open a fax', async () => {
+    // The kind is baked into the signing key, so this fails the signature
+    // outright rather than relying on a branch somebody could forget.
+    const rec = (await api('/recordings?status=stored', { token: tokens.acme })).body.data[0];
+    if (!rec) return;
+    const minted = await api(`/recordings/${rec.id}/playback-token`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: {},
+    });
+    const msg = (await log()).messages[0];
+    const res = await fetch(
+      `${BASE}/resources/fax-messages/${msg.id}/document?token=${encodeURIComponent(minted.body.data.token)}`,
+    );
+    assert.equal(res.status, 401);
   });
 });

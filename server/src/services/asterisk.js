@@ -9,6 +9,7 @@ import {
 } from './recording.js';
 import { decide, resolveExtension, record, recordSimulated } from './recording-store.js';
 import { presentableNumbers, presentedBy } from './caller-id.js';
+import { faxRoot, recordInbound } from './fax-store.js';
 
 /**
  * Asterisk integration.
@@ -405,6 +406,7 @@ class AmiDriver {
       );
 
     this.#indexRecording(e, { tenantId, cdrId: Number(info.lastInsertRowid), direction, billsec });
+    this.#indexFax(e, { tenantId });
   }
 
   /**
@@ -486,6 +488,47 @@ class AmiDriver {
         // to retention and to the people entitled to it, so this is loud.
         console.error(`[asterisk] could not index recording ${relative}: ${err.message}`);
       }
+    }
+  }
+
+  /**
+   * Files a fax the switch received.
+   *
+   * The dialplan puts `fax:<absolute path>` on the CDR user field when
+   * ReceiveFax runs, the same way a recording carries `rec:`. Absolute
+   * because the dialplan builds it that way; stored relative, so the tree can
+   * move without rewriting every row.
+   */
+  #indexFax(e, { tenantId }) {
+    const token = String(e.UserField || '')
+      .split(',')
+      .map((t) => t.trim())
+      .find((t) => t.startsWith('fax:'));
+    if (!token) return;
+
+    const absolute = token.slice(4).trim();
+    if (!absolute) return;
+    const relative = path.relative(faxRoot(), absolute);
+
+    try {
+      const line = db
+        .prepare(
+          `SELECT f.id FROM fax_lines f JOIN dids d ON d.id = f.did_id
+            WHERE f.tenant_id = ? AND d.e164 = ?`,
+        )
+        .get(tenantId, e.Destination || '');
+      recordInbound({
+        tenantId,
+        relativePath: relative,
+        from: e.Source || '',
+        to: e.Destination || '',
+        faxLineId: line?.id ?? null,
+        receivedAt: e.StartTime || new Date().toISOString(),
+      });
+    } catch (err) {
+      // A fax on disk that nothing has indexed is a fax nobody can find, so
+      // this is loud rather than swallowed.
+      console.error(`[fax] could not index ${absolute}: ${err.message}`);
     }
   }
 
@@ -1207,10 +1250,6 @@ function didFax(tenant, did) {
     ' same => n,ReceiveFax(${FAX_FILE})',
   ].join('\n');
 }
-
-/** Where received faxes land. Beside the recordings tree, not inside it. */
-const faxRoot = () =>
-  path.resolve(process.env.FAX_DIR || path.join(storageRoot(), '..', 'fax'));
 
 /**
  * Retrieval. *97 checks your own mailbox from your own handset; *98 asks

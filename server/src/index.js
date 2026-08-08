@@ -13,6 +13,7 @@ import { asterisk } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
 import { sweepExpired as sweepVoicemail } from './services/voicemail.js';
 import { sweepPending as sweepCnam } from './services/cnam-store.js';
+import { sweepInFlight as sweepFaxes, sweepDeliveries } from './services/fax-store.js';
 
 import { router as authRoutes } from './routes/auth.js';
 import { router as dashboardRoutes } from './routes/dashboard.js';
@@ -27,7 +28,7 @@ import { router as cdrRoutes } from './routes/cdrs.js';
 import { router as billingRoutes } from './routes/billing.js';
 import { router as e911Routes } from './routes/e911.js';
 import { router as callerIdRoutes } from './routes/caller-id.js';
-import { router as resourceRoutes } from './routes/resources.js';
+import { router as resourceRoutes, documentRouter as faxDocumentRouter } from './routes/resources.js';
 import { router as portingRoutes } from './routes/porting.js';
 import { router as deviceRoutes } from './routes/devices.js';
 import { router as recordingRoutes, audioRouter as recordingAudioRouter } from './routes/recordings.js';
@@ -109,6 +110,9 @@ app.use('/api/auth', authRoutes);
 // router to the secured one below.
 app.use('/api/recordings', recordingAudioRouter);
 app.use('/api/voicemail', voicemailAudioRouter);
+// Fax images, likewise token-authorised: a browser tab and a carrier fetching
+// an outbound document both arrive without a session.
+app.use('/api/resources', faxDocumentRouter);
 
 // Everything below requires a session and carries a tenancy scope.
 const secured = express.Router();
@@ -229,6 +233,28 @@ function runRetentionSweep() {
  *
  * Quiet when nothing is pending, which on most accounts is every run.
  */
+/**
+ * Faxes still in flight.
+ *
+ * Nobody sits watching the screen for the two minutes a fax takes, and a log
+ * that only updates when somebody looks at it is a log that is wrong exactly
+ * when it matters.
+ */
+async function runFaxSweep() {
+  try {
+    const result = await sweepFaxes();
+    if (result.delivered || result.failed) {
+      console.log(`[fax] ${result.delivered} delivered, ${result.failed} failed, of ${result.checked} in flight`);
+    }
+    // Inbound faxes waiting to be emailed. The portal ships no mailer, so
+    // this marks them skipped with the reason rather than leaving them
+    // pending forever -- see settleDelivery() in services/fax-store.js.
+    sweepDeliveries();
+  } catch (err) {
+    console.error('[fax] sweep failed:', err.message);
+  }
+}
+
 async function runCnamSweep() {
   try {
     const result = await sweepCnam();
@@ -259,6 +285,7 @@ const server = app.listen(PORT, () => {
   asterisk(); // start the PBX driver (and the demo call simulator)
   runRetentionSweep();
   runCnamSweep();
+  runFaxSweep();
 });
 
 const retentionTimer = setInterval(runRetentionSweep, RETENTION_INTERVAL_MS);
@@ -271,10 +298,19 @@ const CNAM_INTERVAL_MS = Number(process.env.CNAM_SWEEP_MINUTES || 15) * 60_000;
 const cnamTimer = setInterval(runCnamSweep, CNAM_INTERVAL_MS);
 cnamTimer.unref?.();
 
+// Much faster than the others: a fax settles in minutes, not days, and
+// somebody is usually watching this one happen. The sweep is the only thing
+// that asks the carrier, so the screen cannot show a fax as delivered any
+// sooner than this — at 30s a send that already landed still read as queued.
+const FAX_INTERVAL_MS = Number(process.env.FAX_SWEEP_SECONDS || 10) * 1000;
+const faxTimer = setInterval(runFaxSweep, FAX_INTERVAL_MS);
+faxTimer.unref?.();
+
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     clearInterval(retentionTimer);
     clearInterval(cnamTimer);
+    clearInterval(faxTimer);
     server.close(() => {
       db.close();
       process.exit(0);

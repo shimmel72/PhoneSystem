@@ -907,6 +907,56 @@ CREATE TABLE IF NOT EXISTS fax_lines (
 );
 CREATE INDEX IF NOT EXISTS idx_fax_tenant ON fax_lines(tenant_id);
 
+-- ------------------------------------------------------------ fax messages
+--
+-- One row per fax in either direction. The log is the point: a fax is a
+-- delivery somebody is waiting on, and "did it go" is the only question
+-- anybody asks about one. Without a record the answer is a shrug.
+--
+-- Both directions live in one table because the questions are the same --
+-- when, to whom, how many pages, did it arrive -- and splitting them would
+-- mean two screens to answer one question.
+CREATE TABLE IF NOT EXISTS fax_messages (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  fax_line_id   INTEGER REFERENCES fax_lines(id) ON DELETE SET NULL,
+  direction     TEXT    NOT NULL,               -- inbound | outbound
+  from_number   TEXT    NOT NULL DEFAULT '',
+  to_number     TEXT    NOT NULL DEFAULT '',
+  pages         INTEGER NOT NULL DEFAULT 0,
+  -- queued    -- accepted here, not yet handed to the carrier
+  -- sending   -- the carrier has it and is dialling
+  -- delivered -- the far machine confirmed receipt
+  -- received  -- an inbound fax that arrived
+  -- failed    -- it will not be retried; `error` says why
+  --
+  -- Deliberately not collapsed into a boolean. A fax that is still dialling
+  -- and a fax that failed look identical to anyone who only stored "sent",
+  -- and the difference is whether to send it again.
+  status        TEXT    NOT NULL DEFAULT 'queued',
+  error         TEXT    NOT NULL DEFAULT '',
+  -- The image, relative to the fax root. Inbound is what the switch received;
+  -- outbound is what was submitted, kept so it can be resent without asking
+  -- somebody to find the original again.
+  path          TEXT    NOT NULL DEFAULT '',
+  bytes         INTEGER NOT NULL DEFAULT 0,
+  provider      TEXT    NOT NULL DEFAULT '',
+  provider_id   TEXT    NOT NULL DEFAULT '',
+  -- Who pressed send. Empty for an inbound fax, where nobody here did.
+  sent_by       TEXT    NOT NULL DEFAULT '',
+  -- Where an inbound fax was emailed, and whether that happened. Separate
+  -- from `status`: a fax can arrive perfectly and still not reach the person
+  -- waiting for it, and those are different failures with different fixes.
+  delivered_to  TEXT    NOT NULL DEFAULT '',
+  delivery_status TEXT  NOT NULL DEFAULT '',    -- '' | pending | sent | skipped | failed
+  delivery_error  TEXT  NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  completed_at  TEXT,
+  UNIQUE (tenant_id, path)
+);
+CREATE INDEX IF NOT EXISTS idx_faxmsg_tenant ON fax_messages(tenant_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_faxmsg_line   ON fax_messages(fax_line_id);
+
 CREATE INDEX IF NOT EXISTS idx_rec_tenant_date ON recordings(tenant_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_rec_expires     ON recordings(expires_at);
 CREATE INDEX IF NOT EXISTS idx_rec_user        ON recordings(user_id);

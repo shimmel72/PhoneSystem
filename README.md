@@ -671,6 +671,61 @@ Two things the dialplan does differently for fax, neither cosmetic:
 
 `FAX_DIR` sets where received faxes land (default beside the recordings tree).
 
+#### Sending, and the fax log
+
+A fax line that can only receive is half a fax line, and a fax that was sent
+with no record of what happened to it is worse than not sending it — the whole
+reason anyone still faxes is that it comes back and says it arrived.
+
+**One log, both directions**, because the question asked of a fax is the same
+either way: did it go, to whom, how many pages, and can I see the thing that
+went. Received faxes are filed by the CDR indexer off `fax:<path>` on the user
+field, exactly as recordings are filed off `rec:<path>`; sent ones are filed
+by the send route. They land in one table and one list, filterable by
+direction and by line.
+
+**The row is written before the carrier is called.** A send that the carrier
+refuses outright — no connection configured, a rejected number, an API that is
+down — still leaves a row saying so. Writing the row after a successful submit
+would have made exactly the failures worth knowing about the ones that vanish.
+
+**Nothing but the provider moves a fax off `queued`.** The portal never
+decides from its own clock that a fax arrived; `sending`, `delivered` and
+`failed` all come from asking the carrier, and the failure text on the row is
+the carrier's reason, not a generic one. This is the same rule the E911 and
+CNAM screens follow: what is displayed is what the far end confirmed, never
+what was submitted.
+
+**A sweep asks, on a timer**, so the answer appears without anybody sitting on
+the screen — `FAX_SWEEP_SECONDS`, default 10. That default is the freshness of
+the log, not just its polling cost: the screen cannot show a fax as delivered
+any earlier than the next sweep, and at 30s a send that had already landed
+still read as queued long enough to look stuck. The list itself polls only
+while something is actually in flight, and stops when nothing is.
+
+**Telnyx fetches the document; it does not accept an upload.** Programmable
+Fax takes a `media_url` and pulls it over the public internet, so sending
+requires `PUBLIC_BASE_URL` to be a URL that reaches this portal from outside,
+and `TELNYX_FAX_CONNECTION_ID` to name the fax application that places the
+call. Neither is guessable, so a send is refused with the reason rather than
+queued against a URL nothing can fetch. `FAX_PROVIDER=simulated` (the default)
+settles its own sends after `FAX_SIMULATED_SECONDS`, with a minority failing,
+so the states are all reachable without a carrier.
+
+**The document URL is a signed, single-document token**, because a carrier has
+no session here. It is minted against a real session — that is where the
+permission check and the audit entry happen — and is short-lived and bound to
+one message; the HMAC key is derived per media kind, so a recording token
+cannot open a fax and a fax token cannot open a voicemail.
+
+**Inbound delivery to an address is honest about not happening.** A fax line
+with a delivery address marks each received fax `pending`, and the sweep turns
+that into `skipped` with the reason: the portal ships no mail transport
+(app_voicemail does its own emailing inside Asterisk, and nothing here has
+needed SMTP). The image is in the log either way. Wiring a real sender means
+replacing one function — what it must not do is show a green "delivered" for
+mail nothing ever sent.
+
 ### Call queues
 
 The most configurable thing on the system, and nearly every option is a trade
@@ -841,7 +896,7 @@ creates a dynamic emergency address and endpoint then deletes both, and
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do.
 
-183 tests run against the real HTTP surface with a throwaway database. They
+244 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -875,6 +930,12 @@ discarding what it receives, what is missing is reported per resource, a plain
 user cannot create any of them, a fax line is invisible across a tenant
 boundary and only accepts a number the account holds, and the dialplan keeps
 MixMonitor and voicemail away from a fax line),
+sending a fax (a line with no number cannot send, a send queues rather than
+claiming it arrived, only the carrier moves it off queued, a refused send is
+still in the log, nothing a fax machine cannot render is accepted, a plain
+user cannot send, the log stops at the account boundary, the document needs a
+token and the token opens exactly that one fax, and a recording token cannot
+open a fax),
 caller ID (a line may only present a number the account holds, a number the
 account has since lost stops being presented and says so rather than blocking
 the call, a plain user may set their own line and not a colleague's, a listing
@@ -922,6 +983,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Queues | `GET/POST/PATCH/DELETE /queues`, `/queues/options`, `/queues/:id/{stats,calls}`, `/queues/:id/members{,/:extensionId,/:extensionId/pause}` |
 | Emergency | `GET/PUT/DELETE /e911/:deviceId`, `GET /e911`, `GET /e911/coverage` |
 | Resources | `GET /resources`, `/resources/{options,next-numbers}`, `POST /resources/bulk`, `PATCH/DELETE /resources/fax/:id` |
+| Fax | `GET/POST /resources/fax-messages`, `POST /resources/fax-messages/:id/{refresh,document-token}`, `GET /resources/fax-messages/:id/document` (token, no session) |
 | Caller ID | `GET /caller-id`, `/caller-id/numbers`, `PUT /caller-id/default`, `PUT/DELETE /caller-id/numbers/:didId`, `POST /caller-id/numbers/:didId/{publish,refresh}` |
 | Porting | `GET/POST/PATCH /porting`, `/porting/{status,refresh,port-outs}`, `/porting/:id/{numbers,check-portability,loa,documents,submit,refresh,cancel}` |
 | Webhooks | `POST /webhooks/telnyx` (signature-verified, no session) |
