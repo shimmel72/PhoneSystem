@@ -4578,3 +4578,173 @@ describe('quotes', () => {
     assert.match(missing.body.error, /reseller_id is required/);
   });
 });
+
+/**
+ * Tax rates as a reviewable table, not a settled one.
+ *
+ * The dangerous property of fifty-one plausible percentages is that they read
+ * as a finished configuration. These tests are about the machinery that keeps
+ * a seeded estimate distinguishable from a checked rate.
+ */
+describe('tax rates', () => {
+  test('every seeded rate starts unverified, and says what it is', async () => {
+    const res = await api('/platform/tax-rates', { token: tokens.super });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.length, 51, '50 states and DC');
+    assert.equal(res.body.review.verified, 0, 'nothing ships pre-verified');
+    assert.ok(res.body.review.proxied > 0);
+    // A rate that cannot say what it measures cannot be reviewed.
+    assert.ok(res.body.data.every((r) => r.basis && r.note));
+  });
+
+  test('the states where telecom is not taxed like a coffee are corrected', async () => {
+    const rates = (await api('/platform/tax-rates', { token: tokens.super })).body.data;
+    const at = (s) => rates.find((r) => r.state === s);
+
+    // No sales tax, and telecom is still taxed -- so a 0% here would have put
+    // no tax at all on a quote into any of them.
+    for (const state of ['NH', 'MT', 'DE']) {
+      assert.ok(at(state).tax_pct > 0, `${state} taxes communications despite having no sales tax`);
+      assert.equal(at(state).basis, 'communications');
+    }
+    // Florida's CST is roughly double its sales tax.
+    assert.ok(at('FL').tax_pct > 10, 'Florida is taxed under the CST, not the 6% sales tax');
+    assert.match(at('FL').note, /Corrected/);
+  });
+
+  test('a reseller may read the rates and may not change them', async () => {
+    // They quote into these states and need to see what they are quoting.
+    assert.equal((await api('/platform/tax-rates', { token: tokens.northwind })).status, 200);
+    // Deciding how much tax to collect is not a reseller's to decide.
+    const res = await api('/platform/tax-rates/OH', {
+      token: tokens.northwind,
+      method: 'PUT',
+      body: { name: 'Ohio', tax_pct: 0, e911_cents: 0 },
+    });
+    assert.equal(res.status, 403);
+    // And a customer cannot even look.
+    assert.equal((await api('/platform/tax-rates', { token: tokens.acme })).status, 403);
+  });
+
+  test('editing a rate does not mark it verified', async () => {
+    // Correcting a typo is not the same act as checking against a source. A
+    // table that conflated them would mark itself reviewed by being used.
+    const edit = await api('/platform/tax-rates/OH', {
+      token: tokens.super,
+      method: 'PUT',
+      body: { name: 'Ohio', tax_pct: 7.25, e911_cents: 40, note: 'typo fix' },
+    });
+    assert.equal(edit.status, 200);
+    assert.equal(edit.body.data.tax_pct, 7.25);
+    assert.equal(edit.body.data.verified_at, null, 'an edit is not a verification');
+
+    const checked = await api('/platform/tax-rates/OH', {
+      token: tokens.super,
+      method: 'PUT',
+      body: { name: 'Ohio', tax_pct: 7.25, e911_cents: 40, note: 'checked', verified: true },
+    });
+    assert.ok(checked.body.data.verified_at);
+    assert.equal(checked.body.data.verified_by, 'super@platform.demo.com');
+  });
+
+  test('a changed rate reaches the next quote', async () => {
+    await api('/platform/tax-rates/OH', {
+      token: tokens.super,
+      method: 'PUT',
+      body: { name: 'Ohio', tax_pct: 10, e911_cents: 100 },
+    });
+    const plan = (await api('/quotes/options', { token: tokens.northwind })).body.data.plans[0];
+    const made = await api('/quotes', {
+      token: tokens.northwind,
+      method: 'POST',
+      body: {
+        prospect_name: 'After The Change Co',
+        billing_state: 'OH',
+        items: [{ kind: 'seat', plan_id: plan.id, quantity: 10 }],
+      },
+    });
+    const t = made.body.data.totals;
+    assert.equal(t.tax.tax_pct, 10);
+    assert.equal(t.tax.tax_cents, Math.round(t.monthly_cents * 0.1));
+    assert.equal(t.tax.e911_cents, 100 * 10);
+  });
+});
+
+/**
+ * The deployment, rather than the code.
+ *
+ * Every check here guards something that looks fine on a running server and
+ * is discovered at the worst possible moment.
+ */
+describe('production readiness', () => {
+  test('an unsafe production configuration is refused, and a laptop is not', async () => {
+    const { preflight } = await import('../src/lib/preflight.js');
+
+    const bad = preflight({
+      NODE_ENV: 'production',
+      DEMO_MODE: 'true',
+      JWT_SECRET: 'change-me-before-deploying',
+      CORS_ORIGIN: '*',
+    });
+    assert.equal(bad.production, true);
+    // The example signing secret is in the repository: anybody who has read
+    // it can mint a session for any account.
+    assert.ok(bad.unsafe.some((m) => /JWT_SECRET/.test(m)));
+    // One-click logins as the platform administrator.
+    assert.ok(bad.unsafe.some((m) => /DEMO_MODE/.test(m)));
+    assert.ok(bad.unsafe.some((m) => /CORS_ORIGIN/.test(m)));
+
+    const laptop = preflight({ NODE_ENV: 'development', DEMO_MODE: 'true', JWT_SECRET: 'x'.repeat(40) });
+    assert.equal(laptop.production, false);
+    assert.equal(laptop.unsafe.length, 0, 'the demo has to run with no configuration at all');
+  });
+
+  test('a live carrier with no key is unsafe, not merely incomplete', async () => {
+    const { preflight } = await import('../src/lib/preflight.js');
+    const res = preflight({
+      NODE_ENV: 'production',
+      DEMO_MODE: 'false',
+      JWT_SECRET: 'x'.repeat(40),
+      PORTING_PROVIDER: 'telnyx',
+    });
+    // Every call would fail -- which looks nothing like being simulated.
+    assert.ok(res.unsafe.some((m) => /TELNYX_API_KEY/.test(m)));
+  });
+
+  test('what is missing is reported by health, not left to be discovered', async () => {
+    const res = await fetch(`${BASE}/health`);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    // Three features depend on this and each fails differently without it.
+    assert.ok(['set', 'missing'].includes(body.providers.public_base_url));
+    assert.equal(typeof body.config.unsafe, 'number');
+    assert.equal(typeof body.config.incomplete, 'number');
+  });
+
+  test('every response carries the headers a browser needs', async () => {
+    const res = await fetch(`${BASE}/health`);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(res.headers.get('x-frame-options'), 'DENY');
+    // Full URLs would otherwise leak media and quote tokens into other
+    // people's logs through the Referer header.
+    assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(res.headers.get('x-powered-by'), null, 'do not advertise the stack');
+  });
+
+  test('sign-in is rate limited, per address', async () => {
+    const { resetThrottles } = await import('../src/middleware/throttle.js');
+    resetThrottles();
+
+    let limited = null;
+    for (let i = 0; i < 40 && !limited; i++) {
+      const res = await fetch(`${BASE}/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: `guess${i}@acme.demo.com`, password: 'wrong' }),
+      });
+      if (res.status === 429) limited = res;
+    }
+    assert.ok(limited, 'a password list should not be walkable at full speed');
+    assert.ok(Number(limited.headers.get('retry-after')) > 0, 'say when to come back');
+  });
+});

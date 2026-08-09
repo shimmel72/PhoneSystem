@@ -4,7 +4,7 @@ import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
-import { listRates, upsertRate } from '../services/tax.js';
+import { listRates, rateReview, upsertRate } from '../services/tax.js';
 import { rerateTenant } from '../services/rating.js';
 
 export const router = Router();
@@ -253,7 +253,7 @@ router.get(
     if (!req.scope.isSuper && !req.scope.isReseller) {
       throw new HttpError(403, 'Tax rates are for the platform and its resellers');
     }
-    res.json({ data: listRates() });
+    res.json({ data: listRates(), review: rateReview() });
   }),
 );
 
@@ -266,7 +266,11 @@ router.put(
         name: z.string().min(1).max(60),
         tax_pct: z.coerce.number().min(0).max(100),
         e911_cents: z.coerce.number().int().min(0).max(10000),
-        note: z.string().max(200).optional(),
+        note: z.string().max(400).optional(),
+        basis: z.enum(['communications', 'sales-tax proxy']).optional(),
+        // Ticking this is a person saying they checked it against a source.
+        // Never inferred from the fact that somebody edited the row.
+        verified: z.boolean().optional(),
       }),
       req.body,
     );
@@ -276,12 +280,19 @@ router.put(
       taxPct: body.tax_pct,
       e911Cents: body.e911_cents,
       note: body.note ?? '',
+      basis: body.basis,
+      verifiedBy: body.verified ? req.user.email : undefined,
     });
 
     audit(req, {
       action: 'tax_rate.updated',
       entity: 'tax_rate',
-      detail: { state: rate.state, tax_pct: rate.tax_pct, e911_cents: rate.e911_cents },
+      detail: {
+        state: rate.state,
+        tax_pct: rate.tax_pct,
+        e911_cents: rate.e911_cents,
+        verified: Boolean(body.verified),
+      },
     });
     res.json({ data: rate });
   }),

@@ -17,6 +17,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
       { to: '/resellers', label: 'Resellers', icon: 'building', roles: ['super_admin'] },
       { to: '/trunks', label: 'SIP trunks', icon: 'link', roles: ['super_admin', 'reseller_admin'] },
       { to: '/rates', label: 'Rate decks', icon: 'tag', roles: ['super_admin', 'reseller_admin'] },
+      { to: '/tax', label: 'Tax rates', icon: 'percent', roles: ['super_admin', 'reseller_admin'] },
     ],
   },
   {
@@ -79,6 +80,7 @@ const ICONS: Record<string, ReactNode> = {
   tag: <path d="M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82zM7 7h.01" />,
   list: <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />,
   quote: <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6M9 13h6M9 17h4" />,
+  percent: <path d="M19 5L5 19M6.5 9a2.5 2.5 0 100-5 2.5 2.5 0 000 5zM17.5 20a2.5 2.5 0 100-5 2.5 2.5 0 000 5z" />,
   device: <path d="M7 2h10a1 1 0 011 1v18a1 1 0 01-1 1H7a1 1 0 01-1-1V3a1 1 0 011-1zM11 18h2" />,
   voicemail: <path d="M6 15a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM18 15a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM6 15h12" />,
   mic: <path d="M12 2a3 3 0 013 3v6a3 3 0 01-6 0V5a3 3 0 013-3zM19 10v1a7 7 0 01-14 0v-1M12 18v4M8 22h8" />,

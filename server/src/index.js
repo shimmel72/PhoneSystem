@@ -9,6 +9,8 @@ import { db, migrate, isEmpty, DB_PATH } from './db/index.js';
 import { authenticate } from './middleware/auth.js';
 import { attachScope } from './middleware/scope.js';
 import { errorHandler, HttpError } from './lib/http.js';
+import { preflight, reportPreflight } from './lib/preflight.js';
+import { securityHeaders, throttle } from './middleware/throttle.js';
 import { asterisk } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
 import { sweepExpired as sweepVoicemail } from './services/voicemail.js';
@@ -48,8 +50,15 @@ if (isEmpty()) {
   console.log('[db] no users found -- run `npm run seed` to load demo data');
 }
 
+// Before anything is served. A misconfigured deployment should fail here,
+// where somebody is watching, rather than three weeks later.
+reportPreflight();
+
 const app = express();
 app.set('trust proxy', true);
+// Express advertises itself by default, which tells a scanner what to try.
+app.disable('x-powered-by');
+app.use(securityHeaders);
 app.use(cors({ origin: process.env.CORS_ORIGIN || true }));
 
 // Webhooks are mounted *before* express.json, and with express.raw, because
@@ -97,6 +106,9 @@ const providerHealth = () => {
       const driver = mailer();
       return { mode: driver.name, live: driver.configured };
     })(),
+    // Three features depend on this and each fails differently without it,
+    // so it is reported rather than left to be discovered.
+    public_base_url: process.env.PUBLIC_BASE_URL ? 'set' : 'missing',
   };
 };
 
@@ -108,11 +120,21 @@ app.get('/api/health', (_req, res) =>
     asterisk_driver: process.env.ASTERISK_DRIVER || 'mock',
     demo_mode: process.env.DEMO_MODE === 'true',
     providers: providerHealth(),
+    // What preflight found, minus the prose. `ok` above is about the process
+    // being up; this is about the deployment being finished, and they are
+    // different questions.
+    config: (() => {
+      const { unsafe, incomplete, production } = preflight();
+      return { production, unsafe: unsafe.length, incomplete: incomplete.length };
+    })(),
     uptime_seconds: Math.round(process.uptime()),
   }),
 );
 
-app.use('/api/auth', authRoutes);
+// Sign-in is the one authenticated route a stranger can reach, and the only
+// one where guessing is the whole attack. Counted per address rather than per
+// account, so one address cannot work through a list of accounts either.
+app.use('/api/auth', throttle({ name: 'auth', limit: 20, windowMs: 60_000 }), authRoutes);
 
 // Recording audio, before the session check. An <audio> element cannot send
 // an Authorization header, so this one path is authorised by a short-lived,
@@ -123,11 +145,18 @@ app.use('/api/recordings', recordingAudioRouter);
 app.use('/api/voicemail', voicemailAudioRouter);
 // Fax images, likewise token-authorised: a browser tab and a carrier fetching
 // an outbound document both arrive without a session.
+// Likewise: every other /api/resources path falls through to the secured
+// router, so the limit belongs on the document route rather than the prefix.
 app.use('/api/resources', faxDocumentRouter);
 // A prospect reading and answering a quote. They have no account here and
 // will not be made to create one to say yes; the link's randomness is the
 // credential. Every other /api/quotes path falls through to the secured
 // router below.
+// The limiter lives on the public routes themselves, inside the router --
+// mounting it on the /api/quotes prefix would count every authenticated
+// seller request as well, since those fall through this mount to the secured
+// router below. A limiter meant for anonymous strangers must not throttle the
+// person working their own pipeline.
 app.use('/api/quotes', quotePublicRouter);
 
 // Everything below requires a session and carries a tenancy scope.

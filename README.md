@@ -1091,6 +1091,32 @@ surcharges, varies well below state level, and depends on how the service is
 classified. Anyone billing at scale wires in a tax engine; this stops a quote
 being confidently wrong by omission.
 
+**The seeded table is mostly a sales-tax proxy, and that is the wrong basis
+for telecom in several states.** Five were corrected on the way in, because
+their error was structural rather than a matter of drift:
+
+| State | Was | Now | Why |
+|---|---|---|---|
+| FL | 7% | 13.2% | Communications Services Tax, not the 6% sales tax — state CST + gross receipts is ~7.44%, local CST adds up to ~7.6% |
+| NH | 0% | 7% | No sales tax, but a Communications Services Tax applies |
+| MT | 0% | 3.75% | No sales tax, but a telecommunications excise applies |
+| DE | 0% | 5% | No sales tax, but a public utility / gross receipts tax applies |
+| IL | 8.8% | 12% | Telecom excise is state plus municipal; Chicago is materially higher |
+
+All four of the original 0% entries were wrong for the same reason: no sales
+tax is not no telecom tax. The remaining 46 still carry
+`basis = 'sales-tax proxy'` and say so on screen.
+
+**Every rate ships unverified, and an edit does not verify it.** `verified_at`
+is only ever set by somebody explicitly saying they checked it against a
+source — correcting a typo is not the same act, and a table that treated them
+alike would mark itself reviewed by being used. The screen leads with
+"0 of 51 verified" for exactly that reason: fifty-one plausible percentages
+read as a finished configuration, and the count is what stops that.
+
+911 fees vary further below state level than the percentages do — Illinois is
+~$1.50 statewide and Chicago is ~$5.00 — so those rows carry their own note.
+
 **The terms that were signed reach the account.** Converting carries the
 billing state, the negotiated discount and the seat count onto the tenant, and
 `generateInvoice` applies the discount as a credit line and the state's rate as
@@ -1152,7 +1178,7 @@ creates a dynamic emergency address and endpoint then deletes both, and
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do.
 
-294 tests run against the real HTTP surface with a throwaway database. They
+304 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
 privilege escalation, extension ownership, per-user subscriptions (including
 that no minute ever reaches an invoice, and that wholesale cost never reaches
@@ -1247,6 +1273,14 @@ the first invoice -- which matches the quoted figure to the cent),
 quote notifications (a prospect accepting tells the reseller at their
 registered address, and a prospect is reminded before the quote lapses, once
 per stage),
+tax rates as a reviewable table (every seeded rate starts unverified and says
+what basis it is on, the states where telecom is not taxed like a coffee are
+corrected, a reseller may read the rates and not change them, editing one does
+not mark it verified, and a changed rate reaches the next quote),
+production readiness (an unsafe production configuration is refused while a
+laptop is not, a live carrier with no key is unsafe rather than merely
+incomplete, health reports what is missing, every response carries the headers
+a browser needs, and sign-in is rate limited per address),
 the shared numbering space, idempotent invoicing, double payment, and the
 generated Asterisk config.
 
@@ -1287,17 +1321,45 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Quotes | `GET/POST /quotes`, `/quotes/options`, `GET/PATCH/DELETE /quotes/:id`, `GET /quotes/:id/proposal`, `POST /quotes/:id/{status,email,link,convert}`, `POST /quotes/reminders/run` |
 | Quote link | `GET /quotes/public/:token`, `POST /quotes/public/:token/answer` (no session — the link is the credential) |
 | Carrier | `/platform/{trunks,rate-decks}` |
-| Tax | `GET /platform/tax-rates`, `PUT /platform/tax-rates/:state` (platform writes only) |
+| Tax | `GET /platform/tax-rates` (sellers read), `PUT /platform/tax-rates/:state` (platform writes) |
 | Switch | `/system/{status,channels,registrations,originate,reload,audit}`, `/system/config/{pjsip,dialplan,features}`, `POST /system/channels/:uniqueid/{hangup,record,record/stop}` |
 
 ---
 
 ## Production notes
 
-This is a working system, not a hardened deployment. Before putting it in front
-of real customers:
+**The server checks its own configuration at boot** (`lib/preflight.js`) and
+splits what it finds in two. *Unsafe* settings — the example `JWT_SECRET`,
+`DEMO_MODE=true` in production, `CORS_ORIGIN=*`, a live carrier driver with no
+API key — **refuse to start** when `NODE_ENV=production` or `DEMO_MODE=false`.
+*Incomplete* ones — no `PUBLIC_BASE_URL`, no mail transport, a simulated switch
+— warn loudly and carry on, because a half-configured feature should not take
+the phone system down with it. On a laptop everything is a warning: the demo
+has to run with no configuration at all, which is the whole reason those
+defaults exist. `GET /api/health` reports the same counts, so a deployment can
+be checked without reading the logs.
 
-- Set a real `JWT_SECRET` and `DEMO_MODE=false`.
+Unauthenticated routes are rate limited per address — sign-in (20/min), the
+prospect quote link (60/min) and fax document fetches (120/min). The limiter is
+**in-memory and counts per process**, so two instances behind a balancer allow
+twice what one does; that is a documented limit rather than an oversight, and
+it is stated in the source. It exists for the ordinary case — a looping client,
+a scanner, a slow password list — not to stop a determined attacker, who is
+already stopped by bcrypt and by 256-bit link tokens.
+
+Every response carries `X-Content-Type-Options`, `X-Frame-Options: DENY`,
+`Referrer-Policy: no-referrer` (full URLs would otherwise leak media and quote
+tokens through the `Referer` header), `Cross-Origin-Opener-Policy` and a
+`Permissions-Policy` that switches off everything unused. HSTS is sent only
+over HTTPS, so a dev server cannot pin a browser to a scheme it does not serve.
+`X-Powered-By` is off.
+
+Still to do before real customers:
+
+- Set a real `JWT_SECRET` and `DEMO_MODE=false` — preflight refuses to start
+  without them, but check it rather than discovering it on deploy.
+- **Verify the tax table.** It ships as 51 unverified estimates and the screen
+  says so; nothing there is tax advice.
 - Move SIP secrets out of plaintext — they are stored as-is so the portal can
   show them for device provisioning; use a KMS or per-tenant encryption.
 - Swap SQLite for Postgres if you expect more than a few hundred tenants. The

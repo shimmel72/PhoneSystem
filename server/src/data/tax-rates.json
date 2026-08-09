@@ -3,306 +3,408 @@
     "state": "AL",
     "name": "Alabama",
     "tax_pct": 6.5,
-    "e911_cents": 198
+    "e911_cents": 198,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "AK",
     "name": "Alaska",
     "tax_pct": 1.8,
-    "e911_cents": 200
+    "e911_cents": 200,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "AZ",
     "name": "Arizona",
     "tax_pct": 8.4,
-    "e911_cents": 20
+    "e911_cents": 20,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "AR",
     "name": "Arkansas",
     "tax_pct": 9.5,
-    "e911_cents": 130
+    "e911_cents": 130,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "CA",
     "name": "California",
     "tax_pct": 8.9,
-    "e911_cents": 30
+    "e911_cents": 30,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "CO",
     "name": "Colorado",
     "tax_pct": 7.8,
-    "e911_cents": 150
+    "e911_cents": 150,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "CT",
     "name": "Connecticut",
     "tax_pct": 6.4,
-    "e911_cents": 68
+    "e911_cents": 68,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "DE",
     "name": "Delaware",
-    "tax_pct": 0,
-    "e911_cents": 60
+    "tax_pct": 5.0,
+    "e911_cents": 60,
+    "basis": "communications",
+    "note": "Corrected from 0% \u2014 No sales tax, but a public utility / gross receipts tax applies to telecom."
   },
   {
     "state": "DC",
     "name": "District of Columbia",
     "tax_pct": 6,
-    "e911_cents": 76
+    "e911_cents": 76,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "FL",
     "name": "Florida",
-    "tax_pct": 7,
-    "e911_cents": 40
+    "tax_pct": 13.2,
+    "e911_cents": 40,
+    "basis": "communications",
+    "note": "Corrected from 7% \u2014 Communications Services Tax: state CST + gross receipts ~7.44%, plus local CST up to ~7.6%. Not the 6% sales tax."
   },
   {
     "state": "GA",
     "name": "Georgia",
     "tax_pct": 7.4,
-    "e911_cents": 100
+    "e911_cents": 100,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "HI",
     "name": "Hawaii",
     "tax_pct": 4.4,
-    "e911_cents": 66
+    "e911_cents": 66,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "ID",
     "name": "Idaho",
     "tax_pct": 6,
-    "e911_cents": 100
+    "e911_cents": 100,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "IL",
     "name": "Illinois",
-    "tax_pct": 8.8,
-    "e911_cents": 150
+    "tax_pct": 12.0,
+    "e911_cents": 150,
+    "basis": "communications",
+    "note": "Corrected from 8.8% \u2014 Telecom excise is state plus municipal; Chicago is materially higher than the state figure alone. Statewide figure. Chicago levies roughly $5.00 per line \u2014 set a local rate if you sell there."
   },
   {
     "state": "IN",
     "name": "Indiana",
     "tax_pct": 7,
-    "e911_cents": 100
+    "e911_cents": 100,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "IA",
     "name": "Iowa",
     "tax_pct": 7,
-    "e911_cents": 100
+    "e911_cents": 100,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "KS",
     "name": "Kansas",
     "tax_pct": 8.7,
-    "e911_cents": 82
+    "e911_cents": 82,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "KY",
     "name": "Kentucky",
     "tax_pct": 6,
-    "e911_cents": 70
+    "e911_cents": 70,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "LA",
     "name": "Louisiana",
     "tax_pct": 9.6,
-    "e911_cents": 85
+    "e911_cents": 85,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "ME",
     "name": "Maine",
     "tax_pct": 5.5,
-    "e911_cents": 45
+    "e911_cents": 45,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "MD",
     "name": "Maryland",
     "tax_pct": 6,
-    "e911_cents": 25
+    "e911_cents": 25,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "MA",
     "name": "Massachusetts",
     "tax_pct": 6.3,
-    "e911_cents": 75
+    "e911_cents": 75,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "MI",
     "name": "Michigan",
     "tax_pct": 6,
-    "e911_cents": 25
+    "e911_cents": 25,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "MN",
     "name": "Minnesota",
     "tax_pct": 7.5,
-    "e911_cents": 95
+    "e911_cents": 95,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "MS",
     "name": "Mississippi",
     "tax_pct": 7.1,
-    "e911_cents": 100
+    "e911_cents": 100,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "MO",
     "name": "Missouri",
     "tax_pct": 8.3,
-    "e911_cents": 100
+    "e911_cents": 100,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "MT",
     "name": "Montana",
-    "tax_pct": 0,
-    "e911_cents": 100
+    "tax_pct": 3.75,
+    "e911_cents": 100,
+    "basis": "communications",
+    "note": "Corrected from 0% \u2014 No sales tax, but a telecommunications excise applies."
   },
   {
     "state": "NE",
     "name": "Nebraska",
     "tax_pct": 6.9,
-    "e911_cents": 50
+    "e911_cents": 50,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "NV",
     "name": "Nevada",
     "tax_pct": 8.2,
-    "e911_cents": 25
+    "e911_cents": 25,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "NH",
     "name": "New Hampshire",
-    "tax_pct": 0,
-    "e911_cents": 75
+    "tax_pct": 7.0,
+    "e911_cents": 75,
+    "basis": "communications",
+    "note": "Corrected from 0% \u2014 No sales tax, but a Communications Services Tax applies to telecom."
   },
   {
     "state": "NJ",
     "name": "New Jersey",
     "tax_pct": 6.6,
-    "e911_cents": 90
+    "e911_cents": 90,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "NM",
     "name": "New Mexico",
     "tax_pct": 7.7,
-    "e911_cents": 51
+    "e911_cents": 51,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "NY",
     "name": "New York",
     "tax_pct": 8.5,
-    "e911_cents": 120
+    "e911_cents": 120,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "NC",
     "name": "North Carolina",
     "tax_pct": 7,
-    "e911_cents": 65
+    "e911_cents": 65,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "ND",
     "name": "North Dakota",
     "tax_pct": 7,
-    "e911_cents": 100
+    "e911_cents": 100,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "OH",
     "name": "Ohio",
     "tax_pct": 7.2,
-    "e911_cents": 40
+    "e911_cents": 40,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "OK",
     "name": "Oklahoma",
     "tax_pct": 9,
-    "e911_cents": 75
+    "e911_cents": 75,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "OR",
     "name": "Oregon",
     "tax_pct": 0,
-    "e911_cents": 75
+    "e911_cents": 75,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere. Oregon 911 tax is levied per line and has risen; verify before quoting."
   },
   {
     "state": "PA",
     "name": "Pennsylvania",
     "tax_pct": 6.3,
-    "e911_cents": 165
+    "e911_cents": 165,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "RI",
     "name": "Rhode Island",
     "tax_pct": 7,
-    "e911_cents": 100
+    "e911_cents": 100,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "SC",
     "name": "South Carolina",
     "tax_pct": 7.4,
-    "e911_cents": 62
+    "e911_cents": 62,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "SD",
     "name": "South Dakota",
     "tax_pct": 6.4,
-    "e911_cents": 125
+    "e911_cents": 125,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "TN",
     "name": "Tennessee",
     "tax_pct": 9.5,
-    "e911_cents": 100
+    "e911_cents": 100,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "TX",
     "name": "Texas",
     "tax_pct": 8.2,
-    "e911_cents": 50
+    "e911_cents": 50,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "UT",
     "name": "Utah",
     "tax_pct": 7.2,
-    "e911_cents": 82
+    "e911_cents": 82,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "VT",
     "name": "Vermont",
     "tax_pct": 6.3,
-    "e911_cents": 100
+    "e911_cents": 100,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "VA",
     "name": "Virginia",
     "tax_pct": 5.7,
-    "e911_cents": 75
+    "e911_cents": 75,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "WA",
     "name": "Washington",
     "tax_pct": 9.4,
-    "e911_cents": 25
+    "e911_cents": 25,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere. State figure only; counties add their own, often three times this."
   },
   {
     "state": "WV",
     "name": "West Virginia",
     "tax_pct": 6.6,
-    "e911_cents": 335
+    "e911_cents": 335,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "WI",
     "name": "Wisconsin",
     "tax_pct": 5.4,
-    "e911_cents": 75
+    "e911_cents": 75,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },
   {
     "state": "WY",
     "name": "Wyoming",
     "tax_pct": 5.4,
-    "e911_cents": 75
+    "e911_cents": 75,
+    "basis": "sales-tax proxy",
+    "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   }
 ]

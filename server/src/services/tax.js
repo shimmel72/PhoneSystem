@@ -53,6 +53,24 @@ export function ensureRates() {
 
 export const listRates = () => db.prepare('SELECT * FROM tax_rates ORDER BY state').all();
 
+/**
+ * How much of the table anybody has actually checked.
+ *
+ * The number that matters before real invoicing: a seeded estimate and a
+ * verified rate look identical in a list, so the count is what stops the
+ * whole table reading as "done" because it is full.
+ */
+export function rateReview() {
+  const rows = listRates();
+  return {
+    total: rows.length,
+    verified: rows.filter((r) => r.verified_at).length,
+    // Rates still standing on the general sales tax, which is not how telecom
+    // is taxed in several states.
+    proxied: rows.filter((r) => r.basis === 'sales-tax proxy').length,
+  };
+}
+
 export const rateFor = (state) =>
   state ? db.prepare('SELECT * FROM tax_rates WHERE state = ?').get(String(state).toUpperCase()) : null;
 
@@ -92,15 +110,36 @@ export function taxOn({ state, subtotalCents = 0, seats = 0 }) {
   };
 }
 
-export function upsertRate({ state, name, taxPct, e911Cents, note = '' }) {
+/**
+ * Writes a rate.
+ *
+ * `verifiedBy` is what turns an estimate into a checked figure, and it is
+ * only ever set by somebody saying so -- never as a side effect of editing.
+ * An admin who corrects a typo has not verified the rate against a source,
+ * and a table that assumed otherwise would mark itself reviewed by being
+ * used.
+ */
+export function upsertRate({ state, name, taxPct, e911Cents, note = '', basis, verifiedBy }) {
   const code = String(state).toUpperCase().slice(0, 2);
   db.prepare(
-    `INSERT INTO tax_rates (state, name, tax_pct, e911_cents, note, updated_at)
-     VALUES (?,?,?,?,?, datetime('now'))
+    `INSERT INTO tax_rates (state, name, tax_pct, e911_cents, note, basis, verified_at, verified_by, updated_at)
+     VALUES (?,?,?,?,?,?, ?, ?, datetime('now'))
      ON CONFLICT(state) DO UPDATE SET
        name = excluded.name, tax_pct = excluded.tax_pct,
        e911_cents = excluded.e911_cents, note = excluded.note,
+       basis = coalesce(nullif(excluded.basis, ''), tax_rates.basis),
+       verified_at = CASE WHEN excluded.verified_by <> '' THEN datetime('now') ELSE tax_rates.verified_at END,
+       verified_by = CASE WHEN excluded.verified_by <> '' THEN excluded.verified_by ELSE tax_rates.verified_by END,
        updated_at = datetime('now')`,
-  ).run(code, name, Number(taxPct) || 0, Math.round(Number(e911Cents) || 0), note);
+  ).run(
+    code,
+    name,
+    Number(taxPct) || 0,
+    Math.round(Number(e911Cents) || 0),
+    note,
+    basis ?? '',
+    verifiedBy ? new Date().toISOString().slice(0, 19).replace('T', ' ') : null,
+    verifiedBy ?? '',
+  );
   return rateFor(code);
 }

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
+import { throttle } from '../middleware/throttle.js';
 import { listRates } from '../services/tax.js';
 import {
   ITEM_KINDS, STATUSES, acceptUrl, convertQuote, createQuote, decideByToken, deleteQuote,
@@ -27,8 +28,19 @@ export const router = Router();
  */
 export const publicRouter = Router();
 
+/**
+ * Generous, and on these two routes only.
+ *
+ * A prospect reads their quote, thinks, and answers. This is for a scanner
+ * walking the token space -- which the token's own 256 bits already make
+ * hopeless -- so it exists to stop that costing anything, not to stop an
+ * attack that could otherwise succeed.
+ */
+const publicLimit = throttle({ name: 'quote-public', limit: 60, windowMs: 60_000 });
+
 publicRouter.get(
   '/public/:token',
+  publicLimit,
   wrap(async (req, res) => {
     res.json({ data: publicView(req.params.token) });
   }),
@@ -36,6 +48,7 @@ publicRouter.get(
 
 publicRouter.post(
   '/public/:token/answer',
+  publicLimit,
   wrap(async (req, res) => {
     const body = parse(
       z.object({

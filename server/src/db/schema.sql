@@ -1064,6 +1064,17 @@ CREATE TABLE IF NOT EXISTS tax_rates (
   -- Per seat, per month, on top.
   e911_cents    INTEGER NOT NULL DEFAULT 0,
   note          TEXT    NOT NULL DEFAULT '',
+  -- What the percentage is actually a measure of. The seeded table mostly
+  -- approximates telecom tax with the general *sales* tax rate, which is the
+  -- wrong basis in several states -- New Hampshire has no sales tax and does
+  -- tax communications; Florida's CST is roughly double its sales tax. A rate
+  -- that cannot say what it is cannot be reviewed.
+  basis         TEXT    NOT NULL DEFAULT 'sales-tax proxy',
+  -- Null until a person has actually checked this against a current source.
+  -- The whole point: a seeded estimate must not be able to pass for a
+  -- verified rate simply because it has been sitting in the table a while.
+  verified_at   TEXT,
+  verified_by   TEXT    NOT NULL DEFAULT '',
   updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 

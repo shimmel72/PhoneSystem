@@ -23,6 +23,7 @@ import { Quotes } from './pages/Quotes';
 import { Billing } from './pages/Billing';
 import { Trunks } from './pages/Trunks';
 import { RateDecks } from './pages/RateDecks';
+import { TaxRates } from './pages/TaxRates';
 import { Users } from './pages/Users';
 import { Emergency } from './pages/Emergency';
 import { Porting } from './pages/Porting';
@@ -98,6 +99,7 @@ export function App() {
         {isAdmin && <Route path="quotes" element={<Quotes />} />}
         {isAdmin && <Route path="trunks" element={<Trunks />} />}
         {isAdmin && <Route path="rates" element={<RateDecks />} />}
+        {isAdmin && <Route path="tax" element={<TaxRates />} />}
         {user.role === 'super_admin' && <Route path="resellers" element={<Resellers />} />}
 
         <Route path="*" element={<Navigate to="/" replace />} />

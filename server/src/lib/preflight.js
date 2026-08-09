@@ -1,0 +1,118 @@
+import { mailer } from '../services/mailer.js';
+
+/**
+ * What is wrong with this deployment, checked at boot.
+ *
+ * Every item here is something that looks fine on a running server and is
+ * discovered at the worst moment: a signing secret everybody knows, one-click
+ * demo logins on a public host, quotes emailed with no link in them because
+ * nobody set a base URL. A portal that starts cleanly with any of those is a
+ * portal that will keep the problem until somebody is harmed by it.
+ *
+ * Two severities, and the difference is whether the thing is *unsafe* or
+ * merely *incomplete*. Unsafe refuses to boot in production. Incomplete warns
+ * loudly and carries on, because a half-configured feature should not take
+ * the phone system down with it.
+ */
+
+const DEFAULT_SECRET = 'change-me-before-deploying';
+
+/**
+ * True when this is meant to be a real deployment rather than somebody's
+ * laptop.
+ *
+ * Takes the environment rather than reading process.env itself: preflight()
+ * is given one, and a helper that ignored it would report a production flag
+ * that disagreed with the checks printed beside it.
+ */
+export const isProduction = (env = process.env) =>
+  env.NODE_ENV === 'production' || env.DEMO_MODE === 'false';
+
+export function preflight(env = process.env) {
+  const unsafe = [];
+  const incomplete = [];
+
+  // --- things that must never be true on a real host ---------------------
+  if (!env.JWT_SECRET || env.JWT_SECRET === DEFAULT_SECRET) {
+    unsafe.push(
+      'JWT_SECRET is unset or still the example value. Anybody who has read this repository can mint ' +
+        'a valid session for any account. Generate one: openssl rand -hex 32',
+    );
+  } else if (env.JWT_SECRET.length < 32) {
+    unsafe.push('JWT_SECRET is shorter than 32 characters, which is short enough to attack offline.');
+  }
+
+  if (env.DEMO_MODE === 'true' && env.NODE_ENV === 'production') {
+    unsafe.push(
+      'DEMO_MODE is on in production. The sign-in page offers one-click logins as every role, ' +
+        'including the platform administrator.',
+    );
+  }
+
+  if (env.CORS_ORIGIN === '*') {
+    unsafe.push('CORS_ORIGIN is "*", which lets any site on the internet call this API with a session.');
+  }
+
+  // --- things that are simply not finished -------------------------------
+  if (!env.PUBLIC_BASE_URL) {
+    incomplete.push(
+      'PUBLIC_BASE_URL is unset. Quotes can be emailed but carry no link to accept, outbound faxes ' +
+        'cannot be sent through a carrier that fetches the document, and fax delivery emails have ' +
+        'nowhere to point.',
+    );
+  } else if (isProduction(env) && env.PUBLIC_BASE_URL.startsWith('http://')) {
+    incomplete.push(
+      `PUBLIC_BASE_URL is plain HTTP (${env.PUBLIC_BASE_URL}). Quote links and media tokens would ` +
+        'travel in clear text.',
+    );
+  }
+
+  if (!mailer().configured) {
+    incomplete.push(
+      'No mail transport is configured. Received faxes will not be emailed on, quotes cannot be sent ' +
+        'from the portal, and expiring quotes will not remind anybody.',
+    );
+  }
+
+  const live = (name) => (env[name] ?? 'simulated').toLowerCase() !== 'simulated';
+  const anyLive = ['E911_PROVIDER', 'CNAM_PROVIDER', 'PORTING_PROVIDER', 'PORTING_DRIVER'].some(live);
+  if (anyLive && !env.TELNYX_API_KEY) {
+    unsafe.push('A carrier provider is set to a live driver but TELNYX_API_KEY is unset — every call will fail.');
+  }
+  if (anyLive && !env.TELNYX_PUBLIC_KEY) {
+    incomplete.push(
+      'A live carrier provider is configured but TELNYX_PUBLIC_KEY is unset, so inbound webhooks ' +
+        'cannot be verified and are refused. Port and CNAM updates will only arrive on the sweep.',
+    );
+  }
+
+  if (isProduction(env) && env.ASTERISK_DRIVER !== 'ami') {
+    incomplete.push('ASTERISK_DRIVER is not "ami", so this is a simulated switch. No real call will be placed.');
+  }
+
+  return { unsafe, incomplete, production: isProduction(env) };
+}
+
+/**
+ * Runs the checks and decides whether to continue.
+ *
+ * Refusing to boot is a big hammer, so it is only ever swung in production
+ * and only for the unsafe list. On a laptop everything is a warning, because
+ * the demo has to run with no configuration at all -- which is the whole
+ * reason those defaults exist.
+ */
+export function reportPreflight({ exit = true } = {}) {
+  const { unsafe, incomplete, production } = preflight();
+
+  for (const line of incomplete) console.warn(`[config] ${line}`);
+  for (const line of unsafe) console.error(`[config] ${production ? 'REFUSING TO START' : 'INSECURE'}: ${line}`);
+
+  if (unsafe.length && production) {
+    console.error(
+      '\n[config] This looks like a production deployment (NODE_ENV=production or DEMO_MODE=false) ' +
+        'and the settings above are unsafe. Fix them, or set NODE_ENV=development to run anyway.',
+    );
+    if (exit) process.exit(1);
+  }
+  return { unsafe, incomplete, production };
+}

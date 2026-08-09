@@ -13,6 +13,7 @@ import {
   deliverInbound, listMessages, mimeFor, queueOutbound, redeliver, refreshMessage, resolveFax,
 } from '../services/fax-store.js';
 import { mediaToken, verifyMediaToken } from '../lib/media-token.js';
+import { throttle } from '../middleware/throttle.js';
 
 export const router = Router();
 
@@ -426,6 +427,10 @@ router.post(
 
 documentRouter.get(
   '/fax-messages/:id/document',
+  // On the route rather than the mount: everything else under /api/resources
+  // falls through to the secured router, and throttling the prefix would
+  // limit an administrator's ordinary work.
+  throttle({ name: 'fax-doc', limit: 120, windowMs: 60_000 }),
   wrap(async (req, res) => {
     const id = Number(req.params.id);
     const claims = verifyMediaToken('fax', req.query.token, id);

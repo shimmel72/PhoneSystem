@@ -152,6 +152,10 @@ const ADDED_COLUMNS = [
   // one yet".
   ['quotes', 'reminders_sent', 'INTEGER NOT NULL DEFAULT 0'],
   ['quotes', 'last_reminded_at', 'TEXT'],
+  // What a tax rate is a measure of, and whether anybody has checked it.
+  ['tax_rates', 'basis', "TEXT NOT NULL DEFAULT 'sales-tax proxy'"],
+  ['tax_rates', 'verified_at', 'TEXT'],
+  ['tax_rates', 'verified_by', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**
@@ -432,13 +436,19 @@ function taxSeed() {
     fs.readFileSync(path.join(__dirname, '..', 'data', 'tax-rates.json'), 'utf8'),
   );
   const insert = db.prepare(
-    `INSERT INTO tax_rates (state, name, tax_pct, e911_cents, note)
-     VALUES (?,?,?,?, 'Starting estimate -- combined state-level rate')`,
+    `INSERT INTO tax_rates (state, name, tax_pct, e911_cents, note, basis)
+     VALUES (?,?,?,?,?,?)`,
   );
   db.transaction(() => {
-    for (const r of rows) insert.run(r.state, r.name, r.tax_pct, r.e911_cents);
+    for (const r of rows) insert.run(r.state, r.name, r.tax_pct, r.e911_cents, r.note, r.basis);
   })();
-  console.log(`[db] loaded ${rows.length} starting tax rate(s)`);
+  // Loudly, because every one of these is unverified until somebody says
+  // otherwise, and an unreviewed rate on a real invoice is somebody else's
+  // money.
+  console.log(
+    `[db] loaded ${rows.length} starting tax rate(s) -- estimates, none verified. ` +
+      'Review them under Settings > Tax rates before billing.',
+  );
 }
 
 function hasColumn(table, column) {
