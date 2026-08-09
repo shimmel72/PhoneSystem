@@ -429,6 +429,8 @@ curl -s -H "Authorization: Bearer $TOKEN" \
   "https://portal.example.com/api/system/config/dialplan?tenantId=1" | sudo tee /etc/asterisk/extensions.d/tenant-1.conf
 curl -s -H "Authorization: Bearer $TOKEN" \
   "https://portal.example.com/api/system/config/features"            | sudo tee /etc/asterisk/features.conf
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "https://portal.example.com/api/system/config/from-pstn"           | sudo tee /etc/asterisk/extensions.d/from-pstn.conf
 
 sudo asterisk -rx "pjsip reload"
 sudo asterisk -rx "dialplan reload"
@@ -441,9 +443,17 @@ change process — the portal does not push.
 
 Create the tenant in the portal first; `?tenantId=` for an account that does
 not exist returns `404 Tenant not found`, which is the same answer you get for
-an account you are not allowed to see. `features` takes no tenant — the
-featuremap belongs to the switch, not to an account — and only the platform
-administrator may read it, because it names every account holding a code.
+an account you are not allowed to see.
+
+`features` and `from-pstn` take no tenant and are platform-administrator only.
+Both are switch-wide: there is one featuremap, and one entry context carrying
+every account's numbers. `from-pstn` in particular maps each DID to the account
+that owns it, which is the customer list of every reseller on the platform in a
+single file.
+
+Refetch `from-pstn` whenever a number is added, removed, or moved between
+accounts — a stale copy is an inbound call that reaches "not in service" while
+the portal shows the number as routed.
 
 ### Why not realtime yet
 
@@ -464,17 +474,60 @@ Postgres.
 
 ---
 
-## 8. Inbound calls
+## 8. Wiring your carrier trunk
 
-Point your carrier trunk at a `from-pstn` context and let it look up which
-tenant owns the dialled number — the pattern is in
-[asterisk-integration.md §3](asterisk-integration.md), and needs `func_odbc`
-configured against the portal's database (or a static map, if you would rather
-not).
+Your trunk endpoint stays hand-managed in `pjsip.conf`. The portal generates
+endpoints for *devices* — desk phones and softphones — and never touches
+trunks, so nothing you fetch in §7 will overwrite it.
 
-Each tenant's generated dialplan already contains the `exten => +1216555xxxx`
-entries that route each DID onward to an extension, ring group, queue, IVR or
-fax line.
+Two seams connect it to the generated configuration, one in each direction.
+
+### Inbound: point the trunk at `from-pstn`
+
+On the trunk endpoint (and on its `identify`, if you have one):
+
+```ini
+[telnyx]
+type=endpoint
+context=from-pstn        ; <- this line
+...
+```
+
+`from-pstn` is the file you fetched in §7. It matches each DID explicitly and
+jumps into the owning tenant's context. It accepts `+12165550100`, `12165550100`
+and `2165550100` for the same number, because carriers disagree about which one
+to present and the mismatch shows up as an inbound call reaching "not in
+service" while the portal insists the number is routed.
+
+Note what it does *not* do: `include => tenant-1` and let the DID match wherever
+it lives. That would also expose each tenant's internal extensions and their
+outbound patterns to the carrier — `_NXXNXXXXXX` arriving from outside would
+match, dial straight back out through your trunk, and bill the account for it.
+
+If you later move to realtime, `deploy/asterisk/extensions.conf` has the
+`func_odbc` version that looks the tenant up live instead of being refetched.
+
+### Outbound: give `[outbound]` your endpoint name
+
+Every tenant context ends its outbound patterns with `Goto(outbound,${EXTEN},1)`,
+and the portal does not generate that context — it is where your carrier choice
+lives. `deploy/asterisk/extensions.conf` has it, written for endpoints named
+`trunk-primary` and `trunk-failover`:
+
+```bash
+sudo sh -c "sed -n '/^\[outbound\]/,\$p' \
+  /opt/phonesystem/app/deploy/asterisk/extensions.conf \
+  > /etc/asterisk/extensions.d/outbound.conf"
+sudo vi /etc/asterisk/extensions.d/outbound.conf   # trunk-primary -> your endpoint name
+```
+
+Drop the failover `Dial` line if you only have the one trunk. Leave the
+`DIALOPTS` line alone: it carries the recording announcement and the one-touch
+option out of the tenant context, and a call that skips it is a call the
+account believes is being recorded and is not.
+
+Without this context, internal calls work perfectly and every outbound call
+fails — which reads like a carrier fault for about an hour.
 
 ---
 

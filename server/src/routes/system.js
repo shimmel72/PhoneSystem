@@ -6,7 +6,9 @@ import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { wrap, parse, HttpError } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
-import { asterisk, renderPjsipConf, renderDialplan, renderFeatures } from '../services/asterisk.js';
+import {
+  asterisk, renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn,
+} from '../services/asterisk.js';
 import { settingsFor, onDemandAllowed, relativePathFor, storageRoot } from '../services/recording.js';
 import { extensionForChannel } from '../services/recording-store.js';
 
@@ -275,6 +277,17 @@ router.get(
       return res.type('text/plain').send(renderFeatures());
     }
 
+    // Also switch-wide, and for the same reason: one entry context carries
+    // every account's numbers, so there is no tenant whose copy this is. Only
+    // the platform may read it -- the file maps each DID to the account that
+    // owns it, which is the customer list of every reseller on the platform.
+    if (req.params.kind === 'from-pstn') {
+      if (req.user.role !== 'super_admin') {
+        throw new HttpError(403, 'The inbound entry context spans every account on the platform');
+      }
+      return res.type('text/plain').send(renderFromPstn());
+    }
+
     const tenant = req.scope.resolveTenant(req);
     if (req.params.kind === 'pjsip') {
       // SIP secrets live in this output, so admins only.
@@ -282,7 +295,7 @@ router.get(
       return res.type('text/plain').send(renderPjsipConf(tenant.id));
     }
     if (req.params.kind === 'dialplan') return res.type('text/plain').send(renderDialplan(tenant.id));
-    throw new HttpError(404, 'Unknown config type -- try pjsip, dialplan or features');
+    throw new HttpError(404, 'Unknown config type -- try pjsip, dialplan, features or from-pstn');
   }),
 );
 

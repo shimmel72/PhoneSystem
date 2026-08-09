@@ -2325,6 +2325,65 @@ describe('on-demand recording', () => {
     assert.match(conf, /^automixmon => \*3$/m);
   });
 
+  test('the inbound entry context routes every DID to the account that owns it', async () => {
+    // Without this a file-based install has no from-pstn at all: the sample in
+    // deploy/asterisk resolves the tenant through func_odbc, which is exactly
+    // what a deployment running on generated files does not have.
+    const res = await fetch(`${BASE}/system/config/from-pstn`, {
+      headers: { authorization: `Bearer ${tokens.super}` },
+    });
+    assert.equal(res.status, 200);
+    const conf = await res.text();
+    assert.match(conf, /^\[from-pstn\]$/m);
+
+    const did = (await api('/dids', { token: tokens.acme })).body.data.find(
+      (d) => d.tenant_id && d.status === 'active' && /^\+1\d{10}$/.test(d.e164),
+    );
+    assert.ok(did, 'no routed DID in the seed to check against');
+    // Enters the tenant context as the canonical number, which is the one the
+    // per-tenant file was generated with.
+    assert.match(conf, new RegExp(`^exten => \\${did.e164},1,Goto\\(tenant-${did.tenant_id},\\${did.e164},1\\)$`, 'm'));
+
+    // Carriers present the same number three ways, and the one that does not
+    // match is an inbound call that hits "not in service" while the portal
+    // shows it routed.
+    const [, ten] = /^\+1(\d{10})$/.exec(did.e164);
+    assert.match(conf, new RegExp(`^exten => 1${ten},1,Goto\\(tenant-${did.tenant_id},`, 'm'));
+    assert.match(conf, new RegExp(`^exten => ${ten},1,Goto\\(tenant-${did.tenant_id},`, 'm'));
+
+    // Unknown numbers are answered and told, not left ringing.
+    assert.match(conf, /^exten => _X\.,1,NoOp\(Inbound .* matches no DID/m);
+  });
+
+  test('the entry context never carries a pattern into a tenant context', async () => {
+    // The shortcut -- include every tenant context and let the DID match
+    // wherever it lives -- also exposes each account's outbound patterns to
+    // the carrier. _NXXNXXXXXX arriving from outside would dial straight back
+    // out through the trunk on the account's bill.
+    const res = await fetch(`${BASE}/system/config/from-pstn`, {
+      headers: { authorization: `Bearer ${tokens.super}` },
+    });
+    const conf = await res.text();
+    assert.doesNotMatch(conf, /^include =>/m);
+    for (const line of conf.split('\n')) {
+      const m = /^exten => (\S+),1,Goto\(tenant-/.exec(line);
+      // Every routed line is a literal number: no _ pattern reaches a tenant.
+      if (m) assert.match(m[1], /^\+?\d+$/, `pattern routed into a tenant: ${line}`);
+    }
+  });
+
+  test('the inbound entry context is the platform\'s, not an account\'s', async () => {
+    // It maps every number to its account -- the customer list of every
+    // reseller on the platform, in one file.
+    for (const who of ['acme', 'reseller']) {
+      if (!tokens[who]) continue;
+      const res = await fetch(`${BASE}/system/config/from-pstn`, {
+        headers: { authorization: `Bearer ${tokens[who]}` },
+      });
+      assert.equal(res.status, 403, `${who} could read from-pstn`);
+    }
+  });
+
   test('feature codes are the platform\'s to see, not an account\'s', async () => {
     // The file names every account using a code of its own.
     const res = await fetch(`${BASE}/system/config/features`, {

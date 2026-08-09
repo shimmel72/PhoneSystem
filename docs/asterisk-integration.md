@@ -130,7 +130,21 @@ every account and never collides.
 ## 3. Inbound calls from your carrier
 
 Trunks land in a `from-pstn` context that hands off to the tenant that owns the
-dialled DID:
+dialled DID. There are two ways to get one, and which you want follows from
+§1 — whether Asterisk can reach the portal's database.
+
+**On generated files**, fetch it like any other config:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  "$PORTAL/api/system/config/from-pstn" > /etc/asterisk/extensions.d/from-pstn.conf
+```
+
+Every DID is written out explicitly, in each of the forms a carrier might
+present it, routed to the account that owns it. Refetch when numbers move.
+
+**On realtime**, the number can be resolved as the call arrives, so nothing
+needs regenerating:
 
 ```ini
 [from-pstn]
