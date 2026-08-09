@@ -12,6 +12,13 @@ the how, on this distribution.
 > all three and to RHEL 10 — only the repository you enable for extra packages
 > differs.
 
+Written against CentOS Stream 10 (Coughlan), `platform:el10`, Asterisk 22.8.2,
+SELinux enforcing. The application half — preflight, the first administrator,
+sign-in, the generated Asterisk configuration — is verified. The
+distribution-specific half is from documented behaviour of each component, not
+from a run on that host, so treat package names and module availability as the
+things to check rather than assume.
+
 ---
 
 ## 0. Decide the shape first
@@ -275,6 +282,20 @@ sudo setsebool -P httpd_can_network_connect 1
 If the portal returns 502 and `/var/log/nginx/error.log` says *Permission
 denied* while `curl localhost:4000` works, that boolean is the reason.
 
+The node process itself runs unconfined under systemd, so it is not subject to
+a domain policy of its own — its access to `/var/spool/asterisk` is decided by
+ordinary Unix groups (§6), not by SELinux. When something does get denied, the
+audit log names it rather than leaving you guessing:
+
+```bash
+sudo ausearch -m AVC -ts recent
+```
+
+Read what it says before reaching for `setenforce 0`. Turning enforcement off
+to see whether SELinux is the cause is a reasonable five-minute diagnostic and
+a bad permanent answer — and on a box carrying phone calls it is the kind of
+temporary that lasts a year.
+
 ```bash
 sudo systemctl enable --now nginx
 sudo firewall-cmd --permanent --add-service=http --add-service=https
@@ -286,6 +307,29 @@ sudo certbot --nginx -d portal.example.com
 ---
 
 ## 6. Asterisk 22
+
+### If it is already running
+
+Most people arrive here with a working switch. Do not rebuild it — check that
+it has the modules the portal drives, and skip to the AMI account below.
+
+```bash
+asterisk -V
+asterisk -rx "module show like res_pjsip"      # endpoints
+asterisk -rx "module show like app_queue"      # queues
+asterisk -rx "module show like app_mixmonitor" # recording
+asterisk -rx "module show like app_voicemail"  # voicemail
+asterisk -rx "module show like res_fax"        # fax, incl. res_fax_spandsp
+asterisk -rx "module show like odbc"           # only for realtime (§7)
+```
+
+Anything showing `0 modules loaded` is a feature the portal will offer and the
+switch will not deliver. `res_fax_spandsp` is the usual gap — the fax stack is
+frequently left out, and the portal's fax screens look entirely healthy right
+up to the first send. On a source build, that means rebuilding with the module
+selected; from a package, it is generally a separate subpackage.
+
+### If you are starting from a bare host
 
 Asterisk is not in the EL10 base repositories. Build from source:
 
@@ -317,20 +361,33 @@ In `menuselect`, make sure these are on — each backs a portal feature:
 | `res_config_odbc` | only if you go realtime (§7) |
 | `func_odbc` | inbound DID → tenant lookup |
 
-Then AMI. `deploy/asterisk/manager.conf` in this repository is the account the
-portal logs in with — bound to loopback, with the narrow permission set
-explained in [asterisk-integration.md §2](asterisk-integration.md). Copy it in
-and replace the secret with the one you put in `AMI_PASSWORD`:
+### The AMI account
+
+This is how the portal talks to the switch: live channels, endpoint state,
+click-to-call, hangup. `deploy/asterisk/manager.conf` in this repository is the
+account, bound to loopback, with the narrow permission set explained in
+[asterisk-integration.md §2](asterisk-integration.md).
+
+**On a switch that is already running, do not copy that file over
+`/etc/asterisk/manager.conf`** — it would drop whatever AMI users you have, and
+anything else logging in stops without a message that says so. Add the stanza
+instead:
 
 ```bash
-sudo cp /opt/phonesystem/app/deploy/asterisk/manager.conf /etc/asterisk/manager.conf
-sudo vi /etc/asterisk/manager.conf     # set the secret
+sudo cp /etc/asterisk/manager.conf /etc/asterisk/manager.conf.bak
+sudo sh -c 'sed -n "/^\[portal\]/,\$p" \
+  /opt/phonesystem/app/deploy/asterisk/manager.conf >> /etc/asterisk/manager.conf'
+sudo vi /etc/asterisk/manager.conf     # set the secret; check [general] has enabled = yes
 sudo asterisk -rx "module reload manager"
+sudo asterisk -rx "manager show users"
 ```
+
+On a fresh source build with nothing to preserve, copying the whole file is
+fine. Either way the secret is the one you put in `AMI_PASSWORD`, and it must
+not be the example.
 
 ```bash
 sudo systemctl enable --now asterisk
-sudo asterisk -rx "manager show users"
 ```
 
 **Firewall for SIP and RTP** — adjust to your carrier and your trunk:
