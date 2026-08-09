@@ -99,6 +99,11 @@ own, so "Live calls" moves and CDRs accumulate while you watch, with no
 Asterisk attached. Point it at a real switch by setting `ASTERISK_DRIVER=ami`
 (see [docs/asterisk-integration.md](docs/asterisk-integration.md)).
 
+Putting it on a real server: [docs/deploy-centos10.md](docs/deploy-centos10.md)
+walks through CentOS Stream 10 (or Alma/Rocky/RHEL 10) with Asterisk 22 —
+systemd, nginx and TLS, SELinux, spool permissions, and what to check before
+you take live calls.
+
 ---
 
 ## A guided tour
@@ -1384,7 +1389,8 @@ web/src/
   components/        UI kit, charts, layout
   pages/             one file per screen; Dashboard branches by role
 scripts/doctor.py    Python 3 toolchain check (versions + native ABI)
-docs/                Asterisk integration guide, screenshots
+scripts/create-admin.mjs  the first platform login on a fresh install
+docs/                Asterisk integration and deployment guides, screenshots
 deploy/              Dockerfile (Node 24), compose, sample Asterisk config
 .github/workflows/   CI: Node 24 + Python 3, doctor, tests, build
 ```

@@ -1,0 +1,464 @@
+# Deploying on CentOS Stream 10 with Asterisk 22
+
+A working install on one host: the portal behind nginx with TLS, Asterisk 22
+beside it, AMI on loopback between them.
+
+Read [asterisk-integration.md](asterisk-integration.md) first if you want to
+know *why* any of the Asterisk half is shaped the way it is — this document is
+the how, on this distribution.
+
+> **On the name.** "CentOS 10" is CentOS Stream 10. There is no CentOS Linux
+> 10; the rebuilds are AlmaLinux 10 and Rocky 10. Everything here applies to
+> all three and to RHEL 10 — only the repository you enable for extra packages
+> differs.
+
+---
+
+## 0. Decide the shape first
+
+Two decisions change the rest of the work, so make them now.
+
+**Where Asterisk gets its configuration.** The portal offers realtime (Asterisk
+reads the portal's database directly over ODBC) or generated flat files.
+Realtime is the better answer and it is *not* the one to start with on EL10 —
+see [§7](#7-configuration-realtime-or-files). **Start with generated files.**
+
+**Whether the portal and Asterisk share a host.** This guide assumes yes,
+because AMI then binds to loopback and never crosses a network. Splitting them
+is fine; you will need AMI over a private interface or an SSH tunnel, and
+`AMI_HOST` changes accordingly.
+
+---
+
+## 1. Host preparation
+
+```bash
+sudo dnf -y update
+sudo dnf -y install git nginx policycoreutils-python-utils
+# better-sqlite3 is a native module. A prebuilt binary is used where one
+# exists; these are what it falls back to when there is not one.
+sudo dnf -y install gcc-c++ make python3
+```
+
+### Node 24
+
+The app pins Node 24 (`.nvmrc`, and `engines` in `package.json`). Check what
+the distribution offers before reaching for a third-party repo:
+
+```bash
+dnf list nodejs --showduplicates | tail
+```
+
+If 24 is not there, NodeSource is the usual route:
+
+```bash
+curl -fsSL https://rpm.nodesource.com/setup_24.x | sudo bash -
+sudo dnf -y install nodejs
+node -v   # expect v24.x
+npm -v    # expect 11.x
+```
+
+Another major version will install and run — npm only warns — but the native
+module is compiled against one ABI, and a Node upgrade underneath it is the
+failure that reports an error never mentioning Node versions. `npm run doctor`
+checks exactly this, and is worth running after any Node change.
+
+### A service account
+
+```bash
+sudo useradd --system --home-dir /opt/phonesystem --shell /sbin/nologin phonesystem
+sudo mkdir -p /opt/phonesystem
+sudo chown phonesystem:phonesystem /opt/phonesystem
+```
+
+---
+
+## 2. Install the application
+
+```bash
+sudo -u phonesystem git clone https://github.com/shimmel72/PhoneSystem.git /opt/phonesystem/app
+cd /opt/phonesystem/app
+
+sudo -u phonesystem npm ci                 # dev deps included: vite builds the SPA
+sudo -u phonesystem npm run build          # builds the SPA into web/dist
+sudo -u phonesystem npm prune --omit=dev   # now drop them
+sudo -u phonesystem npm run doctor         # node, npm, python, native ABI
+```
+
+The order matters. vite is a devDependency, so `npm ci --omit=dev` first
+leaves you with nothing to build the interface with — install everything,
+build, then prune. `web/dist` is what the server serves and it survives the
+prune. The `prestart` hook rebuilds the interface if it is missing, which on a
+pruned install cannot work, so the systemd unit in §4 sets `SKIP_WEB_BUILD=1`
+rather than leaving it to fail and warn on every restart.
+
+---
+
+## 3. Configuration
+
+```bash
+sudo -u phonesystem cp server/.env.example server/.env
+sudo -u phonesystem chmod 600 server/.env
+sudo -u phonesystem openssl rand -hex 32   # paste into JWT_SECRET
+sudo -u phonesystem vi server/.env
+```
+
+The settings that matter on a real host:
+
+```ini
+NODE_ENV=production
+PORT=4000
+JWT_SECRET=<the 32-byte hex you just generated>
+DEMO_MODE=false
+CORS_ORIGIN=https://portal.example.com
+DB_PATH=/opt/phonesystem/data/phonesystem.db
+
+# Used by quote links, fax delivery emails and outbound fax media URLs.
+# HTTPS, and reachable from outside — a carrier fetches from it.
+PUBLIC_BASE_URL=https://portal.example.com
+
+ASTERISK_DRIVER=ami
+AMI_HOST=127.0.0.1
+AMI_PORT=5038
+AMI_USER=portal
+AMI_PASSWORD=<a real secret>
+SIP_ROOT_DOMAIN=sip.example.com
+
+# Point these at Asterisk's own spool, not at the portal's data directory --
+# the portal reads what the switch writes. See §6 for the permissions.
+VOICEMAIL_DIR=/var/spool/asterisk/voicemail
+RECORDINGS_DIR=/var/spool/asterisk/monitor
+FAX_DIR=/var/spool/asterisk/fax
+
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_USER=...
+SMTP_PASSWORD=...
+MAIL_FROM=PhoneSystem <no-reply@example.com>
+```
+
+**The server checks this at boot and refuses to start on an unsafe
+production configuration** — the example `JWT_SECRET`, `DEMO_MODE=true` with
+`NODE_ENV=production`, `CORS_ORIGIN=*`, or a live carrier driver with no API
+key. Incomplete-but-safe settings warn and start. You can dry-run the check
+before installing the service:
+
+```bash
+cd /opt/phonesystem/app/server
+sudo -u phonesystem node --input-type=module -e \
+  "import 'dotenv/config'; (await import('./src/lib/preflight.js')).reportPreflight({ exit: false });"
+```
+
+### The first administrator
+
+**Do not run `npm run seed` on a real install.** It builds the demo platform —
+two resellers, eight customer accounts, months of invented invoices — which is
+not what you want on a switch about to carry calls.
+
+The schema is created on first boot instead, and there is a script for the one
+account you need to get in:
+
+```bash
+sudo -u phonesystem mkdir -p /opt/phonesystem/data
+cd /opt/phonesystem/app
+sudo -u phonesystem node scripts/create-admin.mjs you@example.com "Your Name"
+```
+
+It prompts for the password twice without echoing, creates the database if it
+is not there, and refuses to overwrite an existing account unless you pass
+`--reset`. For an unattended install set `ADMIN_PASSWORD` in the environment —
+the script will not take a password as an argument, because argv is visible in
+`ps` to everyone on the host.
+
+Everything else — resellers, tenants, plans — you create from the portal.
+
+---
+
+## 4. systemd
+
+`/etc/systemd/system/phonesystem.service`:
+
+```ini
+[Unit]
+Description=PhoneSystem portal
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=phonesystem
+Group=phonesystem
+WorkingDirectory=/opt/phonesystem/app
+Environment=NODE_ENV=production
+Environment=SKIP_WEB_BUILD=1
+ExecStart=/usr/bin/node server/src/index.js
+Restart=on-failure
+RestartSec=5
+
+# The portal needs its own data directory and read access to Asterisk's
+# spool, and nothing else.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/phonesystem/data
+ReadOnlyPaths=/var/spool/asterisk
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now phonesystem
+sudo systemctl status phonesystem
+curl -s localhost:4000/api/health | python3 -m json.tool
+```
+
+`/api/health` reports which carrier providers are live, whether mail is
+configured, whether `PUBLIC_BASE_URL` is set, and how many preflight problems
+remain. `config.unsafe` should be `0`.
+
+`ExecStart` runs node directly rather than `npm start` so systemd supervises
+the process that actually serves traffic — npm in between makes signals and
+exit codes somebody else's problem. `SKIP_WEB_BUILD=1` is set because the
+build happened in §2; without it the prestart hook looks for vite, which the
+prune removed.
+
+If it exits immediately, read `journalctl -u phonesystem -n 50`: a refusal to
+boot is preflight doing its job and the lines say exactly which setting.
+
+---
+
+## 5. nginx, TLS, SELinux and the firewall
+
+`/etc/nginx/conf.d/portal.conf`:
+
+```nginx
+server {
+    listen 80;
+    server_name portal.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name portal.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/portal.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/portal.example.com/privkey.pem;
+
+    # Faxes and recordings are the large bodies here.
+    client_max_body_size 25m;
+
+    location / {
+        proxy_pass         http://127.0.0.1:4000;
+        proxy_http_version 1.1;
+        proxy_set_header   Host              $host;
+        proxy_set_header   X-Real-IP         $remote_addr;
+        proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+        # The app trusts this to decide it is on HTTPS, and it is what puts
+        # the real client address on a quote acceptance record rather than
+        # nginx's own.
+        proxy_set_header   X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+**SELinux is enforcing on EL10 and will silently break the proxy.** nginx is
+not allowed to open outbound sockets by default:
+
+```bash
+sudo setsebool -P httpd_can_network_connect 1
+```
+
+If the portal returns 502 and `/var/log/nginx/error.log` says *Permission
+denied* while `curl localhost:4000` works, that boolean is the reason.
+
+```bash
+sudo systemctl enable --now nginx
+sudo firewall-cmd --permanent --add-service=http --add-service=https
+sudo firewall-cmd --reload
+sudo dnf -y install certbot python3-certbot-nginx
+sudo certbot --nginx -d portal.example.com
+```
+
+---
+
+## 6. Asterisk 22
+
+Asterisk is not in the EL10 base repositories. Build from source:
+
+```bash
+sudo dnf -y install epel-release
+sudo dnf -y groupinstall "Development Tools"
+sudo dnf -y install wget libedit-devel jansson-devel libxml2-devel \
+                    sqlite-devel openssl-devel libuuid-devel
+
+cd /usr/src
+sudo wget https://downloads.asterisk.org/pub/telephony/asterisk/asterisk-22-current.tar.gz
+sudo tar xzf asterisk-22-current.tar.gz && cd asterisk-22*
+
+sudo contrib/scripts/install_prereq install     # pulls the rest
+sudo ./configure --with-jansson-bundled --with-pjproject-bundled
+sudo make menuselect        # see below
+sudo make -j"$(nproc)" && sudo make install && sudo make samples && sudo make config
+```
+
+In `menuselect`, make sure these are on — each backs a portal feature:
+
+| Module | What it is for |
+|---|---|
+| `res_pjsip*` | endpoints, the whole SIP stack |
+| `app_queue` | call queues |
+| `app_mixmonitor` | call recording, including one-touch |
+| `app_voicemail` | voicemail, and its email delivery |
+| `res_fax`, `res_fax_spandsp` | receiving and sending fax |
+| `res_config_odbc` | only if you go realtime (§7) |
+| `func_odbc` | inbound DID → tenant lookup |
+
+Then AMI. `deploy/asterisk/manager.conf` in this repository is the account the
+portal logs in with — bound to loopback, with the narrow permission set
+explained in [asterisk-integration.md §2](asterisk-integration.md). Copy it in
+and replace the secret with the one you put in `AMI_PASSWORD`:
+
+```bash
+sudo cp /opt/phonesystem/app/deploy/asterisk/manager.conf /etc/asterisk/manager.conf
+sudo vi /etc/asterisk/manager.conf     # set the secret
+sudo asterisk -rx "module reload manager"
+```
+
+```bash
+sudo systemctl enable --now asterisk
+sudo asterisk -rx "manager show users"
+```
+
+**Firewall for SIP and RTP** — adjust to your carrier and your trunk:
+
+```bash
+sudo firewall-cmd --permanent --add-port=5060/udp --add-port=5061/tcp
+sudo firewall-cmd --permanent --add-port=10000-20000/udp
+sudo firewall-cmd --reload
+```
+
+### Spool permissions
+
+The portal reads what the switch writes: voicemail, recordings, received
+faxes. Give it group read rather than making it root:
+
+```bash
+sudo usermod -a -G asterisk phonesystem
+sudo chmod -R g+rX /var/spool/asterisk/voicemail /var/spool/asterisk/monitor
+```
+
+The portal only ever reads these. Deleting a recording on expiry is the one
+exception — if you use retention, that path needs write as well, and
+`ReadOnlyPaths=/var/spool/asterisk` in the unit file has to come off.
+
+---
+
+## 7. Configuration: realtime or files
+
+### Start with generated files
+
+```bash
+TOKEN=$(curl -s https://portal.example.com/api/auth/login \
+  -H 'content-type: application/json' \
+  -d '{"email":"you@example.com","password":"..."}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "https://portal.example.com/api/system/config/pjsip?tenantId=1"    | sudo tee /etc/asterisk/pjsip.d/tenant-1.conf
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "https://portal.example.com/api/system/config/dialplan?tenantId=1" | sudo tee /etc/asterisk/extensions.d/tenant-1.conf
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "https://portal.example.com/api/system/config/features"            | sudo tee /etc/asterisk/features.conf
+
+sudo asterisk -rx "pjsip reload"
+sudo asterisk -rx "dialplan reload"
+sudo asterisk -rx "module reload features"
+```
+
+Add `#include "pjsip.d/*.conf"` and `#include "extensions.d/*.conf"` to
+`pjsip.conf` and `extensions.conf`. Run the fetch on a timer, or from your
+change process — the portal does not push.
+
+Create the tenant in the portal first; `?tenantId=` for an account that does
+not exist returns `404 Tenant not found`, which is the same answer you get for
+an account you are not allowed to see. `features` takes no tenant — the
+featuremap belongs to the switch, not to an account — and only the platform
+administrator may read it, because it names every account holding a code.
+
+### Why not realtime yet
+
+Realtime means Asterisk reading the portal's database over ODBC, and the views
+for it (`ps_endpoints`, `ps_auths`, `ps_aors`, `voicemail`, `ast_queues`,
+`ast_queue_members`) already exist in the schema. The obstacle is the driver:
+**there is no packaged SQLite ODBC driver on EL10**, so you would be building
+`sqliteodbc` from source and pointing two processes at one SQLite file — which
+is a poor arrangement for concurrent writers regardless of the driver.
+
+The clean version is Postgres: `postgresql-odbc` is packaged, and one database
+serves both. That is a **port, not a configuration change** — the portal talks
+to SQLite through `better-sqlite3` and moving it means changing that layer. The
+schema itself carries over.
+
+So: files now, and treat realtime as the thing you do when you move to
+Postgres.
+
+---
+
+## 8. Inbound calls
+
+Point your carrier trunk at a `from-pstn` context and let it look up which
+tenant owns the dialled number — the pattern is in
+[asterisk-integration.md §3](asterisk-integration.md), and needs `func_odbc`
+configured against the portal's database (or a static map, if you would rather
+not).
+
+Each tenant's generated dialplan already contains the `exten => +1216555xxxx`
+entries that route each DID onward to an extension, ring group, queue, IVR or
+fax line.
+
+---
+
+## 9. Before you take real calls
+
+- [ ] `curl https://portal.example.com/api/health` → `config.unsafe: 0`
+- [ ] `npm run doctor` green **on this host**, under the Node systemd runs
+- [ ] Sign in over HTTPS as the administrator from §3; `DEMO_MODE=false` means
+      no one-click logins, so that account is the only way in
+- [ ] No demo data: the platform dashboard should show no resellers you did
+      not create
+- [ ] Place a call between two extensions on one tenant, and check it appears
+      in Live calls and then in Call history
+- [ ] Leave a voicemail and play it back from the portal — this proves the
+      spool permissions
+- [ ] Send a fax and receive one; the received one should arrive by email **as
+      a PDF**
+- [ ] Send a quote to yourself and accept it from the link
+- [ ] **Review the tax table** — it ships as 51 unverified estimates and the
+      screen says so
+- [ ] Review the rate decks; the seeded ones are illustrative
+- [ ] Back up `/opt/phonesystem/data` — the SQLite file, and the recording,
+      voicemail and fax trees if they live there
+- [ ] Set `E911_PROVIDER` / `CNAM_PROVIDER` / `PORTING_PROVIDER` to `telnyx`
+      only when you mean it: E911 provisioning creates billable records, CNAM
+      publishes to the caller-name databases, and porting files real requests
+      with a losing carrier for numbers that belong to somebody
+
+---
+
+## 10. Upgrades
+
+```bash
+cd /opt/phonesystem/app
+sudo -u phonesystem git pull
+sudo -u phonesystem npm ci
+sudo -u phonesystem npm run build
+sudo -u phonesystem npm prune --omit=dev
+sudo systemctl restart phonesystem
+```
+
+Migrations run on boot and are idempotent; new columns are added in place.
+Take a copy of the SQLite file first anyway — it is one file, and the cost of
+having it is nothing next to the cost of wanting it.
