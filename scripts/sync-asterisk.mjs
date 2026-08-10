@@ -1,0 +1,186 @@
+#!/usr/bin/env node
+/**
+ * Writes the portal's configuration into /etc/asterisk and reloads what
+ * changed.
+ *
+ * Without something like this the portal is a system of record that the
+ * switch has never been told about. A new extension saves cleanly, the screen
+ * updates, the audit log records it -- and the handset cannot register,
+ * because Asterisk is still reading a file written last week. The failure
+ * surfaces later and does not look like stale config; it looks like a broken
+ * phone.
+ *
+ * It reads the database directly rather than calling the API. The portal and
+ * the switch share a host, so an HTTP round trip would mean storing a
+ * platform administrator's password on disk to authenticate against a server
+ * on loopback -- a credential that can reach every account on the platform,
+ * kept somewhere so a timer can read it. Reading the same tables the API
+ * would read is both simpler and less to protect. For a split deployment,
+ * fetch the same four endpoints over HTTPS instead; the file layout is
+ * identical.
+ *
+ * What it will not do is decide that nothing changed and skip the reload
+ * silently. Every run reports what it wrote and what it reloaded, because the
+ * question this script exists to answer -- "is the switch running what the
+ * portal says?" -- is one you should be able to answer from a log.
+ *
+ *   node scripts/sync-asterisk.mjs                 # write and reload
+ *   node scripts/sync-asterisk.mjs --dry-run       # show what would change
+ *   node scripts/sync-asterisk.mjs --no-reload     # write only
+ *   ASTERISK_ETC=/tmp/etc node scripts/sync-asterisk.mjs --dry-run
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+process.chdir(path.join(import.meta.dirname, '..', 'server'));
+await import('dotenv/config');
+
+const { db } = await import('../server/src/db/index.js');
+const { renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn } = await import(
+  '../server/src/services/asterisk.js'
+);
+
+const args = new Set(process.argv.slice(2));
+const dryRun = args.has('--dry-run');
+const noReload = args.has('--no-reload') || dryRun;
+const quiet = args.has('--quiet');
+
+const ETC = process.env.ASTERISK_ETC || '/etc/asterisk';
+const PJSIP_D = path.join(ETC, 'pjsip.d');
+const EXTEN_D = path.join(ETC, 'extensions.d');
+
+const log = (...a) => { if (!quiet) console.log(...a); };
+const changed = { pjsip: false, dialplan: false, features: false };
+let wrote = 0;
+let removed = 0;
+
+/**
+ * The generated files carry a `; <ISO timestamp>` header, so a byte
+ * comparison would call every file changed on every run -- and a reload every
+ * minute for no reason is both noise in the log and, for pjsip, a needless
+ * churn of the endpoint table. Comparison ignores those lines; the file still
+ * gets one, because knowing when a config was generated matters when you are
+ * looking at a switch that is behaving oddly.
+ */
+const meaningful = (text) =>
+  text
+    .split('\n')
+    // Blanked rather than matched against a fixed header, because the
+    // renderers do not agree on one -- `; <iso>` in the pjsip and from-pstn
+    // files, `; generated <iso>` in the dialplan. Keying on a shape that
+    // covers both means a new renderer with a third phrasing does not
+    // silently reintroduce a rewrite-and-reload every single run.
+    .map((l) => (l.trimStart().startsWith(';') ? l.replace(ISO, '<generated>') : l))
+    .join('\n');
+
+const ISO = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g;
+
+/** Writes only if the content differs. Returns true when it wrote. */
+function writeIfChanged(file, content, kind) {
+  const existing = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+  if (existing !== null && meaningful(existing) === meaningful(content)) return false;
+
+  if (dryRun) {
+    log(`  would write  ${file}${existing === null ? '  (new)' : ''}`);
+  } else {
+    // Written beside the target and renamed into place. Asterisk may read
+    // this directory at any moment, and a rename is atomic where a partial
+    // write is a config file that ends halfway through an endpoint.
+    const tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, content, { mode: 0o640 });
+    fs.renameSync(tmp, file);
+    log(`  wrote        ${file}`);
+  }
+  changed[kind] = true;
+  wrote++;
+  return true;
+}
+
+// -------------------------------------------------------------- generate ---
+
+if (!dryRun) {
+  for (const dir of [PJSIP_D, EXTEN_D]) fs.mkdirSync(dir, { recursive: true });
+}
+
+// Cancelled accounts are deliberately included in neither: their endpoints
+// should stop registering and their numbers should stop routing. That is the
+// point of cancelling, and a stale file on disk would quietly keep the
+// service running for an account that is no longer paying for it.
+const tenants = db
+  .prepare("SELECT id, name, slug FROM tenants WHERE status != 'cancelled' ORDER BY id")
+  .all();
+
+log(`\nPhoneSystem -> Asterisk${dryRun ? '  (dry run)' : ''}`);
+log(`  ${ETC}, ${tenants.length} account(s)\n`);
+
+for (const t of tenants) {
+  writeIfChanged(path.join(PJSIP_D, `tenant-${t.id}.conf`), renderPjsipConf(t.id), 'pjsip');
+  writeIfChanged(path.join(EXTEN_D, `tenant-${t.id}.conf`), renderDialplan(t.id), 'dialplan');
+}
+
+writeIfChanged(path.join(EXTEN_D, 'from-pstn.conf'), renderFromPstn(), 'dialplan');
+writeIfChanged(path.join(ETC, 'features.conf'), renderFeatures(), 'features');
+
+// ----------------------------------------------------------------- prune ---
+
+/**
+ * Files for accounts that no longer exist.
+ *
+ * Leaving them is not untidy, it is a live service: the endpoints in a
+ * deleted account's pjsip file keep registering and its dialplan keeps
+ * answering, on a switch whose owner believes the account is gone.
+ */
+const keep = new Set(tenants.map((t) => `tenant-${t.id}.conf`));
+for (const dir of [PJSIP_D, EXTEN_D]) {
+  if (!fs.existsSync(dir)) continue;
+  for (const name of fs.readdirSync(dir)) {
+    if (!/^tenant-\d+\.conf$/.test(name) || keep.has(name)) continue;
+    const file = path.join(dir, name);
+    if (dryRun) {
+      log(`  would remove ${file}  (account gone)`);
+    } else {
+      fs.unlinkSync(file);
+      log(`  removed      ${file}  (account gone)`);
+    }
+    changed[dir === PJSIP_D ? 'pjsip' : 'dialplan'] = true;
+    removed++;
+  }
+}
+
+// ---------------------------------------------------------------- reload ---
+
+/**
+ * Reload only what changed.
+ *
+ * `core reload` would be one line and is the wrong instruction: it reloads
+ * every module including the SIP stack, which on a busy switch is disruptive
+ * for a change that touched one account's dialplan.
+ */
+const reloads = [];
+if (changed.pjsip) reloads.push('pjsip reload');
+if (changed.dialplan) reloads.push('dialplan reload');
+if (changed.features) reloads.push('module reload features');
+
+if (!wrote && !removed) {
+  log('  no changes\n');
+} else if (noReload) {
+  log(`\n  ${wrote} written, ${removed} removed`);
+  if (reloads.length) log(`  not reloading: ${reloads.join(', ')}\n`);
+} else {
+  log('');
+  for (const cmd of reloads) {
+    try {
+      execFileSync('asterisk', ['-rx', cmd], { stdio: 'pipe', timeout: 15_000 });
+      log(`  reloaded     ${cmd}`);
+    } catch (err) {
+      // Loud and non-zero. A sync that wrote new configuration and failed to
+      // reload has left the switch running the old one, and reporting success
+      // there is how a change is believed live for a week.
+      console.error(`  FAILED       ${cmd}: ${err.stderr?.toString().trim() || err.message}`);
+      process.exitCode = 1;
+    }
+  }
+  log(`\n  ${wrote} written, ${removed} removed, ${reloads.length} reload(s)\n`);
+}

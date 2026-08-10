@@ -1,0 +1,20 @@
+[Unit]
+Description=Keep Asterisk in step with the PhoneSystem portal
+Documentation=file:///opt/phonesystem/app/docs/deploy-centos10.md
+
+[Timer]
+# Once shortly after boot, so a switch that restarts comes up on current
+# configuration rather than on whatever was last written to disk.
+OnBootSec=2min
+# Then every minute. A run that finds nothing changed reads the database,
+# compares the rendered files, and exits without touching Asterisk -- so the
+# cost of checking often is close to nothing, and the benefit is that a
+# change made in the portal is live on the switch within a minute instead of
+# whenever somebody remembers.
+OnUnitActiveSec=1min
+AccuracySec=10s
+# A run that overruns its window does not stack another on top.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

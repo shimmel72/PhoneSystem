@@ -1,0 +1,170 @@
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+/**
+ * The configuration push, which is what makes a change in the portal real on
+ * the switch.
+ *
+ * Three properties are worth a test, and each one is a fault somebody would
+ * otherwise find in production:
+ *
+ *   - a second run with nothing changed must do nothing. The generated files
+ *     carry a timestamp header, so the naive comparison rewrites every file
+ *     and reloads the SIP stack every minute, forever.
+ *   - a change must reload only what it touched. Adding an extension should
+ *     not churn pjsip.
+ *   - an account that goes away must lose its files. Left behind, its
+ *     endpoints keep registering on a switch whose owner believes it is gone.
+ */
+
+const ROOT = path.join(import.meta.dirname, '..', '..');
+const SCRIPT = path.join(ROOT, 'scripts', 'sync-asterisk.mjs');
+
+let dir;
+let etc;
+let dbPath;
+
+/** Runs the sync against a scratch /etc/asterisk and returns its output. */
+const sync = (...extra) =>
+  execFileSync(process.execPath, [SCRIPT, '--no-reload', ...extra], {
+    cwd: ROOT,
+    env: { ...process.env, DB_PATH: dbPath, ASTERISK_ETC: etc },
+    encoding: 'utf8',
+  });
+
+describe('pushing configuration to Asterisk', () => {
+  before(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-test-'));
+    etc = path.join(dir, 'etc');
+    dbPath = path.join(dir, 'test.db');
+    fs.mkdirSync(etc, { recursive: true });
+
+    // A database with two accounts, each with an extension, a device and a
+    // number -- enough for every renderer to produce something.
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `
+        const { db, migrate } = await import(${JSON.stringify(path.join(ROOT, 'server/src/db/index.js'))});
+        migrate();
+        db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+        for (const [id, slug] of [[1,'alpha'],[2,'beta']]) {
+          db.prepare("INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (?,1,?,?,?)")
+            .run(id, 'T'+id, slug, slug+'.example.com');
+          db.prepare("INSERT INTO extensions (tenant_id,number,display_name,status) VALUES (?,?,?,'active')")
+            .run(id, 1000+id, 'Ext');
+          const ext = db.prepare('SELECT id FROM extensions WHERE tenant_id=?').get(id);
+          db.prepare(\`INSERT INTO devices (tenant_id,extension_id,label,sip_username,sip_password,status)
+                      VALUES (?,?,'Desk',?,'s3cret','active')\`).run(id, ext.id, slug+'-'+(1000+id));
+          db.prepare(\`INSERT INTO dids (reseller_id,tenant_id,e164,destination_type,destination_id,status)
+                      VALUES (1,?,?,'extension',?, 'active')\`).run(id, '+1216555010'+id, 1000+id);
+        }
+        `,
+      ],
+      { cwd: path.join(ROOT, 'server'), env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
+    );
+  });
+
+  after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  test('the first run writes a file per account, plus the switch-wide ones', () => {
+    const out = sync();
+    assert.match(out, /2 written|written/);
+    for (const p of [
+      'pjsip.d/tenant-1.conf',
+      'pjsip.d/tenant-2.conf',
+      'extensions.d/tenant-1.conf',
+      'extensions.d/tenant-2.conf',
+      'extensions.d/from-pstn.conf',
+      'features.conf',
+    ]) {
+      assert.ok(fs.existsSync(path.join(etc, p)), `${p} was not written`);
+    }
+    // The account's own numbers reach its own context, and nobody else's.
+    const pstn = fs.readFileSync(path.join(etc, 'extensions.d/from-pstn.conf'), 'utf8');
+    assert.match(pstn, /^exten => \+12165550101,1,Goto\(tenant-1,/m);
+    assert.match(pstn, /^exten => \+12165550102,1,Goto\(tenant-2,/m);
+  });
+
+  test('a second run with nothing changed does nothing at all', () => {
+    // The generated files carry a timestamp. Comparing them naively means a
+    // rewrite and a `pjsip reload` every single run, forever.
+    const out = sync();
+    assert.match(out, /no changes/);
+    assert.doesNotMatch(out, /wrote /);
+  });
+
+  test('adding an extension reloads the dialplan and leaves pjsip alone', () => {
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db } = await import(${JSON.stringify(path.join(ROOT, 'server/src/db/index.js'))});
+         db.prepare("INSERT INTO extensions (tenant_id,number,display_name,status) VALUES (1,1099,'New','active')").run();`,
+      ],
+      { cwd: path.join(ROOT, 'server'), env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
+    );
+
+    const out = sync();
+    assert.match(out, /extensions\.d\/tenant-1\.conf/);
+    assert.match(out, /not reloading: dialplan reload/);
+    // An extension with no device changes no endpoint, so churning the SIP
+    // stack for it would drop registrations for nothing.
+    assert.doesNotMatch(out, /pjsip reload/);
+    assert.doesNotMatch(out, /pjsip\.d/);
+  });
+
+  test('a cancelled account loses its files, so its handsets stop registering', () => {
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db } = await import(${JSON.stringify(path.join(ROOT, 'server/src/db/index.js'))});
+         db.prepare("UPDATE tenants SET status='cancelled' WHERE id=2").run();`,
+      ],
+      { cwd: path.join(ROOT, 'server'), env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
+    );
+
+    const out = sync();
+    assert.match(out, /removed/);
+    assert.ok(!fs.existsSync(path.join(etc, 'pjsip.d/tenant-2.conf')), 'endpoints left behind');
+    assert.ok(!fs.existsSync(path.join(etc, 'extensions.d/tenant-2.conf')), 'dialplan left behind');
+    // And its number stops routing.
+    const pstn = fs.readFileSync(path.join(etc, 'extensions.d/from-pstn.conf'), 'utf8');
+    assert.doesNotMatch(pstn, /tenant-2/);
+    // The account that is still active is untouched.
+    assert.ok(fs.existsSync(path.join(etc, 'pjsip.d/tenant-1.conf')));
+  });
+
+  test('a dry run changes nothing on disk', () => {
+    const before = fs.readdirSync(path.join(etc, 'extensions.d')).sort();
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db } = await import(${JSON.stringify(path.join(ROOT, 'server/src/db/index.js'))});
+         db.prepare("INSERT INTO extensions (tenant_id,number,display_name,status) VALUES (1,1098,'Dry','active')").run();`,
+      ],
+      { cwd: path.join(ROOT, 'server'), env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
+    );
+
+    const out = execFileSync(process.execPath, [SCRIPT, '--dry-run'], {
+      cwd: ROOT,
+      env: { ...process.env, DB_PATH: dbPath, ASTERISK_ETC: etc },
+      encoding: 'utf8',
+    });
+    assert.match(out, /would write/);
+    assert.deepEqual(fs.readdirSync(path.join(etc, 'extensions.d')).sort(), before);
+    // And the change is still pending afterwards, not silently consumed.
+    assert.match(sync(), /wrote /);
+  });
+});

@@ -442,8 +442,11 @@ sudo asterisk -rx "module reload features"
 ```
 
 Add `#include "pjsip.d/*.conf"` and `#include "extensions.d/*.conf"` to
-`pjsip.conf` and `extensions.conf`. Run the fetch on a timer, or from your
-change process — the portal does not push.
+`pjsip.conf` and `extensions.conf`.
+
+Those `curl` commands are the manual form, useful for seeing what a setting
+produces. **Do not run a deployment that way** — see §7.5, which automates the
+whole thing.
 
 Create the tenant in the portal first; `?tenantId=` for an account that does
 not exist returns `404 Tenant not found`, which is the same answer you get for
@@ -458,6 +461,60 @@ single file.
 Refetch `from-pstn` whenever a number is added, removed, or moved between
 accounts — a stale copy is an inbound call that reaches "not in service" while
 the portal shows the number as routed.
+
+## 7.5 Keeping the switch in step
+
+**Nothing in the portal pushes to Asterisk.** Save an extension and the screen
+updates, the audit log records it, and the handset still cannot register —
+because Asterisk is reading a file written last week. The failure shows up
+later and does not look like stale configuration; it looks like a broken
+phone.
+
+`scripts/sync-asterisk.mjs` closes that gap. It renders every account's config,
+writes what changed, and reloads only the modules affected:
+
+```bash
+cd /opt/phonesystem/app
+sudo node scripts/sync-asterisk.mjs --dry-run    # look first
+sudo node scripts/sync-asterisk.mjs
+```
+
+It reads the database directly rather than calling the API. The portal and the
+switch share a host, so going over HTTP would mean keeping a platform
+administrator's password on disk for a timer to read — a credential that
+reaches every account on the platform. Reading the same tables the API would
+read is simpler and less to protect. (For a split deployment, fetch the same
+four endpoints over HTTPS; the file layout is identical.)
+
+What it does that the `curl` commands do not:
+
+- **writes atomically** — a temp file renamed into place, so Asterisk never
+  reads a config that ends halfway through an endpoint
+- **only what changed** — an added extension reloads the dialplan and leaves
+  the SIP stack alone, instead of churning every registration on the switch
+- **removes files for accounts that are gone** — otherwise a cancelled
+  account's endpoints keep registering and its dialplan keeps answering
+- **fails loudly on a failed reload**, because a sync that wrote new config and
+  did not reload has left the switch running the old one
+
+Then put it on a timer:
+
+```bash
+sudo cp deploy/systemd/phonesystem-sync.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now phonesystem-sync.timer
+sudo systemctl list-timers phonesystem-sync.timer
+```
+
+Every minute, and a run that finds nothing changed exits without touching
+Asterisk — so a change is live within a minute rather than whenever somebody
+remembers. Watch it with `journalctl -u phonesystem-sync -f`.
+
+This is the one unit that runs as root: writing `/etc/asterisk` and reaching
+the control socket are root's, and the alternative — giving the web-facing
+portal user write access to the switch's whole configuration directory — is a
+worse trade. The unit is hardened accordingly (`ProtectSystem=strict`,
+`PrivateNetwork=true`, `AF_UNIX` only, and an explicit `ReadWritePaths`).
 
 ### Why not realtime yet
 
@@ -541,6 +598,9 @@ fails — which reads like a carrier fault for about an hour.
 
 - [ ] `curl https://portal.example.com/api/health` → `config.unsafe: 0`
 - [ ] `npm run doctor` green **on this host**, under the Node systemd runs
+- [ ] `phonesystem-sync.timer` is enabled, and a change made in the portal
+      appears in `/etc/asterisk` within a minute — without this the portal is
+      a system of record the switch has never been told about
 - [ ] Sign in over HTTPS as the administrator from §3; `DEMO_MODE=false` means
       no one-click logins, so that account is the only way in
 - [ ] No demo data: the platform dashboard should show no resellers you did

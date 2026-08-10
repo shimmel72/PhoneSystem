@@ -1,0 +1,41 @@
+[Unit]
+Description=Push PhoneSystem configuration into Asterisk
+Documentation=file:///opt/phonesystem/app/docs/deploy-centos10.md
+After=asterisk.service
+# Wants, not Requires: if Asterisk is down the sync should still write the
+# files, so the configuration is correct the moment it comes back up. Only
+# the reload fails, and it says so.
+Wants=asterisk.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/phonesystem/app
+ExecStart=/usr/bin/node scripts/sync-asterisk.mjs
+
+# Runs as root, and this is the one place in the deployment that does.
+# Writing /etc/asterisk and talking to the control socket are both root's, and
+# the alternative -- granting the portal user write access to the switch's
+# entire configuration directory -- hands a web-facing service the ability to
+# rewrite the dialplan. A two-minute oneshot with the paths below is the
+# smaller surface.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateNetwork=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+# Unix sockets only: that is the Asterisk control socket, and PrivateNetwork
+# above means there is no network for anything else to reach anyway.
+RestrictAddressFamilies=AF_UNIX
+
+# Everything it may write. /etc/asterisk for the generated files; the data
+# directory because reading a SQLite database in WAL mode still creates and
+# updates the -shm file beside it.
+ReadWritePaths=/etc/asterisk
+ReadWritePaths=/opt/phonesystem/data
+ReadWritePaths=/var/run/asterisk
+ReadOnlyPaths=/opt/phonesystem/app

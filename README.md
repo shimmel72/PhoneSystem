@@ -1393,6 +1393,8 @@ scripts/doctor.py    Python 3 toolchain check (versions + native ABI)
 scripts/init-db.mjs  an empty production database (schema, no demo data)
 scripts/create-admin.mjs   the first platform login on a fresh install
 scripts/db-to-postgres.mjs SQLite -> PostgreSQL schema and data
+scripts/sync-asterisk.mjs  push config into /etc/asterisk and reload
+deploy/systemd/      units for the portal and the config sync timer
 docs/                Asterisk integration and deployment guides, screenshots
 deploy/              Dockerfile (Node 24), compose, sample Asterisk config
 .github/workflows/   CI: Node 24 + Python 3, doctor, tests, build
