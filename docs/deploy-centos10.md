@@ -162,14 +162,18 @@ sudo -u phonesystem node --input-type=module -e \
 two resellers, eight customer accounts, months of invented invoices — which is
 not what you want on a switch about to carry calls.
 
-The schema is created on first boot instead, and there is a script for the one
-account you need to get in:
+Create an empty one instead, then the single account you need to get in:
 
 ```bash
 sudo -u phonesystem mkdir -p /opt/phonesystem/data
 cd /opt/phonesystem/app
+sudo -u phonesystem npm run init-db
 sudo -u phonesystem node scripts/create-admin.mjs you@example.com "Your Name"
 ```
+
+`init-db` prints what it built — table and view counts, account counts at zero,
+and the tax table's verified count. Run it again with `--check` any time to
+report on an existing database without touching it.
 
 It prompts for the password twice without echoing, creates the database if it
 is not there, and refuses to overwrite an existing account unless you pass
@@ -470,7 +474,9 @@ to SQLite through `better-sqlite3` and moving it means changing that layer. The
 schema itself carries over.
 
 So: files now, and treat realtime as the thing you do when you move to
-Postgres.
+Postgres. The data half of that move is built and verified —
+[postgres-migration.md](postgres-migration.md) has the translator, the load
+procedure and the checks. The application half is still ahead.
 
 ---
 

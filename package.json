@@ -10,6 +10,9 @@
   "scripts": {
     "doctor": "python3 scripts/doctor.py",
     "setup": "npm install && npm run seed && npm run doctor",
+    "init-db": "node scripts/init-db.mjs",
+    "create-admin": "node scripts/create-admin.mjs",
+    "pg:export": "node scripts/db-to-postgres.mjs",
     "seed": "npm run seed --workspace @phonesystem/server",
     "reset": "npm run reset --workspace @phonesystem/server",
     "dev": "npm run dev --workspace @phonesystem/server & npm run dev --workspace @phonesystem/web",
