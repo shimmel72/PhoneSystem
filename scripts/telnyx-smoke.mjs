@@ -37,25 +37,8 @@
 // server/.env is where the key belongs -- it is gitignored, so a key put
 // there cannot be committed by accident. Loaded explicitly by path because
 // this script runs from the repository root, not from server/.
-import fs from 'node:fs';
 import path from 'node:path';
-
-/**
- * Minimal .env reader.
- *
- * Deliberately not the dotenv package: this script is meant to be runnable on
- * its own, from a checkout, without installing the workspaces first. Values
- * already in the environment win, so an exported key still overrides the file.
- */
-function loadEnv(file) {
-  if (!fs.existsSync(file)) return;
-  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-    const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
-    if (!m || line.trimStart().startsWith('#')) continue;
-    const value = m[2].trim().replace(/^(['"])(.*)\1$/, '$2');
-    if (process.env[m[1]] === undefined) process.env[m[1]] = value;
-  }
-}
+import { loadEnv } from './lib/load-env.mjs';
 
 loadEnv(path.join(import.meta.dirname, '..', 'server', '.env'));
 
