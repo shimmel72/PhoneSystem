@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { useMutation, useQueryClient, type QueryKey } from '@tanstack/react-query';
 import { api, ApiError } from './api';
 import { usePageSize, useToast } from '../components/ui';
+import { toastMessage } from './errors';
 
 /**
  * Mutation + cache invalidation + toast in one call, so pages don't repeat
@@ -29,7 +30,10 @@ export function useAction<TVars = any, TData = any>({
       onDone?.(data, vars);
     },
     onError: (err: unknown) => {
-      toast(err instanceof Error ? err.message : 'Something went wrong', 'critical');
+      // A toast is one line, so it names the fields rather than listing them.
+      // The full list is on the ErrorNote inside the form, which is where
+      // somebody is looking anyway.
+      toast(toastMessage(err), 'critical');
     },
   });
 }

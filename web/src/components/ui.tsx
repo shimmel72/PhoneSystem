@@ -3,6 +3,7 @@ import {
   type AnchorHTMLAttributes, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode,
   type SelectHTMLAttributes,
 } from 'react';
+import { headlineFor, problemsIn } from '../lib/errors';
 
 export const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(' ');
 
@@ -501,12 +502,29 @@ export function Modal({
   );
 }
 
+/**
+ * What went wrong, in the words of whoever has to fix it.
+ *
+ * A rejected form used to render "Validation failed" and stop there, which
+ * tells somebody that one of the fifteen boxes in front of them is wrong and
+ * nothing else. When the server names the fields -- it almost always does --
+ * they are listed, one line each.
+ */
 export function ErrorNote({ error }: { error: unknown }) {
   if (!error) return null;
-  const message = error instanceof Error ? error.message : String(error);
+  const problems = problemsIn(error);
+  const headline = headlineFor(error, problems.length);
+
   return (
     <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
-      {message}
+      <p className={problems.length ? 'font-medium' : undefined}>{headline}</p>
+      {problems.length > 0 && (
+        <ul className="mt-1.5 list-disc space-y-1 pl-5">
+          {problems.map((p) => (
+            <li key={p.field}>{p.text}</li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
