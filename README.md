@@ -1390,6 +1390,7 @@ web/src/
   components/        UI kit, charts, layout
   pages/             one file per screen; Dashboard branches by role
 scripts/doctor.py    Python 3 toolchain check (versions + native ABI)
+scripts/diagnose.mjs what a deployment is actually running, and where
 scripts/init-db.mjs  an empty production database (schema, no demo data)
 scripts/create-admin.mjs   the first platform login on a fresh install
 scripts/db-to-postgres.mjs SQLite -> PostgreSQL schema and data

@@ -9,6 +9,7 @@
   ],
   "scripts": {
     "doctor": "python3 scripts/doctor.py",
+    "diagnose": "node scripts/diagnose.mjs",
     "setup": "npm install && npm run seed && npm run doctor",
     "init-db": "node scripts/init-db.mjs",
     "create-admin": "node scripts/create-admin.mjs",
