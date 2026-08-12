@@ -6,8 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 /**
- * The three ways a reseller earns, which every install has and nobody
- * creates.
+ * The two ways a reseller earns, which every install has and nobody creates.
  *
  * They are seeded by the migration rather than maintained on a screen: a
  * fourth model changes what the platform pays out on every existing account,
@@ -36,7 +35,7 @@ describe('the reseller agreements', () => {
   });
   after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  test('a fresh database has exactly the three offered models', () => {
+  test('a fresh database has exactly the two offered models', () => {
     const rows = JSON.parse(
       run(
         `const { db } = await import('./src/db/index.js');
@@ -45,7 +44,7 @@ describe('the reseller agreements', () => {
     );
     assert.deepEqual(
       rows.map((r) => r.model),
-      ['fixed_margin', 'markup', 'revshare'],
+      ['markup', 'revshare'],
     );
     // The commission the platform offers. A rate that drifted here would
     // change what every revenue-share reseller is paid.
@@ -60,20 +59,37 @@ describe('the reseller agreements', () => {
       `const { db } = await import('./src/db/index.js');
        console.log(db.prepare('SELECT count(*) AS n FROM reseller_plans').get().n);`,
     );
-    assert.equal(n, '3');
+    assert.equal(n, '2');
   });
 
-  test('a flat margin comes from the reseller, not the agreement', () => {
-    // It is negotiated per reseller. One platform-wide figure would be wrong
-    // for everybody it was not set for.
-    const out = run(
+  test('a withdrawn agreement nobody is on is removed', () => {
+    // Flat margin was offered and is not any more.
+    const n = run(
       `const { db } = await import('./src/db/index.js');
-       const { resellerAgreement, earningsOn } = await import('./src/services/billing.js');
-       const plan = db.prepare("SELECT * FROM reseller_plans WHERE model='fixed_margin'").get();
-       const ag = resellerAgreement({ reseller_plan_id: plan.id, margin_cents: 450 });
-       console.log(JSON.stringify({ rate: ag.rate, pay: earningsOn(ag, { seats: 20 }) }));`,
+       console.log(db.prepare("SELECT count(*) AS n FROM reseller_plans WHERE model='fixed_margin'").get().n);`,
     );
-    assert.deepEqual(JSON.parse(out), { rate: 450, pay: 9000 });
+    assert.equal(n, '0');
+  });
+
+  test('a withdrawn agreement somebody is still on is left alone', () => {
+    // ON DELETE SET NULL means removing it under them would not error -- it
+    // would silently drop them onto the legacy discount fallback and change
+    // what they are paid. Their terms were agreed with them; moving them is a
+    // decision for a person.
+    const out = run(
+      `const { db, migrate } = await import('./src/db/index.js');
+       db.prepare("INSERT INTO reseller_plans (name,model,description,rate,status) VALUES ('Flat margin','fixed_margin','',0,'active')").run();
+       const plan = db.prepare("SELECT id FROM reseller_plans WHERE model='fixed_margin'").get();
+       db.prepare("INSERT INTO resellers (name,slug,reseller_plan_id,margin_cents) VALUES ('Legacy','legacy',?,450)").run(plan.id);
+       migrate();
+       const still = db.prepare("SELECT count(*) AS n FROM reseller_plans WHERE model='fixed_margin'").get().n;
+       const { resellerAgreement, earningsOn } = await import('./src/services/billing.js');
+       const r = db.prepare("SELECT * FROM resellers WHERE slug='legacy'").get();
+       const ag = resellerAgreement(r);
+       console.log(JSON.stringify({ still, pay: earningsOn(ag, { seats: 20 }) }));`,
+    );
+    // Still there, and still paying them what was agreed.
+    assert.deepEqual(JSON.parse(out), { still: 1, pay: 9000 });
   });
 
   test('a reseller on no agreement still earns, on their old discount', () => {
@@ -105,6 +121,5 @@ describe('the reseller agreements', () => {
     );
     assert.equal(out.revshare, 2700, '3% of what was collected, not of what was billed');
     assert.equal(out.markup, 30000, 'retail minus wholesale');
-    assert.equal(out.fixed_margin, 9000, '$4.50 x 20 seats');
   });
 });

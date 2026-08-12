@@ -36,10 +36,9 @@ type Agreement = { id: number; name: string; model: string; rate: number; descri
 function rateSummary(model: string | null, rate: number | null) {
   if (rate === null || model === null) return '--';
   if (model === 'markup') return 'retail − wholesale';
-  // The agreement carries no rate for this model -- it is negotiated with
-  // each reseller and lives on the reseller row. Showing the agreement's own
-  // zero here reads as "this pays nothing".
-  if (model === 'fixed_margin') return rate ? `${money(rate)}/user` : 'agreed per reseller';
+  // Kept for any reseller still on a withdrawn agreement: the offer is gone,
+  // the rows that reference it are not.
+  if (model === 'fixed_margin') return `${money(rate)}/user`;
   return `${rate}%`;
 }
 
@@ -180,7 +179,6 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
       support_phone: '',
       reseller_plan_id: '',
       wholesale_discount_pct: 30,
-      margin_cents: 0,
       status: 'active',
       admin_email: '',
       admin_name: '',
@@ -277,23 +275,6 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
               ))}
             </Select>
           </Field>
-          {/* Only for the model that has a per-reseller number. A margin
-              field on a revenue-share agreement is a box somebody fills in
-              and then wonders why it changed nothing. */}
-          {chosen?.model === 'fixed_margin' && (
-            <Field
-              label="Margin per user / month"
-              hint="What this reseller earns for each subscribed user, agreed with them"
-            >
-              <Input
-                type="number"
-                step="0.01"
-                min="0"
-                value={(Number(form.margin_cents ?? 0) / 100).toFixed(2)}
-                onChange={(e) => set({ margin_cents: Math.round(Number(e.target.value) * 100) })}
-              />
-            </Field>
-          )}
           <Field label="Status">
             <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>
               <option value="active">Active</option>

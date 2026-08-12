@@ -95,20 +95,15 @@ for (const [prefix, desc, price, inc] of RATES) rateStmt.run(platformDeck, prefi
 
 // --------------------------------------------------- reseller agreements ---
 //
-// The catalogue a reseller picks from when they sign up: four different ways
-// to earn, not four price points. Flat margin is left unsubscribed on
-// purpose -- it is an option on the shelf, not one anybody took.
-
-// The three agreements are seeded by migrate() and are the platform's terms,
-// not demo data -- so the demo picks from the same three a real deployment
-// offers rather than inventing a shelf of its own. Looked up by model, since
-// that is the part the earnings arithmetic keys on.
+// Seeded by migrate() and part of the platform's terms rather than demo data,
+// so the demo picks from the same two a real deployment offers instead of
+// inventing a shelf of its own. Looked up by model, since that is the part
+// the earnings arithmetic keys on.
 const agreementByModel = Object.fromEntries(
   db.prepare('SELECT model, id FROM reseller_plans').all().map((r) => [r.model, r.id]),
 );
 const agreements = {
   markup: agreementByModel.markup,
-  fixedMargin: agreementByModel.fixed_margin,
   revshare: agreementByModel.revshare,
 };
 
@@ -116,8 +111,8 @@ const agreements = {
 
 const resellerStmt = insert(
   `INSERT INTO resellers (name, slug, brand_name, brand_color, support_email, support_phone,
-                          reseller_plan_id, wholesale_discount_pct, margin_cents, status)
-   VALUES (?,?,?,?,?,?,?,?,?,?)`,
+                          reseller_plan_id, wholesale_discount_pct, status)
+   VALUES (?,?,?,?,?,?,?,?,?)`,
 );
 
 const resellers = [
@@ -128,11 +123,8 @@ const resellers = [
     color: '#0f766e',
     email: 'support@northwindvoice.com',
     phone: '+18005550142',
-    agreement: agreements.fixedMargin,
+    agreement: agreements.revshare,
     discount: 35,
-    // Negotiated with this reseller: a flat margin is a per-reseller figure,
-    // so a demo that left it at zero would show them earning nothing.
-    margin: 900,
   },
   {
     name: 'Beacon Telecom Partners',
@@ -158,7 +150,7 @@ const resellers = [
 ];
 for (const r of resellers) {
   r.id = resellerStmt.run(
-    r.name, r.slug, r.brand, r.color, r.email, r.phone, r.agreement, r.discount, r.margin ?? 0, 'active',
+    r.name, r.slug, r.brand, r.color, r.email, r.phone, r.agreement, r.discount, 'active',
   ).lastInsertRowid;
   // Each reseller marks up the platform deck for their own customers.
   const deckId = insert(`INSERT INTO rate_decks (owner_type, owner_id, name) VALUES ('reseller', ?, ?)`)

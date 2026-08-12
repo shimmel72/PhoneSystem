@@ -467,10 +467,8 @@ function taxSeed() {
  * reseller is created -- an empty agreement list is what made that first
  * reseller fail on a foreign key.
  *
- * Only the revenue share carries its rate here. Markup has no rate by
- * definition -- the reseller sets retail and keeps the difference -- and a
- * flat margin is a per-reseller figure, so it lives on the reseller
- * (`margin_cents`) rather than being fixed platform-wide.
+ * Only the revenue share carries a rate. Markup has none by definition: the
+ * reseller sets retail and keeps the difference.
  */
 const AGREEMENTS = [
   {
@@ -485,13 +483,33 @@ const AGREEMENTS = [
     rate: 0,
     description: 'The reseller sets their own retail price and keeps everything above wholesale.',
   },
-  {
-    name: 'Flat margin',
-    model: 'fixed_margin',
-    rate: 0,
-    description: 'A fixed amount per subscribed user per month, agreed with each reseller.',
-  },
 ];
+
+/**
+ * Withdraws an agreement the platform no longer offers.
+ *
+ * Only when nobody is on it. A reseller pointing at it has terms that were
+ * agreed with them, and the foreign key is ON DELETE SET NULL -- so deleting
+ * underneath them would not error, it would quietly drop them onto the
+ * legacy discount fallback and change what they are paid. Left in place and
+ * reported instead, so the decision to move them stays a human one.
+ */
+function retireAgreement(model) {
+  const plan = db.prepare('SELECT id, name FROM reseller_plans WHERE model = ?').get(model);
+  if (!plan) return;
+  const inUse = db
+    .prepare('SELECT count(*) AS n FROM resellers WHERE reseller_plan_id = ?')
+    .get(plan.id).n;
+  if (inUse) {
+    console.warn(
+      `[db] ${plan.name} is no longer offered but ${inUse} reseller(s) are still on it. ` +
+        'Move them to another agreement, and it will be removed on the next start.',
+    );
+    return;
+  }
+  db.prepare('DELETE FROM reseller_plans WHERE id = ?').run(plan.id);
+  console.log(`[db] withdrew the ${plan.name} agreement -- nobody was on it`);
+}
 
 function agreementSeed() {
   const insert = db.prepare(
@@ -511,6 +529,7 @@ function agreementSeed() {
     }
   })();
   if (added) console.log(`[db] added ${added} reseller agreement(s)`);
+  retireAgreement('fixed_margin');
 }
 
 function hasColumn(table, column) {
