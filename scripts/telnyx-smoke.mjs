@@ -37,10 +37,12 @@
 // server/.env is where the key belongs -- it is gitignored, so a key put
 // there cannot be committed by accident. Loaded explicitly by path because
 // this script runs from the repository root, not from server/.
+import fs from 'node:fs';
 import path from 'node:path';
 import { loadEnv } from './lib/load-env.mjs';
 
-loadEnv(path.join(import.meta.dirname, '..', 'server', '.env'));
+const ENV_FILE = path.join(import.meta.dirname, '..', 'server', '.env');
+const parsedEnv = loadEnv(ENV_FILE);
 
 const API = process.env.TELNYX_API_URL || 'https://api.telnyx.com/v2';
 const KEY = process.env.TELNYX_API_KEY;
@@ -54,9 +56,57 @@ const valueOf = (flag, fallback) => {
 
 if (!KEY) {
   console.error('TELNYX_API_KEY is not set.\n');
-  console.error('  echo \'TELNYX_API_KEY=KEY...\' >> server/.env   # gitignored, so it stays out of git');
-  console.error('  export TELNYX_API_KEY=KEY...                  # or just for this shell');
-  console.error('  node scripts/telnyx-smoke.mjs\n');
+
+  // What was actually looked at, and what was actually found there.
+  //
+  // "Not set" on its own sends people to re-check a file that is sitting
+  // right in front of them, correctly filled in -- when the real answer is
+  // that the file is named .env.txt, or is in the repository root instead of
+  // server/, or holds the key under a heading that comments it out. Each of
+  // those looks identical from the outside and takes a round trip to
+  // distinguish. The script knows which one it is, so it should say.
+  //
+  // Nothing here prints the key. Length and the first four characters are
+  // enough to tell "present but truncated" from "absent", and neither is
+  // enough to use.
+  console.error(`  Looked in: ${ENV_FILE}`);
+
+  if (!fs.existsSync(ENV_FILE)) {
+    console.error('  That file does not exist.\n');
+    const stray = ['.env.txt', '.env.example.txt', '.env '].map((n) =>
+      path.join(path.dirname(ENV_FILE), n.trim()),
+    );
+    const found = stray.find((p) => fs.existsSync(p));
+    if (found) {
+      console.error(`  There is a ${path.basename(found)} beside it. Windows editors add .txt unless`);
+      console.error('  you pick "All Files" in the Save As dialog, and Explorer hides the extension.\n');
+    }
+    const rootEnv = path.join(import.meta.dirname, '..', '.env');
+    if (fs.existsSync(rootEnv)) {
+      console.error('  There is a .env in the repository root. It belongs in server/.\n');
+    }
+  } else {
+    const raw = fs.readFileSync(ENV_FILE, 'utf8');
+    const keys = Object.keys(parsedEnv);
+    console.error(`  Found it: ${raw.length} bytes, ${keys.length} setting(s) read.`);
+    if (raw.includes('\r\n')) console.error('  Line endings: CRLF (handled).');
+
+    if (!keys.length && raw.trim()) {
+      console.error('  No setting in it could be parsed. Expected lines like NAME=value.\n');
+    } else if ('TELNYX_API_KEY' in parsedEnv) {
+      console.error('  TELNYX_API_KEY is present but empty. Put the key after the "=".\n');
+    } else if (/TELNYX_API_KEY/.test(raw)) {
+      console.error('  TELNYX_API_KEY appears in the file but was not read -- check it is not');
+      console.error('  commented out with a leading #, and that there is no space before the "=".\n');
+    } else {
+      console.error('  TELNYX_API_KEY is not in the file at all.\n');
+    }
+  }
+
+  console.error('  Put the key in server/.env -- it is gitignored, so it stays out of git:');
+  console.error('    TELNYX_API_KEY=KEY...');
+  console.error('  Then: node scripts/telnyx-smoke.mjs\n');
+  console.error('  Never pass it as an argument: argv is visible in ps and in shell history.\n');
   process.exit(2);
 }
 
