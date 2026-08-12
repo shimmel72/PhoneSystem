@@ -3011,10 +3011,13 @@ describe('reseller earning models', () => {
   // to be the one their own agreement produces, not a single hard-coded rule.
   const earnings = async (token) => (await api('/billing/reseller-earnings', { token })).body.data;
 
-  test('a discount agreement pays a percentage of retail', async () => {
+  test('a flat-margin agreement pays the reseller\'s own rate per seat', async () => {
+    // The rate is on the reseller, not the agreement: a flat margin is
+    // negotiated per reseller, so one platform-wide figure would be wrong for
+    // everybody it was not set for.
     const e = await earnings(tokens.northwind);
-    assert.equal(e.agreement.model, 'discount');
-    assert.equal(e.earnings_cents, Math.round((e.mrr_cents * e.agreement.rate) / 100));
+    assert.equal(e.agreement.model, 'fixed_margin');
+    assert.equal(e.earnings_cents, e.agreement.rate * e.seats);
   });
 
   test('a markup agreement pays the spread over wholesale', async () => {

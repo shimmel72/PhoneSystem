@@ -45,7 +45,7 @@ if (FORCE) {
     'queue_members', 'cdrs', 'fax_messages', 'fax_lines', 'quote_items', 'quotes',
     'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'port_events', 'port_numbers',
     'port_orders', 'dids', 'e911_locations', 'devices', 'extensions', 'trunks', 'users', 'tenants',
-    'plans', 'resellers', 'reseller_plans',
+    'plans', 'resellers',
   ];
   db.exec('PRAGMA foreign_keys = OFF');
   for (const t of tables) db.exec(`DELETE FROM ${t}; DELETE FROM sqlite_sequence WHERE name='${t}';`);
@@ -99,42 +99,25 @@ for (const [prefix, desc, price, inc] of RATES) rateStmt.run(platformDeck, prefi
 // to earn, not four price points. Flat margin is left unsubscribed on
 // purpose -- it is an option on the shelf, not one anybody took.
 
-const resellerPlanStmt = insert(
-  `INSERT INTO reseller_plans (name, model, description, rate) VALUES (?,?,?,?)`,
+// The three agreements are seeded by migrate() and are the platform's terms,
+// not demo data -- so the demo picks from the same three a real deployment
+// offers rather than inventing a shelf of its own. Looked up by model, since
+// that is the part the earnings arithmetic keys on.
+const agreementByModel = Object.fromEntries(
+  db.prepare('SELECT model, id FROM reseller_plans').all().map((r) => [r.model, r.id]),
 );
 const agreements = {
-  discount: resellerPlanStmt.run(
-    'Wholesale Discount',
-    'discount',
-    'Buy every plan at 35% off list and keep the difference. Predictable, and the reseller sets no prices.',
-    35,
-  ).lastInsertRowid,
-  markup: resellerPlanStmt.run(
-    'Retail Markup',
-    'markup',
-    'Pay the plan wholesale and charge whatever you like. The whole spread is yours, and so is the pricing risk.',
-    0,
-  ).lastInsertRowid,
-  fixedMargin: resellerPlanStmt.run(
-    'Flat Margin',
-    'fixed_margin',
-    '$9.00 per subscribed user per month, whichever plan they are on. Simplest to forecast for a large seat count.',
-    900,
-  ).lastInsertRowid,
-  revshare: resellerPlanStmt.run(
-    'Revenue Share',
-    'revshare',
-    '20% of what is actually collected. Nothing is owed on an invoice the customer never paid.',
-    20,
-  ).lastInsertRowid,
+  markup: agreementByModel.markup,
+  fixedMargin: agreementByModel.fixed_margin,
+  revshare: agreementByModel.revshare,
 };
 
 // --------------------------------------------------------------- resellers ---
 
 const resellerStmt = insert(
   `INSERT INTO resellers (name, slug, brand_name, brand_color, support_email, support_phone,
-                          reseller_plan_id, wholesale_discount_pct, status)
-   VALUES (?,?,?,?,?,?,?,?,?)`,
+                          reseller_plan_id, wholesale_discount_pct, margin_cents, status)
+   VALUES (?,?,?,?,?,?,?,?,?,?)`,
 );
 
 const resellers = [
@@ -145,8 +128,11 @@ const resellers = [
     color: '#0f766e',
     email: 'support@northwindvoice.com',
     phone: '+18005550142',
-    agreement: agreements.discount,
+    agreement: agreements.fixedMargin,
     discount: 35,
+    // Negotiated with this reseller: a flat margin is a per-reseller figure,
+    // so a demo that left it at zero would show them earning nothing.
+    margin: 900,
   },
   {
     name: 'Beacon Telecom Partners',
@@ -172,7 +158,7 @@ const resellers = [
 ];
 for (const r of resellers) {
   r.id = resellerStmt.run(
-    r.name, r.slug, r.brand, r.color, r.email, r.phone, r.agreement, r.discount, 'active',
+    r.name, r.slug, r.brand, r.color, r.email, r.phone, r.agreement, r.discount, r.margin ?? 0, 'active',
   ).lastInsertRowid;
   // Each reseller marks up the platform deck for their own customers.
   const deckId = insert(`INSERT INTO rate_decks (owner_type, owner_id, name) VALUES ('reseller', ?, ?)`)

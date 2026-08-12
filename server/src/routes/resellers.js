@@ -63,6 +63,9 @@ const resellerSchema = z.object({
   // How they earn. The platform picks this with them; it is not self-serve.
   reseller_plan_id: optionalId(),
   wholesale_discount_pct: z.coerce.number().min(0).max(90).optional(),
+  // Cents per subscribed user per month, for a reseller on the flat-margin
+  // agreement. Ignored by every other model.
+  margin_cents: z.coerce.number().int().min(0).optional(),
   status: z.enum(['active', 'suspended']).optional(),
   // Optional owner login created alongside the reseller.
   admin_email: z.string().email().or(z.literal('')).optional(),
@@ -85,8 +88,9 @@ router.post(
       const info = db
         .prepare(
           `INSERT INTO resellers (name, slug, brand_name, brand_color, support_email,
-                                  support_phone, reseller_plan_id, wholesale_discount_pct, status)
-           VALUES (?,?,?,?,?,?,?,?,?)`,
+                                  support_phone, reseller_plan_id, wholesale_discount_pct,
+                                  margin_cents, status)
+           VALUES (?,?,?,?,?,?,?,?,?,?)`,
         )
         .run(
           body.name,
@@ -97,6 +101,7 @@ router.post(
           body.support_phone ?? '',
           body.reseller_plan_id ?? null,
           body.wholesale_discount_pct ?? 30,
+          body.margin_cents ?? 0,
           body.status ?? 'active',
         );
       const id = info.lastInsertRowid;
@@ -131,7 +136,7 @@ router.patch(
     // -- picking your own earning model would be marking your own homework.
     const allowed = req.scope.isSuper
       ? ['name', 'brand_name', 'brand_color', 'support_email', 'support_phone',
-         'reseller_plan_id', 'wholesale_discount_pct', 'status']
+         'reseller_plan_id', 'wholesale_discount_pct', 'margin_cents', 'status']
       : ['brand_name', 'brand_color', 'support_email', 'support_phone'];
     if (body.reseller_plan_id) assertAgreementExists(body.reseller_plan_id);
 

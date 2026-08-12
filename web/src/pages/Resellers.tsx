@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { del, patch, post, useAction } from '../lib/hooks';
@@ -36,7 +36,10 @@ type Agreement = { id: number; name: string; model: string; rate: number; descri
 function rateSummary(model: string | null, rate: number | null) {
   if (rate === null || model === null) return '--';
   if (model === 'markup') return 'retail − wholesale';
-  if (model === 'fixed_margin') return `${money(rate)}/user`;
+  // The agreement carries no rate for this model -- it is negotiated with
+  // each reseller and lives on the reseller row. Showing the agreement's own
+  // zero here reads as "this pays nothing".
+  if (model === 'fixed_margin') return rate ? `${money(rate)}/user` : 'agreed per reseller';
   return `${rate}%`;
 }
 
@@ -177,6 +180,7 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
       support_phone: '',
       reseller_plan_id: '',
       wholesale_discount_pct: 30,
+      margin_cents: 0,
       status: 'active',
       admin_email: '',
       admin_name: '',
@@ -190,6 +194,17 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
     queryFn: () => api<Agreement[]>('/billing/reseller-plans'),
   });
   const chosen = agreements.find((a) => a.id === Number(form.reseller_plan_id));
+
+  // Select the first agreement as soon as the list arrives, for a new
+  // reseller who has not chosen one. There is no such thing as a reseller on
+  // no terms, and leaving the field blank only invites somebody to submit it
+  // that way -- which is how the first reseller on a fresh install used to
+  // fail. An existing reseller keeps whatever it is already on.
+  useEffect(() => {
+    if (!reseller && !form.reseller_plan_id && agreements.length) {
+      set({ reseller_plan_id: agreements[0].id });
+    }
+  }, [agreements, reseller, form.reseller_plan_id]);
 
   const save = useAction({
     request: (body: any) => (reseller ? patch(`/resellers/${reseller.id}`, body) : post('/resellers', body)),
@@ -262,6 +277,23 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
               ))}
             </Select>
           </Field>
+          {/* Only for the model that has a per-reseller number. A margin
+              field on a revenue-share agreement is a box somebody fills in
+              and then wonders why it changed nothing. */}
+          {chosen?.model === 'fixed_margin' && (
+            <Field
+              label="Margin per user / month"
+              hint="What this reseller earns for each subscribed user, agreed with them"
+            >
+              <Input
+                type="number"
+                step="0.01"
+                min="0"
+                value={(Number(form.margin_cents ?? 0) / 100).toFixed(2)}
+                onChange={(e) => set({ margin_cents: Math.round(Number(e.target.value) * 100) })}
+              />
+            </Field>
+          )}
           <Field label="Status">
             <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>
               <option value="active">Active</option>

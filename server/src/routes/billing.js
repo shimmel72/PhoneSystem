@@ -164,7 +164,16 @@ router.get(
       .prepare(
         `SELECT rp.*, (SELECT count(*) FROM resellers r WHERE r.reseller_plan_id = rp.id) AS reseller_count
            FROM reseller_plans rp
-          ORDER BY rp.model, rp.name`,
+          -- A deliberate order, because the first is what a new reseller
+          -- defaults to. Revenue share is the only one that is a complete
+          -- offer on its own; flat margin needs a figure agreed with the
+          -- reseller, so it is the worst thing to land on by accident.
+          ORDER BY CASE rp.model
+                     WHEN 'revshare' THEN 1
+                     WHEN 'markup' THEN 2
+                     WHEN 'fixed_margin' THEN 3
+                     ELSE 4
+                   END, rp.name`,
       )
       .all();
     res.json({ data: rows });
@@ -183,85 +192,18 @@ router.get(
   }),
 );
 
-const resellerPlanSchema = z.object({
-  name: z.string().min(2, 'Name is required'),
-  model: z.enum(['markup', 'discount', 'fixed_margin', 'revshare']),
-  description: z.string().optional(),
-  // percent for discount/revshare, cents per user for fixed_margin
-  rate: z.coerce.number().min(0),
-  status: z.enum(['active', 'retired']).optional(),
-});
-
-router.post(
-  '/reseller-plans',
-  requireRole('super_admin'),
-  wrap(async (req, res) => {
-    const body = parse(resellerPlanSchema, req.body);
-    assertRateInRange(body.model, body.rate);
-    const info = db
-      .prepare(
-        `INSERT INTO reseller_plans (name, model, description, rate, status) VALUES (?,?,?,?,?)`,
-      )
-      .run(body.name, body.model, body.description ?? '', body.rate, body.status ?? 'active');
-    audit(req, {
-      action: 'reseller_plan.created',
-      entity: 'reseller_plan',
-      entityId: info.lastInsertRowid,
-      detail: body,
-    });
-    res
-      .status(201)
-      .json({ data: db.prepare('SELECT * FROM reseller_plans WHERE id=?').get(info.lastInsertRowid) });
-  }),
-);
-
-router.patch(
-  '/reseller-plans/:id',
-  requireRole('super_admin'),
-  wrap(async (req, res) => {
-    const plan = db.prepare('SELECT * FROM reseller_plans WHERE id = ?').get(Number(req.params.id));
-    if (!plan) throw new HttpError(404, 'Reseller plan not found');
-    const body = parse(resellerPlanSchema.partial(), req.body);
-    assertRateInRange(body.model ?? plan.model, body.rate ?? plan.rate);
-
-    const sets = [];
-    const params = [];
-    for (const [k, v] of Object.entries(body)) {
-      if (v === undefined) continue;
-      sets.push(`${k} = ?`);
-      params.push(v);
-    }
-    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
-    params.push(plan.id);
-    db.prepare(`UPDATE reseller_plans SET ${sets.join(', ')} WHERE id = ?`).run(...params);
-    audit(req, { action: 'reseller_plan.updated', entity: 'reseller_plan', entityId: plan.id, detail: body });
-    res.json({ data: db.prepare('SELECT * FROM reseller_plans WHERE id=?').get(plan.id) });
-  }),
-);
-
-router.delete(
-  '/reseller-plans/:id',
-  requireRole('super_admin'),
-  wrap(async (req, res) => {
-    const id = Number(req.params.id);
-    if (!db.prepare('SELECT 1 FROM reseller_plans WHERE id = ?').get(id)) {
-      throw new HttpError(404, 'Reseller plan not found');
-    }
-    const inUse = db.prepare('SELECT count(*) AS n FROM resellers WHERE reseller_plan_id = ?').get(id).n;
-    if (inUse) throw new HttpError(409, `${inUse} reseller(s) are still on this agreement`);
-    db.prepare('DELETE FROM reseller_plans WHERE id = ?').run(id);
-    audit(req, { action: 'reseller_plan.deleted', entity: 'reseller_plan', entityId: id });
-    res.json({ ok: true });
-  }),
-);
-
-/** A percentage is a percentage; a flat margin is cents and has no ceiling. */
-function assertRateInRange(model, rate) {
-  if (model === 'markup') return;
-  if ((model === 'discount' || model === 'revshare') && rate > 100) {
-    throw new HttpError(400, 'A percentage cannot be above 100');
-  }
-}
+/**
+ * The agreements are fixed, so there is nothing here to create or edit.
+ *
+ * They are seeded by the migration and read above. Adding a fourth way for
+ * the platform to pay resellers is a commercial decision that changes what
+ * gets paid out on every existing account -- it belongs in a deploy, beside
+ * the arithmetic in earningsOn(), not behind a form where a mis-typed rate
+ * silently re-prices the whole book.
+ *
+ * The one number that does vary is a flat-margin reseller's per-user amount,
+ * and that is negotiated per reseller, so it lives on the reseller row.
+ */
 
 // --------------------------------------------------------------- invoices ---
 

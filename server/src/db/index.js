@@ -156,6 +156,11 @@ const ADDED_COLUMNS = [
   ['tax_rates', 'basis', "TEXT NOT NULL DEFAULT 'sales-tax proxy'"],
   ['tax_rates', 'verified_at', 'TEXT'],
   ['tax_rates', 'verified_by', "TEXT NOT NULL DEFAULT ''"],
+  // What a flat-margin reseller earns per subscribed user per month. On the
+  // reseller and not on the agreement because it is negotiated per reseller
+  // -- one platform-wide figure would make the agreement unusable for
+  // everybody it was not set for.
+  ['resellers', 'margin_cents', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 /**
@@ -409,6 +414,7 @@ export function migrate() {
   // shows no tax and says the state is unknown -- correct, but useless out of
   // the box, so the starting estimates go in on first migrate.
   taxSeed();
+  agreementSeed();
 
   // What the delivery sweep asks for: pending, and due.
   db.exec(
@@ -449,6 +455,62 @@ function taxSeed() {
     `[db] loaded ${rows.length} starting tax rate(s) -- estimates, none verified. ` +
       'Review them under Settings > Tax rates before billing.',
   );
+}
+
+/**
+ * The three ways a reseller earns, present on every install.
+ *
+ * These are the platform's terms, not a catalogue somebody curates: there is
+ * no screen to add a fourth, because adding one is a commercial decision that
+ * changes what the platform pays out, and it belongs in a deploy rather than
+ * in a form. Seeded here so a fresh deployment has them before the first
+ * reseller is created -- an empty agreement list is what made that first
+ * reseller fail on a foreign key.
+ *
+ * Only the revenue share carries its rate here. Markup has no rate by
+ * definition -- the reseller sets retail and keeps the difference -- and a
+ * flat margin is a per-reseller figure, so it lives on the reseller
+ * (`margin_cents`) rather than being fixed platform-wide.
+ */
+const AGREEMENTS = [
+  {
+    name: 'Revenue share',
+    model: 'revshare',
+    rate: 3,
+    description: '3% of what is actually collected from the customer, not of what was billed.',
+  },
+  {
+    name: 'Retail markup',
+    model: 'markup',
+    rate: 0,
+    description: 'The reseller sets their own retail price and keeps everything above wholesale.',
+  },
+  {
+    name: 'Flat margin',
+    model: 'fixed_margin',
+    rate: 0,
+    description: 'A fixed amount per subscribed user per month, agreed with each reseller.',
+  },
+];
+
+function agreementSeed() {
+  const insert = db.prepare(
+    `INSERT INTO reseller_plans (name, model, description, rate, status)
+     VALUES (?,?,?,?,'active')`,
+  );
+  // Matched on model rather than truncating and reloading: a reseller row
+  // points at one of these by id, and replacing them would leave every
+  // existing agreement dangling.
+  const existing = db.prepare('SELECT model FROM reseller_plans WHERE model = ?');
+  let added = 0;
+  db.transaction(() => {
+    for (const a of AGREEMENTS) {
+      if (existing.get(a.model)) continue;
+      insert.run(a.name, a.model, a.description, a.rate);
+      added++;
+    }
+  })();
+  if (added) console.log(`[db] added ${added} reseller agreement(s)`);
 }
 
 function hasColumn(table, column) {

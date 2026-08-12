@@ -234,6 +234,13 @@ export function resellerAgreement(reseller) {
     const plan = db
       .prepare('SELECT * FROM reseller_plans WHERE id = ?')
       .get(reseller.reseller_plan_id);
+    // A flat margin is negotiated with each reseller, so the agreement names
+    // the model and the reseller carries the number. Overlaid here, in the
+    // one place that decides what terms apply, so the dashboard and a quote
+    // cannot end up reading it differently.
+    if (plan && plan.model === 'fixed_margin') {
+      return { ...plan, rate: reseller.margin_cents ?? 0 };
+    }
     if (plan) return plan;
   }
   return {

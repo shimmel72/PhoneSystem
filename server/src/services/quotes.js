@@ -129,17 +129,31 @@ export function marginFor(quote, totals) {
     models: db
       .prepare('SELECT * FROM reseller_plans ORDER BY name')
       .all()
-      .map((plan) => ({
-        id: plan.id,
-        name: plan.name,
-        model: plan.model,
-        rate: plan.rate,
-        earnings_cents: earningsOn(plan, book),
-        // The platform keeps the rest. Negative would mean a reseller earning
-        // more than the service bills, which only a misconfigured agreement
-        // produces -- so it is shown rather than clamped away.
-        platform_cents: totals.monthly_cents - earningsOn(plan, book),
-      })),
+      .map((plan) => {
+        // A flat margin's rate is the reseller's, not the agreement's, so the
+        // comparison has to use theirs -- otherwise the row for the agreement
+        // they are actually on reads zero next to the real earnings printed
+        // beside it, which is the sort of contradiction that gets a whole
+        // screen distrusted.
+        const rate = plan.model === 'fixed_margin' ? (reseller?.margin_cents ?? 0) : plan.rate;
+        const priced = { ...plan, rate };
+        const earnings = earningsOn(priced, book);
+        return {
+          id: plan.id,
+          name: plan.name,
+          model: plan.model,
+          rate,
+          // A flat margin nobody has negotiated is not worth nothing, it is
+          // simply not agreed -- so the screen can say that instead of
+          // presenting a zero as a comparison.
+          unset: plan.model === 'fixed_margin' && !rate,
+          earnings_cents: earnings,
+          // The platform keeps the rest. Negative would mean a reseller earning
+          // more than the service bills, which only a misconfigured agreement
+          // produces -- so it is shown rather than clamped away.
+          platform_cents: totals.monthly_cents - earnings,
+        };
+      }),
   };
 }
 
