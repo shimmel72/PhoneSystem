@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { HttpError, wrap, parse } from '../lib/http.js';
+import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { sipSecret } from '../lib/slug.js';
 import { assertNumberFree } from '../lib/numbering.js';
@@ -99,7 +99,7 @@ const extensionSchema = z.object({
   status: z.enum(['active', 'disabled']).optional(),
   tenant_id: z.coerce.number().optional(),
   // null detaches the line, making it a shared/unassigned extension
-  user_id: z.coerce.number().nullable().optional(),
+  user_id: optionalId(),
 });
 
 router.post(

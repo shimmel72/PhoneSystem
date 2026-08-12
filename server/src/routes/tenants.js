@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
-import { HttpError, wrap, parse } from '../lib/http.js';
+import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { slugify } from '../lib/slug.js';
 import { assertPlanUsable } from '../lib/plans.js';
@@ -68,7 +68,7 @@ const tenantSchema = z.object({
   slug: z.string().optional(),
   reseller_id: z.coerce.number().optional(),
   // The account's default plan for new users -- not a subscription itself.
-  plan_id: z.coerce.number().nullable().optional(),
+  plan_id: optionalId(),
   billing_email: z.string().email().or(z.literal('')).optional(),
   phone: z.string().optional(),
   address: z.string().optional(),

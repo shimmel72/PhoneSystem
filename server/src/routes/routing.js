@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { HttpError, wrap, parse } from '../lib/http.js';
+import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { assertNumberFree } from '../lib/numbering.js';
@@ -29,7 +29,7 @@ const RESOURCES = {
       ring_time: z.coerce.number().min(5).max(120).optional(),
       members: z.array(z.string()).optional(),
       fallback_type: z.enum(['voicemail', 'extension', 'hangup']).optional(),
-      fallback_id: z.coerce.number().nullable().optional(),
+      fallback_id: optionalId(),
     }),
   },
   ivrs: {

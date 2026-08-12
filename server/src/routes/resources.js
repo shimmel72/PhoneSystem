@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { HttpError, wrap, parse } from '../lib/http.js';
+import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
 import {
@@ -181,7 +181,7 @@ router.post(
 
 const faxSchema = z.object({
   name: z.string().max(120).optional(),
-  did_id: z.coerce.number().nullable().optional(),
+  did_id: optionalId(),
   deliver_to: z.string().email().or(z.literal('')).optional(),
   header: z.string().max(120).optional(),
   status: z.enum(['active', 'disabled']).optional(),

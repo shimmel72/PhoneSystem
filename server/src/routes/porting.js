@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { HttpError, wrap, parse } from '../lib/http.js';
+import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import {
   porting, applyStatus, recordEvent, missingForSubmission, isFinal,
@@ -280,7 +280,7 @@ router.get(
 const E164 = /^\+?[1-9]\d{7,14}$/;
 
 const orderSchema = z.object({
-  tenant_id: z.coerce.number().nullable().optional(),
+  tenant_id: optionalId(),
   losing_carrier: z.string().optional(),
   account_number: z.string().optional(),
   account_pin: z.string().optional(),

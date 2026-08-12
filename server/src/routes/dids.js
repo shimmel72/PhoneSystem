@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
-import { HttpError, wrap, parse } from '../lib/http.js';
+import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { cnamState } from '../services/caller-id.js';
@@ -62,7 +62,7 @@ const didSchema = z.object({
   e164: z.string().regex(/^\+?\d{7,15}$/, 'Enter a number in E.164 form, e.g. +12125550100'),
   label: z.string().optional(),
   reseller_id: z.coerce.number().optional(),
-  tenant_id: z.coerce.number().nullable().optional(),
+  tenant_id: optionalId(),
   monthly_price_cents: z.coerce.number().min(0).optional(),
   cnam_enabled: z.coerce.boolean().optional(),
   e911_address: z.string().optional(),
@@ -108,10 +108,10 @@ router.post(
 
 const routeSchema = z.object({
   destination_type: z.enum(['extension', 'ivr', 'ring_group', 'queue', 'voicemail', 'fax', 'unrouted']),
-  destination_id: z.coerce.number().nullable().optional(),
+  destination_id: optionalId(),
   label: z.string().optional(),
   e911_address: z.string().optional(),
-  tenant_id: z.coerce.number().nullable().optional(),
+  tenant_id: optionalId(),
   monthly_price_cents: z.coerce.number().min(0).optional(),
   status: z.enum(['active', 'suspended']).optional(),
 });

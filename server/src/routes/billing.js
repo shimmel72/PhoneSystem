@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
-import { HttpError, wrap, parse } from '../lib/http.js';
+import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import {
   generateInvoice,
@@ -72,7 +72,7 @@ const planSchema = z.object({
   monthly_price_cents: z.coerce.number().min(0),
   wholesale_price_cents: z.coerce.number().min(0).optional(),
   max_extensions: z.coerce.number().min(1),
-  reseller_id: z.coerce.number().nullable().optional(),
+  reseller_id: optionalId(),
   status: z.enum(['active', 'retired']).optional(),
 });
 

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { HttpError, wrap, parse } from '../lib/http.js';
+import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { throttle } from '../middleware/throttle.js';
 import { listRates } from '../services/tax.js';
@@ -109,7 +109,7 @@ function loadQuote(req) {
 
 const itemSchema = z.object({
   kind: z.enum(ITEM_KINDS),
-  plan_id: z.coerce.number().optional().nullable(),
+  plan_id: optionalId(),
   description: z.string().max(200).optional(),
   quantity: z.coerce.number().min(0).max(100000),
   unit_cents: z.coerce.number().min(0).optional(),
@@ -122,7 +122,7 @@ const quoteSchema = z.object({
   prospect_name: z.string().min(1).max(120),
   prospect_contact: z.string().max(120).optional(),
   prospect_email: z.string().email().or(z.literal('')).optional(),
-  tenant_id: z.coerce.number().nullable().optional(),
+  tenant_id: optionalId(),
   valid_until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   term_months: z.coerce.number().int().min(1).max(120).optional(),
   discount_pct: z.coerce.number().min(0).max(100).optional(),

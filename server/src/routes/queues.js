@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { HttpError, wrap, parse } from '../lib/http.js';
+import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { assertNumberFree } from '../lib/numbering.js';
 import { requireCustomerAdmin } from './extensions.js';
@@ -60,7 +60,7 @@ const queueSchema = z.object({
   weight: z.coerce.number().int().min(0).max(100).optional(),
 
   overflow_type: z.enum(OVERFLOW_TYPES).optional(),
-  overflow_id: z.coerce.number().nullable().optional(),
+  overflow_id: optionalId(),
 
   autopause: z.enum(Object.keys(AUTOPAUSE)).optional(),
   autopause_delay: z.coerce.number().int().min(0).max(3600).optional(),

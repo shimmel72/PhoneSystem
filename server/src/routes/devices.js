@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { HttpError, wrap, parse } from '../lib/http.js';
+import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { sipSecret } from '../lib/slug.js';
@@ -83,8 +83,8 @@ router.get(
 const deviceSchema = z.object({
   label: z.string().min(2, 'Give the device a name'),
   kind: z.enum(['desk_phone', 'softphone', 'mobile', 'ata', 'conference']).optional(),
-  user_id: z.coerce.number().nullable().optional(),
-  extension_id: z.coerce.number().nullable().optional(),
+  user_id: optionalId(),
+  extension_id: optionalId(),
   vendor: z.string().optional(),
   model: z.string().optional(),
   mac_address: z.string().optional(),

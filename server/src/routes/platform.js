@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
-import { HttpError, wrap, parse } from '../lib/http.js';
+import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { listRates, rateReview, upsertRate } from '../services/tax.js';
 import { rerateTenant } from '../services/rating.js';
@@ -43,7 +43,7 @@ const trunkSchema = z.object({
   registration: z.coerce.boolean().optional(),
   status: z.enum(['registered', 'offline', 'disabled']).optional(),
   owner_type: z.enum(['platform', 'reseller']).optional(),
-  owner_id: z.coerce.number().nullable().optional(),
+  owner_id: optionalId(),
 });
 
 router.post(

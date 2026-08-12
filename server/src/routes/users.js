@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { HttpError, wrap, parse } from '../lib/http.js';
+import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { assertPlanUsable } from '../lib/plans.js';
 
@@ -73,10 +73,10 @@ const userSchema = z.object({
   name: z.string().min(2, 'Name is required'),
   password: z.string().min(8, 'Use at least 8 characters'),
   role: z.enum(['super_admin', 'reseller_admin', 'customer_admin', 'customer_user']),
-  reseller_id: z.coerce.number().nullable().optional(),
-  tenant_id: z.coerce.number().nullable().optional(),
+  reseller_id: optionalId(),
+  tenant_id: optionalId(),
   // The subscription this person is on. null = no seat, nothing billed.
-  plan_id: z.coerce.number().nullable().optional(),
+  plan_id: optionalId(),
   status: z.enum(['active', 'disabled']).optional(),
 });
 

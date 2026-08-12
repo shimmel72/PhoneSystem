@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
-import { HttpError, wrap, parse } from '../lib/http.js';
+import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { slugify } from '../lib/slug.js';
 import { resellerAgreement, resellerEarnings } from '../services/billing.js';
@@ -61,7 +61,7 @@ const resellerSchema = z.object({
   support_email: z.string().email().or(z.literal('')).optional(),
   support_phone: z.string().optional(),
   // How they earn. The platform picks this with them; it is not self-serve.
-  reseller_plan_id: z.coerce.number().nullable().optional(),
+  reseller_plan_id: optionalId(),
   wholesale_discount_pct: z.coerce.number().min(0).max(90).optional(),
   status: z.enum(['active', 'suspended']).optional(),
   // Optional owner login created alongside the reseller.
