@@ -75,7 +75,18 @@ export function preflight(env = process.env) {
   }
 
   const live = (name) => (env[name] ?? 'simulated').toLowerCase() !== 'simulated';
-  const anyLive = ['E911_PROVIDER', 'CNAM_PROVIDER', 'PORTING_PROVIDER', 'PORTING_DRIVER'].some(live);
+  const anyLive = [
+    'E911_PROVIDER', 'CNAM_PROVIDER', 'PORTING_PROVIDER', 'PORTING_DRIVER', 'NUMBER_PROVIDER',
+  ].some(live);
+
+  // Buying numbers is the one carrier action that spends money on a single
+  // click, so a deployment configured to do it for real says so at boot
+  // rather than only in the dialog that does it.
+  if (live('NUMBER_PROVIDER')) {
+    incomplete.push(
+      'NUMBER_PROVIDER is live: searching shows real numbers and ordering one bills the account.',
+    );
+  }
   if (anyLive && !env.TELNYX_API_KEY) {
     unsafe.push('A carrier provider is set to a live driver but TELNYX_API_KEY is unset — every call will fail.');
   }

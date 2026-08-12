@@ -98,6 +98,7 @@ const providerHealth = () => {
     e911: of('E911_PROVIDER'),
     cnam: of('CNAM_PROVIDER'),
     porting: of('PORTING_PROVIDER', 'PORTING_DRIVER'),
+    numbers: of('NUMBER_PROVIDER'),
     fax: { mode: (process.env.FAX_PROVIDER || 'simulated').toLowerCase() },
     // Whether a received fax can actually be emailed on. Worth reporting for
     // the same reason as the rest: a fax line with a delivery address looks

@@ -55,6 +55,7 @@ export function Numbers() {
   const [routing, setRouting] = useState<Did | null>(null);
   const [naming, setNaming] = useState<Did | null>(null);
   const [adding, setAdding] = useState(false);
+  const [buying, setBuying] = useState(false);
   const [filter, setFilter] = useState('all');
 
   // Admins browse the whole inventory; customers only see their own numbers.
@@ -210,9 +211,10 @@ export function Numbers() {
                 Port a number in
               </Button>
             )}
+            {!isCustomer && <Button onClick={() => setAdding(true)}>Add manually</Button>}
             {!isCustomer && (
-              <Button variant="primary" onClick={() => setAdding(true)}>
-                Add numbers
+              <Button variant="primary" onClick={() => setBuying(true)}>
+                Buy numbers
               </Button>
             )}
           </>
@@ -236,6 +238,7 @@ export function Numbers() {
       {routing && <RouteModal did={routing} onClose={() => setRouting(null)} invalidate={key} />}
       {naming && <CnamModal did={naming} onClose={() => setNaming(null)} invalidate={key} />}
       {adding && <AddNumberModal onClose={() => setAdding(false)} invalidate={key} />}
+      {buying && <BuyNumbersModal onClose={() => setBuying(false)} invalidate={key} />}
     </>
   );
 }
@@ -380,6 +383,234 @@ function RouteModal({ did, onClose, invalidate }: { did: Did; onClose: () => voi
         <Field label="E911 service address" hint="Required for emergency calling in the US">
           <Input value={form.e911_address} onChange={(e) => setForm((f) => ({ ...f, e911_address: e.target.value }))} />
         </Field>
+      </div>
+    </Modal>
+  );
+}
+
+type Available = {
+  e164: string;
+  city: string;
+  state: string;
+  setup_cents: number;
+  monthly_cents: number;
+  reservable: boolean;
+  already_held: boolean;
+};
+
+/**
+ * Buying numbers from the carrier.
+ *
+ * The only screen in the portal that spends money, so it is built to be hard
+ * to do by accident: searching shows what is available and buys nothing, the
+ * numbers bought are the ones ticked, and the cost of the selection is on the
+ * button that commits it. A carrier that refuses one number of four says so
+ * per number rather than failing the lot.
+ */
+function BuyNumbersModal({ onClose, invalidate }: { onClose: () => void; invalidate: any[] }) {
+  const { isSuper } = useAuth();
+  const { tenants } = useTenant();
+  const [areaCode, setAreaCode] = useState('');
+  const [tenantId, setTenantId] = useState('');
+  const [picked, setPicked] = useState<string[]>([]);
+  const [bought, setBought] = useState<{ ok: string[]; failed: { e164: string; reason: string }[] } | null>(null);
+
+  const search = useAction({
+    request: () => api<any>(`/dids/available${qs({ area_code: areaCode || undefined, limit: 20 })}`, { envelope: true }),
+  });
+  const results: Available[] = search.data?.data ?? [];
+  const live = search.data?.live === true;
+
+  const toggle = (e164: string) =>
+    setPicked((p) => (p.includes(e164) ? p.filter((x) => x !== e164) : [...p, e164]));
+
+  const selected = results.filter((r) => picked.includes(r.e164));
+  const monthly = selected.reduce((n, r) => n + r.monthly_cents, 0);
+  const setup = selected.reduce((n, r) => n + r.setup_cents, 0);
+
+  const order = useAction({
+    // The envelope, not just `data`. The refusals live beside it in `failed`,
+    // and unwrapping to the bought numbers throws away the only record that
+    // the carrier would not sell one -- leaving somebody to notice a missing
+    // number later, with no reason attached to it.
+    request: () =>
+      api<any>('/dids/order', {
+        method: 'POST',
+        envelope: true,
+        body: {
+          numbers: picked,
+          tenant_id: tenantId ? Number(tenantId) : null,
+          ...(isSuper && tenantId
+            ? { reseller_id: tenants.find((t) => String(t.id) === tenantId)?.reseller_id }
+            : {}),
+        },
+      }),
+    invalidate: [invalidate],
+    onDone: (res: any) => {
+      // Not closed on success: an order can succeed for three numbers and be
+      // refused for the fourth, and closing the dialog would take the only
+      // report of that with it.
+      setBought({ ok: (res?.data ?? []).map((d: any) => d.e164), failed: res?.failed ?? [] });
+      setPicked([]);
+    },
+  });
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      wide
+      title="Buy phone numbers"
+      description="Search the carrier's inventory and order the ones you want"
+      footer={
+        <div className="flex w-full items-center justify-between gap-3">
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            {picked.length
+              ? `${picked.length} selected — ${money(monthly)}/month${setup ? ` plus ${money(setup)} once` : ''}`
+              : 'Nothing selected'}
+          </p>
+          <div className="flex gap-2">
+            <Button onClick={onClose}>{bought ? 'Done' : 'Cancel'}</Button>
+            <Button
+              variant="primary"
+              disabled={!picked.length || order.isPending}
+              onClick={() => order.mutate(undefined)}
+            >
+              {order.isPending
+                ? 'Ordering…'
+                : picked.length
+                  ? `Buy ${picked.length} number${picked.length === 1 ? '' : 's'}`
+                  : 'Buy numbers'}
+            </Button>
+          </div>
+        </div>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={search.error} />
+        <ErrorNote error={order.error} />
+
+        {/* Whether the next click costs money, said before it is clicked. */}
+        {search.data && (
+          <div
+            className={cx(
+              'rounded-lg border px-3 py-2 text-xs',
+              live
+                ? 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200'
+                : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400',
+            )}
+          >
+            {live
+              ? 'These are real numbers from your carrier. Ordering bills your account and cannot be undone.'
+              : 'Simulated carrier — these numbers are not real and ordering costs nothing. Set NUMBER_PROVIDER=telnyx to buy for real.'}
+          </div>
+        )}
+
+        {bought && (
+          <div className="space-y-2">
+            {bought.ok.length > 0 && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-300">
+                <p className="font-medium">
+                  {bought.ok.length} number{bought.ok.length === 1 ? '' : 's'} added to inventory
+                </p>
+                <p className="mt-1 tnum">{bought.ok.map(phone).join(', ')}</p>
+              </div>
+            )}
+            {bought.failed.length > 0 && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
+                <p className="font-medium">The carrier would not sell:</p>
+                <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                  {bought.failed.map((f) => (
+                    <li key={f.e164}>
+                      <span className="tnum">{phone(f.e164)}</span> — {f.reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* The button is deliberately not inside a Field. Field renders a
+            <label>, and a button inside a label takes the label's text as its
+            accessible name -- so a screen reader announces an unnamed button
+            and the visible word "Search" is never read. */}
+        <div className="flex flex-wrap items-start gap-4">
+          <Field label="Area code" hint="Three digits, e.g. 216" className="w-32">
+            <Input
+              value={areaCode}
+              onChange={(e) => setAreaCode(e.target.value.replace(/\D/g, '').slice(0, 3))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  setBought(null);
+                  search.mutate(undefined);
+                }
+              }}
+              placeholder="216"
+            />
+          </Field>
+          <Field label="Assign to customer" hint="Leave unassigned to hold as spare stock" className="min-w-56 flex-1">
+            <Select value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
+              <option value="">Unassigned</option>
+              {tenants.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Button
+            className="mt-[1.375rem]"
+            disabled={search.isPending}
+            onClick={() => {
+              setBought(null);
+              search.mutate(undefined);
+            }}
+          >
+            {search.isPending ? 'Searching…' : 'Search'}
+          </Button>
+        </div>
+
+        {results.length > 0 && (
+          <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-200 dark:border-neutral-800">
+            {results.map((r) => (
+              <label
+                key={r.e164}
+                className={cx(
+                  'flex items-center gap-3 border-b border-slate-100 px-3 py-2 text-sm last:border-0 dark:border-neutral-900',
+                  r.already_held ? 'opacity-50' : 'cursor-pointer hover:bg-slate-50 dark:hover:bg-neutral-900',
+                )}
+              >
+                <input
+                  type="checkbox"
+                  disabled={r.already_held || !r.reservable}
+                  checked={picked.includes(r.e164)}
+                  onChange={() => toggle(r.e164)}
+                  className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span className="tnum font-medium text-slate-900 dark:text-neutral-100">{phone(r.e164)}</span>
+                <span className="text-slate-500 dark:text-neutral-400">
+                  {[r.city, r.state].filter(Boolean).join(', ')}
+                </span>
+                <span className="ml-auto tnum text-slate-600 dark:text-neutral-300">
+                  {money(r.monthly_cents)}/mo
+                  {r.setup_cents > 0 && ` + ${money(r.setup_cents)}`}
+                </span>
+                {/* A number in inventory is not for sale to anybody. Shown
+                    greyed rather than filtered out, so a search that seems to
+                    be missing something explains why. */}
+                {r.already_held && <Badge tone="neutral">already yours</Badge>}
+              </label>
+            ))}
+          </div>
+        )}
+
+        {search.data && results.length === 0 && (
+          <p className="text-sm text-slate-500 dark:text-neutral-400">
+            The carrier has nothing available in {areaCode || 'that area'}. Try another area code.
+          </p>
+        )}
       </div>
     </Modal>
   );

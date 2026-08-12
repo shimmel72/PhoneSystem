@@ -6,6 +6,8 @@ import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { cnamState } from '../services/caller-id.js';
+import { numberProvider } from '../services/number-provider.js';
+import { throttle } from '../middleware/throttle.js';
 
 export const router = Router();
 
@@ -103,6 +105,157 @@ router.post(
       );
     audit(req, { action: 'did.created', entity: 'did', entityId: info.lastInsertRowid, detail: { e164 } });
     res.status(201).json({ data: db.prepare('SELECT * FROM dids WHERE id=?').get(info.lastInsertRowid) });
+  }),
+);
+
+// --------------------------------------------------- buying from a carrier ---
+
+const searchSchema = z.object({
+  area_code: z.string().regex(/^\d{3}$/, 'An area code is three digits').optional(),
+  contains: z.string().regex(/^\d{2,7}$/, 'Digits only').optional(),
+  country: z.string().length(2).optional(),
+  limit: z.coerce.number().int().min(1).max(50).optional(),
+});
+
+/**
+ * What the carrier has available. Free, and buys nothing.
+ *
+ * Throttled because it reaches a third party on every call and a page that
+ * searched on each keystroke would spend somebody's rate limit rather than
+ * ours.
+ */
+router.get(
+  '/available',
+  requireRole('reseller_admin'),
+  throttle({ name: 'number-search', limit: 30, windowMs: 60_000 }),
+  wrap(async (req, res) => {
+    const q = parse(searchSchema, req.query);
+    const provider = numberProvider();
+    const numbers = await provider.search({
+      areaCode: q.area_code,
+      contains: q.contains,
+      country: q.country ?? 'US',
+      limit: q.limit ?? 20,
+    });
+
+    // A number already in inventory is not available to anybody, whoever holds
+    // it. Marked rather than hidden, so a search for a number somebody already
+    // owns explains itself instead of returning nothing.
+    const held = new Set(
+      db
+        .prepare(`SELECT e164 FROM dids WHERE e164 IN (${numbers.map(() => '?').join(',') || "''"})`)
+        .all(...numbers.map((n) => n.e164))
+        .map((r) => r.e164),
+    );
+
+    res.json({
+      data: numbers.map((n) => ({ ...n, already_held: held.has(n.e164) })),
+      provider: provider.name,
+      // Said plainly, because the difference is whether the next click spends
+      // money. A simulated search returns numbers nobody can dial.
+      live: provider.name !== 'simulated',
+    });
+  }),
+);
+
+const orderSchema = z.object({
+  // The numbers chosen, named explicitly. Never a filter: ordering by search
+  // criteria buys whatever matches at the carrier's end, which is not what was
+  // on screen when somebody picked.
+  numbers: z.array(z.string().regex(/^\+\d{7,15}$/)).min(1).max(10),
+  reseller_id: optionalId(),
+  tenant_id: optionalId(),
+  monthly_price_cents: z.coerce.number().min(0).optional(),
+  label: z.string().optional(),
+});
+
+/**
+ * Buys numbers and puts the ones the carrier confirmed into inventory.
+ *
+ * The only route in the portal that spends money on the way through, so:
+ * every number is checked against inventory first, the carrier's per-number
+ * result decides what gets written, and a number the carrier refused is
+ * reported with its reason rather than recorded as owned. An inventory row
+ * for a number nobody bought is worse than an error -- it is assigned to a
+ * customer, and their calls go nowhere.
+ */
+router.post(
+  '/order',
+  requireRole('reseller_admin'),
+  throttle({ name: 'number-order', limit: 10, windowMs: 60_000 }),
+  wrap(async (req, res) => {
+    const body = parse(orderSchema, req.body);
+    const resellerId = req.scope.isSuper ? (body.reseller_id ?? null) : req.scope.resellerId;
+    if (!resellerId) throw new HttpError(400, 'reseller_id is required');
+    req.scope.assertReseller(resellerId);
+    if (body.tenant_id) req.scope.assertTenant(body.tenant_id);
+
+    const wanted = [...new Set(body.numbers)];
+    const taken = db
+      .prepare(`SELECT e164 FROM dids WHERE e164 IN (${wanted.map(() => '?').join(',')})`)
+      .all(...wanted)
+      .map((r) => r.e164);
+    if (taken.length) {
+      throw new HttpError(409, `Already in the inventory: ${taken.join(', ')}`);
+    }
+
+    const provider = numberProvider();
+    const result = await provider.order({
+      numbers: wanted,
+      connectionId: process.env.TELNYX_CONNECTION_ID || undefined,
+    });
+
+    // What the carrier said about each number, defaulting to the order's own
+    // status for a provider that reports only at the order level.
+    const perNumber = new Map(result.numbers.map((n) => [n.e164, n]));
+    const insert = db.prepare(
+      `INSERT INTO dids (reseller_id, tenant_id, e164, label, monthly_price_cents, status)
+       VALUES (?,?,?,?,?, 'active')`,
+    );
+
+    const bought = [];
+    const failed = [];
+    db.transaction(() => {
+      for (const e164 of wanted) {
+        const outcome = perNumber.get(e164) ?? { status: result.status, error: '' };
+        // 'pending' counts as bought: Telnyx settles an order after replying,
+        // and the number is ours from the point the order is accepted. Only an
+        // explicit failure is treated as not owned.
+        if (/fail|error|rejected/i.test(outcome.status)) {
+          failed.push({ e164, reason: outcome.error || outcome.status });
+          continue;
+        }
+        const info = insert.run(
+          resellerId,
+          body.tenant_id ?? null,
+          e164,
+          body.label ?? '',
+          body.monthly_price_cents ?? 100,
+        );
+        bought.push(db.prepare('SELECT * FROM dids WHERE id=?').get(info.lastInsertRowid));
+      }
+    })();
+
+    audit(req, {
+      action: 'did.ordered',
+      entity: 'did',
+      detail: {
+        provider: provider.name,
+        order_id: result.order_id,
+        bought: bought.map((d) => d.e164),
+        failed,
+      },
+    });
+
+    res.status(bought.length ? 201 : 502).json({
+      data: bought,
+      failed,
+      order_id: result.order_id,
+      provider: provider.name,
+      // The order is accepted, not necessarily finished. Said out loud so a
+      // number that is not routable for another minute is not a surprise.
+      settling: /pending|processing/i.test(result.status),
+    });
   }),
 );
 

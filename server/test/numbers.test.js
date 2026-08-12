@@ -1,0 +1,183 @@
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+
+/**
+ * Buying phone numbers from a carrier.
+ *
+ * The only route in the portal that spends money on the way through, so the
+ * cases below are the ones where getting it wrong costs something real: a
+ * number recorded as owned that nobody bought, a number bought twice, and an
+ * order where the carrier sells three of four and the refusal is lost.
+ *
+ * Runs against the simulated carrier with NUMBER_SIMULATED_UNAVAILABLE set,
+ * which is why that switch exists -- without it the partial-failure path is
+ * only reachable by racing a real buyer at a real carrier, and a path that
+ * cannot be tested is one that is wrong by the time anybody looks.
+ */
+
+const ROOT = path.join(import.meta.dirname, '..');
+let dir;
+let dbPath;
+let proc;
+let BASE;
+
+const freePort = () =>
+  new Promise((resolve) => {
+    const s = net.createServer();
+    s.listen(0, () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+
+const api = async (p, { method = 'GET', token, body } = {}) => {
+  const res = await fetch(`${BASE}${p}`, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  return { status: res.status, body: await res.json().catch(() => ({})) };
+};
+
+describe('buying numbers from the carrier', () => {
+  let token;
+
+  before(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'numbers-test-'));
+    dbPath = path.join(dir, 'test.db');
+
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         const bcrypt = (await import('bcryptjs')).default;
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+         db.prepare(\`INSERT INTO users (email,name,password_hash,role,reseller_id)
+                     VALUES ('r@x.com','R',?,'reseller_admin',1)\`).run(bcrypt.hashSync('test-password-1234', 4));
+         db.prepare(\`INSERT INTO dids (reseller_id,e164,status) VALUES (1,'+13035550100','active')\`).run();`,
+      ],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
+    );
+
+    const port = await freePort();
+    BASE = `http://127.0.0.1:${port}/api`;
+    proc = (await import('node:child_process')).spawn(process.execPath, ['src/index.js'], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath,
+        PORT: String(port),
+        JWT_SECRET: 'a'.repeat(48),
+        DEMO_MODE: 'false',
+        SKIP_WEB_BUILD: '1',
+        // The carrier refuses this one, the way a real race with another
+        // buyer does.
+        NUMBER_SIMULATED_UNAVAILABLE: '5550999',
+      },
+      stdio: 'ignore',
+    });
+
+    for (let i = 0; i < 60; i++) {
+      try {
+        await fetch(`${BASE}/health`);
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+    token = (await api('/auth/login', { method: 'POST', body: { email: 'r@x.com', password: 'test-password-1234' } }))
+      .body.token;
+  });
+
+  after(() => {
+    proc?.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('searching costs nothing and buys nothing', async () => {
+    const before = (await api('/dids', { token })).body.data.length;
+    const res = await api('/dids/available?area_code=303&limit=5', { token });
+    assert.equal(res.status, 200);
+    assert.ok(res.body.data.length > 0);
+    assert.equal(res.body.live, false, 'the simulated carrier must not claim to be live');
+    assert.equal((await api('/dids', { token })).body.data.length, before, 'a search bought something');
+  });
+
+  test('a number already in inventory is marked, not silently offered', async () => {
+    // Offering it would let somebody buy a number they already pay for.
+    const res = await api('/dids/available?area_code=303&limit=5', { token });
+    const held = res.body.data.find((n) => n.e164 === '+13035550100');
+    assert.ok(held, 'the seeded number should appear in the 303 search');
+    assert.equal(held.already_held, true);
+  });
+
+  test('ordering a number already held is refused before reaching the carrier', async () => {
+    const res = await api('/dids/order', {
+      method: 'POST',
+      token,
+      body: { numbers: ['+13035550100'] },
+    });
+    assert.equal(res.status, 409);
+  });
+
+  test('what the carrier sells goes into inventory', async () => {
+    const res = await api('/dids/order', {
+      method: 'POST',
+      token,
+      body: { numbers: ['+13035550111', '+13035550112'], label: 'Stock' },
+    });
+    assert.equal(res.status, 201);
+    assert.deepEqual(
+      res.body.data.map((d) => d.e164),
+      ['+13035550111', '+13035550112'],
+    );
+    assert.deepEqual(res.body.failed, []);
+    // Unassigned, so it is inventory rather than a customer's number.
+    assert.equal(res.body.data[0].tenant_id, null);
+  });
+
+  test('a number the carrier refuses is not recorded as owned', async () => {
+    // The important one. An inventory row for a number nobody bought gets
+    // assigned to a customer, and their calls go nowhere -- discovered by the
+    // customer, not by the portal.
+    const res = await api('/dids/order', {
+      method: 'POST',
+      token,
+      body: { numbers: ['+13035550998', '+13035550999'] },
+    });
+    assert.equal(res.status, 201, 'the numbers that did sell should still be kept');
+    assert.deepEqual(
+      res.body.data.map((d) => d.e164),
+      ['+13035550998'],
+    );
+    assert.equal(res.body.failed.length, 1);
+    assert.equal(res.body.failed[0].e164, '+13035550999');
+    assert.match(res.body.failed[0].reason, /bought by somebody else/);
+
+    const inventory = (await api('/dids', { token })).body.data.map((d) => d.e164);
+    assert.ok(!inventory.includes('+13035550999'), 'a refused number reached the inventory');
+  });
+
+  test('an order names its numbers; a bare filter buys nothing', async () => {
+    // Ordering by search criteria would buy whatever the carrier matched,
+    // which is not what was on the screen when somebody chose.
+    const res = await api('/dids/order', { method: 'POST', token, body: { area_code: '303' } });
+    assert.equal(res.status, 422);
+  });
+
+  test('a customer cannot buy numbers', async () => {
+    const res = await api('/dids/order', { method: 'POST', body: { numbers: ['+13035550150'] } });
+    assert.equal(res.status, 401);
+  });
+});
