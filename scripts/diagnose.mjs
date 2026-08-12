@@ -83,6 +83,8 @@ const markers = [
   ['config sync', 'scripts/sync-asterisk.mjs', null],
   ['production db init', 'scripts/init-db.mjs', null],
   ['field-level errors', 'web/src/lib/errors.ts', 'problemsIn'],
+  ['buying numbers', 'server/src/services/number-provider.js', null],
+  ['per-account connection', 'server/src/routes/tenants.js', 'assertConnectionFree'],
 ];
 for (const [label, file, needle] of markers) {
   const full = path.join(ROOT, file);
@@ -187,8 +189,44 @@ if (URL_BASE) {
     if (serving && local && serving !== local) {
       say(bad(`the service is serving ${serving} but this shell reads ${local} -- two different databases`));
     } else if (serving) say(ok(`serving ${serving}`));
-    if (h.uptime_seconds < 120) say(ok('recently restarted'));
-    else say(warn(`running for ${Math.round(h.uptime_seconds / 3600)}h -- restart to pick up a pull`));
+    // Is the process older than the code it is supposed to be running?
+    //
+    // This is the failure that keeps costing a round trip. `git pull` and
+    // `npm run build` change the disk; the running process keeps whatever it
+    // loaded at start. The symptom is a screen that has a new button and an
+    // API that answers "Endpoint not found" for it -- the build landed, the
+    // restart did not. No credentials needed to spot it: the newest source
+    // file simply has to be older than the process.
+    const startedAt = Date.now() - h.uptime_seconds * 1000;
+    let newest = 0;
+    let newestFile = '';
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.(js|mjs|json)$/.test(entry.name)) {
+          const { mtimeMs } = fs.statSync(full);
+          if (mtimeMs > newest) ((newest = mtimeMs), (newestFile = path.relative(ROOT, full)));
+        }
+      }
+    };
+    try {
+      walk(path.join(ROOT, 'server', 'src'));
+    } catch {
+      /* not fatal */
+    }
+
+    if (newest && newest > startedAt) {
+      const behind = Math.round((newest - startedAt) / 60000);
+      say(
+        bad(`the running process is older than the code on disk`),
+        `        ${newestFile} changed ${behind} minute(s) after this process started.`,
+        '        It is serving what it loaded at boot, so a route added since',
+        '        then answers "Endpoint not found". Restart it.',
+      );
+    } else if (h.uptime_seconds < 120) say(ok('recently restarted'));
+    else say(ok(`running for ${Math.round(h.uptime_seconds / 3600)}h, and current with the code on disk`));
   } catch (err) {
     say(warn(`no answer from ${URL_BASE}: ${err.message}`));
   }
