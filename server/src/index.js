@@ -375,14 +375,62 @@ const FAX_INTERVAL_MS = Number(process.env.FAX_SWEEP_SECONDS || 10) * 1000;
 const faxTimer = setInterval(runFaxSweep, FAX_INTERVAL_MS);
 faxTimer.unref?.();
 
-for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.on(signal, () => {
-    clearInterval(retentionTimer);
-    clearInterval(cnamTimer);
-    clearInterval(faxTimer);
-    server.close(() => {
+/**
+ * Shutting down, in a bounded amount of time.
+ *
+ * `server.close()` alone is not enough and the way it fails is bad. It stops
+ * accepting and waits for open connections, and a connection that has sent
+ * request headers without finishing is neither idle nor complete -- so it is
+ * waited on forever. One scanner, one monitoring probe, one browser socket
+ * left mid-request, and SIGTERM never returns: `kill` appears to do nothing,
+ * and `systemctl stop` blocks until TimeoutStopSec expires and systemd
+ * resorts to SIGKILL, ninety seconds later by default.
+ *
+ * So: stop accepting, hang up anything idle, give whatever is genuinely
+ * in flight a few seconds to finish, then close the rest and go. A second
+ * signal skips the wait, because somebody pressing Ctrl-C twice means it.
+ */
+const GRACE_MS = Number(process.env.SHUTDOWN_GRACE_MS || 5000);
+let stopping = false;
+
+function shutdown(signal) {
+  if (stopping) {
+    console.log(`[api] ${signal} again -- exiting now`);
+    process.exit(1);
+  }
+  stopping = true;
+  console.log(`[api] ${signal} -- shutting down`);
+
+  clearInterval(retentionTimer);
+  clearInterval(cnamTimer);
+  clearInterval(faxTimer);
+
+  let done = false;
+  const finish = (code) => {
+    if (done) return;
+    done = true;
+    try {
       db.close();
-      process.exit(0);
-    });
-  });
+    } catch {
+      // Closing a database that is already closed is not a reason to hang.
+    }
+    process.exit(code);
+  };
+
+  server.close(() => finish(0));
+  // Keep-alives that are between requests can go immediately; there is
+  // nothing to lose by hanging them up.
+  server.closeIdleConnections?.();
+
+  // The backstop. Anything still holding a socket after the grace period is
+  // either stuck or not really a request, and neither is worth staying up
+  // for. unref'd so it cannot itself keep the process alive.
+  const forced = setTimeout(() => {
+    console.warn(`[api] still had open connections after ${GRACE_MS}ms -- closing them`);
+    server.closeAllConnections?.();
+    finish(0);
+  }, GRACE_MS);
+  forced.unref?.();
 }
+
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => shutdown(signal));

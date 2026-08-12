@@ -205,6 +205,9 @@ Environment=SKIP_WEB_BUILD=1
 ExecStart=/usr/bin/node server/src/index.js
 Restart=on-failure
 RestartSec=5
+# The portal stops itself within its grace period; this only bounds how long
+# systemd waits before SIGKILL if something is genuinely wedged.
+TimeoutStopSec=20
 
 # The portal needs its own data directory and read access to Asterisk's
 # spool, and nothing else.
