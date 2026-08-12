@@ -113,6 +113,28 @@ class TelnyxNumbers {
   }
 
   /**
+   * Moves a number onto a connection, which is where its calls will arrive.
+   *
+   * Telnyx keys phone numbers by its own id, so this finds it first. A number
+   * that is not on the account is worth its own message: it usually means the
+   * number was bought elsewhere and no retry will attach it.
+   */
+  async attach({ e164, connectionId }) {
+    const rows = await this.#call(
+      'GET',
+      `/phone_numbers?filter[phone_number]=${encodeURIComponent(e164)}`,
+    );
+    const found = Array.isArray(rows) ? rows[0] : rows;
+    if (!found?.id) {
+      throw new HttpError(422, `${e164} is not on the Telnyx account, so it cannot be attached to a connection`);
+    }
+    // An empty connection id detaches, which is what an unassigned number
+    // should be: owned, paid for, and deliberately routing nowhere.
+    await this.#call('PATCH', `/phone_numbers/${found.id}`, { connection_id: connectionId || null });
+    return { e164, connection_id: connectionId || '' };
+  }
+
+  /**
    * Numbers already on the account.
    *
    * For an account that bought numbers before this portal existed, or through
@@ -196,6 +218,10 @@ class SimulatedNumbers {
 
   async orderStatus(orderId) {
     return { order_id: orderId, status: 'success', numbers: [] };
+  }
+
+  async attach({ e164, connectionId }) {
+    return { e164, connection_id: connectionId || '' };
   }
 
   async owned() {

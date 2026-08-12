@@ -29,6 +29,7 @@ type Tenant = {
   phone: string;
   address: string;
   max_channels: number;
+  telnyx_connection_id?: string;
 };
 
 export function Customers() {
@@ -185,6 +186,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
       phone: '',
       address: '',
       max_channels: 20,
+      telnyx_connection_id: '',
       admin_email: '',
       admin_name: '',
       admin_password: '',
@@ -275,6 +277,22 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
           <Field label="Phone">
             <Input value={form.phone} onChange={(e) => set({ phone: e.target.value })} />
           </Field>
+          {/* Only on an existing account: it is what a bought number is
+              attached to, and there are no numbers before the account
+              exists. */}
+          {tenant && (
+            <Field
+              label="Telnyx connection ID"
+              className="sm:col-span-2"
+              hint="Where this account's numbers terminate. One connection per account — a shared one delivers their calls into somebody else's dialplan."
+            >
+              <Input
+                value={form.telnyx_connection_id ?? ''}
+                onChange={(e) => set({ telnyx_connection_id: e.target.value.replace(/\D/g, '') })}
+                placeholder="2467890123456789"
+              />
+            </Field>
+          )}
         </div>
 
         <Field label="Address">

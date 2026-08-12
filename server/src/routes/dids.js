@@ -158,6 +158,29 @@ router.get(
   }),
 );
 
+/**
+ * The Telnyx connection an account's numbers belong on.
+ *
+ * Refused rather than defaulted when a live carrier is configured and the
+ * account has none. A number bought with no connection is owned and
+ * unroutable -- it bills from the moment it is ordered and rings nowhere --
+ * and the portal would show it as assigned and healthy the whole time.
+ */
+function connectionFor(tenantId) {
+  const tenant = db.prepare('SELECT telnyx_connection_id, name FROM tenants WHERE id = ?').get(tenantId);
+  const id = tenant?.telnyx_connection_id ?? '';
+  const live = (process.env.NUMBER_PROVIDER || 'simulated').toLowerCase() !== 'simulated';
+  if (!id && live) {
+    throw new HttpError(
+      422,
+      `${tenant?.name ?? 'That account'} has no Telnyx connection, so a number bought for it would ` +
+        'be billed and route nowhere. Set one on the account first.',
+      { telnyx_connection_id: 'Set a Telnyx connection on this account first' },
+    );
+  }
+  return id;
+}
+
 const orderSchema = z.object({
   // The numbers chosen, named explicitly. Never a filter: ordering by search
   // criteria buys whatever matches at the carrier's end, which is not what was
@@ -199,10 +222,19 @@ router.post(
       throw new HttpError(409, `Already in the inventory: ${taken.join(', ')}`);
     }
 
+    // Which connection these numbers terminate on. The buying account's own,
+    // never a platform-wide default: a connection is where calls for its
+    // numbers arrive, so attaching one customer's number to another's
+    // connection routes their calls into the wrong account's dialplan.
+    //
+    // Unassigned stock has no customer yet and so no connection. Those numbers
+    // are attached when they are handed to an account, which is what the
+    // assignment path below does.
+    const connectionId = body.tenant_id ? connectionFor(body.tenant_id) : '';
     const provider = numberProvider();
     const result = await provider.order({
       numbers: wanted,
-      connectionId: process.env.TELNYX_CONNECTION_ID || undefined,
+      connectionId: connectionId || undefined,
     });
 
     // What the carrier said about each number, defaulting to the order's own
@@ -317,6 +349,28 @@ router.patch(
       params.push(typeof body[key] === 'boolean' ? (body[key] ? 1 : 0) : body[key]);
     }
     if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+
+    // Handing a number to a customer moves it onto that customer's connection
+    // at the carrier, and taking it back detaches it. Done before the row is
+    // written, and allowed to fail the request: a number recorded against an
+    // account whose connection it is not on is one whose calls arrive at the
+    // previous owner's dialplan -- or nowhere -- while the portal shows it
+    // assigned and healthy.
+    if (movingTenant) {
+      const connectionId = body.tenant_id ? connectionFor(body.tenant_id) : '';
+      const provider = numberProvider();
+      if (provider.name !== 'simulated') {
+        await provider.attach({ e164: did.e164, connectionId });
+      }
+      audit(req, {
+        action: 'did.attached',
+        entity: 'did',
+        entityId: did.id,
+        tenantId: body.tenant_id ?? null,
+        detail: { e164: did.e164, connection_id: connectionId, provider: provider.name },
+      });
+    }
+
     params.push(did.id);
     db.prepare(`UPDATE dids SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 

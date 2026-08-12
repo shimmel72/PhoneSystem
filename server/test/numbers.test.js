@@ -49,6 +49,9 @@ const api = async (p, { method = 'GET', token, body } = {}) => {
 
 describe('buying numbers from the carrier', () => {
   let token;
+  let customerToken;
+  let tenantA;
+  let tenantB;
 
   before(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'numbers-test-'));
@@ -65,7 +68,13 @@ describe('buying numbers from the carrier', () => {
          db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
          db.prepare(\`INSERT INTO users (email,name,password_hash,role,reseller_id)
                      VALUES ('r@x.com','R',?,'reseller_admin',1)\`).run(bcrypt.hashSync('test-password-1234', 4));
-         db.prepare(\`INSERT INTO dids (reseller_id,e164,status) VALUES (1,'+13035550100','active')\`).run();`,
+         db.prepare(\`INSERT INTO dids (reseller_id,e164,status) VALUES (1,'+13035550100','active')\`).run();
+         for (const [id, name, slug] of [[1,'Account A','a'],[2,'Account B','b']]) {
+           db.prepare("INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (?,1,?,?,?)")
+             .run(id, name, slug, slug + '.example.com');
+         }
+         db.prepare(\`INSERT INTO users (email,name,password_hash,role,reseller_id,tenant_id)
+                     VALUES ('c@x.com','C',?,'customer_admin',1,1)\`).run(bcrypt.hashSync('test-password-1234', 4));`,
       ],
       { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
     );
@@ -98,6 +107,11 @@ describe('buying numbers from the carrier', () => {
     }
     token = (await api('/auth/login', { method: 'POST', body: { email: 'r@x.com', password: 'test-password-1234' } }))
       .body.token;
+    customerToken = (
+      await api('/auth/login', { method: 'POST', body: { email: 'c@x.com', password: 'test-password-1234' } })
+    ).body.token;
+    tenantA = 1;
+    tenantB = 2;
   });
 
   after(() => {
@@ -174,6 +188,68 @@ describe('buying numbers from the carrier', () => {
     // which is not what was on the screen when somebody chose.
     const res = await api('/dids/order', { method: 'POST', token, body: { area_code: '303' } });
     assert.equal(res.status, 422);
+  });
+
+  test('a connection belongs to one account and no other', async () => {
+    // Calls for a number arrive on the connection it is attached to, so two
+    // accounts sharing one puts a customer's inbound calls into somebody
+    // else's context -- their IVR, their extensions, their recordings. That
+    // is a tenancy breach that happens at the carrier, before a call ever
+    // reaches Asterisk, so nothing downstream can prevent it.
+    const mine = await api(`/tenants/${tenantA}`, {
+      method: 'PATCH',
+      token,
+      body: { telnyx_connection_id: '2467890123456789' },
+    });
+    assert.equal(mine.status, 200);
+    assert.equal(mine.body.data.telnyx_connection_id, '2467890123456789');
+
+    const stolen = await api(`/tenants/${tenantB}`, {
+      method: 'PATCH',
+      token,
+      body: { telnyx_connection_id: '2467890123456789' },
+    });
+    assert.equal(stolen.status, 409);
+    assert.ok(stolen.body.details?.telnyx_connection_id, 'the refusal should name the field');
+    // And the other account does not learn whose it is.
+    assert.doesNotMatch(JSON.stringify(stolen.body), /Account A|Account B/);
+  });
+
+  test('an account may keep its own connection when other fields change', async () => {
+    // The uniqueness check must exclude the account being edited, or saving
+    // any other field on it fails against itself.
+    const res = await api(`/tenants/${tenantA}`, {
+      method: 'PATCH',
+      token,
+      body: { telnyx_connection_id: '2467890123456789', phone: '+12165550000' },
+    });
+    assert.equal(res.status, 200);
+  });
+
+  test('a connection freed by one account can be taken by another', async () => {
+    await api(`/tenants/${tenantA}`, { method: 'PATCH', token, body: { telnyx_connection_id: '' } });
+    const res = await api(`/tenants/${tenantB}`, {
+      method: 'PATCH',
+      token,
+      body: { telnyx_connection_id: '2467890123456789' },
+    });
+    assert.equal(res.status, 200);
+    // Put it back for any later case.
+    await api(`/tenants/${tenantB}`, { method: 'PATCH', token, body: { telnyx_connection_id: '' } });
+  });
+
+  test('a customer cannot set the connection their own numbers land on', async () => {
+    // They do not administer the carrier account it belongs to, and it is the
+    // one field on this form that can route another customer's calls.
+    const res = await api(`/tenants/${tenantA}`, {
+      method: 'PATCH',
+      token: customerToken,
+      body: { telnyx_connection_id: '9999999999' },
+    });
+    // Either refused outright or silently not applied -- never applied.
+    const after = (await api(`/tenants/${tenantA}`, { token })).body.data;
+    assert.notEqual(after.telnyx_connection_id, '9999999999', 'a customer set their own connection');
+    assert.ok(res.status === 200 || res.status >= 400);
   });
 
   test('a customer cannot buy numbers', async () => {

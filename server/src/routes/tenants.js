@@ -63,6 +63,33 @@ router.get(
   }),
 );
 
+/**
+ * A Telnyx connection belongs to one customer account and no other.
+ *
+ * Calls for a number arrive on the connection it is attached to, so two
+ * accounts sharing one means one customer's inbound calls landing in the
+ * other's context -- their IVR, their extensions, their recordings. That is a
+ * tenancy breach that no amount of care elsewhere in the portal prevents,
+ * because it happens at the carrier before a call ever reaches Asterisk.
+ *
+ * Checked across every account on the platform, not just the reseller's book:
+ * a Telnyx connection is global to the carrier account, so two resellers can
+ * collide with each other as easily as one reseller can collide with itself.
+ * The message deliberately does not name the other account -- a reseller
+ * finding out which of a competitor's customers holds an ID is its own leak.
+ */
+function assertConnectionFree(connectionId, tenantId) {
+  if (!connectionId) return; // clearing it is always allowed
+  const held = db
+    .prepare('SELECT id FROM tenants WHERE telnyx_connection_id = ? AND id != ?')
+    .get(connectionId, tenantId ?? 0);
+  if (held) {
+    throw new HttpError(409, 'That Telnyx connection is already assigned to another account', {
+      telnyx_connection_id: 'Already assigned to another account',
+    });
+  }
+}
+
 const tenantSchema = z.object({
   name: z.string().min(2, 'Company name is required'),
   slug: z.string().optional(),
@@ -78,6 +105,10 @@ const tenantSchema = z.object({
   // administrator owns this, not the reseller -- they are the ones on site.
   emergency_notify: z.string().optional(),
   max_channels: z.coerce.number().min(1).max(1000).optional(),
+  // The Telnyx connection this account's numbers terminate on. Set by the
+  // reseller or the platform; not by the customer, who does not administer
+  // the carrier account it belongs to.
+  telnyx_connection_id: z.string().regex(/^\d{0,20}$/, 'A Telnyx connection ID is digits only').optional(),
   admin_email: z.string().email().or(z.literal('')).optional(),
   admin_name: z.string().optional(),
   admin_password: z.string().min(8).or(z.literal('')).optional(),
@@ -156,12 +187,15 @@ router.patch(
     const allowed = req.scope.isCustomer
       ? ['billing_email', 'phone', 'address', 'timezone', 'emergency_notify']
       : ['name', 'billing_email', 'phone', 'address', 'timezone', 'status', 'max_channels',
-         'plan_id', 'emergency_notify'];
+         'plan_id', 'emergency_notify', 'telnyx_connection_id'];
     if (req.scope.isCustomer && req.user.role !== 'customer_admin') {
       throw new HttpError(403, 'Only account administrators can change company settings');
     }
     if (body.plan_id !== undefined && body.plan_id !== null) {
       assertPlanUsable(body.plan_id, tenant.reseller_id);
+    }
+    if (body.telnyx_connection_id !== undefined && !req.scope.isCustomer) {
+      assertConnectionFree(body.telnyx_connection_id, tenant.id);
     }
 
     const sets = [];

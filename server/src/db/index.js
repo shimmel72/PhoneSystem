@@ -166,6 +166,11 @@ const ADDED_COLUMNS = [
   // wholesale of zero, so on a markup agreement -- retail minus wholesale --
   // the reseller kept the entire price and the platform earned nothing.
   ['plans', 'source_plan_id', 'INTEGER REFERENCES plans(id) ON DELETE SET NULL'],
+  // The Telnyx connection this account's numbers terminate on. One per
+  // customer and never shared: a connection is where calls for its numbers
+  // arrive, so two accounts on one connection means one account's inbound
+  // calls reaching the other's switch configuration.
+  ['tenants', 'telnyx_connection_id', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**
@@ -414,6 +419,13 @@ export function migrate() {
   // Indexes on late-added columns; must run after the ALTERs above, which is
   // why they are not in schema.sql.
   db.exec('CREATE INDEX IF NOT EXISTS idx_ext_user ON extensions(user_id)');
+  // One connection, one account. A partial index so the empty default -- an
+  // account with no connection set -- does not collide with every other
+  // account that also has none.
+  db.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_tenant_connection
+       ON tenants(telnyx_connection_id) WHERE telnyx_connection_id != ''`,
+  );
   db.exec('CREATE INDEX IF NOT EXISTS idx_users_plan ON users(plan_id)');
   // Tax rates, loaded once. A table with no rows in it means every quote
   // shows no tax and says the state is unknown -- correct, but useless out of
