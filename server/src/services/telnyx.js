@@ -190,8 +190,8 @@ class SimulatedEmergency {
 }
 
 /** Telnyx address field names, which are not ours. */
-function toTelnyxAddress(a) {
-  return {
+export function toTelnyxAddress(a) {
+  const out = {
     business_name: a.company_name || a.caller_name || '',
     first_name: a.first_name || '',
     last_name: a.last_name || '',
@@ -202,6 +202,23 @@ function toTelnyxAddress(a) {
     postal_code: a.postal_code,
     country_code: (a.country || 'US').toUpperCase(),
   };
+
+  // An optional field with nothing in it is left out rather than sent empty.
+  //
+  // Most emergency addresses are a plain street address with no suite, and
+  // `extended_address: ""` asks Telnyx to validate a unit that was never
+  // given -- which it can answer with a 422 naming a field the customer left
+  // blank on purpose. Omitting says the same thing without inviting the
+  // question. Both call sites are creates, never updates, so there is no
+  // value being cleared by leaving the key out.
+  //
+  // The required fields are deliberately not filtered: a missing city should
+  // come back as Telnyx rejecting an incomplete address, not as this quietly
+  // sending a different one.
+  for (const key of ['business_name', 'first_name', 'last_name', 'extended_address']) {
+    if (!out[key]) delete out[key];
+  }
+  return out;
 }
 
 function fromTelnyxAddress(a) {

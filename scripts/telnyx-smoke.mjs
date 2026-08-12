@@ -112,15 +112,25 @@ if (!KEY) {
 
 // A real, well-known address, so a validation failure means the integration
 // is wrong rather than the address being made up.
+//
+// No unit by default, and that is the fixture doing its job rather than
+// avoiding a hard case. Telnyx validates a suite number against the postal
+// record for the building, so an invented one ("Suite 1400") comes back 422
+// on an address that is otherwise perfectly valid -- a mismatch that reads
+// as a broken integration and is really a broken test. It also happens to be
+// what the portal sends most of the time: most emergency addresses are a
+// street address with no suite at all. Pass --unit to exercise one you know
+// exists.
 const ADDRESS = {
   business_name: 'PhoneSystem Smoke Test',
   street_address: valueOf('--street', '600 Congress Ave'),
-  extended_address: valueOf('--unit', 'Suite 1400'),
   locality: valueOf('--city', 'Austin'),
   administrative_area: valueOf('--state', 'TX'),
   postal_code: valueOf('--zip', '78701'),
   country_code: 'US',
 };
+const unit = valueOf('--unit', '');
+if (unit) ADDRESS.extended_address = unit;
 const CALLBACK = valueOf('--number', '');
 
 let pass = 0;
