@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -16,6 +16,8 @@ type Plan = {
   description: string;
   monthly_price_cents: number;
   wholesale_price_cents?: number;
+  source_plan_id?: number | null;
+  source_plan_name?: string | null;
   max_extensions: number;
   user_count: number;
   status: string;
@@ -131,11 +133,33 @@ function PlanModal({ plan, onClose }: { plan: Plan | null; onClose: () => void }
       description: '',
       monthly_price_cents: 2995,
       wholesale_price_cents: 1800,
+      source_plan_id: '',
       max_extensions: 3,
       status: 'active',
     },
   );
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+
+  // The platform's shelf, which is what a reseller builds on and pays for.
+  const { data: allPlans = [] } = useQuery({
+    queryKey: ['plans'],
+    queryFn: () => api<Plan[]>('/billing/plans'),
+    enabled: !isSuper,
+  });
+  const platformPlans = allPlans.filter((p) => p.reseller_id === null && p.status === 'active');
+  const base = platformPlans.find((p) => p.id === Number(form.source_plan_id));
+
+  // Default to the first one rather than leaving it blank: a reseller plan has
+  // to be built on something, and an empty select is only an invitation to
+  // submit it empty.
+  useEffect(() => {
+    if (!isSuper && !form.source_plan_id && platformPlans.length) {
+      set({ source_plan_id: platformPlans[0].id });
+    }
+  }, [platformPlans.length, isSuper, form.source_plan_id]);
+
+  const cost = isSuper ? (form.wholesale_price_cents ?? 0) : (base?.wholesale_price_cents ?? 0);
+  const markup = (form.monthly_price_cents ?? 0) - cost;
 
   const save = useAction({
     request: (body: any) => (plan ? patch(`/billing/plans/${plan.id}`, body) : post('/billing/plans', body)),
@@ -178,9 +202,25 @@ function PlanModal({ plan, onClose }: { plan: Plan | null; onClose: () => void }
           <Field label="Price per user ($/month)">
             <Input type="number" step="0.01" value={dollars(form.monthly_price_cents)} onChange={setDollars('monthly_price_cents')} />
           </Field>
-          {isSuper && (
+          {isSuper ? (
             <Field label="Wholesale per user ($/month)" hint="What a reseller pays the platform for one seat">
               <Input type="number" step="0.01" value={dollars(form.wholesale_price_cents)} onChange={setDollars('wholesale_price_cents')} />
+            </Field>
+          ) : (
+            <Field
+              label="Built on"
+              hint="The platform plan you are reselling. It sets what this costs you."
+            >
+              <Select
+                value={form.source_plan_id ?? ''}
+                onChange={(e) => set({ source_plan_id: e.target.value ? Number(e.target.value) : '' })}
+              >
+                {platformPlans.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} — {money(p.wholesale_price_cents ?? 0)}/user
+                  </option>
+                ))}
+              </Select>
             </Field>
           )}
           <Field label="Lines per user" hint="A desk phone and a softphone are two lines, one person">
@@ -193,6 +233,24 @@ function PlanModal({ plan, onClose }: { plan: Plan | null; onClose: () => void }
             </Select>
           </Field>
         </div>
+
+        {/* What this plan actually earns, while the price is being decided
+            rather than a month later on an earnings screen. */}
+        {(!isSuper || (form.wholesale_price_cents ?? 0) > 0) && (
+          <div
+            className={cx(
+              'rounded-lg border px-3 py-2.5 text-sm',
+              markup < 0
+                ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300'
+                : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400',
+            )}
+          >
+            <span className="tnum">{money(form.monthly_price_cents ?? 0)}</span> retail −{' '}
+            <span className="tnum">{money(cost)}</span> {isSuper ? 'wholesale' : 'cost'} ={' '}
+            <strong className="tnum">{money(markup)}</strong> per user, per month
+            {markup < 0 && ' — you would be selling below cost'}
+          </div>
+        )}
       </div>
     </Modal>
   );

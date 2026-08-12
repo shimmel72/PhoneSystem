@@ -161,6 +161,11 @@ const ADDED_COLUMNS = [
   // -- one platform-wide figure would make the agreement unusable for
   // everybody it was not set for.
   ['resellers', 'margin_cents', 'INTEGER NOT NULL DEFAULT 0'],
+  // The platform plan a reseller's own plan is built on, and therefore what
+  // they pay the platform for it. Without this a reseller-created plan had a
+  // wholesale of zero, so on a markup agreement -- retail minus wholesale --
+  // the reseller kept the entire price and the platform earned nothing.
+  ['plans', 'source_plan_id', 'INTEGER REFERENCES plans(id) ON DELETE SET NULL'],
 ];
 
 /**

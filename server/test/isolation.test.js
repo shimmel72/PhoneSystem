@@ -3006,6 +3006,101 @@ describe('call queues', () => {
   });
 });
 
+describe('what a reseller pays the platform', () => {
+  // The platform sets wholesale, the reseller sets retail, and the reseller
+  // keeps the difference. That only holds if a reseller's own plan carries a
+  // real cost -- before it did, a plan created through the API had a
+  // wholesale of zero, so on a markup agreement the reseller kept the entire
+  // price and the platform earned nothing on it.
+
+  const platformPlan = async () => {
+    const plans = (await api('/billing/plans', { token: tokens.super })).body.data;
+    return plans.find((p) => p.reseller_id === null && p.wholesale_price_cents > 0);
+  };
+
+  test('a reseller cannot create a plan that costs them nothing', async () => {
+    const res = await api('/billing/plans', {
+      method: 'POST',
+      token: tokens.northwind,
+      body: { name: 'Free Money', monthly_price_cents: 3995, max_extensions: 3 },
+    });
+    assert.equal(res.status, 422);
+    assert.ok(res.body.details?.source_plan_id, 'the refusal should name the field');
+  });
+
+  test('a reseller plan takes its cost from the platform plan it is built on', async () => {
+    const base = await platformPlan();
+    const res = await api('/billing/plans', {
+      method: 'POST',
+      token: tokens.northwind,
+      body: {
+        name: 'Built On Something',
+        monthly_price_cents: 3995,
+        max_extensions: 3,
+        source_plan_id: base.id,
+        // Offered and ignored: a reseller naming their own cost could name
+        // zero, which is the bug this replaced.
+        wholesale_price_cents: 0,
+      },
+    });
+    assert.equal(res.status, 201);
+    assert.equal(res.body.data.wholesale_price_cents, base.wholesale_price_cents);
+    assert.equal(res.body.data.source_plan_id, base.id);
+    // What they keep is the markup, not the price.
+    assert.equal(res.body.data.monthly_price_cents - res.body.data.wholesale_price_cents, 3995 - base.wholesale_price_cents);
+  });
+
+  test('a reseller cannot build on another reseller\'s plan', async () => {
+    const theirs = (await api('/billing/plans', { token: tokens.northwind })).body.data.find(
+      (p) => p.reseller_id !== null,
+    );
+    const res = await api('/billing/plans', {
+      method: 'POST',
+      token: tokens.northwind,
+      body: { name: 'Stacked', monthly_price_cents: 4995, max_extensions: 3, source_plan_id: theirs.id },
+    });
+    assert.equal(res.status, 404);
+  });
+
+  test('raising the wholesale price carries through to the plans built on it', async () => {
+    // Otherwise those plans keep a cost the platform no longer charges, and
+    // every margin figure derived from them is overstated by the difference.
+    const base = await platformPlan();
+    const made = (
+      await api('/billing/plans', {
+        method: 'POST',
+        token: tokens.northwind,
+        body: { name: 'Follows Cost', monthly_price_cents: 5995, max_extensions: 3, source_plan_id: base.id },
+      })
+    ).body.data;
+
+    const raised = base.wholesale_price_cents + 500;
+    await api(`/billing/plans/${base.id}`, {
+      method: 'PATCH',
+      token: tokens.super,
+      body: { wholesale_price_cents: raised },
+    });
+
+    const after = (await api('/billing/plans', { token: tokens.northwind })).body.data.find(
+      (p) => p.id === made.id,
+    );
+    assert.equal(after.wholesale_price_cents, raised);
+
+    await api(`/billing/plans/${base.id}`, {
+      method: 'PATCH',
+      token: tokens.super,
+      body: { wholesale_price_cents: base.wholesale_price_cents },
+    });
+  });
+
+  test('a customer is never told what their reseller pays', async () => {
+    const plans = (await api('/billing/plans', { token: tokens.acme })).body.data;
+    for (const p of plans) {
+      assert.ok(!('wholesale_price_cents' in p), 'wholesale leaked to a customer');
+    }
+  });
+});
+
 describe('reseller earning models', () => {
   // Each reseller picks how they get paid; the number on their dashboard has
   // to be the one their own agreement produces, not a single hard-coded rule.

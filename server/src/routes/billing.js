@@ -53,9 +53,11 @@ router.get(
         `SELECT p.id, p.reseller_id, p.name, p.description, p.monthly_price_cents,
                 ${cost} p.max_extensions, p.status, p.created_at,
                 r.name AS reseller_name,
+                p.source_plan_id, src.name AS source_plan_name,
                 (${subscribers}) AS user_count
            FROM plans p
            LEFT JOIN resellers r ON r.id = p.reseller_id
+           LEFT JOIN plans src   ON src.id = p.source_plan_id
           WHERE ${where}
           ORDER BY p.monthly_price_cents`,
       )
@@ -71,10 +73,33 @@ const planSchema = z.object({
   // allowance and no cap, so there is nothing metered to price here.
   monthly_price_cents: z.coerce.number().min(0),
   wholesale_price_cents: z.coerce.number().min(0).optional(),
+  // The platform plan a reseller's plan is built on. It is where the
+  // wholesale price comes from, so it is required of a reseller and meaningless
+  // for the platform's own plans.
+  source_plan_id: optionalId(),
   max_extensions: z.coerce.number().min(1),
   reseller_id: optionalId(),
   status: z.enum(['active', 'retired']).optional(),
 });
+
+/**
+ * The platform plan a reseller's plan is built on.
+ *
+ * Required, because it is the only place a reseller's cost can honestly come
+ * from. Refused rather than defaulted: a plan that quietly cost nothing would
+ * look identical on screen and pay out the entire price on a markup
+ * agreement.
+ */
+function sourcePlanFor(id) {
+  if (!id) {
+    throw new HttpError(422, 'Choose the platform plan this is based on -- it sets what you pay for it', {
+      source_plan_id: 'Choose the platform plan this is based on',
+    });
+  }
+  const source = db.prepare('SELECT * FROM plans WHERE id = ? AND reseller_id IS NULL').get(id);
+  if (!source) throw new HttpError(404, 'That platform plan was not found');
+  return source;
+}
 
 router.post(
   '/plans',
@@ -83,14 +108,18 @@ router.post(
     const body = parse(planSchema, req.body);
     // Only the platform publishes plans everyone can sell.
     const resellerId = req.scope.isSuper ? (body.reseller_id ?? null) : req.scope.resellerId;
-    // A reseller writes retail; what they pay the platform is not theirs
-    // to set, so it stays at the plan's wholesale until the platform says so.
-    const wholesale = req.scope.isSuper ? (body.wholesale_price_cents ?? 0) : 0;
+    // The platform sets wholesale; a reseller sets retail and keeps the
+    // difference. So a reseller's plan takes its cost from the platform plan
+    // it is built on, and never from the request -- a reseller who could name
+    // their own cost could name zero, and on a markup agreement that is the
+    // whole price kept and nothing owed.
+    const source = resellerId ? sourcePlanFor(body.source_plan_id) : null;
+    const wholesale = resellerId ? source.wholesale_price_cents : (body.wholesale_price_cents ?? 0);
     const info = db
       .prepare(
         `INSERT INTO plans (reseller_id, name, description, monthly_price_cents,
-                            wholesale_price_cents, max_extensions, status)
-         VALUES (?,?,?,?,?,?,?)`,
+                            wholesale_price_cents, source_plan_id, max_extensions, status)
+         VALUES (?,?,?,?,?,?,?,?)`,
       )
       .run(
         resellerId,
@@ -98,6 +127,7 @@ router.post(
         body.description ?? '',
         body.monthly_price_cents,
         wholesale,
+        source?.id ?? null,
         body.max_extensions,
         body.status ?? 'active',
       );
@@ -117,12 +147,39 @@ router.patch(
     for (const [k, v] of Object.entries(body)) {
       if (v === undefined || k === 'reseller_id') continue;
       if (k === 'wholesale_price_cents' && !req.scope.isSuper) continue;
+      if (k === 'source_plan_id') continue; // handled below, with its price
       sets.push(`${k} = ?`);
       params.push(v);
+    }
+    // Rebasing onto a different platform plan changes what this costs, so the
+    // two move together. Anything else would leave a plan claiming a wholesale
+    // its source does not charge.
+    if (body.source_plan_id !== undefined && plan.reseller_id) {
+      const source = sourcePlanFor(body.source_plan_id);
+      sets.push('source_plan_id = ?', 'wholesale_price_cents = ?');
+      params.push(source.id, source.wholesale_price_cents);
     }
     if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
     params.push(plan.id);
     db.prepare(`UPDATE plans SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+
+    // A platform plan's wholesale is what every reseller plan built on it
+    // pays. Changing it here and nowhere else would leave those plans on a
+    // price the platform no longer charges, and their margin overstated by
+    // the difference.
+    if (!plan.reseller_id && body.wholesale_price_cents !== undefined && req.scope.isSuper) {
+      const { changes } = db
+        .prepare('UPDATE plans SET wholesale_price_cents = ? WHERE source_plan_id = ?')
+        .run(body.wholesale_price_cents, plan.id);
+      if (changes) {
+        audit(req, {
+          action: 'plan.wholesale_cascaded',
+          entity: 'plan',
+          entityId: plan.id,
+          detail: { plans: changes, wholesale_price_cents: body.wholesale_price_cents },
+        });
+      }
+    }
     audit(req, { action: 'plan.updated', entity: 'plan', entityId: plan.id, detail: body });
     res.json({ data: db.prepare('SELECT * FROM plans WHERE id=?').get(plan.id) });
   }),

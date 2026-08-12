@@ -168,23 +168,27 @@ for (const r of resellers) {
 
 const planStmt = insert(
   `INSERT INTO plans (reseller_id, name, description, monthly_price_cents,
-                      wholesale_price_cents, max_extensions)
-   VALUES (?,?,?,?,?,?)`,
+                      wholesale_price_cents, source_plan_id, max_extensions)
+   VALUES (?,?,?,?,?,?,?)`,
 );
 const plans = {
   starter: planStmt.run(
-    null, 'Starter', 'Two devices, unlimited US & Canada calling, voicemail to email', 1995, 1200, 2,
+    null, 'Starter', 'Two devices, unlimited US & Canada calling, voicemail to email', 1995, 1200, null, 2,
   ).lastInsertRowid,
   business: planStmt.run(
-    null, 'Business', 'Desk phone and softphone, unlimited calling, call recording', 2995, 1800, 3,
+    null, 'Business', 'Desk phone and softphone, unlimited calling, call recording', 2995, 1800, null, 3,
   ).lastInsertRowid,
   enterprise: planStmt.run(
-    null, 'Enterprise', 'Up to five devices, contact centre features, SLA', 4495, 2600, 5,
-  ).lastInsertRowid,
-  northwindPro: planStmt.run(
-    resellers[0].id, 'Northwind Pro', 'Northwind bundled seat, unlimited calling', 3495, 2100, 4,
+    null, 'Enterprise', 'Up to five devices, contact centre features, SLA', 4495, 2600, null, 5,
   ).lastInsertRowid,
 };
+// A reseller's plan is built on one of the platform's and pays that plan's
+// wholesale. Northwind sells Enterprise at $34.95 against a $26.00 cost, so
+// their markup is $8.95 a seat -- the number their agreement pays out on.
+plans.northwindPro = planStmt.run(
+  resellers[0].id, 'Northwind Pro', 'Northwind bundled seat, unlimited calling',
+  3495, 2600, plans.enterprise, 4,
+).lastInsertRowid;
 
 // ------------------------------------------------------------------ trunks ---
 
