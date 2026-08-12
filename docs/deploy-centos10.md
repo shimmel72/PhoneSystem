@@ -230,6 +230,13 @@ curl -s localhost:4000/api/health | python3 -m json.tool
 configured, whether `PUBLIC_BASE_URL` is set, and how many preflight problems
 remain. `config.unsafe` should be `0`.
 
+`WorkingDirectory` no longer decides anything — the server finds `server/.env`
+by its own path, so it is configured identically started from here, from
+`server/`, or from a cron entry with no directory of its own. That was not
+always true: it used to read `.env` out of the working directory, so this unit
+started the portal with no configuration at all and a second, empty database,
+while `server/.env` sat there looking correct.
+
 `ExecStart` runs node directly rather than `npm start` so systemd supervises
 the process that actually serves traffic — npm in between makes signals and
 exit codes somebody else's problem. `SKIP_WEB_BUILD=1` is set because the

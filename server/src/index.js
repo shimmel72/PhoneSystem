@@ -1,4 +1,6 @@
-import 'dotenv/config';
+// First, and by module path rather than cwd -- see lib/env.js. Every import
+// below this line may read process.env at evaluation time.
+import './lib/env.js';
 import express from 'express';
 import cors from 'cors';
 import path from 'node:path';

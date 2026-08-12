@@ -5,9 +5,16 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+// A relative DB_PATH resolves against the server directory, not against
+// wherever the process was started. Resolving against cwd made the launch
+// command part of the answer: systemd starts from the repository root and a
+// shell usually starts from server/, so `DB_PATH=./data/phonesystem.db`
+// named two different files depending on who ran it -- each looking perfectly
+// healthy to whoever opened it.
+const SERVER_ROOT = path.join(__dirname, '..', '..');
 const DB_PATH = process.env.DB_PATH
-  ? path.resolve(process.env.DB_PATH)
-  : path.join(__dirname, '..', '..', 'data', 'phonesystem.db');
+  ? path.resolve(SERVER_ROOT, process.env.DB_PATH)
+  : path.join(SERVER_ROOT, 'data', 'phonesystem.db');
 
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 
