@@ -131,10 +131,21 @@ describe('no credential is committed', () => {
     // server/env.example -- a copy of the template one character away from the
     // gitignored name -- was committed with a live key in it. The near-miss
     // filename is the trap, so the check is on the shape of the name.
+    //
+    // Source files are exempt from the *name* check and only from that: a
+    // module legitimately called env.js reads configuration, it does not hold
+    // it, and matching it here fired on the code that loads .env rather than
+    // on any credential. What it might contain is not waved through -- the
+    // test above scans the contents of every tracked file, which is the check
+    // that would catch a secret pasted into one.
+    const SOURCE = /\.(js|mjs|cjs|jsx|ts|tsx)$/;
     const bad = trackedFiles().filter((f) => {
       const base = path.basename(f);
       if (base === '.env.example') return false; // the one tracked template
-      return /^\.?env(\.|$)/.test(base);
+      if (SOURCE.test(base)) return false;
+      // env, .env, env.example, .env.local -- and .envrc, which is direnv's
+      // and routinely holds `export SECRET=...`.
+      return /^\.?env(\.|rc$|$)/.test(base);
     });
     assert.deepEqual(bad, [], `These look like real env files and are tracked: ${bad.join(', ')}`);
   });

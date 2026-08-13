@@ -1,7 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -19,67 +18,67 @@ import path from 'node:path';
  * migrations run and seed into a database nobody is looking at while the real
  * one appears frozen; mail is absent; every provider reads simulated; and the
  * production refusal to boot names a JWT_SECRET that is plainly set in the
- * file.
+ * file being ignored.
+ *
+ * Nothing here writes to server/.env, deliberately. An earlier version did,
+ * and `node --test` runs files in parallel -- so for the moment that file
+ * existed it was the configuration every other suite's spawned server read,
+ * and four unrelated tests failed with symptoms nowhere near the cause.
  */
 
 const SERVER = path.join(import.meta.dirname, '..');
+const clean = { PATH: process.env.PATH, HOME: process.env.HOME };
 
-/** Starts the server from `cwd` and returns which database it opened. */
-function databaseOpenedFrom(cwd, env) {
+/** Asks a fresh process, started in `cwd`, what it resolved. */
+function resolvedFrom(cwd, env = {}) {
   const out = execFileSync(
     process.execPath,
-    ['--input-type=module', '-e', `await import(${JSON.stringify(path.join(SERVER, 'src/lib/env.js'))});
-      const { DB_PATH } = await import(${JSON.stringify(path.join(SERVER, 'src/db/index.js'))});
-      console.log(JSON.stringify({ db: DB_PATH, secret: process.env.JWT_SECRET ?? null }));`],
-    { cwd, env: { ...env }, encoding: 'utf8' },
+    [
+      '--input-type=module',
+      '-e',
+      `const { ENV_FILE } = await import(${JSON.stringify(path.join(SERVER, 'src/lib/env.js'))});
+       const { DB_PATH } = await import(${JSON.stringify(path.join(SERVER, 'src/db/index.js'))});
+       console.log(JSON.stringify({ ENV_FILE, DB_PATH }));`,
+    ],
+    { cwd, env: { ...clean, ...env }, encoding: 'utf8' },
   );
   return JSON.parse(out.trim().split('\n').pop());
 }
 
+// The repository root (systemd), server/ (a shell), and somewhere unrelated
+// (a cron entry with no directory of its own).
+const PLACES = [path.join(SERVER, '..'), SERVER, os.tmpdir()];
+
 describe('finding server/.env', () => {
-  test('the same file is read from any working directory', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-cwd-'));
-    const envFile = path.join(SERVER, '.env');
-    const saved = fs.existsSync(envFile) ? fs.readFileSync(envFile) : null;
-    try {
-      fs.writeFileSync(envFile, `DB_PATH=${path.join(dir, 'chosen.db')}\nJWT_SECRET=${'z'.repeat(48)}\n`);
-
-      // The three that matter: the repository root (systemd), server/ (a
-      // shell), and somewhere unrelated (a cron entry with no cwd of its own).
-      const clean = { PATH: process.env.PATH, HOME: process.env.HOME };
-      const results = [
-        databaseOpenedFrom(path.join(SERVER, '..'), clean),
-        databaseOpenedFrom(SERVER, clean),
-        databaseOpenedFrom(os.tmpdir(), clean),
-      ];
-
-      for (const r of results) {
-        assert.equal(r.db, path.join(dir, 'chosen.db'), 'a different database, depending on the directory');
-        assert.equal(r.secret, 'z'.repeat(48), '.env was not read from this directory');
-      }
-    } finally {
-      if (saved) fs.writeFileSync(envFile, saved);
-      else fs.rmSync(envFile, { force: true });
-      fs.rmSync(dir, { recursive: true, force: true });
+  test('the same file is looked for from any working directory', () => {
+    const expected = path.join(SERVER, '.env');
+    for (const cwd of PLACES) {
+      assert.equal(resolvedFrom(cwd).ENV_FILE, expected, `looked elsewhere when started from ${cwd}`);
     }
   });
 
-  test('a relative DB_PATH means one file, not one per caller', () => {
-    const envFile = path.join(SERVER, '.env');
-    const saved = fs.existsSync(envFile) ? fs.readFileSync(envFile) : null;
-    try {
-      fs.writeFileSync(envFile, 'DB_PATH=./data/relative-check.db\n');
-      const clean = { PATH: process.env.PATH, HOME: process.env.HOME };
-      const fromRoot = databaseOpenedFrom(path.join(SERVER, '..'), clean).db;
-      const fromServer = databaseOpenedFrom(SERVER, clean).db;
-      assert.equal(fromRoot, fromServer);
-      // And it is under server/, which is what `./data` reads as next to the
-      // file that names it.
-      assert.equal(fromRoot, path.join(SERVER, 'data', 'relative-check.db'));
-    } finally {
-      if (saved) fs.writeFileSync(envFile, saved);
-      else fs.rmSync(envFile, { force: true });
-      fs.rmSync(path.join(SERVER, 'data', 'relative-check.db'), { force: true });
+  test('a relative DB_PATH names one file, not one per caller', () => {
+    // This is what made two databases: `./data/phonesystem.db` resolved
+    // against the caller, so systemd and a shell each had their own, and both
+    // looked perfectly healthy to whoever opened them.
+    const expected = path.join(SERVER, 'data', 'phonesystem.db');
+    for (const cwd of PLACES) {
+      const { DB_PATH } = resolvedFrom(cwd, { DB_PATH: './data/phonesystem.db' });
+      assert.equal(DB_PATH, expected, `a different database when started from ${cwd}`);
+    }
+  });
+
+  test('an absolute DB_PATH is used exactly as given', () => {
+    const absolute = path.join(os.tmpdir(), 'somewhere', 'chosen.db');
+    for (const cwd of PLACES) {
+      assert.equal(resolvedFrom(cwd, { DB_PATH: absolute }).DB_PATH, absolute);
+    }
+  });
+
+  test('with no DB_PATH at all, the fallback is still one fixed file', () => {
+    const expected = path.join(SERVER, 'data', 'phonesystem.db');
+    for (const cwd of PLACES) {
+      assert.equal(resolvedFrom(cwd).DB_PATH, expected);
     }
   });
 });
