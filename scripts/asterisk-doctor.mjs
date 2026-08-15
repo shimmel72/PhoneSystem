@@ -381,13 +381,30 @@ if (driverKind() !== 'ami') {
    */
   const pbx = await client.action({ Action: 'Command', Command: 'module show like pbx_config' });
   const pbxOut = String(pbx.Output || '');
-  const pbxLoaded = /pbx_config\.so/.test(pbxOut);
-  if (!pbxLoaded && pbxOut) {
+  // The name being present is not the answer -- `module show` lists a module
+  // it knows about whether or not it is running, and the interesting state is
+  // exactly the one where the line is there and says "Not Running". Testing
+  // for the name alone reported a healthy module on a switch with no dialplan.
+  const pbxLine = pbxOut.split('\n').find((l) => /^pbx_config\.so/.test(l.trim()));
+  const pbxRunning = pbxLine ? /\bRunning\b/.test(pbxLine) && !/Not Running/.test(pbxLine) : false;
+  if (!pbxOut) {
+    // Command not permitted; nothing to say.
+  } else if (!pbxLine) {
     bad('pbx_config loaded',
-      'the module that reads extensions.conf is not running, so no generated dialplan is read at all',
-      'sudo asterisk -rx "module load pbx_config.so"   -- and remove any ' +
-        '"noload => pbx_config.so" from /etc/asterisk/modules.conf so it survives a restart');
-  } else if (pbxLoaded) {
+      'the module that reads extensions.conf is not loaded, so no generated dialplan is read at all',
+      'sudo asterisk -rx "module load pbx_config.so"   -- and check modules.conf for ' +
+        'a "noload => pbx_config.so"');
+  } else if (!pbxRunning) {
+    // Declined at startup rather than absent. With autoload = yes that means
+    // it tried and gave up, and the usual reason is that extensions.conf --
+    // or something it includes -- failed to parse. It is all or nothing: one
+    // bad file and the switch has no dialplan at all.
+    bad('pbx_config loaded',
+      'the module that reads extensions.conf is present but Not Running -- it declined at startup, ' +
+        'so the switch has no dialplan at all',
+      'sudo asterisk -rx "module load pbx_config.so" for now, then find why it declined: ' +
+        'sudo grep -iE "pbx_config|extensions.conf" /var/log/asterisk/full | tail -30');
+  } else {
     ok('pbx_config loaded', 'extensions.conf is being read');
   }
 

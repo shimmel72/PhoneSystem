@@ -237,7 +237,11 @@ if systemctl start phonesystem-sync.service; then
     endpoints=$(asterisk -rx "pjsip show endpoints" 2>/dev/null | grep -c "^ Endpoint:" || true)
     if [ "${contexts:-0}" -gt 0 ]; then
       say "The switch has $contexts account context(s) and $(( endpoints > 0 ? endpoints - 1 : 0 )) endpoint(s) loaded."
-    elif ! asterisk -rx "module show like pbx_config" 2>/dev/null | grep -q pbx_config.so; then
+    elif ! asterisk -rx "module show like pbx_config" 2>/dev/null | grep -E '^pbx_config\.so' | grep -qv 'Not Running'; then
+      # Deliberately not `grep -q pbx_config.so`: `module show` lists a module
+      # whether or not it is running, and the state that matters is the line
+      # being there and saying "Not Running" -- it tried at startup and gave
+      # up. Matching the name alone called that healthy.
       # The single cause that makes every other check meaningless. pbx_config
       # is what reads extensions.conf, so without it the files, the #include
       # and the ownership are all correct and all irrelevant. `dialplan
