@@ -192,6 +192,15 @@ const ADDED_COLUMNS = [
   ['extensions', 'assigned_type', "TEXT NOT NULL DEFAULT 'user'"],
   ['extensions', 'assigned_id', 'INTEGER'],
   ['extensions', 'assigned_value', "TEXT NOT NULL DEFAULT ''"],
+  // The carrier's own record of this trunk. Without it the portal cannot tell
+  // a trunk it provisioned from one somebody typed in by hand, and every
+  // subsequent save would try to create another connection with the same name.
+  ['trunks', 'provider_connection_id', "TEXT NOT NULL DEFAULT ''"],
+  // How the carrier's half came to exist: created here, adopted from one that
+  // already had this name, or never attempted. Worth keeping, because
+  // adopting means the portal could not read the password and the trunk needs
+  // one filled in by hand.
+  ['trunks', 'provider_state', "TEXT NOT NULL DEFAULT ''"],
   // The Telnyx connection this account's numbers terminate on. One per
   // customer and never shared: a connection is where calls for its numbers
   // arrive, so two accounts on one connection means one account's inbound

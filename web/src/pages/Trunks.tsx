@@ -28,6 +28,10 @@ type Trunk = {
   on_switch: boolean | null;
   live_detail: string | null;
   simulated: boolean;
+  // How the carrier's half came to exist: created here, adopted from one that
+  // already had this name, attempted and failed, or never attempted.
+  provider_state: string;
+  provider_connection_id: string;
 };
 
 export function Trunks() {
@@ -67,6 +71,31 @@ export function Trunks() {
     { key: 'auth', header: 'Auth user', render: (t) => <span className="tnum text-xs">{t.username || '--'}</span> },
     { key: 'reg', header: 'Registers', render: (t) => (t.registration ? 'Yes' : 'IP auth') },
     { key: 'cap', header: 'Channels', align: 'right', render: (t) => <span className="tnum">{t.max_channels}</span> },
+    {
+      key: 'carrier',
+      header: 'At carrier',
+      // Whether the carrier's half of this trunk exists. A trunk is two ends
+      // and the portal used to build only one, which showed up as a
+      // registration refused with nothing to say which side was wrong.
+      render: (t) =>
+        t.provider_state === 'created' ? (
+          <Badge tone="good">created</Badge>
+        ) : t.provider_state === 'adopted' ? (
+          <span title="A connection with this name already existed, so it was used rather than duplicated. Its password could not be read back.">
+            <Badge tone="info">adopted</Badge>
+          </span>
+        ) : t.provider_state === 'failed' ? (
+          <span title="The trunk was saved but the carrier half was not created">
+            <Badge tone="critical">not created</Badge>
+          </span>
+        ) : t.provider_state === 'simulated' ? (
+          <Badge tone="neutral">simulated</Badge>
+        ) : (
+          <span className="text-xs text-slate-400 dark:text-neutral-500" title="Managed by hand at the carrier">
+            hand-managed
+          </span>
+        ),
+    },
     {
       key: 'status',
       header: 'Registration',
@@ -150,7 +179,21 @@ function TrunkModal({ trunk, onClose }: { trunk: Trunk | null; onClose: () => vo
   const save = useAction({
     request: (body: any) => (trunk ? patch(`/platform/trunks/${trunk.id}`, body) : post('/platform/trunks', body)),
     invalidate: [['trunks']],
-    success: trunk ? 'Trunk updated' : 'Trunk added',
+    // What happened at the carrier, said here rather than left in the API
+    // response. Adopting an existing connection means the password could not
+    // be read back and has to be entered by hand, and a missing outbound
+    // voice profile means outbound calls will be rejected -- both are things
+    // somebody has to act on now, not discover on the first call.
+    success: (res: any) =>
+      res?.carrier?.warning
+        ? res.carrier.warning
+        : res?.carrier?.state === 'created'
+          ? 'Trunk added, and created at the carrier'
+          : res?.carrier?.state === 'adopted'
+            ? 'Trunk added, using the connection already at the carrier'
+            : trunk
+              ? 'Trunk updated'
+              : 'Trunk added',
     onDone: onClose,
   });
 

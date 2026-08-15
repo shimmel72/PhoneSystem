@@ -7,6 +7,7 @@ import { audit } from '../lib/audit.js';
 import { listRates, rateReview, upsertRate } from '../services/tax.js';
 import { rerateTenant } from '../services/rating.js';
 import { asterisk } from '../services/asterisk.js';
+import { loadTrunkProvider } from '../services/trunk-provider.js';
 
 export const router = Router();
 
@@ -89,11 +90,25 @@ router.post(
     const ownerId = ownerType === 'reseller' ? (req.scope.isSuper ? body.owner_id : req.scope.resellerId) : null;
     if (ownerType === 'reseller' && !ownerId) throw new HttpError(400, 'owner_id is required');
 
+    // The carrier's half.
+    //
+    // A trunk has two ends and this only ever built one of them: somebody
+    // filled in credentials here and created the matching connection in the
+    // carrier console by hand, and any difference between the two showed up
+    // as a registration refused with nothing to say which side was wrong.
+    //
+    // Adopt before creating. A connection with this name already existing is
+    // the normal case on an account that has been used before, and making a
+    // second one leaves the numbers on one and the switch registering to the
+    // other.
+    const carrier = await provisionAtCarrier(body);
+
     const info = db
       .prepare(
         `INSERT INTO trunks (owner_type, owner_id, name, provider, host, port, username, password,
-                             transport, max_channels, registration, status)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+                             transport, max_channels, registration, status,
+                             provider_connection_id, provider_state)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         ownerType,
@@ -102,15 +117,29 @@ router.post(
         body.provider ?? '',
         body.host,
         body.port ?? 5060,
-        body.username ?? '',
-        body.password ?? '',
+        // What the carrier accepted, never what was asked for -- a row
+        // carrying a credential the carrier never agreed to is a
+        // registration that fails for a reason neither side explains.
+        carrier.username ?? body.username ?? '',
+        carrier.password ?? body.password ?? '',
         body.transport ?? 'transport-udp',
         body.max_channels ?? 100,
         body.registration === false ? 0 : 1,
         body.status ?? 'registered',
+        carrier.id ?? '',
+        carrier.state,
       );
-    audit(req, { action: 'trunk.created', entity: 'trunk', entityId: info.lastInsertRowid, detail: { name: body.name } });
-    res.status(201).json({ data: db.prepare('SELECT * FROM trunks WHERE id=?').get(info.lastInsertRowid) });
+    audit(req, {
+      action: 'trunk.created',
+      entity: 'trunk',
+      entityId: info.lastInsertRowid,
+      // The connection id, never the secret it came with.
+      detail: { name: body.name, carrier: carrier.state, connection_id: carrier.id ?? null },
+    });
+    res.status(201).json({
+      data: db.prepare('SELECT * FROM trunks WHERE id=?').get(info.lastInsertRowid),
+      carrier: { state: carrier.state, id: carrier.id ?? null, warning: carrier.warning },
+    });
   }),
 );
 
@@ -145,6 +174,67 @@ router.delete(
     res.json({ ok: true });
   }),
 );
+
+/**
+ * Finds or creates this trunk at the carrier.
+ *
+ * Never fatal. A carrier that cannot be reached should not stop the trunk
+ * being recorded -- the row is still the thing the switch is configured from,
+ * and losing the whole save because an API call timed out is worse than
+ * saving it and saying the carrier half is outstanding.
+ */
+async function provisionAtCarrier(body) {
+  // Only for a provider this knows how to talk to. A hand-managed carrier is
+  // a legitimate thing to have, and inventing a connection at the wrong one
+  // is not a recoverable mistake.
+  if ((body.provider ?? '').trim().toLowerCase() !== 'telnyx') {
+    return { state: 'not_attempted', warning: null };
+  }
+
+  const provider = await loadTrunkProvider();
+  try {
+    const existing = await provider.findByName(body.name);
+    if (existing) {
+      return {
+        state: 'adopted',
+        id: existing.id,
+        username: existing.username || undefined,
+        // Telnyx does not return the password of a connection it already
+        // has, so this cannot be filled in and must not be guessed.
+        password: undefined,
+        warning:
+          `A connection named "${body.name}" already existed at the carrier, so it was used ` +
+          'rather than creating a second one. Its password cannot be read back -- enter the ' +
+          'one you set at the carrier, or reset it there.',
+      };
+    }
+
+    const made = await provider.create({
+      name: body.name,
+      username: body.username,
+      password: body.password,
+    });
+    return {
+      state: made.simulated ? 'simulated' : 'created',
+      id: made.id,
+      username: made.username,
+      password: made.password,
+      warning: made.outbound_profile
+        ? null
+        : // Without one, the connection registers and receives calls and
+          // every outbound call is rejected. Creating a profile is where
+          // outbound spending is configured, so it is named rather than
+          // made silently.
+          'No outbound voice profile is attached to this connection, so outbound calls will be ' +
+          'rejected by the carrier. Attach one in the Telnyx console.',
+    };
+  } catch (err) {
+    return {
+      state: 'failed',
+      warning: `The trunk was saved, but the carrier half was not created: ${err.message}`,
+    };
+  }
+}
 
 function loadTrunk(req) {
   const trunk = db.prepare('SELECT * FROM trunks WHERE id = ?').get(Number(req.params.id));
