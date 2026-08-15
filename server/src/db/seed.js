@@ -911,21 +911,28 @@ for (const t of tenants) {
   const settings = settingsFor(t.id);
   if (settings.mode === 'off') continue;
 
+  // The window is measured back from this account's most recent call, not
+  // from the wall clock. Anchoring it to `now` made the demo depend on the
+  // calendar twice over: a weekend generates about a tenth of a weekday's
+  // traffic, so a window ending on a Sunday held few eligible calls, and
+  // whether a given person appeared among them was luck. Measured from the
+  // data it just generated, the seed tells the same story on any date.
   const calls = db
     .prepare(
       `SELECT * FROM cdrs
         WHERE tenant_id = ? AND disposition = 'ANSWERED' AND billsec > 20
-          AND calldate >= datetime('now', ?)
+          AND calldate >= datetime((SELECT max(calldate) FROM cdrs WHERE tenant_id = ?), ?)
         ORDER BY calldate DESC LIMIT ?`,
     )
-    .all(t.id, `-${RECORDING_DAYS} days`, RECORDINGS_PER_TENANT * 3);
+    .all(t.id, t.id, `-${RECORDING_DAYS} days`, RECORDINGS_PER_TENANT * 3);
 
   let made = 0;
+  // Which line each call belongs to, and whether it would have been
+  // recorded. Resolved from the channel the way the live drivers do it --
+  // reading the number off an inbound call would attribute every one of them
+  // to whoever the DID happens to point at.
+  const recordable = [];
   for (const call of calls) {
-    if (made >= RECORDINGS_PER_TENANT) break;
-    // From the channel, the same way the live drivers do it. Reading the
-    // number off an inbound call would attribute every one of them to
-    // whoever the DID happens to point at.
     const extension = resolveExtension({
       tenantId: t.id,
       direction: call.direction,
@@ -935,7 +942,35 @@ for (const t of tenants) {
     });
     if (!extension) continue;
     if (!decide({ tenantId: t.id, extension, direction: call.direction }).record) continue;
+    recordable.push({ call, extension });
+  }
 
+  // One per line first, then fill by recency.
+  //
+  // Taking the newest calls and stopping made the demo depend on the
+  // calendar. Recordings are drawn from the last few days, and a weekend
+  // generates about a tenth of a weekday's traffic -- so when that window
+  // was weekend-heavy there were few eligible calls, and whether any of them
+  // belonged to a given person was luck. A plain user had recordings on one
+  // date and none on the next, which told a different story day to day and
+  // failed the tests that check what a plain user can see, on dates nobody
+  // had changed anything.
+  //
+  // Every line that records gets one, so the demo shows the same thing on a
+  // Tuesday as on a Sunday. The rest are the most recent, as before.
+  // Keyed on the number, not on the resolved object -- resolveExtension
+  // returns a fresh row per call, so a Set of those dedupes nothing and every
+  // call counts as a new line.
+  const seen = new Set();
+  const covering = [];
+  const filler = [];
+  for (const entry of recordable) {
+    if (seen.has(entry.extension.number)) filler.push(entry);
+    else (seen.add(entry.extension.number), covering.push(entry));
+  }
+
+  for (const { call, extension } of [...covering, ...filler]) {
+    if (made >= RECORDINGS_PER_TENANT) break;
     recordSimulated({
       tenantId: t.id,
       extension,
@@ -948,6 +983,59 @@ for (const t of tenants) {
     });
     made++;
     recordingCount++;
+  }
+
+  // Any line held by a person that still has none, from further back.
+  //
+  // Covering first is not enough on its own. The window is a few days, and on
+  // some dates a given line simply has no answered call in it -- so the demo
+  // showed a plain user with recordings on a Wednesday and none on a
+  // Thursday, and the tests for what a plain user may see failed by the
+  // calendar. Widening the window for everybody would mean thousands of audio
+  // files for no extra insight, so only the uncovered lines reach further,
+  // and only for one call each.
+  const uncovered = db
+    .prepare(
+      `SELECT e.number FROM extensions e
+        WHERE e.tenant_id = ? AND e.status = 'active' AND e.user_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM recordings r
+             WHERE r.tenant_id = e.tenant_id AND r.extension_number = e.number
+          )
+        ORDER BY e.number`,
+    )
+    .all(t.id);
+
+  const eligibleFor = db.prepare(
+    `SELECT * FROM cdrs
+      WHERE tenant_id = ? AND disposition = 'ANSWERED' AND billsec > 20 AND channel LIKE ?
+      ORDER BY calldate DESC LIMIT 40`,
+  );
+
+  for (const { number } of uncovered) {
+    for (const call of eligibleFor.all(t.id, `%-${number}%`)) {
+      const extension = resolveExtension({
+        tenantId: t.id,
+        direction: call.direction,
+        channel: call.channel,
+        src: call.src,
+        dst: call.dst,
+      });
+      if (extension?.number !== number) continue;
+      if (!decide({ tenantId: t.id, extension, direction: call.direction }).record) break;
+      recordSimulated({
+        tenantId: t.id,
+        extension,
+        uniqueid: call.uniqueid,
+        direction: call.direction,
+        src: call.src,
+        dst: call.dst,
+        startedAt: new Date(`${call.calldate.replace(' ', 'T')}Z`).toISOString(),
+        duration: call.billsec,
+      });
+      recordingCount++;
+      break;
+    }
   }
 
   // One call under legal hold per recording account, so the screens that

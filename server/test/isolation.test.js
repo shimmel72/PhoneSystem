@@ -1740,6 +1740,11 @@ describe('call recording', () => {
   });
 
   test('a plain user sees only their own calls', async () => {
+    // The seed guarantees this rather than leaving it to the calendar. It
+    // used to draw recordings from the last few days measured against the
+    // wall clock, and a weekend generates about a tenth of a weekday's
+    // traffic -- so on some dates this user had recordings and on others
+    // none, and this test failed on those dates with nothing changed.
     const rows = await first(tokens.acmeUser);
     assert.ok(rows.length, 'the seeded user should have some recorded calls');
     assert.ok(rows.every((r) => r.is_mine), 'a colleague\'s recording is not theirs to browse');
