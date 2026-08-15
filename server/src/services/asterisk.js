@@ -46,6 +46,11 @@ class MockDriver {
       driver: 'mock',
       connected: true,
       version: 'Asterisk 20.9.0 (simulated)',
+      version_error: null,
+      ami_version: null,
+      cdr_enabled: true,
+      realtime_enabled: false,
+      system_name: null,
       uptime_seconds: uptime,
       active_channels: this.channels.size,
       active_calls: Math.ceil(this.channels.size / 2),
@@ -367,6 +372,9 @@ export class AmiDriver {
     this.cdrsUnattributed = 0;
     this.lastCdrAt = null;
     this.primedAt = null;
+    // Cached: none of it can change without a restart, and a restart drops
+    // the connection, which clears it.
+    this.coreSettings = null;
 
     // Listened for, and only logged when the reason changes. The client
     // retries with a backoff, and repeating the same line every few seconds
@@ -386,6 +394,8 @@ export class AmiDriver {
     });
     this.client.on('connect', () => {
       this.lastError = null;
+      // A reconnect can be a different switch, or the same one upgraded.
+      this.coreSettings = null;
       console.log(`[asterisk] AMI connected to ${this.where}`);
       // Events only tell you about changes from now on. A switch that has
       // been up for a week has every phone registered and will not say so
@@ -833,6 +843,56 @@ export class AmiDriver {
     return { success, message: res.Message };
   }
 
+  /**
+   * What the switch says about itself: version, and two settings the portal
+   * depends on and cannot see any other way.
+   *
+   * Cached, because none of it changes without a restart -- and a restart
+   * drops the AMI connection, which clears the cache on reconnect.
+   *
+   * A failure here is not a failure of status(). A manager account without
+   * the authority for CoreSettings still gives perfectly good live calls, so
+   * a denial costs the version line and nothing else.
+   *
+   * The permission is on the *write* line, which reads like a mistake and is
+   * not: AMI checks actions against write= and uses read= only to decide
+   * which events an account receives. Verified against Asterisk 20.6 --
+   * read=system,reporting with write=call is refused, and read=call with
+   * write=system,reporting is allowed.
+   */
+  async #settings() {
+    if (this.coreSettings) return this.coreSettings;
+    const yes = (v) => (v == null ? null : /^(yes|true|1)$/i.test(String(v).trim()));
+    try {
+      const s = await this.client.action({ Action: 'CoreSettings' });
+      if (!/success/i.test(s.Response || '')) throw new Error(s.Message || 'refused');
+      this.coreSettings = {
+        version: s.AsteriskVersion || null,
+        ami_version: s.AMIversion || null,
+        system_name: s.SystemName || null,
+        cdr_enabled: yes(s.CoreCDRenabled),
+        realtime_enabled: yes(s.CoreRealTimeEnabled),
+      };
+    } catch (err) {
+      // Not cached: a permission that gets granted should take effect on the
+      // next look, without restarting the portal.
+      return {
+        version: null,
+        ami_version: null,
+        system_name: null,
+        cdr_enabled: null,
+        realtime_enabled: null,
+        // Said rather than swallowed. "Unknown" with no reason is what sent
+        // somebody looking at the switch in the first place.
+        error:
+          `Version unavailable: CoreSettings was refused (${err.message}). Add "system" or ` +
+          '"reporting" to the write= line of the manager account in manager.conf, then: ' +
+          'asterisk -rx "manager reload"',
+      };
+    }
+    return this.coreSettings;
+  }
+
   async status() {
     if (!this.client.connected) {
       // The reason travels with the status. A dashboard that says "not
@@ -848,15 +908,34 @@ export class AmiDriver {
       };
     }
     const core = await this.client.action({ Action: 'CoreStatus' });
+    // The version comes from CoreSettings, not CoreStatus.
+    //
+    // CoreStatus returns when the switch started, when it last reloaded and
+    // how many calls are up -- and nothing else. Asking it for AsteriskVersion
+    // is asking for a field it has never returned, so the portal read
+    // "unknown" on a perfectly healthy switch, which looks exactly like a
+    // switch that could not be reached.
+    const settings = await this.#settings();
     const chans = await this.client.action({ Action: 'CoreShowChannels' });
     const channels = (chans.rows || []).filter((r) => r.Event === 'CoreShowChannel');
     return {
       driver: 'ami',
       connected: true,
       endpoint: this.where,
-      version: core.AsteriskVersion || 'unknown',
-      uptime_seconds: null,
+      version: settings.version,
+      // Why it is not known, when it is not. "Unknown" on its own is what
+      // sends somebody to look at a switch that is working fine.
+      version_error: settings.error ?? null,
+      ami_version: settings.ami_version,
+      // What the switch itself says about two things the portal depends on
+      // and cannot otherwise see: whether CDRs are being written at all, and
+      // whether it is reading configuration from a database.
+      cdr_enabled: settings.cdr_enabled,
+      realtime_enabled: settings.realtime_enabled,
+      system_name: settings.system_name,
+      uptime_seconds: uptimeFrom(core.CoreStartupDate, core.CoreStartupTime),
       started: core.CoreStartupTime ? `${core.CoreStartupDate} ${core.CoreStartupTime}` : null,
+      reloaded: core.CoreReloadTime ? `${core.CoreReloadDate} ${core.CoreReloadTime}` : null,
       active_channels: channels.length || this.live.size,
       active_calls: Math.ceil((channels.length || this.live.size) / 2),
       // Whether call records are actually arriving.
@@ -1074,6 +1153,28 @@ const tenantIdFromContext = (ctx) => {
   const m = /^tenant-(\d+)/.exec(ctx || '');
   return m ? Number(m[1]) : null;
 };
+
+/**
+ * How long the switch has been up, from the date and time it reports.
+ *
+ * AMI gives the startup moment with no timezone on it, in the switch's own
+ * local time. That is the same clock as this process on the single-host
+ * deployment these scripts assume; on a split one it would be off by the
+ * difference between the two.
+ *
+ * So the result is checked rather than trusted: a negative uptime or one
+ * longer than a decade means the two clocks disagree, and null -- "not
+ * known" -- is better than a dashboard confidently reporting that Asterisk
+ * has been up since before it was written.
+ */
+function uptimeFrom(date, time) {
+  if (!date || !time) return null;
+  const started = Date.parse(`${date}T${time}`);
+  if (Number.isNaN(started)) return null;
+  const seconds = Math.floor((Date.now() - started) / 1000);
+  if (seconds < 0 || seconds > 10 * 365 * 24 * 3600) return null;
+  return seconds;
+}
 
 /**
  * Whose call this is, from the accountcode the switch carries on the channel.

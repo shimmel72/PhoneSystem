@@ -466,6 +466,11 @@ if (driverKind() !== 'ami') {
   // A read-only login connects perfectly well and then cannot place a call.
   const perms = [
     ['CoreStatus', { Action: 'CoreStatus' }, 'system', 'live call counts and the PBX status tile'],
+    // Where the Asterisk version comes from. CoreStatus does not carry one --
+    // it returns startup and reload times and a call count -- so asking it
+    // for a version is how the portal came to report "unknown" against a
+    // switch that was answering perfectly.
+    ['CoreSettings', { Action: 'CoreSettings' }, 'system or reporting', 'the Asterisk version on Settings'],
     ['CoreShowChannels', { Action: 'CoreShowChannels' }, 'system or reporting', 'the live calls screen'],
     ['PJSIPShowEndpoints', { Action: 'PJSIPShowEndpoints' }, 'system', 'registration status'],
     ['Command', { Action: 'Command', Command: 'core show version' }, 'command', "the portal's Reload button"],
@@ -480,6 +485,15 @@ if (driverKind() !== 'ami') {
         `Add "${needs}" to the write= line of the [portal] user in manager.conf.`);
     } else if (/error/i.test(res.Response || '')) {
       warn(`AMI: ${name}`, res.Message || 'failed');
+    } else if (name === 'CoreSettings') {
+      // The answer, not just the permission -- this is the check somebody
+      // runs when the portal will not tell them what it is talking to.
+      ok('AMI: CoreSettings', `permitted -- Asterisk ${res.AsteriskVersion || 'version not reported'}`);
+      if (/^no$/i.test(res.CoreCDRenabled || '')) {
+        warn('CDR engine', 'call detail records are disabled on the switch',
+          'No call is written to history or to an invoice, however healthy every screen looks. ' +
+            'Set "enable = yes" in cdr.conf, then: sudo asterisk -rx "module reload cdr"');
+      }
     } else {
       ok(`AMI: ${name}`, 'permitted');
     }

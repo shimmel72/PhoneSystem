@@ -106,9 +106,20 @@ export class AmiClient extends EventEmitter {
     this.socket = null;
   }
 
-  /** Stop reconnecting and let go of the socket. */
+  /**
+   * Stop reconnecting and let go of the socket.
+   *
+   * All four of these matter. There used to be a second `close()` further
+   * down the class -- a later definition silently replaces an earlier one in
+   * JavaScript, so the one that ran set `reconnect = false` and ended the
+   * socket, and nothing else. It left `closed` false, so a reconnect timer
+   * already scheduled fired anyway and called `connect()`, which checks
+   * `closed` and found nothing wrong: a client that had been shut down dialled
+   * the switch again. It also left `connected` reading true afterwards.
+   */
   close() {
     this.closed = true;
+    this.reconnect = false;
     this.connected = false;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
@@ -164,10 +175,6 @@ export class AmiClient extends EventEmitter {
     });
   }
 
-  close() {
-    this.reconnect = false;
-    this.socket?.end();
-  }
 }
 
 /**

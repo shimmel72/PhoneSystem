@@ -83,8 +83,12 @@ export function LiveCalls() {
         <StatTile label="Calls in progress" value={Math.max(1, Math.ceil(channels.length / 2)) * (channels.length ? 1 : 0)} sub="Two channels per bridged call" />
         <StatTile label="Phones registered" value={`${online}/${registrations.length}`}
           tone={online === registrations.length ? 'good' : 'warning'} sub="Endpoints reachable right now" />
+        {/* The version, or why it is not known. A switch that reports
+            "unknown" with no reason looks like one that cannot be reached,
+            and sends somebody to check a switch that is working fine. */}
         <StatTile label="Asterisk" value={status?.connected ? 'Connected' : 'Down'}
-          tone={status?.connected ? 'good' : 'critical'} sub={status?.version ?? '--'} />
+          tone={status?.connected ? 'good' : 'critical'}
+          sub={status?.version ?? (status?.connected ? (status?.version_error ?? 'version not reported') : '--')} />
       </div>
 
       <Card className="mb-6">

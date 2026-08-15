@@ -5,11 +5,13 @@ import { useAuth, ROLE_LABEL } from '../lib/auth';
 import { useTenant, useTenantParam } from '../lib/tenant';
 import { patch, post, useAction } from '../lib/hooks';
 import {
-  Button, Card, CardHeader, ErrorNote, Field, Input, LoadingBlock, PageHeader, Select, useToast,
+  Badge, Button, Card, CardHeader, ErrorNote, Field, Input, LoadingBlock, PageHeader, Select,
+  StatusDot, useToast,
 } from '../components/ui';
+import { duration } from '../lib/format';
 
 export function Settings() {
-  const { user, isCustomer, isReseller, canEdit } = useAuth();
+  const { user, isCustomer, isReseller, isSuper, canEdit } = useAuth();
   const { current, switchable } = useTenant();
   const params = useTenantParam();
   const toast = useToast();
@@ -86,6 +88,8 @@ export function Settings() {
           </Card>
         )}
 
+        {isSuper && <SwitchCard />}
+
         <Card className="lg:col-span-2">
           <CardHeader title="API access" subtitle="The portal talks to the same REST API you can automate against" />
           <div className="space-y-3 p-5 text-sm text-slate-600 dark:text-neutral-400">
@@ -101,6 +105,73 @@ export function Settings() {
         </Card>
       </div>
     </>
+  );
+}
+
+/**
+ * Which switch this portal is driving, and what it says about itself.
+ *
+ * The version used to be asked of the wrong AMI action -- CoreStatus, which
+ * has never returned one -- so it read "unknown" on a switch that was working
+ * perfectly, which is indistinguishable from one that cannot be reached.
+ *
+ * The two settings underneath are here because the portal depends on both and
+ * neither is visible anywhere else: CDRs off means no call history and no
+ * invoices, however healthy every other screen looks, and realtime on means
+ * the switch is reading configuration from somewhere other than the files
+ * this portal generates.
+ */
+function SwitchCard() {
+  const { data, isLoading } = useQuery({
+    queryKey: ['pbx-status'],
+    queryFn: () => api<any>('/system/status'),
+    refetchInterval: 30_000,
+  });
+
+  const rows: [string, React.ReactNode][] = [
+    ['Asterisk version', data?.version ?? <span className="text-slate-400">{data?.version_error ?? 'not reported'}</span>],
+    ['Manager (AMI) version', data?.ami_version ?? '--'],
+    ['Connected to', data?.endpoint ?? '--'],
+    ['Driver', data?.driver === 'ami' ? 'Live AMI' : 'Simulated'],
+    ['Up for', data?.uptime_seconds != null ? duration(data.uptime_seconds) : '--'],
+    ['Last reload', data?.reloaded ?? '--'],
+    [
+      'Call records',
+      data?.cdr_enabled == null ? '--' : data.cdr_enabled
+        ? 'Enabled on the switch'
+        : <span className="text-rose-600 dark:text-rose-400">Disabled — no call history or invoices</span>,
+    ],
+    ['Realtime config', data?.realtime_enabled == null ? '--' : data.realtime_enabled ? 'On' : 'Off (generated files)'],
+  ];
+
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader
+        title="The switch"
+        subtitle="What Asterisk reports about itself"
+        action={
+          <Badge tone={data?.connected ? 'good' : 'critical'}>
+            <StatusDot tone={data?.connected ? 'good' : 'critical'} />
+            {data?.connected ? 'Connected' : 'Not connected'}
+          </Badge>
+        }
+      />
+      {isLoading ? (
+        <LoadingBlock />
+      ) : (
+        <dl className="grid gap-x-6 gap-y-3 p-5 text-sm sm:grid-cols-2">
+          {rows.map(([label, value]) => (
+            <div key={label} className="flex justify-between gap-4 border-b border-slate-100 pb-2 dark:border-neutral-800">
+              <dt className="text-slate-500 dark:text-neutral-400">{label}</dt>
+              <dd className="text-right font-medium text-slate-900 dark:text-neutral-100">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {!data?.connected && data?.error && (
+        <p className="px-5 pb-5 text-xs text-rose-600 dark:text-rose-400">{data.error}</p>
+      )}
+    </Card>
   );
 }
 
