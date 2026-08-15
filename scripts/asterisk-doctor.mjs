@@ -211,6 +211,46 @@ if (etcState === 'missing') {
   ok('Generated config', `${files.length} file(s) match the database`);
 }
 
+/**
+ * Whether Asterisk can actually open the generated files.
+ *
+ * The sync runs as root and writes mode 0640. If the files end up owned by
+ * root:root while Asterisk runs as `asterisk`, the switch opens each one, is
+ * refused, and loads nothing -- and reports no error anyone will see, because
+ * an unreadable include is treated as an empty one.
+ *
+ * It is the nastiest failure on this path: files present, current, correctly
+ * included, and a switch with no contexts. The owner of /etc/asterisk is the
+ * reference, since distributions disagree about whether that is `asterisk` or
+ * `root:asterisk`.
+ */
+if (etcState === 'present') {
+  try {
+    const etcStat = fs.statSync(ETC);
+    const wrong = [];
+    for (const dir of ['extensions.d', 'pjsip.d']) {
+      const full = path.join(ETC, dir);
+      if (!fs.existsSync(full)) continue;
+      for (const name of [dir, ...fs.readdirSync(full).map((n) => path.join(dir, n))]) {
+        const s = fs.statSync(path.join(ETC, name));
+        if (s.uid !== etcStat.uid || s.gid !== etcStat.gid) wrong.push(name);
+      }
+    }
+    if (wrong.length) {
+      bad('Generated files readable',
+        `${wrong.length} generated file(s) are not owned like ${ETC}, so Asterisk cannot read them ` +
+          'and loads nothing from them',
+        `sudo chown -R --reference=${ETC} ${ETC}/extensions.d ${ETC}/pjsip.d   ` +
+          '(a current sync does this itself)');
+      if (verbose) for (const w of wrong) console.log(`      wrong owner: ${w}`);
+    } else {
+      ok('Generated files readable', 'owned like the rest of the configuration');
+    }
+  } catch {
+    // Unreadable as this user, which is already reported above.
+  }
+}
+
 // Whether Asterisk is even told to read them. A perfectly generated
 // pjsip.d/tenant-1.conf that nothing includes is a file, not a config.
 for (const [main, dir] of [['pjsip.conf', 'pjsip.d'], ['extensions.conf', 'extensions.d']]) {

@@ -195,29 +195,59 @@ systemctl enable --now phonesystem-sync.timer >/dev/null
 say "Running the first sync..."
 say ""
 if systemctl start phonesystem-sync.service; then
-  journalctl -u phonesystem-sync -n 40 --no-pager -o cat | sed 's/^/  /'
-
-  # Adding an #include changes extensions.conf and pjsip.conf themselves, and
-  # the sync only reloads what *it* wrote -- so without this the generated
-  # files sit there correct and unread until the next restart.
-  if [ "$ADDED_INCLUDE" = "1" ] && command -v asterisk >/dev/null 2>&1; then
-    say ""
-    say "Reloading, because the include lines are new:"
-    asterisk -rx "dialplan reload" 2>&1 | sed 's/^/  /' || true
-    asterisk -rx "module reload res_pjsip.so"    2>&1 | sed 's/^/  /' || true
+  # Only this run. `-n 40` shows the last forty lines of the unit's whole
+  # history, so on a host where the timer has been running the output is the
+  # same six lines repeated and it is not obvious which is the run you just
+  # asked for.
+  INVOCATION="$(systemctl show phonesystem-sync.service -p InvocationID --value 2>/dev/null || true)"
+  if [ -n "$INVOCATION" ]; then
+    journalctl _SYSTEMD_INVOCATION_ID="$INVOCATION" --no-pager -o cat 2>/dev/null | sed 's/^/  /'
+  else
+    journalctl -u phonesystem-sync -n 20 --no-pager -o cat | sed 's/^/  /'
   fi
 
-  # Did any of it actually land? The whole point of this script is that
-  # "installed" and "working" are different claims, and only the switch can
-  # settle the second one.
-  if command -v asterisk >/dev/null 2>&1; then
+  # ---- did any of it actually land?
+  #
+  # "Installed" and "working" are different claims and only the switch can
+  # settle the second. Three outcomes, not two: the previous version of this
+  # collapsed "Asterisk is not running" into "Asterisk is not reading the
+  # files", which sends somebody to check include lines that are fine while
+  # the switch is simply down.
+  say ""
+  if ! command -v asterisk >/dev/null 2>&1; then
+    say "Asterisk is not installed on this host, so nothing was checked on the switch."
+  elif ! asterisk -rx "core show version" >/dev/null 2>&1; then
+    say "WARNING: Asterisk is not running, so none of this configuration is live yet."
+    say "  start it:  sudo systemctl enable --now asterisk"
+    say "  then:      sudo systemctl start phonesystem-sync"
+  else
+    # Reachable. A reload is cheap and is the right move whenever the switch
+    # does not have what the files say -- the sync only reloads what it wrote,
+    # so files that were already correct before this ran are never picked up
+    # by it, and adding an #include changes a file the sync does not own.
     contexts=$(asterisk -rx "dialplan show" 2>/dev/null | grep -c "Context 'tenant-" || true)
-    say ""
+    if [ "${contexts:-0}" -eq 0 ] || [ "$ADDED_INCLUDE" = "1" ]; then
+      say "Reloading so the switch picks up the generated files:"
+      asterisk -rx "dialplan reload" 2>&1 | sed 's/^/  /' || true
+      asterisk -rx "module reload res_pjsip.so" 2>&1 | sed 's/^/  /' || true
+      contexts=$(asterisk -rx "dialplan show" 2>/dev/null | grep -c "Context 'tenant-" || true)
+      say ""
+    fi
+
+    endpoints=$(asterisk -rx "pjsip show endpoints" 2>/dev/null | grep -c "^ Endpoint:" || true)
     if [ "${contexts:-0}" -gt 0 ]; then
-      say "The switch has $contexts account context(s) loaded."
+      say "The switch has $contexts account context(s) and $(( endpoints > 0 ? endpoints - 1 : 0 )) endpoint(s) loaded."
     else
-      say "WARNING: the switch has no tenant- contexts loaded. The files are written but"
-      say "Asterisk is not reading them. Check: sudo asterisk -rx \"dialplan show\" | head"
+      say "WARNING: the switch is running but has no tenant- contexts."
+      say "The files are written and included, so the usual causes are:"
+      say ""
+      say "  1. Asterisk cannot read them. Check the labels and modes:"
+      say "       sudo ls -lZ $ASTERISK_ETC/extensions.d/"
+      say "       sudo restorecon -Rv $ASTERISK_ETC        # SELinux"
+      say "  2. The include is there but pointing elsewhere:"
+      say "       grep -n include $ASTERISK_ETC/extensions.conf"
+      say "  3. Asterisk logged a parse error on load:"
+      say "       sudo grep -iE 'extensions\\.d|pjsip\\.d' /var/log/asterisk/messages | tail"
     fi
   fi
 

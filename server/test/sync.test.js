@@ -152,6 +152,31 @@ describe('pushing configuration to Asterisk', () => {
     assert.ok(fs.existsSync(path.join(etc, 'pjsip.d/tenant-1.conf')));
   });
 
+  test('generated files are owned like the directory they live in', () => {
+    // The sync runs as root and writes mode 0640. If the files come out
+    // root:root while Asterisk runs as `asterisk`, the switch opens each one,
+    // is refused, and loads nothing -- reporting no error anyone sees,
+    // because an unreadable include is treated as an empty one. Files
+    // present, current, correctly included, and a switch with no contexts.
+    //
+    // Ownership cannot be changed without root, so on an unprivileged test
+    // run this asserts the weaker thing that is still true and still the
+    // point: nothing the sync writes is owned differently from its directory.
+    const dirs = ['extensions.d', 'pjsip.d'].map((d) => path.join(etc, d));
+    for (const dir of dirs) {
+      const want = fs.statSync(dir);
+      for (const name of fs.readdirSync(dir)) {
+        const got = fs.statSync(path.join(dir, name));
+        assert.equal(got.uid, want.uid, `${name} has a different owner from ${dir}`);
+        assert.equal(got.gid, want.gid, `${name} has a different group from ${dir}`);
+        // 0640 is deliberate -- these carry SIP passwords -- so the group has
+        // to be one Asterisk is in, which is what the ownership check above
+        // is really protecting.
+        assert.equal(got.mode & 0o777, 0o640, `${name} is not 0640`);
+      }
+    }
+  });
+
   test('a dry run changes nothing on disk', () => {
     const before = fs.readdirSync(path.join(etc, 'extensions.d')).sort();
     execFileSync(

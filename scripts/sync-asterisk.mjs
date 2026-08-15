@@ -82,6 +82,39 @@ const meaningful = (text) =>
 const ISO = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g;
 
 /** Writes only if the content differs. Returns true when it wrote. */
+/**
+ * Gives a newly written file the ownership of the directory it lives in.
+ *
+ * This runs as root and writes mode 0640, so without it every generated file
+ * lands `root:root` and **Asterisk cannot read any of it**. Asterisk runs as
+ * `asterisk`, and 0640 root:root grants that user nothing.
+ *
+ * The symptom is the worst kind: the files are present, current and correctly
+ * included, `#include` matches them, and the switch has no contexts at all --
+ * because it opened each one and was refused. Nothing in the portal, the sync
+ * output or the file listing suggests a permission problem, and a reload
+ * reports success because Asterisk treats an unreadable include as an empty
+ * one.
+ *
+ * The directory is the right thing to copy from rather than a hardcoded
+ * `asterisk:asterisk`: distributions disagree (root:asterisk on some, asterisk
+ * on others), and matching /etc/asterisk is correct on all of them.
+ *
+ * Best effort. Not being root is not a reason to fail -- a dry run or a
+ * developer pointing ASTERISK_ETC at a scratch directory neither needs nor can
+ * do this.
+ */
+function adoptOwnership(file, dir) {
+  try {
+    const { uid, gid } = fs.statSync(dir);
+    const self = fs.statSync(file);
+    if (self.uid === uid && self.gid === gid) return;
+    fs.chownSync(file, uid, gid);
+  } catch {
+    // EPERM when not root, which is the only case that reaches here.
+  }
+}
+
 function writeIfChanged(file, content, kind) {
   const existing = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
   if (existing !== null && meaningful(existing) === meaningful(content)) return false;
@@ -94,6 +127,7 @@ function writeIfChanged(file, content, kind) {
     // write is a config file that ends halfway through an endpoint.
     const tmp = `${file}.tmp-${process.pid}`;
     fs.writeFileSync(tmp, content, { mode: 0o640 });
+    adoptOwnership(tmp, path.dirname(file));
     fs.renameSync(tmp, file);
     log(`  wrote        ${file}`);
   }
@@ -105,7 +139,19 @@ function writeIfChanged(file, content, kind) {
 // -------------------------------------------------------------- generate ---
 
 if (!dryRun) {
-  for (const dir of [PJSIP_D, EXTEN_D]) fs.mkdirSync(dir, { recursive: true });
+  for (const dir of [PJSIP_D, EXTEN_D]) {
+    fs.mkdirSync(dir, { recursive: true });
+    // Same reason as the files: a root:root directory Asterisk cannot enter
+    // hides every correct file inside it.
+    adoptOwnership(dir, ETC);
+    // And repair anything an earlier run wrote before this existed. A file
+    // that is already correct is left alone; one that is root:root while
+    // /etc/asterisk is not is a file the switch has never been able to read,
+    // and it would otherwise stay that way until its contents happened to
+    // change.
+    for (const name of fs.readdirSync(dir)) adoptOwnership(path.join(dir, name), ETC);
+  }
+  adoptOwnership(path.join(ETC, 'features.conf'), ETC);
 }
 
 // Cancelled accounts are deliberately included in neither: their endpoints
@@ -166,6 +212,21 @@ const reloads = [];
 if (changed.pjsip) reloads.push('module reload res_pjsip.so');
 if (changed.dialplan) reloads.push('dialplan reload');
 if (changed.features) reloads.push('module reload features');
+
+// SELinux, on the hosts that have it. A file created fresh in /etc/asterisk
+// normally inherits the directory's label, so this is belt and braces -- but
+// the failure it covers is the same silent one as the ownership above: the
+// switch opens the file, is refused, and loads nothing.
+//
+// Only when something was actually written, because this otherwise runs every
+// minute forever for no reason.
+if (wrote && !dryRun) {
+  try {
+    execFileSync('restorecon', ['-RF', PJSIP_D, EXTEN_D], { stdio: 'ignore', timeout: 15_000 });
+  } catch {
+    // No SELinux, or no restorecon. Neither is a problem.
+  }
+}
 
 if (!wrote && !removed) {
   log('  no changes\n');
