@@ -2,7 +2,7 @@ import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 
-import { AmiDriver } from '../src/services/asterisk.js';
+import { AmiDriver, shortVersion } from '../src/services/asterisk.js';
 
 /**
  * What the portal reports about the switch it is driving.
@@ -93,6 +93,32 @@ const connected = async (driver) => {
   throw new Error('the driver never connected to the fake switch');
 };
 
+describe('shortening the version for a badge', () => {
+  test('a distribution packaging suffix goes, and only that', () => {
+    // What Debian's Asterisk 20.6 actually calls itself. Accurate, useless at
+    // a glance, and long enough to push the channel count off the end of the
+    // banner it shares.
+    assert.equal(shortVersion('20.6.0~dfsg+~cs6.13.40431414-2build5'), '20.6.0');
+    assert.equal(shortVersion('18.20.0+deb12u1'), '18.20.0');
+  });
+
+  test('anything that is not packaging survives intact', () => {
+    // The trim is worth having only while it cannot turn a version into
+    // something that no longer says what is running. A certified build and a
+    // source build are what they say they are.
+    for (const v of ['20.7.0', 'certified/20.7-cert1', 'GIT-master-1a2b3c4', '22.0.0-rc1']) {
+      assert.equal(shortVersion(v), v);
+    }
+  });
+
+  test('nothing is reported as nothing, not as an empty badge', () => {
+    assert.equal(shortVersion(null), null);
+    assert.equal(shortVersion(''), null);
+    // Not left as an empty string by the trim either.
+    assert.equal(shortVersion('~weird'), '~weird');
+  });
+});
+
 describe('what the portal reports about the switch', () => {
   let server;
   let driver;
@@ -116,6 +142,9 @@ describe('what the portal reports about the switch', () => {
     assert.equal(s.version, '20.6.0~dfsg+~cs6.13.40431414-2build5');
     assert.equal(s.version_error, null);
     assert.equal(s.ami_version, '9.0.0');
+    // And a short form alongside it, for the dashboard banner -- the full
+    // string is still what Settings shows.
+    assert.equal(s.version_short, '20.6.0');
   });
 
   test('the switch settings the portal depends on are read', async () => {

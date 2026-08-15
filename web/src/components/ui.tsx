@@ -164,9 +164,19 @@ const TONES = {
 export type Tone = keyof typeof TONES;
 
 /** Status always pairs colour with a word -- never colour alone. */
-export function Badge({ tone = 'neutral', children }: { tone?: Tone; children: ReactNode }) {
+export function Badge({
+  tone = 'neutral',
+  title,
+  children,
+}: {
+  tone?: Tone;
+  /** Hover detail, for a badge that has to shorten what it is showing. */
+  title?: string;
+  children: ReactNode;
+}) {
   return (
     <span
+      title={title}
       className={cx(
         'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap',
         TONES[tone],

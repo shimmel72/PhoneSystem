@@ -46,6 +46,7 @@ class MockDriver {
       driver: 'mock',
       connected: true,
       version: 'Asterisk 20.9.0 (simulated)',
+      version_short: '20.9.0 (simulated)',
       version_error: null,
       ami_version: null,
       cdr_enabled: true,
@@ -923,6 +924,9 @@ export class AmiDriver {
       connected: true,
       endpoint: this.where,
       version: settings.version,
+      // The same thing without a distribution's packaging suffix, for the
+      // places that have a line rather than a card.
+      version_short: shortVersion(settings.version),
       // Why it is not known, when it is not. "Unknown" on its own is what
       // sends somebody to look at a switch that is working fine.
       version_error: settings.error ?? null,
@@ -1167,6 +1171,30 @@ const tenantIdFromContext = (ctx) => {
  * known" -- is better than a dashboard confidently reporting that Asterisk
  * has been up since before it was written.
  */
+/**
+ * The version, short enough for a badge.
+ *
+ * A distribution's package version is mostly packaging: Debian's Asterisk 20.6
+ * reports `20.6.0~dfsg+~cs6.13.40431414-2build5`, which is accurate, useless
+ * at a glance, and long enough to push the channel count off the end of the
+ * banner it shares.
+ *
+ * Only the packaging suffix goes -- everything from the first `~` or `+`,
+ * which is where a distribution's own numbering starts and upstream's ends.
+ * Nothing else is touched, so `certified/20.7-cert1` and a GIT build survive
+ * intact rather than being trimmed to something that no longer identifies
+ * what is running. The full string is still reported as `version`, and is
+ * what the Settings card shows.
+ */
+export function shortVersion(v) {
+  if (!v) return null;
+  const trimmed = String(v)
+    .replace(/^asterisk\s+/i, '')
+    .split(/[~+]/)[0]
+    .trim();
+  return trimmed || String(v);
+}
+
 function uptimeFrom(date, time) {
   if (!date || !time) return null;
   const started = Date.parse(`${date}T${time}`);

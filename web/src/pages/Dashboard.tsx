@@ -56,9 +56,20 @@ function PlatformView({ d }: { d: any }) {
         title="Platform overview"
         subtitle="Every reseller and customer account on the switch"
         actions={
-          <Badge tone={d.pbx.connected ? 'good' : 'critical'}>
+          /* The short version here, the full one on Settings. A distribution
+             package version is mostly packaging -- Debian's Asterisk 20.6
+             calls itself 20.6.0~dfsg+~cs6.13.40431414-2build5 -- and at this
+             size it pushes the channel count off the end.
+             The title carries the whole string, and the reason when there is
+             no version to show: this used to read "unknown", which looks
+             exactly like a switch that cannot be reached. */
+          <Badge
+            tone={d.pbx.connected ? 'good' : 'critical'}
+            title={d.pbx.version ?? d.pbx.version_error ?? undefined}
+          >
             <StatusDot tone={d.pbx.connected ? 'good' : 'critical'} />
-            {d.pbx.version ?? 'Asterisk'} · {d.pbx.active_channels} channels up
+            {d.pbx.version_short ? `Asterisk ${d.pbx.version_short}` : 'Asterisk'} ·{' '}
+            {d.pbx.active_channels} channels up
           </Badge>
         }
       />
