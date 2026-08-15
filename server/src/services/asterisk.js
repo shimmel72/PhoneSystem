@@ -328,15 +328,42 @@ class AmiDriver {
     this.name = 'ami';
     this.client = new AmiClient(config);
     this.live = new Map();
-    this.ready = this.client
-      .connect()
-      .then(() => {
-        this.client.on('event', (e) => this.#onEvent(e));
-        console.log(`[asterisk] AMI connected to ${config.host}:${config.port}`);
-      })
-      .catch((err) => {
-        console.error('[asterisk] AMI connection failed:', err.message);
-      });
+    this.where = `${config.host}:${config.port}`;
+    this.lastError = null;
+
+    // Listened for, and only logged when the reason changes. The client
+    // retries with a backoff, and repeating the same line every few seconds
+    // buries whatever else the log had to say.
+    this.client.on('error', (err) => {
+      const reason = err.code === 'ECONNREFUSED'
+        ? `nothing is listening on ${this.where}. Check that manager.conf has "enabled = yes" ` +
+          'and that Asterisk has reloaded it: asterisk -rx "manager show settings"'
+        : err.message;
+      if (reason === this.lastError) return;
+      this.lastError = reason;
+      console.error(`[asterisk] AMI unavailable -- ${reason}`);
+      console.error(
+        '[asterisk] The portal is running and will keep retrying. Until it connects, live calls ' +
+          'and originate are unavailable; everything else works.',
+      );
+    });
+    this.client.on('connect', () => {
+      this.lastError = null;
+      console.log(`[asterisk] AMI connected to ${this.where}`);
+    });
+    this.client.on('close', ({ wasConnected }) => {
+      if (wasConnected) console.warn(`[asterisk] AMI connection to ${this.where} dropped -- reconnecting`);
+    });
+
+    // Attached before connecting, not after it succeeds: hanging the event
+    // subscription off the first successful connect meant a reconnect came
+    // back with no listener, so the switch was connected and the portal saw
+    // no calls.
+    this.client.on('event', (e) => this.#onEvent(e));
+    // Never rejects. A switch that is not answering is a degraded portal, not
+    // a dead one, and an unhandled rejection here would take the API down at
+    // boot -- which is exactly what it used to do.
+    this.ready = this.client.connect().catch(() => {});
   }
 
   get connected() {
@@ -606,7 +633,17 @@ class AmiDriver {
 
   async status() {
     if (!this.client.connected) {
-      return { driver: 'ami', connected: false, active_channels: 0, active_calls: 0 };
+      // The reason travels with the status. A dashboard that says "not
+      // connected" and nothing else sends somebody reading logs to find out
+      // what this process already knows.
+      return {
+        driver: 'ami',
+        connected: false,
+        active_channels: 0,
+        active_calls: 0,
+        endpoint: this.where,
+        error: this.lastError,
+      };
     }
     const core = await this.client.action({ Action: 'CoreStatus' });
     const chans = await this.client.action({ Action: 'CoreShowChannels' });
@@ -1988,10 +2025,24 @@ export function renderDialplan(tenantId) {
 
 // ---------------------------------------------------------------- factory ---
 
+/**
+ * Which switch this process talks to.
+ *
+ * Exported so the preflight banner and the factory answer the question the
+ * same way. They did not: the banner compared the raw value to 'ami' while
+ * the factory lower-cased it first, so ASTERISK_DRIVER=AMI printed "this is a
+ * simulated switch. No real call will be placed" and then connected to the
+ * real one. Being told the opposite of what is happening is worse than being
+ * told nothing.
+ */
+export function driverKind(env = process.env) {
+  return String(env.ASTERISK_DRIVER || 'mock').trim().toLowerCase();
+}
+
 let driver;
 export function asterisk() {
   if (!driver) {
-    const kind = (process.env.ASTERISK_DRIVER || 'mock').toLowerCase();
+    const kind = driverKind();
     if (kind === 'ami') {
       driver = new AmiDriver({
         host: process.env.AMI_HOST || '127.0.0.1',

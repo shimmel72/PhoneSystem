@@ -13,7 +13,7 @@ import { attachScope } from './middleware/scope.js';
 import { errorHandler, HttpError } from './lib/http.js';
 import { preflight, reportPreflight } from './lib/preflight.js';
 import { securityHeaders, throttle } from './middleware/throttle.js';
-import { asterisk } from './services/asterisk.js';
+import { asterisk, driverKind } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
 import { sweepExpired as sweepVoicemail } from './services/voicemail.js';
 import { sweepPending as sweepCnam } from './services/cnam-store.js';
@@ -121,7 +121,9 @@ app.get('/api/health', (_req, res) =>
     ok: true,
     service: 'phonesystem-api',
     database: path.basename(DB_PATH),
-    asterisk_driver: process.env.ASTERISK_DRIVER || 'mock',
+    // The kind, not the spelling: health saying "AMI" while every other part
+    // of the process works on "ami" is a difference somebody has to chase.
+    asterisk_driver: driverKind(),
     demo_mode: process.env.DEMO_MODE === 'true',
     providers: providerHealth(),
     // What preflight found, minus the prose. `ok` above is about the process

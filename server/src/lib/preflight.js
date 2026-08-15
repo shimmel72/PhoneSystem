@@ -1,4 +1,5 @@
 import { mailer } from '../services/mailer.js';
+import { driverKind } from '../services/asterisk.js';
 
 /**
  * What is wrong with this deployment, checked at boot.
@@ -97,7 +98,11 @@ export function preflight(env = process.env) {
     );
   }
 
-  if (isProduction(env) && env.ASTERISK_DRIVER !== 'ami') {
+  // Read exactly the way the factory reads it -- see driverKind(). Comparing
+  // the raw value here while the factory lower-cased it meant a deployment
+  // with ASTERISK_DRIVER=AMI was told it was simulated and then placed real
+  // calls.
+  if (isProduction(env) && driverKind(env) !== 'ami') {
     incomplete.push('ASTERISK_DRIVER is not "ami", so this is a simulated switch. No real call will be placed.');
   }
 

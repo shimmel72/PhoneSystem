@@ -14,23 +14,44 @@ export class AmiClient extends EventEmitter {
     this.buffer = '';
     this.actionId = 0;
     this.pending = new Map();
+    this.attempts = 0;
+    this.closed = false;
+    // An EventEmitter with no 'error' listener *throws* on emit, and an
+    // unhandled 'error' event takes the process down. A switch that is not
+    // answering on 5038 is an ordinary thing -- Asterisk restarting, manager
+    // not enabled yet, a firewall -- and none of it is a reason for the
+    // portal to die. Whoever wants to know still can; this only guarantees
+    // somebody is always listening.
+    this.on('error', () => {});
   }
 
   connect() {
     return new Promise((resolve, reject) => {
-      this.socket = net.createConnection({ host: this.host, port: this.port });
-      this.socket.setEncoding('utf8');
+      if (this.closed) return reject(new Error('AMI client is shut down'));
+      // Nothing from the previous attempt is left listening: without this,
+      // each reconnect adds another set of handlers to a dead socket and the
+      // old ones keep firing 'close', so the retries multiply.
+      this.#dropSocket();
 
-      this.socket.once('error', reject);
-      this.socket.on('data', (chunk) => this.#onData(chunk));
-      this.socket.on('close', () => {
+      const socket = net.createConnection({ host: this.host, port: this.port });
+      this.socket = socket;
+      socket.setEncoding('utf8');
+      // A connect that hangs (a host that drops packets rather than refusing)
+      // would otherwise sit here until the OS gives up, minutes later.
+      socket.setTimeout(10_000, () => socket.destroy(new Error('AMI connect timed out')));
+
+      socket.once('error', reject);
+      socket.on('data', (chunk) => this.#onData(chunk));
+      socket.on('close', () => {
+        const wasConnected = this.connected;
         this.connected = false;
-        this.emit('close');
-        if (this.reconnect) setTimeout(() => this.connect().catch(() => {}), 5000);
+        if (socket !== this.socket) return; // a superseded attempt
+        this.emit('close', { wasConnected });
+        this.#scheduleReconnect();
       });
-      this.socket.on('error', (err) => this.emit('error', err));
+      socket.on('error', (err) => this.emit('error', err));
 
-      this.socket.once('data', async () => {
+      socket.once('data', async () => {
         try {
           const res = await this.action({
             Action: 'Login',
@@ -42,6 +63,7 @@ export class AmiClient extends EventEmitter {
             return reject(new Error(res.Message || 'AMI login rejected'));
           }
           this.connected = true;
+          this.attempts = 0;
           this.emit('connect');
           resolve(this);
         } catch (err) {
@@ -49,6 +71,42 @@ export class AmiClient extends EventEmitter {
         }
       });
     });
+  }
+
+  /**
+   * Retry, backing off.
+   *
+   * A fixed five seconds meant a switch that was down for the weekend
+   * produced seventeen thousand connection attempts and seventeen thousand
+   * log lines. Doubling to a minute keeps the reconnect quick when Asterisk
+   * is merely restarting and quiet when it is not coming back.
+   */
+  #scheduleReconnect() {
+    if (!this.reconnect || this.closed || this.timer) return;
+    const delay = Math.min(60_000, 2_000 * 2 ** Math.min(this.attempts, 5));
+    this.attempts++;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.connect().catch(() => {});
+    }, delay);
+    // Never the reason the process stays alive.
+    this.timer.unref?.();
+  }
+
+  #dropSocket() {
+    if (!this.socket) return;
+    this.socket.removeAllListeners();
+    this.socket.destroy();
+    this.socket = null;
+  }
+
+  /** Stop reconnecting and let go of the socket. */
+  close() {
+    this.closed = true;
+    this.connected = false;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.#dropSocket();
   }
 
   #onData(chunk) {
