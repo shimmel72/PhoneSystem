@@ -5,7 +5,13 @@ import { HttpError } from '../lib/http.js';
 export const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-secret-change-me';
 export const TOKEN_TTL = process.env.TOKEN_TTL || '12h';
 
-export function signToken(user) {
+/**
+ * `audience` records which door the token came in by: the portal, or the
+ * desktop app. It is on the token rather than inferred from the role because
+ * the two populations are told apart at the door, and a token should say what
+ * it was issued for rather than leave that to be reconstructed.
+ */
+export function signToken(user, audience = 'portal') {
   return jwt.sign(
     {
       sub: user.id,
@@ -13,6 +19,7 @@ export function signToken(user) {
       role: user.role,
       reseller_id: user.reseller_id ?? null,
       tenant_id: user.tenant_id ?? null,
+      aud_kind: audience,
     },
     JWT_SECRET,
     { expiresIn: TOKEN_TTL },
@@ -39,8 +46,19 @@ export function authenticate(req, _res, next) {
   if (user.status !== 'active') return next(new HttpError(403, 'Account is disabled'));
 
   req.user = user;
+  req.tokenAudience = claims.aud_kind ?? 'portal';
   next();
 }
+
+/**
+ * Which kind of account this is.
+ *
+ * A phone account is somebody who has an extension and signs in to the
+ * desktop app. A portal account administers the system. They share a table --
+ * a phone account is the seat, holds the plan, and is what billing counts --
+ * and they do not share a login screen.
+ */
+export const isPhoneAccount = (user) => (user.account_kind ?? 'portal') === 'phone';
 
 /**
  * Roles, ranked, so requireRole('reseller_admin') also admits super_admin.

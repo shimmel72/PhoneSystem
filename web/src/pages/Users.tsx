@@ -7,7 +7,7 @@ import { useTenant, useTenantScope } from '../lib/tenant';
 import { del, patch, post, put, useAction } from '../lib/hooks';
 import { money, relative } from '../lib/format';
 import {
-  Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
+  Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, StatusDot, statusTone, Toggle,
 } from '../components/ui';
 
@@ -26,6 +26,7 @@ type PortalUser = {
   name: string;
   role: Role;
   can_price?: number;
+  account_kind?: 'portal' | 'phone';
   status: string;
   tenant_id: number | null;
   tenant_name: string | null;
@@ -96,6 +97,9 @@ export function Users() {
   // see who is who -- they provision for these people -- and the buttons are
   // not offered, rather than offered and refused by the server.
   const mayManage = isSuper || isResellerAdmin || isCustomer;
+  const isPhone = (u: PortalUser) => (u.account_kind ?? 'portal') === 'phone';
+  const portalUsers = users.filter((u: PortalUser) => !isPhone(u));
+  const phoneUsers = users.filter(isPhone);
   const manageable = (u: PortalUser) => canEdit && mayManage && RANK[u.role] <= RANK[user!.role];
 
   const columns: Column<PortalUser>[] = [
@@ -249,9 +253,43 @@ export function Users() {
         }
       />
 
-      <Card>
-        {isLoading ? <LoadingBlock /> : <DataTable columns={columns} rows={users} rowKey={(u) => u.id} empty="No users" paginate="users" />}
-      </Card>
+      {/* Two populations, shown as two, because they are told apart at the
+          login screen and running them together is what made the difference
+          invisible. A portal login administers the service; a phone account
+          holds a line and signs in to the desktop app. */}
+      {isLoading ? (
+        <LoadingBlock />
+      ) : (
+        <div className="space-y-6">
+          <Card>
+            <CardHeader
+              title="Portal logins"
+              subtitle="People who administer the service. These sign in here."
+            />
+            <DataTable
+              columns={columns}
+              rows={portalUsers}
+              rowKey={(u) => u.id}
+              empty="No portal logins"
+              paginate="users-portal"
+            />
+          </Card>
+
+          <Card>
+            <CardHeader
+              title="Phone accounts"
+              subtitle="People who hold a line. These sign in to the desktop app, not to the portal."
+            />
+            <DataTable
+              columns={columns}
+              rows={phoneUsers}
+              rowKey={(u) => u.id}
+              empty="No phone accounts"
+              paginate="users-phone"
+            />
+          </Card>
+        </div>
+      )}
 
       {(creating || editing) && (
         <UserModal

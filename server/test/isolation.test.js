@@ -135,6 +135,13 @@ async function api(pathname, { token, method = 'GET', body } = {}) {
   return { status: res.status, body: payload };
 }
 
+/** The desktop app's door. Phone accounts only. */
+const appLogin = async (email, password = 'demo1234') => {
+  const res = await api('/auth/app/login', { method: 'POST', body: { email, password } });
+  assert.equal(res.status, 200, `app login failed for ${email}: ${JSON.stringify(res.body)}`);
+  return res.body.token;
+};
+
 const login = async (email) => {
   const res = await api('/auth/login', { method: 'POST', body: { email, password: 'demo1234' } });
   assert.equal(res.status, 200, `login failed for ${email}: ${JSON.stringify(res.body)}`);
@@ -165,7 +172,10 @@ before(async () => {
   tokens.northwind = await login('admin@northwind.demo.com');
   tokens.beacon = await login('admin@beacon.demo.com');
   tokens.acme = await login('admin@acme.demo.com');
-  tokens.acmeUser = await login('user@acme.demo.com');
+  // Through the app's door, not the portal's. This account has an extension
+  // and a handset; it is not an administrator of anything, and the rules
+  // about what it may see are the same rules the desktop app will need.
+  tokens.acmeUser = await appLogin('user@acme.demo.com');
 });
 
 after(() => {
@@ -199,6 +209,68 @@ describe('authentication', () => {
     assert.equal(wrongPassword.status, 401);
     assert.equal(noSuchUser.status, 401);
     assert.equal(wrongPassword.body.error, noSuchUser.body.error);
+  });
+});
+
+describe('portal logins and phone accounts are separate', () => {
+  // They share a table -- a phone account is the seat, holds the plan and is
+  // what billing counts -- and they do not share a door. Somebody with a
+  // handset signs in to the desktop app; somebody who administers the system
+  // signs in to the portal.
+
+  test('a phone account cannot sign in to the portal', async () => {
+    const res = await api('/auth/login', {
+      method: 'POST',
+      body: { email: 'user@acme.demo.com', password: 'demo1234' },
+    });
+    assert.equal(res.status, 403);
+    // Told which door, not told their password is wrong. The credentials are
+    // right, and somebody typing them into the wrong screen should not be
+    // left doubting what they typed.
+    assert.match(res.body.error, /desktop app/i);
+    assert.doesNotMatch(res.body.error, /incorrect/i);
+  });
+
+  test('a portal login cannot sign in to the app', async () => {
+    const res = await api('/auth/app/login', {
+      method: 'POST',
+      body: { email: 'admin@acme.demo.com', password: 'demo1234' },
+    });
+    assert.equal(res.status, 403);
+  });
+
+  test('a wrong password is still just a wrong password, at either door', async () => {
+    // The door check must not become an oracle for which addresses exist.
+    for (const path of ['/auth/login', '/auth/app/login']) {
+      const res = await api(path, {
+        method: 'POST',
+        body: { email: 'user@acme.demo.com', password: 'not-the-password' },
+      });
+      assert.equal(res.status, 401, path);
+      assert.match(res.body.error, /incorrect/i);
+    }
+  });
+
+  test('a phone account still holds its seat, so billing is unchanged', async () => {
+    // The whole reason they stayed in one table. Moving them out would move
+    // what a seat is, and every invoice with it.
+    const users = (await api('/users?tenantId=1', { token: tokens.acme })).body.data;
+    const phone = users.filter((u) => u.account_kind === 'phone');
+    assert.ok(phone.length, 'the seeded account should have phone users');
+    assert.ok(phone.some((u) => u.plan_id), 'a phone account is a seat and holds a plan');
+  });
+
+  test('a phone account is what an extension is assigned to', async () => {
+    // The plain user holds lines, and holds them as a phone account -- which
+    // is the arrangement the desktop app will sign in to.
+    const users = (await api('/users?tenantId=1', { token: tokens.acme })).body.data;
+    const staff = users.find((u) => u.email === 'user@acme.demo.com');
+    assert.equal(staff.account_kind, 'phone');
+
+    const mine = (await api('/extensions?tenantId=1', { token: tokens.acme })).body.data.filter(
+      (e) => e.user_id === staff.id,
+    );
+    assert.ok(mine.length, 'a phone account should hold at least one line');
   });
 });
 

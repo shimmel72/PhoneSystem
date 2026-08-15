@@ -26,6 +26,7 @@ router.get(
   wrap(async (req, res) => {
     const s = req.scope;
     let sql = `SELECT u.id, u.email, u.name, u.role, u.status, u.reseller_id, u.tenant_id, u.can_price,
+             u.account_kind,
                       u.last_login_at, u.created_at, t.name AS tenant_name, r.name AS reseller_name,
                       u.plan_id, p.name AS plan_name, p.monthly_price_cents, p.max_extensions
                  FROM users u
@@ -155,8 +156,8 @@ router.post(
     const info = db
       .prepare(
         `INSERT INTO users (email, name, password_hash, role, reseller_id, tenant_id, plan_id, status,
-                            can_price)
-         VALUES (?,?,?,?,?,?,?,?,?)`,
+                            can_price, account_kind)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         body.email,
@@ -168,6 +169,9 @@ router.post(
         plan_id,
         body.status ?? 'active',
         body.role === 'reseller_tech' && body.can_price ? 1 : 0,
+        // The plain customer role is the person holding a handset, which is a
+        // phone account. Every other role administers something.
+        body.role === 'customer_user' ? 'phone' : 'portal',
       );
 
     audit(req, {
@@ -179,7 +183,9 @@ router.post(
     });
     res.status(201).json({
       data: db
-        .prepare('SELECT id,email,name,role,status,reseller_id,tenant_id,plan_id,can_price FROM users WHERE id=?')
+        .prepare(
+          'SELECT id,email,name,role,status,reseller_id,tenant_id,plan_id,can_price,account_kind FROM users WHERE id=?',
+        )
         .get(info.lastInsertRowid),
     });
   }),
@@ -205,6 +211,11 @@ router.patch(
       }
       sets.push('role = ?');
       params.push(body.role);
+      // The role decides the door, so moving between them moves it too --
+      // otherwise promoting somebody to an administrator would leave them
+      // unable to sign in anywhere.
+      sets.push('account_kind = ?');
+      params.push(body.role === 'customer_user' ? 'phone' : 'portal');
       // A role that is not technical staff carries no grant, so it is cleared
       // rather than left behind to take effect if the role is ever set back.
       if (body.role !== 'reseller_tech') (sets.push('can_price = ?'), params.push(0));

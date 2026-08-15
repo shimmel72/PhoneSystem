@@ -177,6 +177,14 @@ const ADDED_COLUMNS = [
   // default: the role exists to do the technical work without the commercial
   // side, and a default of on would make the distinction decorative.
   ['users', 'can_price', 'INTEGER NOT NULL DEFAULT 0'],
+  // Which door this account comes in by. `portal` is somebody who administers
+  // the system; `phone` is somebody who has an extension and will sign in to
+  // the desktop app. They are different populations that happened to share a
+  // table, and sharing a login screen made the difference invisible.
+  //
+  // Same table on purpose: a phone account is the seat, it holds plan_id, and
+  // it is what billing counts. Moving them out would move what a seat is.
+  ['users', 'account_kind', "TEXT NOT NULL DEFAULT 'portal'"],
   // The Telnyx connection this account's numbers terminate on. One per
   // customer and never shared: a connection is where calls for its numbers
   // arrive, so two accounts on one connection means one account's inbound
@@ -441,6 +449,23 @@ export function migrate() {
   // Tax rates, loaded once. A table with no rows in it means every quote
   // shows no tax and says the state is unknown -- correct, but useless out of
   // the box, so the starting estimates go in on first migrate.
+  // The role decides which door an account uses, so the two are kept in step
+  // on every start rather than at the moment the column appeared. Anything
+  // that writes a user -- the seed, a script, a hand-run INSERT -- gets the
+  // invariant for free instead of having to remember it, and a row that drifts
+  // is corrected rather than left as an account that can sign in to the wrong
+  // place.
+  {
+    const { changes } = db
+      .prepare(
+        `UPDATE users
+            SET account_kind = CASE WHEN role = 'customer_user' THEN 'phone' ELSE 'portal' END
+          WHERE account_kind != CASE WHEN role = 'customer_user' THEN 'phone' ELSE 'portal' END`,
+      )
+      .run();
+    if (changes) console.log(`[db] ${changes} account(s) moved to the login their role implies`);
+  }
+
   taxSeed();
   agreementSeed();
 

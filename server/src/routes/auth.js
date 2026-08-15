@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { signToken, authenticate } from '../middleware/auth.js';
+import { signToken, authenticate, isPhoneAccount } from '../middleware/auth.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 
@@ -23,12 +23,53 @@ router.post(
       throw new HttpError(401, 'Email or password is incorrect');
     }
     if (user.status !== 'active') throw new HttpError(403, 'This account is disabled');
+    // A phone account is not a portal login. Told plainly rather than as
+    // "incorrect password": the credentials are right, the door is wrong, and
+    // somebody typing their app password into the portal should be told which
+    // is which instead of doubting what they typed.
+    if (isPhoneAccount(user)) {
+      throw new HttpError(
+        403,
+        'This is a phone account, for the desktop app. It cannot sign in to the portal — ' +
+          'ask your administrator for a portal login.',
+      );
+    }
 
     db.prepare(`UPDATE users SET last_login_at = datetime('now') WHERE id = ?`).run(user.id);
     req.user = user;
     audit(req, { action: 'auth.login', entity: 'user', entityId: user.id });
 
-    res.json({ token: signToken(user), user: publicUser(user) });
+    res.json({ token: signToken(user, 'portal'), user: publicUser(user) });
+  }),
+);
+
+/**
+ * The desktop app's sign-in. Phone accounts only.
+ *
+ * Separate from the portal's rather than one endpoint that sorts them out,
+ * because "which door" is the distinction being drawn, and an endpoint that
+ * accepted both would make it a property of the account rather than of the
+ * request. It also means the app can be given its own rate limit, its own
+ * token lifetime and its own audit trail without disturbing the portal.
+ */
+router.post(
+  '/app/login',
+  wrap(async (req, res) => {
+    const { email, password } = parse(loginSchema, req.body);
+    const user = db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(email);
+    if (!user || !bcrypt.compareSync(password, user.password_hash)) {
+      throw new HttpError(401, 'Email or password is incorrect');
+    }
+    if (user.status !== 'active') throw new HttpError(403, 'This account is disabled');
+    if (!isPhoneAccount(user)) {
+      throw new HttpError(403, 'This is a portal login, not a phone account.');
+    }
+
+    db.prepare(`UPDATE users SET last_login_at = datetime('now') WHERE id = ?`).run(user.id);
+    req.user = user;
+    audit(req, { action: 'auth.app_login', entity: 'user', entityId: user.id });
+
+    res.json({ token: signToken(user, 'app'), user: publicUser(user) });
   }),
 );
 
@@ -74,7 +115,14 @@ router.get(
            FROM users u
            LEFT JOIN resellers r ON r.id = u.reseller_id
            LEFT JOIN tenants   t ON t.id = u.tenant_id
-          WHERE u.email LIKE '%@demo.%'
+          -- The seed writes admin@acme.demo.com, so the pattern has to allow
+          -- something between the @ and the demo domain. '%@demo.%' matched
+          -- none of them and this panel has been empty since the seed changed
+          -- shape.
+          WHERE u.email LIKE '%demo.com'
+            -- A phone account cannot sign in here, so offering it as a
+            -- one-click demo login would be offering a button that fails.
+            AND u.account_kind != 'phone'
           ORDER BY CASE u.role WHEN 'super_admin' THEN 1 WHEN 'reseller_admin' THEN 2
                                WHEN 'customer_admin' THEN 3 ELSE 4 END, u.email`,
       )
@@ -106,6 +154,7 @@ export function publicUser(u) {
     role: u.role,
     reseller_id: u.reseller_id,
     can_price: u.can_price ?? 0,
+    account_kind: u.account_kind ?? 'portal',
     tenant_id: u.tenant_id,
     reseller,
     tenant,
