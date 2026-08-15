@@ -561,14 +561,27 @@ What it does that the `curl` commands do not:
 - **fails loudly on a failed reload**, because a sync that wrote new config and
   did not reload has left the switch running the old one
 
-Then put it on a timer:
+Then put it on a timer. One command:
 
 ```bash
-sudo cp deploy/systemd/phonesystem-sync.{service,timer} /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now phonesystem-sync.timer
-sudo systemctl list-timers phonesystem-sync.timer
+cd /opt/phonesystem/app
+sudo ./scripts/install-sync.sh
 ```
+
+It writes the unit rather than copying it, because the two things that are
+usually wrong on a real host are the two a shipped unit file has to guess:
+**where node lives** and **where the database lives**. A unit whose
+`ExecStart` names an interpreter that is not there fails with `203/EXEC`,
+which systemd reports as `Failed with result 'exit-code'` and nothing about a
+missing interpreter — so the timer looks installed and enabled while every run
+dies a minute apart into a journal nobody is reading. The installer resolves
+both by asking, runs the first sync immediately, and prints what it said
+rather than leaving the first result to be discovered later.
+
+If you would rather do it by hand, `deploy/systemd/` has both units — but
+check `ExecStart` matches `command -v node` and that `ReadWritePaths` covers
+your `DB_PATH` directory, since SQLite in WAL mode writes `-wal` and `-shm`
+files beside the database.
 
 Every minute, and a run that finds nothing changed exits without touching
 Asterisk — so a change is live within a minute rather than whenever somebody

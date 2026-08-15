@@ -28,6 +28,16 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+const hasSystemctl = () => {
+  try {
+    execFileSync('systemctl', ['--version'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 process.chdir(path.join(import.meta.dirname, '..', 'server'));
 await import('../server/src/lib/env.js');
@@ -132,6 +142,55 @@ const etcState = (() => {
   }
 })();
 
+/**
+ * Whether anything is pushing the portal's configuration into Asterisk.
+ *
+ * Checked first, because it is the answer to "my change is not on the
+ * switch". Nothing in the portal writes /etc/asterisk by itself: a timer runs
+ * scripts/sync-asterisk.mjs as root and that is the entire delivery
+ * mechanism. Every other check here was reporting stale files and telling
+ * people to run a unit nobody had verified was installed -- and if it is not,
+ * that advice fails with "Unit phonesystem-sync.service not found", which
+ * reads as a broken instruction rather than a missing step.
+ */
+function systemctl(...args) {
+  try {
+    return execFileSync('systemctl', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch (err) {
+    return (err.stdout || '').trim();
+  }
+}
+
+const INSTALL_SYNC = `sudo ${path.join(import.meta.dirname, 'install-sync.sh')}`;
+if (!hasSystemctl()) {
+  warn('Config delivery', 'no systemd here, so nothing is checked about how config reaches the switch',
+    `Run the sync from cron: * * * * * root ${path.join(import.meta.dirname, 'sync-asterisk.mjs')} --quiet`);
+} else {
+  const timer = systemctl('is-enabled', 'phonesystem-sync.timer');
+  const active = systemctl('is-active', 'phonesystem-sync.timer');
+  if (!timer || /not-found|No such file/i.test(timer)) {
+    // The single most likely reason a change made in the portal is not on the
+    // switch, and it is not visible from any screen.
+    bad('Config delivery', 'no sync timer is installed, so nothing ever pushes portal changes to Asterisk',
+      INSTALL_SYNC);
+  } else if (timer === 'disabled' || active !== 'active') {
+    bad('Config delivery', `the sync timer is installed but ${active || timer} -- changes are not reaching the switch`,
+      'sudo systemctl enable --now phonesystem-sync.timer');
+  } else {
+    // Installed and running is not the same as working: a unit whose
+    // ExecStart names an interpreter that is not there fails 203/EXEC every
+    // minute, into a journal nobody is reading.
+    const result = systemctl('show', 'phonesystem-sync.service', '-p', 'Result', '--value');
+    const last = systemctl('show', 'phonesystem-sync.timer', '-p', 'LastTriggerUSec', '--value');
+    if (result && result !== 'success') {
+      bad('Config delivery', `the sync timer is running but its last run failed (${result})`,
+        'journalctl -u phonesystem-sync -n 40   -- and if it cannot find node, re-run: ' + INSTALL_SYNC);
+    } else {
+      ok('Config delivery', `sync timer active${last && last !== 'n/a' ? `, last run ${last}` : ''}`);
+    }
+  }
+}
+
 if (etcState === 'missing') {
   warn('Generated config', `${ETC} does not exist -- is Asterisk on this host?`,
     `Set ASTERISK_ETC if it lives elsewhere.`);
@@ -142,11 +201,11 @@ if (etcState === 'missing') {
   if (verbose) for (const f of unreadable) console.log(`      unreadable: ${f.file}`);
 } else if (missing.length) {
   bad('Generated config', `${missing.length} file(s) have never been written`,
-    'sudo systemctl start phonesystem-sync');
+    'sudo systemctl start phonesystem-sync   (if that unit does not exist, see "Config delivery" above)');
   if (verbose) for (const f of missing) console.log(`      missing: ${f.file}`);
 } else if (stale.length) {
   bad('Generated config', `${stale.length} file(s) on disk differ from what the portal would write`,
-    'sudo systemctl start phonesystem-sync');
+    'sudo systemctl start phonesystem-sync   (if that unit does not exist, see "Config delivery" above)');
   if (verbose) for (const f of stale) console.log(`      stale: ${f.file}  (${f.label})`);
 } else {
   ok('Generated config', `${files.length} file(s) match the database`);

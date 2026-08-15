@@ -35,7 +35,11 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 process.chdir(path.join(import.meta.dirname, '..', 'server'));
-await import('dotenv/config');
+// Resolved against the server directory rather than against wherever this was
+// started from. It happens to be the same thing after the chdir above, but
+// depending on that is how the API ended up reading a different .env -- and a
+// different database -- depending on who launched it.
+await import('../server/src/lib/env.js');
 
 const { db } = await import('../server/src/db/index.js');
 const { renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn } = await import(
