@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { randomText } from '../lib/slug.js';
+import { defaultTransport, sipPort } from '../lib/sip.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
@@ -75,7 +76,7 @@ router.get(
         domain: tenant.sip_domain,
         extension: ext?.number ?? '',
         transport: device.transport.replace('transport-', ''),
-        port: device.transport === 'transport-tls' ? 5061 : 5060,
+        port: sipPort(device.transport),
       },
     });
   }),
@@ -123,7 +124,7 @@ router.post(
         normalizeMac(body.mac_address),
         nextSipUsername(tenant.slug),
         sipSecret(),
-        body.transport ?? 'transport-udp',
+        body.transport ?? defaultTransport(),
         body.codecs ?? 'ulaw,alaw,opus',
         body.max_contacts ?? 1,
         body.status ?? 'active',

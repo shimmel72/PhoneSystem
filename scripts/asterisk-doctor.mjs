@@ -315,6 +315,62 @@ if (sorcery.text) {
   }
 }
 
+// ------------------------------------------------------------- 1b. exposure ---
+//
+// A switch on a public address is scanned continuously. None of these are
+// exotic; they are the difference between a switch that is merely noisy and
+// one that somebody eventually gets into and bills calls through.
+
+{
+  // fail2ban, which is the only one of these that acts on traffic already
+  // arriving. Checked by asking the service, because a jail file present and
+  // a jail running are different things -- a filter that matches nothing
+  // looks identical to one that is working.
+  let jails = '';
+  try {
+    jails = execFileSync('fail2ban-client', ['status'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    jails = '';
+  }
+  const jailFile = path.join(import.meta.dirname, '..', 'deploy', 'fail2ban');
+  if (!jails) {
+    warn('fail2ban', 'not running, so registration guessing continues unanswered',
+      `sudo dnf -y install fail2ban && sudo cp -r ${jailFile}/filter.d/* /etc/fail2ban/filter.d/ && ` +
+        `sudo cp -r ${jailFile}/jail.d/* /etc/fail2ban/jail.d/ && sudo systemctl enable --now fail2ban`);
+  } else if (!/asterisk/i.test(jails)) {
+    warn('fail2ban', 'running, but no Asterisk jail is active',
+      `sudo cp -r ${jailFile}/jail.d/* /etc/fail2ban/jail.d/ && sudo systemctl restart fail2ban`);
+  } else {
+    ok('fail2ban', 'an Asterisk jail is active');
+  }
+}
+
+{
+  // Handsets on an unencrypted transport. Not a fault in itself -- plenty of
+  // deployments run UDP -- but it is what keeps 5060 open to the world, and
+  // on UDP the digest exchange, the numbers dialled and the caller id all
+  // travel in clear.
+  const byTransport = db
+    .prepare("SELECT transport, count(*) AS n FROM devices WHERE status = 'active' GROUP BY transport")
+    .all();
+  const plain = byTransport.filter((r) => !/tls|wss/.test(r.transport || ''));
+  const total = byTransport.reduce((sum, r) => sum + r.n, 0);
+  const plainCount = plain.reduce((sum, r) => sum + r.n, 0);
+  if (!total) {
+    // The best possible moment to choose: moving handsets later means
+    // reprovisioning every one of them.
+    warn('Handset transport', 'no devices issued yet -- set SIP_DEFAULT_TRANSPORT=transport-tls now and ' +
+      'the move costs nothing',
+      'See §9 of docs/deploy-centos10.md');
+  } else if (plainCount) {
+    warn('Handset transport', `${plainCount} of ${total} device(s) are on an unencrypted transport, ` +
+      'so 5060 has to stay open to the internet',
+      'Move handsets to transport-tls, then firewall 5060 to the carrier only.');
+  } else {
+    ok('Handset transport', `all ${total} device(s) on TLS`);
+  }
+}
+
 // An empty inbound file is not a fault when the account has no numbers -- but
 // it is worth saying, because "no calls arrive" and "from-pstn has nothing in
 // it" have the same appearance and only one of them needs fixing.

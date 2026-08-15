@@ -638,6 +638,99 @@ procedure and the checks. The application half is still ahead.
 
 ---
 
+## 7.9 Before live traffic: SIP exposure
+
+A switch on a public address is scanned continuously from the moment it
+answers. The log you will see is registration attempts against guessed
+extension numbers — 100, 1001, 5677, 6798 — arriving every few seconds and
+never stopping.
+
+None of it will guess a 24-character password. The reasons to act on it are
+that it costs a challenge and a log line each time, and that the volume is
+what stops you noticing a real event among it.
+
+**Do this before the first handset is issued.** Every item below is free now
+and means reprovisioning the estate later.
+
+### 1. Handsets on TLS, the carrier on UDP
+
+The combination that removes the problem rather than reducing it: nothing on
+5060 for a scanner to reach, and 5061 is not a port anybody sweeps.
+
+```bash
+sudo cp deploy/asterisk/pjsip-transports.conf /etc/asterisk/pjsip.d/00-transports.conf
+sudo mkdir -p /etc/asterisk/keys
+# fullchain.pem and privkey.pem, readable by asterisk
+sudo chown -R asterisk:asterisk /etc/asterisk/keys && sudo chmod 640 /etc/asterisk/keys/*
+sudo restorecon -Rv /etc/asterisk
+```
+
+The `00-` prefix matters: `pjsip.d` is read in filename order, and an endpoint
+naming a transport that has not been defined yet fails to load.
+
+Then in `server/.env`:
+
+```ini
+SIP_DEFAULT_TRANSPORT=transport-tls
+```
+
+New devices are issued on TLS from then on, and the provisioning details the
+portal shows carry 5061.
+
+### 2. Firewall 5060 to the carrier
+
+Once handsets are on 5061, nobody else needs 5060. Use the carrier's published
+signalling ranges:
+
+```bash
+sudo firewall-cmd --permanent --new-zone=carrier
+sudo firewall-cmd --permanent --zone=carrier --add-source=<telnyx range>
+sudo firewall-cmd --permanent --zone=carrier --add-port=5060/udp
+sudo firewall-cmd --permanent --remove-port=5060/udp     # from the public zone
+sudo firewall-cmd --reload
+```
+
+**You cannot do this while handsets are on 5060** — they register from
+arbitrary residential addresses, so restricting the port locks out your own
+phones. That is the whole argument for step 1.
+
+### 3. fail2ban
+
+The one control that acts on traffic already arriving.
+
+```bash
+sudo dnf -y install fail2ban
+sudo cp deploy/fail2ban/filter.d/* /etc/fail2ban/filter.d/
+sudo cp deploy/fail2ban/jail.d/*   /etc/fail2ban/jail.d/
+sudo vi /etc/fail2ban/jail.d/phonesystem-asterisk.conf   # add your office IP to ignoreip
+sudo systemctl enable --now fail2ban
+sudo fail2ban-client status phonesystem-asterisk
+```
+
+Check the filter matches your log before trusting it — a filter that matches
+nothing bans nothing and looks identical to one that works:
+
+```bash
+sudo fail2ban-regex /var/log/asterisk/messages \
+  /etc/fail2ban/filter.d/phonesystem-asterisk.conf
+```
+
+On a switch that has been reachable for a day this should report matches in
+the hundreds. The regexes were written against real log lines from a public
+switch rather than from the documentation, but your Asterisk version and
+`logger.conf` decide the exact format, so verify rather than assume.
+
+### 4. Check it
+
+```bash
+sudo node scripts/asterisk-doctor.mjs
+```
+
+It reports whether fail2ban is running with an Asterisk jail and whether any
+handset is still on an unencrypted transport.
+
+---
+
 ## 8. Wiring your carrier trunk
 
 Your trunk endpoint stays hand-managed in `pjsip.conf`. The portal generates
