@@ -267,6 +267,24 @@ for (const [main, dir] of [['pjsip.conf', 'pjsip.d'], ['extensions.conf', 'exten
     bad(`${main} includes ${dir}/`, `${dir}/*.conf is generated but never included, so none of it is loaded`,
       `Add:  #include "${dir}/*.conf"   to ${file}`);
   }
+
+  // The opposite mistake, and it is easy to make: each file must include its
+  // own directory and *only* its own. Add both include lines to both files --
+  // which reads as the obvious thing to do if the instruction says "add these
+  // two lines to these two files" -- and the dialplan module parses the SIP
+  // endpoints while the SIP stack parses the dialplan.
+  //
+  // The tell is a run of "Unknown directive: type ... -- IGNORING!!!" from
+  // pbx_config naming a file under pjsip.d. Nothing breaks loudly: each module
+  // ignores what it does not understand, so the log fills up, the SIP
+  // usernames become empty dialplan contexts, and the switch behaves as though
+  // the configuration is simply not there.
+  const foreign = dir === 'extensions.d' ? 'pjsip.d' : 'extensions.d';
+  if (new RegExp(`^\\s*#include\\s+["']?${foreign}/`, 'm').test(text)) {
+    bad(`${main} includes only its own files`,
+      `it also includes ${foreign}/*.conf, so ${main === 'extensions.conf' ? 'the dialplan module parses SIP endpoints' : 'the SIP stack parses the dialplan'}`,
+      `Remove the '#include "${foreign}/*.conf"' line from ${file}, then restart Asterisk`);
+  }
 }
 
 /**

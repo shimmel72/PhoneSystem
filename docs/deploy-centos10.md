@@ -505,8 +505,24 @@ sudo asterisk -rx "dialplan reload"
 sudo asterisk -rx "module reload features"
 ```
 
-Add `#include "pjsip.d/*.conf"` and `#include "extensions.d/*.conf"` to
-`pjsip.conf` and `extensions.conf`.
+Each file includes **its own directory and only its own**:
+
+```ini
+; in /etc/asterisk/pjsip.conf
+#include "pjsip.d/*.conf"
+
+; in /etc/asterisk/extensions.conf
+#include "extensions.d/*.conf"
+```
+
+Not both lines in both files. Cross them over and the dialplan module parses
+your SIP endpoints while the SIP stack parses your dialplan — and neither
+complains in a way that stops anything, because each module ignores what it
+does not recognise. What you get is a log full of
+`Unknown directive: type ... -- IGNORING!!!`, SIP usernames showing up as
+empty dialplan contexts, and a switch behaving as though the configuration
+were not there at all. `scripts/install-sync.sh` adds these correctly; the
+listing above is for doing it by hand.
 
 Those `curl` commands are the manual form, useful for seeing what a setting
 produces. **Do not run a deployment that way** — see §7.5, which automates the
