@@ -5,17 +5,27 @@ import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { assertPlanUsable } from '../lib/plans.js';
+import { can } from '../middleware/auth.js';
 
 export const router = Router();
 
-const RANK = { customer_user: 1, customer_admin: 2, reseller_admin: 3, super_admin: 4 };
+// Mirrors the ladder in middleware/auth.js. reseller_tech sits level with
+// reseller_admin, so neither can mint the other -- which is what this table is
+// for here.
+const RANK = {
+  customer_user: 1,
+  customer_admin: 2,
+  reseller_tech: 3,
+  reseller_admin: 3,
+  super_admin: 4,
+};
 
 /** Portal logins, filtered to what the caller administers. */
 router.get(
   '/',
   wrap(async (req, res) => {
     const s = req.scope;
-    let sql = `SELECT u.id, u.email, u.name, u.role, u.status, u.reseller_id, u.tenant_id,
+    let sql = `SELECT u.id, u.email, u.name, u.role, u.status, u.reseller_id, u.tenant_id, u.can_price,
                       u.last_login_at, u.created_at, t.name AS tenant_name, r.name AS reseller_name,
                       u.plan_id, p.name AS plan_name, p.monthly_price_cents, p.max_extensions
                  FROM users u
@@ -72,7 +82,11 @@ const userSchema = z.object({
   email: z.string().email('Enter a valid email address'),
   name: z.string().min(2, 'Name is required'),
   password: z.string().min(8, 'Use at least 8 characters'),
-  role: z.enum(['super_admin', 'reseller_admin', 'customer_admin', 'customer_user']),
+  role: z.enum(['super_admin', 'reseller_admin', 'reseller_tech', 'customer_admin', 'customer_user']),
+  // Only meaningful on reseller_tech; ignored elsewhere, because a role that
+  // already has pricing does not need to be granted it and one that cannot
+  // reach the screens would be granted nothing.
+  can_price: z.coerce.boolean().optional(),
   reseller_id: optionalId(),
   tenant_id: optionalId(),
   // The subscription this person is on. null = no seat, nothing billed.
@@ -98,8 +112,15 @@ function resolvePlan(req, { requested, tenant, current = null }) {
 router.post(
   '/',
   wrap(async (req, res) => {
-    const body = parse(userSchema, req.body);
     const s = req.scope;
+    // Before parsing: whether somebody may create a login at all is not a
+    // question about the shape of their request, and answering 422 first
+    // tells a technician their body was malformed when the real answer is
+    // that this is not theirs to do.
+    if (!can(req.user, 'manage_staff') && !s.isCustomer) {
+      throw new HttpError(403, 'Only an administrator can create logins');
+    }
+    const body = parse(userSchema, req.body);
 
     // Nobody may mint a login more powerful than their own.
     if (RANK[body.role] > RANK[req.user.role]) {
@@ -113,7 +134,7 @@ router.post(
     // Only a customer login holds a subscription; staff of a reseller or the
     // platform are not seats and are never billed.
     let plan_id = null;
-    if (body.role === 'reseller_admin') {
+    if (body.role === 'reseller_admin' || body.role === 'reseller_tech') {
       reseller_id = s.isSuper ? reseller_id : s.resellerId;
       if (!reseller_id) throw new HttpError(400, 'reseller_id is required for a reseller admin');
       s.assertReseller(reseller_id);
@@ -133,8 +154,9 @@ router.post(
 
     const info = db
       .prepare(
-        `INSERT INTO users (email, name, password_hash, role, reseller_id, tenant_id, plan_id, status)
-         VALUES (?,?,?,?,?,?,?,?)`,
+        `INSERT INTO users (email, name, password_hash, role, reseller_id, tenant_id, plan_id, status,
+                            can_price)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         body.email,
@@ -145,6 +167,7 @@ router.post(
         tenant_id,
         plan_id,
         body.status ?? 'active',
+        body.role === 'reseller_tech' && body.can_price ? 1 : 0,
       );
 
     audit(req, {
@@ -156,7 +179,7 @@ router.post(
     });
     res.status(201).json({
       data: db
-        .prepare('SELECT id,email,name,role,status,reseller_id,tenant_id,plan_id FROM users WHERE id=?')
+        .prepare('SELECT id,email,name,role,status,reseller_id,tenant_id,plan_id,can_price FROM users WHERE id=?')
         .get(info.lastInsertRowid),
     });
   }),
@@ -165,6 +188,9 @@ router.post(
 router.patch(
   '/:id',
   wrap(async (req, res) => {
+    if (!can(req.user, 'manage_staff') && !req.scope.isCustomer) {
+      throw new HttpError(403, 'Only an administrator can change logins');
+    }
     const target = assertManageable(req, req.params.id);
     const body = parse(userSchema.partial().omit({ password: true }), req.body);
 
@@ -179,6 +205,15 @@ router.patch(
       }
       sets.push('role = ?');
       params.push(body.role);
+      // A role that is not technical staff carries no grant, so it is cleared
+      // rather than left behind to take effect if the role is ever set back.
+      if (body.role !== 'reseller_tech') (sets.push('can_price = ?'), params.push(0));
+    }
+
+    // Granting pricing is an administrator's decision about somebody else.
+    if (body.can_price !== undefined) {
+      const role = body.role ?? target.role;
+      if (role === 'reseller_tech') (sets.push('can_price = ?'), params.push(body.can_price ? 1 : 0));
     }
 
     // Echoing the current plan back is not a subscription change -- the edit
@@ -197,7 +232,7 @@ router.patch(
 
     audit(req, { action: 'user.updated', entity: 'user', entityId: target.id, detail: body });
     res.json({
-      data: db.prepare('SELECT id,email,name,role,status,plan_id FROM users WHERE id=?').get(target.id),
+      data: db.prepare('SELECT id,email,name,role,status,plan_id,can_price FROM users WHERE id=?').get(target.id),
     });
   }),
 );

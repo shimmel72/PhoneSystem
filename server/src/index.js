@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { db, migrate, isEmpty, DB_PATH } from './db/index.js';
-import { authenticate } from './middleware/auth.js';
+import { authenticate, requireCapability } from './middleware/auth.js';
 import { attachScope } from './middleware/scope.js';
 import { errorHandler, HttpError } from './lib/http.js';
 import { preflight, reportPreflight } from './lib/preflight.js';
@@ -175,7 +175,10 @@ secured.use('/routing', routingRoutes);
 secured.use('/queues', queueRoutes);
 secured.use('/cdrs', cdrRoutes);
 secured.use('/billing', billingRoutes);
-secured.use('/quotes', quoteRoutes);
+// Quoting is the commercial half of a reseller's work, and the capability
+// rather than the role decides who does it -- a technician granted pricing by
+// their administrator passes, one without it does not.
+secured.use('/quotes', requireCapability('pricing'), quoteRoutes);
 secured.use('/e911', e911Routes);
 secured.use('/caller-id', callerIdRoutes);
 secured.use('/resources', resourceRoutes);

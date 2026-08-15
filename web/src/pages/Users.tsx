@@ -25,6 +25,7 @@ type PortalUser = {
   email: string;
   name: string;
   role: Role;
+  can_price?: number;
   status: string;
   tenant_id: number | null;
   tenant_name: string | null;
@@ -50,10 +51,17 @@ type Mailbox = {
   has_pin: boolean;
 };
 
-const RANK: Record<string, number> = { customer_user: 1, customer_admin: 2, reseller_admin: 3, super_admin: 4 };
+const RANK: Record<string, number> = {
+  customer_user: 1,
+  customer_admin: 2,
+  // Level with reseller_admin, so neither can create the other.
+  reseller_tech: 3,
+  reseller_admin: 3,
+  super_admin: 4,
+};
 
 export function Users() {
-  const { user, isSuper, isCustomer, canEdit } = useAuth();
+  const { user, isSuper, isCustomer, canEdit, isResellerAdmin } = useAuth();
   const { tenants, current } = useTenant();
   const [editing, setEditing] = useState<PortalUser | null>(null);
   const [creating, setCreating] = useState(false);
@@ -84,7 +92,11 @@ export function Users() {
     success: 'User removed',
   });
 
-  const manageable = (u: PortalUser) => canEdit && RANK[u.role] <= RANK[user!.role];
+  // Making and changing logins belongs to administrators. A technician can
+  // see who is who -- they provision for these people -- and the buttons are
+  // not offered, rather than offered and refused by the server.
+  const mayManage = isSuper || isResellerAdmin || isCustomer;
+  const manageable = (u: PortalUser) => canEdit && mayManage && RANK[u.role] <= RANK[user!.role];
 
   const columns: Column<PortalUser>[] = [
     {
@@ -100,7 +112,18 @@ export function Users() {
         </div>
       ),
     },
-    { key: 'role', header: 'Access', render: (u) => <Badge tone={u.role.startsWith('super') ? 'info' : 'neutral'}>{ROLE_LABEL[u.role]}</Badge> },
+    {
+      key: 'role',
+      header: 'Access',
+      render: (u) => (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge tone={u.role.startsWith('super') ? 'info' : 'neutral'}>{ROLE_LABEL[u.role]}</Badge>
+          {/* Said on the row rather than only inside the edit dialog: who can
+              see margin is worth being able to scan down a list. */}
+          {u.role === 'reseller_tech' && u.can_price ? <Badge tone="warning">pricing</Badge> : null}
+        </div>
+      ),
+    },
     {
       key: 'extensions',
       header: 'Extensions',
@@ -217,7 +240,13 @@ export function Users() {
               ? 'People on your account and the extensions they answer'
               : 'Your staff logins and your customers’ administrators'
         }
-        actions={canEdit && <Button variant="primary" onClick={() => setCreating(true)}>Invite user</Button>}
+        actions={
+          canEdit && mayManage && (
+            <Button variant="primary" onClick={() => setCreating(true)}>
+              Invite user
+            </Button>
+          )
+        }
       />
 
       <Card>
@@ -247,6 +276,7 @@ function UserModal({ target, tenants, onClose }: { target: PortalUser | null; te
       email: '',
       password: '',
       role: isCustomer ? 'customer_user' : 'customer_admin',
+      can_price: 0,
       tenant_id: '',
       plan_id: '',
       status: 'active',
@@ -281,6 +311,7 @@ function UserModal({ target, tenants, onClose }: { target: PortalUser | null; te
             name: body.name,
             email: body.email,
             role: body.role,
+            can_price: body.can_price ?? 0,
             status: body.status,
             ...(canSubscribe ? { plan_id: body.plan_id === '' ? null : Number(body.plan_id) } : {}),
           })
@@ -302,9 +333,9 @@ function UserModal({ target, tenants, onClose }: { target: PortalUser | null; te
   });
 
   // You can only hand out access you already have.
-  const roles = (['customer_user', 'customer_admin', 'reseller_admin', 'super_admin'] as Role[]).filter(
-    (r) => RANK[r] <= RANK[user!.role],
-  );
+  const roles = (
+    ['customer_user', 'customer_admin', 'reseller_tech', 'reseller_admin', 'super_admin'] as Role[]
+  ).filter((r) => RANK[r] <= RANK[user!.role]);
 
   return (
     <Modal
@@ -351,6 +382,24 @@ function UserModal({ target, tenants, onClose }: { target: PortalUser | null; te
               </Select>
             </Field>
           )}
+          {/* Only on the role it means anything for. A technician does the
+              same work on the same customers; what they do not get is quotes,
+              margin, and what a plan costs -- unless their administrator says
+              otherwise, because in a small shop it is the same person. */}
+          {form.role === 'reseller_tech' && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 sm:col-span-2 dark:border-neutral-800 dark:bg-neutral-900">
+              <Toggle
+                checked={!!form.can_price}
+                onChange={(v) => set({ can_price: v ? 1 : 0 })}
+                label="Also allow quoting and pricing"
+              />
+              <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">
+                Off by default. Without it they can provision customers, numbers and devices, but cannot
+                see margin or what a plan costs, and cannot send quotes.
+              </p>
+            </div>
+          )}
+
           {!target && !isCustomer && form.role.startsWith('customer') && (
             <Field label="Customer account">
               <Select value={form.tenant_id} onChange={(e) => set({ tenant_id: Number(e.target.value) })}>

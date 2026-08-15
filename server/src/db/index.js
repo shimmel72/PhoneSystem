@@ -173,6 +173,10 @@ const ADDED_COLUMNS = [
   // wholesale of zero, so on a markup agreement -- retail minus wholesale --
   // the reseller kept the entire price and the platform earned nothing.
   ['plans', 'source_plan_id', 'INTEGER REFERENCES plans(id) ON DELETE SET NULL'],
+  // Whether a reseller's technical staff may also see and set prices. Off by
+  // default: the role exists to do the technical work without the commercial
+  // side, and a default of on would make the distinction decorative.
+  ['users', 'can_price', 'INTEGER NOT NULL DEFAULT 0'],
   // The Telnyx connection this account's numbers terminate on. One per
   // customer and never shared: a connection is where calls for its numbers
   // arrive, so two accounts on one connection means one account's inbound

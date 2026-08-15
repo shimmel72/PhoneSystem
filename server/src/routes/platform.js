@@ -10,11 +10,20 @@ import { rerateTenant } from '../services/rating.js';
 export const router = Router();
 
 // ----------------------------------------------------------------- trunks ---
+//
+// Trunks and rate decks are the platform's, and only the platform's.
+//
+// Both describe what the platform pays to carry a call, and a reseller
+// reading either can work backwards to their own cost -- a rate deck is the
+// wholesale price of every destination, laid out. They were visible to
+// resellers because the tables carry an owner and the idea was that a
+// reseller might bring their own carrier; that is a real thing to want and it
+// is not what this exposed.
 
 /** Carrier trunks: platform-owned, or a reseller bringing their own. */
 router.get(
   '/trunks',
-  requireRole('reseller_admin'),
+  requireRole('super_admin'),
   wrap(async (req, res) => {
     const s = req.scope;
     const rows = s.isSuper
@@ -48,7 +57,7 @@ const trunkSchema = z.object({
 
 router.post(
   '/trunks',
-  requireRole('reseller_admin'),
+  requireRole('super_admin'),
   wrap(async (req, res) => {
     const body = parse(trunkSchema, req.body);
     const ownerType = req.scope.isSuper ? (body.owner_type ?? 'platform') : 'reseller';
@@ -82,7 +91,7 @@ router.post(
 
 router.patch(
   '/trunks/:id',
-  requireRole('reseller_admin'),
+  requireRole('super_admin'),
   wrap(async (req, res) => {
     const trunk = loadTrunk(req);
     const body = parse(trunkSchema.partial(), req.body);
@@ -103,7 +112,7 @@ router.patch(
 
 router.delete(
   '/trunks/:id',
-  requireRole('reseller_admin'),
+  requireRole('super_admin'),
   wrap(async (req, res) => {
     const trunk = loadTrunk(req);
     db.prepare('DELETE FROM trunks WHERE id = ?').run(trunk.id);
@@ -124,7 +133,7 @@ function loadTrunk(req) {
 
 router.get(
   '/rate-decks',
-  requireRole('reseller_admin'),
+  requireRole('super_admin'),
   wrap(async (req, res) => {
     const s = req.scope;
     const rows = s.isSuper
@@ -146,7 +155,7 @@ router.get(
 
 router.get(
   '/rate-decks/:id/rates',
-  requireRole('reseller_admin'),
+  requireRole('super_admin'),
   wrap(async (req, res) => {
     const deck = loadDeck(req);
     res.json({
@@ -165,7 +174,7 @@ const rateSchema = z.object({
 
 router.post(
   '/rate-decks/:id/rates',
-  requireRole('reseller_admin'),
+  requireRole('super_admin'),
   wrap(async (req, res) => {
     const deck = loadDeck(req, { forWrite: true });
     const body = parse(rateSchema, req.body);
@@ -201,7 +210,7 @@ router.post(
 
 router.delete(
   '/rate-decks/:id/rates/:rateId',
-  requireRole('reseller_admin'),
+  requireRole('super_admin'),
   wrap(async (req, res) => {
     const deck = loadDeck(req, { forWrite: true });
     db.prepare('DELETE FROM rates WHERE id = ? AND deck_id = ?').run(Number(req.params.rateId), deck.id);
@@ -213,7 +222,7 @@ router.delete(
 /** Re-prices historical calls after a deck edit. */
 router.post(
   '/rate-decks/:id/rerate',
-  requireRole('reseller_admin'),
+  requireRole('super_admin'),
   wrap(async (req, res) => {
     loadDeck(req, { forWrite: true });
     const body = parse(

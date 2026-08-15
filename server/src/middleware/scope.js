@@ -18,7 +18,10 @@ export function attachScope(req, _res, next) {
     resellerId: reseller_id ?? null,
     tenantId: tenant_id ?? null,
     isSuper: role === 'super_admin',
-    isReseller: role === 'reseller_admin',
+    // Technical staff sit inside the same book as the administrator they work
+    // for -- same customers, same numbers, same devices. What they do not get
+    // is the commercial side, and that is a capability rather than a scope.
+    isReseller: role === 'reseller_admin' || role === 'reseller_tech',
     isCustomer: role === 'customer_admin' || role === 'customer_user',
 
     /**

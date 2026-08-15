@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { requireRole } from '../middleware/auth.js';
+import { requireRole, requireCapability, can } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import {
@@ -47,7 +47,10 @@ router.get(
     }
     // Wholesale is what the reseller pays the platform: their cost, not
     // something a customer gets to see.
-    const cost = s.isCustomer ? '' : 'p.wholesale_price_cents,';
+    // What the reseller pays is a cost, so it follows the pricing capability
+    // rather than the tenancy rank: a technician provisioning seats needs the
+    // plan names, not the margin behind them.
+    const cost = s.isCustomer || !can(req.user, 'pricing') ? '' : 'p.wholesale_price_cents,';
     const rows = db
       .prepare(
         `SELECT p.id, p.reseller_id, p.name, p.description, p.monthly_price_cents,
@@ -103,7 +106,7 @@ function sourcePlanFor(id) {
 
 router.post(
   '/plans',
-  requireRole('reseller_admin'),
+  requireCapability('pricing'),
   wrap(async (req, res) => {
     const body = parse(planSchema, req.body);
     // Only the platform publishes plans everyone can sell.
@@ -138,7 +141,7 @@ router.post(
 
 router.patch(
   '/plans/:id',
-  requireRole('reseller_admin'),
+  requireCapability('pricing'),
   wrap(async (req, res) => {
     const plan = loadPlan(req);
     const body = parse(planSchema.partial(), req.body);
@@ -187,7 +190,7 @@ router.patch(
 
 router.delete(
   '/plans/:id',
-  requireRole('reseller_admin'),
+  requireCapability('pricing'),
   wrap(async (req, res) => {
     const plan = loadPlan(req);
     const inUse = db.prepare('SELECT count(*) AS n FROM users WHERE plan_id = ?').get(plan.id).n;
@@ -240,7 +243,7 @@ router.get(
 /** What this reseller is on and what it earns them this month. */
 router.get(
   '/reseller-earnings',
-  requireRole('reseller_admin'),
+  requireCapability('pricing'),
   wrap(async (req, res) => {
     const id = req.scope.isSuper && req.query.resellerId ? Number(req.query.resellerId) : req.scope.resellerId;
     if (!id) throw new HttpError(400, 'resellerId is required');

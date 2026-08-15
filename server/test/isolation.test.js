@@ -332,10 +332,20 @@ describe('privilege boundaries', () => {
     assert.equal(res.status, 403);
   });
 
-  test('a reseller cannot edit a platform rate deck', async () => {
-    const decks = (await api('/platform/rate-decks', { token: tokens.northwind })).body.data;
-    const platformDeck = decks.find((d) => d.owner_type === 'platform');
-    const res = await api(`/platform/rate-decks/${platformDeck.id}/rates`, {
+  test('a reseller cannot see trunks or rate decks at all', async () => {
+    // Both describe what it costs the platform to carry a call, and a rate
+    // deck is that laid out per destination -- so a reseller reading one can
+    // work backwards to their own wholesale. Refused before the question of
+    // whose deck it is: not seeing them is a stronger rule than not editing
+    // the platform's, and it replaced it.
+    for (const path of ['/platform/trunks', '/platform/rate-decks']) {
+      const res = await api(path, { token: tokens.northwind });
+      assert.equal(res.status, 403, `${path} was readable by a reseller`);
+    }
+  });
+
+  test('a reseller cannot edit a rate deck either', async () => {
+    const res = await api('/platform/rate-decks/1/rates', {
       token: tokens.northwind,
       method: 'POST',
       body: { prefix: '999', millicents_per_min: 1 },

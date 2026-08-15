@@ -85,7 +85,16 @@ router.get(
 
 export function publicUser(u) {
   const reseller = u.reseller_id
-    ? db.prepare('SELECT id, name, brand_name, brand_color FROM resellers WHERE id=?').get(u.reseller_id)
+    ? db
+        .prepare(
+          // A code somebody can read down a phone line. Derived from the row
+          // rather than stored, so it cannot drift from the account it names
+          // and there is no second thing to keep unique.
+          `SELECT id, name, brand_name, brand_color,
+                  'RS-' || substr('0000' || id, -4) AS code
+             FROM resellers WHERE id=?`,
+        )
+        .get(u.reseller_id)
     : null;
   const tenant = u.tenant_id
     ? db.prepare('SELECT id, name, slug, status, plan_id FROM tenants WHERE id=?').get(u.tenant_id)
@@ -96,6 +105,7 @@ export function publicUser(u) {
     name: u.name,
     role: u.role,
     reseller_id: u.reseller_id,
+    can_price: u.can_price ?? 0,
     tenant_id: u.tenant_id,
     reseller,
     tenant,

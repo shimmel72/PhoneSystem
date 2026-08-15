@@ -4,7 +4,15 @@ import { useAuth, ROLE_LABEL } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
 import { Badge, Button, cx, Select, StatusDot } from './ui';
 
-type NavItem = { to: string; label: string; icon: string; roles?: string[] };
+type NavItem = {
+  to: string;
+  label: string;
+  icon: string;
+  /** Who may see it at all. */
+  roles?: string[];
+  /** A capability it needs beyond the role -- see auth.tsx. */
+  needs?: 'pricing';
+};
 
 const NAV: { section: string; items: NavItem[] }[] = [
   {
@@ -15,21 +23,23 @@ const NAV: { section: string; items: NavItem[] }[] = [
     section: 'Platform',
     items: [
       { to: '/resellers', label: 'Resellers', icon: 'building', roles: ['super_admin'] },
-      { to: '/trunks', label: 'SIP trunks', icon: 'link', roles: ['super_admin', 'reseller_admin'] },
-      { to: '/rates', label: 'Rate decks', icon: 'tag', roles: ['super_admin', 'reseller_admin'] },
+      // Platform only: both describe what it costs to carry a call, and a
+      // rate deck is that per destination.
+      { to: '/trunks', label: 'SIP trunks', icon: 'link', roles: ['super_admin'] },
+      { to: '/rates', label: 'Rate decks', icon: 'tag', roles: ['super_admin'] },
       { to: '/tax', label: 'Tax rates', icon: 'percent', roles: ['super_admin', 'reseller_admin'] },
     ],
   },
   {
     section: 'Customers',
     items: [
-      { to: '/customers', label: 'Accounts', icon: 'users', roles: ['super_admin', 'reseller_admin'] },
+      { to: '/customers', label: 'Accounts', icon: 'users', roles: ['super_admin', 'reseller_admin', 'reseller_tech'] },
       // Above Plans and Invoices because quoting comes before either: it is
       // where a customer starts, and the only screen here about business
       // that does not exist yet.
-      { to: '/quotes', label: 'Quotes', icon: 'quote', roles: ['super_admin', 'reseller_admin'] },
-      { to: '/plans', label: 'Plans', icon: 'layers', roles: ['super_admin', 'reseller_admin'] },
-      { to: '/invoices', label: 'Invoices', icon: 'receipt', roles: ['super_admin', 'reseller_admin'] },
+      { to: '/quotes', label: 'Quotes', icon: 'quote', needs: 'pricing' },
+      { to: '/plans', label: 'Plans', icon: 'layers', roles: ['super_admin', 'reseller_admin', 'reseller_tech'] },
+      { to: '/invoices', label: 'Invoices', icon: 'receipt', needs: 'pricing' },
     ],
   },
   {
@@ -109,7 +119,7 @@ function useTheme() {
 }
 
 export function Layout() {
-  const { user, logout } = useAuth();
+  const { user, logout, canPrice } = useAuth();
   const tenant = useTenant();
   const navigate = useNavigate();
   const [dark, setDark] = useTheme();
@@ -122,7 +132,12 @@ export function Layout() {
 
   const sections = NAV.map((s) => ({
     ...s,
-    items: s.items.filter((i) => !i.roles || i.roles.includes(user.role)),
+    // `roles` is who may see it; `needs` is a capability, which is how a
+    // technician with pricing granted sees the commercial screens without
+    // being listed as a different role.
+    items: s.items.filter(
+      (i) => (!i.roles || i.roles.includes(user.role)) && (i.needs !== 'pricing' || canPrice),
+    ),
   })).filter((s) => s.items.length);
 
   return (
@@ -229,6 +244,16 @@ export function Layout() {
               <p className="text-xs font-medium text-slate-800 dark:text-neutral-100">{user.name}</p>
               <p className="text-[11px] text-slate-500 dark:text-neutral-400">{user.email}</p>
             </div>
+            {/* The reseller's own identifier, where somebody on a support call
+                can read it out without going looking for it. */}
+            {user.reseller?.code && (
+              <span
+                title={user.reseller.name}
+                className="hidden rounded-md border border-slate-300 bg-slate-50 px-2 py-1 font-mono text-[11px] text-slate-600 sm:inline dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300"
+              >
+                {user.reseller.code}
+              </span>
+            )}
             <Button
               size="sm"
               onClick={() => {
