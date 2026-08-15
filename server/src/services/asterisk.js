@@ -328,8 +328,13 @@ class AmiDriver {
     this.name = 'ami';
     this.client = new AmiClient(config);
     this.live = new Map();
+    this.contacts = new Map();
     this.where = `${config.host}:${config.port}`;
     this.lastError = null;
+    this.cdrsSeen = 0;
+    this.cdrsUnattributed = 0;
+    this.lastCdrAt = null;
+    this.primedAt = null;
 
     // Listened for, and only logged when the reason changes. The client
     // retries with a backoff, and repeating the same line every few seconds
@@ -350,6 +355,12 @@ class AmiDriver {
     this.client.on('connect', () => {
       this.lastError = null;
       console.log(`[asterisk] AMI connected to ${this.where}`);
+      // Events only tell you about changes from now on. A switch that has
+      // been up for a week has every phone registered and will not say so
+      // again until each one re-registers, so without this the portal shows
+      // an estate of never-seen handsets for an hour after every restart --
+      // of either process.
+      this.#prime().catch((err) => console.warn(`[asterisk] could not read current state: ${err.message}`));
     });
     this.client.on('close', ({ wasConnected }) => {
       if (wasConnected) console.warn(`[asterisk] AMI connection to ${this.where} dropped -- reconnecting`);
@@ -381,11 +392,24 @@ class AmiDriver {
           context: e.Context,
           state: e.ChannelStateDesc,
           started_at: new Date().toISOString(),
-          tenant_id: tenantIdFromContext(e.Context),
-          direction: 'outbound',
+          tenant_id: tenantIdFromAccount(e.AccountCode) || tenantIdFromContext(e.Context),
+          // A call arriving from the carrier enters from-pstn; anything else
+          // started on this switch. Hardcoding 'outbound' meant every inbound
+          // call on the live screen was labelled as one going out.
+          direction: /^from-pstn/.test(e.Context || '') ? 'inbound' : 'outbound',
           duration: 0,
         });
         break;
+      // An inbound call has no accountcode when the channel is created --
+      // from-pstn sets it a priority later, and Asterisk announces the change
+      // here. Without this the live calls screen shows every inbound call as
+      // belonging to no account, so it appears on nobody's screen.
+      case 'NewAccountCode': {
+        const ch = this.live.get(e.Uniqueid);
+        const tenantId = tenantIdFromAccount(e.AccountCode);
+        if (ch && tenantId) ch.tenant_id = tenantId;
+        break;
+      }
       case 'Newstate': {
         const ch = this.live.get(e.Uniqueid);
         if (ch) ch.state = e.ChannelStateDesc;
@@ -397,18 +421,164 @@ class AmiDriver {
       case 'Cdr':
         this.#storeCdr(e);
         break;
+      // Registration. See #onContactStatus.
+      case 'ContactStatus':
+      case 'ContactStatusDetail':
+        this.#onContactStatus(e);
+        break;
     }
   }
 
+  /**
+   * Reads what the switch has right now, rather than waiting to be told.
+   *
+   * Two questions, and both are answered by asking rather than by listening:
+   * which handsets are registered, and what is on the phone right now. Both
+   * are things the portal claims to show, and an event stream on its own can
+   * only ever show what has happened since it connected.
+   */
+  async #prime() {
+    const contacts = await this.client.action({ Action: 'PJSIPShowContacts' });
+    for (const row of contacts.rows || []) {
+      if (row.Event === 'ContactList' || row.Event === 'ContactStatusDetail') {
+        this.#onContactStatus(row);
+      }
+    }
+    const channels = await this.client.action({ Action: 'CoreShowChannels' });
+    for (const row of channels.rows || []) {
+      if (row.Event !== 'CoreShowChannel') continue;
+      this.live.set(row.Uniqueid, {
+        uniqueid: row.Uniqueid,
+        channel: row.Channel,
+        caller: row.CallerIDNum,
+        connected: row.Exten,
+        context: row.Context,
+        state: row.ChannelStateDesc,
+        started_at: new Date().toISOString(),
+        tenant_id: tenantIdFromAccount(row.AccountCode) || tenantIdFromContext(row.Context),
+        direction: /^from-pstn/.test(row.Context || '') ? 'inbound' : 'outbound',
+        duration: Number(row.Duration || 0),
+      });
+    }
+    this.primedAt = new Date().toISOString();
+    const registered = this.contacts.size;
+    const answering = [...this.contacts.values()].filter((c) => c.reachable).length;
+    console.log(
+      `[asterisk] switch state read: ${registered} phone(s) registered ` +
+        `(${answering} answering qualify), ${this.live.size} call(s) in progress`,
+    );
+  }
+
+  /**
+   * A handset registering, re-registering or going away.
+   *
+   * `devices.last_seen_at` existed and nothing ever wrote it: the column was
+   * filled by the demo seed and left null on every real install, so the
+   * Devices page reported that no phone had ever been seen while the whole
+   * estate was registered and taking calls. The one screen whose job is to
+   * say whether a phone is working said nothing at all.
+   *
+   * PJSIP announces this per *contact* -- the address a device registered
+   * from -- and the contact's id begins with the AOR, which is the device's
+   * SIP username. That is the join back to the row.
+   */
+  #onContactStatus(e) {
+    // The two sources spell everything differently, which is why both are
+    // read here rather than at the call sites. A ContactStatus *event* has
+    // AOR / EndpointName / ContactStatus / URI; a ContactList *row* from
+    // PJSIPShowContacts has Endpoint / ObjectName / Status / Uri. Reading
+    // only one spelling silently ignored half the switch's answers.
+    const named = e.Endpoint || e.EndpointName || e.AOR || e.ObjectName || '';
+    // "acme-1001;@fbc7a1..." or plain "acme-1001".
+    const aor = String(named).split(/[;@/]/)[0];
+    if (!aor) return;
+
+    const status = String(e.ContactStatus || e.Status || '');
+    const device = db.prepare('SELECT id, tenant_id FROM devices WHERE sip_username = ?').get(aor);
+    if (!device) return;
+
+    // Registration and reachability are different questions and were being
+    // answered as one. A contact existing at all means the phone registered
+    // -- that is what a contact *is*. Qualify then probes whether it is still
+    // answering, and a phone behind a NAT that has gone quiet is Unreachable
+    // while still being a phone somebody provisioned and registered.
+    //
+    // 'Removed' is the one that means it is gone.
+    const registered = !/^(Removed|Unknown)$/i.test(status);
+    const reachable = /^(Reachable|Created|Updated|NonQualified)$/i.test(status);
+
+    // Written when we see it, not only when qualify is happy: an
+    // Unreachable-but-registered phone was still seen just now, and
+    // last_seen_at is the durable "when did this thing last talk to us".
+    // Whether it answers right now is the live question, held in memory --
+    // qualify across a large estate would otherwise be a database write per
+    // phone per minute.
+    if (registered) {
+      db.prepare(`UPDATE devices SET last_seen_at = datetime('now') WHERE id = ?`).run(device.id);
+    }
+
+    if (!registered) this.contacts.delete(aor);
+    else
+      this.contacts.set(aor, {
+        aor,
+        device_id: device.id,
+        tenant_id: device.tenant_id,
+        registered,
+        reachable,
+        status,
+        uri: e.Uri || e.URI || '',
+        user_agent: e.UserAgent || '',
+        round_trip_us: Number(e.RoundtripUsec) || null,
+        at: new Date().toISOString(),
+      });
+  }
+
   #storeCdr(e) {
-    const tenantId = tenantIdFromContext(e.DestinationContext || e.Context);
-    if (!tenantId) return;
+    this.cdrsSeen = (this.cdrsSeen ?? 0) + 1;
+    this.lastCdrAt = new Date().toISOString();
+    // Accountcode first: it is stamped on the channel by the endpoint (or by
+    // from-pstn on the way in) and survives leaving the tenant context, which
+    // the context itself does not. The context is kept as a fallback so a
+    // switch still running config generated before this keeps filing calls.
+    const tenantId =
+      tenantIdFromAccount(e.AccountCode) ||
+      tenantIdFromContext(e.DestinationContext || e.Context);
+    if (!tenantId) {
+      this.cdrsUnattributed = (this.cdrsUnattributed ?? 0) + 1;
+      // Named once. A CDR the portal cannot place is a call somebody made
+      // that will never appear in their history or on their invoice, and
+      // silently dropping it is how that goes unnoticed for a month.
+      if (this.cdrsUnattributed === 1) {
+        console.warn(
+          `[asterisk] a CDR arrived with no account (accountcode=${e.AccountCode || 'unset'}, ` +
+            `context=${e.DestinationContext || e.Context || 'unset'}) and was not filed. ` +
+            'Regenerate the switch config: sudo systemctl start phonesystem-sync',
+        );
+      }
+      return;
+    }
     const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
     const deck = tenant && defaultDeckFor(tenant);
     const billsec = Number(e.BillableSeconds || 0);
-    const direction = /^\d{7,}$/.test(e.Destination || '') ? 'outbound' : 'internal';
+    // What the dialplan recorded, when it did. The fallback is the old guess
+    // -- how many digits were dialled -- which cannot tell an inbound call
+    // from an internal one, because both are answered on a short number. A
+    // switch still running config generated before this keeps the guess
+    // rather than losing the field.
+    const direction = ['inbound', 'outbound', 'internal'].includes(e.CallDirection)
+      ? e.CallDirection
+      : /^\d{7,}$/.test(e.Destination || '')
+        ? 'outbound'
+        : 'internal';
+    // What the call history shows as the number called. On an inbound call
+    // that is the DID the caller dialled, carried by the dialplan, because
+    // Asterisk's own Destination is the last extension the channel reached --
+    // "s" for anything that ends in a menu.
+    const dst = (direction === 'inbound' && e.DialedNumber) || e.Destination || '';
     const r = deck
-      ? rateCall({ deckId: deck.id, dialed: e.Destination, billsec, direction })
+      ? // Rated on what was actually dialled out, never on the substitute
+        // above: an inbound call is not a call to its own DID.
+        rateCall({ deckId: deck.id, dialed: e.Destination, billsec, direction })
       : { millicentsPerMin: 0, costCents: 0 };
     const info = db
       .prepare(
@@ -422,7 +592,7 @@ class AmiDriver {
         e.StartTime || new Date().toISOString(),
         e.CallerID || '',
         e.Source || '',
-        e.Destination || '',
+        dst,
         direction,
         e.Channel || '',
         e.Disposition || 'ANSWERED',
@@ -647,14 +817,30 @@ class AmiDriver {
     }
     const core = await this.client.action({ Action: 'CoreStatus' });
     const chans = await this.client.action({ Action: 'CoreShowChannels' });
+    const channels = (chans.rows || []).filter((r) => r.Event === 'CoreShowChannel');
     return {
       driver: 'ami',
       connected: true,
+      endpoint: this.where,
       version: core.AsteriskVersion || 'unknown',
       uptime_seconds: null,
       started: core.CoreStartupTime ? `${core.CoreStartupDate} ${core.CoreStartupTime}` : null,
-      active_channels: chans.rows?.length ?? this.live.size,
-      active_calls: Math.ceil((chans.rows?.length ?? this.live.size) / 2),
+      active_channels: channels.length || this.live.size,
+      active_calls: Math.ceil((channels.length || this.live.size) / 2),
+      // Whether call records are actually arriving.
+      //
+      // The Cdr event only exists if cdr_manager.so is loaded and enabled,
+      // which is a separate config file nothing forces you to write. Miss it
+      // and AMI connects, live calls work, every screen looks healthy -- and
+      // no call is ever written to history or to an invoice. A connection is
+      // not the same as a feed, so the two are reported separately.
+      cdr: {
+        received: this.cdrsSeen,
+        unattributed: this.cdrsUnattributed,
+        last_at: this.lastCdrAt,
+      },
+      contacts_known: this.contacts.size,
+      primed_at: this.primedAt,
     };
   }
 
@@ -680,25 +866,72 @@ class AmiDriver {
     return rows.filter((r) => set.has(r.tenant_id));
   }
 
+  /**
+   * Every device the portal knows about, and whether the switch has it.
+   *
+   * Driven from the devices table rather than from what PJSIP reports,
+   * because the interesting row is the one PJSIP has *never heard of*: a
+   * phone the portal provisioned that is missing from the switch is a phone
+   * that cannot register, and listing only what Asterisk knows makes exactly
+   * that case invisible. It used to derive the tenant by splitting the
+   * endpoint name on its trailing digits, which quietly mis-assigned any
+   * account whose slug ends in a number.
+   */
   async listRegistrations(tenantIds = null) {
     const res = await this.client.action({ Action: 'PJSIPShowEndpoints' });
-    const rows = (res.rows || [])
-      .filter((r) => r.Event === 'EndpointList')
-      .map((r) => {
-        const [slug, number] = String(r.ObjectName).split(/-(?=\d+$)/);
-        const tenant = db.prepare('SELECT id FROM tenants WHERE slug=?').get(slug);
-        return {
-          endpoint: r.ObjectName,
-          tenant_id: tenant?.id ?? null,
-          extension: number,
-          display_name: r.ObjectName,
-          state: r.DeviceState === 'Not in use' ? 'Reachable' : r.DeviceState,
-          contact: r.Contacts || '',
-        };
-      });
-    if (!tenantIds) return rows;
-    const set = new Set(tenantIds);
-    return rows.filter((r) => set.has(r.tenant_id));
+    const onSwitch = new Map(
+      (res.rows || [])
+        .filter((r) => r.Event === 'EndpointList')
+        .map((r) => [String(r.ObjectName), r]),
+    );
+
+    const set = tenantIds ? new Set(tenantIds) : null;
+    const devices = db
+      .prepare(
+        `SELECT d.id, d.tenant_id, d.sip_username, d.label, d.status, d.last_seen_at,
+                e.number AS extension, e.display_name
+           FROM devices d
+           LEFT JOIN extensions e ON e.id = d.extension_id
+          ORDER BY d.tenant_id, e.number, d.id`,
+      )
+      .all()
+      .filter((d) => !set || set.has(d.tenant_id));
+
+    return devices.map((d) => {
+      const known = onSwitch.get(d.sip_username);
+      const contact = this.contacts.get(d.sip_username);
+      return {
+        endpoint: d.sip_username,
+        device_id: d.id,
+        device_label: d.label,
+        tenant_id: d.tenant_id,
+        extension: d.extension ?? '',
+        display_name: d.display_name || d.label || d.sip_username,
+        // Three answers, and the middle one is the one worth having.
+        //   Unknown     -- the portal provisioned it and the switch has never
+        //                  heard of it: the config on disk is stale, so this
+        //                  phone cannot register no matter what it does
+        //   Unavailable -- the switch has it and nothing is registered
+        //   Reachable   -- registered and answering qualify
+        state: !known
+          ? 'Unknown to switch'
+          : contact?.reachable
+            ? 'Reachable'
+            : contact?.registered
+              ? contact.status || 'Unreachable'
+              : known.DeviceState === 'Not in use'
+                ? 'Reachable'
+                : 'Unavailable',
+        on_switch: Boolean(known),
+        registered: Boolean(contact?.registered) || known?.DeviceState === 'Not in use',
+        contact: contact?.uri || known?.Contacts || '',
+        // Same names the simulated driver uses, so the screens do not have to
+        // know which switch they are looking at.
+        latency_ms: contact?.round_trip_us ? Math.round(contact.round_trip_us / 1000) : null,
+        user_agent: contact?.user_agent || '',
+        last_seen_at: d.last_seen_at,
+      };
+    });
   }
 
   async originate({ tenantId, from, to }) {
@@ -728,6 +961,19 @@ class AmiDriver {
 
 const tenantIdFromContext = (ctx) => {
   const m = /^tenant-(\d+)/.exec(ctx || '');
+  return m ? Number(m[1]) : null;
+};
+
+/**
+ * Whose call this is, from the accountcode the switch carries on the channel.
+ *
+ * Same `tenant-<id>` spelling as the context on purpose: one shape to
+ * recognise, and an operator reading `accountcode` in a CDR or on a CLI
+ * `core show channel` sees something they can act on rather than a bare
+ * number.
+ */
+const tenantIdFromAccount = (code) => {
+  const m = /^tenant-(\d+)$/.exec(String(code || '').trim());
   return m ? Number(m[1]) : null;
 };
 
@@ -766,6 +1012,20 @@ export function renderPjsipConf(tenantId) {
       `[${id}]`,
       'type=endpoint',
       `context=tenant-${tenant.id}`,
+      // Which account this call belongs to, stamped on the channel itself.
+      //
+      // The context used to be the only answer, and it is the wrong one for
+      // any call that leaves the tenant context before hanging up -- which is
+      // every outbound call, because the tenant context ends at
+      // Goto(outbound,...). By the time the CDR is written the context reads
+      // `outbound` and the portal could not tell whose call it was, so it
+      // dropped it. Every outbound call on the platform went unbilled and
+      // unlogged, and the call history looked like nobody dialled out.
+      //
+      // Accountcode is inherited by the channel and survives the Goto, the
+      // bridge and the transfer. It is the field Asterisk provides for
+      // exactly this question.
+      `accountcode=tenant-${tenant.id}`,
       `disallow=all`,
       `allow=${d.codecs}`,
       `auth=${id}`,
@@ -1029,8 +1289,28 @@ const ensureDir = (dir) => [
 ];
 
 /** Keeps generated dialplan values on one line and free of quote breakage. */
+/**
+ * Text safe to put inside a generated dialplan line.
+ *
+ * The semicolon is the one that matters and was missing. In Asterisk config
+ * syntax `;` starts a comment to end of line, so a single one anywhere in an
+ * application's arguments truncates the line where it appears -- taking the
+ * closing parenthesis with it. Asterisk logs "No closing parenthesis found?"
+ * and carries on with a mangled instruction.
+ *
+ * Which means a customer called "Smith; Jones Ltd", or an extension labelled
+ * "Reception; front desk", silently corrupts that account's dialplan. So does
+ * anything the portal generates that happens to contain one -- which it did.
+ *
+ * Parentheses go too: an unbalanced one in a display name closes the
+ * application's argument list early, with the same result.
+ */
 function sanitize(value) {
-  return String(value ?? '').replace(/["\r\n]/g, ' ').replace(/\s+/g, ' ').trim();
+  return String(value ?? '')
+    .replace(/["\r\n]/g, ' ')
+    .replace(/[;()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 /**
@@ -1102,8 +1382,20 @@ function renderVoicemail(tenant) {
           )
         : null;
 
-    if (g.fallback_type === 'extension' && g.fallback_id) {
-      L.push(`exten => s,1,Goto(tenant-${tenant.id},${g.fallback_id},1)`, '');
+    // fallback_id is a row id, not a number -- see destinationNumber().
+    const fallbackNumber =
+      g.fallback_type === 'extension'
+        ? destinationNumber(tenant.id, 'extension', g.fallback_id)
+        : null;
+    if (fallbackNumber) {
+      L.push(`exten => s,1,Goto(tenant-${tenant.id},${fallbackNumber},1)`, '');
+    } else if (g.fallback_type === 'extension' && g.fallback_id) {
+      L.push(
+        `exten => s,1,NoOp(${sanitize(g.name)} falls back to an extension that is not on this account)`,
+        ' same => n,Playback(ss-noservice)',
+        ' same => n,Hangup()',
+        '',
+      );
     } else if (fallbackBox) {
       L.push(
         `exten => s,1,NoOp(${sanitize(g.name)} unanswered -- voicemail)`,
@@ -1123,6 +1415,97 @@ function renderVoicemail(tenant) {
   }
 
   return L;
+}
+
+/**
+ * Each menu in a context of its own.
+ *
+ * The options used to be emitted straight into the tenant context, which is
+ * wrong in three separate ways and unusable in practice:
+ *
+ *   - `exten => 1` in the tenant context makes 1 a dialable extension for
+ *     every handset on the account
+ *   - two menus with a "press 1" both define it, and one silently wins
+ *   - WaitExten matched the caller's digits against the whole tenant
+ *     dialplan, so pressing 1 could reach anything starting with 1
+ *
+ * A menu is a context. Inside it a digit means what the menu says it means
+ * and nothing else, and `i` and `t` -- invalid entry and no entry -- are
+ * handled where they belong instead of falling off the end of the dialplan
+ * and hanging up on the caller mid-menu.
+ */
+function renderIvrs(tenant, ivrs, exts) {
+  const L = [];
+  for (const ivr of ivrs) {
+    const options = safeJson(ivr.options);
+    const retries = Number(ivr.invalid_retries || 3);
+    L.push(
+      '',
+      `[ivr-${ivr.id}]`,
+      `; ${sanitize(ivr.name)} -- reached from tenant-${tenant.id} on ${ivr.number}`,
+      'exten => s,1,Set(IVR_TRIES=0)',
+      ` same => n(menu),Background(${sanitize(ivr.greeting || 'custom/welcome')})`,
+      ` same => n,WaitExten(${Number(ivr.timeout || 8)})`,
+      '',
+    );
+
+    for (const opt of options) {
+      const number = destinationNumber(tenant.id, opt.dest_type, opt.dest_id);
+      if (!number) {
+        // A menu option pointing at something deleted answers and says so,
+        // rather than jumping to an extension that does not exist.
+        L.push(
+          `exten => ${opt.digit},1,NoOp(option ${opt.digit} points at a ${sanitize(opt.dest_type)} that is not on this account)`,
+          ' same => n,Playback(ss-noservice)',
+          ' same => n,Hangup()',
+          '',
+        );
+        continue;
+      }
+      L.push(
+        `exten => ${opt.digit},1,NoOp(${sanitize(opt.label || opt.dest_type)})`,
+        ` same => n,Goto(tenant-${tenant.id},${number},1)`,
+        '',
+      );
+    }
+
+    // Dial an extension straight from the menu. Explicit numbers rather than
+    // a pattern: a pattern here would swallow anything the caller typed and
+    // send it into the tenant context, which is how a menu becomes a way to
+    // dial arbitrary numbers. Asterisk waits for the longer match on its own,
+    // so "1" as a menu option and "1001" as an extension both work.
+    if (ivr.direct_dial) {
+      for (const e of exts) {
+        if (options.some((o) => String(o.digit) === String(e.number))) continue;
+        L.push(`exten => ${e.number},1,Goto(tenant-${tenant.id},${e.number},1)`);
+      }
+      L.push('');
+    }
+
+    // A caller who presses something that is not on the menu, and one who
+    // presses nothing at all. Both used to fall off the end of the dialplan,
+    // which hangs up on somebody who is still listening.
+    for (const [ext, what] of [['i', 'invalid'], ['t', 'no entry']]) {
+      L.push(
+        `exten => ${ext},1,NoOp(${what})`,
+        ext === 'i' ? ' same => n,Playback(invalid)' : ' same => n,Playback(vm-goodbye)',
+        ' same => n,Set(IVR_TRIES=$[${IVR_TRIES} + 1])',
+        ` same => n,GotoIf($[\${IVR_TRIES} < ${retries}]?s,menu)`,
+        ' same => n,Hangup()',
+        '',
+      );
+    }
+  }
+  return L;
+}
+
+function safeJson(text) {
+  try {
+    const parsed = JSON.parse(text || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -1221,6 +1604,55 @@ function queueRecording(tenant, queue, settings, touch) {
  * destination is the mailbox row; a number pointed at a mailbox that has
  * since been deleted says so rather than dropping the caller silently.
  */
+/**
+ * The dialable number of a routing destination, from its row id.
+ *
+ * Everywhere the portal stores "where does this go", it stores a *row id*:
+ * `dids.destination_id`, an IVR option's `dest_id`, a ring group's
+ * `fallback_id`. That is what the routing screens write and what the delete
+ * paths compare against.
+ *
+ * Three of the four places that turned one into a dialplan Goto put the row
+ * id in as though it were an extension number. A DID pointed at extension
+ * 1001 generated `Goto(tenant-1,4,1)`, Asterisk answered "sent to invalid
+ * extension" and hung up on the caller -- while the portal showed the number
+ * as routed. Inbound calling, the most important path in the product, was
+ * broken for every account on every install.
+ *
+ * One resolver now, used by all of them, so a fourth caller cannot get it
+ * wrong in a new way.
+ */
+const DESTINATION_TABLES = {
+  extension: 'extensions',
+  ring_group: 'ring_groups',
+  queue: 'queues',
+  ivr: 'ivrs',
+};
+
+function destinationNumber(tenantId, type, id) {
+  const table = DESTINATION_TABLES[type];
+  if (!table || !id) return null;
+  const row = db
+    .prepare(`SELECT number FROM ${table} WHERE id = ? AND tenant_id = ?`)
+    .get(Number(id), Number(tenantId));
+  return row?.number ?? null;
+}
+
+/** Where an inbound number hands the call off inside the tenant context. */
+function didGoto(tenant, did) {
+  const number = destinationNumber(tenant.id, did.destination_type, did.destination_id);
+  if (!number) {
+    // Said out loud rather than silently generating a Goto to nowhere. A
+    // caller reaching this hears the not-in-service prompt, which is at least
+    // an answer.
+    return (
+      ` same => n,NoOp(WARNING ${did.e164} points at a ${sanitize(did.destination_type)} that is not on this account)\n` +
+      ' same => n,Playback(ss-noservice)'
+    );
+  }
+  return ` same => n,Goto(tenant-${tenant.id},${number},1)`;
+}
+
 // `dialled` is the number a caller pressed to get here -- a DID or an
 // extension -- and appears only in the warning, so whoever reads the log
 // knows which number is broken.
@@ -1326,7 +1758,14 @@ function assignedTarget(tenant, ext) {
     // placed.
     return [
       ' same => n,Set(__CALL_DIRECTION=outbound)',
-      ` same => n,Dial(PJSIP/${ext.assigned_value}@outbound,45)`,
+      // The same fact, recorded where the CDR can carry it. CALL_DIRECTION is
+      // a channel variable and channel variables do not reach cdr_manager --
+      // only CDR variables do, via the [mappings] section of
+      // cdr_manager.conf. Without this the portal guessed direction from how
+      // many digits were dialled, so an inbound call to extension 1001 was
+      // filed as an internal one.
+      ' same => n,Set(CDR(direction)=outbound)',
+      ` same => n,Dial(PJSIP/${sanitize(ext.assigned_value)}@outbound,45)`,
     ];
   }
 
@@ -1505,8 +1944,12 @@ function renderRecording(tenant) {
     // is the one thing that takes it away.
     const touch = onDemandAllowed(e, settings);
     if (touch) touchable++;
+    // Comma, not a semicolon. A semicolon inside an application's arguments
+    // is a comment marker: Asterisk truncated this line at it, lost the
+    // closing parenthesis, and logged "No closing parenthesis found?" once
+    // per extension on every dialplan reload.
     L.push(
-      `exten => ${e.number},1,NoOp(recording policy for ${e.number}: ${policy};` +
+      `exten => ${e.number},1,NoOp(recording policy for ${e.number}: ${policy},` +
         ` one-touch: ${touch ? touchCode(settings) : 'not available'})`,
     );
 
@@ -1719,7 +2162,17 @@ export function renderFromPstn() {
     // routed. Every form is accepted; all of them enter the tenant context as
     // the canonical number the per-tenant file was generated with.
     for (const form of didForms(d.e164)) {
-      L.push(`exten => ${form},1,Goto(tenant-${d.tenant_id},${d.e164},1)`);
+      // Whose call this is, stamped before the handoff. An inbound call
+      // arrives on the carrier's trunk endpoint, which is hand-managed and
+      // carries no accountcode of its own -- so unlike a call from a handset
+      // there is nothing on the channel yet saying which account it belongs
+      // to. Without this line every inbound call is attributed by context
+      // alone, and any that ends up somewhere other than the tenant context
+      // -- a call forwarded back out, say -- is lost.
+      L.push(
+        `exten => ${form},1,Set(CHANNEL(accountcode)=tenant-${d.tenant_id})`,
+        ` same => n,Goto(tenant-${d.tenant_id},${d.e164},1)`,
+      );
     }
   }
 
@@ -1799,7 +2252,7 @@ export function renderDialplan(tenantId) {
 
   for (const e of exts) {
     const targets = devicesFor.all(e.id).map((d) => `PJSIP/${d.sip_username}`);
-    L.push(`exten => ${e.number},1,NoOp(${e.display_name})`);
+    L.push(`exten => ${e.number},1,NoOp(${sanitize(e.display_name)})`);
 
     // An extension pointed at a group, a queue, a menu, a mailbox or an
     // outside number is finished here: none of what follows -- do-not-disturb,
@@ -1829,7 +2282,7 @@ export function renderDialplan(tenantId) {
     }
     // Do-not-disturb: straight to the mailbox without ringing anything.
     if (e.dnd) L.push(` same => n,Goto(vm-${e.number},s,1)`);
-    if (e.call_forward) L.push(` same => n,Dial(PJSIP/${e.call_forward}@outbound,30)`);
+    if (e.call_forward) L.push(` same => n,Dial(PJSIP/${sanitize(e.call_forward)}@outbound,30)`);
     if (anyRecording) {
       // A call reaching an extension is inbound when it came off a DID and
       // internal when it came from another handset. The DID block sets the
@@ -1932,6 +2385,7 @@ export function renderDialplan(tenantId) {
       `exten => ${q.number},1,NoOp(Queue ${sanitize(q.name)})`,
       ' same => n,Answer()',
       ' same => n,Set(__CALL_DIRECTION=inbound)',
+      ' same => n,Set(CDR(direction)=inbound)',
       // Which queue the call came through, so an agent's phone and the CDR
       // both say so rather than showing a bare caller id.
       ` same => n,Set(CHANNEL(musicclass)=${sanitize(q.music_class || 'default')})`,
@@ -1948,23 +2402,46 @@ export function renderDialplan(tenantId) {
     );
   }
 
+  // The IVR's own number lives here; the menu itself is a context of its own,
+  // built below.
   for (const ivr of ivrs) {
-    L.push(`exten => ${ivr.number},1,NoOp(IVR ${ivr.name})`, ' same => n,Answer()', ` same => n,Background(${ivr.greeting})`, ` same => n,WaitExten(${ivr.timeout})`, '');
-    for (const opt of JSON.parse(ivr.options || '[]')) {
-      L.push(`exten => ${opt.digit},1,Goto(tenant-${tenant.id},${opt.dest_id},1)  ; ${opt.label || ''}`);
-    }
-    L.push('');
+    L.push(
+      `exten => ${ivr.number},1,NoOp(IVR ${sanitize(ivr.name)})`,
+      ' same => n,Answer()',
+      // A moment before the greeting: the first syllable is otherwise clipped
+      // on a call that has only just been answered.
+      ' same => n,Wait(1)',
+      ` same => n,Goto(ivr-${ivr.id},s,1)`,
+      '',
+    );
   }
 
   if (dids.length) {
     L.push(`; ---- inbound DID routing (from [from-pstn])`);
     for (const d of dids) {
       L.push(
-        `exten => ${d.e164},1,NoOp(Inbound ${d.label || d.e164})`,
+        `exten => ${d.e164},1,NoOp(Inbound ${sanitize(d.label || d.e164)})`,
         ` same => n,Set(CHANNEL(language)=en)`,
+        // Stamped here as well as in from-pstn. Belt and braces on purpose:
+        // some deployments point a trunk straight at the tenant context and
+        // never traverse from-pstn at all, and a call that arrives by any
+        // other route still has to be billable to somebody. Setting it twice
+        // costs nothing; not being able to say whose call it was costs the
+        // call.
+        ` same => n,Set(CHANNEL(accountcode)=tenant-${tenant.id})`,
         // Inherited by the channel (__) so the extension this lands on can
         // tell a call off the street from one desk phone ringing another.
         ' same => n,Set(__CALL_DIRECTION=inbound)',
+        // The same fact where the CDR can carry it: CALL_DIRECTION is a
+        // channel variable, and channel variables do not reach cdr_manager.
+        // Only CDR variables do, via its [mappings] section.
+        ' same => n,Set(CDR(direction)=inbound)',
+        // What the caller actually dialled. Asterisk's own CDR destination is
+        // the *last* extension the channel reached, so an inbound call that
+        // ends in a menu is recorded as having been made to "s" -- which is
+        // what the call history showed. The number they rang is the useful
+        // answer and the only one anybody recognises.
+        ` same => n,Set(CDR(did)=${d.e164})`,
         d.destination_type === 'unrouted'
           ? ' same => n,Playback(ss-noservice)'
           : d.destination_type === 'fax'
@@ -1974,7 +2451,7 @@ export function renderDialplan(tenantId) {
               // taking messages with no handset behind it. destination_id is
               // the mailbox row, not an extension number.
               didVoicemail(tenant, d.destination_id, d.e164)
-            : ` same => n,Goto(tenant-${tenant.id},${d.destination_id},1)`,
+            : didGoto(tenant, d),
         ' same => n,Hangup()',
         '',
       );
@@ -1996,6 +2473,13 @@ export function renderDialplan(tenantId) {
     L.push(
       `exten => ${pattern},1,NoOp(Outbound \${EXTEN} from \${CHANNEL(endpoint)})`,
       ' same => n,Set(__CALL_DIRECTION=outbound)',
+      // The same fact, recorded where the CDR can carry it. CALL_DIRECTION is
+      // a channel variable and channel variables do not reach cdr_manager --
+      // only CDR variables do, via the [mappings] section of
+      // cdr_manager.conf. Without this the portal guessed direction from how
+      // many digits were dialled, so an inbound call to extension 1001 was
+      // filed as an internal one.
+      ' same => n,Set(CDR(direction)=outbound)',
       // The line placing the call, captured before anything rewrites the
       // caller id. Everything below keys off this rather than off
       // CALLERID(num), which is about to stop being the extension number.
@@ -2014,8 +2498,9 @@ export function renderDialplan(tenantId) {
     );
   }
 
-  // The location, recording and voicemail tables live in their own contexts,
-  // after the tenant's own.
+  // The location, recording, menu and voicemail tables live in their own
+  // contexts, after the tenant's own.
+  L.push(...renderIvrs(tenant, ivrs, exts));
   L.push(...renderEmergencyLocations(tenant));
   L.push(...renderCallerId(tenant));
   L.push(...renderRecording(tenant));

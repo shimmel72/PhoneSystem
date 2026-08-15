@@ -86,10 +86,18 @@ describe('pushing configuration to Asterisk', () => {
     ]) {
       assert.ok(fs.existsSync(path.join(etc, p)), `${p} was not written`);
     }
-    // The account's own numbers reach its own context, and nobody else's.
+    // The account's own numbers reach its own context, and nobody else's --
+    // and the call is stamped with whose it is on the way in, because the
+    // context alone stops being the answer the moment the call leaves it.
     const pstn = fs.readFileSync(path.join(etc, 'extensions.d/from-pstn.conf'), 'utf8');
-    assert.match(pstn, /^exten => \+12165550101,1,Goto\(tenant-1,/m);
-    assert.match(pstn, /^exten => \+12165550102,1,Goto\(tenant-2,/m);
+    assert.match(
+      pstn,
+      /^exten => \+12165550101,1,Set\(CHANNEL\(accountcode\)=tenant-1\)\n same => n,Goto\(tenant-1,/m,
+    );
+    assert.match(
+      pstn,
+      /^exten => \+12165550102,1,Set\(CHANNEL\(accountcode\)=tenant-2\)\n same => n,Goto\(tenant-2,/m,
+    );
   });
 
   test('a second run with nothing changed does nothing at all', () => {

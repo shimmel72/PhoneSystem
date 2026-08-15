@@ -110,19 +110,68 @@ AMI line protocol — no dependency — with auto-reconnect. The driver
 
 | Portal feature | AMI action / event |
 |---|---|
-| Live calls | `CoreShowChannels`, `Newchannel`, `Newstate`, `Hangup` |
-| Registrations | `PJSIPShowEndpoints` |
+| Live calls | `CoreShowChannels`, `Newchannel`, `Newstate`, `NewAccountCode`, `Hangup` |
+| Registrations | `PJSIPShowContacts`, `PJSIPShowEndpoints`, `ContactStatus` |
 | Click-to-call | `Originate` |
 | Hang up a channel | `Hangup` |
 | Reload config | `Command: pjsip reload` |
 | CDR capture | `Cdr` event → rated and stored |
 
+**Events only describe changes.** A switch that has been up for a week has
+every phone registered and will not say so again until each one re-registers,
+so on connect the driver *asks* — `PJSIPShowContacts` and `CoreShowChannels` —
+before it starts listening. Without that the portal shows an estate of
+never-seen handsets for an hour after either process restarts.
+
+`Cdr` requires `cdr_manager.so`, which ships disabled, and `unanswered = yes`
+in `cdr.conf`, which is not the default. Both files are in `deploy/asterisk`.
+Neither announces itself when missing: AMI connects, live calls work, and the
+call history is silently empty forever.
+
+### Whose call is it
+
+**By accountcode, not by context.** Each generated endpoint carries
+`accountcode=tenant-<id>` and `from-pstn` stamps the same value on the way in,
+so the answer travels with the channel.
+
+The context cannot do this job. A tenant context ends at
+`Goto(outbound,${EXTEN},1)`, so by the time the CDR is written the context
+reads `outbound` — every outbound call on the platform was unattributable, and
+therefore unlogged and unbilled. Accountcode survives the Goto, the bridge and
+the transfer, which is what Asterisk provides it for.
+
+Two more facts the CDR cannot carry on its own, both set as CDR variables by
+the dialplan and mapped in `cdr_manager.conf`:
+
+- `direction` — the alternative is guessing from how many digits were dialled,
+  which cannot tell an inbound call from an internal one.
+- `did` — the number an inbound caller actually dialled. Asterisk's own
+  destination field is the *last* extension the channel reached, so a call
+  that ends in a menu is recorded as a call to `s`.
+
+### Row ids are not extension numbers
+
+Everywhere the portal stores "where does this go" it stores a row id:
+`dids.destination_id`, an IVR option's `dest_id`, a ring group's
+`fallback_id`. The dialplan needs a dialable number. `destinationNumber()` in
+`services/asterisk.js` is the single place that converts one to the other, and
+every generated `Goto` goes through it.
+
+### Checking it
+
+`scripts/asterisk-doctor.mjs` asks the switch and compares its answers to the
+database — files on disk versus what the portal would write, whether Asterisk
+has loaded them, whether every provisioned device exists as an endpoint,
+whether the AMI user holds each permission the portal uses, and whether call
+records are arriving. Exits non-zero when something is broken.
+
 ### Tenancy on the switch
 
 Each tenant gets its own dialplan context, `tenant-<id>`, and endpoints are
 named `<tenant-slug>-<extension>` (e.g. `acme-1001`). The portal derives the
-tenant from the context on inbound AMI events, so **calls cannot leak between
-tenants even if two customers use the same extension number** — 1001 exists in
+tenant from the accountcode on inbound AMI events, falling back to the
+context, so **calls cannot leak between tenants even if two customers use the
+same extension number** — 1001 exists in
 every account and never collides.
 
 ---

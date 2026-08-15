@@ -400,9 +400,63 @@ On a fresh source build with nothing to preserve, copying the whole file is
 fine. Either way the secret is the one you put in `AMI_PASSWORD`, and it must
 not be the example.
 
+### Call records — the step that is easy to miss
+
+**Without this the portal has no call history at all.** Not a degraded one:
+empty, permanently, while everything else looks healthy.
+
+The portal learns about a finished call from exactly one place, the `Cdr`
+event on the manager interface. That event comes from `cdr_manager.so`, which
+ships **disabled**. Miss it and AMI connects, the live calls screen updates in
+real time, phones register — and call history stays empty, invoices show no
+minutes, and every recording the switch makes goes unindexed, because the file
+path arrives on the CDR user field. Nothing about it looks like a missing
+config file.
+
+Two files, both in `deploy/asterisk`:
+
+```bash
+sudo cp /opt/phonesystem/app/deploy/asterisk/cdr.conf         /etc/asterisk/cdr.conf
+sudo cp /opt/phonesystem/app/deploy/asterisk/cdr_manager.conf /etc/asterisk/cdr_manager.conf
+sudo asterisk -rx "module reload cdr"
+sudo asterisk -rx "module reload cdr_manager"
+sudo asterisk -rx "cdr show status"
+```
+
+`cdr.conf` is there for one setting: `unanswered = yes`. Asterisk defaults it
+to no, which means **a call nobody picked up leaves no record of any kind** —
+so "who rang while we were out", the report a small business looks at most,
+is permanently empty.
+
+`cdr_manager.conf` carries two mappings the generated dialplan depends on.
+Without `direction => CallDirection` the portal falls back to guessing which
+way a call went from how many digits were dialled, and files every inbound
+call to an extension as an internal one. Without `did => DialedNumber` an
+inbound call that lands in a menu is recorded as a call to `s`, because
+Asterisk's own CDR destination is the last extension the channel reached.
+
 ```bash
 sudo systemctl enable --now asterisk
 ```
+
+### Check the whole integration in one command
+
+```bash
+cd /opt/phonesystem/app
+sudo -u phonesystem -H node scripts/asterisk-doctor.mjs
+```
+
+It asks the switch directly and compares the answers to the database: whether
+the generated files on disk match what the portal would write now, whether
+`pjsip.conf` and `extensions.conf` actually include them, whether Asterisk has
+loaded each account's context, whether every provisioned device exists as an
+endpoint, whether the AMI user holds each permission the portal uses, and
+whether call records are arriving. It exits non-zero when something is broken,
+so it works as a monitoring check as well as a thing you run by hand.
+
+Each of those can fail on its own while the portal looks perfectly healthy —
+a stale dialplan on disk is a phone that cannot register, and a dialplan
+Asterisk has not reloaded is a number that rings nowhere.
 
 **Firewall for SIP and RTP** — adjust to your carrier and your trunk:
 

@@ -2234,7 +2234,9 @@ describe('recording policy resolution', () => {
     if (off) {
       assert.match(
         conf,
-        new RegExp(`exten => ${off.number},1,NoOp\\(recording policy for ${off.number}: off;`),
+        // Comma, not a semicolon: a semicolon here is a comment marker and
+        // truncates the line, which is what it used to do.
+        new RegExp(`exten => ${off.number},1,NoOp\\(recording policy for ${off.number}: off,`),
       );
       // ...and it must still run the gosub, because the colleague ringing it
       // may be the one recording. Gating that on this line's own policy is
@@ -2428,15 +2430,33 @@ describe('on-demand recording', () => {
     );
     assert.ok(did, 'no routed DID in the seed to check against');
     // Enters the tenant context as the canonical number, which is the one the
-    // per-tenant file was generated with.
-    assert.match(conf, new RegExp(`^exten => \\${did.e164},1,Goto\\(tenant-${did.tenant_id},\\${did.e164},1\\)$`, 'm'));
+    // per-tenant file was generated with -- and is stamped with whose call it
+    // is first. The context stops being the answer the moment the call leaves
+    // it, which every outbound and forwarded call does, so the accountcode is
+    // what the CDR is filed by.
+    assert.match(
+      conf,
+      new RegExp(
+        `^exten => \\${did.e164},1,Set\\(CHANNEL\\(accountcode\\)=tenant-${did.tenant_id}\\)\n` +
+          ` same => n,Goto\\(tenant-${did.tenant_id},\\${did.e164},1\\)$`,
+        'm',
+      ),
+    );
 
     // Carriers present the same number three ways, and the one that does not
     // match is an inbound call that hits "not in service" while the portal
     // shows it routed.
     const [, ten] = /^\+1(\d{10})$/.exec(did.e164);
-    assert.match(conf, new RegExp(`^exten => 1${ten},1,Goto\\(tenant-${did.tenant_id},`, 'm'));
-    assert.match(conf, new RegExp(`^exten => ${ten},1,Goto\\(tenant-${did.tenant_id},`, 'm'));
+    for (const form of [`1${ten}`, ten]) {
+      assert.match(
+        conf,
+        new RegExp(
+          `^exten => ${form},1,Set\\(CHANNEL\\(accountcode\\)=tenant-${did.tenant_id}\\)\n` +
+            ` same => n,Goto\\(tenant-${did.tenant_id},`,
+          'm',
+        ),
+      );
+    }
 
     // Unknown numbers are answered and told, not left ringing.
     assert.match(conf, /^exten => _X\.,1,NoOp\(Inbound .* matches no DID/m);

@@ -36,8 +36,12 @@ export class AmiClient extends EventEmitter {
       const socket = net.createConnection({ host: this.host, port: this.port });
       this.socket = socket;
       socket.setEncoding('utf8');
-      // A connect that hangs (a host that drops packets rather than refusing)
-      // would otherwise sit here until the OS gives up, minutes later.
+      // A connect that hangs -- a host that drops packets rather than
+      // refusing -- would otherwise sit here until the OS gives up, minutes
+      // later. Cleared the moment login succeeds, because this is an *idle*
+      // timeout: leaving it armed tears down a perfectly good connection
+      // after ten seconds of quiet, and a switch with no calls on it is quiet
+      // almost all the time. Which is exactly what it did.
       socket.setTimeout(10_000, () => socket.destroy(new Error('AMI connect timed out')));
 
       socket.once('error', reject);
@@ -64,6 +68,8 @@ export class AmiClient extends EventEmitter {
           }
           this.connected = true;
           this.attempts = 0;
+          // Connected. From here on, silence is normal.
+          socket.setTimeout(0);
           this.emit('connect');
           resolve(this);
         } catch (err) {
@@ -164,12 +170,27 @@ export class AmiClient extends EventEmitter {
   }
 }
 
+/**
+ * One AMI message into an object.
+ *
+ * A repeated key accumulates rather than overwriting. AMI uses repetition for
+ * multi-line values -- a `Command` response is `Response: Success` followed by
+ * one `Output:` line per line of CLI output -- and keeping only the last
+ * occurrence turned the entire output of `dialplan show` into whichever line
+ * happened to come last. Anything asking the switch a question through the
+ * CLI got a one-line answer and no indication that the rest had been thrown
+ * away.
+ *
+ * Joined with a newline, which is what the sender split on.
+ */
 export function parseMessage(raw) {
   const msg = {};
   for (const line of raw.split('\r\n')) {
     const at = line.indexOf(':');
     if (at === -1) continue;
-    msg[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+    const key = line.slice(0, at).trim();
+    const value = line.slice(at + 1).trim();
+    msg[key] = key in msg ? `${msg[key]}\n${value}` : value;
   }
   return msg;
 }
