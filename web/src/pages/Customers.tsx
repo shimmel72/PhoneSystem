@@ -194,6 +194,16 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
   );
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
 
+  // Generating is safe to press twice: the server returns the existing
+  // connection untouched rather than making a second one, which would be two
+  // places this account's calls could arrive.
+  const makeConnection = useAction({
+    request: () => post(`/tenants/${tenant?.id}/telnyx-connection`, {}),
+    invalidate: [['customers'], ['tenants']],
+    success: 'Connection ready',
+    onDone: (data: any) => set({ telnyx_connection_id: data?.telnyx_connection_id ?? '' }),
+  });
+
   const { data: plans = [] } = useQuery({ queryKey: ['plans'], queryFn: () => api<any[]>('/billing/plans') });
   const { data: resellers = [] } = useQuery({
     queryKey: ['resellers'],
@@ -281,17 +291,34 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
               attached to, and there are no numbers before the account
               exists. */}
           {tenant && (
-            <Field
-              label="Telnyx connection ID"
-              className="sm:col-span-2"
-              hint="Where this account's numbers terminate. One connection per account — a shared one delivers their calls into somebody else's dialplan."
-            >
-              <Input
-                value={form.telnyx_connection_id ?? ''}
-                onChange={(e) => set({ telnyx_connection_id: e.target.value.replace(/\D/g, '') })}
-                placeholder="2467890123456789"
-              />
-            </Field>
+            <div className="sm:col-span-2">
+              <div className="flex items-end gap-2">
+                <Field
+                  label="Telnyx connection ID"
+                  className="flex-1"
+                  hint="Where this account's numbers terminate. One per account — a shared one delivers their calls into somebody else's dialplan."
+                >
+                  <Input
+                    value={form.telnyx_connection_id ?? ''}
+                    onChange={(e) => set({ telnyx_connection_id: e.target.value.replace(/\D/g, '') })}
+                    placeholder="none yet"
+                  />
+                </Field>
+                {/* Deliberately outside the Field: it renders a <label>, and a
+                    button inside one takes the label's text as its accessible
+                    name, so the word on it is never read aloud. */}
+                <Button
+                  className="mb-[1.375rem]"
+                  disabled={makeConnection.isPending || !!form.telnyx_connection_id}
+                  onClick={() => makeConnection.mutate(undefined)}
+                >
+                  {makeConnection.isPending ? 'Creating…' : 'Generate'}
+                </Button>
+              </div>
+              <p className="-mt-1 text-xs text-slate-500 dark:text-neutral-400">
+                Leave it empty and one is created the first time you buy a number for this account.
+              </p>
+            </div>
           )}
         </div>
 

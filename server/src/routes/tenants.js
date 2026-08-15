@@ -5,6 +5,7 @@ import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
+import { numberProvider } from '../services/number-provider.js';
 import { slugify } from '../lib/slug.js';
 import { assertPlanUsable } from '../lib/plans.js';
 
@@ -90,6 +91,40 @@ function assertConnectionFree(connectionId, tenantId) {
   }
 }
 
+/**
+ * The account's connection, made if it does not have one.
+ *
+ * Idempotent on purpose, and that is the whole point of it being here rather
+ * than inline at each call site: creating a connection is a real object at the
+ * carrier, and a second one for an account that already has one is not a
+ * duplicate row to clean up -- it is a second place their calls could arrive,
+ * with numbers split between the two and half of them ringing nowhere.
+ *
+ * Named after the account so somebody reading the Telnyx console can tell
+ * whose it is without cross-referencing ids.
+ */
+export async function ensureConnection(tenantId) {
+  const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
+  if (!tenant) throw new HttpError(404, 'Account not found');
+  if (tenant.telnyx_connection_id) {
+    return { id: tenant.telnyx_connection_id, created: false };
+  }
+
+  const provider = numberProvider();
+  const made = await provider.createConnection({
+    name: `${tenant.name} (${tenant.slug})`,
+    host: process.env.TELNYX_INBOUND_HOST || '',
+    port: Number(process.env.TELNYX_INBOUND_PORT || 5060),
+  });
+
+  // The carrier made it; the exclusivity rule still applies. If another
+  // account somehow holds this id, saying so beats writing a second account
+  // onto the same connection.
+  assertConnectionFree(made.id, tenant.id);
+  db.prepare('UPDATE tenants SET telnyx_connection_id = ? WHERE id = ?').run(made.id, tenant.id);
+  return { id: made.id, created: true, host: made.host, port: made.port };
+}
+
 const tenantSchema = z.object({
   name: z.string().min(2, 'Company name is required'),
   slug: z.string().optional(),
@@ -173,6 +208,31 @@ router.post(
     const id = create();
     audit(req, { action: 'tenant.created', entity: 'tenant', entityId: id, tenantId: id, detail: { name: body.name } });
     res.status(201).json({ data: db.prepare('SELECT * FROM tenants WHERE id=?').get(id) });
+  }),
+);
+
+/**
+ * Generate this account's connection now, rather than at first purchase.
+ *
+ * Returns the existing one untouched if there is one, so pressing it twice
+ * costs nothing and cannot split an account across two connections.
+ */
+router.post(
+  '/:id/telnyx-connection',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const tenant = req.scope.assertTenant(req.params.id);
+    const result = await ensureConnection(tenant.id);
+    if (result.created) {
+      audit(req, {
+        action: 'tenant.connection_created',
+        entity: 'tenant',
+        entityId: tenant.id,
+        tenantId: tenant.id,
+        detail: { connection_id: result.id, host: result.host, port: result.port },
+      });
+    }
+    res.json({ data: db.prepare('SELECT * FROM tenants WHERE id=?').get(tenant.id), created: result.created });
   }),
 );
 

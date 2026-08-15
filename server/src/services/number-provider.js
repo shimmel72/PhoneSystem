@@ -135,6 +135,57 @@ class TelnyxNumbers {
   }
 
   /**
+   * Creates a connection for one customer, and points it at this switch.
+   *
+   * Two calls, because that is how Telnyx models it: the connection is the
+   * authentication and routing policy, and an FQDN record is what says where
+   * calls for it should be delivered. A connection without one is created
+   * successfully and delivers nothing, which is the failure this pairing
+   * exists to avoid -- so if the second call fails the first is removed
+   * again rather than left as a connection that looks fine and drops every
+   * call.
+   *
+   * FQDN rather than credential auth: the switch does not register outward,
+   * it sits at a known address and answers. That is also why the host has to
+   * be configured -- Telnyx needs somewhere to send the INVITE, and there is
+   * no sensible default for where somebody else's Asterisk lives.
+   */
+  async createConnection({ name, host, port = 5060 }) {
+    if (!host) {
+      throw new HttpError(
+        422,
+        'TELNYX_INBOUND_HOST is not set, so a new connection would have nowhere to deliver calls. ' +
+          'Set it to the address Telnyx should send this switch its calls.',
+      );
+    }
+
+    const connection = await this.#call('POST', '/fqdn_connections', {
+      connection_name: name,
+      active: true,
+      // Calls arrive from Telnyx and are answered here; nothing registers out.
+      transport_protocol: 'UDP',
+      encrypted_media: null,
+    });
+    if (!connection?.id) throw new HttpError(502, 'Telnyx created a connection without returning an id');
+
+    try {
+      await this.#call('POST', '/fqdns', {
+        connection_id: connection.id,
+        fqdn: host,
+        port,
+        dns_record_type: 'a',
+      });
+    } catch (err) {
+      // Leaving it would put an account on a connection that accepts numbers
+      // and delivers none of their calls.
+      await this.#call('DELETE', `/fqdn_connections/${connection.id}`).catch(() => {});
+      throw err;
+    }
+
+    return { id: String(connection.id), name: connection.connection_name ?? name, host, port };
+  }
+
+  /**
    * Numbers already on the account.
    *
    * For an account that bought numbers before this portal existed, or through
@@ -222,6 +273,15 @@ class SimulatedNumbers {
 
   async attach({ e164, connectionId }) {
     return { e164, connection_id: connectionId || '' };
+  }
+
+  /**
+   * A connection id shaped like a real one, so the uniqueness and attachment
+   * paths are exercised without creating anything at a carrier.
+   */
+  async createConnection({ name }) {
+    const id = String(Date.now()).slice(-10) + String(Math.floor(Math.random() * 1e6)).padStart(6, '0');
+    return { id, name, host: 'simulated', port: 5060 };
   }
 
   async owned() {

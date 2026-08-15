@@ -7,6 +7,7 @@ import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { cnamState } from '../services/caller-id.js';
 import { numberProvider } from '../services/number-provider.js';
+import { ensureConnection } from './tenants.js';
 import { throttle } from '../middleware/throttle.js';
 
 export const router = Router();
@@ -159,25 +160,22 @@ router.get(
 );
 
 /**
- * The Telnyx connection an account's numbers belong on.
+ * The Telnyx connection an account's numbers belong on, made if it has none.
  *
- * Refused rather than defaulted when a live carrier is configured and the
- * account has none. A number bought with no connection is owned and
- * unroutable -- it bills from the moment it is ordered and rings nowhere --
- * and the portal would show it as assigned and healthy the whole time.
+ * A number bought with no connection is owned and unroutable: it bills from
+ * the moment it is ordered and rings nowhere, while the portal shows it
+ * assigned and healthy. Refusing the purchase was one answer, and making the
+ * connection is the better one -- there is exactly one right value, the
+ * portal can obtain it, and asking somebody to go and fetch it from a console
+ * is asking them to paste an id they have no way to check.
+ *
+ * ensureConnection is idempotent, so a second purchase reuses the first
+ * connection instead of creating another. That matters more than it sounds:
+ * two connections for one account is two places their calls could arrive,
+ * with their numbers split between them.
  */
-function connectionFor(tenantId) {
-  const tenant = db.prepare('SELECT telnyx_connection_id, name FROM tenants WHERE id = ?').get(tenantId);
-  const id = tenant?.telnyx_connection_id ?? '';
-  const live = (process.env.NUMBER_PROVIDER || 'simulated').toLowerCase() !== 'simulated';
-  if (!id && live) {
-    throw new HttpError(
-      422,
-      `${tenant?.name ?? 'That account'} has no Telnyx connection, so a number bought for it would ` +
-        'be billed and route nowhere. Set one on the account first.',
-      { telnyx_connection_id: 'Set a Telnyx connection on this account first' },
-    );
-  }
+async function connectionFor(tenantId) {
+  const { id } = await ensureConnection(tenantId);
   return id;
 }
 
@@ -230,7 +228,7 @@ router.post(
     // Unassigned stock has no customer yet and so no connection. Those numbers
     // are attached when they are handed to an account, which is what the
     // assignment path below does.
-    const connectionId = body.tenant_id ? connectionFor(body.tenant_id) : '';
+    const connectionId = body.tenant_id ? await connectionFor(body.tenant_id) : '';
     const provider = numberProvider();
     const result = await provider.order({
       numbers: wanted,
@@ -357,7 +355,7 @@ router.patch(
     // previous owner's dialplan -- or nowhere -- while the portal shows it
     // assigned and healthy.
     if (movingTenant) {
-      const connectionId = body.tenant_id ? connectionFor(body.tenant_id) : '';
+      const connectionId = body.tenant_id ? await connectionFor(body.tenant_id) : '';
       const provider = numberProvider();
       if (provider.name !== 'simulated') {
         await provider.attach({ e164: did.e164, connectionId });

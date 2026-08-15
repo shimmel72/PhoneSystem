@@ -252,6 +252,62 @@ describe('buying numbers from the carrier', () => {
     assert.ok(res.status === 200 || res.status >= 400);
   });
 
+  test('an account with no connection gets one made for it', async () => {
+    const before = (await api(`/tenants/${tenantB}`, { token })).body.data.telnyx_connection_id;
+    assert.equal(before, '', 'this account should start without one');
+
+    const res = await api(`/tenants/${tenantB}/telnyx-connection`, { method: 'POST', token });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.created, true);
+    assert.match(res.body.data.telnyx_connection_id, /^\d+$/, 'a connection id should be digits');
+  });
+
+  test('generating twice does not make a second connection', async () => {
+    // Two connections for one account is two places their calls could arrive,
+    // with their numbers split between them and half of them ringing nowhere.
+    // Worse than a duplicate row: it is a real object at the carrier.
+    const first = (await api(`/tenants/${tenantB}`, { token })).body.data.telnyx_connection_id;
+    assert.ok(first, 'the previous test should have left one');
+
+    const again = await api(`/tenants/${tenantB}/telnyx-connection`, { method: 'POST', token });
+    assert.equal(again.status, 200);
+    assert.equal(again.body.created, false, 'it made a second one');
+    assert.equal(again.body.data.telnyx_connection_id, first, 'the account moved to a different connection');
+  });
+
+  test('buying for an account with no connection makes one rather than refusing', async () => {
+    // There is exactly one right value and the portal can obtain it. Asking
+    // somebody to fetch it from a console is asking them to paste an id they
+    // have no way to check.
+    await api(`/tenants/${tenantA}`, { method: 'PATCH', token, body: { telnyx_connection_id: '' } });
+
+    const res = await api('/dids/order', {
+      method: 'POST',
+      token,
+      body: { numbers: ['+13035550222'], tenant_id: tenantA },
+    });
+    assert.equal(res.status, 201);
+
+    const after = (await api(`/tenants/${tenantA}`, { token })).body.data.telnyx_connection_id;
+    assert.match(after, /^\d+$/, 'the purchase should have left the account with a connection');
+  });
+
+  test('a second purchase reuses the connection the first one made', async () => {
+    const before = (await api(`/tenants/${tenantA}`, { token })).body.data.telnyx_connection_id;
+    await api('/dids/order', {
+      method: 'POST',
+      token,
+      body: { numbers: ['+13035550223'], tenant_id: tenantA },
+    });
+    const after = (await api(`/tenants/${tenantA}`, { token })).body.data.telnyx_connection_id;
+    assert.equal(after, before, 'the second purchase moved the account to a new connection');
+  });
+
+  test('a customer cannot make a connection for their own account', async () => {
+    const res = await api(`/tenants/${tenantA}/telnyx-connection`, { method: 'POST', token: customerToken });
+    assert.ok(res.status >= 400, 'a customer created carrier routing for themselves');
+  });
+
   test('a customer cannot buy numbers', async () => {
     const res = await api('/dids/order', { method: 'POST', body: { numbers: ['+13035550150'] } });
     assert.equal(res.status, 401);
