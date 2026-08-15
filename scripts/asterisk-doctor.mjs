@@ -64,13 +64,38 @@ const meaningful = (text) =>
     .map((l) => (l.trimStart().startsWith(';') ? l.replace(ISO, '<generated>') : l))
     .join('\n');
 
-function checkFile(file, expected, label) {
-  if (!fs.existsSync(file)) {
-    return { state: 'missing', label, file };
+/**
+ * Reads a config file, or says why it could not.
+ *
+ * `/etc/asterisk` is normally root:asterisk and mode 640, and the portal runs
+ * as `phonesystem` -- so the ordinary way to run this is as a user that
+ * cannot read half of what it is checking. "I cannot see it" is a third
+ * answer, distinct from missing and from stale, and reporting it as either of
+ * those would be a lie. Crashing on it, which is what this did, is worse: it
+ * takes the AMI half of the check down too, and that half is the one that
+ * does not need the files at all.
+ */
+let denied = 0;
+function readConf(file) {
+  try {
+    return { text: fs.readFileSync(file, 'utf8') };
+  } catch (err) {
+    if (err.code === 'ENOENT') return { missing: true };
+    if (err.code === 'EACCES' || err.code === 'EPERM') {
+      denied++;
+      return { denied: true };
+    }
+    return { error: err.message };
   }
-  const actual = fs.readFileSync(file, 'utf8');
+}
+
+function checkFile(file, expected, label) {
+  const read = readConf(file);
+  if (read.missing) return { state: 'missing', label, file };
+  if (read.denied) return { state: 'unreadable', label, file };
+  if (read.error) return { state: 'unreadable', label, file };
   return {
-    state: meaningful(actual) === meaningful(expected) ? 'current' : 'stale',
+    state: meaningful(read.text) === meaningful(expected) ? 'current' : 'stale',
     label,
     file,
   };
@@ -87,9 +112,34 @@ files.push(checkFile(path.join(ETC, 'extensions.d', 'from-pstn.conf'), renderFro
 
 const stale = files.filter((f) => f.state === 'stale');
 const missing = files.filter((f) => f.state === 'missing');
-if (!fs.existsSync(ETC)) {
+const unreadable = files.filter((f) => f.state === 'unreadable');
+
+// Said once, at the top, rather than repeated against every file it applies
+// to. It is one fact about how the command was run, not a fault in the
+// deployment.
+const READ_FIX =
+  'Run it as root -- sudo node scripts/asterisk-doctor.mjs -- or give the portal ' +
+  'user read access: sudo usermod -aG asterisk phonesystem (then re-login the service).';
+
+// existsSync answers false for a directory you cannot traverse as well as for
+// one that is not there, and those need different advice. Asked properly so
+// "no permission" is never reported as "no Asterisk".
+const etcState = (() => {
+  try {
+    return fs.statSync(ETC).isDirectory() ? 'present' : 'not-a-directory';
+  } catch (err) {
+    return err.code === 'ENOENT' ? 'missing' : 'unreadable';
+  }
+})();
+
+if (etcState === 'missing') {
   warn('Generated config', `${ETC} does not exist -- is Asterisk on this host?`,
     `Set ASTERISK_ETC if it lives elsewhere.`);
+} else if (etcState === 'unreadable' || unreadable.length === files.length) {
+  warn('Generated config', `cannot read ${ETC} as ${process.env.USER || 'this user'}, so nothing on disk was checked`, READ_FIX);
+} else if (unreadable.length) {
+  warn('Generated config', `${unreadable.length} of ${files.length} file(s) could not be read`, READ_FIX);
+  if (verbose) for (const f of unreadable) console.log(`      unreadable: ${f.file}`);
 } else if (missing.length) {
   bad('Generated config', `${missing.length} file(s) have never been written`,
     'sudo systemctl start phonesystem-sync');
@@ -106,8 +156,12 @@ if (!fs.existsSync(ETC)) {
 // pjsip.d/tenant-1.conf that nothing includes is a file, not a config.
 for (const [main, dir] of [['pjsip.conf', 'pjsip.d'], ['extensions.conf', 'extensions.d']]) {
   const file = path.join(ETC, main);
-  if (!fs.existsSync(file)) continue;
-  const text = fs.readFileSync(file, 'utf8');
+  const { text, missing: gone, denied: noRead } = readConf(file);
+  if (gone) continue;
+  if (noRead) {
+    warn(`${main} includes ${dir}/`, 'could not be read', READ_FIX);
+    continue;
+  }
   if (new RegExp(`^\\s*#include\\s+["']?${dir}/`, 'm').test(text)) {
     ok(`${main} includes ${dir}/`, 'generated files are read');
   } else {
@@ -118,15 +172,20 @@ for (const [main, dir] of [['pjsip.conf', 'pjsip.d'], ['extensions.conf', 'exten
 
 // cdr_manager: the file that decides whether call history exists.
 const cdrConf = path.join(ETC, 'cdr_manager.conf');
-if (!fs.existsSync(cdrConf)) {
+const cdrRead = readConf(cdrConf);
+if (cdrRead.missing) {
   bad('cdr_manager.conf', 'missing -- no call will ever reach call history, billing or the recordings index',
     `sudo cp ${path.join(import.meta.dirname, '..', 'deploy', 'asterisk', 'cdr_manager.conf')} ${cdrConf} && ` +
       'sudo asterisk -rx "module reload cdr_manager"');
-} else if (!/^\s*enabled\s*=\s*yes/im.test(fs.readFileSync(cdrConf, 'utf8'))) {
+} else if (cdrRead.denied) {
+  // The module check over AMI further down answers the same question without
+  // needing to read the file, so this is a warning rather than a failure.
+  warn('cdr_manager.conf', 'could not be read -- see "cdr_manager loaded" below for the answer that matters', READ_FIX);
+} else if (!/^\s*enabled\s*=\s*yes/im.test(cdrRead.text)) {
   bad('cdr_manager.conf', 'present but not enabled = yes, so the Cdr event is never sent',
     `sudo vi ${cdrConf} && sudo asterisk -rx "module reload cdr_manager"`);
 } else {
-  const text = fs.readFileSync(cdrConf, 'utf8');
+  const text = cdrRead.text;
   ok('cdr_manager.conf', 'enabled');
   // Without these two the fields arrive but the portal cannot tell an
   // inbound call from an internal one, and files every inbound call to a
@@ -142,11 +201,16 @@ if (!fs.existsSync(cdrConf)) {
 
 // cdr.conf: whether unanswered calls are recorded at all.
 const cdrGeneral = path.join(ETC, 'cdr.conf');
-if (!fs.existsSync(cdrGeneral)) {
+const cdrGeneralRead = readConf(cdrGeneral);
+if (cdrGeneralRead.missing) {
   warn('cdr.conf', 'missing -- Asterisk defaults unanswered=no, so missed calls never reach call history',
     `sudo cp ${path.join(import.meta.dirname, '..', 'deploy', 'asterisk', 'cdr.conf')} ${cdrGeneral} && ` +
       'sudo asterisk -rx "module reload cdr"');
-} else if (!/^\s*unanswered\s*=\s*yes/im.test(fs.readFileSync(cdrGeneral, 'utf8'))) {
+} else if (cdrGeneralRead.denied) {
+  // Answered over AMI further down instead, by asking the switch what it is
+  // actually doing -- which is the better answer anyway.
+  warn('cdr.conf', 'could not be read -- checked over AMI instead', READ_FIX);
+} else if (!/^\s*unanswered\s*=\s*yes/im.test(cdrGeneralRead.text)) {
   warn('cdr.conf', 'unanswered is not yes, so a call nobody picked up leaves no record at all',
     `Set "unanswered = yes" in ${cdrGeneral}, then: sudo asterisk -rx "module reload cdr"`);
 } else {
@@ -254,6 +318,21 @@ if (driverKind() !== 'ami') {
   } else if (modText) {
     bad('cdr_manager loaded', 'the module is not running, so no finished call reaches the portal',
       'sudo asterisk -rx "module load cdr_manager"');
+  }
+
+  // What the switch is actually doing, rather than what the file says. Better
+  // than reading cdr.conf even when that is readable: a file edited without a
+  // reload says one thing and the running switch does another.
+  const cdrStatus = await client.action({ Action: 'Command', Command: 'cdr show status' });
+  const statusText = String(cdrStatus.Output || '');
+  if (/Logging:\s*Disabled/i.test(statusText)) {
+    bad('CDR engine', 'call detail recording is disabled on the switch, so no call is recorded at all',
+      `Set "enable = yes" in ${cdrGeneral}, then: sudo asterisk -rx "module reload cdr"`);
+  } else if (/Log unanswered calls:\s*No/i.test(statusText)) {
+    bad('Missed calls', 'the switch is not recording unanswered calls, so no missed call reaches call history',
+      `Set "unanswered = yes" in ${cdrGeneral}, then: sudo asterisk -rx "module reload cdr"`);
+  } else if (statusText) {
+    ok('CDR engine', 'recording every call, answered or not');
   }
 
   const cdrCount = db.prepare('SELECT count(*) AS n FROM cdrs').get().n;
