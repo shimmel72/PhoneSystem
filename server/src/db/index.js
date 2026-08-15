@@ -185,6 +185,13 @@ const ADDED_COLUMNS = [
   // Same table on purpose: a phone account is the seat, it holds plan_id, and
   // it is what billing counts. Moving them out would move what a seat is.
   ['users', 'account_kind', "TEXT NOT NULL DEFAULT 'portal'"],
+  // What answers when this extension is dialled. Everything that exists today
+  // rings the devices on the line -- that was the only thing an extension
+  // could do -- so the default backfills every existing row correctly and no
+  // dialplan changes shape because of this.
+  ['extensions', 'assigned_type', "TEXT NOT NULL DEFAULT 'user'"],
+  ['extensions', 'assigned_id', 'INTEGER'],
+  ['extensions', 'assigned_value', "TEXT NOT NULL DEFAULT ''"],
   // The Telnyx connection this account's numbers terminate on. One per
   // customer and never shared: a connection is where calls for its numbers
   // arrive, so two accounts on one connection means one account's inbound
@@ -239,6 +246,52 @@ function seedVoicemailBoxes() {
     )
     .run();
   if (changes) console.log(`[db] created ${changes} voicemail mailbox(es)`);
+}
+
+/**
+ * Who may hold a line at each company.
+ *
+ * Two populations, and both are reconciled on every start rather than once
+ * when the table appeared:
+ *
+ *   - Every phone account is an endpoint user of its own company. That is the
+ *     entire point of a phone account, so the row is not something an
+ *     administrator should have to remember to add, and a seed or a hand-run
+ *     INSERT gets it for free.
+ *
+ *   - Anybody already holding an extension. Without this, introducing the
+ *     membership requirement would invalidate every line on every existing
+ *     install at once -- an administrator with a desk phone would find their
+ *     own extension unassignable and no screen explaining why.
+ *
+ * The second is also a repair: an extension held by somebody who is not an
+ * endpoint user of that tenant is a broken invariant, and restoring the
+ * membership is the honest fix. The alternative -- quietly releasing the line
+ * -- takes somebody's phone away to satisfy a constraint they never saw.
+ */
+function seedEndpointUsers() {
+  const phones = db
+    .prepare(
+      `INSERT INTO endpoint_users (tenant_id, user_id)
+       SELECT u.tenant_id, u.id FROM users u
+        WHERE u.tenant_id IS NOT NULL AND u.account_kind = 'phone'
+          AND NOT EXISTS (SELECT 1 FROM endpoint_users m
+                           WHERE m.tenant_id = u.tenant_id AND m.user_id = u.id)`,
+    )
+    .run();
+  const holders = db
+    .prepare(
+      `INSERT INTO endpoint_users (tenant_id, user_id)
+       SELECT e.tenant_id, e.user_id FROM extensions e
+        WHERE e.user_id IS NOT NULL
+          AND EXISTS (SELECT 1 FROM users u WHERE u.id = e.user_id)
+          AND NOT EXISTS (SELECT 1 FROM endpoint_users m
+                           WHERE m.tenant_id = e.tenant_id AND m.user_id = e.user_id)
+        GROUP BY e.tenant_id, e.user_id`,
+    )
+    .run();
+  const total = phones.changes + holders.changes;
+  if (total) console.log(`[db] listed ${total} account(s) as endpoint users of their company`);
 }
 
 function seedRecordingSettings() {
@@ -465,6 +518,8 @@ export function migrate() {
       .run();
     if (changes) console.log(`[db] ${changes} account(s) moved to the login their role implies`);
   }
+
+  seedEndpointUsers();
 
   taxSeed();
   agreementSeed();

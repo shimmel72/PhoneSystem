@@ -1184,11 +1184,14 @@ function queueRecording(tenant, queue, settings, touch) {
  * destination is the mailbox row; a number pointed at a mailbox that has
  * since been deleted says so rather than dropping the caller silently.
  */
-function didVoicemail(tenant, did) {
+// `dialled` is the number a caller pressed to get here -- a DID or an
+// extension -- and appears only in the warning, so whoever reads the log
+// knows which number is broken.
+function didVoicemail(tenant, boxId, dialled) {
   const box = db
     .prepare(`SELECT * FROM voicemail_boxes WHERE id = ? AND tenant_id = ? AND status = 'active'`)
-    .get(did.destination_id, tenant.id);
-  if (!box) return ` same => n,NoOp(WARNING ${did.e164} points at a mailbox that no longer exists)`;
+    .get(boxId, tenant.id);
+  if (!box) return ` same => n,NoOp(WARNING ${dialled} points at a mailbox that no longer exists)`;
   return ` same => n,Answer()\n same => n,VoiceMail(${box.mailbox}@tenant-${tenant.id},u)`;
 }
 
@@ -1209,11 +1212,11 @@ function didVoicemail(tenant, did) {
  * gives up without it, so a fax line that rings is a fax line that never
  * receives anything.
  */
-function didFax(tenant, did) {
+function didFax(tenant, lineId, dialled) {
   const line = db
     .prepare(`SELECT * FROM fax_lines WHERE id = ? AND tenant_id = ? AND status = 'active'`)
-    .get(did.destination_id, tenant.id);
-  if (!line) return ` same => n,NoOp(WARNING ${did.e164} points at a fax line that no longer exists)`;
+    .get(lineId, tenant.id);
+  if (!line) return ` same => n,NoOp(WARNING ${dialled} points at a fax line that no longer exists)`;
 
   if (line.mode === 'ata') {
     const ext = line.extension_id
@@ -1241,7 +1244,7 @@ function didFax(tenant, did) {
     ' same => n,Wait(1)',
     ` same => n,Set(FAXOPT(ecm)=yes)`,
     ` same => n,Set(FAXOPT(headerinfo)=${sanitize(line.header || tenant.name)})`,
-    ` same => n,Set(FAXOPT(localstationid)=${sanitize(did.e164)})`,
+    ` same => n,Set(FAXOPT(localstationid)=${sanitize(dialled)})`,
     ...ensureDir(dir),
     ` same => n,Set(FAX_FILE=${file})`,
     // Carried on the CDR the same way a recording's path is, so the portal
@@ -1249,6 +1252,64 @@ function didFax(tenant, did) {
     ' same => n,Set(CDR(userfield)=fax:${FAX_FILE})',
     ' same => n,ReceiveFax(${FAX_FILE})',
   ].join('\n');
+}
+
+/**
+ * An extension that lands on something other than a person's handsets.
+ *
+ * Returns null for the ordinary case -- 'user' -- so the caller falls through
+ * to the device dialling below and nothing about an existing line changes
+ * shape. Everything else terminates the extension's block here.
+ *
+ * A ring group, queue or menu is reached by Goto rather than by repeating its
+ * dialplan: those numbers are already rendered in this context, one of them
+ * is the definition, and generating a second copy is how the two drift.
+ */
+function assignedTarget(tenant, ext) {
+  const type = ext.assigned_type ?? 'user';
+  if (type === 'user') return null;
+
+  if (type === 'unassigned') {
+    // Deliberately not silence. A number that answers and says "not in
+    // service" is a number somebody has not finished setting up; a number
+    // that does nothing is indistinguishable from a broken switch.
+    return [
+      ` same => n,NoOp(${ext.number} is not assigned to anything yet)`,
+      ' same => n,Playback(ss-noservice)',
+    ];
+  }
+
+  if (type === 'external') {
+    if (!ext.assigned_value) {
+      return [` same => n,NoOp(WARNING ${ext.number} forwards outside but has no number set)`];
+    }
+    // Out through [outbound] like any other outside call, so it picks up the
+    // account's trunk, its caller id and its recording the same way -- an
+    // internal number that reaches a mobile is still a call the account
+    // placed.
+    return [
+      ' same => n,Set(__CALL_DIRECTION=outbound)',
+      ` same => n,Dial(PJSIP/${ext.assigned_value}@outbound,45)`,
+    ];
+  }
+
+  if (type === 'voicemail') return [didVoicemail(tenant, ext.assigned_id, ext.number)];
+  if (type === 'fax') return [didFax(tenant, ext.assigned_id, ext.number)];
+
+  const table = { ring_group: 'ring_groups', queue: 'queues', ivr: 'ivrs' }[type];
+  if (!table) return [` same => n,NoOp(WARNING ${ext.number} has an unknown assignment: ${sanitize(type)})`];
+  const row = ext.assigned_id
+    ? db
+        .prepare(`SELECT number FROM ${table} WHERE id = ? AND tenant_id = ?`)
+        .get(ext.assigned_id, tenant.id)
+    : null;
+  if (!row) {
+    return [
+      ` same => n,NoOp(WARNING ${ext.number} points at a ${type.replace('_', ' ')} that no longer exists)`,
+      ' same => n,Playback(ss-noservice)',
+    ];
+  }
+  return [` same => n,Goto(tenant-${tenant.id},${row.number},1)`];
 }
 
 /**
@@ -1703,6 +1764,16 @@ export function renderDialplan(tenantId) {
     const targets = devicesFor.all(e.id).map((d) => `PJSIP/${d.sip_username}`);
     L.push(`exten => ${e.number},1,NoOp(${e.display_name})`);
 
+    // An extension pointed at a group, a queue, a menu, a mailbox or an
+    // outside number is finished here: none of what follows -- do-not-disturb,
+    // recording, ringing handsets, falling into a mailbox -- belongs to a
+    // number that is really a signpost to somewhere else.
+    const landing = assignedTarget(tenant, e);
+    if (landing) {
+      L.push(...landing, ' same => n,Hangup()', '');
+      continue;
+    }
+
     // A fax line carries fax, not speech, and the differences are not
     // cosmetic. MixMonitor puts itself in the media path, which is enough to
     // break a T.38 negotiation -- so a recorded fax line is a fax line that
@@ -1860,12 +1931,12 @@ export function renderDialplan(tenantId) {
         d.destination_type === 'unrouted'
           ? ' same => n,Playback(ss-noservice)'
           : d.destination_type === 'fax'
-            ? didFax(tenant, d)
+            ? didFax(tenant, d.destination_id, d.e164)
             : d.destination_type === 'voicemail'
             ? // Straight to a mailbox: an out-of-hours line, or a number
               // taking messages with no handset behind it. destination_id is
               // the mailbox row, not an extension number.
-              didVoicemail(tenant, d)
+              didVoicemail(tenant, d.destination_id, d.e164)
             : ` same => n,Goto(tenant-${tenant.id},${d.destination_id},1)`,
         ' same => n,Hangup()',
         '',

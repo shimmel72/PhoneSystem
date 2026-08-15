@@ -7,6 +7,13 @@ import { sipSecret } from '../lib/slug.js';
 import { assertNumberFree } from '../lib/numbering.js';
 import { EXTENSION_MODES, settingsFor, policyFor } from '../services/recording.js';
 import { holdsNumber, isE164, normalizeE164, presentedBy } from '../services/caller-id.js';
+import { assertEndpointUser } from '../lib/endpoint-users.js';
+import {
+  ASSIGNMENT_TYPES,
+  assignmentTargets,
+  describeAssignment,
+  resolveAssignment,
+} from '../lib/assignment.js';
 
 export const router = Router();
 
@@ -23,6 +30,7 @@ router.get(
         `SELECT e.id, e.tenant_id, e.user_id, e.number, e.display_name, e.email,
                 e.kind, e.outbound_cid, e.voicemail_enabled, e.vm_to_email,
                 e.call_forward, e.dnd, e.call_recording, e.status, e.created_at,
+                e.assigned_type, e.assigned_id, e.assigned_value,
                 u.name AS user_name, u.email AS user_email, u.role AS user_role,
                 -- What actually rings when this number is dialled.
                 (SELECT count(*) FROM devices d
@@ -46,6 +54,10 @@ router.get(
         // has since lost presents something else entirely -- so the resolved
         // answer, and any warning with it, is computed once here.
         const presented = presentedBy(r, tenant);
+        // And likewise for what the line lands on: `ring_group 4` names
+        // nothing a person recognises, and a target that has since been
+        // deleted has to read as a broken line rather than a blank one.
+        const assigned = describeAssignment(r);
         return {
           ...r,
           is_mine: r.user_id === req.user.id,
@@ -54,6 +66,9 @@ router.get(
           presents_cid: presented.e164,
           cid_source: presented.source,
           cid_warning: presented.warning,
+          assigned_label: assigned.label,
+          assigned_target: assigned.target,
+          assigned_warning: assigned.warning,
         };
       }),
     });
@@ -100,7 +115,30 @@ const extensionSchema = z.object({
   tenant_id: z.coerce.number().optional(),
   // null detaches the line, making it a shared/unassigned extension
   user_id: optionalId(),
+  // What answers when this number is dialled. See lib/assignment.js.
+  assigned_type: z.enum(ASSIGNMENT_TYPES.map((a) => a.type)).optional(),
+  assigned_id: optionalId(),
+  assigned_value: z.string().optional(),
 });
+
+/**
+ * What a call on this account can land on, and what each of those is called.
+ *
+ * Served rather than assembled in the page so the picker and the validator
+ * cannot disagree about what an extension may point at.
+ */
+router.get(
+  '/assignment-targets',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    res.json({
+      data: {
+        types: ASSIGNMENT_TYPES.map(({ type, label }) => ({ type, label })),
+        targets: assignmentTargets(tenant.id),
+      },
+    });
+  }),
+);
 
 router.post(
   '/',
@@ -113,11 +151,22 @@ router.post(
     // queue or IVR that already answers on that number.
     assertNumberFree(tenant.id, body.number);
 
-    if (body.user_id) {
-      assertUserInTenant(body.user_id, tenant.id);
+    // Where the call lands. Resolved before anything is written, so a line is
+    // never created pointing at a queue that is not this company's.
+    const assigned = resolveAssignment(tenant.id, body);
+    // Only a line that rings a person carries an owner. Pointing an extension
+    // at a ring group and also naming a holder would be two answers to the
+    // same question, and the dialplan can only honour one of them.
+    const userId = assigned.assigned_type === 'user' ? (body.user_id ?? null) : null;
+
+    if (userId) {
+      // Being on the account is no longer enough: they have to be listed as
+      // an endpoint user of it, which is the one way an account -- including
+      // an administrator's -- becomes eligible for a line.
+      assertEndpointUser(userId, tenant.id);
       // How many lines a person may hold is a property of their own plan,
       // since that plan is what covers them.
-      assertLineCapacity(body.user_id);
+      assertLineCapacity(userId);
     }
 
     const create = db.transaction(() => {
@@ -125,12 +174,13 @@ router.post(
         .prepare(
           `INSERT INTO extensions (tenant_id, user_id, number, display_name, email, outbound_cid,
                                    voicemail_enabled, voicemail_pin, vm_to_email, call_forward,
-                                   dnd, call_recording, status)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                                   dnd, call_recording, status,
+                                   assigned_type, assigned_id, assigned_value)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         )
         .run(
           tenant.id,
-          body.user_id ?? null,
+          userId,
           body.number,
           body.display_name,
           body.email ?? '',
@@ -142,22 +192,32 @@ router.post(
           body.dnd ? 1 : 0,
           body.call_recording ?? 'off',
           body.status ?? 'active',
+          assigned.assigned_type,
+          assigned.assigned_id,
+          assigned.assigned_value,
         ).lastInsertRowid;
 
-      // A line with no device rings nowhere, so a new extension comes with
-      // one. More can be added on the Devices tab; this is the desk phone.
-      db.prepare(
-        `INSERT INTO devices (tenant_id, user_id, extension_id, label, kind, sip_username,
-                              sip_password, status)
-         VALUES (?,?,?,?, 'desk_phone', ?, ?, 'active')`,
-      ).run(
-        tenant.id,
-        body.user_id ?? null,
-        id,
-        `${body.display_name} desk phone`,
-        `${tenant.slug}-${body.number}`,
-        sipSecret(),
-      );
+      // A line that rings handsets with no device rings nowhere, so a new
+      // extension comes with one. More can be added on the Devices tab; this
+      // is the desk phone.
+      //
+      // A line that lands somewhere else does not get one: a number that
+      // opens the menu has no handset, and creating a registerable SIP
+      // credential for it would be a live account nobody is watching.
+      if (assigned.assigned_type === 'user') {
+        db.prepare(
+          `INSERT INTO devices (tenant_id, user_id, extension_id, label, kind, sip_username,
+                                sip_password, status)
+           VALUES (?,?,?,?, 'desk_phone', ?, ?, 'active')`,
+        ).run(
+          tenant.id,
+          userId,
+          id,
+          `${body.display_name} desk phone`,
+          `${tenant.slug}-${body.number}`,
+          sipSecret(),
+        );
+      }
       return id;
     });
 
@@ -167,7 +227,7 @@ router.post(
       entity: 'extension',
       entityId: id,
       tenantId: tenant.id,
-      detail: { number: body.number, name: body.display_name },
+      detail: { number: body.number, name: body.display_name, ...assigned },
     });
     res.status(201).json({ data: db.prepare('SELECT * FROM extensions WHERE id=?').get(id) });
   }),
@@ -181,18 +241,38 @@ router.patch(
     assertOwnsExtension(req, ext);
     const body = parse(extensionSchema.partial(), req.body);
 
-    // Reassigning a line is an administrative act, never self-service. The
-    // edit form echoes the whole row back, so only a real change counts --
-    // resending the current owner unchanged must not be refused.
-    const reassigning =
-      body.user_id !== undefined && (body.user_id ?? null) !== (ext.user_id ?? null);
+    // What the line lands on. Only recomputed when the request actually
+    // mentions it: the edit form echoes the whole row back, and a self-service
+    // change to do-not-disturb must not have to restate where calls go.
+    const retargeting =
+      body.assigned_type !== undefined ||
+      body.assigned_id !== undefined ||
+      body.assigned_value !== undefined;
+    const assigned = retargeting ? resolveAssignment(ext.tenant_id, body, ext) : null;
+    if (retargeting) requireCustomerAdmin(req);
+
+    // Where this ends up, once both halves of the request are known. A line
+    // pointed at anything other than a person cannot also have a holder.
+    const finalType = assigned ? assigned.assigned_type : (ext.assigned_type ?? 'user');
+    const wantsUser = body.user_id !== undefined ? (body.user_id ?? null) : (ext.user_id ?? null);
+    const nextUser = finalType === 'user' ? wantsUser : null;
+
+    // Reassigning a line is an administrative act, never self-service. Only a
+    // real change counts -- resending the current owner unchanged must not be
+    // refused.
+    const reassigning = nextUser !== (ext.user_id ?? null);
     if (reassigning) {
       requireCustomerAdmin(req);
-      if (body.user_id !== null) {
-        assertUserInTenant(body.user_id, ext.tenant_id);
-        assertLineCapacity(body.user_id);
+      if (nextUser !== null) {
+        assertEndpointUser(nextUser, ext.tenant_id);
+        assertLineCapacity(nextUser);
       }
     }
+    // Written back onto the body so the SET clause below carries the resolved
+    // value rather than what was asked for -- retargeting a line away from a
+    // person clears its holder even when the request said nothing about one.
+    if (body.user_id !== undefined || retargeting) body.user_id = nextUser;
+    if (assigned) Object.assign(body, assigned);
 
     // Which number this line presents when it calls out. Only ever one the
     // account holds -- presenting somebody else's number is unlawful
@@ -227,7 +307,7 @@ router.patch(
         : [
             'display_name', 'email', 'outbound_cid', 'voicemail_enabled',
             'voicemail_pin', 'vm_to_email', 'call_forward', 'dnd', 'call_recording',
-            'status', 'user_id',
+            'status', 'user_id', 'assigned_type', 'assigned_id', 'assigned_value',
           ];
 
     const sets = [];
@@ -293,15 +373,6 @@ export function assertOwnsExtension(req, ext) {
   if (req.user.role !== 'customer_user') return ext;
   if (ext.user_id === req.user.id) return ext;
   throw new HttpError(403, 'That extension belongs to someone else');
-}
-
-/** An extension may only be assigned to a login on the same account. */
-function assertUserInTenant(userId, tenantId) {
-  const user = db.prepare('SELECT id, tenant_id, role FROM users WHERE id = ?').get(Number(userId));
-  if (!user || user.tenant_id !== tenantId) {
-    throw new HttpError(422, 'That user is not on this account');
-  }
-  return user;
 }
 
 /**

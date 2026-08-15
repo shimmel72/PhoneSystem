@@ -199,6 +199,24 @@ One person may have several devices, and they all ring together on their
 line. Either may also be unheld: a device with no user is a shared handset
 (lobby, conference room), and a line with no user is a shared line.
 
+**An extension can land on anything a call can reach**, not only on a person:
+a ring group, a queue, an IVR menu, a mailbox, a fax line, or a number
+somewhere else. `assigned_type` says which, and the tenant's dialplan reaches
+the first three by `Goto` to the number they already have — one definition,
+not a second copy of it. A line pointed at something other than a person has
+no holder and no SIP credential, because a number that opens a menu has no
+handset to give one to.
+
+**One account, listed under a company.** A person may only be given a line at
+a company they are an *endpoint user* of — a row in `endpoint_users` pairing
+their login with that tenant. A plain customer login gets one when it is
+created, since holding a phone is what a phone account is for. An
+administrator who needs a desk phone does **not** get a second account: their
+existing login is added to that company's list, and the listing is what makes
+them assignable. Remove it and they are an administrator again with no lines;
+the login is untouched either way. This is also how a reseller's own staff put
+themselves on a customer's switch.
+
 **The SIP credential belongs to the device**, not to the extension. That is
 what makes revoking a lost laptop a one-device job instead of changing the
 password on someone's line and re-provisioning the handset on their desk as

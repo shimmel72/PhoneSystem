@@ -37,7 +37,34 @@ type Extension = {
   presents_cid: string;
   cid_source: 'extension' | 'account' | 'none';
   cid_warning: string | null;
+  // What answers when this number is dialled. 'user' rings the handsets
+  // registered on the line; everything else is a signpost somewhere.
+  assigned_type: AssignmentType;
+  assigned_id: number | null;
+  assigned_value: string;
+  // Resolved by the API: the name of the thing it points at, and a warning
+  // when it points at something that has since been deleted.
+  assigned_label: string;
+  assigned_target: string | null;
+  assigned_warning: string | null;
   status: string;
+};
+
+type AssignmentType =
+  | 'user'
+  | 'ring_group'
+  | 'queue'
+  | 'ivr'
+  | 'voicemail'
+  | 'fax'
+  | 'external'
+  | 'unassigned';
+
+type TargetOption = { id: number; name: string; hint?: string };
+
+type Assignable = {
+  types: { type: AssignmentType; label: string }[];
+  targets: Partial<Record<AssignmentType, TargetOption[]>>;
 };
 
 const BLANK = {
@@ -52,6 +79,11 @@ const BLANK = {
   // Blank means "follow the account default", which is a real choice and
   // what a new line should start on.
   outbound_cid: '',
+  // A new extension is a person's line until somebody says otherwise, which
+  // is what it always was before it could be anything else.
+  assigned_type: 'user' as AssignmentType,
+  assigned_id: null as number | null,
+  assigned_value: '',
 };
 
 export function Extensions() {
@@ -101,8 +133,29 @@ export function Extensions() {
     {
       key: 'owner',
       header: 'Assigned to',
-      render: (e) =>
-        e.user_id ? (
+      // A line can land on a person, on a group, a queue, a menu, a mailbox,
+      // a fax line or a number somewhere else. The person is still the common
+      // case and still reads as a person; the rest say what they are and what
+      // they point at, because "ring group" alone does not tell anyone which.
+      render: (e) => {
+        if (e.assigned_warning) {
+          return (
+            <span title={e.assigned_warning}>
+              <Badge tone="warning">{e.assigned_label} — missing</Badge>
+            </span>
+          );
+        }
+        if (e.assigned_type !== 'user') {
+          return (
+            <div>
+              <p className="text-slate-800 dark:text-neutral-200">
+                {e.assigned_target ?? e.assigned_label}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-neutral-400">{e.assigned_label}</p>
+            </div>
+          );
+        }
+        return e.user_id ? (
           <div>
             <p className="text-slate-800 dark:text-neutral-200">
               {e.user_name}
@@ -112,7 +165,8 @@ export function Extensions() {
           </div>
         ) : (
           <Badge tone="info">shared line</Badge>
-        ),
+        );
+      },
     },
     {
       key: 'features',
@@ -295,12 +349,25 @@ function ExtensionForm({
   const set = (patchObj: any) => setForm((f: any) => ({ ...f, ...patchObj }));
   const selfServiceOnly = user?.role === 'customer_user';
 
-  // Candidates to hold this line: the logins on this account.
+  // Candidates to hold this line: the accounts listed as endpoint users of
+  // this company. Not every login -- being on the account is not the same as
+  // being somebody who may be given a phone, and an administrator becomes one
+  // by being added on the Endpoint users screen.
   const { data: people = [] } = useQuery({
-    queryKey: ['users', params],
-    queryFn: () => api<any[]>(`/users${qs(params ?? {})}`),
+    queryKey: ['endpoint-users', params],
+    queryFn: () => api<any[]>(`/endpoint-users${qs(params ?? {})}`),
     enabled: !selfServiceOnly,
   });
+
+  // What a call on this account can land on, and what each is called. Served
+  // by the API so this picker cannot offer something the validator refuses.
+  const { data: assignable } = useQuery({
+    queryKey: ['assignment-targets', params],
+    queryFn: () => api<Assignable>(`/extensions/assignment-targets${qs(params ?? {})}`),
+    enabled: !selfServiceOnly,
+  });
+
+  const landsOnPerson = (form.assigned_type ?? 'user') === 'user';
 
   const action = useAction({
     request: submit,
@@ -343,25 +410,24 @@ function ExtensionForm({
             <Field label="Email" hint="Voicemail-to-email is delivered here">
               <Input type="email" value={form.email ?? ''} onChange={(e) => set({ email: e.target.value })} />
             </Field>
-            <Field
-              label="Assigned to"
-              hint="Leave unassigned for a shared line — a lobby or conference phone"
-            >
-              <Select
-                value={form.user_id ?? ''}
-                onChange={(e) => set({ user_id: e.target.value ? Number(e.target.value) : null })}
-              >
-                <option value="">Unassigned (shared line)</option>
-                {people.map((p: any) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} — {p.email}
-                  </option>
-                ))}
-              </Select>
-            </Field>
           </div>
         )}
 
+        {!selfServiceOnly && (
+          <div className="space-y-4 border-t border-slate-200 pt-4 dark:border-neutral-800">
+            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-neutral-400">
+              Where calls land
+            </p>
+            <AssignmentField form={form} set={set} assignable={assignable} people={people} />
+          </div>
+        )}
+
+        {/* Do-not-disturb, voicemail, forwarding and caller ID are all things
+            a *person's* line does. A number that opens a menu or rings a
+            queue answers none of those questions, and the switch ignores them
+            for it -- so the section is not shown rather than shown and
+            quietly disregarded. */}
+        {landsOnPerson && (
         <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-neutral-800">
           <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-neutral-400">
             Call handling
@@ -379,9 +445,14 @@ function ExtensionForm({
               only present a number the account actually holds. */}
           <CallerIdField form={form} set={set} params={params} />
         </div>
+        )}
 
-        {!selfServiceOnly && (
+        {/* Both fields in here are conditional, so the section itself has to
+            be -- otherwise a new ring-group line ends on a rule with nothing
+            under it. */}
+        {!selfServiceOnly && (landsOnPerson || editing) && (
           <div className="grid gap-4 border-t border-slate-200 pt-4 sm:grid-cols-2 dark:border-neutral-800">
+            {landsOnPerson && (
             <Field
               label="Call recording"
               hint={
@@ -400,6 +471,7 @@ function ExtensionForm({
                 <option value="all">All calls</option>
               </Select>
             </Field>
+            )}
             {editing && (
               <Field label="Status">
                 <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>
@@ -412,6 +484,120 @@ function ExtensionForm({
         )}
       </div>
     </Modal>
+  );
+}
+
+/**
+ * What answers when this extension is dialled.
+ *
+ * An extension is a number in the company's dialplan, and a number can land
+ * on anything a call can reach. Before this the only answer was "a person",
+ * so a company wanting 100 to reach the front desk group had no way to say
+ * so -- they routed an outside number at it and had no internal number at all.
+ *
+ * The type comes first and decides what the second control is, because the
+ * two questions are genuinely nested: "who" only makes sense once the answer
+ * is a person. Changing the type clears the previous target rather than
+ * carrying it across -- a ring group id is not a queue id, and leaving it
+ * behind is how a form submits a target that belongs to the wrong table.
+ */
+function AssignmentField({
+  form, set, assignable, people,
+}: {
+  form: any;
+  set: (p: any) => void;
+  assignable?: Assignable;
+  people: any[];
+}) {
+  const type: AssignmentType = form.assigned_type ?? 'user';
+  const types = assignable?.types ?? [{ type: 'user' as AssignmentType, label: 'A person' }];
+  const options = assignable?.targets?.[type] ?? [];
+  const label = types.find((t) => t.type === type)?.label ?? type;
+
+  // The target no longer on the list: the group or queue it named has been
+  // deleted since. Saying so beats a picker that silently reads as "choose
+  // one" on a line that is already pointing somewhere.
+  const orphaned =
+    form.assigned_id && options.length && !options.some((o) => o.id === Number(form.assigned_id));
+
+  return (
+    <div className="grid gap-4 sm:grid-cols-2">
+      <Field label="This extension rings" hint="Anything on this account a call can land on">
+        <Select
+          value={type}
+          onChange={(e) =>
+            set({
+              assigned_type: e.target.value,
+              assigned_id: null,
+              assigned_value: '',
+              // A line that is no longer a person's is nobody's.
+              ...(e.target.value === 'user' ? {} : { user_id: null }),
+            })
+          }
+        >
+          {types.map((t) => (
+            <option key={t.type} value={t.type}>
+              {t.label}
+            </option>
+          ))}
+        </Select>
+      </Field>
+
+      {type === 'user' && (
+        <Field
+          label="Who"
+          hint="Only endpoint users of this company can hold a line. Add one under People > Endpoint users."
+        >
+          <Select
+            value={form.user_id ?? ''}
+            onChange={(e) => set({ user_id: e.target.value ? Number(e.target.value) : null })}
+          >
+            <option value="">Unassigned (shared line)</option>
+            {people.map((p: any) => (
+              <option key={p.user_id ?? p.id} value={p.user_id ?? p.id}>
+                {p.display_name ?? p.name} — {p.email}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      )}
+
+      {type === 'external' && (
+        <Field
+          label="Outside number"
+          hint="Dialled out over this account's trunk, like any other outside call"
+        >
+          <Input
+            value={form.assigned_value ?? ''}
+            onChange={(e) => set({ assigned_value: e.target.value })}
+            placeholder="+12125550100"
+          />
+        </Field>
+      )}
+
+      {type !== 'user' && type !== 'external' && type !== 'unassigned' && (
+        <Field
+          label={label}
+          hint={options.length ? undefined : `This account has no ${label.toLowerCase()} to point at yet`}
+        >
+          <Select
+            value={form.assigned_id ?? ''}
+            onChange={(e) => set({ assigned_id: e.target.value ? Number(e.target.value) : null })}
+          >
+            <option value="">Choose one</option>
+            {orphaned && (
+              <option value={form.assigned_id}>The one this line used to ring — now deleted</option>
+            )}
+            {options.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.name}
+                {o.hint ? ` (${o.hint})` : ''}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      )}
+    </div>
   );
 }
 

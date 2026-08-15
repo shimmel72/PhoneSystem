@@ -126,6 +126,42 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE INDEX IF NOT EXISTS idx_users_tenant   ON users(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_users_reseller ON users(reseller_id);
 
+-- ----------------------------------------------------------- endpoint users
+-- An account, listed under a company as somebody who may hold a line there.
+--
+-- This is the *only* way an account becomes eligible for an extension. It
+-- exists because an administrator who needs a phone should not have to hold a
+-- second account to get one: their one login is added here, under the company
+-- whose phone system they are on, and from that moment a line can be assigned
+-- to them. Take the row away and they are an administrator again, with no
+-- lines -- the login itself is untouched either way.
+--
+-- Deliberately not a column on users: a reseller's administrator is not *in*
+-- a customer account, they administer several. Membership is the relationship
+-- between an account and a company, so it is a row of its own rather than a
+-- field that could only ever name one.
+--
+-- A plain customer login is added here automatically when it is created --
+-- that is what a phone account is for -- so for an ordinary user nothing
+-- about this is visible.
+--
+-- The seat is unchanged by any of it: the subscription still lives on
+-- users.plan_id and billing still counts logins. This says who may be given a
+-- number, not who is paid for.
+CREATE TABLE IF NOT EXISTS endpoint_users (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id)   ON DELETE CASCADE,
+  -- What to call them on this company's phone system, when that differs from
+  -- the name on the login. Blank means "use the account's name".
+  display_name TEXT  NOT NULL DEFAULT '',
+  status     TEXT    NOT NULL DEFAULT 'active',   -- active | disabled
+  created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_endpoint_users_tenant ON endpoint_users(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_endpoint_users_user   ON endpoint_users(user_id);
+
 -- --------------------------------------------------------------- extensions
 CREATE TABLE IF NOT EXISTS extensions (
   id                 INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -133,7 +169,39 @@ CREATE TABLE IF NOT EXISTS extensions (
   -- Who this line belongs to. NULL = a shared line (lobby, conference room)
   -- that no single person owns. One user may hold several extensions -- a
   -- desk phone and a softphone are two lines, one person.
+  --
+  -- Only meaningful when assigned_type = 'user'; see below. A person may only
+  -- be named here if they are an endpoint user of this tenant.
   user_id            INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  -- What answers when this number is dialled.
+  --
+  -- An extension is a number in the tenant's dialplan, and a number can land
+  -- on anything the switch can reach -- not only on a person's handsets. A
+  -- company that wants 100 to reach the front desk group, 200 to open the
+  -- menu and 300 to drop straight into the shared mailbox is describing three
+  -- extensions, and before this the only one of them that could exist was a
+  -- person with phones.
+  --
+  --   user       the devices registered on this extension ring (the default,
+  --              and what every line was before this column existed)
+  --   ring_group assigned_id -> ring_groups.id
+  --   queue      assigned_id -> queues.id
+  --   ivr        assigned_id -> ivrs.id
+  --   voicemail  assigned_id -> voicemail_boxes.id -- straight to the mailbox
+  --   fax        assigned_id -> fax_lines.id
+  --   external   assigned_value holds an E.164 number the call goes out to
+  --   unassigned nothing answers yet, and the dialplan says so out loud
+  --
+  -- 'user' with a NULL user_id is still a shared line: the phones ring, no
+  -- one person owns them. 'unassigned' is the different thing -- there is
+  -- nowhere for the call to go at all.
+  assigned_type      TEXT    NOT NULL DEFAULT 'user',
+  assigned_id        INTEGER,
+  -- Only used by 'external'. Kept out of assigned_id because it is a dialled
+  -- number rather than a row, and putting a phone number in a column that
+  -- every other type reads as a foreign key is how a call ends up dialling a
+  -- primary key.
+  assigned_value     TEXT    NOT NULL DEFAULT '',
   number             TEXT    NOT NULL,
   display_name       TEXT    NOT NULL,
   -- What this line is for, which is not something the system can infer.

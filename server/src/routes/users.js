@@ -6,6 +6,7 @@ import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { assertPlanUsable } from '../lib/plans.js';
 import { can } from '../middleware/auth.js';
+import { ensureEndpointUser } from '../lib/endpoint-users.js';
 
 export const router = Router();
 
@@ -174,6 +175,15 @@ router.post(
         body.role === 'customer_user' ? 'phone' : 'portal',
       );
 
+    // A phone account is somebody who will hold a handset, so it is listed on
+    // its company's phone system from the moment it exists. Anybody else is
+    // added deliberately, on the Endpoint users screen -- an administrator
+    // gets a line because somebody decided they should have one, not because
+    // creating their login implied it.
+    if (tenant_id && body.role === 'customer_user') {
+      ensureEndpointUser(info.lastInsertRowid, tenant_id);
+    }
+
     audit(req, {
       action: 'user.created',
       entity: 'user',
@@ -240,6 +250,15 @@ router.patch(
     if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
     params.push(target.id);
     db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+
+    // Becoming a phone account lists them on their company's phone system.
+    // The reverse is deliberately not true: promoting somebody to an
+    // administrator must not take their desk phone away, and their membership
+    // is exactly what lets them keep it. Removing it is its own act, on its
+    // own screen.
+    if (body.role === 'customer_user' && target.tenant_id) {
+      ensureEndpointUser(target.id, target.tenant_id);
+    }
 
     audit(req, { action: 'user.updated', entity: 'user', entityId: target.id, detail: body });
     res.json({
