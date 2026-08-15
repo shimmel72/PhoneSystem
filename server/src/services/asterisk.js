@@ -148,7 +148,7 @@ class MockDriver {
   }
 
   async reload() {
-    return { success: true, message: 'pjsip reload issued (simulated)' };
+    return { success: true, message: 'module reload res_pjsip.so issued (simulated)' };
   }
 
   /** Churns simulated channels: age the live ones, start a few new ones. */
@@ -323,7 +323,9 @@ function randomPhone() {
 
 // ------------------------------------------------------------------- AMI ---
 
-class AmiDriver {
+// Exported for tests: reload() reads Asterisk's prose to decide whether the
+// command was accepted, and that decision is worth pinning.
+export class AmiDriver {
   constructor(config) {
     this.name = 'ami';
     this.client = new AmiClient(config);
@@ -954,8 +956,20 @@ class AmiDriver {
   }
 
   async reload() {
-    const res = await this.client.action({ Action: 'Command', Command: 'pjsip reload' });
-    return { success: true, message: res.Output || res.Message || 'reload issued' };
+    const res = await this.client.action({ Action: 'Command', Command: 'module reload res_pjsip.so' });
+    const output = String(res.Output || res.Message || '').trim();
+    // `success: true` used to be unconditional, which made this button always
+    // report that it had worked. It had not: the command was spelled `pjsip
+    // reload`, which Asterisk does not have, so the answer was "No such
+    // command" and the portal said "reload issued" on top of it.
+    //
+    // Asterisk answers a CLI command with prose, not a status, so the text is
+    // the only thing there is to read.
+    const failed = /No such command|Command .* not found|Unable to/i.test(output);
+    return {
+      success: !failed,
+      message: output || 'reload issued',
+    };
   }
 }
 

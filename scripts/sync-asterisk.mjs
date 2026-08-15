@@ -163,7 +163,7 @@ for (const dir of [PJSIP_D, EXTEN_D]) {
  * for a change that touched one account's dialplan.
  */
 const reloads = [];
-if (changed.pjsip) reloads.push('pjsip reload');
+if (changed.pjsip) reloads.push('module reload res_pjsip.so');
 if (changed.dialplan) reloads.push('dialplan reload');
 if (changed.features) reloads.push('module reload features');
 
@@ -176,7 +176,20 @@ if (!wrote && !removed) {
   log('');
   for (const cmd of reloads) {
     try {
-      execFileSync('asterisk', ['-rx', cmd], { stdio: 'pipe', timeout: 15_000 });
+      const out = execFileSync('asterisk', ['-rx', cmd], {
+        stdio: 'pipe',
+        timeout: 15_000,
+        encoding: 'utf8',
+      });
+      // `asterisk -rx` exits 0 whatever it thinks of the command, including
+      // for one that does not exist -- so the exit status is not the answer
+      // and the output has to be read. This was hiding a real failure: the
+      // SIP reload was spelled `pjsip reload`, which is not an Asterisk
+      // command, so every device change wrote a correct file and left the
+      // switch running the old endpoints until somebody restarted it.
+      if (/No such command|Command .* not found/i.test(out)) {
+        throw new Error(out.trim().split('\n')[0]);
+      }
       log(`  reloaded     ${cmd}`);
     } catch (err) {
       // Loud and non-zero. A sync that wrote new configuration and failed to

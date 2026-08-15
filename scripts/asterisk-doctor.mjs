@@ -362,7 +362,7 @@ if (driverKind() !== 'ami') {
   if (unknown.length) {
     bad('Endpoints loaded', `${unknown.length} of ${devices.length} provisioned device(s) are unknown to the switch, ` +
       'so those phones cannot register',
-      'sudo systemctl start phonesystem-sync   (then: sudo asterisk -rx "pjsip reload")');
+      'sudo systemctl start phonesystem-sync   (then: sudo asterisk -rx "module reload res_pjsip.so")');
     if (verbose) for (const d of unknown.slice(0, 20)) console.log(`      unknown: ${d.sip_username}`);
   } else if (devices.length) {
     ok('Endpoints loaded', `all ${devices.length} device(s) known to the switch`);

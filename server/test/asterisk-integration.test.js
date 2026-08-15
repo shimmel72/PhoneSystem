@@ -164,6 +164,41 @@ describe('what the portal generates for the switch', () => {
   });
 });
 
+describe('telling the switch to re-read its config', () => {
+  // `pjsip reload` is not an Asterisk command -- it does not exist in 20 or
+  // 22 -- and it was what both the sync script and the portal's Reload button
+  // sent. Asterisk answered "No such command", `asterisk -rx` exited 0 and
+  // the AMI driver returned success unconditionally, so every device change
+  // wrote a correct file and left the switch running the old endpoints until
+  // somebody restarted it. Nothing anywhere said so.
+  const RELOAD = 'module reload res_pjsip.so';
+
+  test('the SIP reload names a command Asterisk actually has', () => {
+    for (const f of ['../../scripts/sync-asterisk.mjs', '../src/services/asterisk.js']) {
+      const src = fs.readFileSync(path.join(import.meta.dirname, f), 'utf8');
+      assert.match(src, new RegExp(RELOAD.replace(/\./g, '\\.')), `${f} does not issue ${RELOAD}`);
+      assert.doesNotMatch(src, /'pjsip reload'|"pjsip reload"/, `${f} still issues the command that does not exist`);
+    }
+  });
+
+  test('a reload that Asterisk refused is not reported as success', async () => {
+    // Asterisk answers a CLI command with prose rather than a status, so the
+    // text is the only thing there is to read. Returning success without
+    // reading it is what let the above go unnoticed.
+    const { AmiDriver } = await import('../src/services/asterisk.js');
+    const driver = Object.create(AmiDriver.prototype);
+
+    driver.client = { action: async () => ({ Output: "No such command 'pjsip reload'" }) };
+    const refused = await driver.reload();
+    assert.equal(refused.success, false);
+    assert.match(refused.message, /No such command/);
+
+    driver.client = { action: async () => ({ Output: "Module 'res_pjsip.so' reloaded successfully." }) };
+    const done = await driver.reload();
+    assert.equal(done.success, true);
+  });
+});
+
 describe('reading the switch', () => {
   test('a repeated AMI key accumulates instead of overwriting', () => {
     // A Command response is one `Output:` line per line of CLI output.

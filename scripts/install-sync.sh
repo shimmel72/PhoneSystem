@@ -74,6 +74,50 @@ ASTERISK_ETC="${ASTERISK_ETC:-/etc/asterisk}"
 say "asterisk:  $ASTERISK_ETC"
 say ""
 
+# ---- the include lines
+#
+# The sync never writes extensions.conf or pjsip.conf. Those are yours, and
+# overwriting them would throw away your trunk, your [outbound] context and
+# anything else you have there. It writes extensions.d/ and pjsip.d/ instead,
+# and each needs one #include line to be read at all.
+#
+# Without them everything works and nothing happens: the timer runs, the files
+# are written, the portal shows the change, `ls` shows a fresh timestamp -- and
+# Asterisk has never heard of any of it, because nothing told it to look in
+# that directory. It is the quietest failure in the whole deployment, and the
+# symptom is "I'm not seeing any changes to extensions.conf", which is correct
+# and expected and not the thing to look at.
+ADDED_INCLUDE=0
+ensure_include() {
+  main="$ASTERISK_ETC/$1"
+  dir="$2"
+  if [ ! -f "$main" ]; then
+    say "  ! $1 does not exist -- skipping. Asterisk will not read $dir/ until it does."
+    return
+  fi
+  # Matches "#include dir/*.conf" with or without quotes, commented lines
+  # excluded -- a `;#include` is a line somebody turned off deliberately.
+  if grep -qE '^[[:space:]]*#include[[:space:]]+"?'"$dir"'/' "$main"; then
+    say "  ok $1 already includes $dir/"
+    return
+  fi
+  cp -n "$main" "$main.before-phonesystem" 2>/dev/null || true
+  {
+    printf '\n; ---- PhoneSystem portal ----------------------------------------\n'
+    printf '; Generated per-account configuration. Written by\n'
+    printf '; scripts/sync-asterisk.mjs; do not edit those files by hand.\n'
+    printf '#include "%s/*.conf"\n' "$dir"
+  } >> "$main"
+  ADDED_INCLUDE=1
+  say "  + added #include \"$dir/*.conf\" to $1 (backup: $1.before-phonesystem)"
+}
+
+say "Making sure Asterisk reads the generated files:"
+ensure_include extensions.conf extensions.d
+ensure_include pjsip.conf pjsip.d
+command -v restorecon >/dev/null 2>&1 && restorecon -F "$ASTERISK_ETC/extensions.conf" "$ASTERISK_ETC/pjsip.conf" 2>/dev/null || true
+say ""
+
 # ---- the unit
 #
 # Written here rather than copied, so the paths above are baked in. Hardening
@@ -152,6 +196,31 @@ say "Running the first sync..."
 say ""
 if systemctl start phonesystem-sync.service; then
   journalctl -u phonesystem-sync -n 40 --no-pager -o cat | sed 's/^/  /'
+
+  # Adding an #include changes extensions.conf and pjsip.conf themselves, and
+  # the sync only reloads what *it* wrote -- so without this the generated
+  # files sit there correct and unread until the next restart.
+  if [ "$ADDED_INCLUDE" = "1" ] && command -v asterisk >/dev/null 2>&1; then
+    say ""
+    say "Reloading, because the include lines are new:"
+    asterisk -rx "dialplan reload" 2>&1 | sed 's/^/  /' || true
+    asterisk -rx "module reload res_pjsip.so"    2>&1 | sed 's/^/  /' || true
+  fi
+
+  # Did any of it actually land? The whole point of this script is that
+  # "installed" and "working" are different claims, and only the switch can
+  # settle the second one.
+  if command -v asterisk >/dev/null 2>&1; then
+    contexts=$(asterisk -rx "dialplan show" 2>/dev/null | grep -c "Context 'tenant-" || true)
+    say ""
+    if [ "${contexts:-0}" -gt 0 ]; then
+      say "The switch has $contexts account context(s) loaded."
+    else
+      say "WARNING: the switch has no tenant- contexts loaded. The files are written but"
+      say "Asterisk is not reading them. Check: sudo asterisk -rx \"dialplan show\" | head"
+    fi
+  fi
+
   say ""
   say "Installed. The switch is now kept in step every minute."
   say "  watch it:   journalctl -u phonesystem-sync -f"

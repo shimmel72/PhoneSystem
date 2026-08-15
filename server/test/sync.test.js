@@ -102,7 +102,7 @@ describe('pushing configuration to Asterisk', () => {
 
   test('a second run with nothing changed does nothing at all', () => {
     // The generated files carry a timestamp. Comparing them naively means a
-    // rewrite and a `pjsip reload` every single run, forever.
+    // rewrite and a `module reload res_pjsip.so` every single run, forever.
     const out = sync();
     assert.match(out, /no changes/);
     assert.doesNotMatch(out, /wrote /);
@@ -125,7 +125,7 @@ describe('pushing configuration to Asterisk', () => {
     assert.match(out, /not reloading: dialplan reload/);
     // An extension with no device changes no endpoint, so churning the SIP
     // stack for it would drop registrations for nothing.
-    assert.doesNotMatch(out, /pjsip reload/);
+    assert.doesNotMatch(out, /module reload res_pjsip.so/);
     assert.doesNotMatch(out, /pjsip\.d/);
   });
 

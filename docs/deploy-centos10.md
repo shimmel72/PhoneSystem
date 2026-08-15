@@ -500,7 +500,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 curl -s -H "Authorization: Bearer $TOKEN" \
   "https://portal.example.com/api/system/config/from-pstn"           | sudo tee /etc/asterisk/extensions.d/from-pstn.conf
 
-sudo asterisk -rx "pjsip reload"
+sudo asterisk -rx "module reload res_pjsip.so"
 sudo asterisk -rx "dialplan reload"
 sudo asterisk -rx "module reload features"
 ```

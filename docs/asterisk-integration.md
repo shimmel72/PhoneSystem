@@ -68,7 +68,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 curl -H "Authorization: Bearer $TOKEN" \
   "localhost:4000/api/system/config/dialplan?tenantId=1" > /etc/asterisk/extensions.d/acme.conf
 
-asterisk -rx "pjsip reload"
+asterisk -rx "module reload res_pjsip.so"
 ```
 
 The same output is visible in the portal under **Settings → Generated Asterisk
@@ -114,7 +114,7 @@ AMI line protocol — no dependency — with auto-reconnect. The driver
 | Registrations | `PJSIPShowContacts`, `PJSIPShowEndpoints`, `ContactStatus` |
 | Click-to-call | `Originate` |
 | Hang up a channel | `Hangup` |
-| Reload config | `Command: pjsip reload` |
+| Reload config | `Command: module reload res_pjsip.so` |
 | CDR capture | `Cdr` event → rated and stored |
 
 **Events only describe changes.** A switch that has been up for a week has
