@@ -181,3 +181,133 @@ export function trunkProvider() {
 export function __setTrunkProvider(next) {
   driver = next;
 }
+
+/**
+ * The driver that can speak for a named carrier, or null.
+ *
+ * Null means "this is managed by hand" -- a legitimate way to run a carrier,
+ * and inventing a connection at the wrong one is not a recoverable mistake.
+ *
+ * The simulated carrier counts as one this can talk to. It has to: it is the
+ * default on a fresh install, and treating it as unknown left every customer
+ * created on a default install with a trunk row carrying no credentials --
+ * nothing to register with, nothing to authenticate an inbound call against.
+ */
+async function providerFor(name) {
+  const want = (name ?? '').trim().toLowerCase();
+  if (want !== 'telnyx' && want !== 'simulated') return null;
+
+  const loaded = await loadTrunkProvider();
+  // A stub has no name and is whatever the test asked for. Otherwise the
+  // configured driver is only used when it is the carrier being asked for --
+  // a portal configured for Telnyx must not answer a request for a simulated
+  // trunk with a real connection, or the other way round.
+  if (!loaded?.name || loaded.name === want) return loaded;
+  return want === 'simulated' ? new SimulatedTrunks() : null;
+}
+
+/**
+ * The trunk a customer account carries its calls on.
+ *
+ * One trunk per customer, created with the account rather than afterwards.
+ * Before this a reseller could open an account, provision extensions, assign
+ * numbers and hand it over, and the account had no carrier at all -- the
+ * portal had a complete-looking customer whose calls could not leave the
+ * building. The trunk was a separate, platform-only screen that nobody
+ * creating a customer had reason to visit.
+ *
+ * Per customer rather than shared, for two reasons that both matter:
+ *
+ *   - an inbound call arriving on this trunk can only belong to this account,
+ *     so the switch can land it straight in that tenant's context. A shared
+ *     trunk has to work out whose call it is from the number dialled, and a
+ *     number missing from the map reaches the wrong account or none.
+ *   - a customer who leaves takes their connection with them. Disabling one
+ *     account cannot interrupt another's calls.
+ *
+ * Idempotent. Called again for an account that already has one, it returns
+ * what is there rather than creating a second.
+ */
+export async function ensureTenantTrunk({ db, tenant, provider = 'telnyx' }) {
+  const existing = db
+    .prepare(`SELECT * FROM trunks WHERE owner_type='tenant' AND owner_id=?`)
+    .get(tenant.id);
+  if (existing) return { trunk: existing, state: 'existing', warning: null };
+
+  // Named so somebody reading the carrier console can tell which customer it
+  // belongs to without opening the portal. The slug is unique per platform
+  // already, which is what stops two customers of the same name colliding.
+  const name = `${tenant.name} (${tenant.slug})`;
+  const host = process.env.TRUNK_HOST || 'sip.telnyx.com';
+
+  let carrier = { state: 'not_attempted', warning: null };
+  const driver = await providerFor(provider);
+  if (!driver) {
+    carrier.warning =
+      `This platform is configured for "${provider}", which the portal cannot provision. ` +
+      'Create the connection at the carrier by hand and enter its credentials on the trunk, ' +
+      'or the account will have no way to place or receive an outside call.';
+  } else {
+    try {
+      const found = await driver.findByName(name);
+      carrier = found
+        ? {
+            state: 'adopted',
+            id: found.id,
+            username: found.username,
+            password: null,
+            warning:
+              `A connection named "${name}" already existed at the carrier and was used. ` +
+              'Its password cannot be read back -- set it on the trunk by hand.',
+          }
+        : await driver.create({ name }).then((made) => ({
+            state: made.simulated ? 'simulated' : 'created',
+            id: made.id,
+            username: made.username,
+            password: made.password,
+            warning: made.simulated
+              ? 'This is a simulated carrier connection. It exercises the portal end to end ' +
+                'and will not carry a call.'
+              : made.outbound_profile
+                ? null
+                : 'No outbound voice profile is attached, so outbound calls will be rejected ' +
+                  'by the carrier. Attach one in the Telnyx console.',
+          }));
+    } catch (err) {
+      // The account is still created. A carrier that could not be reached is
+      // a trunk to finish later, not a reason to lose the customer record --
+      // and the trunk row is what the switch is configured from either way.
+      carrier = { state: 'failed', warning: `The carrier connection was not created: ${err.message}` };
+    }
+  }
+
+  const info = db
+    .prepare(
+      `INSERT INTO trunks (owner_type, owner_id, name, provider, host, port, username, password,
+                           transport, max_channels, registration, status,
+                           provider_connection_id, provider_state)
+       VALUES ('tenant',?,?,?,?,?,?,?,?,?,?,'registered',?,?)`,
+    )
+    .run(
+      tenant.id,
+      name,
+      provider ?? '',
+      host,
+      Number(process.env.TRUNK_PORT || 5060),
+      carrier.username ?? '',
+      carrier.password ?? '',
+      process.env.SIP_TRUNK_TRANSPORT || 'transport-udp',
+      tenant.max_channels || 20,
+      // A credential connection registers; without credentials there is
+      // nothing to register with and the carrier must identify us by address.
+      carrier.username ? 1 : 0,
+      carrier.id ?? '',
+      carrier.state,
+    );
+
+  return {
+    trunk: db.prepare('SELECT * FROM trunks WHERE id=?').get(info.lastInsertRowid),
+    state: carrier.state,
+    warning: carrier.warning,
+  };
+}

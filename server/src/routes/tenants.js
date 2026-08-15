@@ -8,6 +8,7 @@ import { audit } from '../lib/audit.js';
 import { numberProvider } from '../services/number-provider.js';
 import { slugify } from '../lib/slug.js';
 import { assertPlanUsable } from '../lib/plans.js';
+import { ensureTenantTrunk } from '../services/trunk-provider.js';
 
 export const router = Router();
 
@@ -207,7 +208,38 @@ router.post(
 
     const id = create();
     audit(req, { action: 'tenant.created', entity: 'tenant', entityId: id, tenantId: id, detail: { name: body.name } });
-    res.status(201).json({ data: db.prepare('SELECT * FROM tenants WHERE id=?').get(id) });
+
+    // The account's own carrier trunk, created with the account.
+    //
+    // Outside the transaction on purpose: it talks to the carrier over the
+    // network, and holding a write transaction open across an HTTP call to a
+    // third party is how a slow API turns into a locked database. A carrier
+    // that cannot be reached leaves the customer created and the trunk to be
+    // finished -- losing the account record over it would be worse.
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(id);
+    const trunk = await ensureTenantTrunk({
+      db,
+      tenant,
+      provider: process.env.TRUNK_PROVIDER || process.env.NUMBER_PROVIDER || 'simulated',
+    }).catch((err) => ({ trunk: null, state: 'failed', warning: err.message }));
+
+    if (trunk.trunk) {
+      audit(req, {
+        action: 'tenant.trunk_created',
+        entity: 'trunk',
+        entityId: trunk.trunk.id,
+        tenantId: id,
+        // The connection id, never the credential that came with it.
+        detail: { name: trunk.trunk.name, carrier: trunk.state, connection_id: trunk.trunk.provider_connection_id || null },
+      });
+    }
+
+    res.status(201).json({
+      data: tenant,
+      trunk: trunk.trunk
+        ? { id: trunk.trunk.id, name: trunk.trunk.name, state: trunk.state, warning: trunk.warning }
+        : { state: trunk.state, warning: trunk.warning },
+    });
   }),
 );
 
@@ -272,13 +304,82 @@ router.patch(
   }),
 );
 
+/**
+ * Give an existing account its own carrier trunk.
+ *
+ * New accounts get one when they are created. Every account made before that
+ * has none, and there is no safe way to fix that in a migration: creating a
+ * connection at the carrier for every customer on the platform at once, from
+ * a database upgrade, is not something to do without somebody deciding to.
+ * So it is a button, per account, and idempotent -- pressing it twice cannot
+ * split a customer across two connections.
+ */
+router.post(
+  '/:id/trunk',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const tenant = req.scope.assertTenant(req.params.id);
+    const result = await ensureTenantTrunk({
+      db,
+      tenant,
+      provider: process.env.TRUNK_PROVIDER || process.env.NUMBER_PROVIDER || 'simulated',
+    });
+    if (result.state !== 'existing') {
+      audit(req, {
+        action: 'tenant.trunk_created',
+        entity: 'trunk',
+        entityId: result.trunk.id,
+        tenantId: tenant.id,
+        // The connection id, never the credential that came with it.
+        detail: {
+          name: result.trunk.name,
+          carrier: result.state,
+          connection_id: result.trunk.provider_connection_id || null,
+        },
+      });
+    }
+    res.json({
+      data: { id: result.trunk.id, name: result.trunk.name },
+      state: result.state,
+      warning: result.warning,
+    });
+  }),
+);
+
 router.delete(
   '/:id',
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
     const tenant = req.scope.assertTenant(req.params.id);
-    db.prepare('DELETE FROM tenants WHERE id = ?').run(tenant.id);
-    audit(req, { action: 'tenant.deleted', entity: 'tenant', entityId: tenant.id, detail: { name: tenant.name } });
-    res.json({ ok: true });
+
+    // The account's own trunk goes with it.
+    //
+    // trunks.owner_id is polymorphic, so no foreign key can do this and the
+    // row would otherwise outlive the account -- rendering into trunks.conf
+    // with context=tenant-<id> for a context that no longer exists, which is
+    // an inbound call on a live carrier connection arriving nowhere.
+    const trunks = db
+      .prepare("SELECT * FROM trunks WHERE owner_type='tenant' AND owner_id=?")
+      .all(tenant.id);
+    db.transaction(() => {
+      db.prepare("DELETE FROM trunks WHERE owner_type='tenant' AND owner_id=?").run(tenant.id);
+      db.prepare('DELETE FROM tenants WHERE id = ?').run(tenant.id);
+    })();
+
+    audit(req, {
+      action: 'tenant.deleted',
+      entity: 'tenant',
+      entityId: tenant.id,
+      detail: { name: tenant.name, trunks_removed: trunks.map((t) => t.name) },
+    });
+    res.json({
+      ok: true,
+      // The connection at the carrier is left alone on purpose: deleting one
+      // cannot be undone, numbers may still be attached to it, and that is a
+      // decision with a bill attached. Say it rather than do it.
+      carrier: trunks
+        .filter((t) => t.provider_connection_id)
+        .map((t) => ({ provider: t.provider, connection_id: t.provider_connection_id })),
+    });
   }),
 );

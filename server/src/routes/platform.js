@@ -28,13 +28,23 @@ router.get(
   requireRole('super_admin'),
   wrap(async (req, res) => {
     const s = req.scope;
+    // Who each trunk belongs to, by name. Per-customer trunks made the id on
+    // its own useless -- a list of "tenant 14" is not something anybody can
+    // act on, and it is the customer name that says whose calls stop if the
+    // trunk is down.
+    const owned = `SELECT t.*,
+                          CASE t.owner_type
+                            WHEN 'tenant'   THEN (SELECT name FROM tenants   WHERE id = t.owner_id)
+                            WHEN 'reseller' THEN (SELECT name FROM resellers WHERE id = t.owner_id)
+                          END AS owner_name
+                     FROM trunks t`;
     const rows = s.isSuper
-      ? db.prepare('SELECT * FROM trunks ORDER BY name').all()
+      ? db.prepare(`${owned} ORDER BY t.name`).all()
       : db
           .prepare(
-            `SELECT * FROM trunks
-              WHERE owner_type='platform' OR (owner_type='reseller' AND owner_id=?)
-              ORDER BY name`,
+            `${owned}
+              WHERE t.owner_type='platform' OR (t.owner_type='reseller' AND t.owner_id=?)
+              ORDER BY t.name`,
           )
           .all(s.resellerId);
     // What the switch says, not what the column says.
@@ -77,7 +87,7 @@ const trunkSchema = z.object({
   max_channels: z.coerce.number().min(1).optional(),
   registration: z.coerce.boolean().optional(),
   status: z.enum(['registered', 'offline', 'disabled']).optional(),
-  owner_type: z.enum(['platform', 'reseller']).optional(),
+  owner_type: z.enum(['platform', 'reseller', 'tenant']).optional(),
   owner_id: optionalId(),
 });
 
@@ -87,8 +97,17 @@ router.post(
   wrap(async (req, res) => {
     const body = parse(trunkSchema, req.body);
     const ownerType = req.scope.isSuper ? (body.owner_type ?? 'platform') : 'reseller';
-    const ownerId = ownerType === 'reseller' ? (req.scope.isSuper ? body.owner_id : req.scope.resellerId) : null;
-    if (ownerType === 'reseller' && !ownerId) throw new HttpError(400, 'owner_id is required');
+    // A tenant-owned trunk needs its owner as much as a reseller-owned one
+    // does: the owner is what decides which context its calls land in, and a
+    // tenant trunk owned by nobody renders into from-pstn for every account.
+    const ownerId =
+      ownerType === 'platform'
+        ? null
+        : ownerType === 'reseller' && !req.scope.isSuper
+          ? req.scope.resellerId
+          : body.owner_id;
+    if (ownerType !== 'platform' && !ownerId) throw new HttpError(400, 'owner_id is required');
+    if (ownerType === 'tenant') req.scope.assertTenant(ownerId);
 
     // The carrier's half.
     //

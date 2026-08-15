@@ -204,6 +204,19 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
     onDone: (data: any) => set({ telnyx_connection_id: data?.telnyx_connection_id ?? '' }),
   });
 
+  // Also safe to press twice: a customer split across two carrier connections
+  // has their numbers on one and their switch registering to the other.
+  const makeTrunk = useAction({
+    request: () => post(`/tenants/${tenant?.id}/trunk`, {}),
+    invalidate: [['trunks']],
+    success: (res: any) =>
+      res?.warning
+        ? res.warning
+        : res?.state === 'existing'
+          ? 'This account already has its own trunk'
+          : 'Trunk provisioned for this account',
+  });
+
   const { data: plans = [] } = useQuery({ queryKey: ['plans'], queryFn: () => api<any[]>('/billing/plans') });
   const { data: resellers = [] } = useQuery({
     queryKey: ['resellers'],
@@ -216,8 +229,21 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
       tenant
         ? patch(`/tenants/${tenant.id}`, body)
         : post('/tenants', { ...body, plan_id: body.plan_id || null }),
-    invalidate: [['tenants'], ['dashboard']],
-    success: tenant ? 'Account updated' : 'Customer account created',
+    invalidate: [['tenants'], ['dashboard'], ['trunks']],
+    // What happened to the account's carrier trunk, said here.
+    //
+    // The trunk is created with the account, and the Trunks page is the
+    // platform operator's alone -- so a reseller who is told only "created"
+    // has no way at all to learn that the carrier half is missing until a
+    // call fails. The warning has to travel with the thing that caused it.
+    success: (res: any) =>
+      tenant
+        ? 'Account updated'
+        : res?.trunk?.warning
+          ? `Customer created. ${res.trunk.warning}`
+          : res?.trunk?.id
+            ? 'Customer account created, with its own carrier trunk'
+            : 'Customer account created',
     onDone: onClose,
   });
 
@@ -318,6 +344,28 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
               <p className="-mt-1 text-xs text-slate-500 dark:text-neutral-400">
                 Leave it empty and one is created the first time you buy a number for this account.
               </p>
+            </div>
+          )}
+
+          {/* The account's own carrier trunk.
+              New accounts get one when they are created. Accounts that predate
+              that have none, and there is nowhere else for their owner to find
+              that out -- the trunk list is the platform operator's alone. */}
+          {tenant && (
+            <div className="sm:col-span-2 flex items-center justify-between gap-3 rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+              <div>
+                <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">Carrier trunk</p>
+                <p className="text-xs text-slate-500 dark:text-neutral-400">
+                  This account's own connection to the outside world. Created with new accounts;
+                  press this for one made earlier. Pressing it twice is safe.
+                </p>
+              </div>
+              <Button
+                disabled={makeTrunk.isPending}
+                onClick={() => makeTrunk.mutate(undefined)}
+              >
+                {makeTrunk.isPending ? 'Creating…' : 'Provision'}
+              </Button>
             </div>
           )}
         </div>

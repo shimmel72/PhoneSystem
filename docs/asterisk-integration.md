@@ -178,9 +178,24 @@ every account and never collides.
 
 ## 3. Inbound calls from your carrier
 
-Trunks land in a `from-pstn` context that hands off to the tenant that owns the
-dialled DID. There are two ways to get one, and which you want follows from
-§1 — whether Asterisk can reach the portal's database.
+A **shared** trunk lands its calls in a `from-pstn` context that hands off to
+the tenant that owns the dialled DID. There are two ways to get one, and which
+you want follows from §1 — whether Asterisk can reach the portal's database.
+
+A **customer's own** trunk skips all of that. Every account created in the
+portal gets its own carrier connection, created at the same time as the
+account, and its endpoint carries `context=tenant-<id>` and
+`accountcode=tenant-<id>` — a call arriving on it can only belong to that
+customer, so there is nothing to work out. Where a shared trunk has to
+identify the account from the number dialled, and a number missing from that
+map reaches the wrong account or none at all.
+
+Accounts created before this have none; provision one from the customer's own
+screen (**Customers → the account → Provision**). It is idempotent, so
+pressing it twice cannot split a customer across two connections. A cancelled
+account's trunk is left out of the generated config entirely rather than
+falling back to `from-pstn`, which would put a former customer's calls through
+as the platform's own.
 
 **On generated files**, fetch it like any other config:
 

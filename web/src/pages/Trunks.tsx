@@ -12,6 +12,7 @@ type Trunk = {
   id: number;
   owner_type: string;
   owner_id: number | null;
+  owner_name: string | null;
   name: string;
   provider: string;
   host: string;
@@ -63,7 +64,21 @@ export function Trunks() {
         </div>
       ),
     },
-    { key: 'owner', header: 'Owner', render: (t) => <Badge tone={t.owner_type === 'platform' ? 'neutral' : 'info'}>{t.owner_type}</Badge> },
+    {
+      key: 'owner',
+      header: 'Owner',
+      // The name, not just the kind. Every customer account now carries its
+      // own trunk, so a column reading "tenant" nine times says nothing about
+      // whose calls stop when one of them is down.
+      render: (t) => (
+        <div>
+          <Badge tone={t.owner_type === 'platform' ? 'neutral' : 'info'}>{t.owner_type}</Badge>
+          {t.owner_name ? (
+            <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">{t.owner_name}</p>
+          ) : null}
+        </div>
+      ),
+    },
     {
       key: 'host', header: 'SIP host',
       render: (t) => <code className="text-xs">{t.host}:{t.port}</code>,
@@ -176,6 +191,15 @@ function TrunkModal({ trunk, onClose }: { trunk: Trunk | null; onClose: () => vo
   );
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
 
+  // Only fetched when there is an owner to pick, so the common case of a
+  // shared platform trunk costs nothing.
+  const needsOwner = isSuper && !trunk && form.owner_type !== 'platform';
+  const { data: owners = [] } = useQuery({
+    queryKey: ['trunk-owners', form.owner_type],
+    enabled: needsOwner,
+    queryFn: () => api<any[]>(form.owner_type === 'tenant' ? '/tenants' : '/resellers'),
+  });
+
   const save = useAction({
     request: (body: any) => (trunk ? patch(`/platform/trunks/${trunk.id}`, body) : post('/platform/trunks', body)),
     invalidate: [['trunks']],
@@ -243,9 +267,34 @@ function TrunkModal({ trunk, onClose }: { trunk: Trunk | null; onClose: () => vo
           </Field>
           {isSuper && !trunk && (
             <Field label="Owner">
-              <Select value={form.owner_type} onChange={(e) => set({ owner_type: e.target.value })}>
+              <Select
+                value={form.owner_type}
+                onChange={(e) => set({ owner_type: e.target.value, owner_id: '' })}
+              >
                 <option value="platform">Platform (shared)</option>
                 <option value="reseller">Specific reseller</option>
+                <option value="tenant">Specific customer</option>
+              </Select>
+            </Field>
+          )}
+          {/* Which one. Without this the owner picker could only ever fail:
+              it sent a kind with no id, and the API has nothing to attach the
+              trunk to. A customer-owned trunk is also what puts its inbound
+              calls in that customer's context rather than the shared one. */}
+          {isSuper && !trunk && form.owner_type !== 'platform' && (
+            <Field
+              label={form.owner_type === 'tenant' ? 'Customer' : 'Reseller'}
+              hint={
+                form.owner_type === 'tenant'
+                  ? 'Inbound calls on this trunk land in that customer’s context'
+                  : undefined
+              }
+            >
+              <Select value={form.owner_id ?? ''} onChange={(e) => set({ owner_id: e.target.value })}>
+                <option value="">Select…</option>
+                {owners.map((o: any) => (
+                  <option key={o.id} value={o.id}>{o.name}</option>
+                ))}
               </Select>
             </Field>
           )}

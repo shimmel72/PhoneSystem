@@ -512,6 +512,9 @@ CREATE INDEX IF NOT EXISTS idx_portout_tenant ON port_out_requests(tenant_id);
 -- owner_type: platform | reseller
 CREATE TABLE IF NOT EXISTS trunks (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  -- platform | reseller | tenant. A tenant-owned trunk is the customer's own
+  -- carrier connection, created with the account: an inbound call on it can
+  -- only be theirs, so the switch lands it straight in their context.
   owner_type    TEXT    NOT NULL DEFAULT 'platform',
   owner_id      INTEGER,
   name          TEXT    NOT NULL,
