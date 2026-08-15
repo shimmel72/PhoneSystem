@@ -1,0 +1,234 @@
+import { useQuery } from '@tanstack/react-query';
+import { api } from '../lib/api';
+import { relative } from '../lib/format';
+import {
+  Badge, Card, CardHeader, Column, DataTable, LoadingBlock, PageHeader, StatusDot,
+} from '../components/ui';
+import { StatTile } from '../components/charts';
+
+type Jail = {
+  name: string;
+  enabled: boolean;
+  currently_failed: number | null;
+  total_failed: number | null;
+  currently_banned: number | null;
+  total_banned: number | null;
+  files: string[];
+};
+
+type Ban = {
+  ip: string;
+  jail: string;
+  banned_at: string | null;
+  expires_at: string | null;
+  permanent: boolean | null;
+  count: number | null;
+};
+
+type Status = {
+  available: boolean;
+  source: 'fail2ban-client' | 'database' | null;
+  reason: string | null;
+  fix: string | null;
+  jails: Jail[];
+  bans: Ban[];
+};
+
+/**
+ * What is currently being blocked at the network edge.
+ *
+ * Platform operator only: one jail protects the whole switch, and the banned
+ * list is a running account of who is attacking the platform.
+ *
+ * The thing worth seeing here is not the ban count. It is whether the jail is
+ * running at all — a fail2ban that is installed but whose filter matches
+ * nothing looks exactly like a quiet night, and the only way to tell them
+ * apart is that a switch on a public address is never quiet.
+ */
+export function Security() {
+  const { data, isLoading } = useQuery({
+    queryKey: ['security-bans'],
+    queryFn: () => api<Status>('/system/security/bans'),
+    // Bans come and go on their own; this is a live view or it is misleading.
+    refetchInterval: 15_000,
+  });
+
+  const jails = data?.jails ?? [];
+  const bans = data?.bans ?? [];
+  const active = jails.filter((j) => j.enabled);
+  const banned = jails.reduce((sum, j) => sum + (j.currently_banned ?? 0), 0);
+
+  const jailColumns: Column<Jail>[] = [
+    {
+      key: 'name',
+      header: 'Jail',
+      render: (j) => <span className="font-medium text-slate-900 dark:text-neutral-100">{j.name}</span>,
+    },
+    {
+      key: 'state',
+      header: 'State',
+      render: (j) => (
+        <Badge tone={j.enabled ? 'good' : 'neutral'}>
+          <StatusDot tone={j.enabled ? 'good' : 'neutral'} />
+          {j.enabled ? 'running' : 'stopped'}
+        </Badge>
+      ),
+    },
+    {
+      key: 'banned',
+      header: 'Banned now',
+      align: 'right',
+      render: (j) => <span className="tnum">{j.currently_banned ?? '--'}</span>,
+    },
+    {
+      key: 'failed',
+      header: 'Failures seen',
+      align: 'right',
+      // Null rather than zero when read from the database: fail2ban keeps
+      // these counters in memory, and showing 0 would claim it has seen
+      // nothing when the truth is that we cannot see them from here.
+      render: (j) => (
+        <span className="tnum" title={j.total_failed === null ? 'Not available when read from the database' : undefined}>
+          {j.total_failed ?? '--'}
+        </span>
+      ),
+    },
+    {
+      key: 'files',
+      header: 'Watching',
+      render: (j) => (
+        <span className="text-xs text-slate-500 dark:text-neutral-400">
+          {j.files.length ? j.files.join(', ') : '--'}
+        </span>
+      ),
+    },
+  ];
+
+  const banColumns: Column<Ban>[] = [
+    {
+      key: 'ip',
+      header: 'Address',
+      render: (b) => <span className="tnum font-medium text-slate-900 dark:text-neutral-100">{b.ip}</span>,
+    },
+    { key: 'jail', header: 'Jail', render: (b) => <span className="text-xs">{b.jail}</span> },
+    {
+      key: 'since',
+      header: 'Banned',
+      render: (b) => (
+        <span className="text-xs" title={b.banned_at ?? undefined}>
+          {b.banned_at ? relative(b.banned_at) : '--'}
+        </span>
+      ),
+    },
+    {
+      key: 'until',
+      header: 'Until',
+      render: (b) =>
+        b.permanent ? (
+          <Badge tone="critical">permanent</Badge>
+        ) : (
+          <span className="text-xs" title={b.expires_at ?? undefined}>
+            {b.expires_at ? relative(b.expires_at) : '--'}
+          </span>
+        ),
+    },
+    {
+      key: 'count',
+      header: 'Offences',
+      align: 'right',
+      // A repeat offender is the interesting row: most scanners rotate
+      // addresses and are never seen twice.
+      render: (b) => (
+        <span className="tnum">
+          {b.count ?? '--'}
+          {(b.count ?? 0) > 1 ? <span className="ml-1 text-amber-600 dark:text-amber-400">repeat</span> : null}
+        </span>
+      ),
+    },
+  ];
+
+  return (
+    <>
+      <PageHeader
+        title="Security"
+        subtitle="What fail2ban is blocking at the edge of this switch"
+      />
+
+      {isLoading ? (
+        <LoadingBlock />
+      ) : !data?.available ? (
+        <Card className="p-5">
+          <div className="flex items-start gap-3">
+            <StatusDot tone="warning" />
+            <div className="space-y-2">
+              <p className="font-medium text-slate-900 dark:text-neutral-100">
+                fail2ban cannot be read from here
+              </p>
+              <p className="text-sm text-slate-600 dark:text-neutral-400">{data?.reason}</p>
+              {data?.fix && (
+                <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-700 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300">
+                  {data.fix}
+                </p>
+              )}
+              {/* Said explicitly, because an empty screen would otherwise read
+                  as "nothing is attacking us" -- which on a public address is
+                  never the answer. */}
+              <p className="text-xs text-slate-500 dark:text-neutral-400">
+                This is not the same as no attacks. It means the portal cannot see whether anything
+                is being blocked.
+              </p>
+            </div>
+          </div>
+        </Card>
+      ) : (
+        <>
+          <div className="mb-6 grid gap-4 sm:grid-cols-3">
+            <StatTile
+              label="Jails running"
+              value={`${active.length}/${jails.length}`}
+              tone={active.length ? 'good' : 'critical'}
+              sub={active.length ? 'Watching the security log' : 'Nothing is being blocked'}
+            />
+            <StatTile label="Addresses blocked" value={String(banned)} sub="Right now" />
+            <StatTile
+              label="Read from"
+              value={data.source === 'database' ? 'state file' : 'fail2ban'}
+              sub={
+                data.source === 'database'
+                  ? 'Live counters are not visible this way'
+                  : 'Asked directly'
+              }
+            />
+          </div>
+
+          <Card className="mb-6">
+            <CardHeader
+              title="Jails"
+              subtitle="A jail watches a log and blocks the addresses that keep failing"
+            />
+            <DataTable
+              columns={jailColumns}
+              rows={jails}
+              rowKey={(j) => j.name}
+              empty="No jails are configured — nothing is being blocked"
+            />
+          </Card>
+
+          <Card>
+            <CardHeader
+              title="Blocked now"
+              subtitle={`${bans.length} address${bans.length === 1 ? '' : 'es'} currently refused at the firewall`}
+            />
+            <DataTable
+              columns={banColumns}
+              rows={bans}
+              rowKey={(b) => `${b.jail}:${b.ip}`}
+              paginate="bans"
+              empty="Nothing is blocked at the moment"
+            />
+          </Card>
+        </>
+      )}
+    </>
+  );
+}

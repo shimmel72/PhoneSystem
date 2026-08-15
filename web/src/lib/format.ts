@@ -47,6 +47,19 @@ export const relative = (value: string | null | undefined) => {
   if (!value) return 'never';
   const then = new Date(value.replace(' ', 'T') + (value.includes('Z') ? '' : 'Z')).getTime();
   const mins = Math.round((Date.now() - then) / 60000);
+
+  // Future times read forwards. Subtracting them from now gives a negative
+  // number, which fell into the `< 1` branch -- so anything yet to happen
+  // rendered as "just now". A ban with 24 hours left to run, an expiring
+  // quote, a scheduled port: all of them claimed to have happened already.
+  if (mins < 0) {
+    const ahead = -mins;
+    if (ahead < 1) return 'in a moment';
+    if (ahead < 60) return `in ${ahead}m`;
+    if (ahead < 1440) return `in ${Math.round(ahead / 60)}h`;
+    return `in ${Math.round(ahead / 1440)}d`;
+  }
+
   if (mins < 1) return 'just now';
   if (mins < 60) return `${mins}m ago`;
   if (mins < 1440) return `${Math.round(mins / 60)}h ago`;

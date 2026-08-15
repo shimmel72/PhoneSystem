@@ -28,6 +28,9 @@ const NAV: { section: string; items: NavItem[] }[] = [
       { to: '/trunks', label: 'SIP trunks', icon: 'link', roles: ['super_admin'] },
       { to: '/rates', label: 'Rate decks', icon: 'tag', roles: ['super_admin'] },
       { to: '/tax', label: 'Tax rates', icon: 'percent', roles: ['super_admin', 'reseller_admin'] },
+      // One jail protects the whole switch, and the banned list is a running
+      // account of who is attacking the platform. Neither is a reseller's.
+      { to: '/security', label: 'Security', icon: 'lock', roles: ['super_admin'] },
     ],
   },
   {

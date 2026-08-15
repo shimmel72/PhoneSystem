@@ -172,4 +172,27 @@ describe('reseller technical accounts', () => {
       assert.equal((await api(p, { token: tokens.super })).status, 200);
     }
   });
+
+  test('the security view is the platform operator\'s alone', async () => {
+    // One jail protects every account on the switch, and the banned list is a
+    // running account of who is attacking the platform. Neither belongs to a
+    // reseller, and a technician provisioning phones has no use for it.
+    for (const token of [tokens.tech, tokens.admin, tokens.techPricing]) {
+      assert.equal(
+        (await api('/system/security/bans', { token })).status,
+        403,
+        'the ban list was readable below the platform',
+      );
+    }
+    const res = await api('/system/security/bans', { token: tokens.super });
+    assert.equal(res.status, 200);
+    // Reachable is not the same as readable: fail2ban is not installed here,
+    // so the answer has to be an honest "cannot see it" rather than an empty
+    // list, which would read as "nothing is being blocked".
+    assert.equal(typeof res.body.data.available, 'boolean');
+    if (!res.body.data.available) {
+      assert.match(res.body.data.reason, /fail2ban/i);
+      assert.ok(res.body.data.fix, 'an unavailable answer must say what to do about it');
+    }
+  });
 });

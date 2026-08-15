@@ -4,6 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
+import { fail2banStatus } from '../services/fail2ban.js';
 import { wrap, parse, HttpError } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import {
@@ -333,4 +334,18 @@ router.get(
     const total = db.prepare(`SELECT count(*) AS n FROM audit_log a WHERE ${where}`).get(...params).n;
     res.json({ data: rows, total, limit, offset });
   }),
+);
+
+/**
+ * What fail2ban is blocking right now.
+ *
+ * Platform operator only. It is infrastructure state for the switch as a
+ * whole -- one jail protects every account on it -- and the banned list is a
+ * running commentary on who is attacking the platform, which is not a
+ * reseller's or a customer's business.
+ */
+router.get(
+  '/security/bans',
+  requireRole('super_admin'),
+  wrap(async (_req, res) => res.json({ data: await fail2banStatus() })),
 );
