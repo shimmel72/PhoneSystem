@@ -237,16 +237,32 @@ if systemctl start phonesystem-sync.service; then
     endpoints=$(asterisk -rx "pjsip show endpoints" 2>/dev/null | grep -c "^ Endpoint:" || true)
     if [ "${contexts:-0}" -gt 0 ]; then
       say "The switch has $contexts account context(s) and $(( endpoints > 0 ? endpoints - 1 : 0 )) endpoint(s) loaded."
-    else
-      say "WARNING: the switch is running but has no tenant- contexts."
-      say "The files are written and included, so the usual causes are:"
+    elif ! asterisk -rx "module show like pbx_config" 2>/dev/null | grep -q pbx_config.so; then
+      # The single cause that makes every other check meaningless. pbx_config
+      # is what reads extensions.conf, so without it the files, the #include
+      # and the ownership are all correct and all irrelevant. `dialplan
+      # reload` coming back "No such command" is the same fact: the CLI verb
+      # belongs to that module.
+      say "The dialplan module is not loaded, which is why nothing is being read."
       say ""
-      say "  1. Asterisk cannot read them. Check the labels and modes:"
+      say "pbx_config.so is what reads extensions.conf. Without it the generated files"
+      say "are correct and Asterisk never opens them. Load it now:"
+      say ""
+      say "  sudo asterisk -rx \"module load pbx_config.so\""
+      say "  sudo systemctl start phonesystem-sync"
+      say ""
+      say "Then make it survive a restart -- check modules.conf for a noload line:"
+      say "  grep -n pbx_config $ASTERISK_ETC/modules.conf"
+    else
+      say "WARNING: the switch is running, the dialplan module is loaded, and there are"
+      say "still no tenant- contexts. The remaining causes are:"
+      say ""
+      say "  1. Asterisk cannot read the files:"
       say "       sudo ls -lZ $ASTERISK_ETC/extensions.d/"
       say "       sudo restorecon -Rv $ASTERISK_ETC        # SELinux"
-      say "  2. The include is there but pointing elsewhere:"
+      say "  2. The include points somewhere else:"
       say "       grep -n include $ASTERISK_ETC/extensions.conf"
-      say "  3. Asterisk logged a parse error on load:"
+      say "  3. A parse error on load:"
       say "       sudo grep -iE 'extensions\\.d|pjsip\\.d' /var/log/asterisk/messages | tail"
     fi
   fi

@@ -365,6 +365,32 @@ if (driverKind() !== 'ami') {
 
   // ------------------------------------------------ 3. does the switch have it ---
 
+  /**
+   * The module that reads extensions.conf.
+   *
+   * Checked before anything about the dialplan, because without it none of
+   * that half exists: the generated files are correct, the #include is
+   * correct, the ownership is correct, and Asterisk is not reading
+   * extensions.conf at all. Every other check downstream then reports a
+   * symptom -- "no tenant contexts" -- and sends somebody to inspect files
+   * that are fine.
+   *
+   * The tell is that `dialplan reload` comes back "No such command": the CLI
+   * verb belongs to the module, so its absence and the empty dialplan are the
+   * same fact.
+   */
+  const pbx = await client.action({ Action: 'Command', Command: 'module show like pbx_config' });
+  const pbxOut = String(pbx.Output || '');
+  const pbxLoaded = /pbx_config\.so/.test(pbxOut);
+  if (!pbxLoaded && pbxOut) {
+    bad('pbx_config loaded',
+      'the module that reads extensions.conf is not running, so no generated dialplan is read at all',
+      'sudo asterisk -rx "module load pbx_config.so"   -- and remove any ' +
+        '"noload => pbx_config.so" from /etc/asterisk/modules.conf so it survives a restart');
+  } else if (pbxLoaded) {
+    ok('pbx_config loaded', 'extensions.conf is being read');
+  }
+
   const dialplan = await client.action({ Action: 'Command', Command: 'dialplan show' });
   const loaded = String(dialplan.Output || dialplan.rows?.map((r) => r.Output).join('\n') || '');
   if (loaded) {
