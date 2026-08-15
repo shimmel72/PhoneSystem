@@ -269,6 +269,51 @@ for (const [main, dir] of [['pjsip.conf', 'pjsip.d'], ['extensions.conf', 'exten
   }
 }
 
+/**
+ * Whether PJSIP is being told to read its endpoints from somewhere else.
+ *
+ * sorcery.conf decides where res_pjsip looks. Pointed at `realtime`, it reads
+ * a database over ODBC and **ignores pjsip.conf and everything it includes**
+ * -- so the generated files are perfect, current, readable and included, and
+ * the switch has no endpoints, because it never looked at them.
+ *
+ * Easy to arrive at by accident: deploy/asterisk/ ships sorcery.conf,
+ * extconfig.conf and res_odbc.conf for the realtime option, and copying the
+ * directory wholesale while running on generated files gets you exactly this.
+ */
+const sorcery = readConf(path.join(ETC, 'sorcery.conf'));
+if (sorcery.text) {
+  const realtime = ['endpoint', 'auth', 'aor']
+    .filter((o) => new RegExp(`^\\s*${o}\\s*=\\s*realtime`, 'im').test(sorcery.text));
+  if (realtime.length) {
+    bad('PJSIP reads generated files',
+      `sorcery.conf sends ${realtime.join(', ')} to realtime, so pjsip.d/*.conf is never read ` +
+        'and no generated endpoint exists on the switch',
+      `Comment out the ${realtime.join('/')} lines in ${path.join(ETC, 'sorcery.conf')} ` +
+        '(this deployment is on generated files, not realtime), then: ' +
+        'sudo asterisk -rx "module reload res_pjsip.so"');
+  } else {
+    ok('PJSIP reads generated files', 'sorcery is not diverting endpoints to realtime');
+  }
+}
+
+// An empty inbound file is not a fault when the account has no numbers -- but
+// it is worth saying, because "no calls arrive" and "from-pstn has nothing in
+// it" have the same appearance and only one of them needs fixing.
+{
+  const dids = db
+    .prepare("SELECT count(*) AS n FROM dids WHERE status = 'active' AND tenant_id IS NOT NULL")
+    .get().n;
+  if (!dids) {
+    warn('Inbound numbers',
+      'no active numbers are assigned to an account, so from-pstn routes nothing and no ' +
+        'inbound call can land',
+      'Add a number to an account under Phone numbers in the portal.');
+  } else {
+    ok('Inbound numbers', `${dids} number(s) routed`);
+  }
+}
+
 // cdr_manager: the file that decides whether call history exists.
 const cdrConf = path.join(ETC, 'cdr_manager.conf');
 const cdrRead = readConf(cdrConf);
@@ -351,9 +396,12 @@ if (driverKind() !== 'ami') {
     ['PJSIPShowEndpoints', { Action: 'PJSIPShowEndpoints' }, 'system', 'registration status'],
     ['Command', { Action: 'Command', Command: 'core show version' }, 'command', "the portal's Reload button"],
   ];
+  let canCommand = true;
   for (const [name, action, needs, why] of perms) {
     const res = await client.action(action).catch((err) => ({ Response: 'Error', Message: err.message }));
-    if (/error/i.test(res.Response || '') && /permission|denied/i.test(res.Message || '')) {
+    const denied = /error/i.test(res.Response || '') && /permission|denied/i.test(res.Message || '');
+    if (name === 'Command' && (denied || /error/i.test(res.Response || ''))) canCommand = false;
+    if (denied) {
       warn(`AMI: ${name}`, `permission denied -- ${why} will not work`,
         `Add "${needs}" to the write= line of the [portal] user in manager.conf.`);
     } else if (/error/i.test(res.Response || '')) {
@@ -361,6 +409,20 @@ if (driverKind() !== 'ami') {
     } else {
       ok(`AMI: ${name}`, 'permitted');
     }
+  }
+
+  // Everything below asks the switch through the CLI, so without the
+  // `command` permission none of it can run. Said once and out loud rather
+  // than letting six checks quietly not appear: a report that is missing
+  // half its lines still reads like a clean report, and the count at the
+  // bottom looks healthy because the checks that would have failed were
+  // never attempted.
+  if (!canCommand) {
+    warn('Switch inspection',
+      'skipped -- whether the dialplan is loaded, whether pbx_config is running, and whether ' +
+        'call records are enabled all need the AMI "command" permission',
+      'Add "command" to the write= line of the [portal] user in manager.conf, then: ' +
+        'sudo asterisk -rx "manager reload"');
   }
 
   // ------------------------------------------------ 3. does the switch have it ---
