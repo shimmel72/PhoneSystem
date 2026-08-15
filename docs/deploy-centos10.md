@@ -668,6 +668,33 @@ sudo restorecon -Rv /etc/asterisk
 The `00-` prefix matters: `pjsip.d` is read in filename order, and an endpoint
 naming a transport that has not been defined yet fails to load.
 
+**Remove any `[transport-*]` section left in `pjsip.conf` first**, keeping its
+`#include` line. A stock `pjsip.conf` defines `[transport-udp]`, and defining
+it in both places is not "the last one wins" — sorcery rejects the *entire*
+`pjsip.conf` on a duplicate object and the switch comes up with **no
+transports at all**. Every handset and every trunk stops working.
+
+It is worth knowing what that looks like, because it is not what you would
+expect: `pjsip show endpoints` still lists every endpoint, correctly
+configured, because endpoints load from `pjsip.d`. The only thing that says
+otherwise is
+
+```bash
+sudo asterisk -rx "pjsip show transports"     # "No objects found" = this
+```
+
+`asterisk-doctor.mjs` checks for it, along with a transport that endpoints
+name but nothing defines, and whether the TLS certificate is readable by
+Asterisk and not about to expire.
+
+Endpoints on an encrypted transport also get `media_encryption=sdes`, so the
+audio is encrypted and not just the signalling — TLS covers the password and
+the digits dialled, and the conversation travels in a separate stream that it
+does not protect. If a handset genuinely cannot do SRTP, set
+`SIP_MEDIA_ENCRYPTION_OPTIMISTIC=true`; it is off by default because it falls
+back to plaintext silently, and a setting that quietly does nothing is worse
+than one that is not there.
+
 Then in `server/.env`:
 
 ```ini
@@ -679,20 +706,41 @@ portal shows carry 5061.
 
 ### 2. Firewall 5060 to the carrier
 
-Once handsets are on 5061, nobody else needs 5060. Use the carrier's published
-signalling ranges:
+Once handsets are on 5061, nobody else needs 5060. This is the step that stops
+the scanning and the step that takes every inbound call down if the range is
+wrong, so it is a script that checks before it applies:
 
 ```bash
-sudo firewall-cmd --permanent --new-zone=carrier
-sudo firewall-cmd --permanent --zone=carrier --add-source=<telnyx range>
-sudo firewall-cmd --permanent --zone=carrier --add-port=5060/udp
-sudo firewall-cmd --permanent --remove-port=5060/udp     # from the public zone
-sudo firewall-cmd --reload
+# The carrier's published signalling ranges, one per line.
+sudo mkdir -p /etc/phonesystem
+sudo tee /etc/phonesystem/carrier-sip-sources <<'EOF'
+# From your carrier's own documentation -- this repo ships no default,
+# because a wrong list baked into a tool is worse than no list.
+EOF
+
+sudo ./scripts/sip-firewall.sh --check      # says what it would do, and why
+sudo ./scripts/sip-firewall.sh --apply
+sudo ./scripts/sip-firewall.sh --open       # undo, if something is wrong
 ```
 
-**You cannot do this while handsets are on 5060** — they register from
-arbitrary residential addresses, so restricting the port locks out your own
-phones. That is the whole argument for step 1.
+It refuses three ways, each of which is an outage it has prevented:
+
+- **no sources given** — closing the port with an empty allow-list is a switch
+  with no carrier.
+- **a handset is still on a plaintext transport** — those register from
+  arbitrary addresses, so restricting 5060 locks the customer out of their own
+  phones. Not all at once, either: one at a time as each registration expires,
+  over the following hour, which makes it look like something else entirely.
+  That is the whole argument for step 1.
+- **the trunk is talking to an address your list does not cover** — this one
+  asks Asterisk rather than trusting the list, and it is what catches a
+  carrier range that has moved on. The refusal names the addresses, so it also
+  tells you what to add.
+
+A hostname works (`sip.telnyx.com`) and is *not* a substitute for the
+published ranges: a carrier commonly sends from more addresses than the name
+you send to resolves to. The third check will tell you when that is the case
+rather than letting you find out from a customer.
 
 ### 3. fail2ban
 
@@ -726,8 +774,22 @@ switch rather than from the documentation, but your Asterisk version and
 sudo node scripts/asterisk-doctor.mjs
 ```
 
-It reports whether fail2ban is running with an Asterisk jail and whether any
-handset is still on an unencrypted transport.
+It reports whether fail2ban is running with an Asterisk jail, whether any
+handset is still on an unencrypted transport, whether the transports are
+defined exactly once and cover what the endpoints name, and whether the TLS
+certificate is readable by Asterisk and not about to expire.
+
+Then check the port from outside the machine, because that is the only place
+the answer is real:
+
+```bash
+nmap -sU -p 5060 <your public address>      # closed/filtered from anywhere else
+nmap -p 5061 <your public address>          # open
+```
+
+And place a call in each direction before walking away from it. A firewall
+change that looks right and has not been tested with a call is the same as an
+untested backup.
 
 ---
 

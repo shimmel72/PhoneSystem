@@ -99,6 +99,29 @@ function readConf(file) {
   }
 }
 
+/**
+ * Days until a certificate expires, or null if it cannot be determined.
+ *
+ * Shells out to openssl rather than parsing DER here: it is present wherever
+ * Asterisk was built with TLS, and a wrong answer about an expiry date is
+ * worse than no answer.
+ */
+function certDaysLeft(file) {
+  try {
+    const out = execFileSync('openssl', ['x509', '-enddate', '-noout', '-in', file], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const m = /notAfter=(.+)/.exec(out);
+    if (!m) return null;
+    const at = Date.parse(m[1].trim());
+    if (Number.isNaN(at)) return null;
+    return Math.floor((at - Date.now()) / 86_400_000);
+  } catch {
+    return null;
+  }
+}
+
 function checkFile(file, expected, label) {
   const read = readConf(file);
   if (read.missing) return { state: 'missing', label, file };
@@ -368,6 +391,145 @@ if (sorcery.text) {
       'Move handsets to transport-tls, then firewall 5060 to the carrier only.');
   } else {
     ok('Handset transport', `all ${total} device(s) on TLS`);
+  }
+}
+
+/**
+ * The transports themselves: defined once, and defined at all.
+ *
+ * Two ways this goes wrong, and both are silent.
+ *
+ * A duplicate. Sorcery does not take the last definition or ignore the
+ * second -- it rejects the *entire* pjsip.conf and the switch comes up with
+ * no transports whatsoever. Copying the shipped transports file onto a host
+ * whose pjsip.conf still has the stock [transport-udp] does exactly that, and
+ * it is a plausible Tuesday. What makes it worth checking rather than
+ * documenting is how it looks: `pjsip show endpoints` lists every endpoint,
+ * correctly configured, because those load from pjsip.d. Only
+ * `pjsip show transports` says anything is wrong.
+ *
+ * A missing one. An endpoint naming a transport that was never defined does
+ * not fail loudly either; the handset simply cannot register, and the log
+ * says nothing useful because the packets arrive on a port nobody is bound
+ * to.
+ */
+{
+  const files = [path.join(ETC, 'pjsip.conf')];
+  const pjsipD = path.join(ETC, 'pjsip.d');
+  try {
+    for (const f of fs.readdirSync(pjsipD)) {
+      if (f.endsWith('.conf')) files.push(path.join(pjsipD, f));
+    }
+  } catch {
+    // No pjsip.d is its own problem and is reported elsewhere.
+  }
+
+  const seen = new Map(); // transport name -> files defining it
+  let unreadable = 0;
+  for (const f of files) {
+    const read = readConf(f);
+    if (!read.text) {
+      if (read.denied || read.error) unreadable++;
+      continue;
+    }
+    let section = null;
+    for (const line of read.text.split('\n')) {
+      const head = /^\s*\[([^\]]+)\]/.exec(line);
+      if (head) {
+        section = head[1];
+        continue;
+      }
+      if (section && /^\s*type\s*=\s*transport\s*$/i.test(line)) {
+        if (!seen.has(section)) seen.set(section, []);
+        seen.get(section).push(path.basename(f));
+      }
+    }
+  }
+
+  const duplicated = [...seen.entries()].filter(([, where]) => where.length > 1);
+  if (unreadable) {
+    warn('SIP transports', `${unreadable} PJSIP config file(s) could not be read`,
+      'Run the doctor as root, or as the asterisk user.');
+  } else if (duplicated.length) {
+    bad('SIP transports',
+      duplicated
+        .map(([name, where]) => `"${name}" is defined in ${where.join(' and ')}`)
+        .join('; ') +
+        ' -- sorcery rejects the whole of pjsip.conf on a duplicate, so the switch has NO ' +
+        'transports and nothing can register',
+      'Delete the duplicate [transport-*] section from pjsip.conf, keep its #include, then: ' +
+        'sudo asterisk -rx "module reload res_pjsip.so" and check "pjsip show transports".');
+  } else if (seen.size) {
+    // Every transport a device or trunk names must be one of these.
+    const named = new Set(
+      [
+        ...db.prepare("SELECT DISTINCT transport FROM devices WHERE status='active'").all(),
+        ...db.prepare("SELECT DISTINCT transport FROM trunks WHERE status!='disabled'").all(),
+      ]
+        .map((r) => r.transport)
+        .filter(Boolean),
+    );
+    const undefined_ = [...named].filter((t) => !seen.has(t));
+    if (undefined_.length) {
+      bad('SIP transports',
+        `${undefined_.join(', ')} named by a device or trunk but defined nowhere -- those ` +
+          'endpoints cannot be reached',
+        `Copy deploy/asterisk/pjsip-transports.conf to ${pjsipD}/00-transports.conf ` +
+          '(and remove any transport left in pjsip.conf).');
+    } else {
+      ok('SIP transports', `${[...seen.keys()].join(', ')} -- each defined once`);
+    }
+  } else {
+    bad('SIP transports', 'none are defined, so nothing can register or place a call',
+      `Copy deploy/asterisk/pjsip-transports.conf to ${pjsipD}/00-transports.conf`);
+  }
+
+  /**
+   * The certificate behind the TLS transport.
+   *
+   * Two failures with the same appearance -- every handset offline at once,
+   * nothing in the portal to say why:
+   *
+   *   unreadable  Let's Encrypt writes to /etc/letsencrypt, which the
+   *               asterisk user cannot read. The usual fix is a copy, and a
+   *               copy is a thing that has to be refreshed on renewal.
+   *   expired     which is the same fix not having happened. 90-day certs
+   *               mean this is a recurring event, not a one-off.
+   */
+  if (seen.has('transport-tls')) {
+    let certPath = null;
+    for (const f of files) {
+      const read = readConf(f);
+      const m = read.text && /^\s*cert_file\s*=\s*(.+)$/m.exec(read.text);
+      if (m) certPath = m[1].trim();
+    }
+    if (!certPath) {
+      bad('TLS certificate', 'the TLS transport names no cert_file, so it cannot serve a handset',
+        'Set cert_file and priv_key_file in 00-transports.conf.');
+    } else {
+      const read = readConf(certPath);
+      if (read.missing) {
+        bad('TLS certificate', `${certPath} does not exist`, 'Install the certificate, or correct the path.');
+      } else if (read.denied) {
+        bad('TLS certificate', `${certPath} cannot be read`,
+          'Asterisk runs as the asterisk user and cannot read /etc/letsencrypt. Copy the ' +
+            'certificate to /etc/asterisk/keys, chown it asterisk:asterisk, and refresh the ' +
+            'copy from a renewal deploy hook.');
+      } else {
+        const days = certDaysLeft(certPath);
+        if (days === null) {
+          warn('TLS certificate', `present at ${certPath}, but its expiry could not be read`);
+        } else if (days < 0) {
+          bad('TLS certificate', `expired ${Math.abs(days)} day(s) ago -- no handset can register`,
+            'Renew it and copy it to where Asterisk reads it, then: sudo asterisk -rx "module reload res_pjsip.so"');
+        } else if (days < 14) {
+          warn('TLS certificate', `expires in ${days} day(s)`,
+            'If renewal is automatic, check the deploy hook copies it to where Asterisk reads it.');
+        } else {
+          ok('TLS certificate', `valid for another ${days} day(s)`);
+        }
+      }
+    }
   }
 }
 
