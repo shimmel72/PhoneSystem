@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { db } from '../db/index.js';
+import { randomText } from '../lib/slug.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
@@ -331,7 +332,7 @@ router.post(
     const relative = path.posix.join(
       `tenant-${tenant.id}`,
       'outbound',
-      `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}_${Math.random().toString(36).slice(2, 8)}${ext}`,
+      `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}_${randomText(8)}${ext}`,
     );
     const full = resolveFax(relative);
     if (!full) throw new HttpError(500, 'Could not place the document in the fax store');

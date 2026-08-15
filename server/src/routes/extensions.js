@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
-import { sipSecret } from '../lib/slug.js';
+import { randomPin, sipSecret } from '../lib/slug.js';
 import { assertNumberFree } from '../lib/numbering.js';
 import { EXTENSION_MODES, settingsFor, policyFor } from '../services/recording.js';
 import { holdsNumber, isE164, normalizeE164, presentedBy } from '../services/caller-id.js';
@@ -186,7 +186,7 @@ router.post(
           body.email ?? '',
           body.outbound_cid ?? '',
           body.voicemail_enabled === false ? 0 : 1,
-          body.voicemail_pin ?? String(1000 + Math.floor(Math.random() * 8999)),
+          body.voicemail_pin ?? randomPin(),
           body.vm_to_email === false ? 0 : 1,
           body.call_forward ?? '',
           body.dnd ? 1 : 0,

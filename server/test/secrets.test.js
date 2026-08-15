@@ -150,3 +150,53 @@ describe('no credential is committed', () => {
     assert.deepEqual(bad, [], `These look like real env files and are tracked: ${bad.join(', ')}`);
   });
 });
+
+describe('credentials come from a cryptographic source', () => {
+  // Math.random is V8's xorshift128+: uniform, fast, and recoverable from a
+  // handful of outputs. These are SIP passwords on a switch whose 5060 faces
+  // the internet, and any customer administrator can read their own devices'
+  // credentials through the portal -- so a few of their own is enough to
+  // predict the ones issued next, which belong to other tenants.
+  test('nothing that issues a credential calls Math.random', () => {
+    const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src');
+    const offenders = [];
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full);
+          continue;
+        }
+        if (!entry.name.endsWith('.js')) continue;
+        // The simulated switch invents call traffic and the seed invents a
+        // demo platform. Neither issues anything anybody authenticates with.
+        if (/services\/asterisk\.js$|db\/seed\.js$|services\/number-provider\.js$|services\/mailer\.js$/.test(full)) {
+          continue;
+        }
+        for (const line of fs.readFileSync(full, 'utf8').split('\n')) {
+          const code = line.trim();
+          // Comments explaining why not to use it are not uses of it.
+          if (code.startsWith('*') || code.startsWith('//') || code.startsWith('/*')) continue;
+          if (code.includes('Math.random')) offenders.push(`${path.relative(root, full)}: ${code}`);
+        }
+      }
+    };
+    walk(root);
+    assert.deepEqual(offenders, [], `Math.random in a credential path:\n${offenders.join('\n')}`);
+  });
+
+  test('sipSecret is long, unpredictable and free of ambiguous characters', async () => {
+    const { sipSecret, randomPin } = await import('../src/lib/slug.js');
+    const seen = new Set();
+    for (let i = 0; i < 500; i++) {
+      const s = sipSecret();
+      assert.equal(s.length, 24);
+      // 0/O and 1/l/I are left out: these get read down a phone line.
+      assert.doesNotMatch(s, /[0O1lI]/);
+      seen.add(s);
+    }
+    assert.equal(seen.size, 500, 'sipSecret repeated itself');
+    assert.match(randomPin(), /^\d{4}$/);
+    assert.equal(new Set(Array.from({ length: 200 }, () => randomPin(8))).size, 200);
+  });
+});

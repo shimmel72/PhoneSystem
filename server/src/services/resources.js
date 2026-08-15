@@ -1,5 +1,6 @@
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
+import { randomPin as pin } from '../lib/slug.js';
 import { assertNumberFree } from '../lib/numbering.js';
 import { sipSecret } from '../lib/slug.js';
 
@@ -347,4 +348,5 @@ function createOne(tenant, kind, { number, label, deliverTo, faxMode, email }) {
   return { kind, id: Number(ext), number, name: label };
 }
 
-const randomPin = () => String(Math.floor(1000 + Math.random() * 9000));
+// crypto-backed; see randomPin() in lib/slug.js for why it matters.
+const randomPin = () => pin(4);

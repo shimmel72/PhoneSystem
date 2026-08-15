@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
+import { randomText } from '../lib/slug.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
@@ -272,7 +273,7 @@ function publicDevice(id) {
  */
 function nextSipUsername(slug) {
   for (let i = 0; i < 50; i++) {
-    const candidate = `${slug}-${Math.random().toString(36).slice(2, 8)}`;
+    const candidate = `${slug}-${randomText(6).toLowerCase()}`;
     if (!db.prepare('SELECT 1 FROM devices WHERE sip_username = ?').get(candidate)) return candidate;
   }
   throw new HttpError(500, 'Could not allocate a SIP username');
