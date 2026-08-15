@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+#
+# Updates the deployment: pull, build, restart, push config to the switch.
+#
+#   sudo ./scripts/update.sh
+#
+# Every step here is one somebody has done by hand and got wrong in a way that
+# looks like success.
+#
+# The repository is owned by the service account, and git refuses to operate on
+# a repository owned by somebody else -- "detected dubious ownership". Run as
+# yourself it fails; run under sudo it fails as root for the same reason. So
+# the pull happens as the owner, whoever that is, worked out from the directory
+# rather than assumed.
+#
+# And it reports the commit before and after. A pull that fetched nothing and a
+# pull that failed look identical from the outside, and the symptom of the
+# second is a portal that keeps behaving exactly as it did before it was
+# "updated" -- which sends somebody debugging code they are not running.
+#
+set -euo pipefail
+
+APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BRANCH="${BRANCH:-main}"
+
+say()  { printf '%s\n' "$*"; }
+fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || fail "run this with sudo -- it restarts the service and writes /etc/asterisk"
+
+OWNER="$(stat -c '%U' "$APP")"
+[ -n "$OWNER" ] || fail "cannot determine who owns $APP"
+asowner() { sudo -u "$OWNER" -H "$@"; }
+
+# Resolved here and called by absolute path below. sudo replaces PATH with its
+# own secure_path, so `sudo -u someone npm` finds nothing when npm lives
+# outside it -- and the failure is "command not found" partway through an
+# update that has already pulled.
+NPM="$(command -v npm || true)"
+[ -n "$NPM" ] || fail "cannot find npm on PATH"
+GIT="$(command -v git || true)"
+[ -n "$GIT" ] || fail "cannot find git on PATH"
+
+say "app:     $APP"
+say "owner:   $OWNER"
+say "branch:  $BRANCH"
+say ""
+
+BEFORE="$(asowner "$GIT" -C "$APP" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+
+# ---- pull
+#
+# Loud on failure. A pull that could not run must not be followed by a build
+# and a restart that together look like a successful update.
+say "Pulling..."
+if ! asowner "$GIT" -C "$APP" pull --ff-only origin "$BRANCH" 2>&1 | sed 's/^/  /'; then
+  say ""
+  say "The pull failed. Nothing has been changed."
+  say ""
+  say "If it says 'dubious ownership', the repository belongs to $OWNER and you are not"
+  say "them. That is what the sudo -u above is for, so this is something else --"
+  say "read the message. If it says the working tree is dirty, something was edited"
+  say "in place: sudo -u $OWNER git -C $APP status"
+  exit 1
+fi
+
+AFTER="$(asowner "$GIT" -C "$APP" rev-parse --short HEAD)"
+say ""
+if [ "$BEFORE" = "$AFTER" ]; then
+  say "Already at $AFTER -- nothing new on origin/$BRANCH."
+else
+  say "Updated $BEFORE -> $AFTER"
+  asowner "$GIT" -C "$APP" --no-pager log --oneline "$BEFORE..$AFTER" | sed 's/^/  /'
+fi
+say ""
+
+# ---- build
+#
+# The order matters and is easy to get wrong: vite is a devDependency, so
+# installing without dev dependencies first leaves nothing to build the
+# interface with. Install everything, build, then prune.
+say "Installing and building..."
+asowner "$NPM" --prefix "$APP" ci --silent 2>&1 | tail -3 | sed 's/^/  /' || fail "npm ci failed"
+asowner "$NPM" --prefix "$APP" run build --silent 2>&1 | tail -3 | sed 's/^/  /' || fail "build failed"
+asowner "$NPM" --prefix "$APP" prune --omit=dev --silent 2>&1 | tail -2 | sed 's/^/  /' || true
+say ""
+
+# ---- restart
+#
+# The portal reads server/.env once, at start, so a configuration change is not
+# live until this happens -- and neither is any of the code just pulled.
+if systemctl list-unit-files phonesystem.service >/dev/null 2>&1; then
+  say "Restarting the portal..."
+  systemctl restart phonesystem
+  sleep 2
+  if systemctl is-active --quiet phonesystem; then
+    say "  running"
+  else
+    say "  FAILED to start:"
+    journalctl -u phonesystem -n 20 --no-pager -o cat | sed 's/^/    /'
+    exit 1
+  fi
+  say ""
+fi
+
+# ---- push to the switch
+#
+# The last step, and the one that makes any of the above visible on a phone.
+if systemctl list-unit-files phonesystem-sync.service >/dev/null 2>&1; then
+  say "Pushing configuration to Asterisk..."
+  systemctl start phonesystem-sync || true
+  INVOCATION="$(systemctl show phonesystem-sync.service -p InvocationID --value 2>/dev/null || true)"
+  if [ -n "$INVOCATION" ]; then
+    journalctl _SYSTEMD_INVOCATION_ID="$INVOCATION" --no-pager -o cat 2>/dev/null | sed 's/^/  /'
+  fi
+else
+  say "No sync timer installed, so nothing has been pushed to Asterisk."
+  say "  sudo $APP/scripts/install-sync.sh"
+fi
+
+say ""
+say "Now at $AFTER. Check the switch:"
+say "  sudo node $APP/scripts/asterisk-doctor.mjs"

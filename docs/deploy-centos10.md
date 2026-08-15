@@ -568,6 +568,14 @@ cd /opt/phonesystem/app
 sudo ./scripts/install-sync.sh
 ```
 
+After that, `sudo ./scripts/update.sh` is the whole update: pull, build,
+restart, push to the switch. It runs git as whoever owns the checkout, because
+git refuses to operate on a repository owned by somebody else — "detected
+dubious ownership" — which fails as you and fails as root, and leaves a
+deployment quietly running the code it had yesterday. It also prints the
+commit before and after, since a pull that fetched nothing and a pull that
+failed look identical from the outside.
+
 It writes the unit rather than copying it, because the two things that are
 usually wrong on a real host are the two a shipped unit file has to guess:
 **where node lives** and **where the database lives**. A unit whose
