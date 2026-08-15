@@ -20,7 +20,14 @@ type Trunk = {
   transport: string;
   max_channels: number;
   registration: number;
+  // What somebody configured. Not what the carrier thinks -- see below.
   status: string;
+  // Live, from the switch. null when the switch cannot be reached.
+  live_state: string | null;
+  registered: boolean | null;
+  on_switch: boolean | null;
+  live_detail: string | null;
+  simulated: boolean;
 };
 
 export function Trunks() {
@@ -61,13 +68,38 @@ export function Trunks() {
     { key: 'reg', header: 'Registers', render: (t) => (t.registration ? 'Yes' : 'IP auth') },
     { key: 'cap', header: 'Channels', align: 'right', render: (t) => <span className="tnum">{t.max_channels}</span> },
     {
-      key: 'status', header: 'Status',
-      render: (t) => (
-        <Badge tone={statusTone(t.status)}>
-          <StatusDot tone={statusTone(t.status)} />
-          {t.status}
-        </Badge>
-      ),
+      key: 'status',
+      header: 'Registration',
+      // What the switch reports, not the stored column. That column defaults
+      // to 'registered', so a trunk read as up from the moment it was created
+      // and kept saying so while the carrier had never seen a REGISTER.
+      render: (t) => {
+        if (t.status === 'disabled') return <Badge tone="neutral">disabled</Badge>;
+        if (t.live_state === null) {
+          return (
+            <span title="The portal cannot reach Asterisk, so it cannot say">
+              <Badge tone="warning">switch unreachable</Badge>
+            </span>
+          );
+        }
+        if (t.on_switch === false) {
+          return (
+            <span title="Asterisk has never heard of this trunk. The generated configuration has not reached it — run the sync.">
+              <Badge tone="critical">not on the switch</Badge>
+            </span>
+          );
+        }
+        const tone = t.registered ? 'good' : 'critical';
+        return (
+          <span title={t.live_detail ?? (t.registration ? 'From the switch' : 'This trunk is IP-authenticated and does not register')}>
+            <Badge tone={tone}>
+              <StatusDot tone={tone} />
+              {t.live_state}
+              {t.simulated ? ' (simulated)' : ''}
+            </Badge>
+          </span>
+        );
+      },
     },
     {
       key: 'act', header: '', align: 'right',
@@ -174,10 +206,14 @@ function TrunkModal({ trunk, onClose }: { trunk: Trunk | null; onClose: () => vo
               </Select>
             </Field>
           )}
-          <Field label="Status">
+          {/* Whether to configure this trunk at all. Registration state is
+              not a setting -- it is reported by the switch, in the table. The
+              picker used to offer "registered" and "offline" as though they
+              were choices, which is how the column became something people
+              set and then believed. */}
+          <Field label="In service" hint="Disabled removes it from the switch entirely">
             <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>
-              <option value="registered">Registered</option>
-              <option value="offline">Offline</option>
+              <option value="registered">Enabled</option>
               <option value="disabled">Disabled</option>
             </Select>
           </Field>

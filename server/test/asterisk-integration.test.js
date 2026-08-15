@@ -164,6 +164,59 @@ describe('what the portal generates for the switch', () => {
   });
 });
 
+describe('carrier trunks', () => {
+  // A trunk was a row in a table and nothing else: the page collected a host,
+  // a username and a password, and no part of the system ever told Asterisk.
+  // trunks.status defaults to the literal string 'registered', so it read as
+  // up from the moment it was created and went on saying so while the carrier
+  // had never seen a REGISTER.
+  let conf;
+  before(async () => {
+    const { db } = await import('../src/db/index.js');
+    db.prepare(`INSERT INTO trunks (id,owner_type,name,provider,host,port,username,password,
+                                    transport,max_channels,registration,status)
+                VALUES (1,'platform','Telnyx','telnyx','sip.telnyx.com',5060,'u','p',
+                        'transport-udp',100,1,'registered')`).run();
+    db.prepare(`INSERT INTO trunks (id,owner_type,name,provider,host,port,username,password,
+                                    transport,max_channels,registration,status)
+                VALUES (2,'platform','IP trunk','','1.2.3.4',5060,'','',
+                        'transport-udp',100,0,'registered')`).run();
+    conf = render.renderTrunks();
+  });
+
+  test('a credential trunk gets a registration, an auth, an aor and an endpoint', () => {
+    assert.match(conf, /^\[trunk-1-reg\]\ntype=registration/m);
+    assert.match(conf, /^client_uri=sip:u@sip\.telnyx\.com:5060$/m);
+    assert.match(conf, /^\[trunk-1\]\ntype=auth/m);
+    assert.match(conf, /^\[trunk-1\]\ntype=aor/m);
+    assert.match(conf, /^\[trunk-1\]\ntype=endpoint/m);
+    // Inbound has to land where the numbers are routed.
+    assert.match(conf, /^context=from-pstn$/m);
+  });
+
+  test('inbound calls are identified by the carrier address', () => {
+    // Without an identify, Asterisk cannot tell whose INVITE this is,
+    // challenges the carrier for credentials it does not have, and every
+    // inbound call fails while the trunk looks healthy.
+    assert.match(conf, /^\[trunk-1-identify\]\ntype=identify\nendpoint=trunk-1\nmatch=sip\.telnyx\.com$/m);
+  });
+
+  test('an IP-authenticated trunk does not register', () => {
+    // Registering to a carrier that does not expect it earns 403s.
+    assert.doesNotMatch(conf, /\[trunk-2-reg\]/);
+    assert.doesNotMatch(conf, /^\[trunk-2\]\ntype=auth/m);
+    assert.match(conf, /^\[trunk-2\]\ntype=endpoint/m);
+    assert.match(conf, /^match=1\.2\.3\.4$/m);
+  });
+
+  test('a disabled trunk is not on the switch at all', async () => {
+    const { db } = await import('../src/db/index.js');
+    db.prepare("UPDATE trunks SET status='disabled' WHERE id=2").run();
+    assert.doesNotMatch(render.renderTrunks(), /\[trunk-2\]/);
+    db.prepare("UPDATE trunks SET status='registered' WHERE id=2").run();
+  });
+});
+
 describe('telling the switch to re-read its config', () => {
   // `pjsip reload` is not an Asterisk command -- it does not exist in 20 or
   // 22 -- and it was what both the sync script and the portal's Reload button

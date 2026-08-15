@@ -6,6 +6,7 @@ import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { listRates, rateReview, upsertRate } from '../services/tax.js';
 import { rerateTenant } from '../services/rating.js';
+import { asterisk } from '../services/asterisk.js';
 
 export const router = Router();
 
@@ -35,8 +36,32 @@ router.get(
               ORDER BY name`,
           )
           .all(s.resellerId);
+    // What the switch says, not what the column says.
+    //
+    // trunks.status defaults to 'registered', so a trunk reads as up from the
+    // moment it is created and goes on saying so whatever the carrier thinks.
+    // Registration state changes without anybody touching the portal -- that
+    // is precisely why it has to be watched rather than recorded.
+    const live = new Map((await asterisk().listTrunks().catch(() => [])).map((t) => [t.id, t]));
+
     // Never hand carrier passwords to a reseller console.
-    res.json({ data: rows.map((t) => ({ ...t, password: s.isSuper ? t.password : '********' })) });
+    res.json({
+      data: rows.map((t) => {
+        const now = live.get(t.id);
+        return {
+          ...t,
+          password: s.isSuper ? t.password : '********',
+          // Kept separate from `status` rather than overwriting it: one is
+          // what somebody configured, the other is what is happening, and
+          // conflating them is how the original became decorative.
+          live_state: now?.live_state ?? null,
+          registered: now?.registered ?? null,
+          on_switch: now?.on_switch ?? null,
+          live_detail: now?.detail ?? null,
+          simulated: now?.simulated ?? false,
+        };
+      }),
+    });
   }),
 );
 

@@ -557,6 +557,48 @@ if (driverKind() !== 'ami') {
     ok('CDR engine', 'recording every call, answered or not');
   }
 
+  /**
+   * The carrier trunks, which is where calls actually leave and arrive.
+   *
+   * trunks.status is a stored column defaulting to 'registered', so it says
+   * nothing. The switch is the only thing that knows whether the carrier has
+   * accepted the registration -- and "Rejected" there while the portal shows
+   * green is the exact shape of the failure this is here to catch.
+   */
+  const trunks = db.prepare(`SELECT * FROM trunks WHERE status != 'disabled'`).all();
+  if (trunks.length) {
+    const regs = await client
+      .action({ Action: 'PJSIPShowRegistrationsOutbound' })
+      .catch(() => ({ rows: [] }));
+    const byName = new Map(
+      (regs.rows || [])
+        .filter((r) => r.Event === 'OutboundRegistrationDetail')
+        .map((r) => [String(r.ObjectName), r.Status]),
+    );
+    for (const t of trunks) {
+      const wants = Boolean(t.registration && t.username);
+      const state = byName.get(`trunk-${t.id}-reg`);
+      if (!wants) {
+        ok(`Trunk: ${t.name}`, 'IP-authenticated, no registration expected');
+      } else if (!state) {
+        bad(`Trunk: ${t.name}`,
+          'the switch has no registration for it, so the generated trunk config has not reached it',
+          'sudo systemctl start phonesystem-sync   (then: sudo asterisk -rx "module reload res_pjsip.so")');
+      } else if (/^Registered$/i.test(state)) {
+        ok(`Trunk: ${t.name}`, `registered with ${t.host}`);
+      } else {
+        bad(`Trunk: ${t.name}`,
+          `the carrier reports ${state} -- no call can arrive on this trunk`,
+          state === 'Rejected'
+            ? `${t.host} refused the credentials. Check the username and password against the carrier portal.`
+            : `sudo asterisk -rx "pjsip show registration trunk-${t.id}-reg"`);
+      }
+    }
+  } else {
+    warn('Trunks', 'none configured, so no call can leave or arrive',
+      'Add one under SIP trunks in the portal.');
+  }
+
   const cdrCount = db.prepare('SELECT count(*) AS n FROM cdrs').get().n;
   const lastCdr = db.prepare('SELECT max(calldate) AS at FROM cdrs').get().at;
   if (cdrCount) ok('Call history', `${cdrCount} call(s) recorded, most recent ${lastCdr}`);

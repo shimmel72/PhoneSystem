@@ -65,6 +65,36 @@ class MockDriver {
     return all.filter((c) => set.has(c.tenant_id));
   }
 
+  /**
+   * Trunk state on the simulated switch.
+   *
+   * Deliberately reports what the row asks for rather than inventing a
+   * failure, so a demo does not show a broken carrier -- but it comes through
+   * the same shape as the real driver, so the page cannot be written against
+   * a field only one of them has.
+   */
+  async listTrunks() {
+    return db
+      .prepare('SELECT * FROM trunks ORDER BY id')
+      .all()
+      .map((t) => {
+        const wantsRegistration = Boolean(t.registration && t.username);
+        const up = t.status !== 'disabled';
+        return {
+          id: t.id,
+          name: t.name,
+          provider: t.provider,
+          host: t.host,
+          registration: wantsRegistration,
+          live_state: up ? (wantsRegistration ? 'Registered' : 'Reachable') : 'Stopped',
+          registered: up,
+          on_switch: true,
+          detail: null,
+          simulated: true,
+        };
+      });
+  }
+
   /** Registrations are per device -- a device is the thing that registers. */
   async listRegistrations(tenantIds = null) {
     const filter = tenantIds?.length
@@ -869,6 +899,73 @@ export class AmiDriver {
   }
 
   /**
+   * What the carrier trunks are actually doing, asked of the switch.
+   *
+   * `trunks.status` is a stored column that defaults to 'registered', so it
+   * says a trunk is up from the moment somebody adds one and keeps saying it
+   * whatever happens afterwards. Registration state is not a property of a
+   * row -- it changes without anybody touching the portal, which is the whole
+   * reason it needs watching.
+   *
+   * PJSIPShowRegistrationsOutbound reports the REGISTER the switch is
+   * sending. A trunk with no registration is not broken -- an
+   * IP-authenticated carrier wants none -- so those are reported by whether
+   * the carrier is answering qualify instead.
+   */
+  async listTrunks() {
+    const trunks = db.prepare('SELECT * FROM trunks ORDER BY id').all();
+    if (!trunks.length) return [];
+
+    const regs = await this.client
+      .action({ Action: 'PJSIPShowRegistrationsOutbound' })
+      .catch(() => ({ rows: [] }));
+    const byName = new Map(
+      (regs.rows || [])
+        .filter((r) => r.Event === 'OutboundRegistrationDetail')
+        .map((r) => [String(r.ObjectName), r]),
+    );
+
+    // Contacts tell us whether the far end is answering at all, which is the
+    // only signal available for a trunk that does not register.
+    const contacts = await this.client
+      .action({ Action: 'PJSIPShowContacts' })
+      .catch(() => ({ rows: [] }));
+    const aorStatus = new Map(
+      (contacts.rows || [])
+        .filter((r) => r.Event === 'ContactList')
+        .map((r) => [String(r.Endpoint || r.ObjectName || '').split(/[;@/]/)[0], r.Status]),
+    );
+
+    return trunks.map((t) => {
+      const id = trunkId(t);
+      const reg = byName.get(`${id}-reg`);
+      const wantsRegistration = Boolean(t.registration && t.username);
+      // Asterisk's own vocabulary, kept rather than flattened: Registered,
+      // Rejected, Unregistered, Stopped and No Auth mean different things and
+      // an operator chasing a trunk needs to know which one they have.
+      const state = reg?.Status || null;
+      const qualify = aorStatus.get(id) || null;
+
+      return {
+        id: t.id,
+        name: t.name,
+        provider: t.provider,
+        host: t.host,
+        registration: wantsRegistration,
+        // Live, from the switch. Null when the switch cannot say.
+        live_state: wantsRegistration ? state : qualify,
+        registered: wantsRegistration
+          ? /^Registered$/i.test(state || '')
+          : /^(Reachable|NonQualified)$/i.test(qualify || ''),
+        // Present only when the switch knows nothing about this trunk at all,
+        // which means the generated config has not reached it.
+        on_switch: wantsRegistration ? Boolean(reg) : aorStatus.has(id),
+        detail: reg?.Status === 'Rejected' ? 'the carrier refused the registration' : null,
+      };
+    });
+  }
+
+  /**
    * Every device the portal knows about, and whether the switch has it.
    *
    * Driven from the devices table rather than from what PJSIP reports,
@@ -1066,6 +1163,131 @@ export function renderPjsipConf(tenantId) {
     );
   }
   return out.filter((l) => l !== '').join('\n') + '\n';
+}
+
+/** The PJSIP object name for a trunk. Stable, and derived from the row. */
+export const trunkId = (trunk) => `trunk-${trunk.id}`;
+
+/**
+ * The carrier trunks, as PJSIP configuration.
+ *
+ * This did not exist. A trunk was a row in a table and nothing else: the
+ * Trunks page collected a host, a username and a password, wrote them to the
+ * database, and no part of the system ever told Asterisk about any of it. The
+ * switch had whatever somebody had hand-written in pjsip.conf, and the portal
+ * showed a trunk it had never provisioned.
+ *
+ * The status column made that invisible. It defaults to the literal string
+ * 'registered', so a trunk reads as registered from the moment it is created
+ * and before anything has been attempted -- which is why one can sit there
+ * green in the portal while the carrier says it has never seen a REGISTER.
+ *
+ * Five objects per trunk, and each is load-bearing:
+ *
+ *   registration  sends the REGISTER. Only when the carrier wants one --
+ *                 an IP-authenticated trunk must not, and registering to a
+ *                 carrier that does not expect it gets you 403s.
+ *   auth          the credentials, used for the registration and for the
+ *                 401 challenge on every outbound INVITE.
+ *   aor           where the carrier is, for outbound calls.
+ *   endpoint      what to dial, and the context inbound calls land in.
+ *   identify      matches inbound calls by the carrier's address. Without it
+ *                 Asterisk cannot tell whose INVITE this is, answers with a
+ *                 401 the carrier does not expect, and every inbound call
+ *                 fails while the trunk looks perfectly healthy.
+ */
+export function renderTrunks() {
+  const trunks = db.prepare(`SELECT * FROM trunks WHERE status != 'disabled' ORDER BY id`).all();
+
+  const L = [
+    '; ---- carrier trunks -- generated by PhoneSystem portal, do not edit by hand',
+    `; ${new Date().toISOString()}`,
+    ';',
+    '; Inbound calls from these land in [from-pstn], which is generated from the',
+    '; numbers assigned to each account.',
+    '',
+  ];
+  if (!trunks.length) L.push('; no trunks are configured yet', '');
+
+  for (const t of trunks) {
+    const id = trunkId(t);
+    const port = t.port || 5060;
+    const transport = t.transport || 'transport-udp';
+    L.push(`; ---- ${sanitize(t.name)}${t.provider ? ` (${sanitize(t.provider)})` : ''}`);
+
+    // Only when the carrier expects one. An IP-authenticated trunk that
+    // registers gets 403s, and a credential trunk that does not never
+    // receives a call.
+    if (t.registration && t.username) {
+      L.push(
+        `[${id}-reg]`,
+        'type=registration',
+        `transport=${transport}`,
+        `outbound_auth=${id}`,
+        `server_uri=sip:${t.host}:${port}`,
+        `client_uri=sip:${t.username}@${t.host}:${port}`,
+        // 60s is short enough that a carrier-side restart is noticed quickly
+        // and long enough not to be traffic in its own right.
+        'retry_interval=60',
+        'forbidden_retry_interval=600',
+        'expiration=3600',
+        'line=yes',
+        `endpoint=${id}`,
+        '',
+      );
+    }
+
+    if (t.username) {
+      L.push(
+        `[${id}]`,
+        'type=auth',
+        'auth_type=userpass',
+        `username=${t.username}`,
+        `password=${t.password}`,
+        '',
+      );
+    }
+
+    L.push(
+      `[${id}]`,
+      'type=aor',
+      `contact=sip:${t.host}:${port}`,
+      'qualify_frequency=60',
+      '',
+      `[${id}]`,
+      'type=endpoint',
+      // Inbound calls enter the one context that knows which account owns
+      // which number.
+      'context=from-pstn',
+      'disallow=all',
+      'allow=ulaw,alaw',
+      `aors=${id}`,
+      `transport=${transport}`,
+      ...(t.username ? [`outbound_auth=${id}`] : []),
+      `from_domain=${t.host}`,
+      // The caller id the dialplan set, presented as the carrier expects it.
+      // Without send_pai the number a line presents never leaves the switch
+      // and the carrier substitutes its own.
+      'send_pai=yes',
+      'rtp_symmetric=yes',
+      'force_rport=yes',
+      'rewrite_contact=yes',
+      // Direct media off: the switch stays in the path, which is what makes
+      // recording, and holding a call, possible at all.
+      'direct_media=no',
+      ...(t.max_channels ? [`; max_channels=${t.max_channels} is enforced by the dialplan, not PJSIP`] : []),
+      '',
+      // Inbound identification. Matching on the carrier's host is what makes
+      // an incoming INVITE belong to this endpoint rather than being an
+      // unknown caller challenged for credentials it does not have.
+      `[${id}-identify]`,
+      'type=identify',
+      `endpoint=${id}`,
+      `match=${t.host}`,
+      '',
+    );
+  }
+  return L.join('\n') + '\n';
 }
 
 /**

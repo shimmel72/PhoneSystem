@@ -42,7 +42,7 @@ process.chdir(path.join(import.meta.dirname, '..', 'server'));
 await import('../server/src/lib/env.js');
 
 const { db } = await import('../server/src/db/index.js');
-const { renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn } = await import(
+const { renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderTrunks } = await import(
   '../server/src/services/asterisk.js'
 );
 
@@ -171,6 +171,10 @@ for (const t of tenants) {
 }
 
 writeIfChanged(path.join(EXTEN_D, 'from-pstn.conf'), renderFromPstn(), 'dialplan');
+// The carrier trunks. Written into pjsip.d like any other endpoint, because
+// that is what they are -- and because until this existed a trunk was a row in
+// the portal that Asterisk had never been told about.
+writeIfChanged(path.join(PJSIP_D, 'trunks.conf'), renderTrunks(), 'pjsip');
 writeIfChanged(path.join(ETC, 'features.conf'), renderFeatures(), 'features');
 
 // ----------------------------------------------------------------- prune ---
