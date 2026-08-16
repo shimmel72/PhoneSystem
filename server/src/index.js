@@ -16,6 +16,7 @@ import { securityHeaders, throttle } from './middleware/throttle.js';
 import { asterisk, driverKind } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
 import { sweepExpired as sweepVoicemail } from './services/voicemail.js';
+import { sweepOwnedNumbers } from './services/number-sync.js';
 import { sweepPending as sweepCnam } from './services/cnam-store.js';
 import { sweepInFlight as sweepFaxes, sweepDeliveries } from './services/fax-store.js';
 import { mailer } from './services/mailer.js';
@@ -385,6 +386,18 @@ cnamTimer.unref?.();
 const FAX_INTERVAL_MS = Number(process.env.FAX_SWEEP_SECONDS || 10) * 1000;
 const faxTimer = setInterval(runFaxSweep, FAX_INTERVAL_MS);
 faxTimer.unref?.();
+
+// Slower than fax and CNAM: a number appearing at the carrier is not
+// something anybody is watching a screen for, and each pass is a paid API
+// call per reseller. Five minutes is the difference between a page that
+// self-corrects and one that is wrong until somebody presses something --
+// which is what this is for. Real time needs a webhook; this is the floor
+// under it, and stays useful afterwards because webhooks get missed.
+const NUMBER_SWEEP_MS = Number(process.env.NUMBER_SWEEP_MINUTES || 5) * 60_000;
+const numberTimer = setInterval(() => {
+  sweepOwnedNumbers().catch((err) => console.error(`[numbers] sweep failed: ${err.message}`));
+}, NUMBER_SWEEP_MS);
+numberTimer.unref?.();
 
 /**
  * Shutting down, in a bounded amount of time.

@@ -7,6 +7,7 @@ import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { cnamState } from '../services/caller-id.js';
 import { numberProvider } from '../services/number-provider.js';
+import { syncOwnedNumbers } from '../services/number-sync.js';
 import { ensureConnection } from './tenants.js';
 import { throttle } from '../middleware/throttle.js';
 
@@ -102,34 +103,15 @@ router.post(
     if (!resellerId) throw new HttpError(400, 'Which reseller owns these numbers?');
     req.scope.assertReseller(resellerId);
 
-    const owned = await numberProvider().listOwned();
-    const known = new Set(
-      db.prepare('SELECT e164 FROM dids').all().map((d) => d.e164),
-    );
-
-    let added = 0;
-    const insert = db.prepare(
-      `INSERT INTO dids (reseller_id, tenant_id, e164, label, status, destination_type)
-       VALUES (?, NULL, ?, '', 'active', 'unrouted')`,
-    );
-    const run = db.transaction(() => {
-      for (const n of owned) {
-        if (!n.e164 || known.has(n.e164)) continue;
-        insert.run(resellerId, n.e164);
-        added++;
-      }
-    });
-    run();
+    const result = await syncOwnedNumbers({ resellerId });
 
     audit(req, {
       action: 'did.synced',
       entity: 'reseller',
       entityId: resellerId,
-      detail: { carrier_count: owned.length, imported: added },
+      detail: result,
     });
-    res.json({
-      data: { carrier: owned.length, imported: added, already_known: owned.length - added },
-    });
+    res.json({ data: result });
   }),
 );
 
