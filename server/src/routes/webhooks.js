@@ -3,6 +3,7 @@ import { db } from '../db/index.js';
 import { wrap } from '../lib/http.js';
 import { verifyTelnyxSignature } from '../lib/telnyx-signature.js';
 import { applyStatus, recordEvent, fromTelnyxStatus, isFinal } from '../services/porting.js';
+import { reconcileForCarrierEvent } from '../services/number-sync.js';
 
 export const router = Router();
 
@@ -65,6 +66,10 @@ router.post(
           handlePortOut(record);
           break;
         default:
+          if (NUMBER_EVENT.test(event ?? '')) {
+            handleNumberEvent(event, record);
+            break;
+          }
           // Not an error. Carriers add event types, and a 500 here would have
           // them retrying something we will never understand.
           console.log(`[webhook] ignoring Telnyx event ${event}`);
@@ -78,6 +83,73 @@ router.post(
     res.json({ ok: true });
   }),
 );
+
+/**
+ * Anything the carrier says about numbers or number orders.
+ *
+ * Matched as a family rather than listed exactly, and the asymmetry is the
+ * reason: an allowlist of event names goes stale the day Telnyx adds one, and
+ * the two mistakes cost very different amounts. Reconciling on an event we did
+ * not need is one listing call against the carrier. Missing one leaves the
+ * Phone numbers page wrong until the sweep comes round, which is the failure
+ * this endpoint exists to remove.
+ */
+const NUMBER_EVENT = /^(phone_number|number_order)/;
+
+/**
+ * A number changed at the carrier, so ask the carrier what it now owns.
+ *
+ * Nothing in the body is believed. The payload says something moved; the
+ * numbers that get imported are the ones `listOwned()` reports, so a delivery
+ * naming a number that is not ours imports nothing. A signature proves the
+ * sender is Telnyx, not that every field is one we should write down.
+ *
+ * Deliberately not awaited. The reconcile pages the carrier's inventory, which
+ * on a large account is several seconds, and Telnyx times a delivery out and
+ * retries it -- so awaiting would turn one slow carrier response into repeated
+ * deliveries, each starting another reconcile. The 200 says "signature good,
+ * received", which is all the carrier is waiting to hear. If the reconcile
+ * then fails, the five-minute sweep is what notices.
+ */
+function handleNumberEvent(event, record) {
+  // Which account this concerns is looked up in our own DIDs, never taken
+  // from the body -- the same rule the port-out handler follows. A number we
+  // have never seen has no reseller yet, which is exactly the case a purchase
+  // made in the carrier's console produces, so it reconciles everybody.
+  const numbers = numbersIn(record);
+  const owner = numbers.length
+    ? db
+        .prepare(
+          `SELECT reseller_id FROM dids
+            WHERE e164 IN (${numbers.map(() => '?').join(',')}) AND reseller_id IS NOT NULL
+            LIMIT 1`,
+        )
+        .get(...numbers)
+    : null;
+
+  console.log(
+    `[webhook] ${event}: reconciling ${owner ? `reseller ${owner.reseller_id}` : 'every reseller'} with the carrier`,
+  );
+
+  reconcileForCarrierEvent({ resellerId: owner?.reseller_id ?? null }).catch((err) => {
+    // Swallowed on purpose: the delivery was genuine and answering 500 would
+    // have Telnyx retry a reconcile that failed for reasons retrying will not
+    // fix. The sweep picks it up.
+    console.error(`[webhook] reconcile after ${event} failed: ${err.message}`);
+  });
+}
+
+/** Whatever the event calls its numbers, in the +E.164 form the DIDs table uses. */
+function numbersIn(record) {
+  const raw = [
+    record?.phone_number,
+    ...(Array.isArray(record?.phone_numbers) ? record.phone_numbers : []),
+  ];
+  return raw
+    .map((n) => (typeof n === 'string' ? n : n?.phone_number))
+    .filter(Boolean)
+    .map((n) => (String(n).startsWith('+') ? String(n) : `+${n}`));
+}
 
 /** A port-in moved. Advances our order, or records that we could not. */
 function handlePortStatus(record) {

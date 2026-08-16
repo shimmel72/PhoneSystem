@@ -69,7 +69,13 @@ class TelnyxNumbers {
         'page[size]': '100',
       });
       const res = await this.#call('GET', `/phone_numbers?${params}`);
-      const rows = res?.data ?? [];
+      // `telnyxRequest` has already unwrapped Telnyx's `{ data: [...] }`, so
+      // what comes back is the array itself. Reaching for `.data` a second
+      // time found `undefined` on every page, which reads as "the carrier owns
+      // nothing" rather than as an error -- the sync reported success, imported
+      // nothing, and the Phone numbers page stayed empty however many numbers
+      // the account actually held.
+      const rows = Array.isArray(res) ? res : (res?.data ?? []);
       for (const r of rows) {
         out.push({
           e164: r.phone_number,

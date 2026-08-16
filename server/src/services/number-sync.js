@@ -39,6 +39,23 @@ export async function syncOwnedNumbers({ resellerId }) {
 }
 
 /**
+ * Whether reconciling against a carrier means anything on this install.
+ *
+ * Only where a carrier could actually answer. With the simulated provider
+ * this would invent numbers on every install that has not configured one.
+ *
+ * Shared by the timer and the webhook rather than tested in each, because the
+ * two must agree about when importing is allowed. TELNYX_PUBLIC_KEY and
+ * NUMBER_PROVIDER are separate switches, and porting through Telnyx while
+ * numbers stay simulated is a real configuration -- a signed port webhook
+ * arriving on such an install must not pull the simulated driver's invented
+ * numbers into a live inventory.
+ */
+function carrierConfigured() {
+  return (process.env.NUMBER_PROVIDER || 'simulated').toLowerCase() === 'telnyx';
+}
+
+/**
  * The same reconcile, for every reseller, on a timer.
  *
  * A number bought in the carrier's own console appears in the portal within a
@@ -51,9 +68,7 @@ export async function syncOwnedNumbers({ resellerId }) {
  * takes the timer down with it.
  */
 export async function sweepOwnedNumbers() {
-  // Only where a carrier could actually answer. With the simulated provider
-  // this would invent numbers on every install that has not configured one.
-  if ((process.env.NUMBER_PROVIDER || 'simulated').toLowerCase() !== 'telnyx') {
+  if (!carrierConfigured()) {
     return { skipped: 'no carrier configured' };
   }
   const resellers = db.prepare("SELECT id, name FROM resellers WHERE status = 'active'").all();
@@ -70,4 +85,69 @@ export async function sweepOwnedNumbers() {
     }
   }
   return { resellers: resellers.length, imported };
+}
+
+/**
+ * In-flight reconciles, keyed by what they cover. See below for why.
+ */
+const inFlight = new Map();
+
+/**
+ * The same reconcile again, this time because the carrier said something
+ * changed rather than because five minutes went by.
+ *
+ * The event is a hint that the carrier's answer has moved, never the new
+ * answer itself: what gets imported is whatever `listOwned()` reports, so a
+ * forged or malformed body cannot name a number into our inventory. That is
+ * also why nothing here reads the payload.
+ *
+ * Bursts are coalesced, and that is the point of this function existing at
+ * all rather than the route calling `syncOwnedNumbers` directly. Buying fifty
+ * numbers produces fifty deliveries within a second or two, and every
+ * reconcile walks the carrier's entire inventory -- one call per hundred
+ * numbers. Firing one per delivery turns an ordinary purchase into fifty
+ * concurrent walks of the same list, which the carrier answers with rate
+ * limits and which race each other into the same inserts.
+ *
+ * A reconcile already running is therefore not joined by a second; the later
+ * event sets a flag that runs it once more when the first finishes. Running
+ * again afterwards rather than simply dropping the event is what keeps the
+ * last delivery of a burst -- the one carrying the state nobody has read yet
+ * -- from being the one that is discarded.
+ */
+export function reconcileForCarrierEvent({ resellerId = null } = {}) {
+  if (!carrierConfigured()) return Promise.resolve({ skipped: 'no carrier configured' });
+
+  const key = resellerId ?? 'all';
+  const running = inFlight.get(key);
+  if (running) {
+    running.again = true;
+    return running.promise;
+  }
+
+  const entry = { again: false };
+  entry.promise = (async () => {
+    try {
+      let result;
+      do {
+        entry.again = false;
+        // A reseller we recognise gets the narrow reconcile; an event about a
+        // number we have never seen cannot name one, so it falls back to the
+        // same pass the timer makes.
+        result = resellerId ? await syncOwnedNumbers({ resellerId }) : await sweepOwnedNumbers();
+      } while (entry.again);
+      return result;
+    } finally {
+      // In the finally, so a carrier that is down for one delivery does not
+      // leave a rejected promise wedged in the map refusing every reconcile
+      // afterwards.
+      inFlight.delete(key);
+    }
+  })();
+
+  // Registered after the body has started but before it can have finished:
+  // the first await inside is the carrier call, so nothing else runs between
+  // here and there.
+  inFlight.set(key, entry);
+  return entry.promise;
 }
