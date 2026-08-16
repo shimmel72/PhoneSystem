@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -41,13 +41,27 @@ export function Customers() {
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Tenant | null>(null);
   const [search, setSearch] = useState('');
+  // Arriving from a reseller: their book, not the whole platform. Held in the
+  // URL rather than in state so the link is shareable and the back button
+  // does what it looks like it does.
+  const [params] = useSearchParams();
+  const resellerFilter = params.get('reseller') ? Number(params.get('reseller')) : null;
 
   const { data: tenants = [], isLoading } = useQuery({
     queryKey: ['tenants'],
     queryFn: () => api<Tenant[]>('/tenants'),
   });
 
-  const rows = tenants.filter((t) => !search || t.name.toLowerCase().includes(search.toLowerCase()));
+  const rows = tenants.filter(
+    (t) =>
+      (!search || t.name.toLowerCase().includes(search.toLowerCase())) &&
+      (resellerFilter === null || t.reseller_id === resellerFilter),
+  );
+
+  const resellerName =
+    resellerFilter === null
+      ? null
+      : (tenants.find((t) => t.reseller_id === resellerFilter)?.reseller_name ?? null);
 
   const columns: Column<Tenant>[] = [
     {
@@ -131,10 +145,23 @@ export function Customers() {
   return (
     <>
       <PageHeader
-        title="Customer accounts"
-        subtitle={isSuper ? 'Every account on the platform, across all resellers' : 'The customers you sold and support'}
+        title={resellerName ? `${resellerName} — customers` : 'Customer accounts'}
+        subtitle={
+          // A filtered list that says "every account on the platform" is a
+          // list that lies about what it is showing.
+          resellerName
+            ? `The accounts ${resellerName} sells and supports`
+            : isSuper
+              ? 'Every account on the platform, across all resellers'
+              : 'The customers you sold and support'
+        }
         actions={
           <>
+            {resellerFilter !== null && (
+              <Link to="/customers">
+                <Button>Show all resellers</Button>
+              </Link>
+            )}
             <Input placeholder="Search accounts" value={search} onChange={(e) => setSearch(e.target.value)} className="w-56" />
             <Button variant="primary" onClick={() => setCreating(true)}>
               New customer

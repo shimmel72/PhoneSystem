@@ -33,10 +33,15 @@ const ICONS: Record<string, string> = {
   quotes: 'M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6M9 13h6M9 17h4',
   pricing: 'M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82zM7 7h.01',
   reports: 'M3 3v18h18M7 15l4-4 3 3 5-6',
+  resellers: 'M3 21h18M5 21V5a2 2 0 012-2h10a2 2 0 012 2v16M9 7h2M13 7h2M9 11h2M13 11h2M9 15h2M13 15h2',
+  trunks: 'M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71',
+  rates: 'M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82zM7 7h.01',
+  tax: 'M19 5L5 19M6.5 9a2.5 2.5 0 100-5 2.5 2.5 0 000 5zM17.5 20a2.5 2.5 0 100-5 2.5 2.5 0 000 5z',
+  security: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM12 8v4M12 16h.01',
 };
 
 export function StaffHome() {
-  const { user, canPrice } = useAuth();
+  const { user, canPrice, isSuper } = useAuth();
 
   const { data: tenants = [], isLoading } = useQuery({
     queryKey: ['tenants'],
@@ -47,6 +52,16 @@ export function StaffHome() {
     queryKey: ['quotes'],
     queryFn: () => api<any[]>('/quotes'),
     enabled: canPrice,
+  });
+
+  const { data: resellers = [] } = useQuery({
+    queryKey: ['resellers'], queryFn: () => api<any[]>('/resellers'), enabled: isSuper,
+  });
+  const { data: trunks = [] } = useQuery({
+    queryKey: ['trunks'], queryFn: () => api<any[]>('/platform/trunks'), enabled: isSuper,
+  });
+  const { data: rates = [] } = useQuery({
+    queryKey: ['rate-decks'], queryFn: () => api<any[]>('/platform/rate-decks'), enabled: isSuper,
   });
 
   const open = quotes.filter((q) => ['draft', 'sent'].includes(q.status)).length;
@@ -89,6 +104,49 @@ export function StaffHome() {
     },
   ] as Tile[]).filter((t) => t.needs !== 'pricing' || canPrice);
 
+  /**
+   * The platform operator's own work, which is not a reseller's.
+   *
+   * Kept as a second group rather than mixed into the four above: those are
+   * the business of selling phone service and every reseller has them, while
+   * these are the business of running the platform the resellers sell on.
+   * Merging them would put "who are my customers" and "what does a call to
+   * Chile cost me" in one undifferentiated grid of nine.
+   */
+  const platform: Tile[] = ([
+    {
+      to: '/resellers',
+      title: 'Resellers',
+      blurb: 'Who sells on the platform, and to whom',
+      stat: number(resellers.length),
+      statLabel: resellers.length === 1 ? 'reseller' : 'resellers',
+      icon: 'resellers',
+    },
+    {
+      to: '/trunks',
+      title: 'SIP trunks',
+      blurb: 'Where calls leave and arrive',
+      stat: number(trunks.filter((t: any) => t.status === 'active').length),
+      statLabel: 'registered',
+      icon: 'trunks',
+    },
+    {
+      to: '/rates',
+      title: 'Rate decks',
+      blurb: 'What it costs you to carry a call',
+      stat: number(rates.length),
+      statLabel: rates.length === 1 ? 'deck' : 'decks',
+      icon: 'rates',
+    },
+    { to: '/tax', title: 'Tax rates', blurb: 'What is added, and where it applies', icon: 'tax' },
+    {
+      to: '/security',
+      title: 'Security',
+      blurb: 'Who is attacking the switch, and who is banned',
+      icon: 'security',
+    },
+  ] as Tile[]);
+
   return (
     <>
       <PageHeader
@@ -103,36 +161,52 @@ export function StaffHome() {
       {isLoading ? (
         <LoadingBlock />
       ) : (
-        <div className="mx-auto grid max-w-4xl gap-4 sm:grid-cols-2">
-          {tiles.map((t) => (
-            <Link key={t.to} to={t.to} className="group">
-              <Card className="h-full p-6 transition group-hover:border-indigo-300 group-hover:shadow-sm dark:group-hover:border-indigo-800">
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={1.6}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className="mb-3 h-7 w-7 text-indigo-600 dark:text-indigo-400"
-                >
-                  <path d={ICONS[t.icon]} />
-                </svg>
-                <p className="text-base font-semibold text-slate-900 dark:text-neutral-100">{t.title}</p>
-                <p className="mt-0.5 text-sm text-slate-500 dark:text-neutral-400">{t.blurb}</p>
-                {t.stat !== undefined && (
-                  <p className="mt-4 flex items-baseline gap-1.5">
-                    <span className="tnum text-2xl font-semibold text-slate-900 dark:text-neutral-50">
-                      {t.stat}
-                    </span>
-                    <span className="text-xs text-slate-500 dark:text-neutral-400">{t.statLabel}</span>
-                  </p>
-                )}
-              </Card>
-            </Link>
-          ))}
+        <div className="mx-auto max-w-4xl space-y-8">
+          <Grid tiles={tiles} />
+          {/* Running the platform, kept apart from selling on it. */}
+          {isSuper && platform.length > 0 && (
+            <div>
+              <p className="mb-3 text-[11px] font-semibold tracking-wider text-slate-400 uppercase dark:text-neutral-500">
+                Platform
+              </p>
+              <Grid tiles={platform} />
+            </div>
+          )}
         </div>
       )}
     </>
+  );
+}
+
+/** One row of tiles. Extracted so the two groups cannot drift apart. */
+function Grid({ tiles }: { tiles: Tile[] }) {
+  return (
+    <div className="grid gap-4 sm:grid-cols-2">
+      {tiles.map((t) => (
+        <Link key={t.to} to={t.to} className="group">
+          <Card className="h-full p-6 transition group-hover:border-indigo-300 group-hover:shadow-sm dark:group-hover:border-indigo-800">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={1.6}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="mb-3 h-7 w-7 text-indigo-600 dark:text-indigo-400"
+            >
+              <path d={ICONS[t.icon]} />
+            </svg>
+            <p className="text-base font-semibold text-slate-900 dark:text-neutral-100">{t.title}</p>
+            <p className="mt-0.5 text-sm text-slate-500 dark:text-neutral-400">{t.blurb}</p>
+            {t.stat !== undefined && (
+              <p className="mt-4 flex items-baseline gap-1.5">
+                <span className="tnum text-2xl font-semibold text-slate-900 dark:text-neutral-50">{t.stat}</span>
+                <span className="text-xs text-slate-500 dark:text-neutral-400">{t.statLabel}</span>
+              </p>
+            )}
+          </Card>
+        </Link>
+      ))}
+    </div>
   );
 }

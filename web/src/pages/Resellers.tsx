@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { del, patch, post, useAction } from '../lib/hooks';
@@ -65,7 +66,16 @@ export function Resellers() {
         <div className="flex items-center gap-2.5">
           <span className="h-7 w-7 shrink-0 rounded-lg" style={{ background: r.brand_color }} />
           <div>
-            <p className="font-medium text-slate-900 dark:text-neutral-100">{r.name}</p>
+            {/* The name opens their book of customers. What you want after
+                looking at a reseller is almost always who they sell to. */}
+            <p className="font-medium text-slate-900 dark:text-neutral-100">
+              <Link
+                to={`/customers?reseller=${r.id}`}
+                className="hover:text-indigo-600 hover:underline dark:hover:text-indigo-400"
+              >
+                {r.name}
+              </Link>
+            </p>
             <p className="text-xs text-slate-500 dark:text-neutral-400">{r.brand_name}</p>
           </div>
         </div>
