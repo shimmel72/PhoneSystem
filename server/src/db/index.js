@@ -409,6 +409,95 @@ function migrateStaffOut() {
   }
 }
 
+/**
+ * Retires extensions that only existed to point at something else.
+ *
+ * A ring group, a queue and a menu each carry their own number and their own
+ * dialplan entry, and an inbound number routes to a destination by resolving
+ * it to *that thing's* number. So an extension pointing at one was a second
+ * internal number for something that already had one -- two places saying
+ * where a call goes, which is one more than can be true.
+ *
+ * The order below is the whole of the risk, because every step of it is
+ * somebody's working phone number:
+ *
+ *   1. move any DID off the extension and onto the target first. A number
+ *      pointed at a row that is about to be deleted stops landing, and
+ *      inbound calls failing is the worst outcome available here.
+ *   2. give the target the extension's number if it somehow has none, so
+ *      internal dialling survives.
+ *   3. only then delete the extension.
+ *
+ * Anything that does not fit is skipped and named. A line pointing at a
+ * deleted group, or at voicemail or an outside number -- neither of which is
+ * redundant, because no other row carries that number -- is left exactly as
+ * it was. Deleting a line this cannot reason about would take a number out of
+ * service during an upgrade, silently, which is precisely what a migration
+ * must not do.
+ */
+function migrateLegacyAssignments() {
+  const TABLES = { ring_group: 'ring_groups', queue: 'queues', ivr: 'ivrs' };
+  const legacy = db
+    .prepare(
+      `SELECT * FROM extensions
+        WHERE assigned_type IN ('ring_group','queue','ivr') AND assigned_id IS NOT NULL`,
+    )
+    .all();
+  if (!legacy.length) return;
+
+  let moved = 0;
+  let numbered = 0;
+  let repointed = 0;
+  const skipped = [];
+
+  const run = db.transaction(() => {
+    for (const ext of legacy) {
+      const table = TABLES[ext.assigned_type];
+      const target = db
+        .prepare(`SELECT id, number FROM ${table} WHERE id = ? AND tenant_id = ?`)
+        .get(ext.assigned_id, ext.tenant_id);
+      if (!target) {
+        skipped.push(`${ext.number} -> ${ext.assigned_type} ${ext.assigned_id} (no longer exists)`);
+        continue;
+      }
+
+      // The number first, so nothing inbound is ever pointed at a row that
+      // has gone.
+      repointed += db
+        .prepare(
+          `UPDATE dids SET destination_type = ?, destination_id = ?
+            WHERE destination_type = 'extension' AND destination_id = ?`,
+        )
+        .run(ext.assigned_type, target.id, ext.id).changes;
+
+      // A target with no number of its own would lose internal dialling when
+      // the extension goes, so it inherits the number it was being reached by.
+      if (!target.number) {
+        const clash = db
+          .prepare(`SELECT 1 FROM ${table} WHERE tenant_id = ? AND number = ? AND id != ?`)
+          .get(ext.tenant_id, ext.number, target.id);
+        if (clash) {
+          skipped.push(`${ext.number} -> ${ext.assigned_type} ${target.id} (number already in use there)`);
+          continue;
+        }
+        db.prepare(`UPDATE ${table} SET number = ? WHERE id = ?`).run(ext.number, target.id);
+        numbered++;
+      }
+
+      db.prepare('DELETE FROM extensions WHERE id = ?').run(ext.id);
+      moved++;
+    }
+  });
+  run();
+
+  console.log(
+    `[db] retired ${moved} extension(s) that only pointed at a group, queue or menu` +
+      (repointed ? `; moved ${repointed} number(s) onto what they actually ring` : '') +
+      (numbered ? `; gave ${numbered} target(s) the number they were reached by` : ''),
+  );
+  for (const s of skipped) console.log(`[db]   left alone: ${s}`);
+}
+
 function seedRecordingSettings() {
   const { changes } = db
     .prepare(
@@ -635,6 +724,7 @@ export function migrate() {
   }
 
   migrateStaffOut();
+  migrateLegacyAssignments();
   seedEndpointUsers();
 
   taxSeed();
