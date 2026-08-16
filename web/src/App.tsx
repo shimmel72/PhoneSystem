@@ -8,7 +8,6 @@ import { PublicQuote } from './pages/PublicQuote';
 import { Dashboard } from './pages/Dashboard';
 import { Resellers } from './pages/Resellers';
 import { Customers } from './pages/Customers';
-import { Extensions } from './pages/Extensions';
 import { Numbers } from './pages/Numbers';
 import { Routing } from './pages/Routing';
 import { Queues } from './pages/Queues';
@@ -65,7 +64,10 @@ export function App() {
       <Route path="/login" element={<Navigate to="/" replace />} />
       <Route element={<Layout />}>
         <Route index element={<Dashboard />} />
-        <Route path="extensions" element={<Extensions />} />
+        {/* Extensions folded into Users: one screen makes a person, their
+            line and their number. Kept as a redirect so bookmarks and any
+            link still land somewhere useful rather than on a blank page. */}
+        <Route path="extensions" element={<Navigate to="/users" replace />} />
         <Route path="numbers" element={<Numbers />} />
         <Route path="routing" element={<Routing />} />
         <Route path="queues" element={<Queues />} />

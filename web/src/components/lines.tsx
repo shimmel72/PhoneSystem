@@ -1,17 +1,26 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { useTenant, useTenantParam } from '../lib/tenant';
-import { del, patch, post, useAction } from '../lib/hooks';
+import { useAction } from '../lib/hooks';
 import { phone } from '../lib/format';
+import { Link } from 'react-router-dom';
 import {
-  Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
-  PageHeader, Select, StatusDot, statusTone, Toggle, useToast,
-} from '../components/ui';
+  Badge, Button, Column, DataTable, ErrorNote, Field, Input, Modal, Select, StatusDot,
+  statusTone, Toggle,
+} from './ui';
 
-type Extension = {
+/**
+ * A line, and the form for one.
+ *
+ * Lifted out of a page of its own. Extensions used to be a tab, which put the
+ * two halves of one job on two screens: you made a person under Users, then
+ * went somewhere else to give them a number, and nothing on either screen said
+ * the first half was incomplete without the second. They live together now, so
+ * this is shared rather than belonging to a page.
+ */
+
+export type Extension = {
   id: number;
   user_id: number | null;
   user_name: string | null;
@@ -21,6 +30,8 @@ type Extension = {
   display_name: string;
   email: string;
   device_count: number;
+  /** Outside numbers routed to this line, space separated. */
+  direct_numbers: string | null;
   voicemail_enabled: number;
   vm_to_email: number;
   call_forward: string;
@@ -50,7 +61,7 @@ type Extension = {
   status: string;
 };
 
-type AssignmentType =
+export type AssignmentType =
   | 'user'
   | 'ring_group'
   | 'queue'
@@ -60,14 +71,14 @@ type AssignmentType =
   | 'external'
   | 'unassigned';
 
-type TargetOption = { id: number; name: string; hint?: string };
+export type TargetOption = { id: number; name: string; hint?: string };
 
-type Assignable = {
+export type Assignable = {
   types: { type: AssignmentType; label: string }[];
   targets: Partial<Record<AssignmentType, TargetOption[]>>;
 };
 
-const BLANK = {
+export const BLANK = {
   number: '',
   display_name: '',
   email: '',
@@ -85,255 +96,7 @@ const BLANK = {
   assigned_id: null as number | null,
   assigned_value: '',
 };
-
-export function Extensions() {
-  const { canEdit } = useAuth();
-  const { current, switchable } = useTenant();
-  const params = useTenantParam();
-  const toast = useToast();
-  const [editing, setEditing] = useState<Extension | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [search, setSearch] = useState('');
-
-  const key = ['extensions', params];
-  const { data: extensions = [], isLoading } = useQuery({
-    queryKey: key,
-    queryFn: () => api<Extension[]>(`/extensions${qs(params)}`),
-  });
-
-  const remove = useAction({
-    request: (ext: Extension) => del(`/extensions/${ext.id}`),
-    invalidate: [key, ['dashboard']],
-    success: 'Extension deleted',
-  });
-
-  const rows = extensions.filter(
-    (e) =>
-      !search ||
-      e.number.includes(search) ||
-      e.display_name.toLowerCase().includes(search.toLowerCase()),
-  );
-
-  const columns: Column<Extension>[] = [
-    {
-      key: 'number',
-      header: 'Ext',
-      render: (e) => <span className="tnum font-medium text-slate-900 dark:text-neutral-100">{e.number}</span>,
-    },
-    {
-      key: 'name',
-      header: 'Caller ID',
-      render: (e) => (
-        <div>
-          <p className="font-medium text-slate-800 dark:text-neutral-200">{e.display_name}</p>
-          {e.email && <p className="text-xs text-slate-500 dark:text-neutral-400">{e.email}</p>}
-        </div>
-      ),
-    },
-    {
-      key: 'owner',
-      header: 'Assigned to',
-      // A line can land on a person, on a group, a queue, a menu, a mailbox,
-      // a fax line or a number somewhere else. The person is still the common
-      // case and still reads as a person; the rest say what they are and what
-      // they point at, because "ring group" alone does not tell anyone which.
-      render: (e) => {
-        if (e.assigned_warning) {
-          return (
-            <span title={e.assigned_warning}>
-              <Badge tone="warning">{e.assigned_label} — missing</Badge>
-            </span>
-          );
-        }
-        if (e.assigned_type !== 'user') {
-          return (
-            <div>
-              <p className="text-slate-800 dark:text-neutral-200">
-                {e.assigned_target ?? e.assigned_label}
-              </p>
-              <p className="text-xs text-slate-500 dark:text-neutral-400">{e.assigned_label}</p>
-            </div>
-          );
-        }
-        return e.user_id ? (
-          <div>
-            <p className="text-slate-800 dark:text-neutral-200">
-              {e.user_name}
-              {e.is_mine && <span className="ml-1.5 text-xs text-indigo-600 dark:text-indigo-400">you</span>}
-            </p>
-            <p className="text-xs text-slate-500 dark:text-neutral-400">{e.user_email}</p>
-          </div>
-        ) : (
-          <Badge tone="info">shared line</Badge>
-        );
-      },
-    },
-    {
-      key: 'features',
-      header: 'Call handling',
-      render: (e) => (
-        <div className="flex flex-wrap gap-1">
-          {e.dnd ? <Badge tone="warning">DND</Badge> : null}
-          {e.call_forward ? <Badge tone="info">→ {e.call_forward}</Badge> : null}
-          {e.voicemail_enabled ? <Badge>voicemail</Badge> : <Badge tone="neutral">no voicemail</Badge>}
-          {/* The effective policy, not the field: 'inherit' on its own does
-              not tell anyone whether this line is being recorded. */}
-          {e.effective_recording && e.effective_recording !== 'off' ? (
-            <span title={e.call_recording === 'inherit' ? `Following the account (${e.account_recording})` : 'Set on this line'}>
-              <Badge tone="info">rec: {e.effective_recording}</Badge>
-            </span>
-          ) : e.call_recording === 'off' && e.account_recording !== 'off' ? (
-            <span title="This line is excluded from the account's recording policy">
-              <Badge tone="neutral">not recorded</Badge>
-            </span>
-          ) : null}
-        </div>
-      ),
-    },
-    {
-      key: 'cid',
-      header: 'Shows as',
-      // What goes out when this line calls, resolved by the API. A line
-      // configured with a number the account has since lost is the case
-      // worth surfacing: it looks set and presents something else.
-      render: (e) =>
-        e.cid_warning ? (
-          <span title={e.cid_warning}>
-            <Badge tone="warning">{e.presents_cid ? phone(e.presents_cid) : 'unset'}</Badge>
-          </span>
-        ) : e.presents_cid ? (
-          <div>
-            <p className="tnum text-slate-800 dark:text-neutral-200">{phone(e.presents_cid)}</p>
-            {e.cid_source === 'account' && (
-              <p className="text-xs text-slate-500 dark:text-neutral-400">account default</p>
-            )}
-          </div>
-        ) : (
-          <span className="text-xs text-slate-400 dark:text-neutral-500" title="The carrier will substitute one of its own">
-            not set
-          </span>
-        ),
-    },
-    {
-      key: 'status',
-      header: 'Status',
-      render: (e) => (
-        <Badge tone={statusTone(e.status)}>
-          <StatusDot tone={statusTone(e.status)} />
-          {e.status}
-        </Badge>
-      ),
-    },
-    {
-      key: 'actions',
-      header: '',
-      align: 'right',
-      render: (e) => (
-        <div className="flex justify-end gap-1.5">
-          {/* Credentials belong to the devices that ring on this line. */}
-          {(canEdit || e.is_mine) && (
-            <Link to="/devices">
-              <Button size="sm">Devices</Button>
-            </Link>
-          )}
-          {(canEdit || e.is_mine) && (
-            <Button size="sm" onClick={() => setEditing(e)}>
-              Edit
-            </Button>
-          )}
-          {canEdit && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                if (confirm(`Delete extension ${e.number} (${e.display_name})?`)) remove.mutate(e);
-              }}
-            >
-              Delete
-            </Button>
-          )}
-        </div>
-      ),
-    },
-  ];
-
-  if (switchable && !current) {
-    return <PageHeader title="Extensions" subtitle="Pick a customer account in the top bar to manage its extensions" />;
-  }
-
-  return (
-    <>
-      <PageHeader
-        title="Extensions"
-        subtitle={
-          switchable
-            ? `SIP seats for ${current?.name}`
-            : 'Desk phones, softphones and the people behind them'
-        }
-        actions={
-          <>
-            <Input
-              placeholder="Search name or number"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-56"
-            />
-            {canEdit && (
-              <Button variant="primary" onClick={() => setCreating(true)}>
-                Add extension
-              </Button>
-            )}
-          </>
-        }
-      />
-
-      <Card>
-        {isLoading ? (
-          <LoadingBlock />
-        ) : (
-          <DataTable
-            columns={columns}
-            rows={rows}
-            rowKey={(e) => e.id}
-            paginate="extensions"
-            empty={search ? 'No extensions match that search' : 'No extensions yet -- add the first one'}
-          />
-        )}
-      </Card>
-
-      {creating && (
-        <ExtensionForm
-          title="Add extension"
-          initial={BLANK}
-          invalidate={key}
-          onClose={() => setCreating(false)}
-          params={params}
-          submit={(body) => post(`/extensions${qs(params)}`, { ...body, ...params })}
-        />
-      )}
-
-      {editing && (
-        <ExtensionForm
-          title={`Extension ${editing.number}`}
-          initial={{
-            ...editing,
-            voicemail_enabled: !!editing.voicemail_enabled,
-            vm_to_email: !!editing.vm_to_email,
-            dnd: !!editing.dnd,
-          }}
-          invalidate={key}
-          editing
-          params={params}
-          onClose={() => setEditing(null)}
-          submit={(body) => patch(`/extensions/${editing.id}`, body)}
-        />
-      )}
-
-    </>
-  );
-}
-
-function ExtensionForm({
+export function ExtensionForm({
   title, initial, submit, onClose, invalidate, editing, params,
 }: {
   title: string;
@@ -407,9 +170,15 @@ function ExtensionForm({
             <Field label="Display name">
               <Input value={form.display_name ?? ''} onChange={(e) => set({ display_name: e.target.value })} placeholder="Dana Whitfield" />
             </Field>
-            <Field label="Email" hint="Voicemail-to-email is delivered here">
-              <Input type="email" value={form.email ?? ''} onChange={(e) => set({ email: e.target.value })} />
-            </Field>
+            {/* No email field here.
+                Voicemail-to-email goes to the address on the account of
+                whoever holds the line, and the server takes it from there. It
+                used to be typed on this form as well, so the same fact lived
+                in two places and drifted the ordinary way -- somebody changes
+                their email, voicemail keeps arriving at the old one, and both
+                screens look right because each is correct about its own copy.
+                The one case that still needs one is below: a line nobody
+                holds has no account to read an address from. */}
           </div>
         )}
 
@@ -419,6 +188,21 @@ function ExtensionForm({
               Where calls land
             </p>
             <AssignmentField form={form} set={set} assignable={assignable} people={people} />
+            {/* The one line that still needs an address typed on it: nobody
+                holds it, so there is no account to take one from. A lobby
+                phone, a department mailbox, a number that opens a menu. */}
+            {!landsOnPerson && (
+              <Field
+                label="Voicemail email"
+                hint="Nobody holds this line, so there is no account address to use"
+              >
+                <Input
+                  type="email"
+                  value={form.email ?? ''}
+                  onChange={(e) => set({ email: e.target.value })}
+                />
+              </Field>
+            )}
           </div>
         )}
 
@@ -652,4 +436,190 @@ function CallerIdField({ form, set, params }: { form: any; set: (p: any) => void
       </Select>
     </Field>
   );
+}
+
+/**
+ * The lines on an account, as a table.
+ *
+ * `only` splits one list into the two that read differently: the lines a
+ * person holds belong beside that person, and the ones that ring a group, a
+ * queue or a menu are the account's own plumbing and belong on their own.
+ * Shown together they were one long list where the interesting rows -- a
+ * number pointing at something deleted -- were lost among the ordinary ones.
+ */
+export function LinesTable({
+  rows, canEdit, onEdit, onDelete, empty, paginate,
+}: {
+  rows: Extension[];
+  canEdit: boolean;
+  onEdit: (e: Extension) => void;
+  onDelete: (e: Extension) => void;
+  empty: string;
+  paginate: string;
+}) {
+  const columns: Column<Extension>[] = [
+    {
+      key: 'number',
+      header: 'Ext',
+      render: (e) => <span className="tnum font-medium text-slate-900 dark:text-neutral-100">{e.number}</span>,
+    },
+    {
+      key: 'name',
+      header: 'Caller ID',
+      render: (e) => (
+        <div>
+          <p className="font-medium text-slate-800 dark:text-neutral-200">{e.display_name}</p>
+          {e.email && <p className="text-xs text-slate-500 dark:text-neutral-400">{e.email}</p>}
+        </div>
+      ),
+    },
+    {
+      key: 'owner',
+      header: 'Assigned to',
+      // A line can land on a person, on a group, a queue, a menu, a mailbox,
+      // a fax line or a number somewhere else. The person is still the common
+      // case and still reads as a person; the rest say what they are and what
+      // they point at, because "ring group" alone does not tell anyone which.
+      render: (e) => {
+        if (e.assigned_warning) {
+          return (
+            <span title={e.assigned_warning}>
+              <Badge tone="warning">{e.assigned_label} — missing</Badge>
+            </span>
+          );
+        }
+        if (e.assigned_type !== 'user') {
+          return (
+            <div>
+              <p className="text-slate-800 dark:text-neutral-200">
+                {e.assigned_target ?? e.assigned_label}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-neutral-400">{e.assigned_label}</p>
+            </div>
+          );
+        }
+        return e.user_id ? (
+          <div>
+            <p className="text-slate-800 dark:text-neutral-200">
+              {e.user_name}
+              {e.is_mine && <span className="ml-1.5 text-xs text-indigo-600 dark:text-indigo-400">you</span>}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-neutral-400">{e.user_email}</p>
+          </div>
+        ) : (
+          <Badge tone="info">shared line</Badge>
+        );
+      },
+    },
+    {
+      key: 'direct',
+      header: 'Direct number',
+      // What reaches this line from outside. A line with none is reachable
+      // only from inside the company, which is a normal thing to be and a
+      // surprising thing to discover by accident.
+      render: (e) =>
+        e.direct_numbers ? (
+          <div className="flex flex-wrap gap-1">
+            {e.direct_numbers.split(' ').filter(Boolean).map((n) => (
+              <span key={n} className="tnum text-xs text-slate-700 dark:text-neutral-300">
+                {phone(n)}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <Link to="/numbers" className="text-xs text-slate-400 hover:underline dark:text-neutral-500">
+            internal only
+          </Link>
+        ),
+    },
+    {
+      key: 'features',
+      header: 'Call handling',
+      render: (e) => (
+        <div className="flex flex-wrap gap-1">
+          {e.dnd ? <Badge tone="warning">DND</Badge> : null}
+          {e.call_forward ? <Badge tone="info">→ {e.call_forward}</Badge> : null}
+          {e.voicemail_enabled ? <Badge>voicemail</Badge> : <Badge tone="neutral">no voicemail</Badge>}
+          {/* The effective policy, not the field: 'inherit' on its own does
+              not tell anyone whether this line is being recorded. */}
+          {e.effective_recording && e.effective_recording !== 'off' ? (
+            <span title={e.call_recording === 'inherit' ? `Following the account (${e.account_recording})` : 'Set on this line'}>
+              <Badge tone="info">rec: {e.effective_recording}</Badge>
+            </span>
+          ) : e.call_recording === 'off' && e.account_recording !== 'off' ? (
+            <span title="This line is excluded from the account's recording policy">
+              <Badge tone="neutral">not recorded</Badge>
+            </span>
+          ) : null}
+        </div>
+      ),
+    },
+    {
+      key: 'cid',
+      header: 'Shows as',
+      // What goes out when this line calls, resolved by the API. A line
+      // configured with a number the account has since lost is the case
+      // worth surfacing: it looks set and presents something else.
+      render: (e) =>
+        e.cid_warning ? (
+          <span title={e.cid_warning}>
+            <Badge tone="warning">{e.presents_cid ? phone(e.presents_cid) : 'unset'}</Badge>
+          </span>
+        ) : e.presents_cid ? (
+          <div>
+            <p className="tnum text-slate-800 dark:text-neutral-200">{phone(e.presents_cid)}</p>
+            {e.cid_source === 'account' && (
+              <p className="text-xs text-slate-500 dark:text-neutral-400">account default</p>
+            )}
+          </div>
+        ) : (
+          <span className="text-xs text-slate-400 dark:text-neutral-500" title="The carrier will substitute one of its own">
+            not set
+          </span>
+        ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (e) => (
+        <Badge tone={statusTone(e.status)}>
+          <StatusDot tone={statusTone(e.status)} />
+          {e.status}
+        </Badge>
+      ),
+    },
+    {
+      key: 'actions',
+      header: '',
+      align: 'right',
+      render: (e) => (
+        <div className="flex justify-end gap-1.5">
+          {/* Credentials belong to the devices that ring on this line. */}
+          {(canEdit || e.is_mine) && (
+            <Link to="/devices">
+              <Button size="sm">Devices</Button>
+            </Link>
+          )}
+          {(canEdit || e.is_mine) && (
+            <Button size="sm" onClick={() => onEdit(e)}>
+              Edit
+            </Button>
+          )}
+          {canEdit && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                if (confirm(`Delete extension ${e.number} (${e.display_name})?`)) onDelete(e);
+              }}
+            >
+              Delete
+            </Button>
+          )}
+        </div>
+      ),
+    },
+  ];
+
+  return <DataTable columns={columns} rows={rows} rowKey={(e) => e.id} paginate={paginate} empty={empty} />;
 }

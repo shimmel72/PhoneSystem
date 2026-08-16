@@ -48,7 +48,11 @@ const NAV: { section: string; items: NavItem[] }[] = [
   {
     section: 'Phone system',
     items: [
-      { to: '/extensions', label: 'Extensions', icon: 'phone' },
+      // Users first, because it is where a person and their line are made --
+      // Extensions was a separate tab and that split one job across two
+      // screens, with nothing on either saying the first half was unfinished
+      // without the second.
+      { to: '/users', label: 'Users', icon: 'user' },
       { to: '/devices', label: 'Devices', icon: 'device' },
       // Porting is not its own nav entry: it is reached from the Phone
       // numbers page, which is where you are when you want a number brought
@@ -68,7 +72,6 @@ const NAV: { section: string; items: NavItem[] }[] = [
     section: 'Account',
     items: [
       { to: '/billing', label: 'Billing', icon: 'card', roles: ['customer_admin', 'customer_user'] },
-      { to: '/users', label: 'Users', icon: 'user' },
       { to: '/audit', label: 'Activity log', icon: 'list' },
       { to: '/settings', label: 'Settings', icon: 'cog' },
     ],

@@ -260,6 +260,28 @@ router.patch(
       ensureEndpointUser(target.id, target.tenant_id);
     }
 
+    // Their lines follow their address.
+    //
+    // Voicemail-to-email is delivered to extensions.email, which is taken
+    // from the account when a line is assigned. Change the address here and
+    // leave those behind, and voicemail keeps arriving at the old one
+    // indefinitely -- with both screens looking correct, because each is
+    // right about its own copy.
+    if (body.email !== undefined && body.email !== target.email) {
+      const moved = db
+        .prepare('UPDATE extensions SET email = ? WHERE user_id = ?')
+        .run(body.email, target.id).changes;
+      if (moved) {
+        audit(req, {
+          action: 'extension.email_followed',
+          entity: 'user',
+          entityId: target.id,
+          tenantId: target.tenant_id,
+          detail: { lines: moved, to: body.email },
+        });
+      }
+    }
+
     audit(req, { action: 'user.updated', entity: 'user', entityId: target.id, detail: body });
     res.json({
       data: db.prepare('SELECT id,email,name,role,status,plan_id,can_price FROM users WHERE id=?').get(target.id),

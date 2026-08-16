@@ -420,4 +420,70 @@ describe('what an extension lands on, and who may hold one', () => {
     const i = conf.indexOf('exten => 704,1,');
     assert.match(conf.slice(i, conf.indexOf('\n\n', i)), /Playback\(ss-noservice\)/);
   });
+
+  // ------------------------------------------- one place an address is typed
+
+  describe('where a line sends its voicemail', () => {
+    // It used to be typed on the extension as well as on the account, so the
+    // same fact lived in two places and drifted the ordinary way: somebody
+    // changes their email, voicemail keeps going to the old address, and both
+    // screens look right because each is correct about its own copy.
+    const ext = (n) =>
+      api(`/extensions?tenantId=1`, {
+        method: 'POST',
+        token: tokens.admin,
+        body: { number: n, display_name: 'VM test', user_id: 4 },
+      });
+
+    test('a line takes the address of whoever holds it', async () => {
+      const made = await ext('1310');
+      assert.equal(made.status, 201, made.body.error);
+      assert.equal(made.body.data.email, 'user@acme.com');
+    });
+
+    test('an address typed on the line is ignored when a person holds it', async () => {
+      // Accepting it would recreate the second copy this removes.
+      const made = await api('/extensions?tenantId=1', {
+        method: 'POST',
+        token: tokens.admin,
+        body: { number: '1311', display_name: 'VM test', user_id: 4, email: 'typo@elsewhere.com' },
+      });
+      assert.equal(made.status, 201, made.body.error);
+      assert.equal(made.body.data.email, 'user@acme.com');
+    });
+
+    test('changing the address moves the voicemail with it', async () => {
+      const made = await ext('1312');
+      assert.equal(made.status, 201, made.body.error);
+      const changed = await api('/users/4', {
+        method: 'PATCH',
+        token: tokens.admin,
+        body: { email: 'dana.new@acme.com' },
+      });
+      assert.equal(changed.status, 200, changed.body.error);
+
+      const list = await api('/extensions?tenantId=1', { token: tokens.admin });
+      const line = list.body.data.find((e) => e.number === '1312');
+      assert.equal(line.email, 'dana.new@acme.com', 'voicemail would still go to the old address');
+      // Put it back, so the tests after this see the account they expect.
+      await api('/users/4', { method: 'PATCH', token: tokens.admin, body: { email: 'user@acme.com' } });
+    });
+
+    test('a line with nobody on it keeps the address it was given', async () => {
+      // A lobby phone or a department mailbox has no account to take one
+      // from, so this is the one case where typing it is still the answer.
+      const made = await api('/extensions?tenantId=1', {
+        method: 'POST',
+        token: tokens.admin,
+        body: {
+          number: '1313',
+          display_name: 'Lobby',
+          assigned_type: 'unassigned',
+          email: 'frontdesk@acme.com',
+        },
+      });
+      assert.equal(made.status, 201, made.body.error);
+      assert.equal(made.body.data.email, 'frontdesk@acme.com');
+    });
+  });
 });

@@ -635,7 +635,7 @@ function LimitsTab({ values, set, options, queue }: any) {
         const boxes = await api<any[]>(`/voicemail/boxes${qs(params)}`);
         return boxes.map((b) => ({ id: b.id, label: `${b.mailbox} — ${b.user_name ?? b.name ?? 'shared'}` }));
       }
-      const path = type === 'extension' ? '/extensions' : type === 'ring_group' ? '/routing/ring-groups' : '/queues';
+      const path = type === 'extension' ? '/users' : type === 'ring_group' ? '/routing/ring-groups' : '/queues';
       const rows = await api<any[]>(`${path}${qs(params)}`);
       return rows
         .filter((r) => r.id !== queue.id)

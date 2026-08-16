@@ -34,7 +34,14 @@ router.get(
                 u.name AS user_name, u.email AS user_email, u.role AS user_role,
                 -- What actually rings when this number is dialled.
                 (SELECT count(*) FROM devices d
-                  WHERE d.extension_id = e.id AND d.status = 'active') AS device_count
+                  WHERE d.extension_id = e.id AND d.status = 'active') AS device_count,
+                -- The outside numbers that reach this line, so assigning one
+                -- is visible where the line is. Without it a number can be
+                -- pointed at somebody and nothing on the screen they did it
+                -- from confirms that it landed.
+                (SELECT group_concat(x.e164, ' ') FROM dids x
+                  WHERE x.destination_type = 'extension' AND x.destination_id = e.id
+                    AND x.status = 'active') AS direct_numbers
            FROM extensions e
            LEFT JOIN users u ON u.id = e.user_id
           WHERE e.tenant_id = ? ORDER BY e.number`,
@@ -183,7 +190,7 @@ router.post(
           userId,
           body.number,
           body.display_name,
-          body.email ?? '',
+          emailFor(userId, body.email),
           body.outbound_cid ?? '',
           body.voicemail_enabled === false ? 0 : 1,
           body.voicemail_pin ?? randomPin(),
@@ -305,7 +312,10 @@ router.patch(
       req.user.role === 'customer_user'
         ? selfService
         : [
-            'display_name', 'email', 'outbound_cid', 'voicemail_enabled',
+            // `email` is deliberately not here. It is derived from whoever
+            // holds the line, below, and listing it as well would put the
+            // column in the SET clause twice.
+            'display_name', 'outbound_cid', 'voicemail_enabled',
             'voicemail_pin', 'vm_to_email', 'call_forward', 'dnd', 'call_recording',
             'status', 'user_id', 'assigned_type', 'assigned_id', 'assigned_value',
           ];
@@ -318,6 +328,20 @@ router.patch(
       sets.push(`${key} = ?`);
       params.push(value);
     }
+    // Hand a line to somebody else and its voicemail-to-email goes with it.
+    // Otherwise the previous holder keeps receiving the new holder's messages
+    // -- which is a disclosure, not a stale field, and nothing on either
+    // screen would show it.
+    const touchesHolder =
+      body.user_id !== undefined || body.assigned_type !== undefined || body.email !== undefined;
+    if (touchesHolder && req.user.role !== 'customer_user') {
+      const holder = (body.assigned_type ?? ext.assigned_type) === 'user'
+        ? (body.user_id ?? ext.user_id)
+        : null;
+      sets.push('email = ?');
+      params.push(emailFor(holder, body.email ?? ext.email));
+    }
+
     if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
     params.push(ext.id);
     db.prepare(`UPDATE extensions SET ${sets.join(', ')} WHERE id = ?`).run(...params);
@@ -354,6 +378,25 @@ router.delete(
     res.json({ ok: true });
   }),
 );
+
+/**
+ * Where a line's voicemail-to-email goes.
+ *
+ * The person's account address, when a person holds the line. It used to be
+ * typed again on the extension form, which made it a second place to keep the
+ * same fact -- and the two drifted the ordinary way: somebody changes their
+ * email on their account, voicemail keeps going to the old one, and nothing
+ * on either screen shows a disagreement because each looks right on its own.
+ *
+ * A line with no person -- a lobby phone, a number that opens a menu, a
+ * department mailbox -- has no account to take it from, so an address given
+ * for it is kept. That is the only case where one is still accepted.
+ */
+function emailFor(userId, given) {
+  if (!userId) return given ?? '';
+  const user = db.prepare('SELECT email FROM users WHERE id = ?').get(userId);
+  return user?.email ?? given ?? '';
+}
 
 function loadExtension(req) {
   const ext = db.prepare('SELECT * FROM extensions WHERE id = ?').get(Number(req.params.id));

@@ -155,7 +155,7 @@ export function Resources() {
                 // drift from the first.
                 <a
                   className="text-sm text-indigo-600 hover:underline dark:text-indigo-400"
-                  href={r.kind === 'virtual' ? '/extensions' : '/voicemail'}
+                  href={r.kind === 'virtual' ? '/users' : '/voicemail'}
                 >
                   Manage
                 </a>

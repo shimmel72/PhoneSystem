@@ -10,6 +10,7 @@ import {
   Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, StatusDot, statusTone, Toggle,
 } from '../components/ui';
+import { BLANK, ExtensionForm, LinesTable, type Extension } from '../components/lines';
 
 type UserExtension = {
   id: number;
@@ -87,10 +88,15 @@ const RANK: Record<string, number> = {
 
 export function Users() {
   const { user, isSuper, isCustomer, canEdit, isResellerAdmin } = useAuth();
-  const { tenants, current } = useTenant();
+  const { current } = useTenant();
   const [editing, setEditing] = useState<PortalUser | null>(null);
   const [creating, setCreating] = useState(false);
   const [resetting, setResetting] = useState<PortalUser | null>(null);
+  // Lines used to be a tab of their own, which split one job across two
+  // screens: you made a person here, then went elsewhere to give them a
+  // number, and nothing on either screen said the first half was unfinished.
+  const [editingLine, setEditingLine] = useState<Extension | null>(null);
+  const [addingLine, setAddingLine] = useState(false);
 
   // Scoped to the account being viewed, like every other tenant page. Without
   // this an admin saw every login they administer at once -- the whole book
@@ -116,6 +122,23 @@ export function Users() {
     invalidate: [['users']],
     success: 'User removed',
   });
+
+  // The account's lines, including the ones that ring a group or open a menu
+  // rather than belonging to a person. Those have to live somewhere, and with
+  // the Extensions tab gone this is where.
+  const linesKey = ['extensions', params];
+  const { data: lines = [] } = useQuery({
+    queryKey: linesKey,
+    queryFn: () => api<Extension[]>(`/extensions${qs(params)}`),
+    enabled: ready && (isCustomer || !!current),
+  });
+  const removeLine = useAction({
+    request: (e: Extension) => del(`/extensions/${e.id}`),
+    invalidate: [linesKey, ['users'], ['dashboard']],
+    success: 'Line deleted',
+  });
+  const heldByPerson = lines.filter((l) => l.assigned_type === 'user');
+  const otherLines = lines.filter((l) => l.assigned_type !== 'user');
 
   // Making and changing logins belongs to administrators. A technician can
   // see who is who -- they provision for these people -- and the buttons are
@@ -262,18 +285,20 @@ export function Users() {
       <PageHeader
         title="Users"
         subtitle={
-          isSuper
-            ? 'Every login on the platform, and the extensions each one holds'
+          current
+            ? `People and lines on ${current.name}`
             : isCustomer
-              ? 'People on your account and the extensions they answer'
+              ? 'People on your account, the lines they answer and the numbers that reach them'
               : 'Your staff logins and your customers’ administrators'
         }
         actions={
-          canEdit && mayManage && (
-            <Button variant="primary" onClick={() => setCreating(true)}>
-              Invite user
-            </Button>
-          )
+          <>
+            {canEdit && mayManage && (
+              <Button variant="primary" onClick={() => setCreating(true)}>
+                Invite user
+              </Button>
+            )}
+          </>
         }
       />
 
@@ -319,13 +344,63 @@ export function Users() {
           {ready && (isCustomer || current) && (
             <EndpointUsers params={params} canManage={canEdit && mayManage} />
           )}
+
+          {/* The lines themselves, split in two because they read
+              differently. One list is people's phones; the other is the
+              account's plumbing -- a number that rings the front desk group,
+              one that opens the menu. Shown together they were one long list
+              where the row worth noticing, a line pointing at something
+              deleted, was lost among the ordinary ones. */}
+          {ready && (isCustomer || current) && (
+            <>
+              <Card>
+                <CardHeader
+                  title="Lines"
+                  subtitle="Extensions that ring a person's handsets"
+                  action={
+                    canEdit && (
+                      <Button size="sm" onClick={() => setAddingLine(true)}>
+                        Add line
+                      </Button>
+                    )
+                  }
+                />
+                <LinesTable
+                  rows={heldByPerson}
+                  canEdit={canEdit}
+                  onEdit={setEditingLine}
+                  onDelete={(e) => removeLine.mutate(e)}
+                  empty="Nobody here holds a line yet"
+                  paginate="lines-people"
+                />
+              </Card>
+
+              {otherLines.length > 0 && (
+                <Card>
+                  <CardHeader
+                    title="Lines that are not a person"
+                    subtitle="Numbers that ring a group, open a menu, or drop into a mailbox"
+                  />
+                  <LinesTable
+                    rows={otherLines}
+                    canEdit={canEdit}
+                    onEdit={setEditingLine}
+                    onDelete={(e) => removeLine.mutate(e)}
+                    empty="None"
+                    paginate="lines-other"
+                  />
+                </Card>
+              )}
+            </>
+          )}
         </div>
       )}
 
       {(creating || editing) && (
         <UserModal
           target={editing}
-          tenants={tenants}
+          scoped={current}
+          params={params}
           onClose={() => {
             setCreating(false);
             setEditing(null);
@@ -333,6 +408,33 @@ export function Users() {
         />
       )}
       {resetting && <ResetModal target={resetting} onClose={() => setResetting(null)} />}
+
+      {addingLine && (
+        <ExtensionForm
+          title="Add line"
+          initial={BLANK}
+          invalidate={linesKey}
+          params={params}
+          onClose={() => setAddingLine(false)}
+          submit={(body) => post(`/extensions${qs(params)}`, { ...body, ...params })}
+        />
+      )}
+      {editingLine && (
+        <ExtensionForm
+          title={`Extension ${editingLine.number}`}
+          initial={{
+            ...editingLine,
+            voicemail_enabled: !!editingLine.voicemail_enabled,
+            vm_to_email: !!editingLine.vm_to_email,
+            dnd: !!editingLine.dnd,
+          }}
+          invalidate={linesKey}
+          editing
+          params={params}
+          onClose={() => setEditingLine(null)}
+          submit={(body) => patch(`/extensions/${editingLine.id}`, body)}
+        />
+      )}
     </>
   );
 }
@@ -531,7 +633,15 @@ function AddEndpointUser({ params, onClose }: { params: any; onClose: () => void
   );
 }
 
-function UserModal({ target, tenants, onClose }: { target: PortalUser | null; tenants: any[]; onClose: () => void }) {
+function UserModal({
+  target, scoped, params, onClose,
+}: {
+  target: PortalUser | null;
+  /** The account chosen in the top bar. A customer has exactly one. */
+  scoped: { id: number; name: string } | null;
+  params: any;
+  onClose: () => void;
+}) {
   const { user, isCustomer } = useAuth();
   const [form, setForm] = useState<any>(
     target ?? {
@@ -540,14 +650,28 @@ function UserModal({ target, tenants, onClose }: { target: PortalUser | null; te
       password: '',
       role: isCustomer ? 'customer_user' : 'customer_admin',
       can_price: 0,
-      tenant_id: '',
       plan_id: '',
       status: 'active',
+      // Optional, and the reason this screen is worth having: a person with
+      // no line is not on the phone system, and filling these in here is the
+      // difference between one job and three screens.
+      extension: '',
+      did_id: '',
     },
   );
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
 
   const { data: plans = [] } = useQuery({ queryKey: ['plans'], queryFn: () => api<Plan[]>('/billing/plans') });
+
+  // Numbers this account holds that are not already pointed somewhere. Only
+  // offered while creating, because moving an existing person's number is a
+  // routing change and belongs on the number.
+  const { data: dids = [] } = useQuery({
+    queryKey: ['dids-free', params],
+    queryFn: () => api<any[]>(`/dids${qs(params)}`),
+    enabled: !target && !!scoped,
+  });
+  const spare = dids.filter((d) => d.destination_type === 'unrouted' || !d.destination_id);
 
   // The mailboxes on the lines this person holds. Usually one; somebody with
   // a desk line and a direct line has two, and each has its own settings.
@@ -580,9 +704,41 @@ function UserModal({ target, tenants, onClose }: { target: PortalUser | null; te
           })
         : await post('/users', {
             ...body,
-            tenant_id: body.tenant_id || undefined,
+            // The account comes from the selector at the top of the page
+            // rather than a second dropdown asking the same question. A
+            // reseller working inside Acme who is asked again which company
+            // this is can answer differently, and then the person exists on
+            // an account nobody was looking at.
+            tenant_id: body.role.startsWith('customer') ? (scoped?.id ?? undefined) : undefined,
             plan_id: body.plan_id === '' ? undefined : Number(body.plan_id),
+            extension: undefined,
+            did_id: undefined,
           });
+
+      // Their line, then their number. In that order because the number is
+      // routed *at* the line -- and each step is skipped rather than guessed
+      // when it was left blank.
+      if (!target && body.extension && scoped) {
+        // api() already unwraps `data`, so these are the records themselves.
+        // Reading `.data.id` off them gave undefined, and undefined is not an
+        // error here -- it created a line belonging to nobody and then routed
+        // a number at nothing, which looked like a half-successful save with
+        // no indication of which half.
+        if (!saved?.id) throw new Error('The user was created but its id was not returned');
+        const line = await post(`/extensions${qs(params)}`, {
+          ...params,
+          number: body.extension,
+          display_name: body.name,
+          user_id: saved.id,
+        });
+        if (body.did_id) {
+          if (!line?.id) throw new Error('The line was created but its id was not returned');
+          await patch(`/dids/${body.did_id}`, {
+            destination_type: 'extension',
+            destination_id: line.id,
+          });
+        }
+      }
       // Mailbox changes go after the user, so a failure here does not leave
       // the person half-created.
       for (const [id, changes] of Object.entries(vm)) {
@@ -590,7 +746,7 @@ function UserModal({ target, tenants, onClose }: { target: PortalUser | null; te
       }
       return saved;
     },
-    invalidate: [['users'], ['voicemail-boxes'], ['voicemail']],
+    invalidate: [['users'], ['voicemail-boxes'], ['voicemail'], ['extensions'], ['dids-free'], ['endpoint-users']],
     success: target ? 'User updated' : 'User invited',
     onDone: onClose,
   });
@@ -663,17 +819,22 @@ function UserModal({ target, tenants, onClose }: { target: PortalUser | null; te
             </div>
           )}
 
+          {/* The account is the one selected at the top of the page, said
+              rather than asked. Asking again is how somebody working inside
+              Acme creates a person on a different company: two controls for
+              one fact, and the one further from your attention wins. */}
           {!target && !isCustomer && form.role.startsWith('customer') && (
-            <Field label="Customer account">
-              <Select value={form.tenant_id} onChange={(e) => set({ tenant_id: Number(e.target.value) })}>
-                <option value="">Choose account...</option>
-                {tenants.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-              </Select>
-            </Field>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 sm:col-span-2 dark:border-neutral-800 dark:bg-neutral-900">
+              <p className="text-xs text-slate-500 dark:text-neutral-400">Customer account</p>
+              <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">
+                {scoped?.name ?? 'No account selected'}
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">
+                {scoped
+                  ? 'Taken from the account selector at the top of the page — switch it there to add somebody elsewhere.'
+                  : 'Choose one at the top of the page first.'}
+              </p>
+            </div>
           )}
           {canSubscribe && form.role.startsWith('customer') && (
             <Field
@@ -694,6 +855,49 @@ function UserModal({ target, tenants, onClose }: { target: PortalUser | null; te
             </Field>
           )}
         </div>
+
+        {/* Put them on the phone system while you are here.
+            Both optional, and both the reason this page exists rather than
+            three: a person with no line is not on the phone system at all,
+            and a line with no number cannot be reached from outside. */}
+        {!target && form.role.startsWith('customer') && scoped && (
+          <div className="grid gap-4 border-t border-slate-200 pt-4 sm:grid-cols-2 dark:border-neutral-800">
+            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase sm:col-span-2 dark:text-neutral-400">
+              Phone system (optional)
+            </p>
+            <Field label="Extension" hint="2-6 digits. Leave blank to add one later.">
+              <Input
+                value={form.extension}
+                onChange={(e) => set({ extension: e.target.value })}
+                placeholder="1001"
+              />
+            </Field>
+            <Field
+              label="Direct number"
+              hint={
+                !form.extension
+                  ? 'Needs an extension first — a number is routed at a line'
+                  : spare.length
+                    ? 'One of this account’s unrouted numbers'
+                    : 'No unrouted numbers on this account'
+              }
+            >
+              <Select
+                value={form.did_id}
+                disabled={!form.extension || !spare.length}
+                onChange={(e) => set({ did_id: e.target.value })}
+              >
+                <option value="">No direct number</option>
+                {spare.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.e164}
+                    {d.label ? ` (${d.label})` : ''}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          </div>
+        )}
 
         {target && boxes.length > 0 && (
           <div className="space-y-4 border-t border-slate-200 pt-4 dark:border-neutral-800">

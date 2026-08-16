@@ -334,7 +334,7 @@ function CustomerView({ d }: { d: any }) {
           <CardHeader title="Your phone system" subtitle="What's configured on this account" />
           <div className="grid grid-cols-2 gap-px overflow-hidden bg-slate-200 sm:grid-cols-3 dark:bg-neutral-800">
             {[
-              { label: 'Extensions', value: d.counts.extensions, to: '/extensions' },
+              { label: 'Extensions', value: d.counts.extensions, to: '/users' },
               { label: 'Phone numbers', value: d.counts.dids, to: '/numbers' },
               { label: 'Ring groups', value: d.counts.ring_groups, to: '/routing' },
               { label: 'Queues', value: d.counts.queues, to: '/routing' },
