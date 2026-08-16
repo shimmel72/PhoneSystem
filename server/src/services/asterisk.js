@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { decrypt } from '../lib/secrets.js';
 import { db } from '../db/index.js';
 import { AmiClient } from './ami.js';
 import { rateCall, defaultDeckFor } from './rating.js';
@@ -1300,7 +1301,7 @@ export function renderPjsipConf(tenantId) {
       'type=auth',
       'auth_type=userpass',
       `username=${d.sip_username}`,
-      `password=${d.sip_password}`,
+      `password=${decrypt(d.sip_password)}`,
       '',
       `[${id}]`,
       'type=aor',
@@ -1422,7 +1423,7 @@ export function renderTrunks() {
         'type=auth',
         'auth_type=userpass',
         `username=${t.username}`,
-        `password=${t.password}`,
+        `password=${decrypt(t.password)}`,
         '',
       );
     }

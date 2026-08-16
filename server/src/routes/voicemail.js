@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { decrypt } from '../lib/secrets.js';
 import fs from 'node:fs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
@@ -176,7 +177,7 @@ router.get(
       tenantId: box.tenant_id,
       detail: { mailbox: box.mailbox, own: holderOf(box) === req.user.id },
     });
-    res.json({ data: { mailbox: box.mailbox, pin: box.pin } });
+    res.json({ data: { mailbox: box.mailbox, pin: decrypt(box.pin) } });
   }),
 );
 

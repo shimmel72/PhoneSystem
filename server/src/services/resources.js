@@ -1,4 +1,5 @@
 import { db } from '../db/index.js';
+import { encrypt } from '../lib/secrets.js';
 import { HttpError } from '../lib/http.js';
 import { randomPin as pin } from '../lib/slug.js';
 import { assertNumberFree } from '../lib/numbering.js';
@@ -332,7 +333,7 @@ function createOne(tenant, kind, { number, label, deliverTo, faxMode, email }) {
       label,
       'fax_ata',
       username,
-      sipSecret(),
+      encrypt(sipSecret()),
       // No Opus and no transcoding: fax does not survive a compressing codec,
       // and offering one is how a line that "sometimes works" is made.
       'ulaw,alaw',

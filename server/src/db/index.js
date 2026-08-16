@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import { encrypt } from '../lib/secrets.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -526,6 +527,42 @@ function releaseOrphanedNumbers() {
   return freed;
 }
 
+/**
+ * Encrypts the credentials that were written before encryption existed.
+ *
+ * Idempotent by construction: encrypt() returns anything already wrapped
+ * untouched, and decrypt() passes plaintext straight through -- so a row half
+ * of whose table has been migrated still works, and a restart part-way through
+ * is not a broken deployment.
+ *
+ * These are the four the switch has to present rather than verify: a SIP
+ * password, a voicemail PIN, a trunk password, a carrier account PIN. Hashing
+ * any of them would break registration, voicemail retrieval, trunking or
+ * porting respectively -- see lib/secrets.js.
+ */
+function encryptStoredSecrets() {
+  const COLUMNS = [
+    ['devices', 'sip_password'],
+    ['voicemail_boxes', 'pin'],
+    ['extensions', 'voicemail_pin'],
+    ['trunks', 'password'],
+    ['port_orders', 'account_pin'],
+  ];
+  let done = 0;
+  const run = db.transaction(() => {
+    for (const [table, column] of COLUMNS) {
+      if (!hasColumn(table, column)) continue;
+      const rows = db
+        .prepare(`SELECT id, ${column} AS v FROM ${table} WHERE ${column} != '' AND ${column} NOT LIKE 'enc:v1:%'`)
+        .all();
+      const set = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE id = ?`);
+      for (const r of rows) (set.run(encrypt(r.v), r.id), done++);
+    }
+  });
+  run();
+  if (done) console.log(`[db] encrypted ${done} stored credential(s) at rest`);
+}
+
 function seedRecordingSettings() {
   const { changes } = db
     .prepare(
@@ -754,6 +791,7 @@ export function migrate() {
   migrateStaffOut();
   migrateLegacyAssignments();
   releaseOrphanedNumbers();
+  encryptStoredSecrets();
   seedEndpointUsers();
 
   taxSeed();

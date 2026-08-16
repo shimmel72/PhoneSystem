@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { encrypt } from '../lib/secrets.js';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
@@ -182,7 +183,7 @@ router.post(
           id,
           `${user.name} desk phone`,
           `${tenant.slug}-${body.extension}`,
-          sipSecret(),
+          encrypt(sipSecret()),
         );
         return id;
       })();

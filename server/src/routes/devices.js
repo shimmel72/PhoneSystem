@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { decrypt } from '../lib/secrets.js';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { randomText } from '../lib/slug.js';
@@ -72,7 +73,7 @@ router.get(
     res.json({
       data: {
         sip_username: device.sip_username,
-        sip_password: device.sip_password,
+        sip_password: decrypt(device.sip_password),
         // Two different things that were being printed as one.
         //
         // `domain` is the account's SIP identity, invented from its slug when
