@@ -1358,6 +1358,18 @@ CREATE VIEW ps_endpoints AS
   LEFT JOIN extensions e          ON e.id = d.extension_id
   LEFT JOIN recording_settings rs ON rs.tenant_id = d.tenant_id;
 
+-- !! INCOMPATIBLE WITH ENCRYPTION AT REST !!
+--
+-- Asterisk reads this view directly under realtime, and cannot decrypt. Since
+-- credentials are stored encrypted (see lib/secrets.js), a realtime lookup
+-- here returns 'enc:v1:...' as the password -- which fails authentication
+-- while looking perfectly configured from both ends.
+--
+-- The supported path is generated config files, which decrypt on the way out:
+-- sync-asterisk.mjs writes pjsip.d/ and asterisk-doctor.mjs checks that
+-- sorcery is not diverting to realtime. If you need realtime, you must either
+-- leave these columns unencrypted or teach Asterisk to read them another way;
+-- the two cannot both be true.
 DROP VIEW IF EXISTS ps_auths;
 CREATE VIEW ps_auths AS
   SELECT
@@ -1389,6 +1401,18 @@ CREATE VIEW ps_aors AS
 --
 -- The context is `tenant-<id>`, matching the dialplan, so two accounts may
 -- both have a mailbox 1001 without colliding.
+-- !! INCOMPATIBLE WITH ENCRYPTION AT REST !!
+--
+-- Asterisk reads this view directly under realtime, and cannot decrypt. Since
+-- credentials are stored encrypted (see lib/secrets.js), a realtime lookup
+-- here returns 'enc:v1:...' as the password -- which fails authentication
+-- while looking perfectly configured from both ends.
+--
+-- The supported path is generated config files, which decrypt on the way out:
+-- sync-asterisk.mjs writes pjsip.d/ and asterisk-doctor.mjs checks that
+-- sorcery is not diverting to realtime. If you need realtime, you must either
+-- leave these columns unencrypted or teach Asterisk to read them another way;
+-- the two cannot both be true.
 DROP VIEW IF EXISTS voicemail;
 CREATE VIEW voicemail AS
   SELECT

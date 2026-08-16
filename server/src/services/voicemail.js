@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { encrypt } from '../lib/secrets.js';
+import { randomPin } from '../lib/slug.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -100,7 +102,7 @@ export function ensureBoxForExtension(extension) {
       extension.id,
       extension.number,
       extension.display_name ?? '',
-      extension.voicemail_pin || '1234',
+      extension.voicemail_pin || encrypt(randomPin(6)),
       // Only if the line is set to email its messages. An address on a
       // mailbox that is not meant to email is how messages quietly leave.
       extension.vm_to_email ? (extension.email ?? '') : '',

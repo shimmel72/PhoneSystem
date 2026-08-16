@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { decrypt } from '../lib/secrets.js';
+import { decrypt, encrypt } from '../lib/secrets.js';
 import fs from 'node:fs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
@@ -128,7 +128,10 @@ router.put(
     const params = [];
     for (const [key, value] of Object.entries(body)) {
       sets.push(`${key} = ?`);
-      params.push(typeof value === 'boolean' ? (value ? 1 : 0) : value);
+      // The PIN is a credential, so it never goes in as typed.
+      params.push(
+        key === 'pin' ? encrypt(String(value)) : typeof value === 'boolean' ? (value ? 1 : 0) : value,
+      );
     }
     if (!sets.length) throw new HttpError(400, 'Nothing to change');
     params.push(box.id);

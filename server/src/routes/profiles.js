@@ -1,10 +1,39 @@
 import { Router } from 'express';
-import { encrypt } from '../lib/secrets.js';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { randomPin, sipSecret } from '../lib/slug.js';
+import { encrypt } from '../lib/secrets.js';
+import { mailer } from '../services/mailer.js';
+
+/**
+ * Tells somebody their voicemail PIN.
+ *
+ * Deliberately not fatal. The line, the handset and the number are already
+ * made by the time this runs, and a mail server that is down should not undo
+ * a phone somebody is standing next to -- it should be a log line and a PIN
+ * the administrator can read from the profile. Setting up a phone and setting
+ * up email are different problems.
+ */
+async function sendVoicemailPin(user, ext, pin) {
+  try {
+    await mailer().send({
+      to: user.email,
+      subject: `Your voicemail PIN for extension ${ext.number}`,
+      text: [
+        `Hello ${user.name},`,
+        '',
+        `Your extension is ${ext.number} and your voicemail PIN is ${pin}.`,
+        '',
+        'You will be asked for the PIN when you check messages from a handset.',
+        'You can change it from your profile in the portal at any time.',
+      ].join('\n'),
+    });
+  } catch (err) {
+    console.error(`[voicemail] could not email the PIN to ${user.email}: ${err.message}`);
+  }
+}
 
 /**
  * One person, and everything the phone system knows about them.
@@ -152,6 +181,14 @@ router.post(
          (SELECT 1 FROM endpoint_users WHERE tenant_id = ? AND user_id = ?)`,
     ).run(user.tenant_id, user.id, user.tenant_id, user.id);
 
+    // Their voicemail PIN. Generated rather than defaulted -- every mailbox
+    // used to start on 1234, which is a credential that opens a mailbox from
+    // any phone in the world and was the same on every account on the
+    // platform. Six digits, crypto-random, stored encrypted, and sent to the
+    // address the account was created with, because a PIN nobody is told is a
+    // PIN somebody has to reset.
+    const pin = randomPin(6);
+
     let ext = existing;
     if (!ext && body.extension) {
       const taken = db
@@ -167,7 +204,7 @@ router.post(
                                      voicemail_pin, assigned_type)
              VALUES (?,?,?,?,?,?,'user')`,
           )
-          .run(user.tenant_id, user.id, body.extension, user.name, user.email, randomPin())
+          .run(user.tenant_id, user.id, body.extension, user.name, user.email, encrypt(pin))
           .lastInsertRowid;
         // The handset registers as <account>-<extension>. The extension is
         // the identity the switch knows this person by, so the credential is
@@ -197,6 +234,8 @@ router.post(
         "UPDATE dids SET destination_type = 'extension', destination_id = ? WHERE id = ?",
       ).run(ext.id, did.id);
     }
+
+    if (ext && user.email) await sendVoicemailPin(user, ext, pin);
 
     audit(req, {
       action: 'user.service_enabled',
