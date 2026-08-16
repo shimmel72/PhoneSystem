@@ -393,7 +393,16 @@ if (sorcery.text) {
   if (!hosts.length) {
     // Nothing to check.
   } else if (broken.length === hosts.length) {
-    bad('SIP domain resolves', `none of the ${hosts.length} account SIP domain(s) resolve, so any handset given ` +
+    // Only fatal when there is no registrar host to fall back on. With
+    // SIP_REGISTRAR_HOST set and resolving, the portal prints that as the
+    // server and the per-account name is just the SIP domain -- worth
+    // tidying, not worth a red line beside the one that actually matters.
+    // Two failures for one problem makes the real one harder to find.
+    const haveRegistrar = !!process.env.SIP_REGISTRAR_HOST;
+    (haveRegistrar ? warn : bad)('SIP domain resolves',
+      haveRegistrar
+        ? `no account SIP domain resolves -- harmless while SIP_REGISTRAR_HOST is what phones are told to use`
+        : `none of the ${hosts.length} account SIP domain(s) resolve, so any handset given ` +
       'these instructions cannot reach the switch whatever its credentials',
       'Either add DNS for them (a wildcard *.' + (process.env.SIP_ROOT_DOMAIN || 'sip.example.com') +
         ' A record pointing here), or set SIP_REGISTRAR_HOST in server/.env to a hostname that ' +
