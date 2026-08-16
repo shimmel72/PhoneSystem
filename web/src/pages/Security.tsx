@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { relative } from '../lib/format';
+import { post, useAction } from '../lib/hooks';
 import {
-  Badge, Card, CardHeader, Column, DataTable, LoadingBlock, PageHeader, StatusDot,
+  Badge, Button, Card, CardHeader, Column, DataTable, LoadingBlock, PageHeader, StatusDot,
 } from '../components/ui';
 import { StatTile } from '../components/charts';
 
@@ -104,6 +105,15 @@ export function Security() {
     },
   ];
 
+  // Lifting a ban is the platform operator's decision about the whole switch,
+  // so the list refreshes from the source afterwards rather than assuming it
+  // worked -- the server can only report what fail2ban actually did.
+  const lift = useAction({
+    request: (ip: string) => post('/system/security/unban', { ip }),
+    invalidate: [['security-bans']],
+    success: 'Ban lifted',
+  });
+
   const banColumns: Column<Ban>[] = [
     {
       key: 'ip',
@@ -143,6 +153,26 @@ export function Security() {
           {b.count ?? '--'}
           {(b.count ?? 0) > 1 ? <span className="ml-1 text-amber-600 dark:text-amber-400">repeat</span> : null}
         </span>
+      ),
+    },
+    {
+      key: 'unban',
+      header: '',
+      align: 'right',
+      // Confirmed, because this is the one control on this page that makes the
+      // platform less safe. The address is in the prompt so somebody who
+      // clicked the wrong row sees it before it happens rather than after.
+      render: (b) => (
+        <Button
+          size="sm"
+          disabled={lift.isPending}
+          onClick={() =>
+            confirm(`Let ${b.ip} back in? It was banned for attacking the switch.`) &&
+            lift.mutate(b.ip)
+          }
+        >
+          Unban
+        </Button>
       ),
     },
   ];

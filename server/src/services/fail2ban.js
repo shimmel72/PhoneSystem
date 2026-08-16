@@ -191,3 +191,52 @@ function fromDatabase() {
     }
   }
 }
+
+/**
+ * Lift a ban, from the portal.
+ *
+ * Reading fail2ban's state can be done from its SQLite file with no privilege.
+ * Changing it cannot: unbanning goes through fail2ban-client, and the control
+ * socket is root-owned and mode 0700. The portal runs as `phonesystem`, so
+ * this needs one narrow grant -- see deploy/sudoers.d/phonesystem-fail2ban,
+ * which permits exactly this command and nothing else.
+ *
+ * Every jail is tried, not just the SIP one. Somebody locked out is locked out
+ * by whichever jail caught them, they do not know which, and asking them to
+ * find out before they can be let back in is asking the wrong person.
+ *
+ * `sudo -n` so a missing grant fails immediately with a message naming the
+ * fix, rather than blocking on a password prompt nobody will ever see and
+ * timing out as though fail2ban were broken.
+ */
+export async function unban(ip) {
+  // Validated before it is ever an argument. execFile does not use a shell, so
+  // this is not injection defence -- it is making sure a typo cannot quietly
+  // unban something other than what the operator meant.
+  if (!/^[0-9a-fA-F.:]{3,45}$/.test(String(ip ?? ''))) {
+    throw new Error('That does not look like an IP address');
+  }
+
+  const state = await fail2banStatus();
+  if (!state.jails.length) {
+    return { lifted: [], failed: [], reason: state.reason ?? 'no jails are running' };
+  }
+
+  const lifted = [];
+  const failed = [];
+  for (const jail of state.jails) {
+    try {
+      await run('sudo', ['-n', 'fail2ban-client', 'set', jail.name, 'unbanip', String(ip)], {
+        timeout: CLIENT_TIMEOUT,
+      });
+      lifted.push(jail.name);
+    } catch (err) {
+      // "not banned in this jail" is the ordinary case when several jails are
+      // running and only one caught them. It is not a failure worth showing.
+      const text = `${err.stdout ?? ''}${err.stderr ?? ''}${err.message ?? ''}`;
+      if (/not banned|is not banned/i.test(text)) continue;
+      failed.push({ jail: jail.name, error: text.slice(0, 200).trim() });
+    }
+  }
+  return { lifted, failed, reason: null };
+}

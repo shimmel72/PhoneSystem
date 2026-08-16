@@ -4,7 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
-import { fail2banStatus } from '../services/fail2ban.js';
+import { fail2banStatus, unban } from '../services/fail2ban.js';
 import { wrap, parse, HttpError } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import {
@@ -348,4 +348,44 @@ router.get(
   '/security/bans',
   requireRole('super_admin'),
   wrap(async (_req, res) => res.json({ data: await fail2banStatus() })),
+);
+
+/**
+ * Lift a ban.
+ *
+ * The platform operator's alone, like the rest of this screen: one jail
+ * protects the whole switch, so letting an address back in is a decision about
+ * every account on it, not about one customer.
+ *
+ * Audited with the address, because "who let that back in" is exactly the
+ * question asked afterwards -- and unbanning is the one action on this page
+ * that makes the platform less safe rather than more.
+ */
+router.post(
+  '/security/unban',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const { ip } = parse(z.object({ ip: z.string().min(3).max(45) }), req.body);
+    const result = await unban(ip);
+
+    audit(req, {
+      action: 'security.unbanned',
+      entity: 'ip',
+      entityId: ip,
+      detail: { lifted: result.lifted, failed: result.failed },
+    });
+
+    // A request that changed nothing must not read as success. The address was
+    // not banned, or fail2ban could not be reached -- either way saying
+    // "unbanned" would be a screen claiming an effect it did not have.
+    if (!result.lifted.length) {
+      throw new HttpError(
+        result.reason ? 503 : 404,
+        result.failed.length
+          ? `fail2ban refused: ${result.failed[0].error}`
+          : (result.reason ?? `${ip} is not banned in any running jail`),
+      );
+    }
+    res.json({ data: result });
+  }),
 );

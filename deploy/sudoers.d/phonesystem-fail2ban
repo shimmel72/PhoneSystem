@@ -1,0 +1,24 @@
+# Let the portal lift a fail2ban ban, and nothing else.
+#
+# Reading fail2ban's state needs no privilege -- the portal reads its SQLite
+# file directly. Changing it does: unbanning goes through fail2ban-client and
+# the control socket is root-owned, mode 0700.
+#
+# So this grants one command with its arguments pinned. `set * unbanip *`
+# cannot ban, cannot stop a jail, cannot reload, and cannot reach any other
+# binary. A blanket NOPASSWD on fail2ban-client would have let the portal
+# disable the jail protecting the switch, which is a strictly worse thing to
+# hand an application than the ability to unban one address.
+#
+# Install:
+#   sudo install -m 0440 -o root -g root \
+#     deploy/sudoers.d/phonesystem-fail2ban /etc/sudoers.d/phonesystem-fail2ban
+#   sudo visudo -c            # check before trusting it
+#
+# The mode matters: sudo ignores a file in sudoers.d that is group- or
+# world-writable, silently, and you find out when the portal reports it cannot
+# unban anything.
+#
+# Adjust the user if the portal does not run as `phonesystem`, and the path if
+# fail2ban-client is not in /usr/bin (RHEL puts it there; Debian too).
+phonesystem ALL=(root) NOPASSWD: /usr/bin/fail2ban-client set * unbanip *
