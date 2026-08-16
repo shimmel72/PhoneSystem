@@ -7,7 +7,7 @@ import { useTenant, useTenantScope } from '../lib/tenant';
 import { del, patch, post, put, useAction } from '../lib/hooks';
 import { money, relative } from '../lib/format';
 import {
-  Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
+  Badge, Button, Card, CardHeader, Column, cx, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, StatusDot, statusTone, Toggle,
 } from '../components/ui';
 import { BLANK, ExtensionForm, LinesTable, type Extension } from '../components/lines';
@@ -140,13 +140,30 @@ export function Users() {
   const heldByPerson = lines.filter((l) => l.assigned_type === 'user');
   const otherLines = lines.filter((l) => l.assigned_type !== 'user');
 
+  // Turning service on asks two questions -- which extension, which number --
+  // so it opens a small dialog rather than doing something irreversible from
+  // a tick. Turning it off is one confirm, because there is nothing to ask.
+  const [granting, setGranting] = useState<PortalUser | null>(null);
+  const dropService = useAction({
+    request: (u: PortalUser) => del(`/people/${u.id}/service`),
+    invalidate: [['users'], linesKey, ['endpoint-users']],
+    success: (res: any) =>
+      res?.lines_released
+        ? `Service removed — the line is now shared and keeps its number`
+        : 'Service removed',
+  });
+
   // Making and changing logins belongs to administrators. A technician can
   // see who is who -- they provision for these people -- and the buttons are
   // not offered, rather than offered and refused by the server.
   const mayManage = isSuper || isResellerAdmin || isCustomer;
-  const isPhone = (u: PortalUser) => (u.account_kind ?? 'portal') === 'phone';
-  const portalUsers = users.filter((u: PortalUser) => !isPhone(u));
-  const phoneUsers = users.filter(isPhone);
+  // Split by whether they have a line, not by what kind of login they hold.
+  // "Has a phone" is the question somebody actually has when they open this
+  // screen -- who is set up and who is still waiting -- and the login kind is
+  // an implementation detail of the door they sign in at.
+  const withService = users.filter((u: PortalUser) => u.extensions.length > 0);
+  const withoutService = users.filter((u: PortalUser) => u.extensions.length === 0);
+  const [tab, setTab] = useState<'with' | 'without'>('with');
   const manageable = (u: PortalUser) => canEdit && mayManage && RANK[u.role] <= RANK[user!.role];
 
   const columns: Column<PortalUser>[] = [
@@ -156,12 +173,37 @@ export function Users() {
       render: (u) => (
         <div>
           <p className="font-medium text-slate-900 dark:text-neutral-100">
-            {u.name}
+            {/* The name is the way in to everything about this person. */}
+            {u.tenant_id ? (
+              <Link to={`/users/${u.id}`} className="hover:text-indigo-600 hover:underline dark:hover:text-indigo-400">
+                {u.name}
+              </Link>
+            ) : (
+              u.name
+            )}
             {u.id === user?.id && <span className="ml-2 text-xs text-slate-400">you</span>}
           </p>
           <p className="text-xs text-slate-500 dark:text-neutral-400">{u.email}</p>
         </div>
       ),
+    },
+    {
+      key: 'service',
+      header: 'Service',
+      // The one thing that decides what the rest of this person's record even
+      // is. A tick here gives them a line; everything on their profile beyond
+      // a name and an address follows from having one.
+      render: (u) =>
+        u.tenant_id ? (
+          <Toggle
+            checked={u.extensions.length > 0}
+            disabled={!canEdit || !mayManage}
+            label=""
+            onChange={(on) => (on ? setGranting(u) : confirm(`Remove service for ${u.name}?`) && dropService.mutate(u))}
+          />
+        ) : (
+          <span className="text-xs text-slate-400 dark:text-neutral-500">n/a</span>
+        ),
     },
     {
       key: 'role',
@@ -311,30 +353,35 @@ export function Users() {
       ) : (
         <div className="space-y-6">
           <Card>
-            <CardHeader
-              title="Portal logins"
-              subtitle="People who administer the service. These sign in here."
-            />
+            <div className="flex flex-wrap gap-1 border-b border-slate-200 p-2 dark:border-neutral-800">
+              {([
+                ['with', `With service (${withService.length})`],
+                ['without', `Without service (${withoutService.length})`],
+              ] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  onClick={() => setTab(id)}
+                  className={cx(
+                    'rounded-md px-3 py-1.5 text-sm font-medium transition',
+                    tab === id
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-400 dark:hover:bg-neutral-800',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <DataTable
               columns={columns}
-              rows={portalUsers}
+              rows={tab === 'with' ? withService : withoutService}
               rowKey={(u) => u.id}
-              empty="No portal logins"
-              paginate="users-portal"
-            />
-          </Card>
-
-          <Card>
-            <CardHeader
-              title="Phone accounts"
-              subtitle="People who hold a line. These sign in to the desktop app, not to the portal."
-            />
-            <DataTable
-              columns={columns}
-              rows={phoneUsers}
-              rowKey={(u) => u.id}
-              empty="No phone accounts"
-              paginate="users-phone"
+              empty={
+                tab === 'with'
+                  ? 'Nobody here has a phone yet — tick Service on somebody in the other tab'
+                  : 'Everybody on this account has service'
+              }
+              paginate="users-list"
             />
           </Card>
 
@@ -408,6 +455,9 @@ export function Users() {
         />
       )}
       {resetting && <ResetModal target={resetting} onClose={() => setResetting(null)} />}
+      {granting && (
+        <GrantService target={granting} params={params} onClose={() => setGranting(null)} />
+      )}
 
       {addingLine && (
         <ExtensionForm
@@ -633,6 +683,81 @@ function AddEndpointUser({ params, onClose }: { params: any; onClose: () => void
   );
 }
 
+/**
+ * The two questions turning service on actually asks.
+ *
+ * A tick that silently picked an extension would be a tick that puts a number
+ * on the switch nobody chose. Both answers are optional in the API -- being
+ * listed as somebody who may hold a line is useful on its own -- but the
+ * extension is what makes the tick mean anything on screen, so it is asked
+ * for here rather than assumed.
+ */
+function GrantService({
+  target, params, onClose,
+}: {
+  target: PortalUser;
+  params: any;
+  onClose: () => void;
+}) {
+  const [extension, setExtension] = useState('');
+  const [didId, setDidId] = useState('');
+
+  const { data: dids = [] } = useQuery({
+    queryKey: ['dids-free', params],
+    queryFn: () => api<any[]>(`/dids${qs(params)}`),
+  });
+  const spare = dids.filter((d) => d.destination_type === 'unrouted' || !d.destination_id);
+
+  const save = useAction({
+    request: () =>
+      post(`/people/${target.id}/service`, {
+        extension: extension || undefined,
+        did_id: didId ? Number(didId) : undefined,
+      }),
+    invalidate: [['users'], ['extensions'], ['dids-free'], ['endpoint-users'], ['dashboard']],
+    success: 'Service enabled',
+    onDone: onClose,
+  });
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Give ${target.name} service`}
+      description="An extension makes their phone ring. A direct number lets the outside world reach it."
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={!extension || save.isPending} onClick={() => save.mutate(undefined)}>
+            {save.isPending ? 'Setting up…' : 'Enable service'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={save.error} />
+        <Field label="Extension number" hint="2-6 digits. Their handset signs in as this.">
+          <Input value={extension} onChange={(e) => setExtension(e.target.value)} placeholder="1001" />
+        </Field>
+        <Field
+          label="Direct number"
+          hint={spare.length ? 'One of this account’s unrouted numbers' : 'No unrouted numbers on this account'}
+        >
+          <Select value={didId} disabled={!spare.length} onChange={(e) => setDidId(e.target.value)}>
+            <option value="">No direct number</option>
+            {spare.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.e164}
+                {d.label ? ` (${d.label})` : ''}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      </div>
+    </Modal>
+  );
+}
+
 function UserModal({
   target, scoped, params, onClose,
 }: {
@@ -715,30 +840,7 @@ function UserModal({
             did_id: undefined,
           });
 
-      // Their line, then their number. In that order because the number is
-      // routed *at* the line -- and each step is skipped rather than guessed
-      // when it was left blank.
-      if (!target && body.extension && scoped) {
-        // api() already unwraps `data`, so these are the records themselves.
-        // Reading `.data.id` off them gave undefined, and undefined is not an
-        // error here -- it created a line belonging to nobody and then routed
-        // a number at nothing, which looked like a half-successful save with
-        // no indication of which half.
-        if (!saved?.id) throw new Error('The user was created but its id was not returned');
-        const line = await post(`/extensions${qs(params)}`, {
-          ...params,
-          number: body.extension,
-          display_name: body.name,
-          user_id: saved.id,
-        });
-        if (body.did_id) {
-          if (!line?.id) throw new Error('The line was created but its id was not returned');
-          await patch(`/dids/${body.did_id}`, {
-            destination_type: 'extension',
-            destination_id: line.id,
-          });
-        }
-      }
+      // Giving them a phone is its own act, on the list, once they exist.
       // Mailbox changes go after the user, so a failure here does not leave
       // the person half-created.
       for (const [id, changes] of Object.entries(vm)) {
@@ -860,45 +962,13 @@ function UserModal({
             Both optional, and both the reason this page exists rather than
             three: a person with no line is not on the phone system at all,
             and a line with no number cannot be reached from outside. */}
-        {!target && form.role.startsWith('customer') && scoped && (
-          <div className="grid gap-4 border-t border-slate-200 pt-4 sm:grid-cols-2 dark:border-neutral-800">
-            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase sm:col-span-2 dark:text-neutral-400">
-              Phone system (optional)
-            </p>
-            <Field label="Extension" hint="2-6 digits. Leave blank to add one later.">
-              <Input
-                value={form.extension}
-                onChange={(e) => set({ extension: e.target.value })}
-                placeholder="1001"
-              />
-            </Field>
-            <Field
-              label="Direct number"
-              hint={
-                !form.extension
-                  ? 'Needs an extension first — a number is routed at a line'
-                  : spare.length
-                    ? 'One of this account’s unrouted numbers'
-                    : 'No unrouted numbers on this account'
-              }
-            >
-              <Select
-                value={form.did_id}
-                disabled={!form.extension || !spare.length}
-                onChange={(e) => set({ did_id: e.target.value })}
-              >
-                <option value="">No direct number</option>
-                {spare.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.e164}
-                    {d.label ? ` (${d.label})` : ''}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          </div>
-        )}
-
+        {/* Creating somebody is three fields: who they are, how they sign in,
+            and a password. Everything else -- extension, number, voicemail,
+            recording, devices -- follows from giving them service, which is a
+            tick on the list and is a decision about the phone system rather
+            than about the person. Asking all of it here made a form nobody
+            could fill in without knowing the answers to questions they had
+            not been asked yet. */}
         {target && boxes.length > 0 && (
           <div className="space-y-4 border-t border-slate-200 pt-4 dark:border-neutral-800">
             <div>

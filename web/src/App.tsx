@@ -8,6 +8,7 @@ import { Login } from './pages/Login';
 import { PublicQuote } from './pages/PublicQuote';
 import { Dashboard } from './pages/Dashboard';
 import { StaffHome } from './pages/StaffHome';
+import { Profile } from './pages/Profile';
 import { Resellers } from './pages/Resellers';
 import { Customers } from './pages/Customers';
 import { Numbers } from './pages/Numbers';
@@ -79,6 +80,7 @@ export function App() {
         <Route path="recordings" element={<Recordings />} />
         <Route path="voicemail" element={<Voicemail />} />
         <Route path="users" element={<Users />} />
+        <Route path="users/:id" element={<Profile />} />
         <Route path="emergency" element={<Emergency />} />
         {/* Both reached from Phone numbers, each in its own tab: /porting to
             raise and manage an order, /porting/status to watch one.
