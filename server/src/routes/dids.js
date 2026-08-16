@@ -73,6 +73,66 @@ const didSchema = z.object({
 });
 
 /** Adding numbers to inventory is a reseller/platform action. */
+/**
+ * Bring in the numbers the carrier says we own but the portal has never heard
+ * of.
+ *
+ * The portal only ever knew about numbers bought through it. A number ported
+ * in, bought in the carrier's own console, or moved between accounts existed
+ * on the trunk and nowhere here -- so it could not be assigned to anybody, and
+ * an inbound call on it landed in from-pstn with no matching row and no
+ * explanation on any screen.
+ *
+ * Imported unassigned and unrouted, never guessed onto a customer. Which
+ * account a number belongs to is a commercial fact the carrier does not know,
+ * and picking one would be inventing it -- the number appears under Phone
+ * numbers as spare, which is the same state a released number lands in and
+ * the state somebody already knows how to act on.
+ *
+ * Idempotent: a number already recorded is left exactly as it is, including
+ * its routing. Re-running this must never re-point a working number.
+ */
+router.post(
+  '/sync',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const resellerId = req.scope.isSuper
+      ? (req.body?.reseller_id ?? req.user.reseller_id)
+      : req.user.reseller_id;
+    if (!resellerId) throw new HttpError(400, 'Which reseller owns these numbers?');
+    req.scope.assertReseller(resellerId);
+
+    const owned = await numberProvider().listOwned();
+    const known = new Set(
+      db.prepare('SELECT e164 FROM dids').all().map((d) => d.e164),
+    );
+
+    let added = 0;
+    const insert = db.prepare(
+      `INSERT INTO dids (reseller_id, tenant_id, e164, label, status, destination_type)
+       VALUES (?, NULL, ?, '', 'active', 'unrouted')`,
+    );
+    const run = db.transaction(() => {
+      for (const n of owned) {
+        if (!n.e164 || known.has(n.e164)) continue;
+        insert.run(resellerId, n.e164);
+        added++;
+      }
+    });
+    run();
+
+    audit(req, {
+      action: 'did.synced',
+      entity: 'reseller',
+      entityId: resellerId,
+      detail: { carrier_count: owned.length, imported: added },
+    });
+    res.json({
+      data: { carrier: owned.length, imported: added, already_known: owned.length - added },
+    });
+  }),
+);
+
 router.post(
   '/',
   requireRole('reseller_admin'),

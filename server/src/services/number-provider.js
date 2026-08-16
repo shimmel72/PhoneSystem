@@ -48,6 +48,41 @@ class TelnyxNumbers {
    * returns numbers from wherever Telnyx has stock, so somebody asking for 216
    * is shown numbers in another state and only finds out from the customer.
    */
+  /**
+   * The numbers this account already owns at the carrier.
+   *
+   * Missing until now, and its absence is why the Phone numbers page only ever
+   * showed numbers bought *through* the portal. A number ported in, bought in
+   * the Telnyx console, or moved between accounts existed on the trunk and
+   * nowhere in the portal -- so it could not be assigned, and inbound calls on
+   * it landed nowhere the portal could explain.
+   *
+   * Paged, because an account with a few hundred numbers is ordinary and the
+   * default page is 20. Capped so a runaway pagination bug cannot walk the
+   * carrier's whole inventory.
+   */
+  async listOwned({ max = 1000 } = {}) {
+    const out = [];
+    for (let page = 1; out.length < max && page <= 50; page++) {
+      const params = new URLSearchParams({
+        'page[number]': String(page),
+        'page[size]': '100',
+      });
+      const res = await this.#call('GET', `/phone_numbers?${params}`);
+      const rows = res?.data ?? [];
+      for (const r of rows) {
+        out.push({
+          e164: r.phone_number,
+          provider_id: r.id ?? '',
+          status: r.status ?? '',
+          connection_id: r.connection_id ?? '',
+        });
+      }
+      if (rows.length < 100) break;
+    }
+    return out;
+  }
+
   async search({ areaCode, contains, country = 'US', limit = 20 }) {
     const params = new URLSearchParams({
       'filter[country_code]': country,
@@ -220,6 +255,15 @@ function money(value) {
 class SimulatedNumbers {
   get name() {
     return 'simulated';
+  }
+
+  /**
+   * The simulated carrier owns whatever the portal has already recorded, plus
+   * one number it does not -- so a sync has something to find and the feature
+   * can be exercised without a carrier account.
+   */
+  async listOwned() {
+    return [{ e164: '+12125550000', provider_id: 'sim-owned-1', status: 'active', connection_id: '' }];
   }
 
   async search({ areaCode = '212', contains, limit = 20 }) {
