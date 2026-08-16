@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, apiPage, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -143,7 +144,14 @@ export function Quotes() {
     queryFn: () => api<Options>('/quotes/options'),
   });
 
-  const rows = data?.data ?? [];
+  // Arriving from a reseller: theirs only. A page reached from
+  // "Northwind — quotes" that listed every quote on the platform would not
+  // have answered the question that was asked.
+  const [urlParams] = useSearchParams();
+  const resellerFilter = urlParams.get('reseller') ? Number(urlParams.get('reseller')) : null;
+  const rows = (data?.data ?? []).filter(
+    (q: any) => resellerFilter === null || q.reseller_id === resellerFilter,
+  );
   const summary = data as any;
 
   const columns: Column<Quote>[] = [

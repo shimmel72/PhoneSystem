@@ -255,6 +255,39 @@ export function sweepExpired({ now = new Date().toISOString() } = {}) {
       failed++;
     }
   }
+  // The mailbox's own retention: delete messages after N days, whether or not
+  // anybody listened.
+  //
+  // A separate rule from expires_at above, which is "delete N days after it
+  // was heard" and only ever touches a message somebody has played. Both are
+  // wanted and they answer different questions -- one is tidying, the other is
+  // a retention policy somebody set because they do not want a year of
+  // recorded voices sitting on a disk. Applied here rather than by stamping
+  // expires_at at delivery, so changing the policy applies to messages already
+  // in the box instead of only to ones that arrive afterwards.
+  const aged = db
+    .prepare(
+      `SELECT m.id, m.path FROM voicemail_messages m
+         JOIN voicemail_boxes b ON b.id = m.box_id
+        WHERE m.status = 'stored' AND b.retention_days > 0
+          AND julianday(?) - julianday(m.received_at) >= b.retention_days`,
+    )
+    .all(now);
+  for (const m of aged) {
+    const full = resolveFile(m.path);
+    try {
+      if (full && fs.existsSync(full)) fs.unlinkSync(full);
+      db.prepare(
+        `UPDATE voicemail_messages SET status='deleted', deleted_at=?, deleted_by='retention', bytes=0
+          WHERE id=?`,
+      ).run(now, m.id);
+      removed++;
+    } catch (err) {
+      console.error(`[voicemail] could not delete ${m.path}: ${err.message}`);
+      failed++;
+    }
+  }
+
   const unheard = db
     .prepare(
       `SELECT count(*) AS n FROM voicemail_messages

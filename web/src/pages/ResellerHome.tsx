@@ -31,11 +31,14 @@ export function ResellerHome() {
     queryFn: () => api<any[]>('/tenants'),
   });
   const { data: plans = [] } = useQuery({ queryKey: ['plans'], queryFn: () => api<any[]>('/plans') });
+  const { data: quotes = [] } = useQuery({ queryKey: ['quotes'], queryFn: () => api<any[]>('/quotes') });
 
   const reseller = resellers.find((r) => r.id === resellerId);
   const theirs = tenants.filter((t) => t.reseller_id === resellerId);
   const theirPlans = plans.filter((p) => p.reseller_id === resellerId);
   const mrr = theirs.reduce((s, t) => s + (t.mrr_cents ?? 0), 0);
+  const theirQuotes = quotes.filter((q) => q.reseller_id === resellerId);
+  const openQuotes = theirQuotes.filter((q) => ['draft', 'sent'].includes(q.status)).length;
 
   if (isLoading) return <LoadingBlock label="Loading reseller" />;
   if (!reseller) return <PageHeader title="Not found" subtitle="No such reseller" />;
@@ -60,6 +63,14 @@ export function ResellerHome() {
           : 'own plans'
         : 'sells platform plans only',
       icon: 'M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82zM7 7h.01',
+    },
+    {
+      to: `/quotes?reseller=${resellerId}`,
+      title: 'Quotes',
+      blurb: 'What they have out, and what came back',
+      stat: number(openQuotes),
+      statLabel: openQuotes === 1 ? 'open quote' : 'open quotes',
+      icon: 'M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6M9 13h6M9 17h4',
     },
   ];
 

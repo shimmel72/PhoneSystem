@@ -108,7 +108,7 @@ export function StaffHome() {
     // "whose customers?" and "whose pricing?" are questions that cannot be
     // asked here, and both live on a reseller's page instead. A reseller
     // admin is already the answer to that question, so they keep both.
-    .filter((t) => !isSuper || !['/customers', '/plans'].includes(t.to));
+    .filter((t) => !isSuper || !['/customers', '/plans', '/quotes'].includes(t.to));
 
   /**
    * The platform operator's own work, which is not a reseller's.

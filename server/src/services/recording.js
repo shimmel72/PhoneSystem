@@ -399,6 +399,36 @@ export function sweepExpired({ now = new Date().toISOString(), reason = 'retenti
       failed++;
     }
   }
+  // A person's own retention: delete this line's recordings after N days.
+  //
+  // Set on the profile, alongside whether their calls are recorded at all,
+  // because "record this person" and "and keep it for three months" are one
+  // decision made by one person about one desk. legal_hold still wins -- a
+  // hold exists precisely to survive a retention policy, and a schedule that
+  // quietly deleted held audio would be worse than having no schedule.
+  const perLine = db
+    .prepare(
+      `SELECT r.id, r.path FROM recordings r
+         JOIN extensions e ON e.id = r.extension_id
+        WHERE r.status = 'stored' AND r.legal_hold = 0
+          AND e.recording_retention_days > 0
+          AND julianday(?) - julianday(r.started_at) >= e.recording_retention_days`,
+    )
+    .all(now);
+  for (const rec of perLine) {
+    const full = resolveFile(rec.path);
+    try {
+      if (full && fs.existsSync(full)) fs.unlinkSync(full);
+      db.prepare(
+        `UPDATE recordings SET status='deleted', deleted_at=?, deleted_by='retention', bytes=0 WHERE id=?`,
+      ).run(now, rec.id);
+      removed++;
+    } catch (err) {
+      console.error(`[recording] could not delete ${rec.path}: ${err.message}`);
+      failed++;
+    }
+  }
+
   // Rows whose file has gone missing underneath us -- worth knowing about,
   // and not the same thing as a deletion we performed.
   const held = db

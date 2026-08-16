@@ -48,7 +48,7 @@ const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // Above Plans and Invoices because quoting comes before either: it is
       // where a customer starts, and the only screen here about business
       // that does not exist yet.
-      { to: '/quotes', label: 'Quotes', icon: 'quote', needs: 'pricing' },
+      { to: '/quotes', label: 'Quotes', icon: 'quote', needs: 'pricing', roles: ['reseller_admin', 'reseller_tech'] },
       { to: '/plans', label: 'Plans', icon: 'layers', roles: ['reseller_admin', 'reseller_tech'] },
       { to: '/invoices', label: 'Invoices', icon: 'receipt', needs: 'pricing' },
     ],

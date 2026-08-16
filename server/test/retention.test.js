@@ -1,0 +1,113 @@
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+/**
+ * Retention that actually deletes.
+ *
+ * The settings existed and were editable for a commit before anything acted on
+ * them, which is the worst state for a policy to be in: somebody sets "delete
+ * after 30 days", believes it, and a year of recorded voices stays on the
+ * disk. These are the tests that make the promise real.
+ */
+
+let dir;
+let db;
+let sweepVoicemail;
+let sweepRecordings;
+
+const daysAgo = (n) => new Date(Date.now() - n * 86400_000).toISOString();
+
+describe('retention sweeps', () => {
+  before(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'retention-'));
+    process.env.DB_PATH = path.join(dir, 'test.db');
+    process.env.VOICEMAIL_DIR = path.join(dir, 'vm');
+    process.env.RECORDING_DIR = path.join(dir, 'rec');
+
+    const mod = await import('../src/db/index.js');
+    db = mod.db;
+    mod.migrate();
+    ({ sweepExpired: sweepVoicemail } = await import('../src/services/voicemail.js'));
+    ({ sweepExpired: sweepRecordings } = await import('../src/services/recording.js'));
+
+    db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'N','n')").run();
+    db.prepare(
+      "INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (1,1,'Acme','acme','a.x')",
+    ).run();
+    db.prepare(
+      `INSERT INTO extensions (id,tenant_id,number,display_name,recording_retention_days)
+       VALUES (1,1,'1001','Dana',30), (2,1,'1002','Kai',0)`,
+    ).run();
+    db.prepare(
+      `INSERT INTO voicemail_boxes (id,tenant_id,extension_id,mailbox,retention_days)
+       VALUES (1,1,1,'1001',30), (2,1,2,'1002',0)`,
+    ).run();
+  });
+
+  after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  test('a message past its mailbox retention is deleted, heard or not', async () => {
+    // Deliberately unheard. The existing sweep only ever touched messages
+    // somebody had played, so an unheard message was kept forever -- which is
+    // the opposite of what "delete after 30 days" says.
+    db.prepare(
+      `INSERT INTO voicemail_messages (id,tenant_id,box_id,path,received_at,status)
+       VALUES (1,1,1,'a.wav',?,'stored'), (2,1,1,'b.wav',?,'stored')`,
+    ).run(daysAgo(40), daysAgo(5));
+
+    const res = sweepVoicemail();
+    assert.ok(res.removed >= 1);
+
+    const rows = db.prepare('SELECT id,status,deleted_by FROM voicemail_messages ORDER BY id').all();
+    assert.equal(rows[0].status, 'deleted', 'a 40-day-old message survived a 30-day policy');
+    assert.equal(rows[0].deleted_by, 'retention');
+    assert.equal(rows[1].status, 'stored', 'a 5-day-old message was deleted early');
+  });
+
+  test('a mailbox set to keep forever keeps forever', async () => {
+    db.prepare(
+      `INSERT INTO voicemail_messages (id,tenant_id,box_id,path,received_at,status)
+       VALUES (3,1,2,'c.wav',?,'stored')`,
+    ).run(daysAgo(400));
+
+    sweepVoicemail();
+    assert.equal(db.prepare('SELECT status FROM voicemail_messages WHERE id=3').get().status, 'stored');
+  });
+
+  test("a recording past its line's retention is deleted", async () => {
+    db.prepare(
+      `INSERT INTO recordings (id,tenant_id,extension_id,extension_number,path,started_at,status)
+       VALUES (1,1,1,'1001','r1.wav',?,'stored'), (2,1,1,'1001','r2.wav',?,'stored')`,
+    ).run(daysAgo(45), daysAgo(2));
+
+    sweepRecordings();
+    const rows = db.prepare('SELECT id,status FROM recordings WHERE id IN (1,2) ORDER BY id').all();
+    assert.equal(rows[0].status, 'deleted');
+    assert.equal(rows[1].status, 'stored');
+  });
+
+  test('a legal hold outlives the retention policy', async () => {
+    // A hold exists precisely to survive a schedule. Deleting held audio on a
+    // timer would be worse than having no schedule at all.
+    db.prepare(
+      `INSERT INTO recordings (id,tenant_id,extension_id,extension_number,path,started_at,status,legal_hold)
+       VALUES (3,1,1,'1001','r3.wav',?,'stored',1)`,
+    ).run(daysAgo(500));
+
+    sweepRecordings();
+    assert.equal(db.prepare('SELECT status FROM recordings WHERE id=3').get().status, 'stored');
+  });
+
+  test('a line set to keep forever keeps forever', async () => {
+    db.prepare(
+      `INSERT INTO recordings (id,tenant_id,extension_id,extension_number,path,started_at,status)
+       VALUES (4,1,2,'1002','r4.wav',?,'stored')`,
+    ).run(daysAgo(900));
+
+    sweepRecordings();
+    assert.equal(db.prepare('SELECT status FROM recordings WHERE id=4').get().status, 'stored');
+  });
+});
