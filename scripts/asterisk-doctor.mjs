@@ -162,6 +162,19 @@ function systemctl(...args) {
   }
 }
 
+function fail2banStatus(jail) {
+  try {
+    return execFileSync('fail2ban-client', ['status', jail], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    // Not root, or no such jail. Either way there is nothing to report from
+    // here, and the checks above already cover "cannot see it".
+    return '';
+  }
+}
+
 const INSTALL_SYNC = `sudo ${path.join(import.meta.dirname, 'install-sync.sh')}`;
 if (!hasSystemctl()) {
   warn('Config delivery', 'no systemd here, so nothing is checked about how config reaches the switch',
@@ -342,7 +355,38 @@ if (sorcery.text) {
     warn('fail2ban', 'running, but no Asterisk jail is active',
       `sudo cp -r ${jailFile}/jail.d/* /etc/fail2ban/jail.d/ && sudo systemctl restart fail2ban`);
   } else {
-    ok('fail2ban', 'an Asterisk jail is active');
+    // Active is not the same as working. A jail that inherited
+    // `backend = systemd` from jail.conf -- the default on RHEL-family --
+    // ignores logpath and watches journald, where Asterisk's security events
+    // never go. It reports itself active and healthy while matching nothing,
+    // forever. So ask what it has actually matched, and compare that to
+    // whether there is anything in the log to match.
+    const name = (jails.match(/[\w.-]*asterisk[\w.-]*/i) || [])[0];
+    const detail = name ? fail2banStatus(name) : '';
+    const failed = Number((detail.match(/Total failed:\s*(\d+)/) || [])[1] ?? -1);
+    const usesJournal = /Journal matches:/i.test(detail);
+    const logHasEvents = (() => {
+      for (const f of ['/var/log/asterisk/security', '/var/log/asterisk/messages']) {
+        const read = readConf(f);
+        if (read.text && /SecurityEvent="/.test(read.text)) return true;
+      }
+      return false;
+    })();
+
+    if (usesJournal && logHasEvents) {
+      bad('fail2ban', `the ${name} jail is reading the systemd journal, not the log files -- ` +
+        'Asterisk writes security events to a file, so the jail matches nothing and bans nobody',
+        'Add "backend = auto" under [' + name + '] in /etc/fail2ban/jail.d/, then: ' +
+          'sudo systemctl restart fail2ban');
+    } else if (failed === 0 && logHasEvents) {
+      bad('fail2ban', `the ${name} jail has matched nothing, but the log has security events`,
+        `Test the filter against the real log: sudo fail2ban-regex /var/log/asterisk/security ` +
+          `/etc/fail2ban/filter.d/${name}.conf`);
+    } else if (failed > 0) {
+      ok('fail2ban', `${name} has matched ${failed} attempt(s)`);
+    } else {
+      ok('fail2ban', 'an Asterisk jail is active');
+    }
   }
 }
 
