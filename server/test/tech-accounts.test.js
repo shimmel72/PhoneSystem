@@ -135,30 +135,31 @@ describe('reseller technical accounts', () => {
 
   test('a technician cannot make logins, or grant themselves pricing', async () => {
     // A login that can grant itself a capability does not really lack it.
-    const made = await api('/users', {
+    // Staff live in their own table now, so this is /staff rather than /users.
+    const made = await api('/staff', {
       method: 'POST',
       token: tokens.tech,
       body: { name: 'X', email: 'x@x.com', password: 'test-password-1234', role: 'reseller_tech', reseller_id: 1 },
     });
     assert.equal(made.status, 403);
 
-    const me = (await api('/users', { token: tokens.admin })).body.data.find((u) => u.email === 'tech@x.com');
-    const self = await api(`/users/${me.id}`, { method: 'PATCH', token: tokens.tech, body: { can_price: true } });
+    const me = (await api('/staff', { token: tokens.admin })).body.data.find((u) => u.email === 'tech@x.com');
+    const self = await api(`/staff/${me.id}`, { method: 'PATCH', token: tokens.tech, body: { can_price: true } });
     assert.equal(self.status, 403);
-    const after = (await api('/users', { token: tokens.admin })).body.data.find((u) => u.email === 'tech@x.com');
+    const after = (await api('/staff', { token: tokens.admin })).body.data.find((u) => u.email === 'tech@x.com');
     assert.ok(!after.can_price, 'a technician granted themselves pricing');
   });
 
   test('a reseller administrator sees and manages their technicians', async () => {
-    const staff = (await api('/users', { token: tokens.admin })).body.data;
+    const staff = (await api('/staff', { token: tokens.admin })).body.data;
     const tech = staff.find((u) => u.email === 'tech@x.com');
     assert.ok(tech, 'a reseller administrator should see their technical staff');
 
-    const granted = await api(`/users/${tech.id}`, { method: 'PATCH', token: tokens.admin, body: { can_price: true } });
+    const granted = await api(`/staff/${tech.id}`, { method: 'PATCH', token: tokens.admin, body: { can_price: true } });
     assert.equal(granted.status, 200);
     assert.equal(granted.body.data.can_price, 1);
 
-    await api(`/users/${tech.id}`, { method: 'PATCH', token: tokens.admin, body: { can_price: false } });
+    await api(`/staff/${tech.id}`, { method: 'PATCH', token: tokens.admin, body: { can_price: false } });
   });
 
   test('neither a technician nor a reseller can reach trunks or rate decks', async () => {

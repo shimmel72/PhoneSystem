@@ -1,0 +1,202 @@
+import { Router } from 'express';
+import bcrypt from 'bcryptjs';
+import { z } from 'zod';
+import { db } from '../db/index.js';
+import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
+import { audit } from '../lib/audit.js';
+
+/**
+ * Platform and reseller logins.
+ *
+ * The people who run the service, as opposed to the people who use it. They
+ * used to be rows in `users` with a different role, which meant every screen
+ * that listed a company's people had to remember to filter them out, and one
+ * that forgot showed a reseller admin among a customer's staff.
+ *
+ * Nothing here can reach a customer's phone system: staff hold no extension,
+ * no device and no mailbox. What they hold is a book of customers, and that
+ * is decided by `reseller_id`.
+ */
+export const router = Router();
+
+const RANK = {
+  reseller_tech: 3,
+  reseller_admin: 3,
+  super_admin: 4,
+};
+
+const staffSchema = z.object({
+  email: z.string().email(),
+  name: z.string().min(1),
+  password: z.string().min(8, 'Use at least 8 characters'),
+  role: z.enum(['super_admin', 'reseller_admin', 'reseller_tech']),
+  reseller_id: optionalId(),
+  can_price: z.coerce.boolean().optional(),
+  status: z.enum(['active', 'disabled']).optional(),
+});
+
+/** Staff may only act on staff at or below their own rank. */
+function assertRank(req, role) {
+  if (RANK[role] > RANK[req.user.role]) {
+    throw new HttpError(403, 'You cannot grant more access than your own');
+  }
+}
+
+function loadStaff(req) {
+  const row = db.prepare('SELECT * FROM staff WHERE id = ?').get(Number(req.params.id));
+  if (!row) throw new HttpError(404, 'Staff account not found');
+  // A reseller sees their own people and nobody else's. 404 rather than 403,
+  // the same rule as every other tenancy boundary here: whether an account
+  // exists on another reseller is not something to confirm.
+  if (!req.user.is_staff) throw new HttpError(404, 'Staff account not found');
+  if (req.user.role !== 'super_admin' && row.reseller_id !== req.user.reseller_id) {
+    throw new HttpError(404, 'Staff account not found');
+  }
+  return row;
+}
+
+const requireStaff = (req) => {
+  if (!req.user.is_staff) throw new HttpError(403, 'This is a platform and reseller area');
+};
+
+router.get(
+  '/',
+  wrap(async (req, res) => {
+    requireStaff(req);
+    const rows =
+      req.user.role === 'super_admin'
+        ? db
+            .prepare(
+              `SELECT s.*, r.name AS reseller_name FROM staff s
+                 LEFT JOIN resellers r ON r.id = s.reseller_id ORDER BY s.name`,
+            )
+            .all()
+        : db
+            .prepare(
+              `SELECT s.*, r.name AS reseller_name FROM staff s
+                 LEFT JOIN resellers r ON r.id = s.reseller_id
+                WHERE s.reseller_id = ? ORDER BY s.name`,
+            )
+            .all(req.user.reseller_id);
+    // Never the hash, not even to the platform operator.
+    res.json({ data: rows.map(({ password_hash, ...s }) => s) });
+  }),
+);
+
+router.post(
+  '/',
+  wrap(async (req, res) => {
+    requireStaff(req);
+    if (req.user.role === 'reseller_tech') {
+      throw new HttpError(403, 'A technician cannot create logins');
+    }
+    const body = parse(staffSchema, req.body);
+    assertRank(req, body.role);
+
+    // A reseller's people are theirs; only the platform operator places
+    // somebody on another reseller's book.
+    const resellerId =
+      req.user.role === 'super_admin'
+        ? (body.role === 'super_admin' ? null : body.reseller_id)
+        : req.user.reseller_id;
+    if (body.role !== 'super_admin' && !resellerId) {
+      throw new HttpError(400, 'A reseller login needs a reseller');
+    }
+    if (db.prepare('SELECT 1 FROM staff WHERE lower(email) = lower(?)').get(body.email)) {
+      throw new HttpError(409, 'That email address already has a staff login');
+    }
+
+    const info = db
+      .prepare(
+        `INSERT INTO staff (email, name, password_hash, role, reseller_id, can_price, status)
+         VALUES (?,?,?,?,?,?,?)`,
+      )
+      .run(
+        body.email,
+        body.name,
+        bcrypt.hashSync(body.password, 10),
+        body.role,
+        resellerId ?? null,
+        // Only a technician carries this, and only when granted.
+        body.role === 'reseller_tech' && body.can_price ? 1 : 0,
+        body.status ?? 'active',
+      );
+
+    audit(req, {
+      action: 'staff.created',
+      entity: 'staff',
+      entityId: info.lastInsertRowid,
+      detail: { email: body.email, role: body.role },
+    });
+    const { password_hash, ...created } = db
+      .prepare('SELECT * FROM staff WHERE id=?')
+      .get(info.lastInsertRowid);
+    res.status(201).json({ data: created });
+  }),
+);
+
+router.patch(
+  '/:id',
+  wrap(async (req, res) => {
+    requireStaff(req);
+    if (req.user.role === 'reseller_tech') {
+      throw new HttpError(403, 'A technician cannot change logins');
+    }
+    const target = loadStaff(req);
+    const body = parse(staffSchema.partial().omit({ password: true }), req.body);
+
+    const sets = [];
+    const params = [];
+    for (const key of ['email', 'name', 'status']) {
+      if (body[key] !== undefined) (sets.push(`${key} = ?`), params.push(body[key]));
+    }
+    if (body.role !== undefined) {
+      assertRank(req, body.role);
+      sets.push('role = ?');
+      params.push(body.role);
+      // Pricing belongs to the technician role. Moving off it clears the
+      // grant rather than leaving it to take effect if the role comes back.
+      if (body.role !== 'reseller_tech') (sets.push('can_price = ?'), params.push(0));
+    }
+    if (body.can_price !== undefined) {
+      const role = body.role ?? target.role;
+      if (role === 'reseller_tech') (sets.push('can_price = ?'), params.push(body.can_price ? 1 : 0));
+    }
+    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    params.push(target.id);
+    db.prepare(`UPDATE staff SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+
+    audit(req, { action: 'staff.updated', entity: 'staff', entityId: target.id, detail: body });
+    const { password_hash, ...updated } = db.prepare('SELECT * FROM staff WHERE id=?').get(target.id);
+    res.json({ data: updated });
+  }),
+);
+
+router.post(
+  '/:id/reset-password',
+  wrap(async (req, res) => {
+    requireStaff(req);
+    if (req.user.role === 'reseller_tech') throw new HttpError(403, 'A technician cannot reset logins');
+    const target = loadStaff(req);
+    const { password } = parse(z.object({ password: z.string().min(8) }), req.body);
+    db.prepare('UPDATE staff SET password_hash = ? WHERE id = ?').run(
+      bcrypt.hashSync(password, 10),
+      target.id,
+    );
+    audit(req, { action: 'staff.password_reset', entity: 'staff', entityId: target.id });
+    res.json({ ok: true });
+  }),
+);
+
+router.delete(
+  '/:id',
+  wrap(async (req, res) => {
+    requireStaff(req);
+    if (req.user.role === 'reseller_tech') throw new HttpError(403, 'A technician cannot remove logins');
+    const target = loadStaff(req);
+    if (target.id === req.user.id) throw new HttpError(400, 'You cannot remove your own login');
+    db.prepare('DELETE FROM staff WHERE id = ?').run(target.id);
+    audit(req, { action: 'staff.deleted', entity: 'staff', entityId: target.id, detail: { email: target.email } });
+    res.json({ ok: true });
+  }),
+);

@@ -106,8 +106,50 @@ CREATE TABLE IF NOT EXISTS tenants (
 );
 CREATE INDEX IF NOT EXISTS idx_tenants_reseller ON tenants(reseller_id);
 
+-- -------------------------------------------------------------------- staff
+--
+-- Who runs the platform: the operator and their resellers. A separate table
+-- from `users` rather than a role on it.
+--
+-- The two populations were one table with a role column, and every screen had
+-- to remember which kind it was looking at. They are not the same thing and
+-- they do not do the same job: staff sell and provision accounts and never
+-- appear in a company's directory, while a user is somebody at a customer who
+-- holds a line and answers a phone. Sharing a table meant a reseller admin
+-- turned up in customer lists, could be handed an extension, and occupied an
+-- email address in a namespace shared with every customer on the platform --
+-- so the same person could not be a reseller here and a phone user there.
+--
+-- Consequence, deliberately accepted: a reseller admin can no longer hold a
+-- desk phone on a customer account. An administrator *of a customer* still
+-- can -- that is a customer_admin, and they stay in `users`.
+--
+-- role: super_admin | reseller_admin | reseller_tech
+CREATE TABLE IF NOT EXISTS staff (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  email          TEXT    NOT NULL UNIQUE,
+  name           TEXT    NOT NULL,
+  password_hash  TEXT    NOT NULL,
+  role           TEXT    NOT NULL DEFAULT 'reseller_admin',
+  -- NULL for the platform operator; a reseller's own staff carry theirs.
+  reseller_id    INTEGER REFERENCES resellers(id) ON DELETE CASCADE,
+  -- Whether a technician may see margin and send quotes. Off by default.
+  can_price      INTEGER NOT NULL DEFAULT 0,
+  status         TEXT    NOT NULL DEFAULT 'active',
+  last_login_at  TEXT,
+  -- Where this row came from when the two tables were split, so an audit
+  -- entry written before the split can still be traced to a person.
+  legacy_user_id INTEGER,
+  created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_staff_reseller ON staff(reseller_id);
+
 -- -------------------------------------------------------------------- users
--- role: super_admin | reseller_admin | customer_admin | customer_user
+-- People at a customer: customer_admin | customer_user.
+--
+-- super_admin and reseller_admin used to live here too; they are in `staff`
+-- now. The roles are still accepted on this table so a database written
+-- before the split can be read, and the migration moves them across.
 CREATE TABLE IF NOT EXISTS users (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   email         TEXT    NOT NULL UNIQUE,

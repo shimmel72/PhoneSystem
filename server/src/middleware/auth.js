@@ -20,11 +20,25 @@ export function signToken(user, audience = 'portal') {
       reseller_id: user.reseller_id ?? null,
       tenant_id: user.tenant_id ?? null,
       aud_kind: audience,
+      // Which table `sub` is an id in. Both tables autoincrement from 1, so
+      // id 3 exists in each and means different people -- without this a
+      // token would be resolved against whichever table was looked in first.
+      actor: user.is_staff ? 'staff' : 'user',
     },
     JWT_SECRET,
     { expiresIn: TOKEN_TTL },
   );
 }
+
+/**
+ * A staff row, shaped like the user object the rest of the code expects.
+ *
+ * `tenant_id` is always null: staff belong to the platform or to a reseller,
+ * never to a customer. `is_staff` is what everything else keys off, and it is
+ * set here rather than inferred from the role so there is one place that
+ * decides.
+ */
+export const asActor = (row) => (row ? { ...row, tenant_id: null, is_staff: true } : row);
 
 /** Populates req.user from the bearer token. 401s when absent or stale. */
 export function authenticate(req, _res, next) {
@@ -39,9 +53,23 @@ export function authenticate(req, _res, next) {
     return next(new HttpError(401, 'Session expired or invalid'));
   }
 
-  // Re-read the user so role/status changes take effect without waiting for
-  // the token to expire.
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(claims.sub);
+  // A token issued before staff and users were separate tables cannot be
+  // resolved safely: it carries an id with no table, both tables number from
+  // 1, so id 3 could be the reseller admin it was issued to or an unrelated
+  // customer user. Signing those sessions out is a re-login after an upgrade;
+  // guessing would authenticate somebody as a person they are not.
+  if (claims.actor !== 'staff' && claims.actor !== 'user') {
+    return next(new HttpError(401, 'Session predates a security change -- please sign in again'));
+  }
+
+  // Re-read the account so role/status changes take effect without waiting
+  // for the token to expire -- from the table the token says it is in, never
+  // by searching both. Ids repeat across the two tables, so a token resolved
+  // against the wrong one is somebody else's session.
+  const user =
+    claims.actor === 'staff'
+      ? asActor(db.prepare('SELECT * FROM staff WHERE id = ?').get(claims.sub))
+      : db.prepare('SELECT * FROM users WHERE id = ?').get(claims.sub);
   if (!user) return next(new HttpError(401, 'Account no longer exists'));
   if (user.status !== 'active') return next(new HttpError(403, 'Account is disabled'));
 

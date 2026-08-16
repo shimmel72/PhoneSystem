@@ -303,6 +303,77 @@ function seedEndpointUsers() {
   if (total) console.log(`[db] listed ${total} account(s) as endpoint users of their company`);
 }
 
+/**
+ * Moves platform and reseller staff out of `users` and into `staff`.
+ *
+ * Runs on every migrate and is idempotent: a row already in `staff` with that
+ * address is left alone, so this converges rather than duplicating.
+ *
+ * Three things make this worth doing carefully rather than as one DELETE.
+ *
+ * *The address is the identity.* Both tables are unique on email, and the
+ * point of the split is that the namespaces are separate -- so a staff row is
+ * matched to its old user row by address, and an address already taken on the
+ * staff side means the move already happened.
+ *
+ * *Staff may be holding things they can no longer hold.* Before the split a
+ * reseller admin could be listed as an endpoint user and given an extension.
+ * Those lines are released rather than deleted -- the number, the voicemail
+ * and the devices survive as a shared line somebody can reassign -- and the
+ * count is reported, because a phone silently going dead is exactly the kind
+ * of thing an upgrade should not do quietly.
+ *
+ * *The audit trail must survive.* It does: audit_log keeps actor_email and
+ * actor_role on the row itself, so history written before the split still
+ * names who did it after the old user row is gone. legacy_user_id keeps the
+ * link in the other direction.
+ */
+function migrateStaffOut() {
+  const STAFF_ROLES = "('super_admin','reseller_admin','reseller_tech')";
+  const pending = db
+    .prepare(`SELECT * FROM users WHERE role IN ${STAFF_ROLES}`)
+    .all()
+    .filter((u) => !db.prepare('SELECT 1 FROM staff WHERE lower(email) = lower(?)').get(u.email));
+  if (!pending.length) return;
+
+  let released = 0;
+  const move = db.transaction(() => {
+    for (const u of pending) {
+      db.prepare(
+        `INSERT INTO staff (email, name, password_hash, role, reseller_id, can_price, status,
+                            last_login_at, legacy_user_id, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      ).run(
+        u.email,
+        u.name,
+        u.password_hash,
+        u.role,
+        u.reseller_id ?? null,
+        u.can_price ?? 0,
+        u.status ?? 'active',
+        u.last_login_at ?? null,
+        u.id,
+        u.created_at ?? new Date().toISOString(),
+      );
+
+      // Anything they held on the phone system side. Released, not deleted.
+      released += db.prepare('UPDATE extensions SET user_id = NULL WHERE user_id = ?').run(u.id).changes;
+      db.prepare('UPDATE devices SET user_id = NULL WHERE user_id = ?').run(u.id);
+      db.prepare('DELETE FROM endpoint_users WHERE user_id = ?').run(u.id);
+      db.prepare('DELETE FROM users WHERE id = ?').run(u.id);
+    }
+  });
+  move();
+
+  console.log(`[db] moved ${pending.length} platform/reseller login(s) into the staff table`);
+  if (released) {
+    console.log(
+      `[db] ${released} extension(s) were held by a reseller or platform login and are now ` +
+        'shared lines -- staff no longer hold lines. Reassign them under Users on the account.',
+    );
+  }
+}
+
 function seedRecordingSettings() {
   const { changes } = db
     .prepare(
@@ -528,6 +599,7 @@ export function migrate() {
     if (changes) console.log(`[db] ${changes} account(s) moved to the login their role implies`);
   }
 
+  migrateStaffOut();
   seedEndpointUsers();
 
   taxSeed();

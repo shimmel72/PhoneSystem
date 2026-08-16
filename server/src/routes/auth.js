@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { signToken, authenticate, isPhoneAccount } from '../middleware/auth.js';
+import { signToken, authenticate, isPhoneAccount, asActor } from '../middleware/auth.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 
@@ -17,7 +17,12 @@ router.post(
   '/login',
   wrap(async (req, res) => {
     const { email, password } = parse(loginSchema, req.body);
-    const user = db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(email);
+    // Staff first, then the customer side. One sign-in box, two populations:
+    // the address decides which, and the two namespaces are separate on
+    // purpose -- the same address can be a reseller here and a phone user at
+    // a customer, and those are different people's accounts.
+    const staff = asActor(db.prepare('SELECT * FROM staff WHERE lower(email) = lower(?)').get(email));
+    const user = staff ?? db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(email);
     // Constant-ish response: never reveal whether the address exists.
     if (!user || !bcrypt.compareSync(password, user.password_hash)) {
       throw new HttpError(401, 'Email or password is incorrect');
@@ -35,9 +40,17 @@ router.post(
       );
     }
 
-    db.prepare(`UPDATE users SET last_login_at = datetime('now') WHERE id = ?`).run(user.id);
+    db.prepare(
+      user.is_staff
+        ? `UPDATE staff SET last_login_at = datetime('now') WHERE id = ?`
+        : `UPDATE users SET last_login_at = datetime('now') WHERE id = ?`,
+    ).run(user.id);
     req.user = user;
-    audit(req, { action: 'auth.login', entity: 'user', entityId: user.id });
+    audit(req, {
+      action: 'auth.login',
+      entity: user.is_staff ? 'staff' : 'user',
+      entityId: user.id,
+    });
 
     res.json({ token: signToken(user, 'portal'), user: publicUser(user) });
   }),
@@ -92,11 +105,20 @@ router.post(
     if (!bcrypt.compareSync(current_password, req.user.password_hash)) {
       throw new HttpError(400, 'Current password is incorrect');
     }
-    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
-      bcrypt.hashSync(new_password, 10),
-      req.user.id,
-    );
-    audit(req, { action: 'auth.password_changed', entity: 'user', entityId: req.user.id });
+    // The table the account is actually in. Ids repeat across the two, so
+    // updating `users` by a staff id would set an unrelated customer's
+    // password and leave the staff member's unchanged -- and both halves of
+    // that are silent.
+    db.prepare(
+      req.user.is_staff
+        ? 'UPDATE staff SET password_hash = ? WHERE id = ?'
+        : 'UPDATE users SET password_hash = ? WHERE id = ?',
+    ).run(bcrypt.hashSync(new_password, 10), req.user.id);
+    audit(req, {
+      action: 'auth.password_changed',
+      entity: req.user.is_staff ? 'staff' : 'user',
+      entityId: req.user.id,
+    });
     res.json({ ok: true });
   }),
 );
@@ -155,6 +177,9 @@ export function publicUser(u) {
     reseller_id: u.reseller_id,
     can_price: u.can_price ?? 0,
     account_kind: u.account_kind ?? 'portal',
+    // Which portal this login belongs in: staff get the reseller/platform
+    // console, everyone else the PBX for their account.
+    is_staff: !!u.is_staff,
     tenant_id: u.tenant_id,
     reseller,
     tenant,

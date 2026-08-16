@@ -88,7 +88,10 @@ if (password.length < 12) {
 
 migrate();
 
-const existing = db.prepare('SELECT id, role FROM users WHERE email = ?').get(email);
+// The platform operator is staff, and staff are their own table -- writing
+// this into `users` would create a customer-side login that the portal
+// refuses at the door, with the right password and the wrong door.
+const existing = db.prepare('SELECT id, role FROM staff WHERE lower(email) = lower(?)').get(email);
 const hash = bcrypt.hashSync(password, 10);
 
 if (existing) {
@@ -96,12 +99,12 @@ if (existing) {
     console.error(`${email} already exists (role: ${existing.role}). Pass --reset to set a new password.`);
     process.exit(1);
   }
-  db.prepare("UPDATE users SET password_hash = ?, role = 'super_admin', status = 'active' WHERE id = ?")
+  db.prepare("UPDATE staff SET password_hash = ?, role = 'super_admin', status = 'active' WHERE id = ?")
     .run(hash, existing.id);
   console.log(`Reset ${email} and confirmed the platform administrator role.`);
 } else {
   db.prepare(
-    `INSERT INTO users (email, name, password_hash, role, status)
+    `INSERT INTO staff (email, name, password_hash, role, status)
      VALUES (?, ?, ?, 'super_admin', 'active')`,
   ).run(email, name, hash);
   console.log(`Created ${email} as a platform administrator.`);
@@ -109,5 +112,5 @@ if (existing) {
 
 console.log(`Database: ${DB_PATH}`);
 
-const others = db.prepare("SELECT count(*) AS n FROM users WHERE role = 'super_admin'").get().n;
+const others = db.prepare("SELECT count(*) AS n FROM staff WHERE role = 'super_admin'").get().n;
 if (others > 1) console.log(`${others} platform administrators now exist.`);

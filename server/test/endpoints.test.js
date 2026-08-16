@@ -171,29 +171,29 @@ describe('what an extension lands on, and who may hold one', () => {
     );
   });
 
-  test("a reseller's administrator can put themselves on a customer's system", async () => {
-    // A technician or owner who wants a phone on a customer's switch. One
-    // account, listed under that customer.
+  test("a reseller's own login is not a candidate for a customer's phone system", async () => {
+    // This used to be allowed, and is the accepted cost of separating staff
+    // from the people at a customer: a reseller admin is not in `users` at
+    // all any more, so there is no account of theirs to list here.
+    //
+    // The need it served has an answer that does not put staff in a
+    // customer's directory: make them a person on that customer, the same as
+    // anybody else who answers a phone there. That account is theirs, lives
+    // with the customer, and goes when the customer does.
     const candidates = await api('/endpoint-users/candidates?tenantId=1', {
       token: tokens.reseller,
     });
     assert.equal(candidates.status, 200);
-    const self = candidates.body.data.find((c) => c.email === 'rs@x.com');
-    assert.ok(self, 'a reseller administrator was not offered as a candidate');
-
-    const added = await api('/endpoint-users?tenantId=1', {
-      method: 'POST',
-      token: tokens.reseller,
-      body: { user_id: self.id },
-    });
-    assert.equal(added.status, 201);
-    const line = await api('/extensions?tenantId=1', {
-      method: 'POST',
-      token: tokens.reseller,
-      body: { number: '1099', display_name: 'Rhea', user_id: self.id },
-    });
-    assert.equal(line.status, 201, line.body.error);
+    assert.ok(
+      !candidates.body.data.some((c) => c.email === 'rs@x.com'),
+      'a reseller login was offered as somebody who could hold a line',
+    );
   });
+
+  // An administrator *of the customer* keeping their one account and holding
+  // a line is the capability that stays, and it is already proven above --
+  // "an administrator cannot hold a line until they are listed" lists Talia
+  // and gives her 1001.
 
   test("one company's administrator is not a candidate for another's", async () => {
     const candidates = await api('/endpoint-users/candidates', { token: tokens.other });
