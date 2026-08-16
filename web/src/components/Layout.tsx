@@ -25,7 +25,11 @@ const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
   },
   {
     section: 'Platform',
-    mode: 'staff',
+    // Always reachable, in both shells. These are the operator's own tools and
+    // have nothing to do with which customer is open -- hiding them inside a
+    // customer stranded anyone who had entered one, because being inside is
+    // remembered across reloads. A lockout with no error message.
+    mode: 'both',
     items: [
       { to: '/resellers', label: 'Resellers', icon: 'building', roles: ['super_admin'] },
       // Platform only: both describe what it costs to carry a call, and a

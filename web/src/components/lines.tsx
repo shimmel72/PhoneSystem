@@ -306,26 +306,42 @@ function AssignmentField({
 
   return (
     <div className="grid gap-4 sm:grid-cols-2">
-      <Field label="This extension rings" hint="Anything on this account a call can land on">
-        <Select
-          value={type}
-          onChange={(e) =>
-            set({
-              assigned_type: e.target.value,
-              assigned_id: null,
-              assigned_value: '',
-              // A line that is no longer a person's is nobody's.
-              ...(e.target.value === 'user' ? {} : { user_id: null }),
-            })
-          }
+      {/* No "this extension rings" picker.
+
+          Where a number rings is implied by what you gave it to. A ring
+          group, a queue and a menu each carry their own number, so an
+          extension pointing at one was a second place to say the same thing --
+          and two places that can disagree about where a call goes is a call
+          that goes to the wrong place. An extension here belongs to a person;
+          everything else is numbered where it is defined.
+
+          The picker only stays visible on a line that already points
+          somewhere other than a person, so an existing one can be read and
+          moved rather than becoming uneditable. */}
+      {type !== 'user' && (
+        <Field
+          label="This extension rings"
+          hint="Set before numbers moved to the thing they ring. Point it at a person, or delete it and number the group itself."
         >
-          {types.map((t) => (
-            <option key={t.type} value={t.type}>
-              {t.label}
-            </option>
-          ))}
-        </Select>
-      </Field>
+          <Select
+            value={type}
+            onChange={(e) =>
+              set({
+                assigned_type: e.target.value,
+                assigned_id: null,
+                assigned_value: '',
+                ...(e.target.value === 'user' ? {} : { user_id: null }),
+              })
+            }
+          >
+            {types.map((t) => (
+              <option key={t.type} value={t.type}>
+                {t.label}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      )}
 
       {type === 'user' && (
         <Field

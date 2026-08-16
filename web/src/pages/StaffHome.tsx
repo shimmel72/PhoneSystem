@@ -93,15 +93,6 @@ export function StaffHome() {
       statLabel: 'monthly recurring',
       icon: 'pricing',
     },
-    {
-      to: '/invoices',
-      title: 'Reports',
-      blurb: 'Billing, collections and call volume',
-      stat: number(owing),
-      statLabel: owing === 1 ? 'account owing' : 'accounts owing',
-      icon: 'reports',
-      needs: 'pricing',
-    },
   ] as Tile[])
     .filter((t) => t.needs !== 'pricing' || canPrice)
     // The platform operator has no customers -- their resellers do. So
@@ -150,6 +141,15 @@ export function StaffHome() {
       title: 'Security',
       blurb: 'Who is attacking the switch, and who is banned',
       icon: 'security',
+    },
+    {
+      to: '/invoices',
+      title: 'Reports',
+      blurb: 'Billing, collections and call volume',
+      stat: number(owing),
+      statLabel: owing === 1 ? 'account owing' : 'accounts owing',
+      icon: 'reports',
+      needs: 'pricing',
     },
   ] as Tile[]);
 

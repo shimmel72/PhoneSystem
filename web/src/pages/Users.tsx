@@ -385,61 +385,16 @@ export function Users() {
             />
           </Card>
 
-          {/* Who may be given a line here. Rendered only with a company in
-              scope, because membership is of a company -- a platform-wide
-              list of them would be a list of nothing in particular. */}
-          {ready && (isCustomer || current) && (
-            <EndpointUsers params={params} canManage={canEdit && mayManage} />
-          )}
+      {/* Lines and endpoint users are not listed here.
 
-          {/* The lines themselves, split in two because they read
-              differently. One list is people's phones; the other is the
-              account's plumbing -- a number that rings the front desk group,
-              one that opens the menu. Shown together they were one long list
-              where the row worth noticing, a line pointing at something
-              deleted, was lost among the ordinary ones. */}
-          {ready && (isCustomer || current) && (
-            <>
-              <Card>
-                <CardHeader
-                  title="Lines"
-                  subtitle="Extensions that ring a person's handsets"
-                  action={
-                    canEdit && (
-                      <Button size="sm" onClick={() => setAddingLine(true)}>
-                        Add line
-                      </Button>
-                    )
-                  }
-                />
-                <LinesTable
-                  rows={heldByPerson}
-                  canEdit={canEdit}
-                  onEdit={setEditingLine}
-                  onDelete={(e) => removeLine.mutate(e)}
-                  empty="Nobody here holds a line yet"
-                  paginate="lines-people"
-                />
-              </Card>
+          Both restated something the page already says. A "line" is the
+          same row as the person holding it -- the table above -- and an
+          endpoint user is bookkeeping the Service toggle now maintains by
+          itself. Showing either invited somebody to set the same fact in
+          two places and wonder which one won.
 
-              {otherLines.length > 0 && (
-                <Card>
-                  <CardHeader
-                    title="Lines that are not a person"
-                    subtitle="Numbers that ring a group, open a menu, or drop into a mailbox"
-                  />
-                  <LinesTable
-                    rows={otherLines}
-                    canEdit={canEdit}
-                    onEdit={setEditingLine}
-                    onDelete={(e) => removeLine.mutate(e)}
-                    empty="None"
-                    paginate="lines-other"
-                  />
-                </Card>
-              )}
-            </>
-          )}
+          Lines that ring a group, a menu or a queue live with the thing
+          they ring, which is where somebody looking for them goes. */}
         </div>
       )}
 
