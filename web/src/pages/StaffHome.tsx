@@ -54,15 +54,27 @@ export function StaffHome() {
     enabled: canPrice,
   });
 
-  const { data: resellers = [] } = useQuery({
-    queryKey: ['resellers'], queryFn: () => api<any[]>('/resellers'), enabled: isSuper,
-  });
-  const { data: trunks = [] } = useQuery({
-    queryKey: ['trunks'], queryFn: () => api<any[]>('/platform/trunks'), enabled: isSuper,
-  });
-  const { data: rates = [] } = useQuery({
-    queryKey: ['rate-decks'], queryFn: () => api<any[]>('/platform/rate-decks'), enabled: isSuper,
-  });
+  // No `enabled` gate. It was `enabled: isSuper`, and isSuper is false for
+  // the first render or two while /auth/me is still in flight -- so on a cold
+  // load the query sat disabled, the tile rendered "0 of 0", and nothing made
+  // it try again. Opening the Trunks page fetched under the same key and
+  // filled the cache, which is why coming back "fixed" it.
+  //
+  // The endpoints are guarded server-side and the whole group only renders for
+  // the platform operator, so the gate was buying nothing and costing a wrong
+  // number on every first visit.
+  const resellersQ = useQuery({ queryKey: ['resellers'], queryFn: () => api<any[]>('/resellers') });
+  const trunksQ = useQuery({ queryKey: ['trunks'], queryFn: () => api<any[]>('/platform/trunks') });
+  const ratesQ = useQuery({ queryKey: ['rate-decks'], queryFn: () => api<any[]>('/platform/rate-decks') });
+  const resellers = resellersQ.data ?? [];
+  const trunks = trunksQ.data ?? [];
+  const rates = ratesQ.data ?? [];
+
+  // A tile that has not been told anything yet says so. Rendering a real
+  // number over an empty array states a fact the page does not have, and "0
+  // trunks registered" on a working switch sends somebody hunting a fault
+  // that is not there.
+  const settled = (q: { isSuccess: boolean }, value: string) => (q.isSuccess ? value : '—');
 
   const open = quotes.filter((q) => ['draft', 'sent'].includes(q.status)).length;
   const owing = tenants.filter((t) => (t.balance_due_cents ?? 0) > 0).length;
@@ -115,7 +127,7 @@ export function StaffHome() {
       to: '/resellers',
       title: 'Resellers',
       blurb: 'Who sells on the platform, and to whom',
-      stat: number(resellers.length),
+      stat: settled(resellersQ, number(resellers.length)),
       statLabel: resellers.length === 1 ? 'reseller' : 'resellers',
       icon: 'resellers',
     },
@@ -128,7 +140,7 @@ export function StaffHome() {
       // counted nothing and read as "0 registered" on a switch with a trunk
       // up. A tile that quietly says zero is worse than no tile: it invites
       // somebody to go looking for a fault that is not there.
-      stat: `${trunks.filter((t: any) => t.status === 'registered').length} of ${trunks.length}`,
+      stat: settled(trunksQ, `${trunks.filter((t: any) => t.status === 'registered').length} of ${trunks.length}`),
       statLabel: trunks.length === 1 ? 'trunk registered' : 'trunks registered',
       icon: 'trunks',
     },
@@ -136,7 +148,7 @@ export function StaffHome() {
       to: '/rates',
       title: 'Rate decks',
       blurb: 'What it costs you to carry a call',
-      stat: number(rates.length),
+      stat: settled(ratesQ, number(rates.length)),
       statLabel: rates.length === 1 ? 'deck' : 'decks',
       icon: 'rates',
     },
