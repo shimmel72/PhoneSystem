@@ -9,6 +9,7 @@ import { money, number } from '../lib/format';
 import {
   Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, StatusDot, statusTone, useToast,
+  PasswordField,
 } from '../components/ui';
 
 type Tenant = {
@@ -420,9 +421,13 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
               <Field label="Email">
                 <Input type="email" value={form.admin_email} onChange={(e) => set({ admin_email: e.target.value })} />
               </Field>
-              <Field label="Temporary password" hint="At least 8 characters">
-                <Input value={form.admin_password} onChange={(e) => set({ admin_password: e.target.value })} />
-              </Field>
+              <PasswordField
+                label="Temporary password"
+                hint="At least 8 characters"
+                required
+                value={form.admin_password}
+                onChange={(v) => set({ admin_password: v })}
+              />
             </div>
           </div>
         )}

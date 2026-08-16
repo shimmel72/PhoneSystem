@@ -6,7 +6,7 @@ import { del, patch, post, useAction } from '../lib/hooks';
 import { money, number } from '../lib/format';
 import {
   Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
-  PageHeader, Select, StatusDot, statusTone,
+  PageHeader, PasswordField, Select, StatusDot, statusTone,
 } from '../components/ui';
 
 type Reseller = {
@@ -314,20 +314,18 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
               <Field label="Email">
                 <Input type="email" value={form.admin_email} onChange={(e) => set({ admin_email: e.target.value })} />
               </Field>
-              <Field
+              <PasswordField
                 label="Temporary password"
+                required
+                hint="They can change it after signing in"
                 error={
                   form.admin_email && (form.admin_password ?? '').length < 8
                     ? 'At least 8 characters'
                     : undefined
                 }
-                hint="They can change it after signing in"
-              >
-                <Input
-                  value={form.admin_password}
-                  onChange={(e) => set({ admin_password: e.target.value })}
-                />
-              </Field>
+                value={form.admin_password}
+                onChange={(v) => set({ admin_password: v })}
+              />
             </div>
           </div>
         )}

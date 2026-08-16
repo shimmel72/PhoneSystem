@@ -9,6 +9,7 @@ import { money, relative } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, Column, cx, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, StatusDot, statusTone, Toggle,
+  PasswordField,
 } from '../components/ui';
 
 type UserExtension = {
@@ -573,9 +574,13 @@ function UserModal({
           <Input type="email" value={form.email} onChange={(e) => set({ email: e.target.value })} />
         </Field>
         {!target && (
-          <Field label="Temporary password" hint="At least 8 characters -- they should change it after signing in">
-            <Input value={form.password} onChange={(e) => set({ password: e.target.value })} />
-          </Field>
+          <PasswordField
+            label="Temporary password"
+            hint="At least 8 characters -- they should change it after signing in"
+            required
+            value={form.password}
+            onChange={(v) => set({ password: v })}
+          />
         )}
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Access level">
@@ -801,9 +806,13 @@ function ResetModal({ target, onClose }: { target: PortalUser; onClose: () => vo
     >
       <div className="space-y-4">
         <ErrorNote error={save.error} />
-        <Field label="New password" hint="At least 8 characters">
-          <Input value={password} onChange={(e) => setPassword(e.target.value)} />
-        </Field>
+        <PasswordField
+          label="New password"
+          hint="At least 8 characters. Read it to them before you close this -- it is not shown again."
+          required
+          value={password}
+          onChange={setPassword}
+        />
       </div>
     </Modal>
   );

@@ -599,3 +599,86 @@ export function EmptyState({ title, hint, action }: { title: string; hint?: stri
     </div>
   );
 }
+
+/**
+ * A password field with a generator beside it.
+ *
+ * Offered, never imposed. Somebody setting up a phone for a person standing
+ * next to them often wants a password they choose and can say out loud, and a
+ * field that generated one on its own would be fighting them. So the button
+ * is there and does nothing until pressed.
+ *
+ * Shown in clear rather than masked, deliberately. This is a password being
+ * *handed over* -- it has to be read off the screen and typed somewhere else,
+ * and masking it only means somebody pastes it into a text file to see what
+ * they just made. The moment it matters is the moment before it is delivered.
+ */
+export function PasswordField({
+  value, onChange, label = 'Password', hint, error, required, autoComplete = 'new-password',
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  label?: string;
+  hint?: string;
+  error?: string;
+  required?: boolean;
+  autoComplete?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // A clipboard the browser will not give us is not worth an error: the
+      // value is on screen and can be selected.
+    }
+  };
+
+  return (
+    <Field
+      label={label}
+      error={error}
+      hint={hint ?? (required ? 'At least 8 characters' : 'Leave blank to keep the current one')}
+    >
+      <div className="flex gap-1.5">
+        <Input
+          value={value}
+          autoComplete={autoComplete}
+          onChange={(e) => onChange(e.target.value)}
+          className="font-mono"
+          placeholder={required ? '' : '••••••••'}
+        />
+        <Button type="button" onClick={() => onChange(generatePassword())} title="Generate a password">
+          Generate
+        </Button>
+        {value && (
+          <Button type="button" onClick={copy} title="Copy to clipboard">
+            {copied ? 'Copied' : 'Copy'}
+          </Button>
+        )}
+      </div>
+    </Field>
+  );
+}
+
+/**
+ * A password somebody will have to read off a screen and type into a handset.
+ *
+ * No 0/O, 1/l/I, or 5/S: this gets dictated down a phone line and written on a
+ * sticky note, and a character somebody cannot tell apart is a support call.
+ * Four groups of four, hyphenated, for the same reason -- it is a length
+ * people can hold in their head one chunk at a time.
+ *
+ * 16 characters from a 28-symbol alphabet is about 77 bits, which is far more
+ * than a password that gets changed on first sign-in needs, and costs nothing.
+ */
+export function generatePassword() {
+  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = new Uint32Array(16);
+  crypto.getRandomValues(bytes);
+  const chars = [...bytes].map((n) => alphabet[n % alphabet.length]);
+  return [0, 4, 8, 12].map((i) => chars.slice(i, i + 4).join('')).join('-');
+}
