@@ -16,6 +16,8 @@ export type User = {
   reseller_id: number | null;
   tenant_id: number | null;
   can_price?: number;
+  /** A platform or reseller login: their own console, never a customer directory. */
+  is_staff?: boolean;
   reseller?: {
     id: number;
     name: string;

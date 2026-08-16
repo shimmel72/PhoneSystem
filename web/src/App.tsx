@@ -1,11 +1,13 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from './lib/auth';
+import { useTenant } from './lib/tenant';
 import { Layout } from './components/Layout';
 import { LoadingBlock } from './components/ui';
 
 import { Login } from './pages/Login';
 import { PublicQuote } from './pages/PublicQuote';
 import { Dashboard } from './pages/Dashboard';
+import { StaffHome } from './pages/StaffHome';
 import { Resellers } from './pages/Resellers';
 import { Customers } from './pages/Customers';
 import { Numbers } from './pages/Numbers';
@@ -63,7 +65,7 @@ export function App() {
       <Route path="/q/:token" element={<PublicQuote />} />
       <Route path="/login" element={<Navigate to="/" replace />} />
       <Route element={<Layout />}>
-        <Route index element={<Dashboard />} />
+        <Route index element={<Home />} />
         {/* Extensions folded into Users: one screen makes a person, their
             line and their number. Kept as a redirect so bookmarks and any
             link still land somewhere useful rather than on a blank page. */}
@@ -110,4 +112,18 @@ export function App() {
       </Route>
     </Routes>
   );
+}
+
+/**
+ * What the root path shows, which depends on where you are.
+ *
+ * Staff standing in their own console get the short list of things they came
+ * to do. Inside a customer's phone system -- and for a customer, who is only
+ * ever inside their own -- it is that account's dashboard. One route, because
+ * "home" is one idea; two answers, because they are two places.
+ */
+function Home() {
+  const { entered } = useTenant();
+  const { user } = useAuth();
+  return user?.is_staff && !entered ? <StaffHome /> : <Dashboard />;
 }

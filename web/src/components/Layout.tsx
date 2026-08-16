@@ -4,6 +4,9 @@ import { useAuth, ROLE_LABEL } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
 import { Badge, Button, cx, Select, StatusDot } from './ui';
 
+/** Which shell a section belongs to: the staff console, a customer's PBX, or both. */
+type Mode = 'staff' | 'pbx' | 'both';
+
 type NavItem = {
   to: string;
   label: string;
@@ -14,13 +17,15 @@ type NavItem = {
   needs?: 'pricing';
 };
 
-const NAV: { section: string; items: NavItem[] }[] = [
+const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
   {
     section: 'Overview',
+    mode: 'both',
     items: [{ to: '/', label: 'Dashboard', icon: 'grid' }],
   },
   {
     section: 'Platform',
+    mode: 'staff',
     items: [
       { to: '/resellers', label: 'Resellers', icon: 'building', roles: ['super_admin'] },
       // Platform only: both describe what it costs to carry a call, and a
@@ -35,6 +40,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
   },
   {
     section: 'Customers',
+    mode: 'staff',
     items: [
       { to: '/customers', label: 'Accounts', icon: 'users', roles: ['super_admin', 'reseller_admin', 'reseller_tech'] },
       // Above Plans and Invoices because quoting comes before either: it is
@@ -47,6 +53,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
   },
   {
     section: 'Phone system',
+    mode: 'pbx',
     items: [
       // Users first, because it is where a person and their line are made --
       // Extensions was a separate tab and that split one job across two
@@ -70,6 +77,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
   },
   {
     section: 'Account',
+    mode: 'both',
     items: [
       { to: '/billing', label: 'Billing', icon: 'card', roles: ['customer_admin', 'customer_user'] },
       { to: '/audit', label: 'Activity log', icon: 'list' },
@@ -136,15 +144,23 @@ export function Layout() {
   const brand = user.reseller?.brand_name || 'PhoneSystem';
   const brandColor = user.reseller?.brand_color || '#4f46e5';
 
-  const sections = NAV.map((s) => ({
-    ...s,
-    // `roles` is who may see it; `needs` is a capability, which is how a
-    // technician with pricing granted sees the commercial screens without
-    // being listed as a different role.
-    items: s.items.filter(
-      (i) => (!i.roles || i.roles.includes(user.role)) && (i.needs !== 'pricing' || canPrice),
-    ),
-  })).filter((s) => s.items.length);
+  // Two shells, one app. Staff see their own console -- customers, quotes,
+  // pricing, reports -- until they enter a customer, and then they see that
+  // customer's phone system and nothing of their own. Showing both at once
+  // was the old arrangement, and it is why "which account am I changing?" was
+  // a question you had to keep answering from a dropdown in the corner.
+  const inPbx = tenant.entered;
+  const sections = NAV.filter((s) => s.mode === 'both' || s.mode === (inPbx ? 'pbx' : 'staff'))
+    .map((s) => ({
+      ...s,
+      // `roles` is who may see it; `needs` is a capability, which is how a
+      // technician with pricing granted sees the commercial screens without
+      // being listed as a different role.
+      items: s.items.filter(
+        (i) => (!i.roles || i.roles.includes(user.role)) && (i.needs !== 'pricing' || canPrice),
+      ),
+    }))
+    .filter((s) => s.items.length);
 
   return (
     <div className="flex min-h-screen">
@@ -212,8 +228,29 @@ export function Layout() {
             </svg>
           </Button>
 
+          {/* Inside a customer's phone system: say whose, and offer the way
+              out. A console that looks the same from the inside as the
+              outside is how a change lands on the wrong company. */}
+          {tenant.switchable && inPbx && (
+            <div className="flex min-w-0 items-center gap-2">
+              <Badge tone="info">
+                <StatusDot tone="info" />
+                <span className="truncate">Inside {tenant.current?.name ?? 'a customer'}</span>
+              </Badge>
+              <Button
+                size="sm"
+                onClick={() => {
+                  tenant.leave();
+                  navigate('/');
+                }}
+              >
+                Leave
+              </Button>
+            </div>
+          )}
+
           {/* Admins act inside one customer at a time. */}
-          {tenant.switchable && (
+          {tenant.switchable && inPbx && (
             <label className="flex min-w-0 items-center gap-2">
               <span className="hidden text-xs text-slate-500 sm:inline dark:text-neutral-400">Viewing</span>
               <Select

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -34,7 +35,8 @@ type Tenant = {
 
 export function Customers() {
   const { isSuper } = useAuth();
-  const { setTenantId } = useTenant();
+  const { enter } = useTenant();
+  const navigate = useNavigate();
   const toast = useToast();
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Tenant | null>(null);
@@ -104,14 +106,19 @@ export function Customers() {
       align: 'right',
       render: (t) => (
         <div className="flex justify-end gap-1.5">
+          {/* Into their phone system, not merely selected. The whole console
+              becomes that customer's, which is what makes "which account am
+              I changing?" answerable by looking rather than remembering. */}
           <Button
+            variant="primary"
             size="sm"
             onClick={() => {
-              setTenantId(t.id);
-              toast(`Now managing ${t.name}`, 'info');
+              enter(t.id);
+              toast(`Inside ${t.name}`, 'info');
+              navigate('/users');
             }}
           >
-            Manage PBX
+            Open phone system
           </Button>
           <Button size="sm" onClick={() => setEditing(t)}>
             Edit

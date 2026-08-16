@@ -26,10 +26,15 @@ type TenantValue = {
   /** Customers can't switch -- they only ever have their own account. */
   switchable: boolean;
   loading: boolean;
+  /** Staff are inside a customer's phone system rather than their own console. */
+  entered: boolean;
+  enter: (id: number) => void;
+  leave: () => void;
 };
 
 const TenantContext = createContext<TenantValue>(null!);
 const STORE_KEY = 'phonesystem.tenant';
+const ENTERED_KEY = 'phonesystem.entered';
 
 /**
  * Admins work "inside" one customer at a time. This holds that selection so
@@ -66,6 +71,23 @@ export function TenantProvider({ children }: { children: ReactNode }) {
     else localStorage.removeItem(STORE_KEY);
   };
 
+  // Whether staff are *inside* a customer's phone system rather than looking
+  // at their own console. Not the same question as which account is selected:
+  // a reseller always has one selected, and being in their own console with a
+  // customer highlighted is a different place from being in that customer's
+  // PBX. Remembered, so a reload does not throw you out of an account you
+  // were working in.
+  const [entered, setEntered] = useState(() => localStorage.getItem(ENTERED_KEY) === '1');
+  const enter = (id: number) => {
+    setTenantId(id);
+    setEntered(true);
+    localStorage.setItem(ENTERED_KEY, '1');
+  };
+  const leave = () => {
+    setEntered(false);
+    localStorage.removeItem(ENTERED_KEY);
+  };
+
   const value = useMemo<TenantValue>(
     () => ({
       tenantId,
@@ -74,8 +96,13 @@ export function TenantProvider({ children }: { children: ReactNode }) {
       current: tenants.find((t) => t.id === tenantId) ?? null,
       switchable: !isCustomer,
       loading: isLoading,
+      // A customer is always inside their own phone system; there is nowhere
+      // else for them to be.
+      entered: isCustomer || entered,
+      enter,
+      leave,
     }),
-    [tenantId, tenants, isCustomer, isLoading],
+    [tenantId, tenants, isCustomer, isLoading, entered],
   );
 
   return <TenantContext.Provider value={value}>{children}</TenantContext.Provider>;
