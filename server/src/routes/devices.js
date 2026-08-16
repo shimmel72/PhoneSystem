@@ -73,7 +73,20 @@ router.get(
       data: {
         sip_username: device.sip_username,
         sip_password: device.sip_password,
+        // Two different things that were being printed as one.
+        //
+        // `domain` is the account's SIP identity, invented from its slug when
+        // the account was created. `server` is the machine a handset actually
+        // connects to, and nothing ever creates DNS for the invented name --
+        // so printing it as the address to type in produced instructions that
+        // could not work, with correct credentials, and no trace of the
+        // attempt in the switch's log because it never arrived.
+        //
+        // SIP_REGISTRAR_HOST is the honest answer when set. Falling back to
+        // the account domain keeps the old behaviour for anyone who does have
+        // wildcard DNS, which is the only case where it was ever right.
         domain: tenant.sip_domain,
+        server: process.env.SIP_REGISTRAR_HOST || tenant.sip_domain,
         extension: ext?.number ?? '',
         transport: device.transport.replace('transport-', ''),
         port: sipPort(device.transport),

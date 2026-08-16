@@ -130,6 +130,17 @@ AMI_PORT=5038
 AMI_USER=portal
 AMI_PASSWORD=<a real secret>
 SIP_ROOT_DOMAIN=sip.example.com
+# Each account gets <slug>.${SIP_ROOT_DOMAIN} as its SIP domain, and NOTHING
+# CREATES DNS FOR IT. Unless you have a wildcard A record for
+# *.${SIP_ROOT_DOMAIN} pointing here, that name resolves nowhere and every
+# handset provisioned from the portal's credentials fails to register with
+# perfectly correct credentials -- the switch never hears the attempt, so its
+# log is empty too.
+#
+# Set this to a hostname that does resolve to this machine. The portal then
+# prints it as the server for phones to register to, and keeps the per-account
+# name as the SIP domain only. asterisk-doctor.mjs checks both.
+SIP_REGISTRAR_HOST=
 
 # Point these at Asterisk's own spool, not at the portal's data directory --
 # the portal reads what the switch writes. See §6 for the permissions.

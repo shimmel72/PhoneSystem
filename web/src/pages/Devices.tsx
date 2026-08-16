@@ -392,7 +392,15 @@ function CredentialsModal({ device, onClose }: { device: Device; onClose: () => 
             {[
               ['SIP username', data.sip_username],
               ['Password', data.sip_password],
-              ['Domain / server', data.domain],
+              // Said separately, because they are separate and printing them
+              // as one produced instructions that could not work: the server
+              // is what the handset connects to, the domain is who the
+              // account is. They are the same string only when DNS exists for
+              // the account's own name.
+              ['Server (register to this)', data.server ?? data.domain],
+              ...(data.domain && data.domain !== data.server
+                ? [['SIP domain', data.domain] as [string, string]]
+                : []),
               ['Extension', data.extension || '—'],
               ['Transport', data.transport.toUpperCase()],
               ['Port', String(data.port)],

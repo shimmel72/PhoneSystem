@@ -29,6 +29,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import dns from 'node:dns/promises';
 
 const hasSystemctl = () => {
   try {
@@ -58,7 +59,7 @@ const warn = (name, detail, fix) => results.push({ level: 'warn', name, detail, 
 const bad = (name, detail, fix) => results.push({ level: 'bad', name, detail, fix });
 
 const tenants = db
-  .prepare("SELECT id, name, slug FROM tenants WHERE status != 'cancelled' ORDER BY id")
+  .prepare("SELECT id, name, slug, sip_domain FROM tenants WHERE status != 'cancelled' ORDER BY id")
   .all();
 
 // ------------------------------------------------------- 1. portal -> disk ---
@@ -362,6 +363,60 @@ if (sorcery.text) {
     ok('Security logging', 'security events are being written');
   }
 
+}
+
+/**
+ * Whether the address the portal tells phones to register at exists.
+ *
+ * Each account gets `<slug>.<SIP_ROOT_DOMAIN>` and the portal prints it on the
+ * device credentials as the server to type into the handset. Nothing creates
+ * DNS for it. Unless the operator has a wildcard record, that name resolves
+ * nowhere and every phone provisioned from those instructions fails to
+ * register -- with the credentials perfectly correct, which is what makes it
+ * so hard to see from either end. The switch never hears the attempt, so
+ * there is nothing in its log to find, and the portal is confident because it
+ * generated the name itself.
+ *
+ * A name that resolves is not proof it reaches this switch, but a name that
+ * does not resolve is proof it reaches nothing.
+ */
+{
+  const hosts = [...new Set(tenants.map((t) => t.sip_domain).filter(Boolean))];
+  const broken = [];
+  for (const host of hosts) {
+    try {
+      await dns.lookup(host);
+    } catch {
+      broken.push(host);
+    }
+  }
+  if (!hosts.length) {
+    // Nothing to check.
+  } else if (broken.length === hosts.length) {
+    bad('SIP domain resolves', `none of the ${hosts.length} account SIP domain(s) resolve, so any handset given ` +
+      'these instructions cannot reach the switch whatever its credentials',
+      'Either add DNS for them (a wildcard *.' + (process.env.SIP_ROOT_DOMAIN || 'sip.example.com') +
+        ' A record pointing here), or set SIP_REGISTRAR_HOST in server/.env to a hostname that ' +
+        'does resolve -- the portal will then print that as the server for phones.');
+    for (const h of broken.slice(0, 10)) console.log(`           does not resolve: ${h}`);
+  } else if (broken.length) {
+    bad('SIP domain resolves', `${broken.length} of ${hosts.length} account SIP domain(s) do not resolve`,
+      'Add DNS for them, or set SIP_REGISTRAR_HOST in server/.env.');
+    for (const h of broken.slice(0, 10)) console.log(`           does not resolve: ${h}`);
+  } else {
+    ok('SIP domain resolves', `all ${hosts.length} account SIP domain(s) resolve`);
+  }
+
+  if (process.env.SIP_REGISTRAR_HOST) {
+    try {
+      await dns.lookup(process.env.SIP_REGISTRAR_HOST);
+      ok('Registrar host', `phones are told to use ${process.env.SIP_REGISTRAR_HOST}`);
+    } catch {
+      bad('Registrar host', `SIP_REGISTRAR_HOST is "${process.env.SIP_REGISTRAR_HOST}" and it does not resolve, ` +
+        'so it is worse than leaving it unset',
+        'Set it to a hostname that resolves to this machine, or remove it.');
+    }
+  }
 }
 
 {
