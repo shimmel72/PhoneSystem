@@ -690,12 +690,18 @@ export function generatePassword() {
  * keypad has no letters, so that alphabet would produce something nobody
  * could enter.
  *
- * Six of them, from crypto rather than Math.random. Four is what most systems
- * default to and is worth about ten thousand guesses -- against a mailbox
- * reachable from any phone in the world, which is a thing people do actually
- * attack, for the toll fraud on the other side of it.
+ * Four, because it is entered from memory on a keypad, often by somebody
+ * standing in front of a phone that is not theirs. Six is stronger and people
+ * write it down, which moves the secret from the switch to a sticky note.
+ *
+ * That is a real trade and worth naming: four digits is ten thousand guesses,
+ * and a mailbox is reachable from any phone in the world. What makes it
+ * defensible here is that the PIN is generated rather than chosen -- no more
+ * 1234, no birthdays -- and that fail2ban watches the same log the switch
+ * writes its failures to. If mailbox guessing ever shows up in that log, the
+ * answer is rate limiting on the retrieval menu rather than more digits.
  */
-export function generatePin(digits = 6) {
+export function generatePin(digits = 4) {
   const bytes = new Uint32Array(digits);
   crypto.getRandomValues(bytes);
   return [...bytes].map((n) => n % 10).join('');

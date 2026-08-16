@@ -202,8 +202,9 @@ router.post(
     // any phone in the world and was the same on every account on the
     // platform. Six digits, crypto-random, stored encrypted, and sent to the
     // address the account was created with, because a PIN nobody is told is a
-    // PIN somebody has to reset.
-    const pin = randomPin(6);
+    // PIN somebody has to reset. Four digits: entered from memory on a
+    // keypad, and a longer one gets written down beside the phone.
+    const pin = randomPin(4);
 
     let ext = existing;
     if (!ext && body.extension) {

@@ -321,7 +321,7 @@ function Voicemail({ person, canEdit }: { person: any; canEdit: boolean }) {
                 onChange={(e) => set({ pin: e.target.value.replace(/\D/g, '').slice(0, 8) })}
                 inputMode="numeric"
                 className="font-mono"
-                placeholder={shown ?? '••••••'}
+                placeholder={shown ?? '••••'}
               />
               {/* Digits only, and its own generator: the password generator's
                   alphabet is letters, which a handset keypad cannot enter. */}

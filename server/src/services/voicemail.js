@@ -102,7 +102,7 @@ export function ensureBoxForExtension(extension) {
       extension.id,
       extension.number,
       extension.display_name ?? '',
-      extension.voicemail_pin || encrypt(randomPin(6)),
+      extension.voicemail_pin || encrypt(randomPin(4)),
       // Only if the line is set to email its messages. An address on a
       // mailbox that is not meant to email is how messages quietly leave.
       extension.vm_to_email ? (extension.email ?? '') : '',
