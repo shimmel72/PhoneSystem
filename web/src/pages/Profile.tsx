@@ -261,7 +261,7 @@ function Voicemail({ person, canEdit }: { person: any; canEdit: boolean }) {
     pin: '',
     email: box?.email ?? '',
     attach_audio: !!box?.attach_audio,
-    retention_days: box?.retention_days ?? 0,
+    retention_days: box?.retention_days ?? -1,
     transcribe: !!box?.transcribe,
     sms_notify: box?.sms_notify ?? '',
   });
@@ -313,9 +313,20 @@ function Voicemail({ person, canEdit }: { person: any; canEdit: boolean }) {
           </Field>
           <Field
             label="Delete messages after"
-            hint={Number(form.retention_days) ? 'Deleted from the mailbox on schedule' : 'Kept until the mailbox is full'}
+            hint={
+              Number(form.retention_days) === -1
+                ? 'Whatever the account is set to, so changing it there changes this'
+                : Number(form.retention_days) > 0
+                  ? 'Deleted from the mailbox on schedule'
+                  : 'Kept until somebody deletes them'
+            }
           >
             <Select value={String(form.retention_days)} onChange={(e) => set({ retention_days: e.target.value })}>
+              <option value="-1">
+                Follow the account{person.account?.voicemail_retention_days
+                  ? ` (${person.account.voicemail_retention_days} days)`
+                  : ''}
+              </option>
               <option value="0">Never</option>
               <option value="30">30 days</option>
               <option value="60">60 days</option>
@@ -345,7 +356,7 @@ function Recordings({ person, canEdit }: { person: any; canEdit: boolean }) {
   const line = person.line;
   const [form, setForm] = useState<any>({
     call_recording: line.call_recording ?? 'inherit',
-    recording_retention_days: line.recording_retention_days ?? 0,
+    recording_retention_days: line.recording_retention_days ?? -1,
     recording_notify_email: line.recording_notify_email ?? '',
     recording_notify_sms: line.recording_notify_sms ?? '',
   });
@@ -390,12 +401,19 @@ function Recordings({ person, canEdit }: { person: any; canEdit: boolean }) {
           </Field>
           <Field
             label="Delete recordings after"
-            hint={Number(form.recording_retention_days) ? 'Removed on schedule' : 'Kept until somebody removes them'}
+            hint={
+              Number(form.recording_retention_days) === -1
+                ? 'Whatever the account is set to'
+                : Number(form.recording_retention_days) > 0
+                  ? 'Removed on schedule'
+                  : 'Kept until somebody removes them'
+            }
           >
             <Select
               value={String(form.recording_retention_days)}
               onChange={(e) => set({ recording_retention_days: e.target.value })}
             >
+              <option value="-1">Follow the account</option>
               <option value="0">Never</option>
               <option value="30">30 days</option>
               <option value="90">90 days</option>

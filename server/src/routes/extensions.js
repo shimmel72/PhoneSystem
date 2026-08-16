@@ -124,7 +124,8 @@ const extensionSchema = z.object({
   ring_timeout: z.coerce.number().min(5).max(120).optional(),
   timezone: z.string().optional(),
   e911_location_id: optionalId(),
-  recording_retention_days: z.coerce.number().min(0).max(3650).optional(),
+  // -1 follows the account default, 0 is never, above that is days.
+  recording_retention_days: z.coerce.number().min(-1).max(3650).optional(),
   recording_notify_email: z.string().email().or(z.literal('')).optional(),
   recording_notify_sms: z.string().optional(),
   status: z.enum(['active', 'disabled']).optional(),

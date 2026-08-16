@@ -145,6 +145,53 @@ describe('retention sweeps', () => {
     assert.equal(db.prepare('SELECT status FROM recordings WHERE id=8').get().status, 'stored');
   });
 
+  test('a mailbox following the account uses the account default', async () => {
+    db.prepare('UPDATE tenants SET voicemail_retention_days = 45 WHERE id = 1').run();
+    db.prepare(
+      `INSERT INTO voicemail_boxes (id,tenant_id,mailbox,retention_days) VALUES (3,1,'1003',-1)`,
+    ).run();
+    db.prepare(
+      `INSERT INTO voicemail_messages (id,tenant_id,box_id,path,received_at,status)
+       VALUES (10,1,3,'d.wav',?,'stored'), (11,1,3,'e.wav',?,'stored')`,
+    ).run(daysAgo(60), daysAgo(10));
+
+    sweepVoicemail();
+    assert.equal(db.prepare('SELECT status FROM voicemail_messages WHERE id=10').get().status, 'deleted');
+    assert.equal(db.prepare('SELECT status FROM voicemail_messages WHERE id=11').get().status, 'stored');
+  });
+
+  test('"never" is not the same answer as "follow the account"', async () => {
+    // The whole reason -1 exists. 0 is a deliberate "keep these", and reading
+    // it as "follow the account" would delete somebody's messages once,
+    // quietly, on the upgrade that introduced the account default.
+    db.prepare('UPDATE tenants SET voicemail_retention_days = 45 WHERE id = 1').run();
+    db.prepare(
+      `INSERT INTO voicemail_messages (id,tenant_id,box_id,path,received_at,status)
+       VALUES (12,1,2,'never.wav',?,'stored')`,
+    ).run(daysAgo(500));
+
+    sweepVoicemail();
+    assert.equal(
+      db.prepare('SELECT status FROM voicemail_messages WHERE id=12').get().status,
+      'stored',
+      'a mailbox set to never was swept by the account default',
+    );
+  });
+
+  test('a line following the account uses the account recording default', async () => {
+    // Its own line, not one another test depends on -- these share a database.
+    db.prepare(`INSERT INTO extensions (id,tenant_id,number,display_name,recording_retention_days)
+       VALUES (3,1,'1003','Rae',-1)`).run();
+    db.prepare(
+      `INSERT INTO recordings (id,tenant_id,extension_id,extension_number,path,started_at,status)
+       VALUES (9,1,3,'1003','follow.wav',?,'stored')`,
+    ).run(daysAgo(70));
+
+    // The account is on 60 from the orphan test above.
+    sweepRecordings();
+    assert.equal(db.prepare('SELECT status FROM recordings WHERE id=9').get().status, 'deleted');
+  });
+
   test('a line set to keep forever keeps forever', async () => {
     db.prepare(
       `INSERT INTO recordings (id,tenant_id,extension_id,extension_number,path,started_at,status)

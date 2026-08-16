@@ -267,10 +267,19 @@ export function sweepExpired({ now = new Date().toISOString() } = {}) {
   // in the box instead of only to ones that arrive afterwards.
   const aged = db
     .prepare(
+      // -1 on the mailbox means follow the account. 0 means never, chosen
+      // deliberately, and the two must not collapse: reading an existing 0 as
+      // "follow the account" would delete messages somebody had explicitly
+      // asked to keep, once, quietly, on the upgrade that introduced this.
       `SELECT m.id, m.path FROM voicemail_messages m
          JOIN voicemail_boxes b ON b.id = m.box_id
-        WHERE m.status = 'stored' AND b.retention_days > 0
-          AND julianday(?) - julianday(m.received_at) >= b.retention_days`,
+         JOIN tenants t ON t.id = b.tenant_id
+        WHERE m.status = 'stored'
+          AND CASE WHEN b.retention_days = -1 THEN t.voicemail_retention_days
+                   ELSE b.retention_days END > 0
+          AND julianday(?) - julianday(m.received_at) >=
+              CASE WHEN b.retention_days = -1 THEN t.voicemail_retention_days
+                   ELSE b.retention_days END`,
     )
     .all(now);
   for (const m of aged) {

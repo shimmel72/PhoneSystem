@@ -140,6 +140,9 @@ const tenantSchema = z.object({
   // Kari's Law: who on site is alerted when 911 is dialled. An account
   // administrator owns this, not the reseller -- they are the ones on site.
   emergency_notify: z.string().optional(),
+  // The account's default. 0 keeps messages until the mailbox is full; a
+  // mailbox set to -1 follows whatever this says.
+  voicemail_retention_days: z.coerce.number().int().min(0).max(3650).optional(),
   max_channels: z.coerce.number().min(1).max(1000).optional(),
   // The Telnyx connection this account's numbers terminate on. Set by the
   // reseller or the platform; not by the customer, who does not administer
@@ -277,9 +280,13 @@ router.patch(
     // Customers may correct their own contact details; commercial fields
     // (plan, status, channel cap, which reseller owns them) stay upstream.
     const allowed = req.scope.isCustomer
-      ? ['billing_email', 'phone', 'address', 'timezone', 'emergency_notify']
+      // How long voicemail is kept is the account's own decision, made once
+      // by an administrator rather than mailbox by mailbox -- so it sits with
+      // the other things a customer may set about themselves.
+      ? ['billing_email', 'phone', 'address', 'timezone', 'emergency_notify',
+         'voicemail_retention_days']
       : ['name', 'billing_email', 'phone', 'address', 'timezone', 'status', 'max_channels',
-         'plan_id', 'emergency_notify', 'telnyx_connection_id'];
+         'plan_id', 'emergency_notify', 'telnyx_connection_id', 'voicemail_retention_days'];
     if (req.scope.isCustomer && req.user.role !== 'customer_admin') {
       throw new HttpError(403, 'Only account administrators can change company settings');
     }

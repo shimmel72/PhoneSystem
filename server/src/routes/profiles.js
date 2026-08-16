@@ -83,10 +83,10 @@ router.get(
       ? db.prepare('SELECT id, name, monthly_price_cents, max_extensions FROM plans WHERE id = ?').get(user.plan_id)
       : null;
     const account = db
-      .prepare('SELECT id, name, timezone, default_outbound_cid FROM tenants WHERE id = ?')
+      .prepare('SELECT id, name, timezone, default_outbound_cid, voicemail_retention_days FROM tenants WHERE id = ?')
       .get(user.tenant_id);
     const recording = db
-      .prepare('SELECT mode FROM recording_settings WHERE tenant_id = ?')
+      .prepare('SELECT mode, retention_days FROM recording_settings WHERE tenant_id = ?')
       .get(user.tenant_id);
 
     res.json({
@@ -109,6 +109,9 @@ router.get(
         // What the account records by default, so the person's own setting can
         // say "follow the account" and mean something on screen.
         account_recording: recording?.mode ?? 'off',
+        // So a person's "follow the account" can say what that resolves to,
+        // rather than making somebody go and look.
+        account_recording_retention: recording?.retention_days ?? null,
         // How many lines their plan allows, which is what decides whether the
         // Devices tab may offer another.
         device_allowance: plan?.max_extensions ?? null,

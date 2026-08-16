@@ -230,6 +230,17 @@ const ADDED_COLUMNS = [
   ['voicemail_boxes', 'retention_days', 'INTEGER NOT NULL DEFAULT 0'],
   ['voicemail_boxes', 'transcribe', 'INTEGER NOT NULL DEFAULT 0'],
   ['voicemail_boxes', 'sms_notify', "TEXT NOT NULL DEFAULT ''"],
+  // The account's own default, so retention is a decision an administrator
+  // makes once rather than per mailbox. Recording already had one on
+  // recording_settings; voicemail had nothing, so 90 days was a constant in
+  // the code that nobody could see or change.
+  //
+  // A person's own setting still wins. -1 on the person means "follow this",
+  // which is a different answer from 0 -- 0 is "never", chosen deliberately,
+  // and the two must not collapse into each other: reading an existing 0 as
+  // "follow the account" would start deleting audio somebody had explicitly
+  // asked to keep, once, quietly, on upgrade.
+  ['tenants', 'voicemail_retention_days', 'INTEGER NOT NULL DEFAULT 90'],
 ];
 
 /**

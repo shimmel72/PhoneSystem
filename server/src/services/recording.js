@@ -431,8 +431,12 @@ export function sweepExpired({ now = new Date().toISOString(), reason = 'retenti
          LEFT JOIN recording_settings s ON s.tenant_id = r.tenant_id
         WHERE r.status = 'stored' AND r.legal_hold = 0
           AND (
-            (e.id IS NOT NULL AND e.recording_retention_days > 0
-             AND julianday(?) - julianday(r.started_at) >= e.recording_retention_days)
+            (e.id IS NOT NULL
+             AND CASE WHEN e.recording_retention_days = -1 THEN s.retention_days
+                      ELSE e.recording_retention_days END > 0
+             AND julianday(?) - julianday(r.started_at) >=
+                 CASE WHEN e.recording_retention_days = -1 THEN s.retention_days
+                      ELSE e.recording_retention_days END)
             OR
             (e.id IS NULL AND s.retention_days > 0
              AND julianday(?) - julianday(r.started_at) >= s.retention_days)

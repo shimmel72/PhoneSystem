@@ -244,6 +244,7 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
     address: tenant.address,
     timezone: tenant.timezone,
     emergency_notify: tenant.emergency_notify ?? '',
+    voicemail_retention_days: tenant.voicemail_retention_days ?? 90,
   });
 
   const save = useAction({
@@ -294,6 +295,33 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
             placeholder="frontdesk@yourcompany.com"
             onChange={(e) => setForm((f) => ({ ...f, emergency_notify: e.target.value }))}
           />
+        </Field>
+
+        {/* The account's default, so retention is one decision an
+            administrator makes rather than one per mailbox. A person set to
+            "follow the account" takes this; a person who has chosen their own
+            keeps it, and somebody set to "never" is never swept by this. */}
+        <Field
+          label="Delete voicemail after"
+          className="sm:col-span-2"
+          hint={
+            Number(form.voicemail_retention_days) > 0
+              ? `Mailboxes set to follow the account delete messages after ${form.voicemail_retention_days} days. Anyone who picked their own keeps it.`
+              : 'Messages are kept until somebody deletes them'
+          }
+        >
+          <Select
+            value={String(form.voicemail_retention_days)}
+            disabled={!canEdit}
+            onChange={(e) => setForm((f) => ({ ...f, voicemail_retention_days: Number(e.target.value) }))}
+          >
+            <option value="0">Never</option>
+            <option value="30">30 days</option>
+            <option value="60">60 days</option>
+            <option value="90">90 days</option>
+            <option value="180">180 days</option>
+            <option value="365">A year</option>
+          </Select>
         </Field>
       </div>
 

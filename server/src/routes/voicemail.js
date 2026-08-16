@@ -91,7 +91,8 @@ const boxSchema = z.object({
   max_seconds: z.coerce.number().int().min(10).max(1800).optional(),
   // 0 means keep them until the mailbox is full, which is what every mailbox
   // did before there was a choice.
-  retention_days: z.coerce.number().int().min(0).max(3650).optional(),
+  // -1 follows the account default, 0 is never, above that is days.
+  retention_days: z.coerce.number().int().min(-1).max(3650).optional(),
   // Charged per message by the carrier, so it is off until somebody turns it
   // on rather than a default that quietly appears on a bill.
   transcribe: z.coerce.boolean().optional(),
