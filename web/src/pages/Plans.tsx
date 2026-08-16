@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -39,6 +40,16 @@ export function Plans() {
     success: 'Plan deleted',
   });
 
+  // Arriving from a reseller: theirs, plus the platform plans they resell.
+  // A page reached from "Northwind — pricing" that lists every plan on the
+  // platform has not answered the question that was asked.
+  const [params] = useSearchParams();
+  const resellerFilter = params.get('reseller') ? Number(params.get('reseller')) : null;
+  const shown =
+    resellerFilter === null
+      ? plans
+      : plans.filter((p) => p.reseller_id === resellerFilter || p.reseller_id === null);
+
   // A reseller can edit their own plans but only resell the platform's.
   const canEdit = (p: Plan) => isSuper || p.reseller_id === user?.reseller_id;
 
@@ -58,7 +69,7 @@ export function Plans() {
         <LoadingBlock />
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {plans.map((p) => (
+          {shown.map((p) => (
             <Card key={p.id} className={cx('flex flex-col p-5', p.status !== 'active' && 'opacity-60')}>
               <div className="flex items-start justify-between gap-2">
                 <div>

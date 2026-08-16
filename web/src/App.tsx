@@ -9,6 +9,7 @@ import { PublicQuote } from './pages/PublicQuote';
 import { Dashboard } from './pages/Dashboard';
 import { StaffHome } from './pages/StaffHome';
 import { Profile } from './pages/Profile';
+import { ResellerHome } from './pages/ResellerHome';
 import { Resellers } from './pages/Resellers';
 import { Customers } from './pages/Customers';
 import { Numbers } from './pages/Numbers';
@@ -108,6 +109,7 @@ export function App() {
         {isAdmin && <Route path="rates" element={<RateDecks />} />}
         {isAdmin && <Route path="tax" element={<TaxRates />} />}
         {user.role === 'super_admin' && <Route path="resellers" element={<Resellers />} />}
+        {user.role === 'super_admin' && <Route path="resellers/:id" element={<ResellerHome />} />}
         {user.role === 'super_admin' && <Route path="security" element={<Security />} />}
 
         <Route path="*" element={<Navigate to="/" replace />} />

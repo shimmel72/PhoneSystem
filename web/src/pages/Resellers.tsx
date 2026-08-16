@@ -70,7 +70,7 @@ export function Resellers() {
                 looking at a reseller is almost always who they sell to. */}
             <p className="font-medium text-slate-900 dark:text-neutral-100">
               <Link
-                to={`/customers?reseller=${r.id}`}
+                to={`/resellers/${r.id}`}
                 className="hover:text-indigo-600 hover:underline dark:hover:text-indigo-400"
               >
                 {r.name}

@@ -42,12 +42,14 @@ const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
     section: 'Customers',
     mode: 'staff',
     items: [
-      { to: '/customers', label: 'Accounts', icon: 'users', roles: ['super_admin', 'reseller_admin', 'reseller_tech'] },
+      // Not the operator's: they reach an account through the reseller that
+      // sells to it, because that is how it is sold, supported and billed.
+      { to: '/customers', label: 'Accounts', icon: 'users', roles: ['reseller_admin', 'reseller_tech'] },
       // Above Plans and Invoices because quoting comes before either: it is
       // where a customer starts, and the only screen here about business
       // that does not exist yet.
       { to: '/quotes', label: 'Quotes', icon: 'quote', needs: 'pricing' },
-      { to: '/plans', label: 'Plans', icon: 'layers', roles: ['super_admin', 'reseller_admin', 'reseller_tech'] },
+      { to: '/plans', label: 'Plans', icon: 'layers', roles: ['reseller_admin', 'reseller_tech'] },
       { to: '/invoices', label: 'Invoices', icon: 'receipt', needs: 'pricing' },
     ],
   },
