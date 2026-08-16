@@ -296,7 +296,16 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
         {!reseller && (
           <div className="space-y-4 border-t border-slate-200 pt-4 dark:border-neutral-800">
             <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-neutral-400">
-              Reseller administrator (optional)
+              Reseller administrator
+            </p>
+            {/* Not optional in practice: a reseller with no login is a
+                reseller who cannot sign in, and nothing else on this screen
+                would have said so. Skipping it is still allowed -- somebody
+                may be setting the company up before they know who runs it --
+                but it is stated rather than left to be discovered. */}
+            <p className="-mt-2 text-xs text-slate-500 dark:text-neutral-400">
+              Their sign-in. Without it nobody at {form.name || 'this reseller'} can log in, and
+              you will need to add a staff login for them before they can.
             </p>
             <div className="grid gap-4 sm:grid-cols-3">
               <Field label="Name">
@@ -305,8 +314,19 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
               <Field label="Email">
                 <Input type="email" value={form.admin_email} onChange={(e) => set({ admin_email: e.target.value })} />
               </Field>
-              <Field label="Temporary password">
-                <Input value={form.admin_password} onChange={(e) => set({ admin_password: e.target.value })} />
+              <Field
+                label="Temporary password"
+                error={
+                  form.admin_email && (form.admin_password ?? '').length < 8
+                    ? 'At least 8 characters'
+                    : undefined
+                }
+                hint="They can change it after signing in"
+              >
+                <Input
+                  value={form.admin_password}
+                  onChange={(e) => set({ admin_password: e.target.value })}
+                />
               </Field>
             </div>
           </div>

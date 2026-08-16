@@ -211,4 +211,45 @@ describe('staff and customer accounts are separate', () => {
     assert.equal((await login('admin@acme.com')).status, 200);
     assert.equal((await login('user@acme.com')).status, 403); // phone account, wrong door
   });
+
+  /**
+   * The login created alongside a reseller was still written to `users`
+   * after staff moved out of it, so it authenticated and landed in the
+   * customer portal -- and the staff migration moved it on the next
+   * restart, so it half-worked in a way that changed under you.
+   */
+  test('the login lands in staff and can sign in', async () => {
+    const staff = await login('super@x.com');
+    const made = await api('/resellers', {
+      method: 'POST',
+      token: staff.body.token,
+      body: {
+        name: 'Eastwind',
+        admin_email: 'owner@eastwind.com',
+        admin_name: 'Ines Okafor',
+        admin_password: 'test-password-1234',
+      },
+    });
+    assert.equal(made.status, 201, made.body.error);
+
+    const theirs = await login('owner@eastwind.com');
+    assert.equal(theirs.status, 200, theirs.body.error);
+    assert.equal(theirs.body.user.is_staff, true, 'the reseller login went to the wrong table');
+    assert.equal(theirs.body.user.role, 'reseller_admin');
+    assert.equal(theirs.body.user.reseller.name, 'Eastwind');
+  });
+
+  test('an address with no password is refused, not given a known one', async () => {
+    // It used to default to the literal string "changeme123" -- a credential
+    // that administers a book of customers, created by leaving a field blank
+    // and never told to anybody.
+    const staff = await login('super@x.com');
+    const res = await api('/resellers', {
+      method: 'POST',
+      token: staff.body.token,
+      body: { name: 'Southwind', admin_email: 'owner@southwind.com' },
+    });
+    assert.equal(res.status, 422);
+    assert.equal((await login('owner@southwind.com', 'changeme123')).status, 401);
+  });
 });

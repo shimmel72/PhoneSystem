@@ -53,7 +53,7 @@ router.get(
   }),
 );
 
-const resellerSchema = z.object({
+const resellerBase = z.object({
   name: z.string().min(2, 'Name is required'),
   slug: z.string().optional(),
   brand_name: z.string().optional(),
@@ -70,8 +70,19 @@ const resellerSchema = z.object({
   // Optional owner login created alongside the reseller.
   admin_email: z.string().email().or(z.literal('')).optional(),
   admin_name: z.string().optional(),
-  admin_password: z.string().min(8).or(z.literal('')).optional(),
+  admin_password: z.string().min(8, 'Use at least 8 characters').or(z.literal('')).optional(),
 });
+
+// An address with no password would have hashed the empty string into a
+// working login. Asked for together or not at all, so the half-made state
+// cannot be reached.
+//
+// Kept apart from the base object because .refine() returns something without
+// .partial(), and the PATCH below needs the plain shape.
+const resellerSchema = resellerBase.refine(
+  (v) => !v.admin_email || (v.admin_password && v.admin_password.length >= 8),
+  { message: 'A login needs a password of at least 8 characters', path: ['admin_password'] },
+);
 
 router.post(
   '/',
@@ -106,13 +117,24 @@ router.post(
         );
       const id = info.lastInsertRowid;
       if (body.admin_email) {
+        // Staff, not `users`. A reseller admin written to the customer table
+        // is a login that authenticates and then lands in the wrong portal --
+        // and the staff migration would move it on the next restart, so it
+        // half-worked in a way that changed under you.
+        if (db.prepare('SELECT 1 FROM staff WHERE lower(email) = lower(?)').get(body.admin_email)) {
+          throw new HttpError(409, 'That email address already has a staff login');
+        }
         db.prepare(
-          `INSERT INTO users (email, name, password_hash, role, reseller_id)
+          `INSERT INTO staff (email, name, password_hash, role, reseller_id)
            VALUES (?,?,?,'reseller_admin',?)`,
         ).run(
           body.admin_email,
           body.admin_name || body.name + ' Admin',
-          bcrypt.hashSync(body.admin_password || 'changeme123', 10),
+          // No default. A blank password field used to mint a reseller whose
+          // password was the string "changeme123" -- a known credential on a
+          // login that administers a book of customers, created by leaving a
+          // field empty and never told to anybody.
+          bcrypt.hashSync(body.admin_password, 10),
           id,
         );
       }
@@ -130,7 +152,7 @@ router.patch(
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
     const reseller = req.scope.assertReseller(req.params.id);
-    const body = parse(resellerSchema.partial(), req.body);
+    const body = parse(resellerBase.partial(), req.body);
 
     // A reseller admin may rebrand, but not change their own commercial terms
     // -- picking your own earning model would be marking your own homework.
