@@ -8,7 +8,6 @@ import {
   ON_DEMAND_CONSENT, relativePathFor, fileExists, wavSeconds,
 } from './recording.js';
 import { decide, resolveExtension, record, recordSimulated } from './recording-store.js';
-import { isEncrypted } from '../lib/sip.js';
 import { presentableNumbers, presentedBy } from './caller-id.js';
 import { faxRoot, recordInbound } from './fax-store.js';
 
@@ -1273,29 +1272,6 @@ export function renderPjsipConf(tenantId) {
       `aors=${id}`,
       `callerid=${d.display_name ?? d.label} <${d.number ?? ''}>`,
       `transport=${d.transport}`,
-      // Encrypt the conversation, not only the password.
-      //
-      // TLS protects the signalling: the digest exchange, the numbers dialled,
-      // the caller id. The audio is a separate stream and on plain RTP it is
-      // in clear, so a handset on TLS with nothing here is a call whose
-      // credentials are safe and whose contents anybody on the path can
-      // listen to. SDES carries the keys in the SDP, which is inside the TLS
-      // session -- which is why this belongs to the encrypted transports and
-      // is not offered on UDP, where the keys would travel in the open.
-      //
-      // Strict by default: optimistic encryption falls back to plaintext
-      // silently when the far end does not offer it, and an encryption
-      // setting that silently does nothing is worse than none, because it is
-      // believed. A handset that genuinely cannot do SRTP needs
-      // SIP_MEDIA_ENCRYPTION_OPTIMISTIC=true set deliberately.
-      ...(isEncrypted(d.transport)
-        ? [
-            'media_encryption=sdes',
-            ...(/^(1|true|yes)$/i.test(process.env.SIP_MEDIA_ENCRYPTION_OPTIMISTIC || '')
-              ? ['media_encryption_optimistic=yes']
-              : []),
-          ]
-        : []),
       'force_rport=yes',
       'rewrite_contact=yes',
       'rtp_symmetric=yes',
