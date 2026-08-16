@@ -123,8 +123,13 @@ export function StaffHome() {
       to: '/trunks',
       title: 'SIP trunks',
       blurb: 'Where calls leave and arrive',
-      stat: number(trunks.filter((t: any) => t.status === 'active').length),
-      statLabel: 'registered',
+      // 'registered', not 'active'. Trunk status is
+      // registered | offline | disabled -- there is no 'active', so this
+      // counted nothing and read as "0 registered" on a switch with a trunk
+      // up. A tile that quietly says zero is worse than no tile: it invites
+      // somebody to go looking for a fault that is not there.
+      stat: `${trunks.filter((t: any) => t.status === 'registered').length} of ${trunks.length}`,
+      statLabel: trunks.length === 1 ? 'trunk registered' : 'trunks registered',
       icon: 'trunks',
     },
     {
