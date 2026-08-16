@@ -10,7 +10,6 @@ import {
   Badge, Button, Card, CardHeader, Column, cx, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, StatusDot, statusTone, Toggle,
 } from '../components/ui';
-import { BLANK, ExtensionForm, LinesTable, type Extension } from '../components/lines';
 
 type UserExtension = {
   id: number;
@@ -41,30 +40,6 @@ type PortalUser = {
 
 type Plan = { id: number; name: string; monthly_price_cents: number; max_extensions: number };
 
-type EndpointUser = {
-  id: number;
-  user_id: number;
-  name: string;
-  email: string;
-  role: Role;
-  account_kind: 'portal' | 'phone';
-  display_name: string | null;
-  status: string;
-  // A phone account belongs to this company and cannot be taken off it; an
-  // administrator listed here is a guest, and can be.
-  inherent: boolean;
-  plan_name: string | null;
-  extensions: UserExtension[];
-};
-
-type Candidate = {
-  id: number;
-  name: string;
-  email: string;
-  role: Role;
-  tenant_name: string | null;
-};
-
 type Mailbox = {
   id: number;
   mailbox: string;
@@ -92,11 +67,6 @@ export function Users() {
   const [editing, setEditing] = useState<PortalUser | null>(null);
   const [creating, setCreating] = useState(false);
   const [resetting, setResetting] = useState<PortalUser | null>(null);
-  // Lines used to be a tab of their own, which split one job across two
-  // screens: you made a person here, then went elsewhere to give them a
-  // number, and nothing on either screen said the first half was unfinished.
-  const [editingLine, setEditingLine] = useState<Extension | null>(null);
-  const [addingLine, setAddingLine] = useState(false);
 
   // Scoped to the account being viewed, like every other tenant page. Without
   // this an admin saw every login they administer at once -- the whole book
@@ -123,22 +93,9 @@ export function Users() {
     success: 'User removed',
   });
 
-  // The account's lines, including the ones that ring a group or open a menu
-  // rather than belonging to a person. Those have to live somewhere, and with
-  // the Extensions tab gone this is where.
+  // Kept only as an invalidation key: releasing somebody's service changes
+  // the account's extension list, and whatever is showing it should re-read.
   const linesKey = ['extensions', params];
-  const { data: lines = [] } = useQuery({
-    queryKey: linesKey,
-    queryFn: () => api<Extension[]>(`/extensions${qs(params)}`),
-    enabled: ready && (isCustomer || !!current),
-  });
-  const removeLine = useAction({
-    request: (e: Extension) => del(`/extensions/${e.id}`),
-    invalidate: [linesKey, ['users'], ['dashboard']],
-    success: 'Line deleted',
-  });
-  const heldByPerson = lines.filter((l) => l.assigned_type === 'user');
-  const otherLines = lines.filter((l) => l.assigned_type !== 'user');
 
   // Turning service on asks two questions -- which extension, which number --
   // so it opens a small dialog rather than doing something irreversible from
@@ -414,227 +371,7 @@ export function Users() {
         <GrantService target={granting} params={params} onClose={() => setGranting(null)} />
       )}
 
-      {addingLine && (
-        <ExtensionForm
-          title="Add line"
-          initial={BLANK}
-          invalidate={linesKey}
-          params={params}
-          onClose={() => setAddingLine(false)}
-          submit={(body) => post(`/extensions${qs(params)}`, { ...body, ...params })}
-        />
-      )}
-      {editingLine && (
-        <ExtensionForm
-          title={`Extension ${editingLine.number}`}
-          initial={{
-            ...editingLine,
-            voicemail_enabled: !!editingLine.voicemail_enabled,
-            vm_to_email: !!editingLine.vm_to_email,
-            dnd: !!editingLine.dnd,
-          }}
-          invalidate={linesKey}
-          editing
-          params={params}
-          onClose={() => setEditingLine(null)}
-          submit={(body) => patch(`/extensions/${editingLine.id}`, body)}
-        />
-      )}
     </>
-  );
-}
-
-/**
- * The accounts this company may hand a line to.
- *
- * The point of the screen is the one row it makes possible: an administrator
- * who needs a desk phone. They do not get a second account for it -- their
- * existing login is listed here, under this company, and from that moment an
- * extension can be assigned to them. Take the listing away and they are an
- * administrator again with no lines; the login is untouched either way.
- *
- * A phone account appears here on its own, because holding a line is what a
- * phone account is for, and is marked as belonging here rather than visiting.
- */
-function EndpointUsers({ params, canManage }: { params: any; canManage: boolean }) {
-  const [adding, setAdding] = useState(false);
-  const key = ['endpoint-users', params];
-
-  const { data: rows = [], isLoading } = useQuery({
-    queryKey: key,
-    queryFn: () => api<EndpointUser[]>(`/endpoint-users${qs(params)}`),
-  });
-
-  const remove = useAction({
-    request: (r: EndpointUser) => del(`/endpoint-users/${r.user_id}${qs(params)}`),
-    invalidate: [key, ['users'], ['extensions']],
-    // What actually happened, not a bare success: taking somebody off the
-    // phone system releases the lines they held, and four phones quietly
-    // becoming unassigned deserves to be said out loud.
-    success: (res: any) =>
-      res?.extensions_released
-        ? `Removed — ${res.extensions_released} line(s) released`
-        : 'Removed from the phone system',
-  });
-
-  const columns: Column<EndpointUser>[] = [
-    {
-      key: 'who',
-      header: 'Person',
-      render: (r) => (
-        <div>
-          <p className="font-medium text-slate-900 dark:text-neutral-100">
-            {r.display_name ?? r.name}
-          </p>
-          <p className="text-xs text-slate-500 dark:text-neutral-400">{r.email}</p>
-        </div>
-      ),
-    },
-    {
-      key: 'kind',
-      header: 'Account',
-      render: (r) => (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge tone="neutral">{ROLE_LABEL[r.role]}</Badge>
-          {r.inherent ? (
-            <span title="A phone account of this company — it is always an endpoint user here">
-              <Badge>on this system</Badge>
-            </span>
-          ) : (
-            <span title="A portal login added to this company's phone system, keeping the one account they already had">
-              <Badge tone="info">added</Badge>
-            </span>
-          )}
-        </div>
-      ),
-    },
-    {
-      key: 'lines',
-      header: 'Lines',
-      render: (r) =>
-        r.extensions.length ? (
-          <div className="flex flex-wrap gap-1">
-            {r.extensions.map((e) => (
-              <span
-                key={e.id}
-                title={e.display_name}
-                className="tnum rounded-md bg-slate-100 px-1.5 py-0.5 text-xs dark:bg-neutral-800"
-              >
-                {e.number}
-              </span>
-            ))}
-          </div>
-        ) : (
-          <span className="text-xs text-slate-400 dark:text-neutral-500">no line yet</span>
-        ),
-    },
-    {
-      key: 'act',
-      header: '',
-      align: 'right',
-      render: (r) =>
-        canManage &&
-        !r.inherent && (
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() =>
-              confirm(
-                r.extensions.length
-                  ? `Take ${r.name} off this phone system? Their ${r.extensions.length} line(s) will be released.`
-                  : `Take ${r.name} off this phone system?`,
-              ) && remove.mutate(r)
-            }
-          >
-            Remove
-          </Button>
-        ),
-    },
-  ];
-
-  return (
-    <>
-      <Card>
-        <CardHeader
-          title="Endpoint users"
-          subtitle="Who can be given an extension here. An administrator who needs a phone is added to this list — they keep the one account they already have."
-          action={
-            canManage && (
-              <Button size="sm" onClick={() => setAdding(true)}>
-                Add someone
-              </Button>
-            )
-          }
-        />
-        {isLoading ? (
-          <LoadingBlock />
-        ) : (
-          <DataTable
-            columns={columns}
-            rows={rows}
-            rowKey={(r) => r.id}
-            empty="Nobody can hold a line here yet"
-            paginate="endpoint-users"
-          />
-        )}
-      </Card>
-      {adding && <AddEndpointUser params={params} onClose={() => setAdding(false)} />}
-    </>
-  );
-}
-
-function AddEndpointUser({ params, onClose }: { params: any; onClose: () => void }) {
-  const [userId, setUserId] = useState('');
-
-  const { data: candidates = [], isLoading } = useQuery({
-    queryKey: ['endpoint-user-candidates', params],
-    queryFn: () => api<Candidate[]>(`/endpoint-users/candidates${qs(params)}`),
-  });
-
-  const save = useAction({
-    request: () => post(`/endpoint-users${qs(params)}`, { user_id: Number(userId), ...params }),
-    invalidate: [['endpoint-users'], ['endpoint-user-candidates'], ['users']],
-    success: 'Added to the phone system',
-    onDone: onClose,
-  });
-
-  return (
-    <Modal
-      open
-      onClose={onClose}
-      title="Add someone to this phone system"
-      description="They keep the account they already have. This only makes them eligible for an extension here."
-      footer={
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={!userId || save.isPending} onClick={() => save.mutate(undefined)}>
-            Add
-          </Button>
-        </>
-      }
-    >
-      <div className="space-y-4">
-        <ErrorNote error={save.error} />
-        {isLoading ? (
-          <LoadingBlock />
-        ) : candidates.length ? (
-          <Field label="Account" hint="Only accounts you administer, and only ones not already listed here">
-            <Select value={userId} onChange={(e) => setUserId(e.target.value)}>
-              <option value="">Choose an account...</option>
-              {candidates.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} — {c.email} ({ROLE_LABEL[c.role]})
-                </option>
-              ))}
-            </Select>
-          </Field>
-        ) : (
-          <p className="text-sm text-slate-500 dark:text-neutral-400">
-            Everybody you administer is already on this phone system.
-          </p>
-        )}
-      </div>
-    </Modal>
   );
 }
 
