@@ -135,13 +135,28 @@ export function StaffHome() {
       to: '/trunks',
       title: 'SIP trunks',
       blurb: 'Where calls leave and arrive',
-      // 'registered', not 'active'. Trunk status is
-      // registered | offline | disabled -- there is no 'active', so this
-      // counted nothing and read as "0 registered" on a switch with a trunk
-      // up. A tile that quietly says zero is worse than no tile: it invites
-      // somebody to go looking for a fault that is not there.
-      stat: settled(trunksQ, `${trunks.filter((t: any) => t.status === 'registered').length} of ${trunks.length}`),
-      statLabel: trunks.length === 1 ? 'trunk registered' : 'trunks registered',
+      // `registered`, not `status`. The route returns both and its own
+      // comment says why they are separate: status is what somebody
+      // configured and defaults to 'registered' the moment a trunk is
+      // created, while registered is what the switch reports right now. I
+      // counted the configured one, so the tile was reading a stored guess
+      // and calling it live -- which is exactly what that column was split
+      // in two to stop.
+      //
+      // null means the switch could not be asked, which is a third answer
+      // and not zero. Saying "0 of 1" because AMI was briefly unavailable
+      // is the same lie in a different hat.
+      stat: settled(
+        trunksQ,
+        trunks.some((t: any) => t.registered === null)
+          ? '—'
+          : `${trunks.filter((t: any) => t.registered).length} of ${trunks.length}`,
+      ),
+      statLabel: trunks.some((t: any) => t.registered === null)
+        ? 'switch not answering'
+        : trunks.length === 1
+          ? 'trunk registered'
+          : 'trunks registered',
       icon: 'trunks',
     },
     {
