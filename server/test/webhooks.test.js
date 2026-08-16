@@ -174,7 +174,11 @@ describe('carrier number webhooks', () => {
                        VALUES (?,?,?,'reseller_admin',?)\`).run(slug + '@x.com', name, hash, id);
          }
          db.prepare("INSERT INTO dids (reseller_id,e164) VALUES (1,'+13035550100')").run();
-         db.prepare("INSERT INTO dids (reseller_id,e164) VALUES (2,'+14045550200')").run();`,
+         db.prepare("INSERT INTO dids (reseller_id,e164) VALUES (2,'+14045550200')").run();
+         // A port in flight for reseller two, one number away from landing.
+         db.prepare(\`INSERT INTO port_orders (id,reseller_id,reference,provider_order_id,status)
+                     VALUES (1,2,'PORT-0001','tn-port-1','foc')\`).run();
+         db.prepare("INSERT INTO port_numbers (order_id,e164) VALUES (1,'+15125550300')").run();`,
       ],
       { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
     );
@@ -303,6 +307,51 @@ describe('carrier number webhooks', () => {
       !one.some((d) => d.e164 === '+13125550002'),
       'it must not land under the reseller the body claimed',
     );
+  });
+
+  test('a completed port catches a number the order never listed', async () => {
+    // The carrier moved both, but the order only ever named the first. The
+    // second is the case this reconcile exists for: live on the trunk, and
+    // without a DID row invisible in the portal, so inbound calls on it land
+    // somewhere nobody can explain.
+    carrier.owned = ['+14045550200', '+15125550300', '+15125550301'];
+    const before = carrier.calls;
+
+    const res = await deliver({
+      data: {
+        event_type: 'porting_order.status_changed',
+        payload: { id: 'tn-port-1', status: { value: 'ported' } },
+      },
+    });
+    assert.equal(res.status, 200);
+
+    // The listed number arrives the way it always did, through the port order
+    // itself rather than through the reconcile.
+    assert.ok(
+      await waitForNumber(tokenTwo, '+15125550300'),
+      'completing the port should have created the DID it listed',
+    );
+    assert.ok(
+      await waitForNumber(tokenTwo, '+15125550301'),
+      'the number the carrier ported but the order never listed should have been picked up',
+    );
+    assert.ok(carrier.calls > before, 'a completed port should have asked the carrier what it owns');
+  });
+
+  test('a port moving to something short of completed does not walk the carrier', async () => {
+    // Only landing changes what the account owns. Reconciling on every step of
+    // every port would spend a carrier walk per status change for nothing.
+    const before = carrier.calls;
+    const res = await deliver({
+      data: {
+        event_type: 'porting_order.status_changed',
+        payload: { id: 'tn-port-1', status: { value: 'in-process' } },
+      },
+    });
+    assert.equal(res.status, 200);
+
+    await settle();
+    assert.equal(carrier.calls, before);
   });
 
   test('a body edited after signing is refused', async () => {
