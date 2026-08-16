@@ -118,6 +118,15 @@ const extensionSchema = z.object({
   call_forward: z.string().optional(),
   dnd: z.coerce.boolean().optional(),
   call_recording: z.enum(EXTENSION_MODES).optional(),
+  // How long the handsets ring before the caller reaches voicemail. Bounded
+  // here as well as in the generator: five seconds is about one ring, and
+  // anything past two minutes is longer than a caller waits.
+  ring_timeout: z.coerce.number().min(5).max(120).optional(),
+  timezone: z.string().optional(),
+  e911_location_id: optionalId(),
+  recording_retention_days: z.coerce.number().min(0).max(3650).optional(),
+  recording_notify_email: z.string().email().or(z.literal('')).optional(),
+  recording_notify_sms: z.string().optional(),
   status: z.enum(['active', 'disabled']).optional(),
   tenant_id: z.coerce.number().optional(),
   // null detaches the line, making it a shared/unassigned extension
@@ -317,6 +326,8 @@ router.patch(
             // column in the SET clause twice.
             'display_name', 'outbound_cid', 'voicemail_enabled',
             'voicemail_pin', 'vm_to_email', 'call_forward', 'dnd', 'call_recording',
+            'ring_timeout', 'timezone', 'e911_location_id',
+            'recording_retention_days', 'recording_notify_email', 'recording_notify_sms',
             'status', 'user_id', 'assigned_type', 'assigned_id', 'assigned_value',
           ];
 

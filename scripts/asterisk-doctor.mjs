@@ -346,6 +346,25 @@ if (sorcery.text) {
 }
 
 {
+  // Security events are their own log level and Asterisk routes none of
+  // them anywhere unless logger.conf says to. A stock logger.conf does not,
+  // and the effect is quiet in both directions: nothing explains a refused
+  // handset, and the fail2ban jail this repo ships reads the same lines --
+  // so it runs, reports zero bans, and looks exactly like a quiet night on
+  // a switch that is being hammered.
+  const logger = readConf(path.join(ETC, 'logger.conf'));
+  if (logger.text && !/^\s*[\w/.]+\s*=>[^\n]*\bsecurity\b/m.test(logger.text)) {
+    bad('Security logging', 'logger.conf routes no security events, so refused registrations are ' +
+      'recorded nowhere and the fail2ban jail has nothing to match',
+      'Add "security => security" under [logfiles] in logger.conf, then: ' +
+        'sudo asterisk -rx "logger reload"');
+  } else if (logger.text) {
+    ok('Security logging', 'security events are being written');
+  }
+
+}
+
+{
   // Handsets on an unencrypted transport. Not a fault in itself -- plenty of
   // deployments run UDP -- but it is what keeps 5060 open to the world, and
   // on UDP the digest exchange, the numbers dialled and the caller id all
@@ -596,9 +615,86 @@ if (driverKind() !== 'ami') {
     bad('Endpoints loaded', `${unknown.length} of ${devices.length} provisioned device(s) are unknown to the switch, ` +
       'so those phones cannot register',
       'sudo systemctl start phonesystem-sync   (then: sudo asterisk -rx "module reload res_pjsip.so")');
-    if (verbose) for (const d of unknown.slice(0, 20)) console.log(`      unknown: ${d.sip_username}`);
+    // The names, always -- not only under --verbose. This is the check people
+    // are staring at when a phone will not register, and "1 of 1 unknown" on
+    // its own does not tell them what to type into the handset.
+    for (const d of unknown.slice(0, 20)) console.log(`           missing endpoint: ${d.sip_username}`);
   } else if (devices.length) {
     ok('Endpoints loaded', `all ${devices.length} device(s) known to the switch`);
+  }
+
+  /**
+   * Why a handset is being refused, from what the switch actually saw.
+   *
+   * "It will not register" has a small number of causes and they are
+   * indistinguishable from the portal, because the portal never sees the
+   * attempt. Asterisk does, and says so in its security log -- including the
+   * account name that was tried. Comparing that to the endpoints that exist
+   * separates the three cases that look identical from the handset:
+   *
+   *   - the name does not exist here at all: usually a phone configured with
+   *     the extension (1001) when the endpoint is <account>-<extension>
+   *     (acme-1001). The commonest of the three by a distance.
+   *   - the name exists and the password is wrong.
+   *   - nothing arrived, which is a network or firewall question, not a
+   *     credential one.
+   */
+  {
+    const logPath = [
+      process.env.ASTERISK_LOG,
+      '/var/log/asterisk/messages',
+      '/var/log/asterisk/full',
+      '/var/log/asterisk/security',
+    ]
+      .filter(Boolean)
+      .map((f) => ({ f, read: readConf(f) }))
+      .find((x) => x.read.text);
+
+    if (!logPath) {
+      warn('Registration attempts', 'no Asterisk log could be read, so refused handsets cannot be explained',
+        'Run as root, or check logger.conf writes to /var/log/asterisk/messages.');
+    } else {
+      const lines = logPath.read.text.split('\n').slice(-4000);
+      const tried = new Map(); // account name -> {count, reasons}
+      for (const l of lines) {
+        if (!/SecurityEvent="(InvalidAccountID|ChallengeResponseFailed|InvalidPassword|FailedACL)"/.test(l)) continue;
+        const who = /AccountID="([^"]*)"/.exec(l)?.[1] || '(none given)';
+        const why = /SecurityEvent="([^"]+)"/.exec(l)?.[1] ?? '';
+        const seen = tried.get(who) ?? { count: 0, reasons: new Set() };
+        seen.count++;
+        seen.reasons.add(why);
+        tried.set(who, seen);
+      }
+
+      // Scanners hammer this log with invented extensions; those are not the
+      // operator's phone and saying so would bury the one that is. Only names
+      // the portal actually provisioned, plus near-misses of them.
+      const ours = new Set(devices.map((d) => d.sip_username));
+      const exts = new Set(
+        db.prepare('SELECT number FROM extensions').all().map((e) => String(e.number)),
+      );
+      const relevant = [...tried.entries()].filter(([who]) => ours.has(who) || exts.has(who));
+
+      if (!relevant.length) {
+        ok('Registration attempts', 'no refused attempt from a provisioned handset in the recent log');
+      } else {
+        for (const [who, info] of relevant.slice(0, 10)) {
+          if (!ours.has(who) && exts.has(who)) {
+            const match = devices.find((d) => d.sip_username.endsWith(`-${who}`));
+            bad('Registration refused', `a handset tried to register as "${who}" ${info.count} time(s), and no ` +
+              'endpoint has that name -- the extension number is not the SIP username',
+              match
+                ? `Set the handset's SIP username to "${match.sip_username}" (the account slug, a dash, then the extension).`
+                : 'Use the SIP username shown on the device in the portal, not the extension number.');
+          } else {
+            bad('Registration refused', `"${who}" was refused ${info.count} time(s): ` +
+              `${[...info.reasons].join(', ')}`,
+              'The endpoint exists, so this is the password. Copy it again from the device in the portal -- ' +
+                'it is generated and never the same as the extension or the account name.');
+          }
+        }
+      }
+    }
   }
 
   // Are call records actually flowing? The module being loaded is the

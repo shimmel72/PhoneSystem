@@ -1153,6 +1153,25 @@ export class AmiDriver {
   }
 }
 
+/**
+ * How long a person's phones ring before the caller goes to voicemail.
+ *
+ * It was 20 seconds, written into the dialplan in two places, so "it goes to
+ * voicemail too fast" and "it rings forever before anyone can leave a
+ * message" both had no answer anywhere in the portal.
+ *
+ * Clamped rather than trusted. The column has a default and a UI that offers
+ * sensible values, but the dialplan is generated text: a zero would ring
+ * indefinitely with no way to leave a message, and something absurd would
+ * hold a channel open. Five seconds is about one ring; two minutes is longer
+ * than anyone waits.
+ */
+function ringTime(ext) {
+  const seconds = Number(ext?.ring_timeout);
+  if (!Number.isFinite(seconds) || seconds <= 0) return 20;
+  return Math.min(120, Math.max(5, Math.round(seconds)));
+}
+
 const tenantIdFromContext = (ctx) => {
   const m = /^tenant-(\d+)/.exec(ctx || '');
   return m ? Number(m[1]) : null;
@@ -2713,10 +2732,10 @@ export function renderDialplan(tenantId) {
         // may not. Both come out of the rec-<tenant> gosub above.
         L.push(
           ' same => n,Set(DIALOPTS=tT${REC_TOUCH_OPT}${IF($["${REC_ANNOUNCE}"!=""]?A(${REC_ANNOUNCE}))})',
-          ` same => n,Dial(${targets.join('&')},20,\${DIALOPTS})`,
+          ` same => n,Dial(${targets.join('&')},${ringTime(e)},\${DIALOPTS})`,
         );
       } else {
-        L.push(` same => n,Dial(${targets.join('&')},20,tT)`);
+        L.push(` same => n,Dial(${targets.join('&')},${ringTime(e)},tT)`);
       }
     } else {
       // A line with no device cannot ring anywhere. Straight to voicemail is
