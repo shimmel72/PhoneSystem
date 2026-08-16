@@ -8,30 +8,46 @@ import { encrypt } from '../lib/secrets.js';
 import { mailer } from '../services/mailer.js';
 
 /**
- * Tells somebody their voicemail PIN.
+ * Tells somebody how to use the phone they have just been given.
  *
- * Deliberately not fatal. The line, the handset and the number are already
- * made by the time this runs, and a mail server that is down should not undo
- * a phone somebody is standing next to -- it should be a log line and a PIN
- * the administrator can read from the profile. Setting up a phone and setting
- * up email are different problems.
+ * Sent once, at the moment service actually exists -- the line is made, the
+ * handset is made, and any number is pointed at it. Sending it when the
+ * account was created would have been a message about a phone that could not
+ * yet ring, and sending it on every later edit would train people to ignore
+ * it.
+ *
+ * Carries the two things they cannot look up for themselves: what they sign
+ * in as, and the PIN, which is generated and never shown anywhere else unless
+ * an administrator goes and reads it.
+ *
+ * Deliberately not fatal. The line, the handset and the number exist by the
+ * time this runs, and a mail server that is down should not undo a phone
+ * somebody is standing next to -- it logs, and the PIN stays readable from
+ * the profile. Setting up a phone and setting up email are different problems.
  */
-async function sendVoicemailPin(user, ext, pin) {
+async function sendServiceWelcome(user, ext, pin, did) {
   try {
     await mailer().send({
       to: user.email,
-      subject: `Your voicemail PIN for extension ${ext.number}`,
+      subject: `Your phone is ready -- extension ${ext.number}`,
       text: [
         `Hello ${user.name},`,
         '',
-        `Your extension is ${ext.number} and your voicemail PIN is ${pin}.`,
+        'Your phone service is set up. Here is what you need:',
         '',
-        'You will be asked for the PIN when you check messages from a handset.',
-        'You can change it from your profile in the portal at any time.',
+        `  Sign in with:   ${user.email}`,
+        `  Extension:      ${ext.number}`,
+        ...(did ? [`  Direct number:  ${did}`] : []),
+        `  Voicemail PIN:  ${pin}`,
+        '',
+        'Colleagues reach you by dialling your extension. The PIN is what you',
+        'enter when checking messages from a handset -- it is not your portal',
+        'password, and you can change it from your profile at any time.',
+        ...(did ? [] : ['', 'You have no direct number yet, so calls from outside cannot reach', 'you directly. Ask your administrator if you need one.']),
       ].join('\n'),
     });
   } catch (err) {
-    console.error(`[voicemail] could not email the PIN to ${user.email}: ${err.message}`);
+    console.error(`[voicemail] could not email service details to ${user.email}: ${err.message}`);
   }
 }
 
@@ -235,7 +251,17 @@ router.post(
       ).run(ext.id, did.id);
     }
 
-    if (ext && user.email) await sendVoicemailPin(user, ext, pin);
+    // The number as it now stands, not as it was requested: a did_id that
+    // did not resolve must not appear in the email as though it had.
+    const direct = ext
+      ? db
+          .prepare(
+            `SELECT e164 FROM dids WHERE destination_type = 'extension'
+                AND destination_id = ? AND status = 'active' LIMIT 1`,
+          )
+          .get(ext.id)?.e164
+      : null;
+    if (ext && user.email) await sendServiceWelcome(user, ext, pin, direct);
 
     audit(req, {
       action: 'user.service_enabled',
