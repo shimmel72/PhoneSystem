@@ -420,6 +420,72 @@ if (sorcery.text) {
 }
 
 {
+  // Whether this database has had this version's migrations run, and where
+  // the encryption key is. Neither is answerable from the portal, and both
+  // have bitten this deployment: a pull that never landed, and a key
+  // generated somewhere other than where somebody looked.
+  const hasCol = (t, c) => {
+    try {
+      db.prepare(`SELECT ${c} FROM ${t} LIMIT 1`).get();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const table = (t) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(t);
+  const view = (v) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='view' AND name=?").get(v);
+
+  // One marker per recent migration, so a stale database says which change it
+  // is missing rather than just "old".
+  const marks = [
+    ['staff table', table('staff')],
+    ['extensions.ring_timeout', hasCol('extensions', 'ring_timeout')],
+    ['voicemail_boxes.retention_days', hasCol('voicemail_boxes', 'retention_days')],
+    ['tenants.voicemail_retention_days', hasCol('tenants', 'voicemail_retention_days')],
+    ['realtime credential views removed', !view('ps_auths') && !view('voicemail')],
+  ];
+  const missing = marks.filter(([, good]) => !good);
+  if (missing.length) {
+    bad('Database schema', `${missing.length} migration(s) have not run on this database`,
+      'Migrations run at start: sudo systemctl restart phonesystem');
+    for (const [name] of missing) console.log(`           missing: ${name}`);
+  } else {
+    ok('Database schema', 'every migration through this version has run');
+  }
+
+  const encrypted = table('devices')
+    ? db.prepare("SELECT count(*) AS n FROM devices WHERE sip_password LIKE 'enc:v1:%'").get().n
+    : 0;
+  const plain = table('devices')
+    ? db.prepare("SELECT count(*) AS n FROM devices WHERE sip_password != '' AND sip_password NOT LIKE 'enc:v1:%'").get().n
+    : 0;
+  const dbFile = process.env.DB_PATH
+    ? path.resolve(path.join(import.meta.dirname, '..', 'server'), process.env.DB_PATH)
+    : path.join(import.meta.dirname, '..', 'server', 'data', 'phonesystem.db');
+  const keyFile = path.join(path.dirname(dbFile), 'secret.key');
+  const haveFile = fs.existsSync(keyFile);
+
+  if (process.env.SECRET_KEY) {
+    ok('Encryption key', 'SECRET_KEY is set' + (haveFile ? ` (${keyFile} exists and is ignored)` : ''));
+  } else if (haveFile) {
+    warn('Encryption key', `generated at ${keyFile}, beside the database`,
+      'Back it up, then put its contents in SECRET_KEY in server/.env so it is not in the same place as your backups.');
+  } else if (encrypted) {
+    bad('Encryption key', 'credentials are encrypted but no key was found -- they cannot be read back',
+      'Restore secret.key beside the database, or set SECRET_KEY to the value that encrypted them.');
+  } else {
+    warn('Encryption key', 'none yet -- nothing has been encrypted',
+      `It is written the first time a credential is stored. Expected at ${keyFile}.`);
+  }
+  if (plain) {
+    warn('Credentials at rest', `${plain} SIP password(s) still in clear`,
+      'Restart the portal -- the migration encrypts them at start.');
+  } else if (encrypted) {
+    ok('Credentials at rest', `${encrypted} credential(s) encrypted`);
+  }
+}
+
+{
   // Handsets on an unencrypted transport. Not a fault in itself -- plenty of
   // deployments run UDP -- but it is what keeps 5060 open to the world, and
   // on UDP the digest exchange, the numbers dialled and the caller id all

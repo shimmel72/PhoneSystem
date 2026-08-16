@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 /**
  * Encryption at rest for the credentials that cannot be hashed.
@@ -80,10 +81,25 @@ export function secretKey() {
   return cached;
 }
 
+/**
+ * Where the key file lives: beside the database, always.
+ *
+ * Resolved against the server directory exactly as db/index.js resolves
+ * DB_PATH, and for the same reason it says there -- resolving a relative path
+ * against the current directory makes the launch command part of the answer.
+ * systemd starts from one place and a shell from another, so `DB_PATH=./data/
+ * phonesystem.db` would have put the key in one directory and the database it
+ * belongs to in a different one, each looking fine on its own.
+ *
+ * That is exactly the bug the database comment warns about, reintroduced here
+ * a few hundred lines away. Same expression now, so the two cannot diverge.
+ */
 function keyDir() {
+  const SERVER_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const dbPath = process.env.DB_PATH;
-  if (dbPath) return path.dirname(path.resolve(dbPath));
-  return path.join(path.dirname(new URL(import.meta.url).pathname), '..', '..', 'data');
+  return dbPath
+    ? path.dirname(path.resolve(SERVER_ROOT, dbPath))
+    : path.join(SERVER_ROOT, 'data');
 }
 
 /** Whether a stored value is already encrypted. */
