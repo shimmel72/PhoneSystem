@@ -101,6 +101,50 @@ describe('retention sweeps', () => {
     assert.equal(db.prepare('SELECT status FROM recordings WHERE id=3').get().status, 'stored');
   });
 
+  test('a recording whose line was deleted still ages out', async () => {
+    // extension_id is ON DELETE SET NULL, so decommissioning a desk used to
+    // make its recordings immortal: no line to read a policy from, and the
+    // account sweep only touches rows whose expires_at was stamped. An
+    // orphan falls back to the account's retention instead.
+    db.prepare(`INSERT INTO recording_settings (tenant_id, retention_days) VALUES (1, 60)
+         ON CONFLICT(tenant_id) DO UPDATE SET retention_days = 60`).run();
+    db.prepare(
+      `INSERT INTO recordings (id,tenant_id,extension_id,extension_number,path,started_at,status)
+       VALUES (5,1,NULL,'','orphan.wav',?,'stored'), (6,1,NULL,'','fresh.wav',?,'stored')`,
+    ).run(daysAgo(90), daysAgo(10));
+
+    sweepRecordings();
+    assert.equal(
+      db.prepare('SELECT status FROM recordings WHERE id=5').get().status,
+      'deleted',
+      'a 90-day-old orphan survived a 60-day account policy',
+    );
+    assert.equal(db.prepare('SELECT status FROM recordings WHERE id=6').get().status, 'stored');
+  });
+
+  test('an orphan still carrying its number uses that line’s policy', async () => {
+    // The line was deleted and remade, so the id is gone but the number still
+    // names a real desk with a real policy. Its own 30 days, not the
+    // account's 60.
+    db.prepare(
+      `INSERT INTO recordings (id,tenant_id,extension_id,extension_number,path,started_at,status)
+       VALUES (7,1,NULL,'1001','renamed.wav',?,'stored')`,
+    ).run(daysAgo(40));
+
+    sweepRecordings();
+    assert.equal(db.prepare('SELECT status FROM recordings WHERE id=7').get().status, 'deleted');
+  });
+
+  test('a held orphan is still held', async () => {
+    db.prepare(
+      `INSERT INTO recordings (id,tenant_id,extension_id,extension_number,path,started_at,status,legal_hold)
+       VALUES (8,1,NULL,'','held-orphan.wav',?,'stored',1)`,
+    ).run(daysAgo(900));
+
+    sweepRecordings();
+    assert.equal(db.prepare('SELECT status FROM recordings WHERE id=8').get().status, 'stored');
+  });
+
   test('a line set to keep forever keeps forever', async () => {
     db.prepare(
       `INSERT INTO recordings (id,tenant_id,extension_id,extension_number,path,started_at,status)

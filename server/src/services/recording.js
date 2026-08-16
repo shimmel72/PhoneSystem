@@ -406,15 +406,39 @@ export function sweepExpired({ now = new Date().toISOString(), reason = 'retenti
   // decision made by one person about one desk. legal_hold still wins -- a
   // hold exists precisely to survive a retention policy, and a schedule that
   // quietly deleted held audio would be worse than having no schedule.
+  // The line is found three ways, in order, because a recording outlives the
+  // desk it was made at and must not become immortal by losing it:
+  //
+  //   by id            the ordinary case;
+  //   by number        the line was deleted and remade -- extension_id is
+  //                    ON DELETE SET NULL, and the recording still carries
+  //                    the number it was recorded on;
+  //   by neither       genuinely orphaned. Falls back to the account's
+  //                    retention, because "nobody works at that desk now" is
+  //                    not a reason to keep somebody's conversation forever.
+  //
+  // The account fallback is deliberately limited to orphans. Applying it to
+  // every recording would also sweep rows whose expires_at was never stamped,
+  // and that is a much larger deletion than was asked for -- it would run once
+  // on upgrade and take years of audio with it.
   const perLine = db
     .prepare(
-      `SELECT r.id, r.path FROM recordings r
-         JOIN extensions e ON e.id = r.extension_id
+      `SELECT DISTINCT r.id, r.path FROM recordings r
+         LEFT JOIN extensions e
+                ON e.id = r.extension_id
+                OR (r.extension_id IS NULL AND e.tenant_id = r.tenant_id
+                    AND e.number = r.extension_number AND r.extension_number <> '')
+         LEFT JOIN recording_settings s ON s.tenant_id = r.tenant_id
         WHERE r.status = 'stored' AND r.legal_hold = 0
-          AND e.recording_retention_days > 0
-          AND julianday(?) - julianday(r.started_at) >= e.recording_retention_days`,
+          AND (
+            (e.id IS NOT NULL AND e.recording_retention_days > 0
+             AND julianday(?) - julianday(r.started_at) >= e.recording_retention_days)
+            OR
+            (e.id IS NULL AND s.retention_days > 0
+             AND julianday(?) - julianday(r.started_at) >= s.retention_days)
+          )`,
     )
-    .all(now);
+    .all(now, now);
   for (const rec of perLine) {
     const full = resolveFile(rec.path);
     try {
