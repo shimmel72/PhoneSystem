@@ -7,7 +7,7 @@ import { patch, put, useAction } from '../lib/hooks';
 import { money, phone, relative } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, cx, ErrorNote, Field, Input, LoadingBlock, PageHeader,
-  Select, StatusDot, statusTone, Toggle,
+  generatePin, Select, StatusDot, statusTone, Toggle,
 } from '../components/ui';
 
 /**
@@ -267,6 +267,15 @@ function Voicemail({ person, canEdit }: { person: any; canEdit: boolean }) {
   });
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
 
+  // The current PIN, once somebody has asked for it. Not fetched with the
+  // page: reading one is audited, and a profile view is not a request to read
+  // somebody's credential.
+  const [shown, setShown] = useState<string | null>(null);
+  const reveal = useAction({
+    request: () => (shown ? Promise.resolve({ pin: null }) : api<any>(`/voicemail/boxes/${box.id}/pin`)),
+    onDone: (d: any) => setShown(d?.pin ?? null),
+  });
+
   const save = useAction({
     request: async () => {
       await patch(`/extensions/${line.id}`, {
@@ -298,8 +307,33 @@ function Voicemail({ person, canEdit }: { person: any; canEdit: boolean }) {
         <Toggle checked={form.enabled} onChange={(v) => set({ enabled: v })}
           label="Take messages when they do not answer" />
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="New PIN" hint="Leave blank to keep the current one. 4-8 digits.">
-            <Input value={form.pin} onChange={(e) => set({ pin: e.target.value })} placeholder="••••" />
+          <Field
+            label="Voicemail PIN"
+            hint={
+              form.pin
+                ? 'Saving replaces the current PIN. Tell them -- it is not emailed again.'
+                : 'Leave blank to keep the current one. 4-8 digits.'
+            }
+          >
+            <div className="flex gap-1.5">
+              <Input
+                value={form.pin}
+                onChange={(e) => set({ pin: e.target.value.replace(/\D/g, '').slice(0, 8) })}
+                inputMode="numeric"
+                className="font-mono"
+                placeholder={shown ?? '••••••'}
+              />
+              {/* Digits only, and its own generator: the password generator's
+                  alphabet is letters, which a handset keypad cannot enter. */}
+              <Button type="button" onClick={() => set({ pin: generatePin() })}>
+                Generate
+              </Button>
+              {/* Reading the current one is a deliberate, audited act on the
+                  server, so it is a button rather than a value on the page. */}
+              <Button type="button" disabled={reveal.isPending} onClick={() => reveal.mutate(undefined)}>
+                {shown ? 'Hide' : 'Show'}
+              </Button>
+            </div>
           </Field>
           <Field label="Greeting" hint="Recorded from the handset by dialling *97">
             <Input value={box?.greeting_path ? 'Recorded' : 'Default system greeting'} disabled />

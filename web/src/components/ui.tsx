@@ -682,3 +682,21 @@ export function generatePassword() {
   const chars = [...bytes].map((n) => alphabet[n % alphabet.length]);
   return [0, 4, 8, 12].map((i) => chars.slice(i, i + 4).join('')).join('-');
 }
+
+/**
+ * A voicemail PIN.
+ *
+ * Digits only, and its own generator rather than the password one: a handset
+ * keypad has no letters, so that alphabet would produce something nobody
+ * could enter.
+ *
+ * Six of them, from crypto rather than Math.random. Four is what most systems
+ * default to and is worth about ten thousand guesses -- against a mailbox
+ * reachable from any phone in the world, which is a thing people do actually
+ * attack, for the toll fraud on the other side of it.
+ */
+export function generatePin(digits = 6) {
+  const bytes = new Uint32Array(digits);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((n) => n % 10).join('');
+}

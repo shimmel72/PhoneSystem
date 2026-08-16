@@ -1358,27 +1358,22 @@ CREATE VIEW ps_endpoints AS
   LEFT JOIN extensions e          ON e.id = d.extension_id
   LEFT JOIN recording_settings rs ON rs.tenant_id = d.tenant_id;
 
--- !! INCOMPATIBLE WITH ENCRYPTION AT REST !!
+-- ps_auths: removed.
 --
--- Asterisk reads this view directly under realtime, and cannot decrypt. Since
--- credentials are stored encrypted (see lib/secrets.js), a realtime lookup
--- here returns 'enc:v1:...' as the password -- which fails authentication
--- while looking perfectly configured from both ends.
+-- This was a realtime view: Asterisk could read credentials straight out of
+-- the database through it. Credentials are encrypted at rest now (see
+-- lib/secrets.js) and Asterisk cannot decrypt, so a realtime lookup returned
+-- 'enc:v1:...' as the password -- authentication failing while both ends
+-- looked correctly configured.
 --
--- The supported path is generated config files, which decrypt on the way out:
--- sync-asterisk.mjs writes pjsip.d/ and asterisk-doctor.mjs checks that
--- sorcery is not diverting to realtime. If you need realtime, you must either
--- leave these columns unencrypted or teach Asterisk to read them another way;
--- the two cannot both be true.
+-- Rather than leave a second way to configure the switch that silently
+-- disagrees with the first, there is one: generated config files.
+-- sync-asterisk.mjs writes them and decrypts on the way out, and
+-- asterisk-doctor.mjs checks they are what Asterisk is actually reading.
+--
+-- The view is dropped rather than merely unused, because a view that exists
+-- is a view somebody will point realtime at.
 DROP VIEW IF EXISTS ps_auths;
-CREATE VIEW ps_auths AS
-  SELECT
-    d.sip_username AS id,
-    'userpass'     AS auth_type,
-    d.sip_username AS username,
-    d.sip_password AS password,
-    t.sip_domain   AS realm
-  FROM devices d JOIN tenants t ON t.id = d.tenant_id;
 
 DROP VIEW IF EXISTS ps_aors;
 CREATE VIEW ps_aors AS
@@ -1401,44 +1396,22 @@ CREATE VIEW ps_aors AS
 --
 -- The context is `tenant-<id>`, matching the dialplan, so two accounts may
 -- both have a mailbox 1001 without colliding.
--- !! INCOMPATIBLE WITH ENCRYPTION AT REST !!
+-- voicemail: removed.
 --
--- Asterisk reads this view directly under realtime, and cannot decrypt. Since
--- credentials are stored encrypted (see lib/secrets.js), a realtime lookup
--- here returns 'enc:v1:...' as the password -- which fails authentication
--- while looking perfectly configured from both ends.
+-- This was a realtime view: Asterisk could read credentials straight out of
+-- the database through it. Credentials are encrypted at rest now (see
+-- lib/secrets.js) and Asterisk cannot decrypt, so a realtime lookup returned
+-- 'enc:v1:...' as the password -- authentication failing while both ends
+-- looked correctly configured.
 --
--- The supported path is generated config files, which decrypt on the way out:
--- sync-asterisk.mjs writes pjsip.d/ and asterisk-doctor.mjs checks that
--- sorcery is not diverting to realtime. If you need realtime, you must either
--- leave these columns unencrypted or teach Asterisk to read them another way;
--- the two cannot both be true.
+-- Rather than leave a second way to configure the switch that silently
+-- disagrees with the first, there is one: generated config files.
+-- sync-asterisk.mjs writes them and decrypts on the way out, and
+-- asterisk-doctor.mjs checks they are what Asterisk is actually reading.
+--
+-- The view is dropped rather than merely unused, because a view that exists
+-- is a view somebody will point realtime at.
 DROP VIEW IF EXISTS voicemail;
-CREATE VIEW voicemail AS
-  SELECT
-    b.id                            AS uniqueid,
-    'tenant-' || b.tenant_id        AS context,
-    b.mailbox                       AS mailbox,
-    b.pin                           AS password,
-    coalesce(nullif(b.name, ''), e.display_name, b.mailbox) AS fullname,
-    -- Only mailboxes that email get an address: app_voicemail sends whenever
-    -- one is present, so leaving it set on a mailbox with email switched off
-    -- would keep sending.
-    CASE WHEN b.email <> '' THEN b.email ELSE '' END        AS email,
-    b.timezone                      AS tz,
-    CASE b.attach_audio  WHEN 1 THEN 'yes' ELSE 'no' END    AS attach,
-    CASE b.say_caller_id WHEN 1 THEN 'yes' ELSE 'no' END    AS saycid,
-    -- Whether the mailbox copy goes once the email is away. Off by default:
-    -- a bounced email would otherwise take the only copy with it.
-    CASE b.delete_after_email WHEN 1 THEN 'yes' ELSE 'no' END AS "delete",
-    b.max_messages                  AS maxmsg,
-    b.max_seconds                   AS maxsecs,
-    'no'                            AS forcename,
-    'no'                            AS forcegreetings,
-    b.created_at                    AS stamp
-  FROM voicemail_boxes b
-  LEFT JOIN extensions e ON e.id = b.extension_id
- WHERE b.status = 'active';
 
 -- app_queue realtime. Column names are app_queue's, not ours -- terse and
 -- inconsistent because that is queues.conf's schema and it is not ours to
