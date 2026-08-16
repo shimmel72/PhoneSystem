@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
-import { assertNumberFree } from '../lib/numbering.js';
+import { assertNumberFree, releaseNumbers } from '../lib/numbering.js';
 import { requireCustomerAdmin } from './extensions.js';
 import {
   STRATEGIES, JOIN_EMPTY, LEAVE_WHEN_EMPTY, ANNOUNCE_POSITION, ANNOUNCE_HOLD_TIME, AUTOPAUSE,
@@ -233,6 +233,8 @@ router.delete(
   wrap(async (req, res) => {
     const queue = loadQueue(req);
     requireCustomerAdmin(req);
+    // The number outlives what answered it: released, not deleted.
+    releaseNumbers('queue', queue.id);
     db.prepare('DELETE FROM queues WHERE id = ?').run(queue.id);
     audit(req, {
       action: 'queue.deleted',

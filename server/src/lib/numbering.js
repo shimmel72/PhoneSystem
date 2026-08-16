@@ -25,3 +25,32 @@ export function assertNumberFree(tenantId, number, { ignore } = {}) {
     throw new HttpError(409, `${number} is already used by ${description}`);
   }
 }
+
+/**
+ * Hands a number back when the thing it rang is deleted.
+ *
+ * A DID's destination is polymorphic -- a type and an id, with no foreign key
+ * that could cascade -- so deleting a ring group left its number pointing at a
+ * row that no longer existed. The caller heard the not-in-service prompt, and
+ * the number showed as routed on the Phone numbers page, so the one screen
+ * that could have explained it said everything was fine. The number was, in
+ * effect, lost: still owned, still billed, and unreachable without knowing to
+ * re-point it at something.
+ *
+ * Released rather than deleted, always. The number is an asset the account
+ * pays for and may have advertised for years; the thing that used to answer it
+ * is what went. It reappears under Phone numbers as unassigned, which is where
+ * somebody would go to look for it.
+ *
+ * Call this before the DELETE, from every path that removes something a number
+ * can ring.
+ */
+export function releaseNumbers(type, id) {
+  const { changes } = db
+    .prepare(
+      `UPDATE dids SET destination_type = 'unrouted', destination_id = NULL
+        WHERE destination_type = ? AND destination_id = ?`,
+    )
+    .run(type, Number(id));
+  return changes;
+}

@@ -498,6 +498,34 @@ function migrateLegacyAssignments() {
   for (const s of skipped) console.log(`[db]   left alone: ${s}`);
 }
 
+/**
+ * Numbers pointing at something that has gone.
+ *
+ * The safety net under releaseNumbers(): a delete path added later that
+ * forgets to call it strands numbers until the next restart rather than
+ * forever, and every number stranded by the versions before this one comes
+ * back on upgrade.
+ *
+ * Lives here rather than in lib/numbering.js because that module imports this
+ * one, and a cycle between the schema and a helper is worse than the
+ * duplication it would save.
+ */
+function releaseOrphanedNumbers() {
+  const TABLES = { extension: 'extensions', ring_group: 'ring_groups', queue: 'queues', ivr: 'ivrs' };
+  let freed = 0;
+  for (const [type, table] of Object.entries(TABLES)) {
+    freed += db
+      .prepare(
+        `UPDATE dids SET destination_type = 'unrouted', destination_id = NULL
+          WHERE destination_type = ? AND destination_id IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM ${table} t WHERE t.id = dids.destination_id)`,
+      )
+      .run(type).changes;
+  }
+  if (freed) console.log(`[db] ${freed} number(s) rang something that no longer exists -- now unassigned`);
+  return freed;
+}
+
 function seedRecordingSettings() {
   const { changes } = db
     .prepare(
@@ -725,6 +753,7 @@ export function migrate() {
 
   migrateStaffOut();
   migrateLegacyAssignments();
+  releaseOrphanedNumbers();
   seedEndpointUsers();
 
   taxSeed();

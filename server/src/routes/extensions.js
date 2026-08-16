@@ -4,7 +4,7 @@ import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { randomPin, sipSecret } from '../lib/slug.js';
-import { assertNumberFree } from '../lib/numbering.js';
+import { assertNumberFree, releaseNumbers } from '../lib/numbering.js';
 import { EXTENSION_MODES, settingsFor, policyFor } from '../services/recording.js';
 import { holdsNumber, isE164, normalizeE164, presentedBy } from '../services/caller-id.js';
 import { assertEndpointUser } from '../lib/endpoint-users.js';
@@ -374,6 +374,8 @@ router.delete(
   wrap(async (req, res) => {
     const ext = loadExtension(req);
     requireCustomerAdmin(req);
+    // The number outlives what answered it: released, not deleted.
+    releaseNumbers('extension', ext.id);
     db.prepare('DELETE FROM extensions WHERE id = ?').run(ext.id);
     // Leave any DID that pointed here unrouted rather than dangling.
     db.prepare(

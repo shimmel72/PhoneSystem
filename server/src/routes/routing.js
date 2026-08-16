@@ -4,7 +4,7 @@ import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
-import { assertNumberFree } from '../lib/numbering.js';
+import { assertNumberFree, releaseNumbers } from '../lib/numbering.js';
 
 export const router = Router();
 
@@ -161,10 +161,16 @@ router.delete(
     const row = load(req, def);
     requireCustomerAdmin(req);
 
-    const inUse = db
-      .prepare('SELECT count(*) AS n FROM dids WHERE destination_type = ? AND destination_id = ?')
-      .get(singular(def.table), row.id).n;
-    if (inUse) throw new HttpError(409, `${def.label} is still the destination for ${inUse} number(s)`);
+    // Deleting this used to be refused while a number pointed at it, which
+    // left the only way forward as "go and re-point every number first" --
+    // work the system can do itself, and an error that told you to do it
+    // without saying which numbers.
+    //
+    // The number is released instead. It is an asset the account pays for and
+    // may have advertised for years; what went is the thing that answered it,
+    // so it goes back to Phone numbers as unassigned, which is where somebody
+    // would look for it.
+    const freed = releaseNumbers(singular(def.table), row.id);
 
     db.prepare(`DELETE FROM ${def.table} WHERE id = ?`).run(row.id);
     audit(req, {
@@ -174,7 +180,9 @@ router.delete(
       tenantId: row.tenant_id,
       detail: { name: row.name },
     });
-    res.json({ ok: true });
+    // Said back, because a number quietly changing where it lands is exactly
+    // the kind of thing somebody needs to be told about.
+    res.json({ ok: true, numbers_released: freed });
   }),
 );
 

@@ -92,3 +92,47 @@ describe('legacy assignment migration', () => {
     assert.equal(db.prepare('SELECT count(*) AS n FROM extensions').get().n, before);
   });
 });
+
+/**
+ * A number outlives whatever answered it.
+ *
+ * Deleting a ring group used to be refused while a number pointed at it, which
+ * left "go and re-point every number first" as the only way forward -- work
+ * the system can do itself, from an error that did not say which numbers.
+ */
+describe('deleting something a number rings', () => {
+  let db2;
+  let dir2;
+  let migrate2;
+
+  before(async () => {
+    dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'release-'));
+    process.env.DB_PATH = path.join(dir2, 'r.db');
+    const mod = await import(`../src/db/index.js?release=${Date.now()}`);
+    db2 = mod.db;
+    migrate2 = mod.migrate;
+    migrate2();
+    db2.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'N','n')").run();
+    db2.prepare("INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (1,1,'A','a','a.x')").run();
+  });
+
+  after(() => fs.rmSync(dir2, { recursive: true, force: true }));
+
+  test('a number left pointing at a deleted thing comes back as unassigned', async () => {
+    db2.prepare("INSERT INTO ring_groups (id,tenant_id,name,number) VALUES (7,1,'Gone','2500')").run();
+    db2.prepare(
+      `INSERT INTO dids (id,reseller_id,tenant_id,e164,status,destination_type,destination_id)
+       VALUES (9,1,1,'+12125550199','active','ring_group',7)`,
+    ).run();
+    // Deleted behind the application's back, which is what a stale database
+    // from before releaseNumbers() looks like.
+    db2.prepare('DELETE FROM ring_groups WHERE id = 7').run();
+
+    migrate2();
+    const did = db2.prepare('SELECT destination_type, destination_id, status FROM dids WHERE id=9').get();
+    assert.equal(did.destination_type, 'unrouted');
+    assert.equal(did.destination_id, null);
+    // Released, never deleted: it is still the account's number.
+    assert.equal(did.status, 'active');
+  });
+});
