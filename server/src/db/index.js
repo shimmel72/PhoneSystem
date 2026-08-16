@@ -206,6 +206,30 @@ const ADDED_COLUMNS = [
   // arrive, so two accounts on one connection means one account's inbound
   // calls reaching the other's switch configuration.
   ['tenants', 'telnyx_connection_id', "TEXT NOT NULL DEFAULT ''"],
+
+  // ---- what a person's profile needs, and had nowhere to live -------------
+  //
+  // How long their phones ring before the call goes to voicemail. It was
+  // hard-coded in the generated dialplan, so "it goes to voicemail too fast"
+  // had no answer anywhere in the portal.
+  ['extensions', 'ring_timeout', 'INTEGER NOT NULL DEFAULT 20'],
+  // The person's own timezone. voicemail_boxes has one for stamping messages;
+  // this is for them, and defaults to the account's when blank.
+  ['extensions', 'timezone', "TEXT NOT NULL DEFAULT ''"],
+  // Where this person is, for emergency dispatch. The address lives in
+  // e911_locations; this is which one is theirs.
+  ['extensions', 'e911_location_id', 'INTEGER REFERENCES e911_locations(id) ON DELETE SET NULL'],
+  // Recording retention and who is told, per person. The account-wide policy
+  // says whether to record; these say what happens to it afterwards.
+  ['extensions', 'recording_retention_days', 'INTEGER NOT NULL DEFAULT 0'],
+  ['extensions', 'recording_notify_email', "TEXT NOT NULL DEFAULT ''"],
+  ['extensions', 'recording_notify_sms', "TEXT NOT NULL DEFAULT ''"],
+  // Voicemail: how long messages are kept, whether they are transcribed, and
+  // where a notification goes. 0 days means keep them until the box is full,
+  // which is what every mailbox did before this.
+  ['voicemail_boxes', 'retention_days', 'INTEGER NOT NULL DEFAULT 0'],
+  ['voicemail_boxes', 'transcribe', 'INTEGER NOT NULL DEFAULT 0'],
+  ['voicemail_boxes', 'sms_notify', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**
