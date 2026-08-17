@@ -299,28 +299,32 @@ function CloseAccountModal({ tenant, onClose }: { tenant: Tenant; onClose: () =>
             )}
           </div>
 
-          {/* The reassuring half, and it is not decoration: whether the
-              numbers survive decides whether somebody is still paying for
-              them tomorrow. */}
-          <div className="rounded-lg bg-slate-50 px-3 py-2.5 dark:bg-neutral-900">
-            <p className="text-sm font-medium text-slate-800 dark:text-neutral-200">
-              Kept — {data.numbers_released.length} number
-              {data.numbers_released.length === 1 ? '' : 's'} back to your spare inventory
-            </p>
-            <p className="mt-0.5 text-xs leading-relaxed text-slate-600 dark:text-neutral-400">
-              {data.numbers_released.length
-                ? `${data.numbers_released.slice(0, 6).map((n: any) => phone(n.e164)).join(', ')}${
-                    data.numbers_released.length > 6 ? `, and ${data.numbers_released.length - 6} more` : ''
-                  }. The carrier still bills you for these — release them there if you no longer want them.`
-                : 'This account holds no numbers.'}
-            </p>
-          </div>
+          {/*
+            Listed in full, not counted. Every other line on this page is a
+            row in a database that a backup would bring back; these are phone
+            numbers going back to the carrier's pool, where somebody else can
+            buy them within minutes. A count is a thing you skim.
+          */}
+          {data.numbers_released.length > 0 && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 dark:border-red-900 dark:bg-red-950/40">
+              <p className="text-sm font-medium text-red-900 dark:text-red-200">
+                Given back to {data.provider === 'telnyx' ? 'Telnyx' : 'the carrier'} — {data.numbers_released.length}{' '}
+                number{data.numbers_released.length === 1 ? '' : 's'}, permanently
+              </p>
+              <p className="mt-1 font-mono text-xs leading-relaxed text-red-800 dark:text-red-300">
+                {data.numbers_released.map((n: any) => phone(n.e164)).join(', ')}
+              </p>
+              <p className="mt-1.5 text-xs leading-relaxed text-red-800 dark:text-red-300">
+                Billing stops. You cannot get these back — they return to the carrier's pool and anybody can
+                buy them.
+              </p>
+            </div>
+          )}
 
-          {data.trunks.length > 0 && (
-            <p className="rounded-lg bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
-              Their carrier connection is left in place at{' '}
-              {data.trunks.map((t: any) => t.provider).join(', ')} — deleting one cannot be undone and may
-              still have numbers on it. Remove it there if you are finished with it.
+          {data.connection_id && (
+            <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
+              Their SIP connection ({data.connection_id}) is removed once its numbers are off it. Any number
+              attached to it that this portal does not know about goes with them.
             </p>
           )}
 

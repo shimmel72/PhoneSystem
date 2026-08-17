@@ -363,10 +363,12 @@ router.post(
  * only one of them is obvious, so the screen has to name the counts before
  * anybody types a confirmation.
  *
- * Numbers are the other way round. They are the reseller's property, bought
- * and paid for, and the carrier goes on billing for them whatever this
- * portal does -- so they survive, and this says so plainly rather than
- * leaving somebody to wonder whether closing an account released them.
+ * The numbers are the sharpest edge of it. They are given back to the
+ * carrier, which is what stops the bill -- and cannot be undone anywhere,
+ * because a released number returns to Telnyx's pool and can be bought by
+ * somebody else within minutes. So they are listed in full rather than
+ * counted: a count is a number you skim, and this is the one part of the
+ * page that no amount of restoring a backup will put right.
  */
 const COUNTS = [
   ['users', 'People with a login'],
@@ -410,10 +412,13 @@ router.get(
       data: {
         tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug },
         destroys,
-        // Returned to the reseller's stock, not deleted: the carrier bills
-        // for them either way, and a number the portal has forgotten is one
-        // that is still being paid for and can never be sold again.
+        // Given back to the carrier when the account closes: billing stops,
+        // and the number is gone for good.
         numbers_released: numbers,
+        // The account's own connection at the carrier, removed once its
+        // numbers are off it.
+        connection_id: tenant.telnyx_connection_id || null,
+        provider: numberProvider().name,
         trunks: trunks.map((t) => ({ name: t.name, provider: t.provider, connection_id: t.provider_connection_id })),
       },
     });
@@ -447,37 +452,91 @@ router.delete(
       .prepare("SELECT * FROM trunks WHERE owner_type='tenant' AND owner_id=?")
       .all(tenant.id);
 
-    // The account's numbers, taken off it before the row goes.
-    //
-    // dids.tenant_id is ON DELETE SET NULL, so the numbers survive -- which is
-    // right, the reseller bought them and the carrier bills for them whatever
-    // happens here. What the cascade does not do is unroute them: the
-    // extensions and ring groups are deleted, and every number that pointed at
-    // one is left saying destination_type='extension' with an id that no
-    // longer exists. Back in stock and invisible in it, because a bank is
-    // "held and pointed at nothing" and these are pointed at a ghost. The
-    // startup sweep would find them, eventually, which is not the same as
-    // being able to sell the number tomorrow.
-    const numbers = db.prepare('SELECT id, e164 FROM dids WHERE tenant_id = ?').all(tenant.id);
-
-    // Detached at the carrier first, and allowed to fail the request. A
-    // number left on a deleted account's connection is one whose inbound
-    // calls arrive for a dialplan context that is about to stop existing --
-    // the same fault as attaching one to the wrong account, arrived at from
-    // the other direction.
+    /**
+     * The carrier side, torn down before the row goes.
+     *
+     * Closing an account gives its numbers back to Telnyx and removes its
+     * connection. That is what stops the bill -- a number the portal has
+     * forgotten is still a number being invoiced every month, and a
+     * connection left behind is a live route into a switch that no longer has
+     * a context to answer with.
+     *
+     * It is also the one thing here that cannot be undone anywhere. A
+     * released number returns to Telnyx's pool and can be bought by somebody
+     * else within minutes; there is no version of "restore the account" that
+     * gets it back. Hence the typed confirmation above, and hence the dialog
+     * listing the numbers by hand before asking.
+     *
+     * Order is fixed and the carrier enforces it: numbers first, then the
+     * connection. Telnyx refuses to delete a connection while numbers are
+     * still attached, which turns a wrong order into an error rather than a
+     * connection deleted out from under a live number.
+     *
+     * The list comes from the carrier, not from our rows. A number bought in
+     * the Telnyx console and attached by hand is on that connection and in no
+     * table here, and it is the carrier's view that decides what is stranded
+     * when the connection goes.
+     */
     const provider = numberProvider();
-    if (provider.name !== 'simulated' && numbers.length) {
-      for (const n of numbers) await provider.attach({ e164: n.e164, connectionId: '' });
+    const connectionId = tenant.telnyx_connection_id || '';
+    const ours = db.prepare('SELECT id, e164 FROM dids WHERE tenant_id = ?').all(tenant.id);
+
+    let onConnection = [];
+    if (connectionId) {
+      onConnection = await provider.numbersOnConnection(connectionId).catch(() => []);
+    }
+    // Ours plus anything else the carrier says is on that connection, by
+    // number so the two views cannot double up.
+    const toRelease = new Map();
+    for (const n of ours) toRelease.set(n.e164, { e164: n.e164 });
+    for (const n of onConnection) toRelease.set(n.e164, { e164: n.e164, id: n.id });
+
+    const released = [];
+    const failed = [];
+    for (const n of toRelease.values()) {
+      try {
+        await provider.release(n);
+        released.push(n.e164);
+      } catch (err) {
+        // Recorded, not fatal. Stopping here would leave the account half
+        // closed -- some numbers gone at the carrier, the portal untouched --
+        // which is the worst of both and impossible to resume from. The
+        // connection is left alone when any number is still on it, because
+        // Telnyx would refuse to remove it anyway.
+        failed.push({ e164: n.e164, error: String(err.message ?? err).slice(0, 200) });
+      }
+    }
+
+    let connectionDeleted = false;
+    let connectionError = null;
+    if (connectionId && !failed.length) {
+      try {
+        await provider.deleteConnection(connectionId);
+        connectionDeleted = true;
+      } catch (err) {
+        connectionError = String(err.message ?? err).slice(0, 200);
+      }
+    } else if (connectionId) {
+      connectionError = 'left in place because some numbers could not be released';
     }
 
     db.transaction(() => {
+      // Anything the carrier would not let go of stays a row somebody can see
+      // and act on: back in the reseller's stock, unrouted, rather than
+      // deleted along with the account and paid for forever in silence.
       db.prepare(
         `UPDATE dids SET destination_type = 'unrouted', destination_id = NULL, label = ''
           WHERE tenant_id = ?`,
       ).run(tenant.id);
+      if (released.length) {
+        const drop = db.prepare('DELETE FROM dids WHERE e164 = ?');
+        for (const e164 of released) drop.run(e164);
+      }
       db.prepare("DELETE FROM trunks WHERE owner_type='tenant' AND owner_id=?").run(tenant.id);
       db.prepare('DELETE FROM tenants WHERE id = ?').run(tenant.id);
     })();
+
+    const numbers = ours;
 
     audit(req, {
       action: 'tenant.deleted',
@@ -486,12 +545,21 @@ router.delete(
       detail: {
         name: tenant.name,
         trunks_removed: trunks.map((t) => t.name),
-        numbers_released: numbers.map((n) => n.e164),
+        numbers_released: released,
+        numbers_kept: failed,
+        connection_id: connectionId || null,
+        connection_deleted: connectionDeleted,
+        provider: provider.name,
       },
     });
     res.json({
       ok: true,
-      numbers_released: numbers.map((n) => n.e164),
+      // Given back to the carrier, for good.
+      numbers_released: released,
+      // Anything it refused, with the reason. These are still in inventory.
+      numbers_kept: failed,
+      connection_deleted: connectionDeleted,
+      connection_error: connectionError,
       // The connection at the carrier is left alone on purpose: deleting one
       // cannot be undone, numbers may still be attached to it, and that is a
       // decision with a bill attached. Say it rather than do it.

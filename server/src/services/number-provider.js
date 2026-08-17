@@ -1,4 +1,5 @@
 import { HttpError } from '../lib/http.js';
+import { db } from '../db/index.js';
 import { telnyxRequest } from './telnyx.js';
 
 /**
@@ -227,6 +228,64 @@ class TelnyxNumbers {
   }
 
   /**
+   * Every number sitting on one connection, asked of the carrier.
+   *
+   * Asked rather than taken from our own rows, because the question is about
+   * the connection and the portal is not the only thing that can put a number
+   * on one. A number bought in the Telnyx console and attached by hand is on
+   * that connection and in no table here -- and when the connection goes it
+   * is the numbers the carrier knows about that get stranded, not the ones we
+   * happen to have recorded.
+   */
+  async numbersOnConnection(connectionId) {
+    if (!connectionId) return [];
+    const rows = await this.#call(
+      'GET',
+      `/phone_numbers?filter[connection_id]=${encodeURIComponent(connectionId)}&page[size]=250`,
+    );
+    return (Array.isArray(rows) ? rows : []).map((r) => ({ id: String(r.id), e164: r.phone_number }));
+  }
+
+  /**
+   * Gives a number back to the carrier, for good.
+   *
+   * The only call in the portal that destroys something outside it. The
+   * number returns to Telnyx's pool, billing stops, and somebody else can buy
+   * it minutes later -- so there is no getting it back, and no version of
+   * "undo" that means anything. Kept as its own method rather than folded
+   * into a delete path so that the one place it is called is easy to find.
+   */
+  async release({ e164, id }) {
+    let numberId = id;
+    if (!numberId) {
+      const rows = await this.#call(
+        'GET',
+        `/phone_numbers?filter[phone_number]=${encodeURIComponent(e164)}`,
+      );
+      const found = Array.isArray(rows) ? rows[0] : rows;
+      // Already gone is the outcome we wanted. Failing here would abandon a
+      // close halfway through over a number that is not there.
+      if (!found?.id) return { e164, released: false, reason: 'not on the account' };
+      numberId = found.id;
+    }
+    await this.#call('DELETE', `/phone_numbers/${numberId}`);
+    return { e164, released: true };
+  }
+
+  /**
+   * Removes a connection.
+   *
+   * Telnyx refuses this while numbers are still attached, which is a useful
+   * guard rather than an obstacle: it means the ordering below cannot be got
+   * wrong quietly. Numbers first, then the connection.
+   */
+  async deleteConnection(connectionId) {
+    if (!connectionId) return { deleted: false };
+    await this.#call('DELETE', `/fqdn_connections/${connectionId}`);
+    return { deleted: true, id: String(connectionId) };
+  }
+
+  /**
    * Numbers already on the account.
    *
    * For an account that bought numbers before this portal existed, or through
@@ -332,6 +391,31 @@ class SimulatedNumbers {
   async createConnection({ name }) {
     const id = String(Date.now()).slice(-10) + String(Math.floor(Math.random() * 1e6)).padStart(6, '0');
     return { id, name, host: 'simulated', port: 5060 };
+  }
+
+  /**
+   * The simulated carrier has no connections of its own, so it answers with
+   * what the portal recorded against this one. Enough to exercise the
+   * ordering -- numbers first, then the connection -- without a carrier.
+   */
+  async numbersOnConnection(connectionId) {
+    if (!connectionId) return [];
+    return db
+      .prepare(
+        `SELECT d.e164 FROM dids d
+           JOIN tenants t ON t.id = d.tenant_id
+          WHERE t.telnyx_connection_id = ?`,
+      )
+      .all(String(connectionId))
+      .map((r) => ({ id: r.e164, e164: r.e164 }));
+  }
+
+  async release({ e164 }) {
+    return { e164, released: true, simulated: true };
+  }
+
+  async deleteConnection(connectionId) {
+    return { deleted: Boolean(connectionId), id: String(connectionId ?? ''), simulated: true };
   }
 
   async owned() {

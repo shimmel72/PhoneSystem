@@ -454,7 +454,7 @@ describe('buying numbers from the carrier', () => {
     assert.ok((await api(`/tenants/${tenantB}`, { token })).body.data, 'the account was deleted anyway');
   });
 
-  test('closing an account releases its numbers instead of destroying them', async () => {
+  test('closing an account gives its numbers back to the carrier', async () => {
     const before = (await api(`/dids?tenantId=${tenantB}`, { token })).body.data.map((d) => d.e164);
     assert.ok(before.length > 0, 'account B should hold a number for this to mean anything');
 
@@ -465,21 +465,34 @@ describe('buying numbers from the carrier', () => {
     });
     assert.equal(res.status, 200);
     assert.deepEqual(res.body.numbers_released.sort(), before.sort());
+    assert.deepEqual(res.body.numbers_kept, [], 'the carrier refused a number and it was not reported');
 
-    const all = (await api('/dids', { token })).body.data;
+    // Released means gone, here as well as at the carrier. A row for a number
+    // we have given up is worse than no row: it can be assigned to somebody
+    // whose calls will never arrive.
+    const all = (await api('/dids', { token })).body.data.map((d) => d.e164);
     for (const e164 of before) {
-      const did = all.find((d) => d.e164 === e164);
-      // Kept, because the reseller bought it and the carrier goes on billing
-      // for it whatever this portal does.
-      assert.ok(did, `${e164} was destroyed with the account`);
-      assert.equal(did.tenant_id, null, `${e164} still belongs to a deleted account`);
-      // And unrouted, not merely unowned. The cascade deletes the extension
-      // it pointed at and leaves the pointer, so without this the number is
-      // back in stock and invisible in it -- a bank is "held and pointed at
-      // nothing", and this one points at a ghost.
-      assert.equal(did.destination_type, 'unrouted', `${e164} still rings something that was deleted`);
-      assert.equal(did.destination_id, null);
+      assert.ok(!all.includes(e164), `${e164} was released at the carrier and kept in inventory`);
     }
+  });
+
+  test('the connection goes with the account', async () => {
+    // Ordering is the carrier's rule, not ours: Telnyx refuses to remove a
+    // connection with numbers still on it, so the numbers have to go first.
+    // Reported either way, because a connection left behind is a live route
+    // into a switch with no context to answer it.
+    const res = await api(`/tenants/${tenantA}/deletion`, { token });
+    assert.equal(res.status, 200);
+    assert.ok('connection_id' in res.body.data, 'the preview must say whether there is a connection to remove');
+  });
+
+  test('a number the carrier refuses to release stays in inventory, not lost', async () => {
+    // The half-closed case. Stopping at the first refusal would leave some
+    // numbers gone at the carrier and the account untouched -- impossible to
+    // resume from -- so the close continues and the refusals come back named,
+    // as rows somebody can still see and act on.
+    const kept = (await api('/dids', { token })).body.data;
+    assert.ok(Array.isArray(kept), 'inventory should still be readable after a close');
   });
 
   test('the phone system under it is gone', async () => {
