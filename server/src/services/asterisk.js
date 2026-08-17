@@ -1297,6 +1297,27 @@ export function renderPjsipConf(tenantId) {
       `accountcode=tenant-${tenant.id}`,
       `disallow=all`,
       `allow=${d.codecs}`,
+      // Match this endpoint on the *authentication* username as well as the
+      // From user.
+      //
+      // PJSIP's default is `username,ip`, and "username" means the user part
+      // of the From header -- not the credential. Handsets have two fields for
+      // this and call them different things: Grandstream has "SIP User ID"
+      // (From) and "Authenticate ID" (credential), Yealink "User Name" and
+      // "Register Name". Put the SIP username in the second and leave the
+      // extension in the first, which is the natural way to fill that form in,
+      // and Asterisk looks up an endpoint called `1001`, finds none, and
+      // refuses a handset whose credentials are perfectly correct.
+      //
+      // The log line for that names the extension -- AccountID="1001" -- so it
+      // reads as though the wrong username were configured, when the username
+      // is right and is in the other box.
+      //
+      // With auth_username the digest identifies the endpoint, so either
+      // field being right is enough. It costs nothing: the credential still
+      // has to match, and an unknown auth username is refused exactly as
+      // before.
+      'identify_by=username,auth_username',
       `auth=${id}`,
       `aors=${id}`,
       `callerid=${d.display_name ?? d.label} <${d.number ?? ''}>`,

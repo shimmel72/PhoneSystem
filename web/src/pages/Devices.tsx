@@ -390,7 +390,10 @@ function CredentialsModal({ device, onClose }: { device: Device; onClose: () => 
           <ErrorNote error={rotate.error} />
           <dl className="space-y-1.5 text-sm">
             {[
-              ['SIP username', data.sip_username],
+              // Named the way handsets name it, because the field this goes in
+              // is not called "SIP username" on any phone -- and the one it
+              // gets put in by mistake is the one holding the extension.
+              ['SIP username (User ID and Auth ID)', data.sip_username],
               ['Password', data.sip_password],
               // Said separately, because they are separate and printing them
               // as one produced instructions that could not work: the server
@@ -422,6 +425,18 @@ function CredentialsModal({ device, onClose }: { device: Device; onClose: () => 
               {data.server_problem}
             </p>
           )}
+          {/*
+            The mistake this prevents is the most common one there is. A phone
+            has two username fields and the extension looks like it belongs in
+            the first, so it goes there — and the switch then looks for an
+            endpoint named after the extension, finds none, and refuses a
+            handset whose credentials are entirely correct.
+          */}
+          <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
+            Most phones have two username fields — <em>SIP User ID</em> and <em>Authenticate ID</em> on
+            Grandstream, <em>User Name</em> and <em>Register Name</em> on Yealink. Put the SIP username in
+            both. The extension is what people dial to reach this phone, not something the handset sends.
+          </p>
           <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
             These credentials belong to this device alone. Rotating them cuts off a lost or stolen handset
             without touching the other devices on the same line.

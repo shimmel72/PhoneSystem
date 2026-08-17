@@ -1086,7 +1086,12 @@ if (driverKind() !== 'ami') {
   const onSwitch = new Set(
     (endpoints.rows || []).filter((r) => r.Event === 'EndpointList').map((r) => String(r.ObjectName)),
   );
-  const devices = db.prepare('SELECT sip_username, tenant_id FROM devices').all();
+  const devices = db
+    .prepare(
+      `SELECT d.sip_username, d.tenant_id, e.number AS extension
+         FROM devices d LEFT JOIN extensions e ON e.id = d.extension_id`,
+    )
+    .all();
   const unknown = devices.filter((d) => !onSwitch.has(d.sip_username));
   if (unknown.length) {
     bad('Endpoints loaded', `${unknown.length} of ${devices.length} provisioned device(s) are unknown to the switch, ` +
@@ -1157,12 +1162,23 @@ if (driverKind() !== 'ami') {
       } else {
         for (const [who, info] of relevant.slice(0, 10)) {
           if (!ours.has(who) && exts.has(who)) {
-            const match = devices.find((d) => d.sip_username.endsWith(`-${who}`));
+            // By extension, not by name shape. Looking for a username
+            // *ending* in the extension only ever matched devices named
+            // <slug>-<extension>; a device named <slug>-<random> -- which is
+            // what the Devices page creates -- fell through to advice that
+            // does not say what to type. The extension is the link between
+            // the two, and it is right here in the row.
+            const match =
+              devices.find((d) => String(d.extension) === who) ??
+              devices.find((d) => d.sip_username.endsWith(`-${who}`));
             bad('Registration refused', `a handset tried to register as "${who}" ${info.count} time(s), and no ` +
-              'endpoint has that name -- the extension number is not the SIP username',
+              'endpoint has that name -- that is an extension number, and the handset is sending it ' +
+              'as its username',
               match
-                ? `Set the handset's SIP username to "${match.sip_username}" (the account slug, a dash, then the extension).`
-                : 'Use the SIP username shown on the device in the portal, not the extension number.');
+                ? `This phone's SIP username is "${match.sip_username}". Put it in BOTH username fields ` +
+                  '-- most handsets have two (SIP User ID and Authenticate ID), and the extension ' +
+                  'usually ends up in the first one.'
+                : 'Use the SIP username shown under SIP setup in the portal, in both username fields.');
           } else {
             bad('Registration refused', `"${who}" was refused ${info.count} time(s): ` +
               `${[...info.reasons].join(', ')}`,

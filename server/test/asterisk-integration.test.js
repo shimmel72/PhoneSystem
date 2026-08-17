@@ -150,6 +150,28 @@ describe('what the portal generates for the switch', () => {
     assert.match(plan, /Set\(CDR\(did\)=\+12125550100\)/);
   });
 
+  test('a handset is identified by its credential, not only by what it puts in From', () => {
+    // PJSIP's default is `username,ip`, and "username" is the user part of the
+    // From header -- not the credential. A phone has two username fields and
+    // calls them different things (SIP User ID / Authenticate ID on
+    // Grandstream, User Name / Register Name on Yealink), so the extension
+    // lands in the first one and the SIP username in the second, which is the
+    // natural way to fill that form in.
+    //
+    // Without auth_username, Asterisk then looks up an endpoint named after
+    // the extension, finds none, and refuses a handset whose credentials are
+    // entirely correct -- logging the extension as the account it could not
+    // find, so it reads as the wrong username being configured.
+    const conf = render.renderPjsipConf(1);
+    assert.match(conf, /^identify_by=username,auth_username$/m);
+
+    // One per endpoint. A missing line on the second device is the same bug
+    // with a smaller blast radius, and harder to see.
+    const endpoints = (conf.match(/^type=endpoint$/gm) || []).length;
+    const identified = (conf.match(/^identify_by=/gm) || []).length;
+    assert.equal(identified, endpoints, 'every endpoint needs it, not just the first');
+  });
+
   test('the shipped cdr_manager.conf carries the mappings the dialplan needs', () => {
     // A dialplan that sets CDR variables nothing is mapped to is a dialplan
     // whose work never arrives.
