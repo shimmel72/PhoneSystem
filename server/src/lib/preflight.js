@@ -112,6 +112,23 @@ export function preflight(env = process.env) {
     );
   }
 
+  // SES over the API: a region with no keys, or keys with no region, is
+  // somebody part-way through. The driver refuses to be chosen half
+  // configured -- it falls through to SMTP or to nothing -- so the symptom is
+  // mail quietly not being sent the way the file says it is.
+  const sesBits = [
+    ['SES_REGION', env.SES_REGION || env.AWS_REGION],
+    ['AWS_ACCESS_KEY_ID', env.AWS_ACCESS_KEY_ID],
+    ['AWS_SECRET_ACCESS_KEY', env.AWS_SECRET_ACCESS_KEY],
+  ];
+  const missing = sesBits.filter(([, v]) => !v).map(([k]) => k);
+  if (missing.length && missing.length < sesBits.length) {
+    incomplete.push(
+      `SES is half configured: ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} unset, so mail ` +
+        `${env.SMTP_HOST ? 'falls back to SMTP' : 'is not being sent at all'}.`,
+    );
+  }
+
   // Deliberately no check on the shape of SMTP_USER. An SES SMTP username IS
   // an access key id -- AWS creates an IAM user for the credentials and the
   // username is its key id -- so "looks like an AWS key" is what a correct

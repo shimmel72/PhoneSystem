@@ -159,19 +159,24 @@ VOICEMAIL_DIR=/var/spool/asterisk/voicemail
 RECORDINGS_DIR=/var/spool/asterisk/monitor
 FAX_DIR=/var/spool/asterisk/fax
 
-# Mail. Setting SMTP_HOST is what turns it on; the rest have working
-# defaults. 587 is STARTTLS, 465 is implicit TLS, and MAIL_FROM has to be an
-# address this account may send as or the provider will refuse the message and
-# name the From address rather than the setting.
+# Mail, through Amazon SES's API. The secret is never transmitted -- each
+# request is signed -- and it goes over 443 rather than 587, which a good many
+# hosting networks throttle. Ordinary IAM keys, scoped to ses:SendRawEmail and
+# nothing else. MAIL_FROM must be an address SES has verified, or it refuses
+# the message and names the From address rather than the setting.
+#
+# Any other provider: set SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASSWORD
+# instead. SES is chosen first when both are configured.
 #
 # Once the portal restarts, Settings -> Email delivery sends you a test and
 # prints what the mail server replied. Do that before you rely on it: nothing
-# else reports a wrong password, and the first symptom otherwise is a fax that
-# arrived overnight and was never emailed on.
-SMTP_HOST=smtp.example.com
-SMTP_PORT=587
-SMTP_USER=...
-SMTP_PASSWORD=...
+# else reports a wrong credential, and the first symptom otherwise is a fax
+# that arrived overnight and was never emailed on. A brand new SES account is
+# in the sandbox and can only send to addresses you have verified -- request
+# production access before real customers are meant to receive anything.
+SES_REGION=us-east-2
+AWS_ACCESS_KEY_ID=AKIA...
+AWS_SECRET_ACCESS_KEY=...
 MAIL_FROM=PhoneSystem <no-reply@example.com>
 ```
 

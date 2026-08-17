@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import nodemailer from 'nodemailer';
+import { signRequest } from '../lib/aws-sig.js';
 import { storageRoot } from './recording.js';
 
 /**
@@ -149,6 +150,13 @@ export function mailAdvice(message) {
       'production access before real customers are meant to receive anything.'
     );
   }
+  if (/signature|SignatureDoesNotMatch|InvalidClientTokenId|security token/i.test(text)) {
+    return (
+      'AWS refused the signature or the key. Check AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, that the ' +
+      'IAM user is allowed ses:SendRawEmail, and that SES_REGION is the region the identity was verified ' +
+      'in -- the right keys against the wrong region are refused the same way.'
+    );
+  }
   if (/535|authentication credentials invalid|not authorized/i.test(text)) {
     return (
       'The mail server rejected the credentials. For SES the username is an access key id, but the ' +
@@ -206,6 +214,113 @@ function smtpDriver() {
   };
 }
 
+/**
+ * Amazon SES over its own API, rather than over SMTP.
+ *
+ * Two things this buys, and both are the reason to prefer it:
+ *
+ * The secret never travels. SMTP sends a password on every connection and is
+ * only as safe as the TLS wrapped around it; a signed request carries a hash
+ * of the secret together with the exact bytes being sent and the minute they
+ * were sent, so there is nothing on the wire to capture and nothing to replay
+ * tomorrow.
+ *
+ * And it goes out over 443. Outbound 587 is throttled or blocked by a great
+ * many hosting networks -- including, quietly, on a lot of the places a
+ * switch like this ends up -- and a mail path that depends on an unusual port
+ * being open is one that works until somebody changes a firewall.
+ *
+ * Composition is still nodemailer's, exactly as it is for SMTP and for the
+ * file driver, and for the same reason: a driver with its own MIME writer is
+ * a driver that sends something other than what the others send. This builds
+ * the same bytes and posts them as a raw message.
+ */
+function sesDriver() {
+  const region = process.env.SES_REGION || process.env.AWS_REGION || '';
+  const accessKeyId = process.env.AWS_ACCESS_KEY_ID || '';
+  const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY || '';
+  const sessionToken = process.env.AWS_SESSION_TOKEN || '';
+  const host = `email.${region}.amazonaws.com`;
+
+  let compose;
+  return {
+    name: 'ses',
+    configured: Boolean(region && accessKeyId && secretAccessKey),
+    describe: `SES ${region || '(no region)'}`,
+    async send(message) {
+      if (!region) throw new MailError('SES_REGION is not set', { permanent: true });
+
+      compose ??= nodemailer.createTransport({ streamTransport: true, buffer: true });
+      const built = await compose.sendMail({ from: envelopeFrom(), ...message });
+
+      // Raw rather than SES's structured Content.Simple: the portal sends
+      // received faxes as attachments, which Simple cannot carry, and one
+      // code path for every message beats two that diverge the first time
+      // somebody adds a header.
+      const body = JSON.stringify({
+        Content: { Raw: { Data: built.message.toString('base64') } },
+        // Stated rather than left to be parsed back out of the headers. This
+        // is the envelope -- who the bounce goes to, and where it is actually
+        // delivered -- and it should not depend on SES and nodemailer
+        // agreeing about how to read a header.
+        Destination: { ToAddresses: [].concat(message.to ?? []) },
+      });
+
+      const headers = signRequest({
+        host,
+        path: '/v2/email/outbound-emails',
+        body,
+        region,
+        service: 'ses',
+        accessKeyId,
+        secretAccessKey,
+        sessionToken,
+      });
+
+      let res;
+      try {
+        res = await fetch(`https://${host}/v2/email/outbound-emails`, {
+          method: 'POST',
+          headers,
+          body,
+          signal: AbortSignal.timeout(20_000),
+        });
+      } catch (err) {
+        // Never reached SES. Always worth retrying -- DNS, a dropped
+        // connection and a timeout are all temporary, and none of them says
+        // anything about the message.
+        throw new MailError(`Could not reach ${host}: ${err.message}`);
+      }
+
+      const text = await res.text();
+      if (res.ok) {
+        let id = '';
+        try {
+          id = JSON.parse(text).MessageId ?? '';
+        } catch {
+          // A 200 with a body we cannot read is still a message SES accepted.
+        }
+        return { detail: id ? `accepted as ${id}` : 'accepted' };
+      }
+
+      // SES says what went wrong in the body; the status says whether trying
+      // again could ever help. 429 is a rate limit and 5xx is theirs, so both
+      // retry; every other 4xx is an answer about this message and repeating
+      // it just repeats the answer.
+      let detail = text.slice(0, 300);
+      try {
+        const parsed = JSON.parse(text);
+        detail = parsed.message ?? parsed.Message ?? parsed.__type ?? detail;
+      } catch {
+        // Not JSON. The raw body is more use than a message about parsing.
+      }
+      throw new MailError(`SES refused it (${res.status}): ${detail}`, {
+        permanent: res.status !== 429 && res.status < 500,
+      });
+    },
+  };
+}
+
 function fileDriver() {
   let transport;
   return {
@@ -243,8 +358,16 @@ const noneDriver = () => ({
  */
 export function mailer() {
   const explicit = (process.env.MAIL_DRIVER || '').toLowerCase();
+  if (explicit === 'ses') return sesDriver();
   if (explicit === 'smtp') return smtpDriver();
   if (explicit === 'file') return fileDriver();
   if (explicit === 'none') return noneDriver();
+
+  // SES before SMTP when both are configured. Somebody who has set up the
+  // API has chosen it, and leaving SMTP credentials in the file is the
+  // ordinary state of a deployment that has just moved -- picking the older
+  // one there would silently ignore the change.
+  const ses = sesDriver();
+  if (ses.configured) return ses;
   return process.env.SMTP_HOST ? smtpDriver() : noneDriver();
 }
