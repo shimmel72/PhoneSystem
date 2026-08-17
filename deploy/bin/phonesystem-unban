@@ -1,0 +1,123 @@
+#!/bin/sh
+#
+# Lift a fail2ban ban on behalf of the portal.
+#
+# Started by phonesystem-unban.path when the portal leaves a request in
+# /run/phonesystem/unban. Runs as root, because fail2ban's control socket is
+# root-owned and mode 0700 and nothing is going to change that.
+#
+# Why this exists at all, given deploy/sudoers.d/phonesystem-fail2ban already
+# grants the portal one pinned sudo command: a unit hardened with
+# NoNewPrivileges=true cannot use sudo. Not "is denied" -- cannot. The flag
+# tells the kernel to ignore the setuid bit for the process and everything it
+# spawns, so sudo refuses up front with "the 'no new privileges' flag is set"
+# and never reaches sudoers. The grant is fine; the mechanism is unavailable.
+#
+# Without this helper the deployment would have to choose between unbanning
+# from the portal and keeping NoNewPrivileges on the service that faces the
+# internet. This removes the choice. No setuid is involved anywhere: systemd
+# starts this as root because it is a system unit, and the portal's entire
+# influence is one file containing one address.
+#
+# What the portal can cause, exactly:
+#
+#   fail2ban-client set <jail> unbanip <address>
+#
+# and it does not choose <jail> -- this script asks fail2ban for the jail list
+# itself. The address is re-validated here, because being root means not
+# assuming the only writer is the one you had in mind.
+#
+# Install:
+#   sudo install -m 0755 -o root -g root \
+#     deploy/bin/phonesystem-unban /usr/local/sbin/phonesystem-unban
+#
+# See deploy/systemd/README.md for the units and the portal-side change.
+
+set -eu
+
+DIR="${UNBAN_SPOOL:-/run/phonesystem/unban}"
+CLIENT="${FAIL2BAN_CLIENT:-fail2ban-client}"
+
+[ -d "$DIR" ] || exit 0
+
+# A result nobody collected. The portal deletes its own the moment it reads it,
+# so anything still here is from a request that timed out or a portal that
+# restarted mid-unban, and it is only litter after that.
+find "$DIR" -maxdepth 1 -name '*.res' -mmin +5 -delete 2>/dev/null || true
+
+# Emit a JSON string with the characters that could break the document removed
+# rather than escaped. This only ever carries a fail2ban error message, and a
+# message that loses a quote is a far smaller problem than a result file the
+# portal cannot parse.
+json_string() {
+  printf '%s' "$1" | tr -cd '[:print:]' | tr -d '"\\' | cut -c1-200
+}
+
+reply() {
+  # $1 result file, $2 lifted array body, $3 failed array body, $4 reason (JSON)
+  printf '{"lifted":[%s],"failed":[%s],"reason":%s}\n' "$2" "$3" "$4" > "$1.tmp"
+  mv -f "$1.tmp" "$1"
+}
+
+# The path unit will not re-trigger for files that appear while this is already
+# running, so a request landing in that window would sit until the next one
+# arrived to wake us. Sweeping again until the directory is clear closes it.
+# Bounded, so a directory being filled faster than it drains still ends.
+rounds=0
+while [ "$rounds" -lt 10 ]; do
+  rounds=$((rounds + 1))
+  found=0
+
+  for req in "$DIR"/*.req; do
+    [ -e "$req" ] || continue
+    found=1
+    base="${req%.req}"
+
+    # First line only, length-capped, before anything looks at it.
+    ip=$(head -c 64 "$req" 2>/dev/null | head -n 1 | tr -d '\r\n' || true)
+    rm -f "$req"
+
+    case "$ip" in
+      '' | *[!0-9A-Fa-f.:]*)
+        reply "$base.res" '' '' '"that does not look like an IP address"'
+        continue
+        ;;
+    esac
+
+    jails=$("$CLIENT" status 2>/dev/null | sed -n 's/.*Jail list:[[:space:]]*//p' | tr ',' ' ' || true)
+    if [ -z "$jails" ]; then
+      reply "$base.res" '' '' '"fail2ban is not running, or has no jails"'
+      continue
+    fi
+
+    lifted=''
+    failed=''
+    for jail in $jails; do
+      # Same shape fail2ban itself uses. Anything else did not come from
+      # fail2ban and is not worth passing back to it.
+      case "$jail" in
+        '' | *[!A-Za-z0-9_.-]*) continue ;;
+      esac
+
+      if out=$("$CLIENT" set "$jail" unbanip "$ip" 2>&1); then
+        # Several builds report "is not banned" and still exit 0, so the
+        # output decides, not the status.
+        case "$out" in
+          *"not banned"*) : ;;
+          *) lifted="$lifted\"$jail\"," ;;
+        esac
+      else
+        case "$out" in
+          *"not banned"*) : ;;
+          *) failed="$failed{\"jail\":\"$jail\",\"error\":\"$(json_string "$out")\"}," ;;
+        esac
+      fi
+    done
+
+    reply "$base.res" "${lifted%,}" "${failed%,}" 'null'
+  done
+
+  [ "$found" -eq 1 ] || break
+done
+
+exit 0

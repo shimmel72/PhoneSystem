@@ -365,7 +365,20 @@ router.post(
   '/security/unban',
   requireRole('super_admin'),
   wrap(async (req, res) => {
-    const { ip } = parse(z.object({ ip: z.string().min(3).max(45) }), req.body);
+    // Shaped here as well as in the service, so a typo comes back as a 422
+    // naming the field rather than as a 500. The service checks it again --
+    // it is what hands the address to a root helper, and it does not get to
+    // assume this route is the only caller.
+    const { ip } = parse(
+      z.object({
+        ip: z
+          .string()
+          .min(3)
+          .max(45)
+          .regex(/^[0-9a-fA-F.:]+$/, 'That does not look like an IP address'),
+      }),
+      req.body,
+    );
     const result = await unban(ip);
 
     audit(req, {
@@ -378,13 +391,24 @@ router.post(
     // A request that changed nothing must not read as success. The address was
     // not banned, or fail2ban could not be reached -- either way saying
     // "unbanned" would be a screen claiming an effect it did not have.
+    //
+    // 404 is reserved for the one case that is genuinely about the address:
+    // every jail was asked and none of them had it. Anything else is the
+    // platform failing to carry out an instruction, which is a 503 -- and the
+    // difference matters, because one means "nothing to do" and the other
+    // means the address is still banned and somebody is still locked out.
     if (!result.lifted.length) {
-      throw new HttpError(
-        result.reason ? 503 : 404,
-        result.failed.length
-          ? `fail2ban refused: ${result.failed[0].error}`
-          : (result.reason ?? `${ip} is not banned in any running jail`),
-      );
+      if (result.failed.length) {
+        throw new HttpError(503, `fail2ban refused: ${result.failed[0].error}`);
+      }
+      if (result.reason) {
+        // The service says how to fix a missing unban mechanism. That belongs
+        // on the screen: the operator is standing in front of the button that
+        // did not work, and the answer is a one-line install they will
+        // otherwise go looking for in the logs.
+        throw new HttpError(503, [result.reason, result.fix].filter(Boolean).join(' '));
+      }
+      throw new HttpError(404, `${ip} is not banned in any running jail`);
     }
     res.json({ data: result });
   }),

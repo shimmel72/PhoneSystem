@@ -1,0 +1,26 @@
+# Notice when the portal asks for a ban to be lifted.
+#
+# The portal drops a file in /run/phonesystem/unban and this starts the service
+# below to act on it. A path unit rather than a timer because the operator is
+# sitting in front of the portal waiting for an answer -- a poll interval short
+# enough not to feel broken is short enough to be a busy loop.
+#
+# Install:
+#   sudo cp deploy/systemd/phonesystem-unban.{path,service} /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now phonesystem-unban.path
+
+[Unit]
+Description=Watch for ban-lift requests from the PhoneSystem portal
+Documentation=file:///opt/phonesystem/app/deploy/systemd/README.md
+
+[Path]
+# The directory lives on tmpfs and is created by the portal at start, so it is
+# routinely absent -- systemd watches the nearest existing parent and picks it
+# up when it appears, which is why this does not need the portal to be running
+# first, or an ordering dependency between the two units.
+DirectoryNotEmpty=/run/phonesystem/unban
+Unit=phonesystem-unban.service
+
+[Install]
+WantedBy=multi-user.target

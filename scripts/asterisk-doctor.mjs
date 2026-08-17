@@ -391,6 +391,59 @@ if (sorcery.text) {
 }
 
 {
+  // Whether the portal can lift a ban, which is a different question from
+  // whether fail2ban is banning.
+  //
+  // It has three ways to reach fail2ban-client and needs exactly one of them.
+  // The trap is the middle one: the shipped sudoers grant is correct and
+  // installs cleanly, and then does nothing at all, because the portal's unit
+  // sets NoNewPrivileges=true and sudo is setuid. That failure is invisible
+  // from both ends -- visudo is happy, the grant is right, and the button
+  // returns an error about a flag nobody set deliberately.
+  const helper = '/usr/local/sbin/phonesystem-unban';
+  const deployDir = path.join(import.meta.dirname, '..', 'deploy');
+  const pathUnit = hasSystemctl() ? systemctl('is-active', 'phonesystem-unban.path') : '';
+  const nnp = hasSystemctl() ? systemctl('show', 'phonesystem', '-p', 'NoNewPrivileges') : '';
+  const blocked = /=yes/i.test(nnp);
+  const runtimeDir = hasSystemctl() ? systemctl('show', 'phonesystem', '-p', 'RuntimeDirectory') : '';
+
+  const INSTALL_HELPER =
+    `sudo install -m 0755 -o root -g root ${path.join(deployDir, 'bin', 'phonesystem-unban')} ${helper} && ` +
+    `sudo cp ${path.join(deployDir, 'systemd')}/phonesystem-unban.{path,service} /etc/systemd/system/ && ` +
+    'sudo systemctl daemon-reload && sudo systemctl enable --now phonesystem-unban.path';
+
+  if (pathUnit === 'active') {
+    if (!fs.existsSync(helper)) {
+      bad('Unbanning', `phonesystem-unban.path is running but ${helper} is not installed, so every ` +
+        'unban will time out',
+        `sudo install -m 0755 -o root -g root ${path.join(deployDir, 'bin', 'phonesystem-unban')} ${helper}`);
+    } else if (runtimeDir && !/=.*phonesystem/.test(runtimeDir)) {
+      // ProtectSystem=strict makes /run read-only along with everything else,
+      // so without RuntimeDirectory the portal cannot write the request and
+      // the helper never hears about it.
+      bad('Unbanning', 'the helper is installed, but the portal has no writable spool directory ' +
+        '(ProtectSystem=strict leaves /run read-only)',
+        'Add RuntimeDirectory=phonesystem to /etc/systemd/system/phonesystem.service, then: ' +
+          'sudo systemctl daemon-reload && sudo systemctl restart phonesystem');
+    } else {
+      ok('Unbanning', 'the root helper is installed and watching for requests');
+    }
+  } else if (blocked) {
+    bad('Unbanning', 'the portal cannot lift a ban: its unit sets NoNewPrivileges=true, which makes ' +
+      'sudo impossible regardless of the sudoers grant, and the unban helper is not installed',
+      INSTALL_HELPER);
+  } else {
+    // No helper, but sudo is at least possible here. Whether the grant is
+    // present is not something this can see without being the portal user,
+    // so this says what to install rather than claiming it is broken.
+    warn('Unbanning', 'no unban helper installed -- the Security page can only lift a ban if the ' +
+      'sudoers grant is in place',
+      `${INSTALL_HELPER}   # or: sudo install -m 0440 -o root -g root ` +
+        `${path.join(deployDir, 'sudoers.d', 'phonesystem-fail2ban')} /etc/sudoers.d/phonesystem-fail2ban`);
+  }
+}
+
+{
   // Security events are their own log level and Asterisk routes none of
   // them anywhere unless logger.conf says to. A stock logger.conf does not,
   // and the effect is quiet in both directions: nothing explains a refused

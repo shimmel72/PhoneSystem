@@ -229,6 +229,14 @@ ProtectHome=true
 ReadWritePaths=/opt/phonesystem/data
 ReadOnlyPaths=/var/spool/asterisk
 
+# Where the portal leaves unban requests for the root helper (§7.9). systemd
+# creates this owned by the service account and exempts it from
+# ProtectSystem=strict, which would otherwise make /run read-only along with
+# everything else. Removed again when the portal stops, which is right for a
+# request nobody is waiting on any more.
+RuntimeDirectory=phonesystem
+RuntimeDirectoryMode=0755
+
 [Install]
 WantedBy=multi-user.target
 ```
@@ -731,14 +739,59 @@ the hundreds. The regexes were written against real log lines from a public
 switch rather than from the documentation, but your Asterisk version and
 `logger.conf` decide the exact format, so verify rather than assume.
 
-### 4. Check it
+### 4. Let the portal lift a ban
+
+The Security page lists what is banned and offers to unban it. Reading needs
+no privilege — the portal opens fail2ban's SQLite file directly — but
+unbanning goes through `fail2ban-client`, whose control socket is root-owned
+and mode 0700.
+
+The obvious bridge is sudo, and there is a pinned grant for it in
+`deploy/sudoers.d/phonesystem-fail2ban`. It will not work with the unit in §4,
+and the reason is worth knowing before you spend an afternoon on it:
+
+```
+sudo: The "no new privileges" flag is set, which prevents sudo from running as root.
+```
+
+`NoNewPrivileges=true` tells the kernel to ignore the setuid bit for the
+service and everything it spawns. `sudo` is setuid, so it refuses before it
+ever opens sudoers. The grant is correct; the mechanism is unavailable. You
+can drop the flag — but it is there because this service faces the internet,
+and unbanning is a convenience.
+
+So instead, a small root helper that needs no setuid at all:
+
+```bash
+sudo install -m 0755 -o root -g root \
+  deploy/bin/phonesystem-unban /usr/local/sbin/phonesystem-unban
+sudo cp deploy/systemd/phonesystem-unban.{path,service} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now phonesystem-unban.path
+```
+
+Enable the `.path`, not the `.service`. The portal writes an address into
+`/run/phonesystem/unban`, the path unit starts the service as root, and it
+writes the result back. The portal does not choose which jail — the helper
+asks fail2ban and tries all of them, because somebody locked out does not know
+which one caught them. It cannot ban, stop a jail, reload, or run anything
+else.
+
+This needs the `RuntimeDirectory=phonesystem` line from §4; without it
+`ProtectSystem=strict` leaves `/run` read-only and the portal has nowhere to
+put the request. `deploy/systemd/README.md` has the full reasoning and a test
+you can run by hand.
+
+### 5. Check it
 
 ```bash
 sudo node scripts/asterisk-doctor.mjs
 ```
 
-It reports whether fail2ban is running with an Asterisk jail and whether any
-handset is still on an unencrypted transport.
+It reports whether fail2ban is running with an Asterisk jail, whether the jail
+is reading the file Asterisk actually writes security events to, whether the
+unban helper is installed, and whether any handset is still on an unencrypted
+transport.
 
 ---
 

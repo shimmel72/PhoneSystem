@@ -1,6 +1,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import Database from 'better-sqlite3';
 
 const run = promisify(execFile);
@@ -29,6 +32,18 @@ const CLIENT_TIMEOUT = 4000;
 // come from fail2ban, and passing it on is not worth the thought.
 const JAIL_NAME = /^[\w.\-]{1,64}$/;
 
+// Where the portal leaves unban requests for the root helper. Under /run so
+// it is tmpfs -- an address waiting to be unbanned is not something to keep
+// across a reboot, and a reboot clears fail2ban's in-memory bans anyway.
+// Overridable so the tests do not need /run, and so an install that puts the
+// portal somewhere unusual is not stuck with the default.
+const SPOOL_DIR = process.env.UNBAN_SPOOL || '/run/phonesystem/unban';
+// Generous: the helper has to be started by systemd before it can do anything,
+// and a cold oneshot start is not instant. This only ever delays the error
+// path -- a working helper answers in well under a second.
+const HELPER_TIMEOUT = Number(process.env.UNBAN_TIMEOUT_MS) || 8000;
+const HELPER_POLL = 150;
+
 const DB_CANDIDATES = [
   process.env.FAIL2BAN_DB,
   '/var/lib/fail2ban/fail2ban.sqlite3',
@@ -56,17 +71,50 @@ export async function fail2banStatus() {
   };
 }
 
+/**
+ * Find a way to run fail2ban-client, if there is one.
+ *
+ * Two, tried in order, because which one works is a property of the host and
+ * not something the portal can know:
+ *
+ *   fail2ban-client        -- the portal is root, or somebody has given the
+ *                             service account access to the control socket.
+ *   sudo -n fail2ban-client -- the sudoers grant in deploy/sudoers.d is
+ *                             installed *and* the unit permits sudo at all.
+ *
+ * That last condition is not a given, and it is the one that bites: a unit
+ * hardened with `NoNewPrivileges=true` cannot run any setuid binary, so sudo
+ * refuses before it ever looks at sudoers -- "sudo: The 'no new privileges'
+ * flag is set". Nothing about the grant is wrong in that case and editing it
+ * will not help, which is exactly why the third mechanism (the helper, below)
+ * exists.
+ *
+ * Returns the winning invoker along with the output it already fetched, so
+ * probing costs nothing over just asking.
+ */
+async function probeClient() {
+  const attempts = [
+    (args) => run('fail2ban-client', args, { timeout: CLIENT_TIMEOUT }),
+    (args) => run('sudo', ['-n', 'fail2ban-client', ...args], { timeout: CLIENT_TIMEOUT }),
+  ];
+  for (const invoke of attempts) {
+    try {
+      const { stdout } = await invoke(['status']);
+      return { invoke, stdout };
+    } catch {
+      // Try the next one. Anything worth telling the operator is said by
+      // whichever caller runs out of mechanisms.
+    }
+  }
+  return null;
+}
+
 /** fail2ban-client, when the portal can actually run it. */
 async function fromClient() {
-  let list;
-  try {
-    const { stdout } = await run('fail2ban-client', ['status'], { timeout: CLIENT_TIMEOUT });
-    list = stdout;
-  } catch {
-    return null;
-  }
+  const probe = await probeClient();
+  if (!probe) return null;
 
-  const names = (/Jail list:\s*(.*)$/m.exec(list)?.[1] ?? '')
+  const names = (/Jail list:\s*(.*)$/m.exec(probe.stdout)?.[1] ?? '')
     .split(/[,\s]+/)
     .map((n) => n.trim())
     .filter((n) => JAIL_NAME.test(n));
@@ -76,7 +124,7 @@ async function fromClient() {
   for (const name of names) {
     let detail = '';
     try {
-      const { stdout } = await run('fail2ban-client', ['status', name], { timeout: CLIENT_TIMEOUT });
+      const { stdout } = await probe.invoke(['status', name]);
       detail = stdout;
     } catch {
       jails.push({ name, enabled: true, currently_banned: null, total_banned: null, files: [] });
@@ -197,46 +245,152 @@ function fromDatabase() {
  *
  * Reading fail2ban's state can be done from its SQLite file with no privilege.
  * Changing it cannot: unbanning goes through fail2ban-client, and the control
- * socket is root-owned and mode 0700. The portal runs as `phonesystem`, so
- * this needs one narrow grant -- see deploy/sudoers.d/phonesystem-fail2ban,
- * which permits exactly this command and nothing else.
+ * socket is root-owned and mode 0700. So something has to bridge that gap, and
+ * there are three ways to do it -- tried in order, because a deployment will
+ * have exactly one of them and the portal cannot tell which from the inside.
+ *
+ *   1. Run the client directly. Works if the portal is root or has been given
+ *      access to the socket. Costs nothing to try.
+ *   2. sudo, with the pinned grant in deploy/sudoers.d/phonesystem-fail2ban.
+ *   3. The root helper in deploy/systemd/phonesystem-unban.*, asked through a
+ *      spool directory.
+ *
+ * Three looks like one too many until you hit the reason it is there: a
+ * properly hardened unit sets `NoNewPrivileges=true`, and that flag makes sudo
+ * impossible -- not denied, impossible, since the kernel will not honour the
+ * setuid bit. The choice would otherwise be "unbanning works" or "the unit
+ * stays hardened", and the helper is what makes that not a choice: it needs no
+ * setuid at all, because the privileged side is a separate systemd unit that
+ * was already root and the portal only ever hands it an address.
  *
  * Every jail is tried, not just the SIP one. Somebody locked out is locked out
  * by whichever jail caught them, they do not know which, and asking them to
  * find out before they can be let back in is asking the wrong person.
- *
- * `sudo -n` so a missing grant fails immediately with a message naming the
- * fix, rather than blocking on a password prompt nobody will ever see and
- * timing out as though fail2ban were broken.
  */
 export async function unban(ip) {
-  // Validated before it is ever an argument. execFile does not use a shell, so
-  // this is not injection defence -- it is making sure a typo cannot quietly
-  // unban something other than what the operator meant.
+  // Validated before it is ever an argument, or ever written to the spool.
+  // execFile does not use a shell so this is not injection defence -- it is
+  // making sure a typo cannot quietly unban something other than what the
+  // operator meant, and that the helper is never handed a line it has to
+  // reason about. The helper validates it again anyway; it is root, and it
+  // does not get to assume the portal is the only thing that can write there.
   if (!/^[0-9a-fA-F.:]{3,45}$/.test(String(ip ?? ''))) {
     throw new Error('That does not look like an IP address');
   }
 
-  const state = await fail2banStatus();
-  if (!state.jails.length) {
-    return { lifted: [], failed: [], reason: state.reason ?? 'no jails are running' };
-  }
+  const probe = await probeClient();
+  if (probe) return unbanWithClient(probe, String(ip));
+
+  const viaHelper = await unbanViaHelper(String(ip));
+  if (viaHelper) return viaHelper;
+
+  return {
+    lifted: [],
+    failed: [],
+    reason:
+      'fail2ban could not be reached to lift the ban: the portal cannot run fail2ban-client ' +
+      'directly, sudo did not work, and the unban helper did not answer. If the sudoers grant ' +
+      'is installed, check `systemctl show phonesystem -p NoNewPrivileges` -- that flag makes ' +
+      'sudo impossible no matter what sudoers says.',
+    fix:
+      'Install the helper: deploy/systemd/phonesystem-unban.{path,service} and ' +
+      'deploy/bin/phonesystem-unban. See deploy/systemd/README.md.',
+  };
+}
+
+/** Unbanning when the portal can talk to fail2ban itself. */
+async function unbanWithClient(probe, ip) {
+  const names = (/Jail list:\s*(.*)$/m.exec(probe.stdout)?.[1] ?? '')
+    .split(/[,\s]+/)
+    .map((n) => n.trim())
+    .filter((n) => JAIL_NAME.test(n));
+
+  if (!names.length) return { lifted: [], failed: [], reason: 'no jails are running' };
 
   const lifted = [];
   const failed = [];
-  for (const jail of state.jails) {
+  for (const name of names) {
     try {
-      await run('sudo', ['-n', 'fail2ban-client', 'set', jail.name, 'unbanip', String(ip)], {
-        timeout: CLIENT_TIMEOUT,
-      });
-      lifted.push(jail.name);
+      const { stdout } = await probe.invoke(['set', name, 'unbanip', ip]);
+      // Some builds report "is not banned" and still exit 0, so the output is
+      // checked either way rather than trusting the status code alone.
+      if (/not banned/i.test(stdout ?? '')) continue;
+      lifted.push(name);
     } catch (err) {
       // "not banned in this jail" is the ordinary case when several jails are
       // running and only one caught them. It is not a failure worth showing.
       const text = `${err.stdout ?? ''}${err.stderr ?? ''}${err.message ?? ''}`;
-      if (/not banned|is not banned/i.test(text)) continue;
-      failed.push({ jail: jail.name, error: text.slice(0, 200).trim() });
+      if (/not banned/i.test(text)) continue;
+      failed.push({ jail: name, error: text.slice(0, 200).trim() });
     }
   }
   return { lifted, failed, reason: null };
+}
+
+/**
+ * Ask the root helper to do it.
+ *
+ * The whole protocol is one file in, one file out. The portal writes the
+ * address, a systemd path unit notices the directory is no longer empty and
+ * starts a oneshot service as root, and that service writes the result back.
+ *
+ * Deliberately not a socket or an HTTP call: a directory the portal may write
+ * to and a unit file are both things an operator can read, audit and delete,
+ * and there is no daemon to leave running. What the portal can cause is one
+ * command with one argument it does not choose the shape of -- the helper
+ * picks the jails itself, so even a fully compromised portal cannot name one.
+ *
+ * Both files are written to a temporary name and renamed into place, so
+ * neither side can ever read the other's half-written message.
+ *
+ * Returns null -- not a failure -- when the helper is not installed, so the
+ * caller can say something true about all three mechanisms instead of blaming
+ * the last one tried.
+ */
+async function unbanViaHelper(ip) {
+  const token = crypto.randomBytes(9).toString('hex');
+  const req = path.join(SPOOL_DIR, `${token}.req`);
+  const res = path.join(SPOOL_DIR, `${token}.res`);
+
+  try {
+    fs.mkdirSync(SPOOL_DIR, { recursive: true });
+    fs.writeFileSync(`${req}.tmp`, `${ip}\n`, { mode: 0o600 });
+    fs.renameSync(`${req}.tmp`, req);
+  } catch {
+    // No spool directory and no way to make one: the helper is not installed,
+    // or this unit cannot write to /run. Either way there is nothing to ask.
+    return null;
+  }
+
+  const deadline = Date.now() + HELPER_TIMEOUT;
+  while (Date.now() < deadline) {
+    let body;
+    try {
+      body = fs.readFileSync(res, 'utf8');
+    } catch {
+      await sleep(HELPER_POLL);
+      continue;
+    }
+    try {
+      fs.unlinkSync(res);
+    } catch {
+      // The helper sweeps stale results itself; a failed delete is not worth
+      // failing the unban over.
+    }
+    try {
+      const parsed = JSON.parse(body);
+      return { lifted: parsed.lifted ?? [], failed: parsed.failed ?? [], reason: parsed.reason ?? null };
+    } catch {
+      return { lifted: [], failed: [], reason: 'the unban helper returned something unreadable' };
+    }
+  }
+
+  // Nobody came. Take the request back rather than leaving it for a helper
+  // that starts an hour later and lifts a ban nobody is expecting any more.
+  try {
+    fs.unlinkSync(req);
+  } catch {
+    // Already consumed -- the helper is simply slower than the deadline.
+  }
+  return null;
 }

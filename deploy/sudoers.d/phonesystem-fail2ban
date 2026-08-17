@@ -10,6 +10,21 @@
 # disable the jail protecting the switch, which is a strictly worse thing to
 # hand an application than the ability to unban one address.
 #
+# BEFORE YOU INSTALL THIS: check whether the portal's unit can use sudo at all.
+#
+#   systemctl show phonesystem -p NoNewPrivileges
+#
+# If that says `yes`, this file will do nothing and the portal will report
+#
+#   sudo: The "no new privileges" flag is set, which prevents sudo from
+#   running as root.
+#
+# NoNewPrivileges tells the kernel to ignore the setuid bit for the service
+# and everything it spawns. sudo is setuid, so it refuses before it ever reads
+# sudoers -- no edit here can fix that. Install deploy/systemd/phonesystem-
+# unban.{path,service} instead, which needs no setuid, and leave the flag on.
+# The portal tries sudo and the helper both, so either one is enough.
+#
 # Install:
 #   sudo install -m 0440 -o root -g root \
 #     deploy/sudoers.d/phonesystem-fail2ban /etc/sudoers.d/phonesystem-fail2ban

@@ -1,0 +1,42 @@
+# Lift a fail2ban ban that the portal asked for.
+#
+# Triggered by phonesystem-unban.path. Not enabled directly -- there is nothing
+# to run on boot, and enabling this instead of the .path is the mistake to
+# avoid (it would run once, find an empty directory and exit).
+
+[Unit]
+Description=Lift a fail2ban ban requested by the PhoneSystem portal
+Documentation=file:///opt/phonesystem/app/deploy/systemd/README.md
+# Nothing to do if fail2ban is not there. Not Requires=: this exiting quietly
+# is better than systemd trying to start fail2ban because somebody clicked
+# Unban on a host that does not run it.
+After=fail2ban.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/phonesystem-unban
+
+# Root, because fail2ban's control socket is root-owned and mode 0700. That is
+# the entire reason this unit exists, so the hardening below matters: it is a
+# root process reading a file the portal wrote.
+#
+# NoNewPrivileges here as well -- it is already root and has no use for setuid,
+# so the flag costs nothing and closes the same door for anything it spawns.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+# `full` rather than `strict`: /usr, /boot and /etc read-only, /run left
+# writable. Strict would need both the spool and fail2ban's socket directory
+# listed back in, and connecting to a unix socket needs write access to it --
+# a fiddly list to get wrong in a way that only shows up the day somebody is
+# locked out.
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=true
+MemoryDenyWriteExecute=true
+# It talks to a socket and writes a small file. Anything slower than this is
+# wedged, and the portal has given up waiting long before.
+TimeoutStartSec=30

@@ -1,0 +1,124 @@
+# Unbanning from the portal
+
+The Security page has an Unban button. Reading fail2ban's state needs no
+privilege — the portal reads its SQLite file directly — but changing it goes
+through `fail2ban-client`, and the control socket is root-owned and mode 0700.
+Something has to bridge that gap.
+
+There are three ways, and the portal tries them in this order:
+
+| | Mechanism | Works when |
+|---|---|---|
+| 1 | `fail2ban-client` directly | the portal is root, or has socket access |
+| 2 | `sudo -n fail2ban-client` | the sudoers grant is installed **and** the unit permits sudo |
+| 3 | this helper | always |
+
+## Why the sudo route is not enough
+
+A portal unit hardened the way the deploy guide hardens it sets:
+
+```ini
+NoNewPrivileges=true
+```
+
+which tells the kernel to ignore the setuid bit for that process and everything
+it spawns. `sudo` is setuid. So it refuses before it ever opens sudoers:
+
+```
+sudo: The "no new privileges" flag is set, which prevents sudo from running as root.
+```
+
+Nothing is wrong with the grant, and editing it will not help. The choice on
+offer is normally "unbanning works" or "the unit facing the internet stays
+hardened" — and that is a bad choice to have to make, because unbanning is a
+convenience and `NoNewPrivileges` is not.
+
+This helper removes the choice. No setuid is involved: systemd starts a
+separate unit that was already root, and the portal's entire influence over it
+is one file containing one address.
+
+## What the portal can actually cause
+
+```
+fail2ban-client set <jail> unbanip <address>
+```
+
+It does not choose `<jail>` — the helper asks fail2ban for the jail list
+itself, and tries all of them, because somebody locked out does not know which
+jail caught them. The address is validated by the portal before it is written
+and again by the helper before it is used; being root means not assuming the
+only writer is the one you had in mind.
+
+It cannot ban, stop a jail, reload a jail, or reach any other binary.
+
+## Install
+
+```bash
+sudo install -m 0755 -o root -g root \
+  /opt/phonesystem/app/deploy/bin/phonesystem-unban /usr/local/sbin/phonesystem-unban
+
+sudo cp /opt/phonesystem/app/deploy/systemd/phonesystem-unban.path \
+        /opt/phonesystem/app/deploy/systemd/phonesystem-unban.service \
+        /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now phonesystem-unban.path
+```
+
+Enable the `.path`, not the `.service`. Enabling the service instead would run
+it once at boot, find an empty directory and exit — and the button would go on
+timing out with no clue why.
+
+The portal needs a writable spool directory. Its unit is hardened with
+`ProtectSystem=strict`, which makes `/run` read-only along with everything
+else, so add to `/etc/systemd/system/phonesystem.service`:
+
+```ini
+RuntimeDirectory=phonesystem
+RuntimeDirectoryMode=0755
+```
+
+`RuntimeDirectory=` creates `/run/phonesystem` owned by the service account,
+exempts it from `ProtectSystem=`, and removes it when the portal stops — which
+is what you want for requests that are meaningless once nobody is waiting on
+them. Then:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart phonesystem
+```
+
+## Check it
+
+```bash
+# Should print a result file's contents within a second or so.
+sudo -u phonesystem sh -c 'echo 203.0.113.9 > /run/phonesystem/unban/test.req.tmp \
+  && mv /run/phonesystem/unban/test.req.tmp /run/phonesystem/unban/test.req'
+sleep 2
+cat /run/phonesystem/unban/test.res
+```
+
+`{"lifted":[],"failed":[],"reason":null}` is the right answer for an address
+that was never banned: every jail was asked and none of them had it. A
+`reason` means fail2ban could not be consulted at all, and the portal reports
+that as a 503 rather than as success — a screen that says "unbanned" when
+nothing happened is worse than one that says it could not.
+
+If nothing appears, `journalctl -u phonesystem-unban -n 20`.
+
+## If you would rather not install this
+
+The sudo route still works. Drop `NoNewPrivileges` for the portal:
+
+```bash
+sudo systemctl edit phonesystem
+```
+
+```ini
+[Service]
+NoNewPrivileges=false
+```
+
+and install `deploy/sudoers.d/phonesystem-fail2ban`. That is fewer moving
+parts, at the cost of letting the internet-facing service use setuid binaries.
+It is a reasonable trade for a lab and a poor one for a switch on a public
+address; the helper exists so you do not have to make it.

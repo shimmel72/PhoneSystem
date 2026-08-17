@@ -19,6 +19,12 @@ server/.env.*
 bin/
 obj/
 *.user
+# ...but deploy/bin holds shipped scripts, not build output. `bin/` above
+# matches a directory of that name anywhere, which quietly swallowed the
+# unban helper -- committed, pushed and absent, with the install instructions
+# pointing at a file that was not there.
+!deploy/bin/
+!deploy/bin/**
 
 # Python bytecode (scripts/doctor.py)
 __pycache__/
