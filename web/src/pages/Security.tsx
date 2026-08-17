@@ -1,9 +1,10 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { relative } from '../lib/format';
 import { post, useAction } from '../lib/hooks';
 import {
-  Badge, Button, Card, CardHeader, Column, DataTable, LoadingBlock, PageHeader, StatusDot,
+  Badge, Button, Card, CardHeader, Column, DataTable, Input, LoadingBlock, PageHeader, StatusDot,
 } from '../components/ui';
 import { StatTile } from '../components/charts';
 
@@ -47,6 +48,11 @@ type Status = {
  * apart is that a switch on a public address is never quiet.
  */
 export function Security() {
+  // Held here rather than in the URL: this list changes under you every
+  // fifteen seconds, so a shared link to a filtered view would show somebody
+  // else a different set of rows and mean nothing.
+  const [search, setSearch] = useState('');
+
   const { data, isLoading } = useQuery({
     queryKey: ['security-bans'],
     queryFn: () => api<Status>('/system/security/bans'),
@@ -57,6 +63,20 @@ export function Security() {
   const jails = data?.jails ?? [];
   const bans = data?.bans ?? [];
   const active = jails.filter((j) => j.enabled);
+
+  /**
+   * Which rows to show.
+   *
+   * Substring rather than prefix, on the address and the jail both. The two
+   * questions asked of this table are "is this address banned" and "what has
+   * this jail caught", and a substring answers a third that matters as much:
+   * typing 203.0.113 finds the whole /24, which is how a scan looks when it
+   * comes from one network rather than one host.
+   */
+  const query = search.trim().toLowerCase();
+  const shown = query
+    ? bans.filter((b) => b.ip.toLowerCase().includes(query) || b.jail.toLowerCase().includes(query))
+    : bans;
   const banned = jails.reduce((sum, j) => sum + (j.currently_banned ?? 0), 0);
 
   const jailColumns: Column<Jail>[] = [
@@ -247,14 +267,45 @@ export function Security() {
           <Card>
             <CardHeader
               title="Blocked now"
-              subtitle={`${bans.length} address${bans.length === 1 ? '' : 'es'} currently refused at the firewall`}
+              // The count follows the filter. Leaving the total under a
+              // filtered table states a number that is not what is on screen,
+              // and on this page that number is the answer to "how bad is it".
+              subtitle={
+                query
+                  ? `${shown.length} of ${bans.length} shown`
+                  : `${bans.length} address${bans.length === 1 ? '' : 'es'} currently refused at the firewall`
+              }
+              // Boxed at a fixed width rather than sized by a class on the
+              // input itself: Input carries w-full, and which of w-full and
+              // w-56 wins is decided by the order the two land in the
+              // generated stylesheet, not by the order they are written here.
+              // w-full won, the field filled the header, and the title beside
+              // it truncated to "Blocked ...".
+              action={
+                <div className="w-56 shrink-0">
+                  <Input
+                    placeholder="Search address or jail"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                </div>
+              }
             />
             <DataTable
               columns={banColumns}
-              rows={bans}
+              rows={shown}
               rowKey={(b) => `${b.jail}:${b.ip}`}
               paginate="bans"
-              empty="Nothing is blocked at the moment"
+              // Two different facts, and saying the wrong one here is worse
+              // than on most screens: an operator who searches for an address
+              // and reads "nothing is blocked" concludes the switch is not
+              // being attacked, when all they have found is that this
+              // particular address is not among the ones that are.
+              empty={
+                query
+                  ? `No banned address or jail matches "${search.trim()}"`
+                  : 'Nothing is blocked at the moment'
+              }
             />
           </Card>
         </>
