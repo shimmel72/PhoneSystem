@@ -7,6 +7,11 @@ Read [asterisk-integration.md](asterisk-integration.md) first if you want to
 know *why* any of the Asterisk half is shaped the way it is — this document is
 the how, on this distribution.
 
+If your ISP blocks inbound 80 and 443, read
+[cloudflare-tunnel.md](cloudflare-tunnel.md) instead of §5: the portal is
+reached through a tunnel and the switch still takes SIP directly, which
+changes the nginx and DNS steps and nothing else.
+
 > **On the name.** "CentOS 10" is CentOS Stream 10. There is no CentOS Linux
 > 10; the rebuilds are AlmaLinux 10 and Rocky 10. Everything here applies to
 > all three and to RHEL 10 — only the repository you enable for extra packages

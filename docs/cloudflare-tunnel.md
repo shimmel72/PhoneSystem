@@ -1,0 +1,233 @@
+# Running the portal behind a Cloudflare Tunnel
+
+For a host whose ISP blocks inbound 80 and 443.
+
+Read the first section before doing anything else — it decides whether most of
+the rest applies to you at all.
+
+---
+
+## 0. Inbound and outbound are different problems
+
+A Cloudflare Tunnel solves exactly one of them.
+
+`cloudflared` makes an **outbound** connection from your host to Cloudflare and
+holds it open. Requests arriving at Cloudflare for your hostname are then sent
+back down that connection. So the internet can reach a service on your machine
+without any inbound port being open.
+
+That is the *only* thing it does. It cannot make an outbound connection from
+your host work, because outbound connections do not go through it.
+
+| What | Direction | Needs the tunnel? |
+|---|---|---|
+| Somebody opening the portal | inbound | **yes** |
+| Telnyx POSTing a webhook | inbound | **yes** |
+| A customer clicking a quote link | inbound | **yes** |
+| Telnyx fetching a fax document to send | inbound | **yes** |
+| The portal sending mail through SES | outbound | **no** |
+| The portal calling the Telnyx API | outbound | **no** |
+| `git pull`, `npm ci`, `dnf update` | outbound | **no** |
+
+### Your outbound 443 is not blocked
+
+If it were, you could not have run `scripts/update.sh` — it does `git pull`
+and `npm ci`, both over HTTPS on 443. Every successful update is a proof that
+outbound 443 works from that host.
+
+What is almost certainly blocked is **inbound** 80 and 443, which is the
+ordinary ISP policy for discouraging servers on a connection, and which is
+exactly what a tunnel is for. Note that inbound SIP on 5060 is evidently *not*
+blocked — handsets and scanners reach it — so this is a well-known-ports
+policy rather than a general block.
+
+Prove outbound to SES in one command:
+
+```bash
+curl -sS -o /dev/null -w 'SES reachable, HTTP %{http_code}\n' \
+  https://email.us-east-2.amazonaws.com/
+```
+
+A `404` or `403` is a **pass** — you reached Amazon and it declined an
+unsigned request to `/`. A hang or "Failed to connect" is a fail, and would
+be the first evidence any of us has seen that outbound 443 is filtered.
+
+**So: the email service needs nothing from the tunnel.** Configure SES as in
+`server/.env.example` and use Settings → Email delivery to prove it.
+
+---
+
+## 1. What the tunnel is carrying
+
+Four things, and it is worth knowing all of them because three are easy to
+forget until a customer hits one.
+
+**The portal itself.** Sign-in and every screen.
+
+**Telnyx webhooks.** Number and port events arrive as POSTs. Without them the
+portal only learns about changes on its sweep, minutes later.
+
+**Quote links.** A quote email contains a link the customer clicks to accept.
+It is built from `PUBLIC_BASE_URL`, and it is opened from the customer's
+machine, not yours.
+
+**Outbound fax media.** Telnyx *fetches the document from your server* when
+sending a fax. If that URL is not reachable from the public internet, the fax
+is accepted and then fails at the carrier.
+
+## 2. What the tunnel cannot carry
+
+**SIP and RTP.** Cloudflare Tunnel is for HTTP; it does not carry UDP 5060 or
+the RTP media ports. Your switch already takes SIP directly on 5060 and must
+go on doing so — nothing in this document changes that, and pointing a tunnel
+at Asterisk will not work.
+
+This is the split to hold in your head: **the phone system is reached
+directly, the web portal is reached through Cloudflare.**
+
+---
+
+## 3. Install cloudflared
+
+```bash
+sudo dnf -y install https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-x86_64.rpm
+cloudflared --version
+```
+
+## 4. Authenticate and create the tunnel
+
+```bash
+# Opens a browser link; pick the cloudpathway.org zone.
+cloudflared tunnel login
+
+# Creates the tunnel and writes its credentials file.
+sudo cloudflared tunnel create phonesystem
+```
+
+That prints a UUID and the path to a credentials JSON. Note both.
+
+```bash
+sudo mkdir -p /etc/cloudflared
+sudo cp ~/.cloudflared/<UUID>.json /etc/cloudflared/
+sudo chmod 600 /etc/cloudflared/<UUID>.json
+```
+
+## 5. Configure it
+
+`/etc/cloudflared/config.yml`:
+
+```yaml
+tunnel: <UUID>
+credentials-file: /etc/cloudflared/<UUID>.json
+
+ingress:
+  - hostname: portal.cloudpathway.org
+    service: http://127.0.0.1:4000
+  # Every tunnel needs a catch-all, and it must be last.
+  - service: http_status:404
+```
+
+Pointing straight at the portal on 4000 rather than at nginx: with a tunnel,
+TLS terminates at Cloudflare, which is the only job nginx was doing in §5 of
+the deploy guide. Keep nginx if you want it for other reasons — point the
+tunnel at `http://127.0.0.1:80` instead — but it is no longer load-bearing.
+
+The portal already runs with `trust proxy` on, so `X-Forwarded-For` from
+Cloudflare becomes the client address. That matters: the sign-in rate limiter
+is per address, and without it every attempt would look like it came from the
+tunnel.
+
+## 6. Route the hostname
+
+```bash
+sudo cloudflared tunnel route dns phonesystem portal.cloudpathway.org
+```
+
+This creates the DNS record for you, as a **proxied** CNAME to
+`<UUID>.cfargotunnel.com`.
+
+> **This one must be orange-clouded.** That is the opposite of the rule for
+> `sip.cloudpathway.org`, which must be grey — DNS-only — because Cloudflare's
+> proxy carries HTTP and not SIP. A tunnel hostname only resolves to anything
+> useful *through* the proxy. Two records on one zone with opposite settings,
+> and getting either backwards breaks a different half of the system.
+
+## 7. Run it
+
+```bash
+sudo cloudflared service install
+sudo systemctl enable --now cloudflared
+systemctl status cloudflared
+```
+
+Check it from somewhere that is not your network:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' https://portal.cloudpathway.org/api/health
+```
+
+## 8. Point the portal at its public name
+
+In `server/.env`:
+
+```ini
+PUBLIC_BASE_URL=https://portal.cloudpathway.org
+CORS_ORIGIN=https://portal.cloudpathway.org
+```
+
+```bash
+sudo systemctl restart phonesystem
+```
+
+Both matter and they fail differently. A wrong `PUBLIC_BASE_URL` sends quote
+links and fax media URLs somewhere the customer or the carrier cannot reach —
+and the portal cannot tell, because it is fine from where it is standing. A
+wrong `CORS_ORIGIN` refuses the browser, which at least fails loudly.
+
+## 9. Point Telnyx at it
+
+In the Telnyx portal, set the webhook URL for your connection and number
+orders to:
+
+```
+https://portal.cloudpathway.org/api/webhooks/telnyx
+```
+
+Deliveries are signature-verified against `TELNYX_PUBLIC_KEY`, so set that
+too or every one is refused.
+
+---
+
+## Checking the whole thing
+
+```bash
+# The portal, from outside.
+curl -sS https://portal.cloudpathway.org/api/health
+
+# Outbound to SES, which the tunnel is not involved in.
+curl -sS -o /dev/null -w '%{http_code}\n' https://email.us-east-2.amazonaws.com/
+
+# The switch, which is not behind the tunnel and must not be.
+sudo asterisk -rx "pjsip show transports"
+```
+
+Then in the portal: Settings → Email delivery sends a test message and prints
+what SES said.
+
+## When something is wrong
+
+**The portal is unreachable but `cloudflared` is running.** Check the ingress
+hostname matches the DNS record exactly, and that the catch-all is last in the
+list — an entry after it is never reached.
+
+**Quote links go nowhere.** `PUBLIC_BASE_URL` is wrong or still the old value;
+it is read once at start, so it needs a restart.
+
+**Faxes are accepted and then fail.** Same cause. Telnyx fetches the document
+from `PUBLIC_BASE_URL`, so a value that only works on your LAN produces a fax
+that looks sent and never arrives.
+
+**Handsets stop registering after any of this.** Nothing here should touch
+that — but check `sip.cloudpathway.org` is still a grey-cloud A record to the
+switch's real address. It is the one record on the zone that must not be
+proxied.
