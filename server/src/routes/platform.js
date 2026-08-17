@@ -54,7 +54,16 @@ router.get(
     // Registration state changes without anybody touching the portal -- that
     // is precisely why it has to be watched rather than recorded.
     const pbx = asterisk();
-    const live = new Map((await pbx.listTrunks().catch(() => [])).map((t) => [t.id, t]));
+
+    // The reason listTrunks could not answer, kept rather than discarded.
+    // `.catch(() => [])` threw away the one thing the page needed.
+    let live = new Map();
+    let listError = null;
+    try {
+      live = new Map((await pbx.listTrunks()).map((t) => [t.id, t]));
+    } catch (err) {
+      listError = err.message;
+    }
 
     // Why the switch could not be asked, when that is what happened.
     //
@@ -66,11 +75,20 @@ router.get(
     // authentication failed are three different faults with three different
     // fixes, and a badge saying "unreachable" sends somebody to read logs for
     // something this process was told directly.
-    const health = await pbx.status().catch(() => null);
-    const switchError =
-      health && health.connected === false
+    //
+    // Every path that ends in a null live_state has to end in a reason too.
+    // The first version asked only whether the connection was down, so a
+    // switch that was connected but not answering actions -- and a status()
+    // call that failed outright -- both came back as "unreachable, no idea",
+    // which is the shrug this was written to remove.
+    const health = await pbx.status().catch((err) => ({ failed: err.message }));
+    const switchError = health.failed
+      ? `the portal could not read the switch status: ${health.failed}`
+      : health.connected === false
         ? health.error || 'the portal is not connected to Asterisk'
-        : null;
+        : listError
+          ? `Asterisk is connected but did not answer: ${listError}`
+          : null;
 
     // Never hand carrier passwords to a reseller console.
     res.json({

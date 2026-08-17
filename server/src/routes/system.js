@@ -22,7 +22,13 @@ router.get(
     const pbx = asterisk();
     const status = await pbx.status();
     const ids = req.scope.isSuper ? null : req.scope.tenantIds();
-    const channels = await pbx.listChannels(ids);
+    // A switch that cannot be asked has no channel list, and that must not
+    // fail the whole request: this endpoint is how every screen finds out the
+    // switch is unreachable, so throwing here left the dashboard showing an
+    // error where it should have been showing "unreachable" -- the one thing
+    // it exists to say. `connected: false` travels in the same payload, so a
+    // zero here is read as "not known" rather than "none in progress".
+    const channels = await pbx.listChannels(ids).catch(() => []);
     res.json({
       data: {
         ...status,
