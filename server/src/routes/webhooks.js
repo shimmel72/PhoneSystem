@@ -181,27 +181,9 @@ function handlePortStatus(record) {
       focDate,
       error,
     });
-
-    // A completed port is numbers arriving at the carrier, so it is a number
-    // event as much as a porting one.
-    //
-    // Not the main path for them: `applyStatus` has already turned every
-    // number on the order into a DID, with the customer and label the order
-    // carries -- which is strictly better than anything a reconcile could
-    // work out, so those numbers are already known here and the reconcile
-    // leaves them alone.
-    //
-    // What this catches is the two lists disagreeing. A partial port, or a
-    // carrier that moved a number the order never listed, ends with the
-    // carrier owning something we have no row for. That number is live on the
-    // trunk and invisible in the portal, and inbound calls on it land nowhere
-    // anybody can explain. Reconciling here is what closes that gap in
-    // seconds rather than at the next sweep.
-    if (status === 'completed') {
-      reconcileForCarrierEvent({ resellerId: order.reseller_id }).catch((err) => {
-        console.error(`[webhook] reconcile after port ${providerId} completed failed: ${err.message}`);
-      });
-    }
+    // A completed port reconciles too, but that lives in `applyStatus` rather
+    // than here: the portal polls the provider as well, and a completion
+    // learned that way has to close the same gap.
   } catch (err) {
     // An illegal transition means the carrier and we disagree about where
     // this order is. That is worth recording loudly rather than forcing.

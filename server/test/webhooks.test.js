@@ -71,14 +71,20 @@ function startCarrier(port) {
       res.writeHead(200, { 'content-type': 'application/json' });
       // The shape Telnyx really returns: the numbers under a `data` key, which
       // the shared request helper unwraps before the driver sees them.
+      //
+      // An entry is a bare number, or one with the connection it is attached
+      // to -- which is what decides who ends up holding it.
       res.end(
         JSON.stringify({
-          data: carrier.owned.map((e164, i) => ({
-            phone_number: e164,
-            id: `stub-${i}`,
-            status: 'active',
-            connection_id: '',
-          })),
+          data: carrier.owned.map((n, i) => {
+            const num = typeof n === 'string' ? { e164: n } : n;
+            return {
+              phone_number: num.e164,
+              id: `stub-${i}`,
+              status: 'active',
+              connection_id: num.connection_id ?? '',
+            };
+          }),
         }),
       );
     };
@@ -173,12 +179,26 @@ describe('carrier number webhooks', () => {
            db.prepare(\`INSERT INTO users (email,name,password_hash,role,reseller_id)
                        VALUES (?,?,?,'reseller_admin',?)\`).run(slug + '@x.com', name, hash, id);
          }
+         // One customer account per reseller, each with its own carrier
+         // connection -- which is what says who a number at the carrier
+         // belongs to.
+         db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,telnyx_connection_id)
+                     VALUES (1,1,'Customer One','cust-one','99001')\`).run();
+         db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,telnyx_connection_id)
+                     VALUES (2,2,'Customer Two','cust-two','99002')\`).run();
          db.prepare("INSERT INTO dids (reseller_id,e164) VALUES (1,'+13035550100')").run();
          db.prepare("INSERT INTO dids (reseller_id,e164) VALUES (2,'+14045550200')").run();
          // A port in flight for reseller two, one number away from landing.
          db.prepare(\`INSERT INTO port_orders (id,reseller_id,reference,provider_order_id,status)
                      VALUES (1,2,'PORT-0001','tn-port-1','foc')\`).run();
-         db.prepare("INSERT INTO port_numbers (order_id,e164) VALUES (1,'+15125550300')").run();`,
+         db.prepare("INSERT INTO port_numbers (order_id,e164) VALUES (1,'+15125550300')").run();
+         // A second port for reseller one, submitted long enough ago that the
+         // simulated carrier reports it landed the moment the portal asks.
+         db.prepare(\`INSERT INTO port_orders (id,reseller_id,reference,provider_order_id,status)
+                     VALUES (2,1,'PORT-0002','SIM-PORT-0002','foc')\`).run();
+         db.prepare("INSERT INTO port_numbers (order_id,e164) VALUES (2,'+15125550500')").run();
+         db.prepare(\`INSERT INTO port_events (order_id,status,source,created_at)
+                     VALUES (2,'submitted','portal',datetime('now','-30 days'))\`).run();`,
       ],
       { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
     );
@@ -255,11 +275,12 @@ describe('carrier number webhooks', () => {
   });
 
   test('a signed number event reconciles against the carrier', async () => {
-    carrier.owned = ['+13035550100', '+13125550001'];
+    carrier.owned = ['+13035550100', { e164: '+13125550001', connection_id: '99001' }];
     const before = carrier.calls;
 
     // No numbers in the payload, which is the case a purchase made in the
-    // carrier's own console produces: nothing we can attribute yet.
+    // carrier's own console produces. Who ends up holding it comes from the
+    // connection it is attached to, not from the event.
     const res = await deliver(numberEvent({ id: 'whatever' }));
     assert.equal(res.status, 200);
 
@@ -268,6 +289,56 @@ describe('carrier number webhooks', () => {
       'the number the carrier owns should have been imported',
     );
     assert.ok(carrier.calls > before, 'the delivery should have asked the carrier what it owns');
+  });
+
+  test('a number is filed under the reseller whose connection it is on, whoever asked', async () => {
+    // The event resolves to reseller one, because it names a number reseller
+    // one holds. The number the carrier has is on reseller two's customer's
+    // connection. Ownership follows the connection: filing it under the
+    // reseller that happened to be asking is how one reseller ends up holding
+    // -- and paying for -- another's numbers.
+    carrier.owned = [
+      '+13035550100',
+      { e164: '+13125550010', connection_id: '99002' },
+    ];
+
+    const res = await deliver(numberEvent({ phone_number: '+13035550100' }));
+    assert.equal(res.status, 200);
+
+    assert.ok(
+      await waitForNumber(tokenTwo, '+13125550010'),
+      'the number should be filed under the reseller whose connection it is attached to',
+    );
+    const one = (await api('/dids', { token: tokenOne })).body.data;
+    assert.ok(
+      !one.some((d) => d.e164 === '+13125550010'),
+      'the asking reseller must not end up holding it',
+    );
+  });
+
+  test('a number on no known connection is not handed out by sort order', async () => {
+    // Attached to nothing, so nothing says whose it is. With more than one
+    // reseller on the install that is genuinely ambiguous, and the old
+    // behaviour -- give it to whichever reseller the sweep reached first --
+    // silently put another account's number, and its monthly charge, on the
+    // lowest id. It is left for a person to claim instead.
+    carrier.owned = ['+13035550100', '+16175550400'];
+    const before = carrier.calls;
+
+    const res = await deliver(numberEvent({ id: 'whatever' }));
+    assert.equal(res.status, 200);
+
+    await settle(800);
+    assert.ok(carrier.calls > before, 'it should still have asked the carrier');
+
+    const all = [
+      ...(await api('/dids', { token: tokenOne })).body.data,
+      ...(await api('/dids', { token: tokenTwo })).body.data,
+    ];
+    assert.ok(
+      !all.some((d) => d.e164 === '+16175550400'),
+      'an unattributable number must not be guessed onto a reseller',
+    );
   });
 
   test('the payload says something changed, not what is true', async () => {
@@ -336,6 +407,32 @@ describe('carrier number webhooks', () => {
       'the number the carrier ported but the order never listed should have been picked up',
     );
     assert.ok(carrier.calls > before, 'a completed port should have asked the carrier what it owns');
+  });
+
+  test('a completion the portal polls for reconciles the same way', async () => {
+    // No webhook involved. The portal asks the provider how its in-flight
+    // orders are doing and learns this one landed -- which has to close the
+    // same gap, or a completion happens to reconcile or not depending on which
+    // path noticed it first.
+    carrier.owned = ['+15125550500', '+15125550501'];
+    const before = carrier.calls;
+
+    const res = await fetch(`${BASE}/porting/refresh`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${tokenOne}` },
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.ok(
+      body.data?.changed?.some((c) => c.to === 'completed'),
+      `the poll should have seen the order complete: ${JSON.stringify(body)}`,
+    );
+
+    assert.ok(
+      await waitForNumber(tokenOne, '+15125550501'),
+      'the number the carrier moved but the order never listed should have been picked up',
+    );
+    assert.ok(carrier.calls > before, 'the poll should have asked the carrier what it owns');
   });
 
   test('a port moving to something short of completed does not walk the carrier', async () => {

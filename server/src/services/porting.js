@@ -1,5 +1,6 @@
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
+import { reconcileForCarrierEvent } from './number-sync.js';
 
 /**
  * Number porting.
@@ -131,6 +132,31 @@ export function applyStatus(order, status, { message = '', source = 'portal', fo
     recordEvent(order.id, status, message, source);
   });
   run();
+
+  // A landed port is numbers arriving at the carrier, so ask the carrier what
+  // it now owns.
+  //
+  // Not how the order's own numbers get here -- `activateNumbers` above has
+  // already made a DID for each, with the customer and label the order
+  // carries, which is better than anything a reconcile could work out. Those
+  // are known by the time this runs and are left alone.
+  //
+  // What it catches is the two lists disagreeing: a partial port, or a carrier
+  // that moved a number the order never listed. That number is live on the
+  // trunk with no row in the portal, so inbound calls on it land nowhere
+  // anybody can explain, and it stayed that way until the next sweep.
+  //
+  // Here rather than in the webhook handler because a completion is not only
+  // ever learned from a webhook -- the portal polls the provider too, and a
+  // reconcile hung off one path covers whichever path happened to be the one
+  // that noticed. After the transaction commits, and deliberately not awaited:
+  // this is called from request handlers, and walking the carrier's inventory
+  // is not something a person clicking a button should wait for.
+  if (status === 'completed') {
+    reconcileForCarrierEvent({ resellerId: order.reseller_id }).catch((err) => {
+      console.error(`[porting] reconcile after order ${order.id} completed failed: ${err.message}`);
+    });
+  }
 
   return db.prepare('SELECT * FROM port_orders WHERE id = ?').get(order.id);
 }

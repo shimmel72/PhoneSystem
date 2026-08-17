@@ -13,29 +13,94 @@ import { numberProvider } from './number-provider.js';
  * Imported unassigned and unrouted, never guessed onto a customer: which
  * account a number belongs to is a commercial fact the carrier does not know.
  *
+ * Which *reseller* it belongs to is not a guess, though, and used to be
+ * treated as one. Every number the carrier owned was filed under whichever
+ * reseller happened to be asking -- and since the sweep asked on behalf of
+ * each reseller in turn, that meant the lowest id absorbed the lot. On a
+ * multi-reseller install one reseller quietly ended up holding another's
+ * numbers, complete with the monthly charge, and nothing about the inventory
+ * page said it had been a coin toss.
+ *
+ * The carrier already answers the question. A number is attached to a
+ * connection, `listOwned` reports which, and connections are ours: the portal
+ * created them per account and recorded the id. So a number on a customer's
+ * connection is filed under that customer's reseller no matter who asked.
+ *
+ * `resellerId` is now only who claims what is left over -- numbers on no
+ * connection, or on one we have no record of. That is a real state (a number
+ * bought in the carrier's console and not yet attached to anything) and
+ * somebody has to hold it, but it is the only case where the answer comes
+ * from the caller rather than from the data.
+ *
  * Idempotent, and that is the property that matters more than the import. A
  * number already recorded is left exactly as it is, routing included --
  * re-running this must never re-point a working number, and it runs every
  * few minutes.
  */
-export async function syncOwnedNumbers({ resellerId }) {
+export async function syncOwnedNumbers({ resellerId = null } = {}) {
   const owned = await numberProvider().listOwned();
   const known = new Set(db.prepare('SELECT e164 FROM dids').all().map((d) => d.e164));
+  const byConnection = connectionOwners();
 
   const insert = db.prepare(
     `INSERT INTO dids (reseller_id, tenant_id, e164, label, status, destination_type)
      VALUES (?, NULL, ?, '', 'active', 'unrouted')`,
   );
   let imported = 0;
+  let alreadyKnown = 0;
+  let unattributed = 0;
   db.transaction(() => {
     for (const n of owned) {
-      if (!n.e164 || known.has(n.e164)) continue;
-      insert.run(resellerId, n.e164);
+      if (!n.e164) continue;
+      if (known.has(n.e164)) {
+        alreadyKnown++;
+        continue;
+      }
+      const owner = n.connection_id ? byConnection.get(String(n.connection_id)) : undefined;
+      const claim = owner ?? resellerId;
+      if (!claim) {
+        // Nobody can be shown to own it and nobody asked for it. Counted and
+        // reported rather than handed to a reseller picked by sort order,
+        // which is the whole failure being fixed -- but counted loudly,
+        // because a number nobody holds is still a number nobody can route.
+        unattributed++;
+        continue;
+      }
+      insert.run(claim, n.e164);
       imported++;
     }
   })();
 
-  return { carrier: owned.length, imported, already_known: owned.length - imported };
+  return { carrier: owned.length, imported, already_known: alreadyKnown, unattributed };
+}
+
+/**
+ * Carrier connection id -> the reseller behind it.
+ *
+ * Two sources, because a connection is created at either level: one per
+ * customer account, and one per trunk, which a reseller can own directly.
+ * Tenants are read second so that if the same id somehow appears in both, the
+ * account wins -- it is the more specific claim.
+ */
+function connectionOwners() {
+  const map = new Map();
+  for (const t of db.prepare(
+    `SELECT provider_connection_id AS cid, owner_type, owner_id FROM trunks
+      WHERE provider_connection_id != ''`,
+  ).all()) {
+    if (t.owner_type === 'reseller') map.set(String(t.cid), t.owner_id);
+    if (t.owner_type === 'tenant') {
+      const tenant = db.prepare('SELECT reseller_id FROM tenants WHERE id = ?').get(t.owner_id);
+      if (tenant) map.set(String(t.cid), tenant.reseller_id);
+    }
+  }
+  for (const t of db.prepare(
+    `SELECT telnyx_connection_id AS cid, reseller_id FROM tenants
+      WHERE telnyx_connection_id != ''`,
+  ).all()) {
+    map.set(String(t.cid), t.reseller_id);
+  }
+  return map;
 }
 
 /**
@@ -56,35 +121,57 @@ function carrierConfigured() {
 }
 
 /**
- * The same reconcile, for every reseller, on a timer.
+ * The same reconcile, on a timer.
  *
  * A number bought in the carrier's own console appears in the portal within a
  * sweep instead of never. That is not real time -- a webhook would be -- but
  * it is the difference between a page that self-corrects and one that is
  * wrong until somebody thinks to press something.
  *
- * Failures are logged and swallowed per reseller. One carrier account with a
- * bad key must not stop the others being reconciled, and a sweep that throws
- * takes the timer down with it.
+ * One pass, not one per reseller. It used to run the reconcile once for each,
+ * which was both N walks of the same carrier inventory and the thing that made
+ * attribution a race: the first reseller in the loop imported everything, so
+ * ownership was decided by primary key order. Now the connection each number
+ * is attached to decides, so one pass files every number under whoever it
+ * belongs to.
+ *
+ * Nothing left over is claimed unless there is exactly one active reseller and
+ * therefore nothing to get wrong. A number the carrier owns that is attached
+ * to nothing is genuinely ambiguous on an install with several resellers, and
+ * silently handing it to one of them is what this is fixing -- so it is
+ * counted and logged, and the sync button on the Phone numbers page is how a
+ * person says which account should hold it.
+ *
+ * Failures are logged and swallowed. A sweep that throws takes the timer down
+ * with it, and then nothing self-corrects at all.
  */
 export async function sweepOwnedNumbers() {
   if (!carrierConfigured()) {
     return { skipped: 'no carrier configured' };
   }
-  const resellers = db.prepare("SELECT id, name FROM resellers WHERE status = 'active'").all();
-  let imported = 0;
-  for (const r of resellers) {
-    try {
-      const res = await syncOwnedNumbers({ resellerId: r.id });
-      imported += res.imported;
-      if (res.imported) {
-        console.log(`[numbers] imported ${res.imported} number(s) the carrier owns for ${r.name}`);
-      }
-    } catch (err) {
-      console.error(`[numbers] could not reconcile ${r.name} with the carrier: ${err.message}`);
+  const resellers = db.prepare("SELECT id FROM resellers WHERE status = 'active'").all();
+  if (!resellers.length) return { resellers: 0, imported: 0, unattributed: 0 };
+
+  const claimant = resellers.length === 1 ? resellers[0].id : null;
+  try {
+    const res = await syncOwnedNumbers({ resellerId: claimant });
+    if (res.imported) {
+      console.log(`[numbers] imported ${res.imported} number(s) the carrier owns`);
     }
+    if (res.unattributed) {
+      // Worth saying every time rather than once: these are numbers being paid
+      // for that no account can route, and the message is the only place that
+      // shows up before somebody reads a bill.
+      console.warn(
+        `[numbers] ${res.unattributed} number(s) at the carrier are on no known connection -- ` +
+          'use Sync on the Phone numbers page to file them under a reseller',
+      );
+    }
+    return { resellers: resellers.length, imported: res.imported, unattributed: res.unattributed };
+  } catch (err) {
+    console.error(`[numbers] could not reconcile with the carrier: ${err.message}`);
+    return { resellers: resellers.length, imported: 0, unattributed: 0, error: err.message };
   }
-  return { resellers: resellers.length, imported };
 }
 
 /**
