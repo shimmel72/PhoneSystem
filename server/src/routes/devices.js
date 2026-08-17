@@ -99,12 +99,23 @@ router.get(
         // operator is copying from rather than left in a log they have no
         // reason to read. A blank field they paste into a handset is the
         // worst of the options here.
+        // Silence here means "this address is the one to use". Anything else
+        // has to say so, and the fallback is the case that most needs it: an
+        // invented per-account name that nothing creates DNS for looks
+        // exactly as authoritative on this screen as a configured host, and
+        // a handset given it reports only that it cannot build a proxy
+        // address -- which names neither the name nor where it came from.
         server_problem:
           registrar.problem ??
-          (server
+          (registrar.host
             ? null
-            : 'No registrar address is configured. Set SIP_REGISTRAR_HOST in server/.env to the ' +
-              'hostname handsets should register to.'),
+            : server
+              ? `SIP_REGISTRAR_HOST is not set, so this is ${tenant.name}'s own SIP domain -- a name ` +
+                'the portal invented and nothing creates DNS for. Unless you have a wildcard record ' +
+                'for it, a handset given this cannot reach the switch. Set SIP_REGISTRAR_HOST in ' +
+                'server/.env to a hostname that resolves here.'
+              : 'No registrar address is configured. Set SIP_REGISTRAR_HOST in server/.env to the ' +
+                'hostname handsets should register to.'),
         extension: ext?.number ?? '',
         transport: device.transport.replace('transport-', ''),
         port: sipPort(device.transport),
