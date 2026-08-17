@@ -32,14 +32,37 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import dns from 'node:dns/promises';
 
-const hasSystemctl = () => {
+/**
+ * Whether systemd is here *and answering*.
+ *
+ * The binary is present in plenty of containers where systemd is not PID 1,
+ * and every query there fails with "Failed to connect to bus: Host is down".
+ * Checking only for the binary made each caller read that empty answer as a
+ * fact about the deployment -- "no sync timer is installed", "Asterisk is not
+ * running" -- when the truth was that nothing had been asked. Being unable to
+ * ask is a third answer, and reporting it as a fault is how a diagnostic tool
+ * sends somebody to fix a machine that is fine.
+ */
+let systemdAnswers = null;
+const hasSystemctl = () => (systemdAnswers ??= probeSystemd());
+
+function probeSystemd() {
+  const RUNNING = /running|degraded|maintenance|starting|stopping|initializing/i;
   try {
     execFileSync('systemctl', ['--version'], { stdio: 'ignore' });
-    return true;
   } catch {
     return false;
   }
-};
+  try {
+    // Exits non-zero when degraded, which is still a systemd that answers --
+    // so the output decides, not the status.
+    return RUNNING.test(
+      execFileSync('systemctl', ['is-system-running'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }),
+    );
+  } catch (err) {
+    return RUNNING.test(err.stdout || '');
+  }
+}
 
 process.chdir(path.join(import.meta.dirname, '..', 'server'));
 await import('../server/src/lib/env.js');
@@ -174,6 +197,86 @@ function fail2banStatus(jail) {
     // Not root, or no such jail. Either way there is nothing to report from
     // here, and the checks above already cover "cannot see it".
     return '';
+  }
+}
+
+/**
+ * Is the switch running at all, and is it listening for SIP?
+ *
+ * First, because it is the fact every other check is downstream of. When
+ * Asterisk is stopped this report reads as a catalogue of unrelated
+ * disasters -- AMI unreachable, the config stale, no registrations, the trunk
+ * down, nothing in the security log -- and not one of those lines says the
+ * one thing that explains all of them.
+ *
+ * Nothing registering, *both* handsets and trunks, points here rather than at
+ * the portal: a trunk is hand-managed in pjsip.conf and the portal never
+ * touches it, so a fault that takes out phones and trunks together is not a
+ * fault in anything the portal generates.
+ *
+ * Three separate questions, because a switch can fail each one on its own:
+ * the process can be stopped; it can be running with res_pjsip failed to
+ * load, which is what a bad transport or a broken generated file does; and it
+ * can have loaded transports that are bound to an address nothing arrives on.
+ */
+function asteriskCli(command) {
+  try {
+    return execFileSync('asterisk', ['-rx', command], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 5000,
+    });
+  } catch (err) {
+    return (err.stdout || '').trim();
+  }
+}
+
+if (hasSystemctl()) {
+  const state = systemctl('is-active', 'asterisk');
+  const enabled = systemctl('is-enabled', 'asterisk');
+  // Every word is-active can print. Anything else is systemd not answering,
+  // and "I could not ask" must not be reported as "it is stopped".
+  const ANSWERED = ['active', 'inactive', 'failed', 'activating', 'deactivating', 'reloading', 'unknown'];
+
+  if (!ANSWERED.includes(state)) {
+    warn('Switch running', 'could not ask systemd whether Asterisk is running',
+      'systemctl is-active asterisk');
+  } else if (/no such file|not-found/i.test(enabled) && state === 'inactive') {
+    warn('Switch running', 'there is no asterisk service on this host', 'Nothing else here can be checked.');
+  } else if (state !== 'active') {
+    // The last thing it said before it stopped is the whole diagnosis, and it
+    // is usually a config file it could not parse -- which the sync may have
+    // written a minute earlier.
+    const why = systemctl('show', 'asterisk', '-p', 'Result', '--value');
+    bad('Switch running', `Asterisk is ${state || 'not running'}${why && why !== 'success' ? ` (${why})` : ''} ` +
+      '-- nothing can register, no trunk can come up, and every other line in this report follows from it',
+      'sudo journalctl -u asterisk -n 40 --no-pager   # then: sudo systemctl start asterisk');
+  } else {
+    ok('Switch running', 'Asterisk is active');
+
+    // Running is not the same as loaded. res_pjsip declining to load leaves a
+    // perfectly healthy-looking process with no SIP stack in it, and the CLI
+    // answers "No such command" rather than saying so.
+    const transports = asteriskCli('pjsip show transports');
+    if (!transports) {
+      warn('SIP transports', 'could not ask Asterisk -- run this as root to use its CLI',
+        `sudo node ${path.join(import.meta.dirname, 'asterisk-doctor.mjs')}`);
+    } else if (/No such command|Unable to connect/i.test(transports)) {
+      bad('SIP transports', 'res_pjsip is not loaded, so the switch is running with no SIP stack and ' +
+        'nothing -- handset or trunk -- can register',
+        'sudo asterisk -rx "module load res_pjsip.so" and read the error: ' +
+          'sudo journalctl -u asterisk -n 40 --no-pager');
+    } else {
+      const lines = transports.split('\n').filter((l) => /^\s*Transport:/.test(l));
+      if (!lines.length) {
+        bad('SIP transports', 'Asterisk has no SIP transport configured, so it is not listening on any ' +
+          'port and no registration can reach it',
+          'sudo cp deploy/asterisk/pjsip-transports.conf /etc/asterisk/pjsip.d/00-transports.conf && ' +
+            'sudo asterisk -rx "pjsip reload"');
+      } else {
+        ok('SIP transports', `${lines.length} transport(s) loaded`);
+      }
+    }
   }
 }
 
