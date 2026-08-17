@@ -289,6 +289,17 @@ describe('carrier number webhooks', () => {
       'the number the carrier owns should have been imported',
     );
     assert.ok(carrier.calls > before, 'the delivery should have asked the carrier what it owns');
+
+    // Assigned to the account whose connection it is on, and still ringing
+    // nothing: an inbound call gets "not in service" until somebody points it
+    // at an extension. A reconcile picking a destination is how a stranger's
+    // number starts ringing a desk.
+    const did = (await api('/dids', { token: tokenOne })).body.data.find(
+      (d) => d.e164 === '+13125550001',
+    );
+    assert.equal(did.tenant_id, 1, 'it should be assigned to the connection owner');
+    assert.equal(did.destination_type, 'unrouted', 'an imported number must not ring anything');
+    assert.equal(did.destination_id, null);
   });
 
   test('a number is filed under the reseller whose connection it is on, whoever asked', async () => {
@@ -314,6 +325,12 @@ describe('carrier number webhooks', () => {
       !one.some((d) => d.e164 === '+13125550010'),
       'the asking reseller must not end up holding it',
     );
+
+    const did = (await api('/dids', { token: tokenTwo })).body.data.find(
+      (d) => d.e164 === '+13125550010',
+    );
+    assert.equal(did.tenant_id, 2, 'and it belongs to that connection\'s customer');
+    assert.equal(did.destination_type, 'unrouted');
   });
 
   test('a number on no known connection is not handed out by sort order', async () => {
@@ -373,11 +390,18 @@ describe('carrier number webhooks', () => {
       await waitForNumber(tokenTwo, '+13125550002'),
       'the new number should have landed under the reseller that holds the number in the event',
     );
-    const one = (await api('/dids', { token: tokenOne })).body.data;
+    const two = (await api('/dids', { token: tokenTwo })).body.data;
     assert.ok(
-      !one.some((d) => d.e164 === '+13125550002'),
+      !(await api('/dids', { token: tokenOne })).body.data.some((d) => d.e164 === '+13125550002'),
       'it must not land under the reseller the body claimed',
     );
+
+    // On no connection, so it reaches the reseller's inventory as spare. Which
+    // of their accounts it is for is not something the reseller asking can
+    // answer, and guessing would put a stranger's number in a customer's list.
+    const did = two.find((d) => d.e164 === '+13125550002');
+    assert.equal(did.tenant_id, null, 'a number on no connection stays unassigned');
+    assert.equal(did.destination_type, 'unrouted');
   });
 
   test('a completed port catches a number the order never listed', async () => {

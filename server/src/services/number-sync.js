@@ -10,8 +10,21 @@ import { numberProvider } from './number-provider.js';
  * number lands in, and that disagreement would only show up on somebody's
  * phone bill.
  *
- * Imported unassigned and unrouted, never guessed onto a customer: which
- * account a number belongs to is a commercial fact the carrier does not know.
+ * Imported unrouted, always, and that part is not negotiable. Assigning a
+ * number to an account says whose it is; it does not say what it should ring,
+ * and nothing here is in a position to. The dialplan answers an unrouted DID
+ * with `Playback(ss-noservice)`, so a caller hears "not in service" until a
+ * person points it at an extension. A number that starts ringing somebody's
+ * desk the moment a reconcile notices it is the failure this refuses to have.
+ *
+ * Assigned to a customer where the connection says so. That used to be
+ * refused outright, on the grounds that which account a number belongs to is
+ * a commercial fact the carrier does not know -- true of the carrier, but the
+ * connection is not the carrier's opinion. The portal created it for one
+ * account and recorded the id, and an inbound call on it already lands in
+ * that account's context on the switch. Leaving the number unassigned while
+ * knowing that made the portal disagree with the switch, and hid the number
+ * from the only people who would recognise it.
  *
  * Which *reseller* it belongs to is not a guess, though, and used to be
  * treated as one. Every number the carrier owned was filed under whichever
@@ -44,7 +57,7 @@ export async function syncOwnedNumbers({ resellerId = null } = {}) {
 
   const insert = db.prepare(
     `INSERT INTO dids (reseller_id, tenant_id, e164, label, status, destination_type)
-     VALUES (?, NULL, ?, '', 'active', 'unrouted')`,
+     VALUES (?, ?, ?, '', 'active', 'unrouted')`,
   );
   let imported = 0;
   let alreadyKnown = 0;
@@ -57,7 +70,7 @@ export async function syncOwnedNumbers({ resellerId = null } = {}) {
         continue;
       }
       const owner = n.connection_id ? byConnection.get(String(n.connection_id)) : undefined;
-      const claim = owner ?? resellerId;
+      const claim = owner?.resellerId ?? resellerId;
       if (!claim) {
         // Nobody can be shown to own it and nobody asked for it. Counted and
         // reported rather than handed to a reseller picked by sort order,
@@ -66,7 +79,10 @@ export async function syncOwnedNumbers({ resellerId = null } = {}) {
         unattributed++;
         continue;
       }
-      insert.run(claim, n.e164);
+      // Only the connection can name a customer. A number claimed by the
+      // caller falls back to unassigned inventory, because "this reseller
+      // asked" says nothing about which of their accounts it is for.
+      insert.run(claim, owner?.tenantId ?? null, n.e164);
       imported++;
     }
   })();
@@ -75,10 +91,13 @@ export async function syncOwnedNumbers({ resellerId = null } = {}) {
 }
 
 /**
- * Carrier connection id -> the reseller behind it.
+ * Carrier connection id -> who is behind it, as `{ resellerId, tenantId }`.
  *
  * Two sources, because a connection is created at either level: one per
- * customer account, and one per trunk, which a reseller can own directly.
+ * customer account, and one per trunk, which a reseller can own directly. A
+ * reseller-owned trunk names no customer, so its numbers land in that
+ * reseller's inventory unassigned -- which is correct rather than a gap.
+ *
  * Tenants are read second so that if the same id somehow appears in both, the
  * account wins -- it is the more specific claim.
  */
@@ -88,17 +107,19 @@ function connectionOwners() {
     `SELECT provider_connection_id AS cid, owner_type, owner_id FROM trunks
       WHERE provider_connection_id != ''`,
   ).all()) {
-    if (t.owner_type === 'reseller') map.set(String(t.cid), t.owner_id);
+    if (t.owner_type === 'reseller') {
+      map.set(String(t.cid), { resellerId: t.owner_id, tenantId: null });
+    }
     if (t.owner_type === 'tenant') {
       const tenant = db.prepare('SELECT reseller_id FROM tenants WHERE id = ?').get(t.owner_id);
-      if (tenant) map.set(String(t.cid), tenant.reseller_id);
+      if (tenant) map.set(String(t.cid), { resellerId: tenant.reseller_id, tenantId: t.owner_id });
     }
   }
   for (const t of db.prepare(
-    `SELECT telnyx_connection_id AS cid, reseller_id FROM tenants
+    `SELECT telnyx_connection_id AS cid, id, reseller_id FROM tenants
       WHERE telnyx_connection_id != ''`,
   ).all()) {
-    map.set(String(t.cid), t.reseller_id);
+    map.set(String(t.cid), { resellerId: t.reseller_id, tenantId: t.id });
   }
   return map;
 }

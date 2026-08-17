@@ -84,11 +84,16 @@ const didSchema = z.object({
  * an inbound call on it landed in from-pstn with no matching row and no
  * explanation on any screen.
  *
- * Imported unassigned and unrouted, never guessed onto a customer. Which
- * account a number belongs to is a commercial fact the carrier does not know,
- * and picking one would be inventing it -- the number appears under Phone
- * numbers as spare, which is the same state a released number lands in and
- * the state somebody already knows how to act on.
+ * Imported unrouted, and assigned to a customer only where the carrier
+ * connection it is attached to already belongs to one -- that is a fact the
+ * portal recorded when it created the connection, not a guess about whose the
+ * number is. Anything on no known connection appears under Phone numbers as
+ * spare, which is the same state a released number lands in and the state
+ * somebody already knows how to act on.
+ *
+ * Unrouted either way: being assigned says whose the number is, never what it
+ * should ring. Until somebody points it somewhere a caller hears "not in
+ * service", rather than an extension chosen by a reconcile.
  *
  * Idempotent: a number already recorded is left exactly as it is, including
  * its routing. Re-running this must never re-point a working number.
