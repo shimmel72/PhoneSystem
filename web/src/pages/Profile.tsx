@@ -153,6 +153,38 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
     queryKey: ['caller-id-numbers', person.tenant_id],
     queryFn: () => api<any[]>(`/caller-id/numbers?tenantId=${person.tenant_id}`),
   });
+
+  /**
+   * The numbers this account holds and has not pointed anywhere.
+   *
+   * Scoped to the person's own account, always. A number belongs to one
+   * company from the moment it is ordered for them, and offering another
+   * company's here would be offering to route their calls into this one.
+   */
+  const { data: spare = [] } = useQuery({
+    queryKey: ['dids', 'unrouted', person.tenant_id],
+    queryFn: () => api<any[]>(`/dids?tenantId=${person.tenant_id}&unrouted=true`),
+    enabled: canEdit,
+  });
+
+  /**
+   * Point a number at this line, or send it back to the account's bank.
+   *
+   * Both directions are the same edit -- a DID's destination -- so they are
+   * one action rather than an assign endpoint and a release endpoint that
+   * could disagree. Releasing sets `unrouted` rather than clearing the
+   * account: the number stays this customer's, which is what "back in the
+   * bank" means and is the whole point of the distinction.
+   */
+  const route = useAction({
+    request: ({ id, to }: { id: number; to: number | null }) =>
+      patch(`/dids/${id}`, {
+        destination_type: to === null ? 'unrouted' : 'extension',
+        destination_id: to,
+      }),
+    invalidate: [['person'], ['dids'], ['caller-id-numbers']],
+    success: 'Numbers updated',
+  });
   const { data: locations = [] } = useQuery({
     queryKey: ['e911', person.tenant_id],
     queryFn: () => api<any[]>(`/e911?tenantId=${person.tenant_id}`),
@@ -196,21 +228,73 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
               disabled
             />
           </Field>
+          {/*
+            Assigned here rather than only on the Phone numbers page.
+            Giving somebody a number is part of setting them up, and sending
+            people to a different screen to finish it is how a person ends up
+            with an extension nobody outside can reach.
+
+            Release is spelled out per number rather than folded into a
+            swap-on-select: a select that quietly unroutes whatever was there
+            is the same click whether you meant to swap or to look, and the
+            number it drops rings nowhere from that moment.
+          */}
           <Field label="Direct numbers" className="sm:col-span-2"
-            hint="Assigned on the Phone numbers page, or when service is switched on">
-            <div className="flex flex-wrap gap-1.5">
-              {person.numbers.length ? (
-                person.numbers.map((n: any) => (
-                  <Badge key={n.id} tone="info">{phone(n.e164)}</Badge>
-                ))
-              ) : (
-                <span className="text-xs text-slate-400 dark:text-neutral-500">
-                  Internal only — no outside number reaches them
-                </span>
+            hint="Numbers this account holds. Releasing one returns it to their bank — it stays theirs.">
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {person.numbers.length ? (
+                  person.numbers.map((n: any) => (
+                    <span key={n.id} className="inline-flex items-center gap-1">
+                      <Badge tone="info">{phone(n.e164)}</Badge>
+                      {canEdit && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={route.isPending}
+                          onClick={() =>
+                            confirm(`Release ${phone(n.e164)}? It goes back to this account's spare numbers and stops ringing here.`) &&
+                            route.mutate({ id: n.id, to: null })
+                          }
+                        >
+                          Release
+                        </Button>
+                      )}
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-xs text-slate-400 dark:text-neutral-500">
+                    Internal only — no outside number reaches them
+                  </span>
+                )}
+              </div>
+              {canEdit && (
+                <div className="flex items-center gap-2">
+                  <Select
+                    value=""
+                    disabled={route.isPending || !spare.length}
+                    onChange={(e) => e.target.value && route.mutate({ id: Number(e.target.value), to: line.id })}
+                    className="w-56"
+                  >
+                    <option value="">
+                      {spare.length
+                        ? person.numbers.length ? 'Add or swap a number…' : 'Give them a number…'
+                        : 'No spare numbers on this account'}
+                    </option>
+                    {spare.map((n: any) => (
+                      <option key={n.id} value={n.id}>
+                        {phone(n.e164)}{n.label ? ` — ${n.label}` : ''}
+                      </option>
+                    ))}
+                  </Select>
+                  {!spare.length && (
+                    <Link to="/numbers" className="text-xs text-indigo-600 hover:underline dark:text-indigo-400">
+                      Order one
+                    </Link>
+                  )}
+                </div>
               )}
-              <Link to="/numbers" className="text-xs text-indigo-600 hover:underline dark:text-indigo-400">
-                Assign a number
-              </Link>
+              <ErrorNote error={route.error} />
             </div>
           </Field>
           <Field label="Location" hint="Where the responders are sent if they dial 911">

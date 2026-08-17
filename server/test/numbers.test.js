@@ -74,7 +74,11 @@ describe('buying numbers from the carrier', () => {
              .run(id, name, slug, slug + '.example.com');
          }
          db.prepare(\`INSERT INTO users (email,name,password_hash,role,reseller_id,tenant_id)
-                     VALUES ('c@x.com','C',?,'customer_admin',1,1)\`).run(bcrypt.hashSync('test-password-1234', 4));`,
+                     VALUES ('c@x.com','C',?,'customer_admin',1,1)\`).run(bcrypt.hashSync('test-password-1234', 4));
+         // One line per account, so a number can be pointed at something --
+         // and so pointing it at the *other* account's line can be refused.
+         db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (11,1,'1001','A One')").run();
+         db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (22,2,'2001','B One')").run();`,
       ],
       { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
     );
@@ -311,5 +315,120 @@ describe('buying numbers from the carrier', () => {
   test('a customer cannot buy numbers', async () => {
     const res = await api('/dids/order', { method: 'POST', body: { numbers: ['+13035550150'] } });
     assert.equal(res.status, 401);
+  });
+  // ------------------------------------------- ownership and assignment ---
+  //
+  // A number belongs to one company from the moment it is ordered for them,
+  // and being owned is not the same as ringing somewhere. Those are two
+  // separate facts and every rule below is about not collapsing them.
+
+  test('a number ordered for a customer is theirs, and rings nowhere yet', async () => {
+    const res = await api('/dids/order', {
+      method: 'POST',
+      token,
+      body: { numbers: ['+13035550301'], tenant_id: tenantA },
+    });
+    assert.equal(res.status, 201);
+    const [did] = res.body.data;
+    assert.equal(did.tenant_id, tenantA, 'ordering for a customer must link the number to them');
+    // Being assigned says whose it is, never what it should ring. A number
+    // that started ringing an extension the order picked would be a call
+    // going somewhere nobody chose.
+    assert.equal(did.destination_type, 'unrouted');
+    assert.equal(did.destination_id, null);
+  });
+
+  test('the bank is per account, and holds only what is not already ringing', async () => {
+    const bank = (await api(`/dids?tenantId=${tenantA}&unrouted=true`, { token })).body.data;
+    assert.ok(bank.some((d) => d.e164 === '+13035550301'), 'a new number should be in the account bank');
+    assert.ok(bank.every((d) => d.tenant_id === tenantA), 'another account\'s number was offered');
+    assert.ok(bank.every((d) => d.destination_type === 'unrouted'));
+
+    // Reseller stock -- owned by nobody yet -- is a different question and
+    // must not answer this one. Offering it here would hand one customer a
+    // number before it was theirs.
+    assert.ok(!bank.some((d) => d.e164 === '+13035550100'), 'unassigned reseller stock leaked into an account bank');
+  });
+
+  test('assigning points it at a line in the same account', async () => {
+    const did = (await api(`/dids?tenantId=${tenantA}&unrouted=true`, { token })).body.data
+      .find((d) => d.e164 === '+13035550301');
+    const res = await api(`/dids/${did.id}`, {
+      method: 'PATCH',
+      token,
+      body: { destination_type: 'extension', destination_id: 11 },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.destination_type, 'extension');
+    assert.equal(res.body.data.destination_id, 11);
+
+    // And it leaves the bank, so it cannot be handed to a second person.
+    const bank = (await api(`/dids?tenantId=${tenantA}&unrouted=true`, { token })).body.data;
+    assert.ok(!bank.some((d) => d.id === did.id), 'an assigned number was still offered as spare');
+  });
+
+  test('it cannot be pointed at another account\'s line', async () => {
+    const did = (await api(`/dids?tenantId=${tenantA}`, { token })).body.data
+      .find((d) => d.e164 === '+13035550301');
+    // Extension 22 belongs to account B. Allowing this would route one
+    // company's calls into another company's dialplan.
+    const res = await api(`/dids/${did.id}`, {
+      method: 'PATCH',
+      token,
+      body: { destination_type: 'extension', destination_id: 22 },
+    });
+    assert.equal(res.status, 422);
+  });
+
+  test('releasing returns it to the bank and it stays the customer\'s', async () => {
+    const did = (await api(`/dids?tenantId=${tenantA}`, { token })).body.data
+      .find((d) => d.e164 === '+13035550301');
+    const res = await api(`/dids/${did.id}`, {
+      method: 'PATCH',
+      token,
+      body: { destination_type: 'unrouted', destination_id: null },
+    });
+    assert.equal(res.status, 200);
+    // The distinction that matters: unrouted, not unassigned. Releasing a
+    // number from a person must not take it off their company.
+    assert.equal(res.body.data.tenant_id, tenantA, 'releasing took the number off the account');
+    assert.equal(res.body.data.destination_type, 'unrouted');
+
+    const bank = (await api(`/dids?tenantId=${tenantA}&unrouted=true`, { token })).body.data;
+    assert.ok(bank.some((d) => d.id === did.id), 'a released number did not return to the bank');
+  });
+
+  test('a customer sees their own numbers and no others', async () => {
+    await api('/dids/order', { method: 'POST', token, body: { numbers: ['+13035550302'], tenant_id: tenantB } });
+
+    const mine = (await api('/dids', { token: customerToken })).body.data;
+    assert.ok(mine.length > 0, 'the customer should see their own numbers');
+    assert.ok(mine.every((d) => d.tenant_id === tenantA), 'a customer saw another account\'s numbers');
+
+    // Including through the filters, which are the easy way to widen a query
+    // by accident.
+    const spare = (await api('/dids?unrouted=true', { token: customerToken })).body.data;
+    assert.ok(spare.every((d) => d.tenant_id === tenantA));
+    const asked = (await api(`/dids?tenantId=${tenantB}`, { token: customerToken })).body.data;
+    assert.ok(asked.every((d) => d.tenant_id === tenantA), 'a customer read another account by asking for it');
+  });
+
+  test('a customer may route their own number but not move it off their account', async () => {
+    const did = (await api('/dids?unrouted=true', { token: customerToken })).body.data[0];
+    assert.ok(did, 'the customer should have a spare number to route');
+
+    const routed = await api(`/dids/${did.id}`, {
+      method: 'PATCH',
+      token: customerToken,
+      body: { destination_type: 'extension', destination_id: 11 },
+    });
+    assert.equal(routed.status, 200);
+
+    const moved = await api(`/dids/${did.id}`, {
+      method: 'PATCH',
+      token: customerToken,
+      body: { tenant_id: tenantB },
+    });
+    assert.equal(moved.status, 403);
   });
 });

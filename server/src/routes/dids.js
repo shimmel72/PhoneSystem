@@ -26,8 +26,18 @@ const DEST_TABLES = {
 const FAX_DEST = 'fax';
 
 /**
- * Phone numbers. Resellers hold inventory (tenant_id NULL = unassigned);
- * customers see and route only the numbers assigned to them.
+ * Phone numbers.
+ *
+ * Three states, and they are not the same question:
+ *
+ *   tenant_id IS NULL          reseller stock -- bought, owned by nobody yet
+ *   tenant_id = X, unrouted    account X's, sitting in their bank
+ *   tenant_id = X, routed      account X's, and it rings somewhere
+ *
+ * `?unassigned=true` asks the first, `?unrouted=true` the second. Conflating
+ * them is how a number belonging to a customer turns up in the pool offered
+ * to a different one: "spare" means spare *within an account* here, and the
+ * account is not optional.
  */
 router.get(
   '/',
@@ -52,6 +62,14 @@ router.get(
         params.push(Number(req.query.tenantId));
       }
       if (req.query.unassigned === 'true') sql += ' AND d.tenant_id IS NULL';
+    }
+
+    // In the bank: held by an account and pointed at nothing. What a picker
+    // offering "a spare number for this person" has to ask for, and the one
+    // filter that must never be answered across accounts -- so it only ever
+    // narrows a query that is already scoped to one, above.
+    if (req.query.unrouted === 'true') {
+      sql += " AND d.destination_type = 'unrouted' AND d.status = 'active'";
     }
 
     const rows = db.prepare(sql + ' ORDER BY d.e164').all(...params);

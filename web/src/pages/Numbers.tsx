@@ -50,16 +50,33 @@ const DEST_LABELS: Record<string, string> = {
 
 export function Numbers() {
   const { isCustomer, canEdit } = useAuth();
-  const { current, switchable } = useTenant();
+  const { current, switchable, entered } = useTenant();
   const params = useTenantParam();
   const [routing, setRouting] = useState<Did | null>(null);
   const [naming, setNaming] = useState<Did | null>(null);
   const [adding, setAdding] = useState(false);
   const [buying, setBuying] = useState(false);
-  const [filter, setFilter] = useState('all');
+  // Inside a customer's phone system, start on their numbers.
+  //
+  // The default was "all", which meant entering an account and opening this
+  // page showed every number the reseller holds, for every customer, with the
+  // account you are working in mixed into the middle of it. That is somebody
+  // else's inventory on a screen scoped to one company -- easy to act on by
+  // mistake, and not something the person in that account should be reading
+  // at all.
+  const [filter, setFilter] = useState(entered ? 'assigned' : 'all');
 
   // Admins browse the whole inventory; customers only see their own numbers.
-  const listParams = isCustomer ? {} : filter === 'assigned' ? params : filter === 'spare' ? { unassigned: true } : {};
+  //
+  // While entered, the cross-account views are not offered at all: `params`
+  // carries the tenant and every query goes through it.
+  const listParams = isCustomer || entered
+    ? (isCustomer ? {} : params)
+    : filter === 'assigned'
+      ? params
+      : filter === 'spare'
+        ? { unassigned: true }
+        : {};
   const key = ['dids', listParams];
   const { data: dids = [], isLoading } = useQuery({
     queryKey: key,
@@ -83,7 +100,11 @@ export function Numbers() {
         </div>
       ),
     },
-    ...(!isCustomer
+    // Whose the number is, which is only a question when more than one
+    // answer is on screen. Inside an account every row says the same name,
+    // and a column repeating the account you are already in is noise in the
+    // place the destination should be.
+    ...(!isCustomer && !entered
       ? [
           {
             key: 'tenant',
@@ -178,13 +199,13 @@ export function Numbers() {
       <PageHeader
         title="Phone numbers"
         subtitle={
-          isCustomer
-            ? 'The numbers on your account and where each one rings'
+          isCustomer || entered
+            ? `The numbers on ${entered && current ? `${current.name}'s` : 'your'} account and where each one rings`
             : 'DID inventory across your customers'
         }
         actions={
           <>
-            {!isCustomer && (
+            {!isCustomer && !entered && (
               <Select value={filter} onChange={(e) => setFilter(e.target.value)} className="w-44">
                 <option value="all">All numbers</option>
                 <option value="assigned">{current ? current.name : 'Selected customer'}</option>
