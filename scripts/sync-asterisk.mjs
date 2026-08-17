@@ -27,6 +27,7 @@
  *   node scripts/sync-asterisk.mjs                 # write and reload
  *   node scripts/sync-asterisk.mjs --dry-run       # show what would change
  *   node scripts/sync-asterisk.mjs --no-reload     # write only
+ *   node scripts/sync-asterisk.mjs --reload        # reload even if nothing changed
  *   ASTERISK_ETC=/tmp/etc node scripts/sync-asterisk.mjs --dry-run
  */
 
@@ -49,6 +50,19 @@ const { renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderT
 const args = new Set(process.argv.slice(2));
 const dryRun = args.has('--dry-run');
 const noReload = args.has('--no-reload') || dryRun;
+/**
+ * Reload even though nothing here changed.
+ *
+ * Reloading only what this script rewrote is right for the timer, which runs
+ * every minute -- but it makes the sync useless for the one case where the
+ * files are already correct and the switch has still not read them. Adding
+ * `#include "pjsip.d/*.conf"` to pjsip.conf is exactly that: the portal's
+ * files do not change, so the sync writes nothing, reloads nothing and
+ * reports "no changes" -- while every endpoint remains absent from the
+ * switch. Running it again cannot help, which is not what "run the sync"
+ * sounds like.
+ */
+const forceReload = args.has('--reload');
 const quiet = args.has('--quiet');
 
 const ETC = process.env.ASTERISK_ETC || '/etc/asterisk';
@@ -213,9 +227,9 @@ for (const dir of [PJSIP_D, EXTEN_D]) {
  * for a change that touched one account's dialplan.
  */
 const reloads = [];
-if (changed.pjsip) reloads.push('module reload res_pjsip.so');
-if (changed.dialplan) reloads.push('dialplan reload');
-if (changed.features) reloads.push('module reload features');
+if (changed.pjsip || forceReload) reloads.push('module reload res_pjsip.so');
+if (changed.dialplan || forceReload) reloads.push('dialplan reload');
+if (changed.features || forceReload) reloads.push('module reload features');
 
 // SELinux, on the hosts that have it. A file created fresh in /etc/asterisk
 // normally inherits the directory's label, so this is belt and braces -- but
@@ -232,7 +246,7 @@ if (wrote && !dryRun) {
   }
 }
 
-if (!wrote && !removed) {
+if (!wrote && !removed && !forceReload) {
   log('  no changes\n');
 } else if (noReload) {
   log(`\n  ${wrote} written, ${removed} removed`);

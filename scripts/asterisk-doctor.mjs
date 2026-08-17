@@ -325,10 +325,25 @@ if (hasSystemctl()) {
  * it is in place none of these can pass however many times the sync runs.
  */
 function deliveryFix(dir, reload) {
-  return missingInclude.has(dir)
-    ? `${dir}/*.conf is on disk and correct -- ${dir === 'pjsip.d' ? 'pjsip.conf' : 'extensions.conf'} does not ` +
+  if (missingInclude.has(dir)) {
+    return (
+      `${dir}/*.conf is on disk and correct -- ${dir === 'pjsip.d' ? 'pjsip.conf' : 'extensions.conf'} does not ` +
       `include it, so the sync cannot help. See "includes ${dir}/" above, then: ${reload}`
-    : `sudo systemctl start phonesystem-sync   (then: ${reload})`;
+    );
+  }
+  // Files current, include present, and the switch still does not have it:
+  // the only thing left is that Asterisk has not re-read them. The sync will
+  // not do it -- it reloads what *it* rewrote, so with nothing to write it
+  // reports "no changes" and reloads nothing, which is precisely the state
+  // somebody is in the moment after adding the include line by hand.
+  if (!stale.length && !missing.length) {
+    return (
+      `${dir}/*.conf is current and included -- Asterisk has not re-read it. The sync reloads only ` +
+      `what it rewrote, so it will report "no changes" here: ${reload}   ` +
+      `(or: sudo node ${path.join(import.meta.dirname, 'sync-asterisk.mjs')} --reload)`
+    );
+  }
+  return `sudo systemctl start phonesystem-sync   (then: ${reload})`;
 }
 
 const INSTALL_SYNC = `sudo ${path.join(import.meta.dirname, 'install-sync.sh')}`;
