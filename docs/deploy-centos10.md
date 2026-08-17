@@ -159,6 +159,15 @@ VOICEMAIL_DIR=/var/spool/asterisk/voicemail
 RECORDINGS_DIR=/var/spool/asterisk/monitor
 FAX_DIR=/var/spool/asterisk/fax
 
+# Mail. Setting SMTP_HOST is what turns it on; the rest have working
+# defaults. 587 is STARTTLS, 465 is implicit TLS, and MAIL_FROM has to be an
+# address this account may send as or the provider will refuse the message and
+# name the From address rather than the setting.
+#
+# Once the portal restarts, Settings -> Email delivery sends you a test and
+# prints what the mail server replied. Do that before you rely on it: nothing
+# else reports a wrong password, and the first symptom otherwise is a fax that
+# arrived overnight and was never emailed on.
 SMTP_HOST=smtp.example.com
 SMTP_PORT=587
 SMTP_USER=...

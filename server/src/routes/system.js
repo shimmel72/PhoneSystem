@@ -5,8 +5,10 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { fail2banStatus, unban } from '../services/fail2ban.js';
+import { mailer } from '../services/mailer.js';
 import { wrap, parse, HttpError } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
+import { throttle } from '../middleware/throttle.js';
 import {
   asterisk, renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn,
 } from '../services/asterisk.js';
@@ -354,6 +356,80 @@ router.get(
   '/security/bans',
   requireRole('super_admin'),
   wrap(async (_req, res) => res.json({ data: await fail2banStatus() })),
+);
+
+/**
+ * Prove the mail configuration works, now, rather than when it matters.
+ *
+ * SMTP is the last thing in this deployment that is configured and then
+ * discovered. Everything about it looks fine from the portal -- the settings
+ * are in server/.env, the screens say mail is configured -- and the first
+ * time anybody learns the password is wrong is a fax that arrived at three in
+ * the morning and was never emailed on, or a quote a customer never got.
+ *
+ * So: send one to the person asking, and report exactly what the server said.
+ * The failure text is the whole value here. "Could not send" sends somebody
+ * to read documentation; "535 5.7.8 Username and Password not accepted" is
+ * the answer.
+ */
+router.post(
+  '/mail/test',
+  requireRole('reseller_admin'),
+  throttle({ name: 'mail-test', limit: 5, windowMs: 60_000 }),
+  wrap(async (req, res) => {
+    const driver = mailer();
+    if (!driver.configured) {
+      throw new HttpError(
+        422,
+        'No mail transport is configured. Set SMTP_HOST in server/.env (with SMTP_PORT, SMTP_USER ' +
+          'and SMTP_PASSWORD if your server needs them) and restart the portal.',
+      );
+    }
+
+    // To themselves, always. A test that can be pointed anywhere is a way to
+    // send mail from this deployment to an address of the sender's choosing,
+    // which is a spam relay with a confirmation dialog.
+    const to = req.user.email;
+    if (!to) throw new HttpError(422, 'Your account has no email address to send a test to');
+
+    const sentAt = new Date().toISOString();
+    let result;
+    try {
+      result = await driver.send({
+        to,
+        subject: 'PhoneSystem test message',
+        text:
+          `This is a test from the PhoneSystem portal.\n\n` +
+          `If you are reading it, mail is working: ${driver.describe}.\n` +
+          `Sent ${sentAt}.\n`,
+      });
+    } catch (err) {
+      audit(req, { action: 'mail.tested', entity: 'mail', detail: { to, ok: false, error: err.message } });
+      // 502 rather than 500: the portal did its part and something else
+      // refused. The server's own words go straight through, because they
+      // name the fault and nothing written here could.
+      throw new HttpError(502, `${driver.describe} refused it: ${err.message}`);
+    }
+
+    audit(req, { action: 'mail.tested', entity: 'mail', detail: { to, ok: true } });
+    res.json({
+      data: {
+        to,
+        driver: driver.name,
+        via: driver.describe,
+        detail: result?.detail ?? 'accepted',
+        // Said out loud, because it is the limit of what this can prove.
+        // A server accepting a message is not the same as an inbox receiving
+        // it, and somebody who does not see it needs to know which half to go
+        // and look at.
+        note:
+          driver.name === 'file'
+            ? 'MAIL_DRIVER=file, so this was written to the outbox on disk and not sent anywhere.'
+            : 'The mail server accepted it. That is not the same as it arriving -- check the inbox, and ' +
+              'the spam folder, before looking any further.',
+      },
+    });
+  }),
 );
 
 /**

@@ -38,6 +38,7 @@ export function Settings() {
       <div className="grid gap-4 lg:grid-cols-2">
         <ProfileCard />
         <PasswordCard />
+        {canEdit && <MailCard />}
 
         {tenant && (
           <Card className="lg:col-span-2">
@@ -171,6 +172,56 @@ function SwitchCard() {
       {!data?.connected && data?.error && (
         <p className="px-5 pb-5 text-xs text-rose-600 dark:text-rose-400">{data.error}</p>
       )}
+    </Card>
+  );
+}
+
+/**
+ * Whether mail actually works.
+ *
+ * SMTP is configured in server/.env and then discovered. Every screen says
+ * mail is configured the moment SMTP_HOST is set -- that is all "configured"
+ * means -- and the first time anybody learns the password is wrong is a fax
+ * that arrived overnight and was never emailed on, or a quote a customer
+ * never received.
+ *
+ * One button, and the failure text is the point of it. The mail server's own
+ * words come straight through: "535 5.7.8 Username and Password not accepted"
+ * is the answer, where "could not send" is the start of an afternoon.
+ */
+function MailCard() {
+  const { user } = useAuth();
+  const [result, setResult] = useState<any>(null);
+
+  const send = useAction({
+    request: () => post('/system/mail/test'),
+    success: 'Test message sent',
+    onDone: (data: any) => setResult(data?.data ?? null),
+  });
+
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader
+        title="Email delivery"
+        subtitle="Quotes, received faxes and new-user welcome messages go out this way"
+      />
+      <div className="space-y-3 p-5">
+        <ErrorNote error={send.error} />
+        <p className="text-sm text-slate-600 dark:text-neutral-400">
+          Sends a test message to <strong>{user?.email}</strong>. It can only go to you.
+        </p>
+        <Button variant="primary" disabled={send.isPending} onClick={() => send.mutate(undefined)}>
+          {send.isPending ? 'Sending...' : 'Send a test email'}
+        </Button>
+        {result && (
+          <div className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
+            <p className="font-medium text-slate-800 dark:text-neutral-200">
+              {result.via} — {result.detail}
+            </p>
+            <p className="mt-0.5">{result.note}</p>
+          </div>
+        )}
+      </div>
     </Card>
   );
 }

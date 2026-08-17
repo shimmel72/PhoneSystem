@@ -5009,3 +5009,53 @@ describe('production readiness', () => {
     assert.ok(Number(limited.headers.get('retry-after')) > 0, 'say when to come back');
   });
 });
+
+/**
+ * Proving the mail configuration works.
+ *
+ * SMTP is the last thing here that is configured and then discovered: setting
+ * SMTP_HOST is all "configured" means, so every screen says mail is fine from
+ * that moment, and the password being wrong is learned from a fax that
+ * arrived overnight and was never sent on.
+ */
+describe('the mail test', () => {
+  test('sends to the caller and reports what the server said', async () => {
+    smtp.mode = 'ok';
+    const before = smtp.received.length;
+    const res = await api('/system/mail/test', { token: tokens.super, method: 'POST' });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.to, 'super@platform.demo.com');
+    assert.ok(smtp.received.length > before, 'no message reached the mail server');
+    // The limit of what this proves, said in the payload rather than left for
+    // somebody to assume: a server accepting a message is not an inbox
+    // receiving it.
+    assert.match(res.body.data.note, /not the same as it arriving/i);
+  });
+
+  test('it can only be sent to yourself', async () => {
+    // A test that takes a recipient is a way to send mail from this
+    // deployment to an address of the sender's choosing.
+    const res = await api('/system/mail/test', {
+      token: tokens.super,
+      method: 'POST',
+      body: { to: 'someone-else@example.com' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.to, 'super@platform.demo.com', 'the body chose the recipient');
+  });
+
+  test('a refusal comes back with the server\'s own words', async () => {
+    // "Could not send" sends somebody to read documentation. The reply code
+    // is the answer, so it goes straight through.
+    smtp.mode = 'permanent';
+    const res = await api('/system/mail/test', { token: tokens.super, method: 'POST' });
+    smtp.mode = 'ok';
+    assert.equal(res.status, 502);
+    assert.match(res.body.error, /550|No such user/i);
+  });
+
+  test('a customer admin cannot use it', async () => {
+    const res = await api('/system/mail/test', { token: tokens.acme, method: 'POST' });
+    assert.ok(res.status >= 400, 'a customer sent mail from the platform');
+  });
+});
