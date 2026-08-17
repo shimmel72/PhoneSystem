@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { fail2banStatus, unban } from '../services/fail2ban.js';
-import { mailer } from '../services/mailer.js';
+import { mailer, mailAdvice } from '../services/mailer.js';
 import { wrap, parse, HttpError } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { throttle } from '../middleware/throttle.js';
@@ -406,9 +406,15 @@ router.post(
     } catch (err) {
       audit(req, { action: 'mail.tested', entity: 'mail', detail: { to, ok: false, error: err.message } });
       // 502 rather than 500: the portal did its part and something else
-      // refused. The server's own words go straight through, because they
-      // name the fault and nothing written here could.
-      throw new HttpError(502, `${driver.describe} refused it: ${err.message}`);
+      // refused. The server's own words go first and untouched, because they
+      // name the fault and nothing written here could -- and an explanation
+      // follows only for the refusals whose wording sends people to the wrong
+      // place. See mailAdvice.
+      const advice = mailAdvice(err.message);
+      throw new HttpError(
+        502,
+        `${driver.describe} refused it: ${err.message}${advice ? ` — ${advice}` : ''}`,
+      );
     }
 
     audit(req, { action: 'mail.tested', entity: 'mail', detail: { to, ok: true } });

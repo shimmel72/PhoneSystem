@@ -117,6 +117,59 @@ function classify(err) {
   return err?.code === 'EENVELOPE';
 }
 
+/**
+ * What an SMTP refusal actually means, where the server's own words are not
+ * enough to act on.
+ *
+ * Deliberately thin. The server's reply is the primary evidence and goes
+ * through untouched -- guessing at causes is how a portal ends up explaining
+ * the wrong thing confidently. These are the handful where the reply is
+ * accurate, specific, and still leaves somebody looking in the wrong place.
+ *
+ * All of them are Amazon SES, because SES has three failure modes that read
+ * as a broken configuration and are not:
+ *
+ *  - a brand new account is in a sandbox and may only send to addresses it
+ *    has verified, which looks exactly like the recipient being wrong;
+ *  - its SMTP password is not the secret access key. The *username* is an
+ *    access key id, which is why this one is so easy to get wrong: the pair
+ *    looks like credentials you already have, and the password half has to be
+ *    generated instead;
+ *  - the endpoint is per region, and the credentials are only valid in the
+ *    region they were made for, so the right password against the wrong host
+ *    fails as though it were wrong.
+ */
+export function mailAdvice(message) {
+  const text = String(message ?? '');
+
+  if (/not verified/i.test(text)) {
+    return (
+      'SES is refusing an unverified address. A new account is in the sandbox and can only send to ' +
+      'addresses you have verified in the SES console -- verify your own address to test, then request ' +
+      'production access before real customers are meant to receive anything.'
+    );
+  }
+  if (/535|authentication credentials invalid|not authorized/i.test(text)) {
+    return (
+      'The mail server rejected the credentials. For SES the username is an access key id, but the ' +
+      'password is NOT the secret access key -- it is derived from it, and the SES console hands you both ' +
+      'when you create SMTP credentials (Account dashboard -> SMTP settings). Check the host matches the ' +
+      'region you made them in, too: the right credentials fail against another region as though they ' +
+      'were wrong.'
+    );
+  }
+  if (/throttl|maximum sending rate|daily message quota/i.test(text)) {
+    return (
+      'SES is rate limiting. The sandbox allows 200 messages a day at one per second; the portal will ' +
+      'retry with a backoff, so nothing is lost, but production access lifts it properly.'
+    );
+  }
+  if (/certificate|self.signed|unable to verify/i.test(text)) {
+    return 'TLS to the mail server could not be verified. Check SMTP_PORT: 587 is STARTTLS and 465 is implicit TLS.';
+  }
+  return null;
+}
+
 function smtpDriver() {
   const host = process.env.SMTP_HOST;
   const port = Number(process.env.SMTP_PORT || 587);

@@ -112,6 +112,23 @@ export function preflight(env = process.env) {
     );
   }
 
+  // Deliberately no check on the shape of SMTP_USER. An SES SMTP username IS
+  // an access key id -- AWS creates an IAM user for the credentials and the
+  // username is its key id -- so "looks like an AWS key" is what a correct
+  // configuration looks like, and flagging it would tell somebody their
+  // working setup was broken. The password is the half that differs, and it
+  // is not distinguishable from a secret access key by looking.
+
+  // The region baked into the host has to be the region the credentials were
+  // made in; SES refuses them anywhere else as though they were wrong. Only
+  // checkable for the obvious half -- a host with no region in it at all.
+  if (/amazonaws\.com$/i.test(env.SMTP_HOST ?? '') && !/^email-smtp\.[a-z0-9-]+\./i.test(env.SMTP_HOST)) {
+    incomplete.push(
+      `SMTP_HOST is "${env.SMTP_HOST}", which does not look like an SES endpoint. They are shaped ` +
+        'email-smtp.<region>.amazonaws.com, and the region has to match where the credentials were made.',
+    );
+  }
+
   const live = (name) => (env[name] ?? 'simulated').toLowerCase() !== 'simulated';
   const anyLive = [
     'E911_PROVIDER', 'CNAM_PROVIDER', 'PORTING_PROVIDER', 'PORTING_DRIVER', 'NUMBER_PROVIDER',

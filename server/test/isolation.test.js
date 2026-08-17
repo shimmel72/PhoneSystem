@@ -5059,3 +5059,39 @@ describe('the mail test', () => {
     assert.ok(res.status >= 400, 'a customer sent mail from the platform');
   });
 });
+
+/**
+ * Reading a mail server's refusal.
+ *
+ * The reply text goes through untouched -- it is the evidence. These are the
+ * few refusals that are accurate, specific, and still leave somebody looking
+ * in the wrong place.
+ */
+describe('what a mail refusal means', () => {
+  test('an SES sandbox rejection is named as one', async () => {
+    const { mailAdvice } = await import('../src/services/mailer.js');
+    const advice = mailAdvice(
+      'Message rejected: Email address is not verified. The following identities failed the check ' +
+        'in region US-EAST-2: someone@customer.example',
+    );
+    assert.match(advice, /sandbox/i);
+    assert.match(advice, /production access/i);
+  });
+
+  test('an authentication failure does not repeat the myth about access keys', async () => {
+    const { mailAdvice } = await import('../src/services/mailer.js');
+    const advice = mailAdvice('535 Authentication Credentials Invalid');
+    // An SES SMTP *username* is an access key id -- saying otherwise sends
+    // somebody to change the half that was already right.
+    assert.match(advice, /password is NOT the secret access key/);
+    assert.match(advice, /region/i);
+  });
+
+  test('an ordinary refusal gets no invented explanation', async () => {
+    const { mailAdvice } = await import('../src/services/mailer.js');
+    // Guessing at causes is how a portal explains the wrong thing
+    // confidently. Silence leaves the server's own words to speak.
+    assert.equal(mailAdvice('550 5.1.1 User unknown'), null);
+    assert.equal(mailAdvice(''), null);
+  });
+});
