@@ -307,6 +307,22 @@ if (hasSystemctl()) {
   }
 }
 
+/**
+ * What to tell somebody whose config is on disk and not in the switch.
+ *
+ * "Run the sync" is the right answer only when the files are stale. When the
+ * include line is missing they are already correct, the sync has already
+ * succeeded, and running it again does nothing -- so that advice sends
+ * somebody to debug a unit that is working. The include is the fix, and until
+ * it is in place none of these can pass however many times the sync runs.
+ */
+function deliveryFix(dir, reload) {
+  return missingInclude.has(dir)
+    ? `${dir}/*.conf is on disk and correct -- ${dir === 'pjsip.d' ? 'pjsip.conf' : 'extensions.conf'} does not ` +
+      `include it, so the sync cannot help. See "includes ${dir}/" above, then: ${reload}`
+    : `sudo systemctl start phonesystem-sync   (then: ${reload})`;
+}
+
 const INSTALL_SYNC = `sudo ${path.join(import.meta.dirname, 'install-sync.sh')}`;
 if (!hasSystemctl()) {
   warn('Config delivery', 'no systemd here, so nothing is checked about how config reaches the switch',
@@ -399,6 +415,15 @@ if (etcState === 'present') {
 
 // Whether Asterisk is even told to read them. A perfectly generated
 // pjsip.d/tenant-1.conf that nothing includes is a file, not a config.
+//
+// Remembered, because the checks much further down -- endpoints, dialplan
+// contexts, trunk registration -- all fail when this does, and their advice is
+// "run the sync". That advice is not merely useless here, it is misleading:
+// the sync has already run and succeeded, the files on disk are correct, and
+// running it again changes nothing. Somebody following it concludes the sync
+// is broken and goes to debug a unit that is working perfectly.
+const missingInclude = new Set();
+
 for (const [main, dir] of [['pjsip.conf', 'pjsip.d'], ['extensions.conf', 'extensions.d']]) {
   const file = path.join(ETC, main);
   const { text, missing: gone, denied: noRead } = readConf(file);
@@ -410,6 +435,7 @@ for (const [main, dir] of [['pjsip.conf', 'pjsip.d'], ['extensions.conf', 'exten
   if (new RegExp(`^\\s*#include\\s+["']?${dir}/`, 'm').test(text)) {
     ok(`${main} includes ${dir}/`, 'generated files are read');
   } else {
+    missingInclude.add(dir);
     bad(`${main} includes ${dir}/`, `${dir}/*.conf is generated but never included, so none of it is loaded`,
       `Add:  #include "${dir}/*.conf"   to ${file}`);
   }
@@ -1027,13 +1053,13 @@ if (driverKind() !== 'ami') {
     if (absent.length) {
       bad('Dialplan loaded', `${absent.length} account(s) have no context on the switch: ` +
         absent.map((t) => `tenant-${t.id}`).join(', '),
-        'The file exists but Asterisk has not read it: sudo asterisk -rx "dialplan reload"');
+        deliveryFix('extensions.d', 'sudo asterisk -rx "dialplan reload"'));
     } else {
       ok('Dialplan loaded', `${tenants.length} tenant context(s) present`);
     }
     if (!loaded.includes(`[ Context 'from-pstn'`)) {
       bad('from-pstn loaded', 'the inbound entry context is not on the switch, so no incoming call can land',
-        'sudo asterisk -rx "dialplan reload"');
+        deliveryFix('extensions.d', 'sudo asterisk -rx "dialplan reload"'));
     } else {
       ok('from-pstn loaded', 'inbound entry context present');
     }
@@ -1057,7 +1083,7 @@ if (driverKind() !== 'ami') {
   if (unknown.length) {
     bad('Endpoints loaded', `${unknown.length} of ${devices.length} provisioned device(s) are unknown to the switch, ` +
       'so those phones cannot register',
-      'sudo systemctl start phonesystem-sync   (then: sudo asterisk -rx "module reload res_pjsip.so")');
+      deliveryFix('pjsip.d', 'sudo asterisk -rx "module reload res_pjsip.so"'));
     // The names, always -- not only under --verbose. This is the check people
     // are staring at when a phone will not register, and "1 of 1 unknown" on
     // its own does not tell them what to type into the handset.
@@ -1192,7 +1218,7 @@ if (driverKind() !== 'ami') {
       } else if (!state) {
         bad(`Trunk: ${t.name}`,
           'the switch has no registration for it, so the generated trunk config has not reached it',
-          'sudo systemctl start phonesystem-sync   (then: sudo asterisk -rx "module reload res_pjsip.so")');
+          deliveryFix('pjsip.d', 'sudo asterisk -rx "module reload res_pjsip.so"'));
       } else if (/^Registered$/i.test(state)) {
         ok(`Trunk: ${t.name}`, `registered with ${t.host}`);
       } else {
