@@ -214,30 +214,38 @@ function fail2banStatus(jail) {
  * anybody would come at it from. The line explaining it is minutes old by the
  * time somebody thinks to read the log, and is not in the log they read.
  *
- * Only the recent tail: an error from a load a week ago that has since been
- * fixed is not news, and reporting it would be its own wild goose chase.
+ * Gathered here and *judged later*, against what the switch actually has.
+ *
+ * A log line is history, not state. It stays in the file after the fault is
+ * fixed and the config reloaded, and reporting it on its own would turn a
+ * solved problem into a fresh hunt every time somebody runs this -- which is
+ * the same mistake as the checks that read the database and called it the
+ * switch. So the verdict waits until the endpoints can be counted; see
+ * "Config refused" further down.
  */
-{
+const configRefused = (() => {
   const REFUSED = /Config file '([^']+)' could not be loaded[^\n]*/g;
   const seen = new Map();
   for (const file of ['/var/log/asterisk/messages', '/var/log/asterisk/full']) {
     const read = readConf(file);
     if (!read.text) continue;
-    const tail = read.text.split('\n').slice(-4000);
-    for (const line of tail) {
+    for (const line of read.text.split('\n').slice(-4000)) {
       for (const m of line.matchAll(REFUSED)) {
-        // Last occurrence wins: the newest says the current state.
+        // Last occurrence wins: the newest is the one that describes the
+        // most recent attempt to load it.
         seen.set(m[1], { when: /^\[([^\]]+)\]/.exec(line)?.[1] ?? null, what: m[0] });
       }
     }
   }
-  for (const [name, info] of seen) {
-    bad('Config refused', `Asterisk could not load ${name}${info.when ? ` (${info.when})` : ''} -- ` +
-      `${info.what.replace(/^Config file '[^']+' could not be loaded[;,]?\s*/, '')}. ` +
-      'Nothing in that file is in effect',
-      'Fix the duplicate, then reload. A whole file is refused over one, so the symptom is ' +
-        'everything in it missing rather than the one object.');
-  }
+  return seen;
+})();
+
+/** The refusal, phrased for a reader. */
+function refusalDetail(name, info) {
+  return (
+    `Asterisk refused ${name}${info.when ? ` at ${info.when}` : ''} -- ` +
+    `${info.what.replace(/^Config file '[^']+' could not be loaded[;,]?\s*/, '')}`
+  );
 }
 
 /**
@@ -1032,6 +1040,17 @@ if (driverKind() !== 'ami') {
       err.code === 'ECONNREFUSED'
         ? 'Check manager.conf has "enabled = yes" in [general], then: sudo asterisk -rx "manager reload"'
         : 'Check the [portal] user and secret in manager.conf match AMI_USER / AMI_PASSWORD.');
+    // Said here too, because this path exits: without the switch there is no
+    // way to tell a refusal that still stands from one already fixed, and
+    // staying silent about it would lose the one line that explains an empty
+    // switch. Hedged rather than asserted -- the log says it happened, not
+    // that it is still true.
+    for (const [name, info] of configRefused) {
+      warn('Config refused', `${refusalDetail(name, info)} -- whether it still stands cannot be ` +
+        'checked from here, because the switch is not answering',
+        `A whole file is refused over one duplicate. Usually the same #include twice: ` +
+          `sudo grep -n '#include' ${path.join(ETC, name)}`);
+    }
     report();
     process.exit(1);
   }
@@ -1181,6 +1200,29 @@ if (driverKind() !== 'ami') {
     for (const d of unknown.slice(0, 20)) console.log(`           missing endpoint: ${d.sip_username}`);
   } else if (devices.length) {
     ok('Endpoints loaded', `all ${devices.length} device(s) known to the switch`);
+  }
+
+  /**
+   * The refusal from the log, judged against what the switch has.
+   *
+   * The line stays in the log after the fault is fixed, so on its own it
+   * would send somebody hunting a solved problem every time this runs. What
+   * settles it is whether the objects that file defines are actually loaded:
+   * endpoints present means the file was read since, whatever the log
+   * remembers.
+   */
+  for (const [name, info] of configRefused) {
+    const isPjsip = /pjsip/.test(name);
+    const loaded = isPjsip ? onSwitch.size > 0 : null;
+    if (loaded) {
+      ok('Config refused', `${name} was refused at ${info.when ?? 'some point'} and has been loaded since`);
+    } else {
+      bad('Config refused', `${refusalDetail(name, info)} -- and nothing it defines is loaded now, ` +
+        'so that is still the state',
+        'A whole file is refused over one duplicate, so the symptom is everything in it missing ' +
+          'rather than the one object. The usual cause is the same #include line twice: ' +
+          `sudo grep -n '#include' ${path.join(ETC, name)}`);
+    }
   }
 
   /**
