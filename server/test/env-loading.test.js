@@ -82,3 +82,71 @@ describe('finding server/.env', () => {
     }
   });
 });
+
+/**
+ * Settings that are in the file and did not survive being read.
+ *
+ * `.env` is not a format that fails loudly. One unterminated quote makes
+ * dotenv fold every following line into that value -- correctly, by the
+ * syntax -- and the portal then starts cleanly with settings that are plainly
+ * present and plainly not in effect. Nothing downstream can tell that apart
+ * from a deliberate choice of the defaults.
+ *
+ * Seen in the field exactly this way: SIP_REGISTRAR_HOST sitting in the file
+ * and undefined in the process, so handsets were told to use an account name
+ * with no DNS behind it, and the diagnostics reported that as a DNS problem.
+ *
+ * Tested against strings rather than a file, for the reason at the top of
+ * this suite: writing server/.env would make it the configuration every other
+ * suite's spawned server reads.
+ */
+describe('a .env that silently loses settings', () => {
+  test('names what was lost and what ate it', async () => {
+    const { analyzeEnvText } = await import('../src/lib/env.js');
+    const { lost, culprit } = analyzeEnvText(
+      [
+        'JWT_SECRET=' + 'a'.repeat(48),
+        'MAIL_FROM="PhoneSystem <no-reply@example.com>',
+        'SIP_REGISTRAR_HOST=pbx.example.com',
+        'SECRET_KEY=deadbeef',
+        'TELNYX_API_KEY=abc123"',
+        'PUBLIC_BASE_URL=https://portal.example.com',
+      ].join('\n'),
+    );
+
+    assert.deepEqual(lost, ['SIP_REGISTRAR_HOST', 'SECRET_KEY', 'TELNYX_API_KEY']);
+    // Naming the culprit is most of the value: the lost settings are spread
+    // down the file and the fault is one character on a line above them all.
+    assert.equal(culprit, 'MAIL_FROM');
+    // The quote closes on TELNYX_API_KEY's line, so what follows survives.
+    assert.ok(!lost.includes('PUBLIC_BASE_URL'));
+  });
+
+  test('an ordinary file loses nothing', async () => {
+    const { analyzeEnvText } = await import('../src/lib/env.js');
+    const { lost, culprit } = analyzeEnvText(
+      [
+        '# A comment, and a commented-out setting that is not lost, it is absent.',
+        '# SIP_REGISTRAR_HOST=old.example.com',
+        'JWT_SECRET=secret',
+        'MAIL_FROM="PhoneSystem <no-reply@example.com>"',
+        'export SIP_PORT_UDP=5060',
+        '',
+        'EMPTY=',
+      ].join('\n'),
+    );
+    assert.deepEqual(lost, []);
+    assert.equal(culprit, null);
+  });
+
+  test('a deliberate multiline value is not mistaken for a fault', async () => {
+    const { analyzeEnvText } = await import('../src/lib/env.js');
+    // A private key in a .env is a real thing people do. Nothing after it is
+    // lost, so nothing is reported -- the newline alone is not the signal.
+    const { lost, culprit } = analyzeEnvText(
+      'TLS_KEY="-----BEGIN KEY-----\nabc\n-----END KEY-----"\nJWT_SECRET=secret\n',
+    );
+    assert.deepEqual(lost, []);
+    assert.equal(culprit, null);
+  });
+});

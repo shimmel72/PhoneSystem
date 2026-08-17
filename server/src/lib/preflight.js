@@ -1,6 +1,7 @@
 import { mailer } from '../services/mailer.js';
 import { driverKind } from '../services/asterisk.js';
 import { parseRegistrarHost } from './sip.js';
+import { ENV_FILE, envFileProblems } from './env.js';
 
 /**
  * What is wrong with this deployment, checked at boot.
@@ -33,6 +34,32 @@ export const isProduction = (env = process.env) =>
 export function preflight(env = process.env) {
   const unsafe = [];
   const incomplete = [];
+
+  // Settings that are in server/.env and did not survive being read.
+  //
+  // First, because every other check below is a check on the values that got
+  // through. One unterminated quote makes dotenv fold the rest of the file
+  // into a single value, and the portal then starts cleanly with settings
+  // that are plainly there and plainly not in effect -- which is the worst
+  // way to be missing a configuration, because the file says otherwise every
+  // time somebody goes and looks.
+  //
+  // Skipped when preflight is handed an environment rather than reading the
+  // real one: the tests pass literals, and a fault in the deployment's file
+  // is not a fault in those.
+  if (env === process.env) {
+    const file = envFileProblems();
+    if (!file.readable) {
+      incomplete.push(`${ENV_FILE} exists but could not be read, so none of it is in effect.`);
+    } else if (file.lost.length) {
+      incomplete.push(
+        `${file.lost.length} setting(s) in ${ENV_FILE} were not loaded: ${file.lost.join(', ')}. ` +
+          (file.culprit
+            ? `${file.culprit} has an unterminated quote, so everything after it became part of its value.`
+            : 'Check the file for an unterminated quote.'),
+      );
+    }
+  }
 
   // --- things that must never be true on a real host ---------------------
   if (!env.JWT_SECRET || env.JWT_SECRET === DEFAULT_SECRET) {

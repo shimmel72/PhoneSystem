@@ -65,7 +65,7 @@ function probeSystemd() {
 }
 
 process.chdir(path.join(import.meta.dirname, '..', 'server'));
-await import('../server/src/lib/env.js');
+const { ENV_FILE, envFileProblems } = await import('../server/src/lib/env.js');
 
 const { db } = await import('../server/src/db/index.js');
 const { AmiClient } = await import('../server/src/services/ami.js');
@@ -197,6 +197,33 @@ function fail2banStatus(jail) {
     // Not root, or no such jail. Either way there is nothing to report from
     // here, and the checks above already cover "cannot see it".
     return '';
+  }
+}
+
+/**
+ * Settings that are in server/.env and did not reach the process.
+ *
+ * Before anything else, because every check below reads a value that came
+ * from there, and a setting silently absent produces a fault somewhere else
+ * entirely -- a registrar host that looks unset, a SECRET_KEY that generates
+ * itself beside the database, a carrier that reads as simulated. Each of
+ * those is a confident wrong answer, and the file says the opposite every
+ * time somebody goes and looks.
+ */
+{
+  const file = envFileProblems();
+  if (!file.readable) {
+    bad('Portal configuration', `${ENV_FILE} exists but could not be read, so none of it is in effect`,
+      `sudo ls -l ${ENV_FILE}   # it should be readable by the account the portal runs as`);
+  } else if (file.lost.length) {
+    bad('Portal configuration',
+      `${file.lost.length} setting(s) in ${ENV_FILE} are in the file and were not loaded: ${file.lost.join(', ')}`,
+      file.culprit
+        ? `${file.culprit} has an unterminated quote, so every line after it became part of its value. ` +
+          `Close it: sudo -u <owner> grep -n '${file.culprit}' ${ENV_FILE}`
+        : `Look for an unterminated quote: sudo -u <owner> vi ${ENV_FILE}`);
+  } else {
+    ok('Portal configuration', 'every setting in server/.env was loaded');
   }
 }
 
