@@ -397,7 +397,7 @@ function CredentialsModal({ device, onClose }: { device: Device; onClose: () => 
               // is what the handset connects to, the domain is who the
               // account is. They are the same string only when DNS exists for
               // the account's own name.
-              ['Server (register to this)', data.server ?? data.domain],
+              ['Server (register to this)', data.server || '— not configured'],
               ...(data.domain && data.domain !== data.server
                 ? [['SIP domain', data.domain] as [string, string]]
                 : []),
@@ -411,6 +411,17 @@ function CredentialsModal({ device, onClose }: { device: Device; onClose: () => 
               </div>
             ))}
           </dl>
+          {/*
+            Said here rather than in a log, because this is the screen somebody
+            is copying from. A handset given a server it cannot parse fails
+            with "Unable to create proxy address" and nothing reaches the
+            switch, so there is no other place this could surface.
+          */}
+          {data.server_problem && (
+            <p className="rounded-lg bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+              {data.server_problem}
+            </p>
+          )}
           <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
             These credentials belong to this device alone. Rotating them cuts off a lost or stolen handset
             without touching the other devices on the same line.

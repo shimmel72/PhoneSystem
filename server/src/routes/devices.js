@@ -3,7 +3,7 @@ import { decrypt } from '../lib/secrets.js';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { randomText } from '../lib/slug.js';
-import { defaultTransport, sipPort } from '../lib/sip.js';
+import { defaultTransport, sipPort, registrarHost } from '../lib/sip.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
@@ -70,6 +70,13 @@ router.get(
       entityId: device.id,
       tenantId: device.tenant_id,
     });
+
+    // Normalised, because a phone parses this into a URI and fails at the URI
+    // rather than at the field -- "Unable to create proxy address", which
+    // names nothing. See parseRegistrarHost.
+    const registrar = registrarHost();
+    const server = registrar.host || tenant.sip_domain || '';
+
     res.json({
       data: {
         sip_username: device.sip_username,
@@ -87,7 +94,17 @@ router.get(
         // the account domain keeps the old behaviour for anyone who does have
         // wildcard DNS, which is the only case where it was ever right.
         domain: tenant.sip_domain,
-        server: process.env.SIP_REGISTRAR_HOST || tenant.sip_domain,
+        server,
+        // What is wrong with it, when something is -- said on the screen the
+        // operator is copying from rather than left in a log they have no
+        // reason to read. A blank field they paste into a handset is the
+        // worst of the options here.
+        server_problem:
+          registrar.problem ??
+          (server
+            ? null
+            : 'No registrar address is configured. Set SIP_REGISTRAR_HOST in server/.env to the ' +
+              'hostname handsets should register to.'),
         extension: ext?.number ?? '',
         transport: device.transport.replace('transport-', ''),
         port: sipPort(device.transport),

@@ -45,6 +45,7 @@ await import('../server/src/lib/env.js');
 
 const { db } = await import('../server/src/db/index.js');
 const { AmiClient } = await import('../server/src/services/ami.js');
+const { parseRegistrarHost } = await import('../server/src/lib/sip.js');
 const { renderPjsipConf, renderDialplan, renderFromPstn, driverKind } = await import(
   '../server/src/services/asterisk.js'
 );
@@ -514,13 +515,28 @@ if (sorcery.text) {
   }
 
   if (process.env.SIP_REGISTRAR_HOST) {
-    try {
-      await dns.lookup(process.env.SIP_REGISTRAR_HOST);
-      ok('Registrar host', `phones are told to use ${process.env.SIP_REGISTRAR_HOST}`);
-    } catch {
-      bad('Registrar host', `SIP_REGISTRAR_HOST is "${process.env.SIP_REGISTRAR_HOST}" and it does not resolve, ` +
-        'so it is worse than leaving it unset',
-        'Set it to a hostname that resolves to this machine, or remove it.');
+    // Shape before DNS. A value like "sip:pbx.example.com:5060" does not
+    // resolve either, and reporting that as a DNS problem sends somebody to
+    // edit a zone file over a string a handset was never going to parse --
+    // it fails with "Unable to create proxy address", which names neither.
+    const { host, problem } = parseRegistrarHost(process.env.SIP_REGISTRAR_HOST);
+    if (!host) {
+      bad('Registrar host', `SIP_REGISTRAR_HOST is "${process.env.SIP_REGISTRAR_HOST}", which is not a ` +
+        'hostname or IP address, so no handset can build a SIP URI from it',
+        'Set it to a bare hostname -- no scheme, no port, no path.');
+    } else {
+      if (problem) {
+        warn('Registrar host', problem,
+          'Set SIP_REGISTRAR_HOST to a bare hostname so the portal and the phone agree on it.');
+      }
+      try {
+        await dns.lookup(host);
+        ok('Registrar host', `phones are told to use ${host}`);
+      } catch {
+        bad('Registrar host', `SIP_REGISTRAR_HOST resolves to nothing ("${host}"), ` +
+          'so it is worse than leaving it unset',
+          'Set it to a hostname that resolves to this machine, or remove it.');
+      }
     }
   }
 }

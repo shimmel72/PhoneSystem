@@ -1,5 +1,6 @@
 import { mailer } from '../services/mailer.js';
 import { driverKind } from '../services/asterisk.js';
+import { parseRegistrarHost } from './sip.js';
 
 /**
  * What is wrong with this deployment, checked at boot.
@@ -96,6 +97,22 @@ export function preflight(env = process.env) {
       'A live carrier provider is configured but TELNYX_PUBLIC_KEY is unset, so inbound webhooks ' +
         'cannot be verified and are refused. Port and CNAM updates will only arrive on the sweep.',
     );
+  }
+
+  // The address handsets are told to register to, which is printed on a
+  // screen and typed into a phone. A phone parses it into a URI and reports
+  // the URI it failed to build, not the field, so a value with a scheme or a
+  // port produces "Unable to create proxy address" and no clue at all. Said
+  // here as well as on the screen, because the person who set the variable
+  // and the person provisioning the handset are often not the same person.
+  const registrar = parseRegistrarHost(env.SIP_REGISTRAR_HOST);
+  if (env.SIP_REGISTRAR_HOST && !registrar.host) {
+    incomplete.push(
+      `SIP_REGISTRAR_HOST is "${String(env.SIP_REGISTRAR_HOST).trim()}", which is not a hostname or ` +
+        'IP address. Handsets given it cannot build a SIP URI from it and will refuse to register.',
+    );
+  } else if (registrar.problem) {
+    incomplete.push(registrar.problem);
   }
 
   // Read exactly the way the factory reads it -- see driverKind(). Comparing
