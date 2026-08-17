@@ -59,6 +59,15 @@ export function preflight(env = process.env) {
             : 'Check the file for an unterminated quote.'),
       );
     }
+    // Separate from `lost`: these lines never became a setting at all, so
+    // nothing above can miss them. Reported even when the rest of the file
+    // parsed cleanly.
+    for (const line of file.odd ?? []) {
+      incomplete.push(
+        `${ENV_FILE} line ${line.line} looks like a setting but contains ${line.characters}, ` +
+          'so it is not one. That is usually a non-breaking space from pasting; retype the line.',
+      );
+    }
   }
 
   // --- things that must never be true on a real host ---------------------

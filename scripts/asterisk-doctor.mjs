@@ -222,6 +222,14 @@ function fail2banStatus(jail) {
         ? `${file.culprit} has an unterminated quote, so every line after it became part of its value. ` +
           `Close it: sudo -u <owner> grep -n '${file.culprit}' ${ENV_FILE}`
         : `Look for an unterminated quote: sudo -u <owner> vi ${ENV_FILE}`);
+  } else if (file.odd?.length) {
+    // A line that never became a setting is not "lost" -- it was never seen.
+    // The cause is invisible by definition, so the codepoint is the message.
+    bad('Portal configuration',
+      `${file.odd.length} line(s) in ${ENV_FILE} look like a setting and are not one: ` +
+        file.odd.map((o) => `line ${o.line} (${o.characters})`).join(', '),
+      'That is usually a non-breaking space picked up pasting from a browser. Retype the line, ' +
+        `then check with: sudo sed -n '${file.odd[0].line}p' ${ENV_FILE} | cat -A`);
   } else {
     ok('Portal configuration', 'every setting in server/.env was loaded');
   }

@@ -141,12 +141,48 @@ describe('a .env that silently loses settings', () => {
 
   test('a deliberate multiline value is not mistaken for a fault', async () => {
     const { analyzeEnvText } = await import('../src/lib/env.js');
-    // A private key in a .env is a real thing people do. Nothing after it is
-    // lost, so nothing is reported -- the newline alone is not the signal.
-    const { lost, culprit } = analyzeEnvText(
-      'TLS_KEY="-----BEGIN KEY-----\nabc\n-----END KEY-----"\nJWT_SECRET=secret\n',
-    );
+    // A private key in a .env is a real thing people do. The newline alone is
+    // not the signal -- what matters is whether a *setting* disappeared into
+    // the value.
+    for (const value of [
+      '"-----BEGIN KEY-----\nabc\n-----END KEY-----"',
+      // Base64 padding is the trap: `d29ybGQ=` is a perfectly good match for
+      // "a line that looks like KEY=", and is not a setting at all. The first
+      // version of this check reported it as one.
+      '"aGVsbG8=\nd29ybGQ=\n"',
+    ]) {
+      const { lost, culprit } = analyzeEnvText(`TLS_KEY=${value}\nJWT_SECRET=secret\n`);
+      assert.deepEqual(lost, [], `${value} should not look like a fault`);
+      assert.equal(culprit, null);
+    }
+  });
+
+  test('a quote that never closes takes everything after it', async () => {
+    const { analyzeEnvText } = await import('../src/lib/env.js');
+    const { lost, culprit } = analyzeEnvText('JWT_SECRET=aaa\nMAIL_FROM="oops\nSIP_REGISTRAR_HOST=pbx.example.com\n');
+    assert.deepEqual(lost, ['SIP_REGISTRAR_HOST']);
+    assert.equal(culprit, 'MAIL_FROM');
+  });
+
+  test('a character that does not show up is named by its codepoint', async () => {
+    const { analyzeEnvText } = await import('../src/lib/env.js');
+    // A zero-width space inside the key. The line is correct in every editor
+    // and parses as nothing, so it is not "lost" -- it was never a setting.
+    // Printing it would show nothing, which is the whole problem, so the
+    // codepoint is the message.
+    const { lost, odd } = analyzeEnvText('JWT_SECRET=x\nSIP_REGISTRAR​_HOST=sip.example.com\n');
     assert.deepEqual(lost, []);
-    assert.equal(culprit, null);
+    assert.equal(odd.length, 1);
+    assert.equal(odd[0].line, 2);
+    assert.match(odd[0].characters, /U\+200B/);
+  });
+
+  test('a non-breaking space around the key is tolerated, because dotenv tolerates it', async () => {
+    const { analyzeEnvText } = await import('../src/lib/env.js');
+    // Reporting this would be a false alarm: the setting does load. The check
+    // has to agree with the parser, not with an idea of what is tidy.
+    const { lost, odd } = analyzeEnvText('JWT_SECRET=x\n SIP_REGISTRAR_HOST=sip.example.com\n');
+    assert.deepEqual(lost, []);
+    assert.deepEqual(odd, []);
   });
 });
