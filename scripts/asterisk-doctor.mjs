@@ -1195,10 +1195,21 @@ if (driverKind() !== 'ami') {
                   'usually ends up in the first one.'
                 : 'Use the SIP username shown under SIP setup in the portal, in both username fields.');
           } else {
+            // "The endpoint exists" was asserted from the *database*, and the
+            // database is not the switch. With the generated config unread --
+            // no include, or no reload -- Asterisk has no endpoints at all
+            // and challenges every REGISTER forever, which looks identical
+            // from the log and is not a password problem. Sending somebody to
+            // re-copy a password that is already right is a long way to go
+            // for nothing.
             bad('Registration refused', `"${who}" was refused ${info.count} time(s): ` +
               `${[...info.reasons].join(', ')}`,
-              'The endpoint exists, so this is the password. Copy it again from the device in the portal -- ' +
-                'it is generated and never the same as the extension or the account name.');
+              onSwitch.has(who)
+                ? 'The endpoint is loaded on the switch, so this is the password. Copy it again from the ' +
+                  'device in the portal -- it is generated and never the same as the extension or the ' +
+                  'account name.'
+                : 'The switch has no endpoint by that name loaded, so it challenges and can never accept ' +
+                  'the answer. See "Endpoints loaded" above -- the password is not the problem yet.');
           }
         }
       }
