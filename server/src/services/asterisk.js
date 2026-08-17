@@ -382,10 +382,19 @@ export class AmiDriver {
     // retries with a backoff, and repeating the same line every few seconds
     // buries whatever else the log had to say.
     this.client.on('error', (err) => {
+      // Named per cause, because these have three different fixes and the
+      // symptom is identical from the portal: every screen says the switch
+      // is not answering.
       const reason = err.code === 'ECONNREFUSED'
-        ? `nothing is listening on ${this.where}. Check that manager.conf has "enabled = yes" ` +
-          'and that Asterisk has reloaded it: asterisk -rx "manager show settings"'
-        : err.message;
+        ? `nothing is listening on ${this.where}. Check that Asterisk is running and that ` +
+          'manager.conf has "enabled = yes", then that it has reloaded it: ' +
+          'asterisk -rx "manager show settings"'
+        : err.code === 'ETIMEDOUT' || err.code === 'EHOSTUNREACH' || err.code === 'ENETUNREACH'
+          ? `${this.where} did not answer. A host that is up refuses a connection rather than ` +
+            'ignoring it, so this is usually a firewall between the portal and the switch.'
+          : err.code === 'ENOTFOUND'
+            ? `AMI_HOST does not resolve (${this.where}).`
+            : err.message;
       if (reason === this.lastError) return;
       this.lastError = reason;
       console.error(`[asterisk] AMI unavailable -- ${reason}`);

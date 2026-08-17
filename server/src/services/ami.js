@@ -64,7 +64,20 @@ export class AmiClient extends EventEmitter {
             Events: 'on',
           });
           if (String(res.Response).toLowerCase() !== 'success') {
-            return reject(new Error(res.Message || 'AMI login rejected'));
+            // Emitted as well as rejected. Every caller of connect() swallows
+            // the rejection -- deliberately, because a switch that is not
+            // answering must not take the API down at boot -- so a rejection
+            // on its own is a reason nobody ever sees. A refused *connection*
+            // reaches the 'error' listener and gets reported; a refused
+            // *login* did not, which made the one failure an operator can fix
+            // in ten seconds the one the portal said nothing about.
+            const err = new Error(
+              `${res.Message || 'AMI login rejected'} -- AMI_USER and AMI_PASSWORD do not match ` +
+                'manager.conf, or that user is not permitted from this address',
+            );
+            err.code = 'AMI_LOGIN_REJECTED';
+            this.emit('error', err);
+            return reject(err);
           }
           this.connected = true;
           this.attempts = 0;
@@ -161,6 +174,22 @@ export class AmiClient extends EventEmitter {
   }
 
   action(fields, { timeout = 10000 } = {}) {
+    // Fail now rather than in ten seconds.
+    //
+    // A write to a dead socket does not throw; it goes nowhere and the reply
+    // never comes, so every action against a switch that is down sat for the
+    // full timeout and then failed anyway. Callers that ask two questions --
+    // the trunks list asks for registrations and contacts -- took twenty
+    // seconds to render a page whose answer was known before the first one
+    // was sent, and the operator watched a spinner during the exact outage
+    // they were trying to diagnose.
+    //
+    // Login is the exception, and has to be: it is the action that makes the
+    // connection connected.
+    if (!this.connected && String(fields.Action ?? '').toLowerCase() !== 'login') {
+      return Promise.reject(new Error(`AMI is not connected, so ${fields.Action} was not sent`));
+    }
+
     const id = String(++this.actionId);
     const lines = Object.entries({ ...fields, ActionID: id })
       .map(([k, v]) => `${k}: ${v}`)

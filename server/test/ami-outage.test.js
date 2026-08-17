@@ -142,3 +142,55 @@ describe('the API survives a refused AMI connection', () => {
     );
   });
 });
+
+/**
+ * A login the switch refuses.
+ *
+ * The one AMI failure an operator can fix in ten seconds -- a password that
+ * does not match manager.conf -- was the one the portal said nothing about.
+ * A refused *connection* reaches the 'error' listener and is reported; a
+ * refused *login* only rejected the connect() promise, and every caller of
+ * connect() swallows that on purpose so a dead switch cannot take the API
+ * down at boot. So the reason existed and nobody ever saw it: the trunks
+ * page said "switch unreachable" and the log said nothing at all.
+ */
+describe('an AMI login the switch refuses', () => {
+  let server;
+  let port;
+
+  before(async () => {
+    server = net.createServer((socket) => {
+      socket.write('Asterisk Call Manager/7.0.3\r\n');
+      socket.on('data', (chunk) => {
+        if (!/Action:\s*Login/i.test(String(chunk))) return;
+        const id = /ActionID:\s*(\S+)/i.exec(String(chunk))?.[1] ?? '1';
+        socket.write(`Response: Error\r\nActionID: ${id}\r\nMessage: Authentication failed\r\n\r\n`);
+      });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    port = server.address().port;
+  });
+
+  after(() => server?.close());
+
+  test('emits the reason instead of only rejecting, and names the fix', async () => {
+    const { AmiClient } = await import('../src/services/ami.js');
+    const client = new AmiClient({
+      host: '127.0.0.1',
+      port,
+      username: 'portal',
+      password: 'wrong',
+      reconnect: false,
+    });
+
+    const heard = new Promise((resolve) => client.once('error', resolve));
+    // Swallowed exactly the way the driver swallows it.
+    await client.connect().catch(() => {});
+
+    const err = await heard;
+    assert.match(err.message, /Authentication failed/);
+    assert.match(err.message, /AMI_USER and AMI_PASSWORD/, 'the message should name what to change');
+    assert.equal(err.code, 'AMI_LOGIN_REJECTED');
+    client.close?.();
+  });
+});

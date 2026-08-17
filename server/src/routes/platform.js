@@ -53,7 +53,24 @@ router.get(
     // moment it is created and goes on saying so whatever the carrier thinks.
     // Registration state changes without anybody touching the portal -- that
     // is precisely why it has to be watched rather than recorded.
-    const live = new Map((await asterisk().listTrunks().catch(() => [])).map((t) => [t.id, t]));
+    const pbx = asterisk();
+    const live = new Map((await pbx.listTrunks().catch(() => [])).map((t) => [t.id, t]));
+
+    // Why the switch could not be asked, when that is what happened.
+    //
+    // listTrunks catches each AMI action separately and returns rows with a
+    // null live_state, so "the portal cannot reach Asterisk" and "Asterisk
+    // has never heard of this trunk" arrive here looking identical -- and the
+    // page rendered the first as a shrug. The connection is what tells them
+    // apart, and it already knows the reason: refused, timed out and
+    // authentication failed are three different faults with three different
+    // fixes, and a badge saying "unreachable" sends somebody to read logs for
+    // something this process was told directly.
+    const health = await pbx.status().catch(() => null);
+    const switchError =
+      health && health.connected === false
+        ? health.error || 'the portal is not connected to Asterisk'
+        : null;
 
     // Never hand carrier passwords to a reseller console.
     res.json({
@@ -69,6 +86,7 @@ router.get(
           registered: now?.registered ?? null,
           on_switch: now?.on_switch ?? null,
           live_detail: now?.detail ?? null,
+          switch_error: switchError,
           simulated: now?.simulated ?? false,
         };
       }),

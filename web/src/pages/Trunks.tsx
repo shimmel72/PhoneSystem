@@ -28,6 +28,8 @@ type Trunk = {
   registered: boolean | null;
   on_switch: boolean | null;
   live_detail: string | null;
+  // Why the switch could not be asked. Null when it could.
+  switch_error: string | null;
   simulated: boolean;
   // How the carrier's half came to exist: created here, adopted from one that
   // already had this name, attempted and failed, or never attempted.
@@ -52,6 +54,10 @@ export function Trunks() {
   });
 
   const mine = (t: Trunk) => isSuper || (t.owner_type === 'reseller' && t.owner_id === user?.reseller_id);
+
+  // One reason for the whole page: it is a property of the connection to the
+  // switch, and every row carries the same copy of it.
+  const switchError = trunks.find((t) => t.switch_error)?.switch_error ?? null;
 
   const columns: Column<Trunk>[] = [
     {
@@ -121,7 +127,7 @@ export function Trunks() {
         if (t.status === 'disabled') return <Badge tone="neutral">disabled</Badge>;
         if (t.live_state === null) {
           return (
-            <span title="The portal cannot reach Asterisk, so it cannot say">
+            <span title={t.switch_error ?? 'The portal cannot reach Asterisk, so it cannot say'}>
               <Badge tone="warning">switch unreachable</Badge>
             </span>
           );
@@ -168,6 +174,26 @@ export function Trunks() {
         subtitle="Carrier connections that carry calls to and from the PSTN"
         actions={<Button variant="primary" onClick={() => setCreating(true)}>Add trunk</Button>}
       />
+
+      {/*
+        Said once for the page, not once per row. Every trunk reads
+        "switch unreachable" for the same single reason, and that reason is
+        the only thing on this screen worth acting on -- a badge repeated
+        down a column states the symptom, and the fix is up here.
+      */}
+      {switchError && (
+        <Card className="mb-4 border-amber-300 bg-amber-50 p-4 dark:border-amber-900 dark:bg-amber-950/40">
+          <p className="text-sm font-medium text-amber-900 dark:text-amber-200">
+            The portal cannot reach Asterisk, so no registration state on this page is live.
+          </p>
+          <p className="mt-1 text-xs leading-relaxed text-amber-800 dark:text-amber-300">{switchError}</p>
+          <p className="mt-2 text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+            Check the switch is running and that AMI is answering:{' '}
+            <code className="rounded bg-amber-100 px-1 py-0.5 dark:bg-amber-900/60">systemctl status asterisk</code>,
+            then <code className="rounded bg-amber-100 px-1 py-0.5 dark:bg-amber-900/60">node scripts/asterisk-doctor.mjs</code>.
+          </p>
+        </Card>
+      )}
 
       <Card>
         {isLoading ? <LoadingBlock /> : <DataTable columns={columns} rows={trunks} rowKey={(t) => t.id} empty="No trunks configured" paginate="trunks" />}
