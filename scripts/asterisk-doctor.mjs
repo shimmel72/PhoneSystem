@@ -27,6 +27,7 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import dns from 'node:dns/promises';
@@ -478,6 +479,50 @@ if (sorcery.text) {
  * A name that resolves is not proof it reaches this switch, but a name that
  * does not resolve is proof it reaches nothing.
  */
+/**
+ * Every address this switch is known to answer on.
+ *
+ * Two sources, because neither is enough alone. The interfaces are what the
+ * machine has, which misses the public address when it is behind NAT -- and
+ * a switch behind NAT is the ordinary case. Asterisk's own security log fills
+ * that in: every event carries the address the packet arrived on, as
+ * LocalAddress="IPV4/UDP/203.0.113.10/5060", so a switch that has been
+ * reachable for five minutes has told us its public address itself.
+ */
+const switchAddresses = (() => {
+  const found = new Set();
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const nic of list ?? []) if (!nic.internal) found.add(nic.address);
+  }
+  for (const file of ['/var/log/asterisk/security', '/var/log/asterisk/messages']) {
+    const read = readConf(file);
+    if (!read.text) continue;
+    for (const m of read.text.matchAll(/LocalAddress="IPV[46]\/\w+\/([^/"]+)\//g)) found.add(m[1]);
+  }
+  return found;
+})();
+
+/**
+ * Whether an address belongs to a web CDN, which is the specific trap here.
+ *
+ * A hostname pointed at Cloudflare with the proxy on resolves perfectly and
+ * carries HTTP only -- SIP on 5060 goes into a hole with no error anywhere.
+ * The check above does not depend on this list; it only turns "not this
+ * switch" into an answer somebody can act on without a packet capture.
+ * Cloudflare's main proxy ranges, which is what people actually hit.
+ */
+function isKnownWebProxy(address) {
+  const RANGES = [
+    /^104\.(1[6-9]|2[0-9]|3[01])\./,  // 104.16.0.0/12
+    /^172\.6[4-9]\./, /^172\.7[01]\./, // 172.64.0.0/13
+    /^162\.15[89]\./,                  // 162.158.0.0/15
+    /^173\.245\.4[89]\./, /^173\.245\.5[0-9]\./,
+    /^198\.41\.(1[2-9][0-9]|2[0-5][0-9])\./,
+    /^103\.2[12]\.24[4-7]\./,
+  ];
+  return RANGES.some((r) => r.test(address));
+}
+
 {
   const hosts = [...new Set(tenants.map((t) => t.sip_domain).filter(Boolean))];
   const broken = [];
@@ -529,13 +574,38 @@ if (sorcery.text) {
         warn('Registrar host', problem,
           'Set SIP_REGISTRAR_HOST to a bare hostname so the portal and the phone agree on it.');
       }
+      let addresses = [];
       try {
-        await dns.lookup(host);
-        ok('Registrar host', `phones are told to use ${host}`);
+        addresses = (await dns.lookup(host, { all: true })).map((a) => a.address);
       } catch {
+        addresses = [];
+      }
+
+      if (!addresses.length) {
         bad('Registrar host', `SIP_REGISTRAR_HOST resolves to nothing ("${host}"), ` +
           'so it is worse than leaving it unset',
           'Set it to a hostname that resolves to this machine, or remove it.');
+      } else if (addresses.some((a) => switchAddresses.has(a))) {
+        ok('Registrar host', `phones are told to use ${host} (${addresses[0]})`);
+      } else {
+        // Resolving is not the same as resolving *here*, and the difference
+        // is invisible from both ends: DNS answers, the phone sends its
+        // REGISTER somewhere else entirely, and the switch's log stays empty
+        // because nothing ever arrived. It looks exactly like a name that
+        // does not resolve, which is why the old check -- "does dns.lookup
+        // succeed" -- passed on a host no handset could ever reach.
+        const proxied = addresses.find(isKnownWebProxy);
+        bad('Registrar host',
+          `${host} resolves to ${addresses.join(', ')}, which is not an address this switch answers on` +
+            (proxied
+              ? ` -- ${proxied} is a web CDN/proxy, which carries HTTP and does not pass SIP on 5060 or 5061`
+              : ''),
+          proxied
+            ? `Make the DNS record for ${host} DNS-only rather than proxied (in Cloudflare, the grey ` +
+              `cloud), pointing at ${[...switchAddresses][0] ?? 'this machine'} -- or set ` +
+              'SIP_REGISTRAR_HOST to a name that is not behind the proxy.'
+            : `Point ${host} at ${[...switchAddresses][0] ?? 'this machine'}, or set ` +
+              'SIP_REGISTRAR_HOST to a name that already does.');
       }
     }
   }
