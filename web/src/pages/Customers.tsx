@@ -4,8 +4,8 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
-import { patch, post, useAction } from '../lib/hooks';
-import { money, number } from '../lib/format';
+import { del, patch, post, useAction } from '../lib/hooks';
+import { money, number, phone } from '../lib/format';
 import {
   Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, StatusDot, statusTone, useToast,
@@ -41,6 +41,7 @@ export function Customers() {
   const toast = useToast();
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Tenant | null>(null);
+  const [closing, setClosing] = useState<Tenant | null>(null);
   const [search, setSearch] = useState('');
   // Arriving from a reseller: their book, not the whole platform. Held in the
   // URL rather than in state so the link is shareable and the back button
@@ -138,6 +139,14 @@ export function Customers() {
           <Button size="sm" onClick={() => setEditing(t)}>
             Edit
           </Button>
+          {/* Ghost, and last. Closing an account destroys its call records
+              and invoices along with its phone system, and it sits in a row
+              of buttons somebody is clicking quickly -- so it does not look
+              like the other two, and it does not act until the name has been
+              typed into the dialog behind it. */}
+          <Button size="sm" variant="ghost" onClick={() => setClosing(t)}>
+            Close
+          </Button>
         </div>
       ),
     },
@@ -205,7 +214,122 @@ export function Customers() {
           }}
         />
       )}
+
+      {closing && <CloseAccountModal tenant={closing} onClose={() => setClosing(null)} />}
     </>
+  );
+}
+
+/**
+ * Closing an account.
+ *
+ * Everything under a customer goes: their people, extensions, handsets,
+ * mailboxes, and -- the part nobody expects -- their call records and
+ * invoices. So the dialog counts them before asking, rather than after.
+ *
+ * Their numbers do not go. Those are the reseller's, bought and billed for
+ * whatever this portal does, and they return to stock. Saying so is half the
+ * point of the screen: otherwise somebody closing an account cannot tell
+ * whether they have just released twelve numbers or kept paying for them.
+ *
+ * The confirmation is the account's name, typed. A checkbox is the same click
+ * as the button beside it, and this one cannot be undone.
+ */
+function CloseAccountModal({ tenant, onClose }: { tenant: Tenant; onClose: () => void }) {
+  const [typed, setTyped] = useState('');
+  const toast = useToast();
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['tenant-deletion', tenant.id],
+    queryFn: () => api<any>(`/tenants/${tenant.id}/deletion`),
+  });
+
+  const close = useAction({
+    request: () => del(`/tenants/${tenant.id}`, { confirm: typed }),
+    invalidate: [['tenants'], ['dids'], ['dashboard']],
+    success: `${tenant.name} closed`,
+    onDone: onClose,
+  });
+
+  const matches = typed.trim() === tenant.name;
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Close ${tenant.name}`}
+      description="This cannot be undone"
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant="danger"
+            disabled={!matches || close.isPending}
+            onClick={() => {
+              if (!matches) return toast('Type the account name to confirm', 'error');
+              close.mutate(undefined);
+            }}
+          >
+            {close.isPending ? 'Closing...' : 'Close this account'}
+          </Button>
+        </>
+      }
+    >
+      {isLoading || !data ? (
+        <LoadingBlock />
+      ) : (
+        <div className="space-y-4">
+          <ErrorNote error={close.error} />
+
+          <div>
+            <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">Deleted for good</p>
+            {data.destroys.length ? (
+              <ul className="mt-1.5 space-y-0.5">
+                {data.destroys.map((d: any) => (
+                  <li key={d.name} className="flex justify-between text-sm text-slate-600 dark:text-neutral-400">
+                    <span>{d.label}</span>
+                    <span className="tnum">{number(d.count)}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-1 text-sm text-slate-500 dark:text-neutral-400">
+                Nothing has been set up on this account yet.
+              </p>
+            )}
+          </div>
+
+          {/* The reassuring half, and it is not decoration: whether the
+              numbers survive decides whether somebody is still paying for
+              them tomorrow. */}
+          <div className="rounded-lg bg-slate-50 px-3 py-2.5 dark:bg-neutral-900">
+            <p className="text-sm font-medium text-slate-800 dark:text-neutral-200">
+              Kept — {data.numbers_released.length} number
+              {data.numbers_released.length === 1 ? '' : 's'} back to your spare inventory
+            </p>
+            <p className="mt-0.5 text-xs leading-relaxed text-slate-600 dark:text-neutral-400">
+              {data.numbers_released.length
+                ? `${data.numbers_released.slice(0, 6).map((n: any) => phone(n.e164)).join(', ')}${
+                    data.numbers_released.length > 6 ? `, and ${data.numbers_released.length - 6} more` : ''
+                  }. The carrier still bills you for these — release them there if you no longer want them.`
+                : 'This account holds no numbers.'}
+            </p>
+          </div>
+
+          {data.trunks.length > 0 && (
+            <p className="rounded-lg bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+              Their carrier connection is left in place at{' '}
+              {data.trunks.map((t: any) => t.provider).join(', ')} — deleting one cannot be undone and may
+              still have numbers on it. Remove it there if you are finished with it.
+            </p>
+          )}
+
+          <Field label={`Type ${tenant.name} to confirm`}>
+            <Input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={tenant.name} />
+          </Field>
+        </div>
+      )}
+    </Modal>
   );
 }
 

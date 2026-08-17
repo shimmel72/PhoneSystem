@@ -240,7 +240,13 @@ describe('provisioning a trunk at the carrier', () => {
       body: { name: 'Ephemeral Co', reseller_id: 9 },
     });
     const tenantId = made.body.data.id;
-    const gone = await api(`/tenants/${tenantId}`, { method: 'DELETE' });
+    // The name, typed. Closing an account destroys its call records and
+    // invoices as well as its phone system, so the route will not act on a
+    // bare DELETE.
+    const gone = await api(`/tenants/${tenantId}`, {
+      method: 'DELETE',
+      body: { confirm: 'Ephemeral Co' },
+    });
     assert.equal(gone.status, 200);
 
     const trunks = await api('/platform/trunks');

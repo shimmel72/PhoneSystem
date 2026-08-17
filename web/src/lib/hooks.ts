@@ -82,7 +82,10 @@ export function usePaging(name: string, resetOn?: unknown) {
 export const fieldErrors = (error: unknown): Record<string, string> =>
   error instanceof ApiError && error.details ? error.details : {};
 
-export const del = (path: string) => api(path, { method: 'DELETE' });
+// A body on DELETE, because the one thing worth sending with a delete is the
+// confirmation that it was meant -- and putting that in the query string puts
+// it in every access log between here and the server.
+export const del = (path: string, body?: unknown) => api(path, { method: 'DELETE', body });
 export const post = (path: string, body?: unknown) => api(path, { method: 'POST', body });
 export const patch = (path: string, body?: unknown) => api(path, { method: 'PATCH', body });
 export const put = (path: string, body?: unknown) => api(path, { method: 'PUT', body });

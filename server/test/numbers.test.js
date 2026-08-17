@@ -431,4 +431,63 @@ describe('buying numbers from the carrier', () => {
     });
     assert.equal(moved.status, 403);
   });
+  // ------------------------------------------------- closing an account ---
+  //
+  // The irreversible one. What matters is not that it deletes -- it is what
+  // it deletes, what it does not, and that neither is a surprise.
+
+  test('the preview counts what would go and names what would not', async () => {
+    const res = await api(`/tenants/${tenantB}/deletion`, { token });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.tenant.id, tenantB);
+    // Account B holds a number and an extension by now.
+    assert.ok(res.body.data.numbers_released.length > 0, 'the numbers that survive must be listed');
+    assert.ok(
+      res.body.data.destroys.some((d) => d.name === 'extensions'),
+      'the preview should count the extensions it is about to delete',
+    );
+  });
+
+  test('closing without typing the name changes nothing', async () => {
+    const res = await api(`/tenants/${tenantB}`, { method: 'DELETE', token, body: { confirm: 'yes' } });
+    assert.equal(res.status, 422);
+    assert.ok((await api(`/tenants/${tenantB}`, { token })).body.data, 'the account was deleted anyway');
+  });
+
+  test('closing an account releases its numbers instead of destroying them', async () => {
+    const before = (await api(`/dids?tenantId=${tenantB}`, { token })).body.data.map((d) => d.e164);
+    assert.ok(before.length > 0, 'account B should hold a number for this to mean anything');
+
+    const res = await api(`/tenants/${tenantB}`, {
+      method: 'DELETE',
+      token,
+      body: { confirm: 'Account B' },
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body.numbers_released.sort(), before.sort());
+
+    const all = (await api('/dids', { token })).body.data;
+    for (const e164 of before) {
+      const did = all.find((d) => d.e164 === e164);
+      // Kept, because the reseller bought it and the carrier goes on billing
+      // for it whatever this portal does.
+      assert.ok(did, `${e164} was destroyed with the account`);
+      assert.equal(did.tenant_id, null, `${e164} still belongs to a deleted account`);
+      // And unrouted, not merely unowned. The cascade deletes the extension
+      // it pointed at and leaves the pointer, so without this the number is
+      // back in stock and invisible in it -- a bank is "held and pointed at
+      // nothing", and this one points at a ghost.
+      assert.equal(did.destination_type, 'unrouted', `${e164} still rings something that was deleted`);
+      assert.equal(did.destination_id, null);
+    }
+  });
+
+  test('the phone system under it is gone', async () => {
+    const gone = await api(`/tenants/${tenantB}`, { token });
+    assert.equal(gone.status, 404);
+    // Nothing survives that would render into the switch's config with a
+    // context that no longer exists.
+    const ext = await api(`/extensions?tenantId=${tenantB}`, { token });
+    assert.ok(ext.status === 404 || (ext.body.data ?? []).length === 0, "a deleted account's extensions survived");
+  });
 });

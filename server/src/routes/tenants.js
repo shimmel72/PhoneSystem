@@ -353,11 +353,89 @@ router.post(
   }),
 );
 
+/**
+ * What closing an account would destroy, and what would survive it.
+ *
+ * Asked before the delete rather than discovered after it. "Everything under
+ * them" is a phrase that covers two very different piles: the phone system,
+ * which is meant to go, and the record of what they were billed and who they
+ * called, which somebody may be required to keep. Both are in that pile and
+ * only one of them is obvious, so the screen has to name the counts before
+ * anybody types a confirmation.
+ *
+ * Numbers are the other way round. They are the reseller's property, bought
+ * and paid for, and the carrier goes on billing for them whatever this
+ * portal does -- so they survive, and this says so plainly rather than
+ * leaving somebody to wonder whether closing an account released them.
+ */
+const COUNTS = [
+  ['users', 'People with a login'],
+  ['extensions', 'Extensions'],
+  ['devices', 'Handsets and softphones'],
+  ['voicemail_boxes', 'Voicemail boxes'],
+  ['ring_groups', 'Ring groups'],
+  ['queues', 'Call queues'],
+  ['ivrs', 'IVR menus'],
+  ['fax_lines', 'Fax lines'],
+  ['cdrs', 'Call records'],
+  ['invoices', 'Invoices'],
+  ['recordings', 'Call recordings'],
+  ['e911_locations', 'Emergency locations'],
+];
+
+router.get(
+  '/:id/deletion',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const tenant = req.scope.assertTenant(req.params.id);
+    const table = (name) => {
+      try {
+        return db.prepare(`SELECT count(*) AS n FROM ${name} WHERE tenant_id = ?`).get(tenant.id).n;
+      } catch {
+        // A table this version does not have. Counting zero of something that
+        // does not exist is honest; failing the whole preview is not.
+        return 0;
+      }
+    };
+
+    const destroys = COUNTS.map(([name, label]) => ({ name, label, count: table(name) })).filter((r) => r.count > 0);
+    const numbers = db
+      .prepare('SELECT id, e164 FROM dids WHERE tenant_id = ?')
+      .all(tenant.id);
+    const trunks = db
+      .prepare("SELECT name, provider, provider_connection_id FROM trunks WHERE owner_type='tenant' AND owner_id=?")
+      .all(tenant.id);
+
+    res.json({
+      data: {
+        tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug },
+        destroys,
+        // Returned to the reseller's stock, not deleted: the carrier bills
+        // for them either way, and a number the portal has forgotten is one
+        // that is still being paid for and can never be sold again.
+        numbers_released: numbers,
+        trunks: trunks.map((t) => ({ name: t.name, provider: t.provider, connection_id: t.provider_connection_id })),
+      },
+    });
+  }),
+);
+
+const deleteSchema = z.object({
+  // The account's own name, typed. Not a checkbox: this destroys call records
+  // and invoices as well as the phone system, it cannot be undone, and the
+  // row it is fired from sits next to Edit.
+  confirm: z.string().min(1, 'Type the account name to confirm'),
+});
+
 router.delete(
   '/:id',
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
     const tenant = req.scope.assertTenant(req.params.id);
+    const { confirm } = parse(deleteSchema, req.body ?? {});
+    if (confirm.trim() !== tenant.name) {
+      throw new HttpError(422, `Type "${tenant.name}" exactly to confirm closing this account`);
+    }
 
     // The account's own trunk goes with it.
     //
@@ -368,7 +446,35 @@ router.delete(
     const trunks = db
       .prepare("SELECT * FROM trunks WHERE owner_type='tenant' AND owner_id=?")
       .all(tenant.id);
+
+    // The account's numbers, taken off it before the row goes.
+    //
+    // dids.tenant_id is ON DELETE SET NULL, so the numbers survive -- which is
+    // right, the reseller bought them and the carrier bills for them whatever
+    // happens here. What the cascade does not do is unroute them: the
+    // extensions and ring groups are deleted, and every number that pointed at
+    // one is left saying destination_type='extension' with an id that no
+    // longer exists. Back in stock and invisible in it, because a bank is
+    // "held and pointed at nothing" and these are pointed at a ghost. The
+    // startup sweep would find them, eventually, which is not the same as
+    // being able to sell the number tomorrow.
+    const numbers = db.prepare('SELECT id, e164 FROM dids WHERE tenant_id = ?').all(tenant.id);
+
+    // Detached at the carrier first, and allowed to fail the request. A
+    // number left on a deleted account's connection is one whose inbound
+    // calls arrive for a dialplan context that is about to stop existing --
+    // the same fault as attaching one to the wrong account, arrived at from
+    // the other direction.
+    const provider = numberProvider();
+    if (provider.name !== 'simulated' && numbers.length) {
+      for (const n of numbers) await provider.attach({ e164: n.e164, connectionId: '' });
+    }
+
     db.transaction(() => {
+      db.prepare(
+        `UPDATE dids SET destination_type = 'unrouted', destination_id = NULL, label = ''
+          WHERE tenant_id = ?`,
+      ).run(tenant.id);
       db.prepare("DELETE FROM trunks WHERE owner_type='tenant' AND owner_id=?").run(tenant.id);
       db.prepare('DELETE FROM tenants WHERE id = ?').run(tenant.id);
     })();
@@ -377,10 +483,15 @@ router.delete(
       action: 'tenant.deleted',
       entity: 'tenant',
       entityId: tenant.id,
-      detail: { name: tenant.name, trunks_removed: trunks.map((t) => t.name) },
+      detail: {
+        name: tenant.name,
+        trunks_removed: trunks.map((t) => t.name),
+        numbers_released: numbers.map((n) => n.e164),
+      },
     });
     res.json({
       ok: true,
+      numbers_released: numbers.map((n) => n.e164),
       // The connection at the carrier is left alone on purpose: deleting one
       // cannot be undone, numbers may still be attached to it, and that is a
       // decision with a bill attached. Say it rather than do it.
