@@ -201,6 +201,46 @@ function fail2banStatus(jail) {
 }
 
 /**
+ * A config file Asterisk refused outright.
+ *
+ * res_sorcery_config rejects the *whole file* over one duplicate object, and
+ * says so once, in the log, as a single ERROR line:
+ *
+ *   Config file 'pjsip.conf' could not be loaded; configuration contains a
+ *   duplicate object: 'trunk-3-reg' of type 'registration'
+ *
+ * After that the switch runs with no endpoints, challenges every REGISTER and
+ * accepts none -- which looks like a credentials problem from every direction
+ * anybody would come at it from. The line explaining it is minutes old by the
+ * time somebody thinks to read the log, and is not in the log they read.
+ *
+ * Only the recent tail: an error from a load a week ago that has since been
+ * fixed is not news, and reporting it would be its own wild goose chase.
+ */
+{
+  const REFUSED = /Config file '([^']+)' could not be loaded[^\n]*/g;
+  const seen = new Map();
+  for (const file of ['/var/log/asterisk/messages', '/var/log/asterisk/full']) {
+    const read = readConf(file);
+    if (!read.text) continue;
+    const tail = read.text.split('\n').slice(-4000);
+    for (const line of tail) {
+      for (const m of line.matchAll(REFUSED)) {
+        // Last occurrence wins: the newest says the current state.
+        seen.set(m[1], { when: /^\[([^\]]+)\]/.exec(line)?.[1] ?? null, what: m[0] });
+      }
+    }
+  }
+  for (const [name, info] of seen) {
+    bad('Config refused', `Asterisk could not load ${name}${info.when ? ` (${info.when})` : ''} -- ` +
+      `${info.what.replace(/^Config file '[^']+' could not be loaded[;,]?\s*/, '')}. ` +
+      'Nothing in that file is in effect',
+      'Fix the duplicate, then reload. A whole file is refused over one, so the symptom is ' +
+        'everything in it missing rather than the one object.');
+  }
+}
+
+/**
  * Settings that are in server/.env and did not reach the process.
  *
  * Before anything else, because every check below reads a value that came
@@ -455,7 +495,30 @@ for (const [main, dir] of [['pjsip.conf', 'pjsip.d'], ['extensions.conf', 'exten
     warn(`${main} includes ${dir}/`, 'could not be read', READ_FIX);
     continue;
   }
-  if (new RegExp(`^\\s*#include\\s+["']?${dir}/`, 'm').test(text)) {
+  const includes = (text.match(new RegExp(`^\\s*#include\\s+["']?${dir}/`, 'gm')) || []).length;
+  if (includes > 1) {
+    // Worse than missing, and it does not look worse. Every object in the
+    // directory is then defined twice, and res_sorcery_config refuses the
+    // *whole file* over the first duplicate:
+    //
+    //   Config file 'pjsip.conf' could not be loaded; configuration contains
+    //   a duplicate object: 'trunk-3-reg' of type 'registration'
+    //
+    // So the switch runs with no endpoints at all, challenges every REGISTER
+    // and accepts none -- which reads as a credentials problem from every
+    // direction. Asterisk does warn ("Same File included more than once!")
+    // but it is a WARNING several lines above the ERROR that matters.
+    //
+    // Easy to arrive at: appending the line with `tee -a` when it is already
+    // there, or two people fixing the same thing.
+    bad(`${main} includes ${dir}/`,
+      `${dir}/*.conf is included ${includes} times, so every object in it is defined twice and ` +
+        `Asterisk refuses the whole of ${main} -- nothing in it is loaded`,
+      `Leave exactly one: sudo grep -n '#include' ${file}   then delete the duplicate line, and: ` +
+        (dir === 'pjsip.d'
+          ? 'sudo asterisk -rx "module reload res_pjsip.so"'
+          : 'sudo asterisk -rx "dialplan reload"'));
+  } else if (includes === 1) {
     ok(`${main} includes ${dir}/`, 'generated files are read');
   } else {
     missingInclude.add(dir);
