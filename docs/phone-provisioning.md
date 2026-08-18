@@ -270,8 +270,11 @@ carrying real calls, and the portal refuses to start in production with it on.
 
 A deployment behind a **Cloudflare Tunnel** passes this check with nothing
 extra: Cloudflare's edge answers 443 itself (no inbound port on your host is
-involved), and `cloudflared` reports the scheme the phone actually used in
-`X-Forwarded-Proto`, which the portal trusts. A phone fetching the `https://`
+involved), and the scheme the phone actually used arrives in `X-Forwarded-Proto`
+or Cloudflare's own `CF-Visitor`, either of which the portal accepts. If a
+request over an `https://` URL is still refused, something between the edge and
+the portal is rewriting the scheme — `curl https://your-portal/prov/_check`
+reports exactly what arrived and what to fix. A phone fetching the `https://`
 provisioning URL through the tunnel counts as encrypted; one asking over plain
 HTTP is still refused. See §9 of
 [docs/cloudflare-tunnel.md](cloudflare-tunnel.md) for the two edge settings

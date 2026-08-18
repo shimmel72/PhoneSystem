@@ -938,6 +938,65 @@ describe('provisioning over plain HTTP', () => {
     });
     assert.equal(plain.status, 403);
   });
+
+  test('CF-Visitor is believed when a middle hop rewrote the scheme', async () => {
+    // The real deployment's failure: an nginx between cloudflared and the
+    // portal sets X-Forwarded-Proto from its own loopback hop, overwriting
+    // what Cloudflare said about the visitor. The phone used https and gets a
+    // 403 about HTTPS, which sends somebody hunting a certificate problem
+    // that does not exist. CF-Visitor is set at the edge and nothing in
+    // between rewrites it.
+    const res = await fetch(`${base3}/prov/${'a'.repeat(32)}/001565aabbcc.cfg`, {
+      headers: {
+        'x-forwarded-proto': 'http',
+        'cf-visitor': '{"scheme":"https"}',
+      },
+    });
+    assert.equal(res.status, 404, 'a genuinely https visitor was refused for its transport');
+  });
+
+  test('CF-Visitor saying http does not grant, and nor does nonsense', async () => {
+    // It only ever grants. A visitor Cloudflare says used plain http is still
+    // refused, and a malformed header is not evidence of anything.
+    for (const header of ['{"scheme":"http"}', 'not json at all', '{}']) {
+      const res = await fetch(`${base3}/prov/${'a'.repeat(32)}/001565aabbcc.cfg`, {
+        headers: { 'cf-visitor': header },
+      });
+      assert.equal(res.status, 403, `CF-Visitor ${header} should not grant`);
+    }
+  });
+
+  test('/_check reports the scheme the portal sees, and carries no secret', async () => {
+    // The only way to see these headers as the portal sees them without a
+    // packet capture. It answers about the request that was just made.
+    const bad = await fetch(`${base3}/prov/_check`, { headers: { 'x-forwarded-proto': 'http' } });
+    const seen = await bad.json();
+    assert.equal(seen.would_serve, false);
+    assert.equal(seen.headers['x-forwarded-proto'], 'http');
+    assert.match(seen.advice, /X-Forwarded-Proto/);
+
+    const good = await fetch(`${base3}/prov/_check`, { headers: { 'cf-visitor': '{"scheme":"https"}' } });
+    const ok = await good.json();
+    assert.equal(ok.would_serve, true);
+    assert.equal(ok.scheme_seen, 'https');
+
+    // Nothing about the deployment beyond the request itself.
+    const whole = JSON.stringify(ok);
+    assert.doesNotMatch(whole, /token|password|secret/i);
+  });
+
+  test('the refusal names the headers, so the middle hop is findable', async () => {
+    // The 403 this replaces said only "requires HTTPS", which is true and
+    // useless when the phone did use HTTPS.
+    const res = await fetch(`${base3}/prov/${'a'.repeat(32)}/001565aabbcc.cfg`, {
+      headers: { 'x-forwarded-proto': 'http' },
+    });
+    const body = await res.text();
+    assert.match(body, /X-Forwarded-Proto: http/);
+    assert.match(body, /CF-Visitor: \(absent\)/);
+    // And points at the fix rather than at the override.
+    assert.match(body, /proxy_set_header X-Forwarded-Proto/);
+  });
 });
 
 describe('rendering, in isolation', () => {

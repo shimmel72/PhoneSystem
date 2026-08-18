@@ -56,20 +56,71 @@ function sameSecret(a, b) {
 }
 
 /**
+ * The scheme the phone actually used, as far as it can be established.
+ *
+ * Three sources, because the ordinary one is not reliable on the deployment
+ * this has to work on.
+ *
+ * `req.protocol` reads X-Forwarded-Proto (trust proxy is on), which is right
+ * when the last hop sets it from the visitor. It is wrong the moment anything
+ * in the chain sets it from *its own* connection instead: an nginx that used
+ * to terminate TLS, sitting between cloudflared and the portal, reports the
+ * loopback hop as `http` and overwrites what Cloudflare said. cloudflared has
+ * also been seen to send `http` for a request the visitor made over TLS. The
+ * symptom is a 403 on a URL that plainly began with https://, which sends
+ * somebody hunting a certificate problem that does not exist.
+ *
+ * `CF-Visitor` is Cloudflare's own statement of the scheme the *visitor* used,
+ * added at the edge. Nothing between the edge and here has a reason to rewrite
+ * it, which is exactly what makes it worth more than the header everything
+ * rewrites by convention.
+ *
+ * Only ever used to *grant*, never to refuse: a request that already looks
+ * encrypted stays encrypted whatever these headers say. And it is only
+ * believed behind a proxy the deployment has chosen to trust -- the same
+ * condition Express puts on X-Forwarded-Proto, so this adds no new trust, only
+ * a second place to read the same fact.
+ */
+function requestScheme(req) {
+  if (req.secure || req.protocol === 'https') return 'https';
+  if (req.app.get('trust proxy')) {
+    try {
+      const visitor = JSON.parse(String(req.get('cf-visitor') || '{}'));
+      if (String(visitor.scheme).toLowerCase() === 'https') return 'https';
+    } catch {
+      // Not JSON: some other proxy's header, or nothing. Fall through -- a
+      // malformed hint is not evidence of anything.
+    }
+  }
+  return req.protocol;
+}
+
+/**
  * Whether the request arrived encrypted.
  *
- * `trust proxy` is on, so a terminating nginx or Cloudflare tunnel reports the
- * original scheme in X-Forwarded-Proto and req.protocol reflects it. Plain
- * HTTP is refused rather than warned about: this response body is a password,
- * and a phone provisioning over port 80 puts every credential on the account
- * onto the wire in front of whatever is between it and here.
+ * Plain HTTP is refused rather than warned about: this response body is a
+ * password, and a phone provisioning over port 80 puts every credential on the
+ * account onto the wire in front of whatever is between it and here.
+ *
+ * The refusal names the two headers, because the failure it most often
+ * describes is not a phone using http -- it is a middle hop rewriting the
+ * scheme, and nothing else on the box says so.
  */
 function assertEncrypted(req, res) {
-  if (req.secure || req.protocol === 'https') return true;
+  if (requestScheme(req) === 'https') return true;
   if (String(process.env.PROVISIONING_ALLOW_HTTP || '').toLowerCase() === 'true') return true;
+
+  const forwarded = req.get('x-forwarded-proto') || '(absent)';
+  const visitor = req.get('cf-visitor') || '(absent)';
   res.status(403).type('text/plain').send(
-    'Provisioning requires HTTPS. This response contains a SIP password.\n' +
-      'Set PROVISIONING_ALLOW_HTTP=true only on a lab network you control.\n',
+    'Provisioning requires HTTPS. This response contains a SIP password.\n\n' +
+      `This request arrived as ${req.protocol}. X-Forwarded-Proto: ${forwarded}. CF-Visitor: ${visitor}.\n\n` +
+      'If you fetched an https:// URL and see http above, something between the edge and the portal\n' +
+      'is rewriting the scheme -- most often an nginx in front of the app setting X-Forwarded-Proto\n' +
+      'from its own loopback hop. Fix it there with:\n' +
+      '    proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;\n' +
+      'rather than setting PROVISIONING_ALLOW_HTTP, which would also admit genuinely plaintext\n' +
+      'requests and is refused in production.\n',
   );
   return false;
 }
@@ -116,6 +167,47 @@ function record({ req, action, tenantId = null, deviceId = null, detail = {} }) 
     console.error('[provisioning] could not record', action, err.message);
   }
 }
+
+/**
+ * What the portal sees of a request that reached it, and nothing else.
+ *
+ * The one question this endpoint's 403 raises -- "the phone used https, so why
+ * was it refused?" -- is about headers, and there is no other way to see them
+ * as the portal sees them. Answering it needed a packet capture or a log the
+ * portal does not keep.
+ *
+ * Deliberately carries no secret and takes no token: it reports the request
+ * that was just made and nothing about the deployment. Reachable without a
+ * session because the thing being debugged is a phone, which has none.
+ */
+router.get('/_check', (req, res) => {
+  const forwarded = req.get('x-forwarded-proto') || null;
+  const visitor = req.get('cf-visitor') || null;
+  const scheme = requestScheme(req);
+  res.type('application/json').send(
+    JSON.stringify(
+      {
+        would_serve: scheme === 'https' || String(process.env.PROVISIONING_ALLOW_HTTP || '').toLowerCase() === 'true',
+        scheme_seen: scheme,
+        express_protocol: req.protocol,
+        headers: { 'x-forwarded-proto': forwarded, 'cf-visitor': visitor },
+        trust_proxy: Boolean(req.app.get('trust proxy')),
+        client_ip: req.ip,
+        // The thing to fix, when there is one.
+        advice:
+          scheme === 'https'
+            ? 'This request counts as encrypted. Phones can provision over this path.'
+            : forwarded === 'http'
+              ? 'A hop between the edge and the portal set X-Forwarded-Proto to http. If you fetched ' +
+                'an https URL, fix it there -- in nginx: proxy_set_header X-Forwarded-Proto ' +
+                '$http_x_forwarded_proto;'
+              : 'No proxy header said this was https. If you fetched an http:// URL, that is correct.',
+      },
+      null,
+      2,
+    ) + '\n',
+  );
+});
 
 router.get('/:token/:file', (req, res) => {
   if (!assertEncrypted(req, res)) return;

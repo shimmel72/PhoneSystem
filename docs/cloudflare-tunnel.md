@@ -239,6 +239,49 @@ curl -sS -o /dev/null -w '%{http_code}\n' \
   http://portal.cloudpathway.org/prov/00000000000000000000000000000000/test.cfg
 ```
 
+### If `/prov/…` returns 403 over an https URL
+
+This is the one failure worth knowing in advance, because the message used to
+send people hunting a certificate problem that does not exist. Ask the portal
+what it saw:
+
+```bash
+curl -sS https://portal.cloudpathway.org/prov/_check
+```
+
+It reports the scheme the portal believes the request used, both proxy headers
+verbatim, and what to do about it. `"would_serve": true` means phones can
+provision over that path.
+
+`"x-forwarded-proto": "http"` on a request you made over https means a hop
+between Cloudflare and the portal rewrote it — almost always an **nginx in
+front of the app**, left over from when nginx was the TLS terminator. The
+default `proxy_set_header X-Forwarded-Proto $scheme;` reports *nginx's own*
+loopback hop, not the visitor's. Fix it there:
+
+```nginx
+# Pass through what Cloudflare said the visitor used, falling back to the
+# local scheme only when there is no upstream header.
+proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+proxy_set_header CF-Visitor        $http_cf_visitor;
+```
+
+then `sudo nginx -t && sudo systemctl reload nginx`.
+
+The portal also reads Cloudflare's own **`CF-Visitor`** header, which is set at
+the edge and which nothing in between has a reason to rewrite — so in most
+cases this now works without touching nginx at all. It is only ever used to
+*grant*: a request Cloudflare says was plain http is still refused, and so is a
+malformed header.
+
+The cleanest arrangement, if nginx is no longer doing anything else, is to
+point the tunnel straight at the portal (`service: http://127.0.0.1:4000`) and
+take the extra hop out entirely.
+
+Do **not** reach for `PROVISIONING_ALLOW_HTTP` here. It would also admit
+genuinely plaintext requests — the ones that must be refused — and the portal
+refuses to start in production with it set.
+
 **One caveat for the phones themselves.** A handset fetching over HTTPS has to
 trust the certificate Cloudflare's edge presents, and to check it, the phone's
 clock has to be roughly right. Yealink firmware ships a CA bundle that
