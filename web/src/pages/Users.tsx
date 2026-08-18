@@ -538,9 +538,10 @@ function UserModal({
     request: async (body: any) => {
       const saved = target
         ? await patch(`/users/${target.id}`, {
+            // No role: nothing here changes it, and sending it back unchanged
+            // is a write waiting to go wrong on stale form state.
             name: body.name,
             email: body.email,
-            role: body.role,
             can_price: body.can_price ?? 0,
             status: body.status,
             ...(canSubscribe ? { plan_id: body.plan_id === '' ? null : Number(body.plan_id) } : {}),
@@ -570,11 +571,6 @@ function UserModal({
     success: target ? 'User updated' : 'User invited',
     onDone: onClose,
   });
-
-  // You can only hand out access you already have.
-  const roles = (
-    ['customer_user', 'customer_admin', 'reseller_tech', 'reseller_admin', 'super_admin'] as Role[]
-  ).filter((r) => RANK[r] <= RANK[user!.role]);
 
   return (
     <Modal
@@ -607,26 +603,17 @@ function UserModal({
             onChange={(v) => set({ password: v })}
           />
         )}
+        {/*
+          No access level here, on either path. Everybody this screen makes is
+          a person with a phone, and the account's administrator is created
+          with the account -- so there is one answer and asking for it only
+          offers a way to get it wrong. Promoting somebody to administrator
+          will live under Resellers, where the decision belongs to whoever
+          owns the account rather than to whoever is adding a starter.
+          Until it does, this form leaves the role alone rather than sending
+          it back unchanged.
+        */}
         <div className="grid gap-4 sm:grid-cols-2">
-          {/*
-            Only when editing. A new person on a customer's phone system is a
-            plain user by definition -- the account's administrator comes with
-            the account -- so the question is not asked. It stays on an
-            existing person because somebody has to be able to promote the
-            next administrator when the first one leaves, and nothing else
-            can.
-          */}
-          {target && (
-            <Field label="Access level">
-              <Select value={form.role} onChange={(e) => set({ role: e.target.value })}>
-                {roles.map((r) => (
-                  <option key={r} value={r}>
-                    {ROLE_LABEL[r]}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          )}
           {target && (
             <Field label="Status">
               <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>
