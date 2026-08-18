@@ -68,15 +68,21 @@ export function Numbers() {
 
   // Admins browse the whole inventory; customers only see their own numbers.
   //
-  // While entered, the cross-account views are not offered at all: `params`
-  // carries the tenant and every query goes through it.
-  const listParams = isCustomer || entered
-    ? (isCustomer ? {} : params)
-    : filter === 'assigned'
-      ? params
-      : filter === 'spare'
-        ? { unassigned: true }
-        : {};
+  // While entered: this account's numbers *and* the reseller's unassigned
+  // stock, never another customer's. Scoping to the tenant alone was wrong --
+  // it answered "what have they got" and hid the answer to "what can I give
+  // them", which is the other half of why anybody opens this page inside an
+  // account. Spare stock then vanished from every view a reseller had of it,
+  // because the filter that used to show it is not offered while entered.
+  const listParams = isCustomer
+    ? {}
+    : entered
+      ? { ...params, withStock: true }
+      : filter === 'assigned'
+        ? params
+        : filter === 'spare'
+          ? { unassigned: true }
+          : {};
   const key = ['dids', listParams];
   const { data: dids = [], isLoading } = useQuery({
     queryKey: key,
@@ -100,18 +106,18 @@ export function Numbers() {
         </div>
       ),
     },
-    // Whose the number is, which is only a question when more than one
-    // answer is on screen. Inside an account every row says the same name,
-    // and a column repeating the account you are already in is noise in the
-    // place the destination should be.
-    ...(!isCustomer && !entered
+    // Whose the number is. Inside an account there are two answers rather
+    // than one -- theirs, or spare stock waiting to be given to somebody --
+    // so the column earns its place there too; it just stops repeating the
+    // account name, which is the part that was noise.
+    ...(!isCustomer
       ? [
           {
             key: 'tenant',
-            header: 'Assigned to',
+            header: entered ? '' : 'Assigned to',
             render: (d: Did) =>
               d.tenant_name ? (
-                <span>{d.tenant_name}</span>
+                entered ? null : <span>{d.tenant_name}</span>
               ) : (
                 <Badge tone="info">available</Badge>
               ),
@@ -199,9 +205,11 @@ export function Numbers() {
       <PageHeader
         title="Phone numbers"
         subtitle={
-          isCustomer || entered
-            ? `The numbers on ${entered && current ? `${current.name}'s` : 'your'} account and where each one rings`
-            : 'DID inventory across your customers'
+          isCustomer
+            ? 'The numbers on your account and where each one rings'
+            : entered && current
+              ? `${current.name}'s numbers, and the spare ones you can give them`
+              : 'DID inventory across your customers'
         }
         actions={
           <>

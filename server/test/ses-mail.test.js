@@ -60,6 +60,21 @@ describe('sending through the SES API', () => {
     calls = [];
   });
 
+  test('the signing key matches the algorithm AWS publishes', async () => {
+    // The one part of this that cannot be checked by reading it. A signer
+    // that is subtly wrong does not leak anything -- it produces a request
+    // AWS refuses with a message about the signature, and no amount of
+    // re-checking the credentials in the file explains why.
+    //
+    // AWS's own worked example: secret above, 20150830, us-east-1, iam.
+    const { signingKey } = await import('../src/lib/aws-sig.js');
+    const key = signingKey('wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY', '20150830', 'us-east-1', 'iam');
+    assert.equal(
+      key.toString('hex'),
+      'c4afb1cc5771d871763a393e44b703571b55cc28424d1a5e86da6ed3c154a4b9',
+    );
+  });
+
   test('it is the driver in use, and says which region', () => {
     const driver = mailer();
     assert.equal(driver.name, 'ses');

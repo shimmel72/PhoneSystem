@@ -57,6 +57,23 @@ const ALLOWED = new Set([
   'server/test/secrets.test.js', // this file: the patterns themselves
 ]);
 
+/**
+ * Exact strings that are documentation, not credentials.
+ *
+ * By exact match, and only for values a vendor publishes in their own docs.
+ * The alternative was exempting a whole file, which stops it being scanned
+ * for the real thing -- and the file in question is the one that handles AWS
+ * signing, so it is close to the last file worth going blind on.
+ *
+ * These two are AWS's canonical example pair, used in their published
+ * Signature Version 4 test vectors. The signing test needs the exact secret
+ * or it cannot check its answer against theirs.
+ */
+const EXAMPLES = new Set([
+  'AKIAIOSFODNN7EXAMPLE',
+  'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY',
+]);
+
 const BINARY = /\.(png|jpe?g|gif|ico|woff2?|ttf|eot|pdf|zip|gz|mp3|wav|db)$/i;
 
 const trackedFiles = () =>
@@ -80,7 +97,10 @@ describe('no credential is committed', () => {
 
       text.split('\n').forEach((line, i) => {
         for (const { name, re } of PATTERNS) {
-          if (re.test(line)) found.push(`${file}:${i + 1}  ${name}`);
+          const hit = re.exec(line);
+          // The matched text, not the line: a real key on the same line as an
+          // example is still a real key.
+          if (hit && !EXAMPLES.has(hit[0])) found.push(`${file}:${i + 1}  ${name}`);
         }
       });
     }

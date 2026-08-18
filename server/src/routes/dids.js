@@ -58,7 +58,17 @@ router.get(
       params.push(...f.params);
       if (req.query.tenantId) {
         s.assertTenant(req.query.tenantId);
-        sql += ' AND d.tenant_id = ?';
+        // With stock: this account's numbers, plus the reseller's own
+        // unassigned inventory. Which is what a screen scoped to one customer
+        // has to show, because the two questions asked there are "what have
+        // they got" and "what can I give them" -- and the second one has no
+        // answer from their rows alone. Never another customer's, which is
+        // the whole reason this is scoped rather than showing everything.
+        if (req.query.withStock === 'true') {
+          sql += ' AND (d.tenant_id = ? OR d.tenant_id IS NULL)';
+        } else {
+          sql += ' AND d.tenant_id = ?';
+        }
         params.push(Number(req.query.tenantId));
       }
       if (req.query.unassigned === 'true') sql += ' AND d.tenant_id IS NULL';

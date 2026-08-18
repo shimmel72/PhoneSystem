@@ -398,6 +398,35 @@ describe('buying numbers from the carrier', () => {
     assert.ok(bank.some((d) => d.id === did.id), 'a released number did not return to the bank');
   });
 
+  test('an account view shows their numbers and the stock they can be given', async () => {
+    // Two questions get asked on a screen scoped to one customer: what have
+    // they got, and what can I give them. Answering only the first hid every
+    // spare number from the reseller, because the filter that used to show
+    // them is not offered while inside an account.
+    const withStock = (await api(`/dids?tenantId=${tenantA}&withStock=true`, { token })).body.data;
+    assert.ok(withStock.some((d) => d.tenant_id === tenantA), "the account's own numbers are missing");
+    assert.ok(withStock.some((d) => d.tenant_id === null), 'unassigned stock is missing');
+
+    // And still never another customer's, which is the reason this is scoped
+    // rather than showing everything.
+    assert.ok(
+      withStock.every((d) => d.tenant_id === tenantA || d.tenant_id === null),
+      "another account's number was included",
+    );
+
+    // Without the flag it stays strictly the one account -- the pickers that
+    // offer "a spare number for this person" depend on that.
+    const strict = (await api(`/dids?tenantId=${tenantA}`, { token })).body.data;
+    assert.ok(strict.every((d) => d.tenant_id === tenantA));
+  });
+
+  test('a customer cannot reach the stock by asking for it', async () => {
+    // withStock is a reseller's question. A customer holding the flag must
+    // still see only their own -- the customer branch ignores it entirely.
+    const res = (await api(`/dids?tenantId=${tenantA}&withStock=true`, { token: customerToken })).body.data;
+    assert.ok(res.every((d) => d.tenant_id === tenantA), 'a customer saw unassigned inventory');
+  });
+
   test('a customer sees their own numbers and no others', async () => {
     await api('/dids/order', { method: 'POST', token, body: { numbers: ['+13035550302'], tenant_id: tenantB } });
 
