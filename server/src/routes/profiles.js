@@ -230,7 +230,18 @@ router.post(
     let did = null;
     if (body.did_id) {
       did = db.prepare('SELECT * FROM dids WHERE id = ?').get(body.did_id);
-      if (!did || did.tenant_id !== user.tenant_id) throw new HttpError(404, 'Number not found');
+      // Theirs, or unclaimed stock held by the reseller they belong to.
+      //
+      // Refusing stock made "no spare numbers" the answer on an account that
+      // plainly had one sitting in the list: a number bought for a customer
+      // and not yet filed to them is exactly what somebody reaches for here.
+      // Giving it to a person on this account claims it for the account, in
+      // the same act, because that is how it is meant -- nobody hands out a
+      // number and separately decides whose company it is.
+      const account = db.prepare('SELECT reseller_id FROM tenants WHERE id = ?').get(user.tenant_id);
+      const mine = did && (did.tenant_id === user.tenant_id ||
+        (did.tenant_id === null && did.reseller_id === account?.reseller_id));
+      if (!mine) throw new HttpError(404, 'Number not found');
       if (did.destination_id && did.destination_type !== 'unrouted') {
         throw new HttpError(409, `${did.e164} already rings somewhere. Release it first.`);
       }
@@ -295,8 +306,9 @@ router.post(
 
     if (did && ext) {
       db.prepare(
-        "UPDATE dids SET destination_type = 'extension', destination_id = ? WHERE id = ?",
-      ).run(ext.id, did.id);
+        `UPDATE dids SET destination_type = 'extension', destination_id = ?, tenant_id = ?
+          WHERE id = ?`,
+      ).run(ext.id, user.tenant_id, did.id);
     }
 
     // The number as it now stands, not as it was requested: a did_id that

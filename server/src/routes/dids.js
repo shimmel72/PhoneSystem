@@ -391,16 +391,33 @@ router.patch(
       req.scope.assertTenant(body.tenant_id);
     }
 
+    // Which account the destination has to belong to.
+    //
+    // The account it is *becoming*, not the one it is leaving. Checked
+    // against did.tenant_id, handing a spare number to somebody was refused
+    // as "that destination does not exist for this account" -- because the
+    // number belonged to no account yet, so nothing in any account matched.
+    // That is the one move somebody makes constantly: take a number out of
+    // stock and give it to a person, which is a claim and a route in one act.
+    const owner = body.tenant_id !== undefined ? body.tenant_id : did.tenant_id;
+
     if (body.destination_type === FAX_DEST) {
       const line = db
         .prepare('SELECT id FROM fax_lines WHERE id = ? AND tenant_id = ?')
-        .get(body.destination_id, did.tenant_id);
+        .get(body.destination_id, owner);
       if (!line) throw new HttpError(422, 'That fax line does not exist for this account');
     } else if (body.destination_type && body.destination_type !== 'unrouted' && body.destination_type !== 'voicemail') {
+      if (!owner) {
+        throw new HttpError(
+          422,
+          'This number belongs to no account yet, so it cannot ring anything. Assign it to a customer ' +
+            'in the same request, or from the Phone numbers page.',
+        );
+      }
       const table = DEST_TABLES[body.destination_type];
       const target = db
         .prepare(`SELECT id FROM ${table} WHERE id = ? AND tenant_id = ?`)
-        .get(body.destination_id, did.tenant_id);
+        .get(body.destination_id, owner);
       if (!target) throw new HttpError(422, 'That destination does not exist for this account');
     }
 

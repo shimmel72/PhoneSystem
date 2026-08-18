@@ -420,6 +420,40 @@ describe('buying numbers from the carrier', () => {
     assert.ok(strict.every((d) => d.tenant_id === tenantA));
   });
 
+  test('a spare number can be given to a person, which claims it for the account', async () => {
+    // The move somebody makes constantly: take a number out of stock and
+    // give it to somebody. It is a claim and a route in one act, and it was
+    // refused -- the destination was checked against the account the number
+    // was *leaving*, which for stock is no account at all, so nothing in any
+    // account ever matched.
+    const stock = (await api('/dids?unassigned=true', { token })).body.data[0];
+    assert.ok(stock, 'there should be unassigned stock for this to mean anything');
+
+    const res = await api(`/dids/${stock.id}`, {
+      method: 'PATCH',
+      token,
+      body: { tenant_id: tenantA, destination_type: 'extension', destination_id: 11 },
+    });
+    assert.equal(res.status, 200, res.body.error);
+    assert.equal(res.body.data.tenant_id, tenantA, 'the number was routed without being claimed');
+    assert.equal(res.body.data.destination_id, 11);
+  });
+
+  test('a number belonging to nobody cannot be pointed at anything', async () => {
+    // Routing without claiming would leave a number ringing into an account
+    // that does not own it -- and nothing on any screen would say so.
+    const stock = (await api('/dids?unassigned=true', { token })).body.data[0];
+    if (stock) {
+      const res = await api(`/dids/${stock.id}`, {
+        method: 'PATCH',
+        token,
+        body: { destination_type: 'extension', destination_id: 11 },
+      });
+      assert.equal(res.status, 422);
+      assert.match(res.body.error, /belongs to no account/i);
+    }
+  });
+
   test('a customer cannot reach the stock by asking for it', async () => {
     // withStock is a reseller's question. A customer holding the flag must
     // still see only their own -- the customer branch ignores it entirely.

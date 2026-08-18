@@ -395,9 +395,13 @@ function GrantService({
   const [extension, setExtension] = useState('');
   const [didId, setDidId] = useState('');
 
+  // Their account's numbers and any unclaimed inventory. A number bought for
+  // this customer and not yet filed to them is one somebody expects to hand
+  // out here, and leaving it out made "no spare numbers" the answer on an
+  // account that plainly had one.
   const { data: dids = [] } = useQuery({
     queryKey: ['dids-free', params],
-    queryFn: () => api<any[]>(`/dids${qs(params)}`),
+    queryFn: () => api<any[]>(`/dids${qs({ ...params, withStock: true })}`),
   });
   const spare = dids.filter((d) => d.destination_type === 'unrouted' || !d.destination_id);
 

@@ -163,7 +163,11 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
    */
   const { data: spare = [] } = useQuery({
     queryKey: ['dids', 'unrouted', person.tenant_id],
-    queryFn: () => api<any[]>(`/dids?tenantId=${person.tenant_id}&unrouted=true`),
+    // withStock: their account's unrouted numbers, plus inventory that
+    // belongs to no account yet. A number bought for this customer but not
+    // yet filed to them was visible on the Phone numbers page and offered
+    // nowhere -- seen and unusable, which is worse than hidden.
+    queryFn: () => api<any[]>(`/dids?tenantId=${person.tenant_id}&withStock=true&unrouted=true`),
     enabled: canEdit,
   });
 
@@ -181,6 +185,13 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
       patch(`/dids/${id}`, {
         destination_type: to === null ? 'unrouted' : 'extension',
         destination_id: to,
+        // Giving a spare number to somebody in this account claims it for
+        // that account -- one act, because that is how it is meant: nobody
+        // hands a number to a person and separately decides whose company it
+        // is. Only on the way in; releasing sets `unrouted` and deliberately
+        // leaves the account alone, so it goes back to their bank rather
+        // than to the reseller's.
+        ...(to === null ? {} : { tenant_id: person.tenant_id }),
       }),
     invalidate: [['person'], ['dids'], ['caller-id-numbers']],
     success: 'Numbers updated',
