@@ -12,6 +12,9 @@ If your ISP blocks inbound 80 and 443, read
 reached through a tunnel and the switch still takes SIP directly, which
 changes the nginx and DNS steps and nothing else.
 
+Mail has its own guide — [amazon-ses.md](amazon-ses.md) — because most of the
+work is in the AWS console and in DNS rather than on this host.
+
 > **On the name.** "CentOS 10" is CentOS Stream 10. There is no CentOS Linux
 > 10; the rebuilds are AlmaLinux 10 and Rocky 10. Everything here applies to
 > all three and to RHEL 10 — only the repository you enable for extra packages
