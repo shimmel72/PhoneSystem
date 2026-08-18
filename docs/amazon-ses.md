@@ -86,14 +86,27 @@ failing.
 **IAM → Users → Create user.** Name it something like `phonesystem-ses`, and
 **do not** give it console access.
 
-On the permissions step choose **Attach policies directly → Create policy →
-JSON**, and paste exactly this:
+Skip the permissions step — leave the user with none for now and click
+through to create it. Permissions are easier to attach afterwards, where the
+JSON editor is one click away.
+
+### 4a. Attach the policy
+
+**IAM → Users → phonesystem-ses → Permissions tab → Add permissions →
+Create inline policy → JSON.**
+
+Inline rather than a managed policy: it belongs to this one user, it is
+deleted with them, and it cannot be attached to something else by accident.
+A managed policy is for a rule you intend to reuse, and this one is not.
+
+Replace everything in the editor with:
 
 ```json
 {
   "Version": "2012-10-17",
   "Statement": [
     {
+      "Sid": "SendPhoneSystemMail",
       "Effect": "Allow",
       "Action": ["ses:SendEmail", "ses:SendRawEmail"],
       "Resource": "*"
@@ -102,14 +115,36 @@ JSON**, and paste exactly this:
 }
 ```
 
+Next → name it `phonesystem-send-mail` → Create policy.
+
 Two actions because the portal sends raw MIME — it attaches received faxes,
 which SES's structured form cannot carry. Nothing else is granted: these keys
 cannot read your account, list identities, or spend money on anything.
+
+**Tightening `Resource` (optional, better).** `"*"` lets the key send from any
+identity the account has, now or later. Scoped to the one domain:
+
+```json
+"Resource": "arn:aws:ses:us-east-2:123456789012:identity/cloudpathway.org"
+```
+
+Region and account id are your own — the account id is the 12-digit number
+under the account menu, top right. Worth doing if this account will ever hold
+a second sending domain; remember to update it if you add one, because the
+symptom of a stale ARN is `not authorized to perform ses:SendRawEmail` on a
+setup that used to work.
 
 ### 5. Create the access key
 
 Open the user → **Security credentials → Create access key** → *Application
 running outside AWS*.
+
+> **Not the root user's keys.** The account menu at the top right also offers
+> to create access keys, and those belong to the root user — they can buy
+> services, delete everything and change billing, and they would be sitting in
+> a `.env` file on a host that is scanned continuously. The IAM user above can
+> do exactly one thing: send mail. If its key leaks, somebody sends email as
+> you, which is bad and revocable in one click.
 
 You get an **Access key ID** (`AKIA…`) and a **Secret access key**. Copy both
 now — the secret is shown once and never again.
