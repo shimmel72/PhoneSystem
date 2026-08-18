@@ -188,6 +188,14 @@ class MockDriver {
     return { success: true, message: 'module reload res_pjsip.so issued (simulated)' };
   }
 
+  async notifyEndpoint(endpoint, event = 'check-sync') {
+    return {
+      success: true,
+      simulated: true,
+      message: `NOTIFY ${event} to ${endpoint} (simulated -- no phone was told anything)`,
+    };
+  }
+
   /** Churns simulated channels: age the live ones, start a few new ones. */
   #tick() {
     for (const [id, ch] of this.channels) {
@@ -1124,6 +1132,35 @@ export class AmiDriver {
         last_seen_at: d.last_seen_at,
       };
     });
+  }
+
+  /**
+   * Tells a registered phone to go and fetch its configuration again.
+   *
+   * The nearest thing to pushing a config to a handset that exists. It is
+   * still a fetch: the NOTIFY carries no settings, it tells the phone that
+   * something changed, and the phone then requests its file from wherever it
+   * was already told to look. So it does nothing for a phone that has never
+   * been provisioned -- that one does not know where to look, and is not
+   * registered to be told.
+   *
+   * `Event: check-sync` is what Yealink, Polycom, Grandstream, Snom and Fanvil
+   * all implement, under various names for the setting that enables it. A
+   * phone with it switched off answers 200 and ignores it, which is
+   * indistinguishable from success at this end -- so the portal reports what
+   * it sent rather than claiming the phone acted on it.
+   */
+  async notifyEndpoint(endpoint, event = 'check-sync') {
+    const res = await this.client.action({
+      Action: 'PJSIPNotify',
+      Endpoint: endpoint,
+      Variable: `Event=${event}`,
+    });
+    const message = String(res.Message || res.Output || '').trim();
+    return {
+      success: /success/i.test(res.Response || ''),
+      message: message || 'NOTIFY sent',
+    };
   }
 
   async originate({ tenantId, from, to }) {

@@ -213,6 +213,35 @@ const ADDED_COLUMNS = [
   // this is the thing that can actually be rendered.
   ['devices', 'phone_model_id', 'INTEGER REFERENCES phone_models(id) ON DELETE SET NULL'],
 
+  // ---- serving provisioning files to the phones themselves ---------------
+  //
+  // The secret in the provisioning URL. Per account rather than platform-wide
+  // so one customer's URL can be revoked without re-provisioning every phone
+  // on the switch, and so a URL handed to a customer's installer reaches only
+  // their own handsets. Empty means this account has no provisioning URL at
+  // all, which is the default: a URL that hands out SIP passwords should
+  // exist because somebody asked for it.
+  ['tenants', 'provisioning_token', "TEXT NOT NULL DEFAULT ''"],
+  // Whether phones may fetch at any time, or only inside a window somebody
+  // opened. Off by default -- see devices.provisioning_until.
+  ['tenants', 'provisioning_always', 'INTEGER NOT NULL DEFAULT 0'],
+  // When this handset stops being served, as an ISO timestamp. NULL is
+  // closed. The window is what makes the URL safe to have: a phone being
+  // installed needs to fetch for the next few minutes, not forever, and a
+  // permanent URL is a permanent way to read a SIP password.
+  ['devices', 'provisioning_until', 'TEXT'],
+  // The last fetch: when, from where, and what said it was. Together they are
+  // how you tell a phone that provisioned itself from somebody walking the
+  // URL, and the only record that a handset ever collected its file.
+  ['devices', 'provisioned_at', 'TEXT'],
+  ['devices', 'provisioned_ip', "TEXT NOT NULL DEFAULT ''"],
+  ['devices', 'provisioned_agent', "TEXT NOT NULL DEFAULT ''"],
+  // Optional HTTP credentials for the fetch itself, for deployments that keep
+  // the URL permanently available. Encrypted like every other secret the
+  // switch has to present rather than verify.
+  ['devices', 'provisioning_user', "TEXT NOT NULL DEFAULT ''"],
+  ['devices', 'provisioning_password', "TEXT NOT NULL DEFAULT ''"],
+
   // ---- what a person's profile needs, and had nowhere to live -------------
   //
   // How long their phones ring before the call goes to voicemail. It was
@@ -637,6 +666,10 @@ function adoptTrunkConnections() {
 function encryptStoredSecrets() {
   const COLUMNS = [
     ['devices', 'sip_password'],
+    // The HTTP password a handset presents to fetch its own config file. The
+    // portal has to be able to hand it back to whoever is configuring the
+    // phone, so it is encrypted rather than hashed, like the rest of these.
+    ['devices', 'provisioning_password'],
     ['voicemail_boxes', 'pin'],
     ['extensions', 'voicemail_pin'],
     ['trunks', 'password'],
@@ -865,6 +898,14 @@ export function migrate() {
   // so it is in force before the backfill writes a row.
   adoptTrunkConnections();
   db.exec('CREATE INDEX IF NOT EXISTS idx_users_plan ON users(plan_id)');
+  // Every provisioning request resolves an account by this, and it is the one
+  // lookup on an unauthenticated route -- so it must not degrade to a scan.
+  db.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_tenant_provisioning_token
+       ON tenants(provisioning_token) WHERE provisioning_token != ''`,
+  );
+  // And the request names a MAC, which is how the device is found.
+  db.exec("CREATE INDEX IF NOT EXISTS idx_devices_mac ON devices(mac_address) WHERE mac_address != ''");
   // Tax rates, loaded once. A table with no rows in it means every quote
   // shows no tax and says the state is unknown -- correct, but useless out of
   // the box, so the starting estimates go in on first migrate.

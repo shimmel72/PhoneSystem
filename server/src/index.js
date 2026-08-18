@@ -43,6 +43,7 @@ import { router as resourceRoutes, documentRouter as faxDocumentRouter } from '.
 import { router as portingRoutes } from './routes/porting.js';
 import { router as deviceRoutes } from './routes/devices.js';
 import { router as provisioningRoutes } from './routes/provisioning.js';
+import { router as provisioningPublicRoutes } from './routes/provisioning-public.js';
 import { router as recordingRoutes, audioRouter as recordingAudioRouter } from './routes/recordings.js';
 import { router as voicemailRoutes, audioRouter as voicemailAudioRouter } from './routes/voicemail.js';
 import { router as webhookRoutes } from './routes/webhooks.js';
@@ -168,6 +169,24 @@ app.use('/api/resources', faxDocumentRouter);
 // router below. A limiter meant for anonymous strangers must not throttle the
 // person working their own pipeline.
 app.use('/api/quotes', quotePublicRouter);
+
+// Where handsets fetch their own configuration.
+//
+// Outside /api on purpose: it is not part of the portal's interface, it is a
+// small static-looking web server that phones talk to, and some provisioning
+// clients are unhappy with long paths. Unauthenticated by necessity -- a phone
+// booting for the first time has nothing to sign in with -- so the token in
+// the path, the MAC having to be one the account owns, and the window all
+// live inside the router.
+//
+// Throttled hard and per address. A phone fetches its file once or twice per
+// boot; anything walking the token space is doing something else, and this is
+// the one route where guessing is the whole attack.
+app.use(
+  '/prov',
+  throttle({ name: 'provisioning', limit: 30, windowMs: 60_000 }),
+  provisioningPublicRoutes,
+);
 
 // Everything below requires a session and carries a tenancy scope.
 const secured = express.Router();

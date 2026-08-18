@@ -34,6 +34,20 @@ import { registrarHost, sipPort } from '../lib/sip.js';
  * administrator can edit.
  */
 
+/**
+ * A `datetime('now', …)` value as a moment in time.
+ *
+ * SQLite writes UTC in a shape that is not ISO -- a space instead of a T, and
+ * no timezone marker -- and `Date.parse` reads a string like that as *local*
+ * time. On a switch running anywhere but UTC that shifts every provisioning
+ * window by the offset: hours early in one direction, and in the other a
+ * window that has expired still reading as open, which is the direction that
+ * matters. One definition, used by both the portal and the endpoint the
+ * phones talk to, because two that disagree is exactly the bug.
+ */
+export const asMoment = (value) =>
+  value ? Date.parse(`${String(value).replace(' ', 'T')}Z`) : null;
+
 /** Everything a template may refer to, and what it means. */
 export const VARIABLES = [
   ['mac', 'MAC address, lower case, no separators — 001565abcdef'],

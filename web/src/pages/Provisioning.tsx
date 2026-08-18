@@ -5,9 +5,10 @@ import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { del, fieldErrors, patch, post, useAction } from '../lib/hooks';
 import { StatTile } from '../components/charts';
+import { relative } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, EmptyState, ErrorNote, Field, Input,
-  LoadingBlock, Modal, PageHeader, Select, cx,
+  LoadingBlock, Modal, PageHeader, Select, StatusDot, Toggle, cx,
 } from '../components/ui';
 
 /**
@@ -40,7 +41,29 @@ type Model = {
 
 type Variable = { name: string; description: string };
 
-type Ready = { device_id: number; label: string; mac: string; filename: string; model: string };
+type Ready = {
+  device_id: number;
+  label: string;
+  mac: string;
+  filename: string;
+  model: string;
+  registered: boolean;
+  open: boolean;
+  always: boolean;
+  open_until: string | null;
+  provisioned_at: string | null;
+  provisioned_ip: string;
+  provisioned_agent: string;
+  has_credentials: boolean;
+};
+
+type Server = {
+  enabled: boolean;
+  always: boolean;
+  url: string;
+  problem: string | null;
+  window_minutes: number;
+};
 type Blocked = { device_id: number; label: string; problems: string[] };
 
 export function Provisioning() {
@@ -67,6 +90,27 @@ export function Provisioning() {
   });
   const readyPhones: Ready[] = status?.ready ?? [];
   const blocked: Blocked[] = status?.blocked ?? [];
+  const server: Server | null = status?.server ?? null;
+
+  const invalidateStatus: any[] = [['provisioning-status'], ['devices']];
+
+  // Opening a handset is the ordinary act here: an installer is standing at a
+  // desk and the phone needs to be able to fetch for the next few minutes.
+  const openWindow = useAction({
+    request: (p: Ready) => post(`/provisioning/devices/${p.device_id}/open${qs(params)}`, {}),
+    invalidate: invalidateStatus,
+    success: (res: any) => `Open for ${res?.minutes ?? 60} minutes — the phone can fetch ${res?.filename ?? 'its file'} now`,
+  });
+  const closeWindow = useAction({
+    request: (p: Ready) => post(`/provisioning/devices/${p.device_id}/close${qs(params)}`, {}),
+    invalidate: invalidateStatus,
+    success: 'Closed',
+  });
+  const push = useAction({
+    request: (p: Ready) => post(`/provisioning/devices/${p.device_id}/push${qs(params)}`, {}),
+    invalidate: invalidateStatus,
+    success: (res: any) => res?.message ?? 'Sent',
+  });
 
   // Editing a template is the reseller's or the platform's; a customer picks
   // from what they are offered.
@@ -157,28 +201,74 @@ export function Provisioning() {
         </div>
       ),
     },
-    { key: 'mac', header: 'MAC', render: (p) => <span className="tnum text-xs">{p.mac}</span> },
     {
       key: 'file',
       header: 'Serves as',
-      render: (p) => <span className="tnum text-xs">{p.filename}</span>,
+      render: (p) => (
+        <div>
+          <p className="tnum text-xs text-slate-800 dark:text-neutral-200">{p.filename}</p>
+          <p className="tnum text-[11px] text-slate-500 dark:text-neutral-400">{p.mac}</p>
+        </div>
+      ),
+    },
+    {
+      // Three states and they mean different things to whoever is standing at
+      // the phone: it can fetch now, it fetched already, or it cannot fetch at
+      // all until somebody opens it.
+      key: 'state',
+      header: 'Phone can fetch',
+      render: (p) =>
+        !server?.enabled ? (
+          <span className="text-xs text-slate-400">no URL yet</span>
+        ) : p.always ? (
+          <Badge tone="good">always</Badge>
+        ) : p.open ? (
+          <Badge tone="good">
+            <StatusDot tone="good" />
+            open{p.open_until ? ` until ${new Date(p.open_until.replace(' ', 'T') + 'Z').toLocaleTimeString()}` : ''}
+          </Badge>
+        ) : (
+          <Badge tone="neutral">closed</Badge>
+        ),
+    },
+    {
+      key: 'last',
+      header: 'Last fetched',
+      render: (p) =>
+        p.provisioned_at ? (
+          <div>
+            <p className="text-xs text-slate-800 dark:text-neutral-200">{relative(p.provisioned_at)}</p>
+            <p className="tnum text-[11px] text-slate-500 dark:text-neutral-400">{p.provisioned_ip}</p>
+          </div>
+        ) : (
+          <span className="text-xs text-slate-400">never</span>
+        ),
     },
     {
       key: 'act',
       header: '',
       align: 'right',
       render: (p) => (
-        <div className="flex justify-end gap-1.5">
+        <div className="flex flex-wrap justify-end gap-1.5">
+          {server?.enabled && !p.always && (
+            <Button
+              size="sm"
+              variant={p.open ? 'ghost' : 'secondary'}
+              disabled={openWindow.isPending || closeWindow.isPending}
+              onClick={() => (p.open ? closeWindow : openWindow).mutate(p)}
+            >
+              {p.open ? 'Close' : 'Open'}
+            </Button>
+          )}
+          {/* Only for a phone that is registered: one that is not has nothing
+              to be told and does not know where to look. */}
+          {p.registered && p.provisioned_at && (
+            <Button size="sm" disabled={push.isPending} onClick={() => push.mutate(p)}>
+              Re-read
+            </Button>
+          )}
           <Button size="sm" onClick={() => setViewing(p)}>
-            View file
-          </Button>
-          <Button
-            size="sm"
-            onClick={() =>
-              download(`/provisioning/devices/${p.device_id}/file`, p.filename).catch(setError)
-            }
-          >
-            Download
+            File
           </Button>
         </div>
       ),
@@ -210,7 +300,7 @@ export function Provisioning() {
         }
       />
 
-      <ErrorNote error={error ?? bundle.error ?? copy.error ?? remove.error} />
+      <ErrorNote error={error ?? bundle.error ?? copy.error ?? remove.error ?? openWindow.error ?? push.error} />
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatTile label="Phone models" value={String(models.length)} sub="Makes and models with a template" />
@@ -254,6 +344,8 @@ export function Provisioning() {
           </>
         )}
       </div>
+
+      {entered && <ServerCard server={server} params={params} />}
 
       {entered && (
         <div className="mb-6 grid gap-4 lg:grid-cols-2">
@@ -337,6 +429,134 @@ export function Provisioning() {
       )}
       {viewing && <FileModal phone={viewing} onClose={() => setViewing(null)} />}
     </>
+  );
+}
+
+/**
+ * The address the phones fetch from, and the switch that decides when.
+ *
+ * On this screen rather than in Settings because it is half of the job: a
+ * template with nowhere to serve it from provisions nothing, and the two
+ * questions somebody has here -- "what URL do I put in the phone" and "why is
+ * it not answering" -- are answered in the same place.
+ */
+function ServerCard({ server, params }: { server: Server | null; params: any }) {
+  const [copied, setCopied] = useState(false);
+
+  const enable = useAction({
+    request: () => post(`/provisioning/server/token${qs(params)}`, {}),
+    invalidate: [['provisioning-status']],
+    success: 'Provisioning URL ready',
+  });
+  const disable = useAction({
+    request: () => del(`/provisioning/server/token${qs(params)}`),
+    invalidate: [['provisioning-status']],
+    success: 'Provisioning URL switched off',
+  });
+  const setAlways = useAction({
+    request: (always: boolean) => patch(`/provisioning/server${qs(params)}`, { always }),
+    invalidate: [['provisioning-status']],
+    success: (_res: any, always: boolean) =>
+      always ? 'Phones can now fetch at any time' : 'Phones can fetch only while a window is open',
+  });
+
+  if (!server) return null;
+
+  return (
+    <Card className="mb-6 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-neutral-100">
+            Provisioning URL
+          </h3>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">
+            What the phones fetch from. Put it in the handset, or hand it out with DHCP option 66.
+          </p>
+        </div>
+        <div className="flex gap-2">
+          {server.enabled ? (
+            <>
+              <Button
+                size="sm"
+                disabled={enable.isPending}
+                onClick={() =>
+                  confirm(
+                    'Issue a new URL? Every phone still pointed at the old one stops being able to fetch ' +
+                      'until it is given the new address.',
+                  ) && enable.mutate(undefined)
+                }
+              >
+                New URL
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={disable.isPending}
+                onClick={() => confirm('Switch provisioning off for this account?') && disable.mutate(undefined)}
+              >
+                Switch off
+              </Button>
+            </>
+          ) : (
+            <Button variant="primary" size="sm" disabled={enable.isPending} onClick={() => enable.mutate(undefined)}>
+              Turn it on
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <ErrorNote error={enable.error ?? disable.error ?? setAlways.error} />
+
+      {server.enabled ? (
+        <>
+          <div className="mt-4 flex items-center gap-2">
+            <code className="tnum block flex-1 overflow-x-auto rounded-lg bg-slate-900 px-3 py-2 font-mono text-[11px] text-slate-100">
+              {server.url || 'PUBLIC_BASE_URL is not set'}
+            </code>
+            {server.url && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  navigator.clipboard?.writeText(server.url);
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 2000);
+                }}
+              >
+                {copied ? 'Copied' : 'Copy'}
+              </Button>
+            )}
+          </div>
+
+          <div className="mt-4">
+            <Toggle
+              checked={server.always}
+              onChange={(v) => setAlways.mutate(v)}
+              label="Let phones fetch at any time"
+            />
+            <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+              {server.always
+                ? 'Any phone on this account can fetch its file whenever it boots. That is what DHCP-based ' +
+                  'provisioning needs — and it means the URL hands out SIP passwords continuously, so give ' +
+                  'each phone its own credentials as well.'
+                : `Off: a phone is served only while you have opened it, for ${server.window_minutes} minutes, ` +
+                  'and the window closes the moment it fetches. One phone, one file, one chance.'}
+            </p>
+          </div>
+        </>
+      ) : (
+        <p className="mt-3 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+          Off. You can still download config files and serve them yourself — turning this on means the
+          portal answers the phones directly, which is what makes a handset configure itself from
+          nothing but its MAC address.
+        </p>
+      )}
+
+      {server.problem && (
+        <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+          {server.problem}
+        </p>
+      )}
+    </Card>
   );
 }
 

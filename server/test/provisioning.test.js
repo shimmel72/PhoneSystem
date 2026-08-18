@@ -406,6 +406,326 @@ describe('provisioning a phone', () => {
   });
 });
 
+describe('the endpoint the phones talk to', () => {
+  /**
+   * The only route in the portal that hands a SIP password to a request
+   * carrying no session, because a phone booting for the first time has
+   * nothing to sign in with. Everything here is about what stands between the
+   * URL and a stranger reading a customer's credentials.
+   *
+   * Run with PROVISIONING_ALLOW_HTTP, which is the lab switch -- these run
+   * over plain HTTP against 127.0.0.1, and the refusal that setting overrides
+   * has a test of its own below.
+   */
+  let dir2;
+  let proc2;
+  let BASE2;
+  let ROOT2;
+  let token;
+  let admin;
+  let deviceId;
+  let dbPath2;
+
+  const call = (path, { auth, headers = {} } = {}) =>
+    fetch(`${ROOT2}${path}`, {
+      headers: {
+        ...headers,
+        ...(auth ? { authorization: `Basic ${Buffer.from(auth).toString('base64')}` } : {}),
+      },
+    });
+
+  const api2 = async (p, { method = 'GET', body } = {}) => {
+    const res = await fetch(`${BASE2}${p}`, {
+      method,
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${admin}` },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+
+  before(async () => {
+    dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'prov-http-'));
+    const dbPath = path.join(dir2, 'test.db');
+    dbPath2 = dbPath;
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         const bcrypt = (await import('bcryptjs')).default;
+         const pw = bcrypt.hashSync('test-password-1234', 4);
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+         db.prepare("INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (1,1,'Acme','acme','a.x')").run();
+         db.prepare(\`INSERT INTO users (email,name,password_hash,role,reseller_id,tenant_id)
+                     VALUES ('c@x.com','C',?,'customer_admin',1,1)\`).run(pw);
+         db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (11,1,'1001','Dana')").run();
+         const m = db.prepare(\`INSERT INTO phone_models (vendor,model,file_pattern,format,template)
+                               VALUES ('Testphone','TP-1','{mac}.cfg','text','user = {{sip_username}}
+pass = {{sip_password}}')\`).run();
+         db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,mac_address,phone_model_id,
+                                          sip_username,sip_password)
+                     VALUES (1,1,11,'Dana desk','001565aabbcc',?,'acme-aa11bb','sip-secret-1')\`)
+           .run(m.lastInsertRowid);
+         // A second account, to prove one account's token cannot fetch
+         // another's handset.
+         db.prepare("INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (2,1,'Other','other','o.x')").run();`,
+      ],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
+    );
+
+    const port = await freePort();
+    ROOT2 = `http://127.0.0.1:${port}`;
+    BASE2 = `${ROOT2}/api`;
+    proc2 = spawn(process.execPath, ['src/index.js'], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath,
+        PORT: String(port),
+        JWT_SECRET: 'a'.repeat(48),
+        DEMO_MODE: 'false',
+        SKIP_WEB_BUILD: '1',
+        SIP_REGISTRAR_HOST: 'sip.example.com',
+        PUBLIC_BASE_URL: 'https://portal.example.com',
+        PROVISIONING_ALLOW_HTTP: 'true',
+      },
+      stdio: 'ignore',
+    });
+    for (let i = 0; i < 80; i++) {
+      try {
+        await fetch(`${BASE2}/health`);
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+    admin = (
+      await (
+        await fetch(`${BASE2}/auth/login`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ email: 'c@x.com', password: 'test-password-1234' }),
+        })
+      ).json()
+    ).token;
+    deviceId = 1;
+  });
+
+  after(() => {
+    proc2?.kill();
+    fs.rmSync(dir2, { recursive: true, force: true });
+  });
+
+  test('there is no URL until somebody turns one on', async () => {
+    // A route that hands out SIP passwords should exist because it was asked
+    // for, not because the software was installed.
+    const before = await api2('/provisioning/server');
+    assert.equal(before.body.data.enabled, false);
+
+    const on = await api2('/provisioning/server/token', { method: 'POST' });
+    assert.equal(on.status, 200);
+    assert.match(on.body.data.url, /^https:\/\/portal\.example\.com\/prov\/[0-9a-f]{32}\/$/);
+    token = /\/prov\/([0-9a-f]{32})\//.exec(on.body.data.url)[1];
+  });
+
+  test('a closed window is served nothing, however right the URL is', async () => {
+    // The default, and the whole reason the URL is safe to have: a phone can
+    // fetch while somebody is installing it and not for the eleven months
+    // afterwards.
+    const res = await call(`/prov/${token}/001565aabbcc.cfg`);
+    assert.equal(res.status, 404);
+  });
+
+  test('opened, the phone gets exactly its own file', async () => {
+    const open = await api2(`/provisioning/devices/${deviceId}/open`, {
+      method: 'POST',
+      body: { minutes: 10 },
+    });
+    assert.equal(open.status, 200);
+    assert.equal(open.body.filename, '001565aabbcc.cfg');
+
+    const res = await call(`/prov/${token}/001565aabbcc.cfg`);
+    assert.equal(res.status, 200);
+    const body = await res.text();
+    assert.match(body, /^user = acme-aa11bb$/m);
+    assert.match(body, /^pass = sip-secret-1$/m);
+    // Nothing between here and the phone should keep a copy.
+    assert.match(res.headers.get('cache-control'), /no-store/);
+  });
+
+  test('the window closes on the first fetch', async () => {
+    // One phone, one file, one chance -- so a URL captured from a DHCP lease
+    // or a packet capture is spent by the time anybody looks at it.
+    const again = await call(`/prov/${token}/001565aabbcc.cfg`);
+    assert.equal(again.status, 404);
+
+    const status = await api2('/provisioning/status');
+    const phone = status.body.data.ready.find((r) => r.device_id === deviceId);
+    assert.equal(phone.open, false);
+    assert.ok(phone.provisioned_at, 'the fetch was not recorded on the device');
+  });
+
+  test('a MAC this account does not own is not found', async () => {
+    await api2(`/provisioning/devices/${deviceId}/open`, { method: 'POST' });
+    assert.equal((await call(`/prov/${token}/00156500ffff.cfg`)).status, 404);
+    // Nor is a file name with no MAC in it at all.
+    assert.equal((await call(`/prov/${token}/sip.cfg`)).status, 404);
+  });
+
+  test('a wrong token is refused and recorded', async () => {
+    assert.equal((await call(`/prov/${'0'.repeat(32)}/001565aabbcc.cfg`)).status, 404);
+    // Too short to be a token: refused before the database is touched.
+    assert.equal((await call('/prov/abc/001565aabbcc.cfg')).status, 404);
+
+    // Read from the database rather than through the portal: a token that
+    // resolves to no account belongs to no account either, so the row has no
+    // tenant and is invisible to a customer's own activity log -- which is
+    // correct, and means this has to be checked from outside.
+    const Database = (await import('better-sqlite3')).default;
+    const audit = new Database(dbPath2, { readonly: true });
+    const rows = audit
+      .prepare("SELECT * FROM audit_log WHERE action = 'provisioning.unknown_token'")
+      .all();
+    audit.close();
+    assert.ok(rows.length, 'a wrong token was not recorded');
+    // And what was recorded does not itself contain the guess, so a log full
+    // of attempts is not a list of near-miss tokens.
+    assert.doesNotMatch(rows[0].detail ?? '', /[0-9a-f]{32}/);
+  });
+
+  test('a served file is recorded against the phone, with where it came from', async () => {
+    // The only record that a handset ever collected its file, and the only way
+    // to tell a phone provisioning itself from somebody walking the URL.
+    const log = await api2('/system/audit?limit=50');
+    const served = log.body.data.find((a) => a.action === 'provisioning.served');
+    assert.ok(served, 'the fetch was not recorded');
+    assert.doesNotMatch(served.detail ?? '', /sip-secret/);
+  });
+
+  test('credentials, when set, are required', async () => {
+    const made = await api2(`/provisioning/devices/${deviceId}/credentials`, { method: 'POST' });
+    assert.equal(made.status, 200);
+    const { user, password } = made.body.data;
+    await api2(`/provisioning/devices/${deviceId}/open`, { method: 'POST' });
+
+    const bare = await call(`/prov/${token}/001565aabbcc.cfg`);
+    assert.equal(bare.status, 401);
+    assert.match(bare.headers.get('www-authenticate'), /^Basic realm=/);
+
+    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`, { auth: `${user}:wrong` })).status, 401);
+    const ok = await call(`/prov/${token}/001565aabbcc.cfg`, { auth: `${user}:${password}` });
+    assert.equal(ok.status, 200);
+
+    await api2(`/provisioning/devices/${deviceId}/credentials`, { method: 'POST', body: { clear: true } });
+  });
+
+  test('always-available serves repeatedly, and only when switched on', async () => {
+    // What a deployment using DHCP option 66 needs: a phone re-reads its file
+    // on every boot, and a window that closed makes a factory-reset handset
+    // come up blank.
+    await api2('/provisioning/server', { method: 'PATCH', body: { always: true } });
+    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 200);
+    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 200);
+
+    await api2('/provisioning/server', { method: 'PATCH', body: { always: false } });
+    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 404);
+  });
+
+  test('rotating the token revokes the old URL immediately', async () => {
+    await api2('/provisioning/server', { method: 'PATCH', body: { always: true } });
+    const old = token;
+    assert.equal((await call(`/prov/${old}/001565aabbcc.cfg`)).status, 200);
+
+    const rotated = await api2('/provisioning/server/token', { method: 'POST' });
+    const fresh = /\/prov\/([0-9a-f]{32})\//.exec(rotated.body.data.url)[1];
+    assert.notEqual(fresh, old);
+    assert.equal((await call(`/prov/${old}/001565aabbcc.cfg`)).status, 404);
+    assert.equal((await call(`/prov/${fresh}/001565aabbcc.cfg`)).status, 200);
+    token = fresh;
+
+    // And switching it off entirely stops answering at all.
+    await api2('/provisioning/server/token', { method: 'DELETE' });
+    assert.equal((await call(`/prov/${fresh}/001565aabbcc.cfg`)).status, 404);
+  });
+
+  test('the audit trail never contains the token', async () => {
+    // It is the credential in the URL. A log somebody can read is not a place
+    // for it.
+    const log = await api2('/system/audit?limit=100');
+    for (const row of log.body.data) {
+      assert.doesNotMatch(String(row.detail ?? ''), /[0-9a-f]{32}/);
+    }
+  });
+});
+
+describe('provisioning over plain HTTP', () => {
+  /**
+   * Its own server, because the refusal is decided by an environment variable
+   * that the suite above deliberately overrides.
+   */
+  let dir3;
+  let proc3;
+  let base3;
+
+  before(async () => {
+    dir3 = fs.mkdtempSync(path.join(os.tmpdir(), 'prov-plain-'));
+    const dbPath = path.join(dir3, 'test.db');
+    execFileSync(
+      process.execPath,
+      ['--input-type=module', '-e', `const { migrate } = await import('./src/db/index.js'); migrate();`],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
+    );
+    const port = await freePort();
+    base3 = `http://127.0.0.1:${port}`;
+    proc3 = spawn(process.execPath, ['src/index.js'], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath,
+        PORT: String(port),
+        JWT_SECRET: 'a'.repeat(48),
+        DEMO_MODE: 'false',
+        SKIP_WEB_BUILD: '1',
+        PROVISIONING_ALLOW_HTTP: '',
+      },
+      stdio: 'ignore',
+    });
+    for (let i = 0; i < 80; i++) {
+      try {
+        await fetch(`${base3}/api/health`);
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+  });
+
+  after(() => {
+    proc3?.kill();
+    fs.rmSync(dir3, { recursive: true, force: true });
+  });
+
+  test('a config file is not served over an unencrypted connection', async () => {
+    // The body is a SIP password. Serving it on port 80 puts every credential
+    // on the account in front of whatever is between the phone and here --
+    // and it would work, which is why it has to be refused rather than warned
+    // about.
+    const res = await fetch(`${base3}/prov/${'a'.repeat(32)}/001565aabbcc.cfg`);
+    assert.equal(res.status, 403);
+    assert.match(await res.text(), /requires HTTPS/i);
+  });
+
+  test('the refusal is the same before any lookup happens', async () => {
+    // Checked before the token is examined, so a plaintext request cannot be
+    // used to find out whether a token is real.
+    const real = await fetch(`${base3}/prov/${'a'.repeat(32)}/001565aabbcc.cfg`);
+    const nonsense = await fetch(`${base3}/prov/nope/nope.cfg`);
+    assert.equal(real.status, nonsense.status);
+  });
+});
+
 describe('rendering, in isolation', () => {
   let provisioning;
   before(async () => {

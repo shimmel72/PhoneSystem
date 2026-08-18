@@ -1,6 +1,10 @@
 import { Router } from 'express';
+import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { db } from '../db/index.js';
+import { encrypt, decrypt } from '../lib/secrets.js';
+import { randomText } from '../lib/slug.js';
+import { asterisk } from '../services/asterisk.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireRole } from '../middleware/auth.js';
@@ -8,6 +12,7 @@ import { requireCustomerAdmin } from './extensions.js';
 import { tar } from '../lib/tar.js';
 import {
   VARIABLES,
+  asMoment,
   deviceVariables,
   render,
   renderForDevice,
@@ -301,6 +306,125 @@ router.post(
   }),
 );
 
+// ------------------------------------------------------ the server itself --
+
+/**
+ * The URL the phones fetch from, and whether it is currently answering.
+ *
+ * PUBLIC_BASE_URL rather than the request's own host: this address is typed
+ * into a handset or handed to a DHCP server, and one derived from whichever
+ * hostname an administrator happened to use to reach the portal is one that
+ * works until somebody visits by a different name.
+ */
+function serverInfo(tenant) {
+  const base = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+  const token = tenant.provisioning_token || '';
+  return {
+    enabled: Boolean(token),
+    always: tenant.provisioning_always === 1,
+    url: token && base ? `${base}/prov/${token}/` : '',
+    // Named rather than left as an empty field: without it the screen shows a
+    // blank where the address should be and nothing says which setting is
+    // missing.
+    problem: !base
+      ? 'PUBLIC_BASE_URL is not set in server/.env, so the portal does not know its own address. ' +
+        'Set it to the https:// address phones can reach.'
+      : base.startsWith('http://')
+        ? 'PUBLIC_BASE_URL is http://, and a config file carries a SIP password in the clear. ' +
+          'Phones will be refused unless PROVISIONING_ALLOW_HTTP=true, which is for a lab only.'
+        : null,
+    window_minutes: Number(process.env.PROVISIONING_WINDOW_MINUTES || 60),
+  };
+}
+
+router.get(
+  '/server',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    res.json({ data: serverInfo(tenant) });
+  }),
+);
+
+/**
+ * Turns the account's provisioning URL on, or issues a new one.
+ *
+ * Rotating is the revocation: the old URL stops resolving the moment this
+ * returns, so a token that has been written down somewhere it should not be
+ * is dealt with in one click. It also means every phone still pointed at the
+ * old address stops being able to re-fetch, which is why the screen says so.
+ */
+router.post(
+  '/server/token',
+  wrap(async (req, res) => {
+    // An account administrator's to turn on, not only a reseller's. It exposes
+    // that account's own SIP passwords and nobody else's, and the same person
+    // can already read every one of them on the device screen -- while the
+    // people actually plugging phones in are usually theirs, not the
+    // reseller's.
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    const token = randomBytes(16).toString('hex');
+    db.prepare('UPDATE tenants SET provisioning_token = ? WHERE id = ?').run(token, tenant.id);
+    audit(req, {
+      action: tenant.provisioning_token ? 'provisioning.token_rotated' : 'provisioning.enabled',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      // Never the token. It is the credential.
+      detail: { had_one: Boolean(tenant.provisioning_token) },
+    });
+    res.json({ data: serverInfo(db.prepare('SELECT * FROM tenants WHERE id=?').get(tenant.id)) });
+  }),
+);
+
+/** Switches the URL off entirely. Phones keep the config they already have. */
+router.delete(
+  '/server/token',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    db.prepare(`UPDATE tenants SET provisioning_token = '', provisioning_always = 0 WHERE id = ?`).run(tenant.id);
+    audit(req, {
+      action: 'provisioning.disabled',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+    });
+    res.json({ data: serverInfo(db.prepare('SELECT * FROM tenants WHERE id=?').get(tenant.id)) });
+  }),
+);
+
+/**
+ * Whether phones may fetch at any time, or only inside an opened window.
+ *
+ * Always-available is what a deployment using DHCP option 66 wants: a phone
+ * re-reads its file on every boot, and a window that has closed makes a
+ * factory-reset handset come up blank until somebody opens it again. It is
+ * also a URL that hands out SIP passwords continuously, so it is a decision
+ * with a switch rather than a default.
+ */
+router.patch(
+  '/server',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    const body = parse(z.object({ always: z.boolean() }), req.body);
+    if (body.always && !tenant.provisioning_token) {
+      throw new HttpError(422, 'Turn the provisioning URL on first');
+    }
+    db.prepare('UPDATE tenants SET provisioning_always = ? WHERE id = ?').run(body.always ? 1 : 0, tenant.id);
+    audit(req, {
+      action: 'provisioning.mode_changed',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: { always: body.always },
+    });
+    res.json({ data: serverInfo(db.prepare('SELECT * FROM tenants WHERE id=?').get(tenant.id)) });
+  }),
+);
+
 // ----------------------------------------------------------------- devices --
 
 /**
@@ -363,6 +487,170 @@ router.get(
       .type(result.contentType)
       .set('content-disposition', `attachment; filename="${result.filename}"`)
       .send(result.body);
+  }),
+);
+
+/**
+ * Opens this handset for provisioning, for the next few minutes.
+ *
+ * The window is the thing that makes a URL handing out SIP passwords safe to
+ * have at all. An installer standing at a desk needs the phone to be able to
+ * fetch now; nothing needs it to be able to fetch next March. It closes on the
+ * first successful fetch, so the ordinary case is one phone, one file, one
+ * chance.
+ */
+router.post(
+  '/devices/:id/open',
+  wrap(async (req, res) => {
+    const device = loadDevice(req);
+    requireCustomerAdmin(req);
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(device.tenant_id);
+    if (!tenant.provisioning_token) {
+      throw new HttpError(422, 'This account has no provisioning URL yet. Turn one on first.');
+    }
+    const body = parse(
+      z.object({ minutes: z.coerce.number().int().min(1).max(1440).optional() }),
+      req.body ?? {},
+    );
+    const minutes = body.minutes ?? Number(process.env.PROVISIONING_WINDOW_MINUTES || 60);
+
+    // Everything it would refuse for, said now rather than after the phone has
+    // been plugged in and come up blank.
+    const check = renderForDevice(device.id);
+    if (check.problems.length) throw new HttpError(422, check.problems[0], { problems: check.problems });
+
+    db.prepare(
+      `UPDATE devices SET provisioning_until = datetime('now', ?) WHERE id = ?`,
+    ).run(`+${minutes} minutes`, device.id);
+
+    audit(req, {
+      action: 'provisioning.window_opened',
+      entity: 'device',
+      entityId: device.id,
+      tenantId: device.tenant_id,
+      detail: { minutes, file: check.filename },
+    });
+    res.json({ data: publicState(device.id), minutes, filename: check.filename });
+  }),
+);
+
+/** Closes it again, before it expires. */
+router.post(
+  '/devices/:id/close',
+  wrap(async (req, res) => {
+    const device = loadDevice(req);
+    requireCustomerAdmin(req);
+    db.prepare('UPDATE devices SET provisioning_until = NULL WHERE id = ?').run(device.id);
+    audit(req, {
+      action: 'provisioning.window_closed_by_hand',
+      entity: 'device',
+      entityId: device.id,
+      tenantId: device.tenant_id,
+    });
+    res.json({ data: publicState(device.id) });
+  }),
+);
+
+/**
+ * HTTP credentials for this handset's own fetch, made or cleared.
+ *
+ * For accounts that keep the URL permanently available. The phone is given
+ * these once -- in its provisioning URL, or by the redirection service that
+ * points it here -- and thereafter no request without them is answered.
+ */
+router.post(
+  '/devices/:id/credentials',
+  wrap(async (req, res) => {
+    const device = loadDevice(req);
+    requireCustomerAdmin(req);
+    const clear = req.body?.clear === true;
+
+    if (clear) {
+      db.prepare(`UPDATE devices SET provisioning_user = '', provisioning_password = '' WHERE id = ?`)
+        .run(device.id);
+      audit(req, {
+        action: 'provisioning.credentials_cleared',
+        entity: 'device',
+        entityId: device.id,
+        tenantId: device.tenant_id,
+      });
+      return res.json({ data: { user: '', password: '' } });
+    }
+
+    const user = device.sip_username;
+    const password = randomText(24);
+    db.prepare('UPDATE devices SET provisioning_user = ?, provisioning_password = ? WHERE id = ?')
+      .run(user, encrypt(password), device.id);
+    audit(req, {
+      action: 'provisioning.credentials_set',
+      entity: 'device',
+      entityId: device.id,
+      tenantId: device.tenant_id,
+    });
+    res.json({ data: { user, password } });
+  }),
+);
+
+/**
+ * Tells a phone that is registered right now to go and re-read its file.
+ *
+ * The closest thing to pushing a configuration at a handset that exists, and
+ * it is worth being exact about what it does: the NOTIFY carries no settings.
+ * It tells the phone something changed, and the phone then fetches from
+ * wherever it was already told to look. So it does nothing for a handset that
+ * has never been provisioned -- that one does not know where to look, and is
+ * not registered to be told.
+ */
+router.post(
+  '/devices/:id/push',
+  wrap(async (req, res) => {
+    const device = loadDevice(req);
+    requireCustomerAdmin(req);
+
+    const registrations = await asterisk()
+      .listRegistrations([device.tenant_id])
+      .catch(() => []);
+    const live = registrations.find((r) => r.endpoint === device.sip_username);
+    if (!live?.registered) {
+      throw new HttpError(
+        409,
+        `${device.label} is not registered, so there is nothing to tell. A phone can only be sent ` +
+          'for its configuration if it is already on the switch and already knows the provisioning ' +
+          'URL — for a new handset, open it for provisioning and let the phone fetch on boot.',
+      );
+    }
+
+    // Opened first: being told to re-read and then being refused the file is
+    // worse than not being told at all, and it is the mistake this button
+    // would otherwise make every time on a window-based account.
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(device.tenant_id);
+    if (tenant.provisioning_token && tenant.provisioning_always !== 1) {
+      db.prepare(`UPDATE devices SET provisioning_until = datetime('now', '+10 minutes') WHERE id = ?`)
+        .run(device.id);
+    }
+
+    const result = await asterisk().notifyEndpoint(device.sip_username, 'check-sync');
+    audit(req, {
+      action: 'provisioning.push_sent',
+      entity: 'device',
+      entityId: device.id,
+      tenantId: device.tenant_id,
+      detail: { success: result.success, message: result.message },
+    });
+
+    res.json({
+      data: {
+        sent: result.success,
+        simulated: Boolean(result.simulated),
+        // What was sent, not what the phone did with it. A handset with
+        // check-sync switched off answers 200 and ignores it, which looks
+        // identical from here.
+        message: result.success
+          ? `Told ${device.label} to check for a new configuration. Whether it reboots depends on ` +
+            'the phone: check-sync has to be enabled on it, and most reboot only when something changed.'
+          : result.message,
+      },
+    });
   }),
 );
 
@@ -432,6 +720,16 @@ router.get(
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
     const { files, skipped } = renderForTenant(tenant.id);
+
+    // Which phones are actually registered, so the screen can say which ones
+    // can be told to re-read their file and which have to be reached some
+    // other way. Never fatal: a switch that cannot be asked leaves the
+    // buttons disabled rather than taking the page down with it.
+    const live = new Map(
+      (await asterisk().listRegistrations([tenant.id]).catch(() => []))
+        .map((r) => [r.endpoint, r]),
+    );
+
     res.json({
       data: {
         ready: files.map((f) => ({
@@ -440,9 +738,12 @@ router.get(
           mac: f.device.mac_address,
           filename: f.filename,
           model: `${f.model.vendor} ${f.model.model}`,
+          registered: Boolean(live.get(f.device.sip_username)?.registered),
+          ...publicState(f.device.id),
         })),
         blocked: skipped,
         counts: { ready: files.length, blocked: skipped.length },
+        server: serverInfo(tenant),
       },
     });
   }),
@@ -498,6 +799,32 @@ router.post(
 );
 
 // ------------------------------------------------------------------ helpers --
+
+/** What the screens show about one handset's provisioning state. */
+function publicState(id) {
+  const d = db
+    .prepare(
+      `SELECT d.id, d.label, d.mac_address, d.provisioning_until, d.provisioned_at,
+              d.provisioned_ip, d.provisioned_agent, d.provisioning_user,
+              t.provisioning_always
+         FROM devices d JOIN tenants t ON t.id = d.tenant_id
+        WHERE d.id = ?`,
+    )
+    .get(id);
+  const until = asMoment(d.provisioning_until);
+  return {
+    device_id: d.id,
+    label: d.label,
+    // Three states, and the middle one is the one somebody is waiting on.
+    open: d.provisioning_always === 1 || (until !== null && until > Date.now()),
+    always: d.provisioning_always === 1,
+    open_until: d.provisioning_until,
+    provisioned_at: d.provisioned_at,
+    provisioned_ip: d.provisioned_ip,
+    provisioned_agent: d.provisioned_agent,
+    has_credentials: Boolean(d.provisioning_user),
+  };
+}
 
 function loadModel(id) {
   return db

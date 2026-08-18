@@ -23,15 +23,60 @@ screen; the per-phone half only appears when there is a customer to show it for.
    Polycom VVX).
 2. On each handset under **Devices**, set **Provisioning template** and the
    **MAC address**.
-3. **Download all** gives you a `.tar` with one file per phone. Unpack it into
-   the directory your provisioning server serves.
-4. Point the phones at that server. Where that setting lives is on the model's
-   notes — Yealink calls it *Auto Provision → Server URL*, Grandstream
-   *Config Server Path*.
+3. **Turn it on** under *Provisioning URL*. Copy the address.
+4. Put that address in the phone — by hand once, by DHCP option 66, or through
+   the vendor's redirection service. Where the setting lives is on each model's
+   notes: Yealink calls it *Auto Provision → Server URL*, Grandstream
+   *Config Server Path*, Polycom *Provisioning Server*.
+5. Press **Open** beside the phone and plug it in. It fetches, configures
+   itself, and the window closes behind it.
+
+If you would rather serve the files from your own web server, **Download all**
+still gives you a `.tar` with one file per phone. Everything below about how to
+serve them safely applies to that too.
 
 The tab tells you which phones are ready and what each of the rest is waiting
 for. That is the number worth watching: a handset with no MAC or no template
 looks completely normal on the device list.
+
+---
+
+## About "push the config to the phone"
+
+You cannot. It is worth being exact about this, because every product in this
+space is sold with language that suggests otherwise.
+
+A MAC address is not something anything can connect *to* — it is a name for a
+network card on one segment of one network, and the portal has no route to it.
+Even on the same LAN, a desk phone runs no service that accepts a configuration
+being handed to it. **Provisioning is always a fetch.** The phone boots, asks
+for a file named after its own MAC, and configures itself from the answer.
+
+What differs between the approaches is only *how the phone learns which URL to
+ask*, and all four end at the same endpoint:
+
+| | Zero touch? | Needs |
+|---|---|---|
+| **Type the URL into the phone** | no — one visit per handset | nothing |
+| **DHCP option 66** | on that LAN | control of the DHCP server |
+| **Vendor redirection** (Yealink RPS, Polycom ZTP, Grandstream GDMS, Snom SRAPS) | anywhere in the world | an account with the vendor, MACs registered with them |
+| **SIP NOTIFY `check-sync`** | for a phone already provisioned | the phone registered, and already holding the URL |
+
+**Recommendation.** Use DHCP option 66 where you control the network — it is
+free, it takes one line, and a phone plugged in anywhere on that LAN comes up
+configured. Use the vendor's redirection service for phones you ship to a
+customer site you do not control; it is the only true out-of-the-box path, and
+it is worth the account you have to open with each vendor. Type the URL by hand
+for the occasional one-off.
+
+**Re-read** in the portal is the fourth row. For a phone that is registered and
+already provisioned, it sends a SIP NOTIFY telling the handset to check for
+changes, which makes it fetch again within seconds. That is as close to pushing
+as anything gets — and note what it is not: the NOTIFY carries no settings, so
+it does nothing for a phone that has never been provisioned. Most phones only
+reboot if something actually changed, and one with check-sync switched off
+answers "OK" and ignores it, which looks identical from this end. The portal
+reports what it sent, not what the phone did.
 
 ---
 
@@ -100,34 +145,78 @@ Deleting a starter template is a decision, and an upgrade will not put it back.
 
 ---
 
-## Serving the files
+## The provisioning URL
 
 **The file is the credential.** It contains the handset's SIP password in the
-clear, because the phone has to be able to read it. Anybody who can fetch it
-can register as that phone and place calls billed to that customer.
+clear, because the phone has to be able to read it. Anybody who can fetch one
+can register as that phone and place calls billed to that customer. And the
+request arrives with no session attached — a phone booting for the first time
+has nothing to sign in with. So four things stand in the way, and it is worth
+knowing what each is for.
 
-So, on whatever serves them:
+**1. The token.** 32 random hex characters, in the path, one per account. Not
+guessable. **New URL** issues a fresh one and the old address stops resolving
+immediately, which is how you revoke a token that ended up somewhere it should
+not have — a screenshot, a support ticket, a DHCP lease somebody captured. Every
+phone still pointed at the old address stops being able to re-fetch, which is
+the point.
 
-- **HTTPS**, not HTTP. A provisioning URL on port 80 puts every SIP password on
-  the account onto the wire in the clear.
+**2. The MAC has to be one this account owns.** The file name is matched against
+the handsets on that account and nothing else. A name with no MAC in it, a MAC
+belonging to another customer, and a MAC nobody has entered all get the same
+404 saying nothing about which.
+
+**3. The window.** This is the one that matters most, and it is on by default. A
+phone is served only while you have pressed **Open** beside it, for
+`PROVISIONING_WINDOW_MINUTES` (60 by default) — **and the window closes the
+moment it fetches**. One phone, one file, one chance. An installer needs the
+handset to be able to fetch for the next few minutes; nothing needs it to be
+able to fetch next March.
+
+*Let phones fetch at any time* turns that off, account-wide. Turn it on for a
+DHCP-based deployment, where phones re-read their file on every boot and a
+closed window makes a factory-reset handset come up blank. Understand what it
+means: the URL then hands out SIP passwords continuously to anything that knows
+it. Pair it with per-phone credentials.
+
+**4. Per-phone credentials.** Optional HTTP username and password for the fetch
+itself. Yealink, Polycom and Grandstream all accept them embedded in the
+provisioning URL (`https://user:pass@host/prov/…/`), which is how you give one
+to a phone that has never been configured. Worth setting whenever the URL is
+permanently available.
+
+Every fetch, and every refusal, is written to the activity log with the source
+address and what the phone said it was. **Last fetched** on the phone's row is
+the only record that a handset ever collected its file — a blank there beside a
+phone that is not working tells you it never asked, which is a different problem
+from a bad config.
+
+### HTTPS is required
+
+Provisioning over plain HTTP is refused, not warned about. `PROVISIONING_ALLOW_HTTP=true`
+overrides it for a lab network you control and should never be set on anything
+carrying real calls.
+
+Note what this means for a deployment behind a **Cloudflare Tunnel on port 80**:
+phones will be refused. The tunnel needs to terminate TLS for the hostname in
+`PUBLIC_BASE_URL` before handsets can provision through it.
+
+### If you serve the files yourself
+
+Everything above applies, and it is on you rather than on the portal:
+
+- **HTTPS**, not HTTP.
 - **Not browsable.** Turn directory indexing off. A phone asks for exactly one
   file name and never needs a listing; an index is a list of every MAC on the
   network with a password beside each.
-- **Restrict it** if your phones are on a network you control — by source
-  address, or on a management VLAN that is not reachable from the internet.
-- **Delete each file** once its phone has taken it, if your provisioning server
-  can be told to. Most redirect-based systems (Yealink RPS, Polycom ZTP) will
-  do this.
+- **Restrict it** by source address, or put it on a management VLAN that is not
+  reachable from the internet.
+- **Delete each file** once its phone has taken it.
 
-Rotating a device's SIP password under **Devices → SIP setup → Rotate password**
-invalidates whatever is in an already-served file, so it is also how you recover
-from one having been exposed. Regenerate and re-serve afterwards.
-
-> The portal does **not** serve these files to phones itself. That would mean an
-> unauthenticated endpoint handing out SIP passwords to anything that asked with
-> the right URL, and getting that safe needs decisions about your network that
-> the portal cannot make for you. Downloading and serving them yourself keeps
-> that boundary where you can see it.
+Either way, rotating a device's SIP password under **Devices → SIP setup →
+Rotate password** invalidates whatever is in an already-served file, so it is
+how you recover from one having been exposed. Regenerate and re-serve
+afterwards.
 
 ---
 
@@ -151,3 +240,44 @@ affects every phone on the platform, not just this handset.
 **A model in use cannot be deleted.** Deleting would set those devices' model
 to nothing and leave a fleet that can no longer be regenerated — discovered the
 next time one is factory-reset. Disable it instead: same effect, reversible.
+
+**The phone asked and got a 404.** Look at the activity log: every refusal is
+recorded with why. `provisioning.window_closed` is a phone asking outside its
+window — press **Open** and let it try again. `provisioning.unknown_device` is a
+MAC nobody has entered, which usually means a typo in one or the other.
+`provisioning.not_ready` is the portal being unable to build the file, and the
+entry carries the same reasons the *Not ready yet* list shows.
+
+**"Re-read" says the phone is not registered.** It is not a fault: a NOTIFY can
+only reach a phone the switch has a registration for, and it tells the handset
+to fetch from a URL it must already hold. A phone in that state has to be given
+the URL some other way first — that is what the window and the four approaches
+above are for.
+
+---
+
+## Setting up DHCP option 66
+
+The one-line version, for the two servers people actually run.
+
+**ISC dhcpd** (`/etc/dhcp/dhcpd.conf`):
+
+```
+option tftp-server-name code 66 = text;
+option tftp-server-name "https://portal.example.com/prov/<token>/";
+```
+
+**dnsmasq**:
+
+```
+dhcp-option=66,"https://portal.example.com/prov/<token>/"
+```
+
+Scope it to the VLAN the phones are on rather than setting it estate-wide: the
+option is handed to every device that asks, and there is no reason for a laptop
+to be told where the phone configuration lives.
+
+A per-account token means one option per customer network, which is the right
+shape — a shared value across customers would let any phone on any of those
+networks ask for another customer's handsets, and only the unknown-MAC check
+would stop it.
