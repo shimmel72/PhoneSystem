@@ -270,9 +270,19 @@ then `sudo nginx -t && sudo systemctl reload nginx`.
 
 The portal also reads Cloudflare's own **`CF-Visitor`** header, which is set at
 the edge and which nothing in between has a reason to rewrite — so in most
-cases this now works without touching nginx at all. It is only ever used to
-*grant*: a request Cloudflare says was plain http is still refused, and so is a
-malformed header.
+cases this now works without touching nginx at all. It is reconciled once, in
+middleware, ahead of every route, so `req.secure` is right for the whole
+application rather than for provisioning alone. That matters beyond phones:
+**HSTS is only sent over HTTPS**, so a deployment whose `X-Forwarded-Proto`
+said `http` was serving every page of the portal without it.
+
+It is only ever used to *grant*: a request Cloudflare says was plain http is
+still refused, so is a malformed header, and with `trust proxy` off it does
+nothing at all.
+
+Worth fixing at the hop anyway. `/prov/_check` reports `scheme_taken_from`, so
+a header your deployment is quietly rewriting stays visible instead of hiding
+behind the correction that compensates for it.
 
 The cleanest arrangement, if nginx is no longer doing anything else, is to
 point the tunnel straight at the portal (`service: http://127.0.0.1:4000`) and

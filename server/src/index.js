@@ -13,6 +13,7 @@ import { attachScope } from './middleware/scope.js';
 import { errorHandler, HttpError } from './lib/http.js';
 import { preflight, reportPreflight } from './lib/preflight.js';
 import { securityHeaders, throttle } from './middleware/throttle.js';
+import { forwardedScheme } from './middleware/forwarded-scheme.js';
 import { asterisk, driverKind } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
 import { sweepExpired as sweepVoicemail } from './services/voicemail.js';
@@ -66,6 +67,11 @@ const app = express();
 app.set('trust proxy', true);
 // Express advertises itself by default, which tells a scanner what to try.
 app.disable('x-powered-by');
+// Before securityHeaders, and before everything else that reads the scheme: a
+// hop that rewrites X-Forwarded-Proto would otherwise make the app believe an
+// encrypted request was plaintext, which withholds HSTS and refuses to
+// provision a phone -- two failures that look nothing alike.
+app.use(forwardedScheme);
 app.use(securityHeaders);
 app.use(cors({ origin: process.env.CORS_ORIGIN || true }));
 

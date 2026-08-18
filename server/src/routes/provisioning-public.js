@@ -56,44 +56,25 @@ function sameSecret(a, b) {
 }
 
 /**
- * The scheme the phone actually used, as far as it can be established.
+ * The scheme the phone actually used.
  *
- * Three sources, because the ordinary one is not reliable on the deployment
- * this has to work on.
- *
- * `req.protocol` reads X-Forwarded-Proto (trust proxy is on), which is right
- * when the last hop sets it from the visitor. It is wrong the moment anything
- * in the chain sets it from *its own* connection instead: an nginx that used
- * to terminate TLS, sitting between cloudflared and the portal, reports the
- * loopback hop as `http` and overwrites what Cloudflare said. cloudflared has
- * also been seen to send `http` for a request the visitor made over TLS. The
- * symptom is a 403 on a URL that plainly began with https://, which sends
- * somebody hunting a certificate problem that does not exist.
- *
- * `CF-Visitor` is Cloudflare's own statement of the scheme the *visitor* used,
- * added at the edge. Nothing between the edge and here has a reason to rewrite
- * it, which is exactly what makes it worth more than the header everything
- * rewrites by convention.
- *
- * Only ever used to *grant*, never to refuse: a request that already looks
- * encrypted stays encrypted whatever these headers say. And it is only
- * believed behind a proxy the deployment has chosen to trust -- the same
- * condition Express puts on X-Forwarded-Proto, so this adds no new trust, only
- * a second place to read the same fact.
+ * Just Express's own answer: middleware/forwarded-scheme.js has already
+ * reconciled X-Forwarded-Proto with Cloudflare's CF-Visitor, ahead of every
+ * route, so `req.secure` is trustworthy by the time anything here runs. It is
+ * read through a named function rather than inline because what this endpoint
+ * is deciding -- whether it may put a SIP password on the wire -- deserves to
+ * be findable by name.
  */
 function requestScheme(req) {
-  if (req.secure || req.protocol === 'https') return 'https';
-  if (req.app.get('trust proxy')) {
-    try {
-      const visitor = JSON.parse(String(req.get('cf-visitor') || '{}'));
-      if (String(visitor.scheme).toLowerCase() === 'https') return 'https';
-    } catch {
-      // Not JSON: some other proxy's header, or nothing. Fall through -- a
-      // malformed hint is not evidence of anything.
-    }
-  }
-  return req.protocol;
+  return req.secure || req.protocol === 'https' ? 'https' : req.protocol;
 }
+
+/** The headers as they arrived, before anything reconciled them. */
+const arrived = (req) =>
+  req.rawForwarded ?? {
+    'x-forwarded-proto': req.get('x-forwarded-proto') || null,
+    'cf-visitor': req.get('cf-visitor') || null,
+  };
 
 /**
  * Whether the request arrived encrypted.
@@ -110,8 +91,9 @@ function assertEncrypted(req, res) {
   if (requestScheme(req) === 'https') return true;
   if (String(process.env.PROVISIONING_ALLOW_HTTP || '').toLowerCase() === 'true') return true;
 
-  const forwarded = req.get('x-forwarded-proto') || '(absent)';
-  const visitor = req.get('cf-visitor') || '(absent)';
+  const raw = arrived(req);
+  const forwarded = raw['x-forwarded-proto'] || '(absent)';
+  const visitor = raw['cf-visitor'] || '(absent)';
   res.status(403).type('text/plain').send(
     'Provisioning requires HTTPS. This response contains a SIP password.\n\n' +
       `This request arrived as ${req.protocol}. X-Forwarded-Proto: ${forwarded}. CF-Visitor: ${visitor}.\n\n` +
@@ -181,8 +163,9 @@ function record({ req, action, tenantId = null, deviceId = null, detail = {} }) 
  * session because the thing being debugged is a phone, which has none.
  */
 router.get('/_check', (req, res) => {
-  const forwarded = req.get('x-forwarded-proto') || null;
-  const visitor = req.get('cf-visitor') || null;
+  const raw = arrived(req);
+  const forwarded = raw['x-forwarded-proto'];
+  const visitor = raw['cf-visitor'];
   const scheme = requestScheme(req);
   res.type('application/json').send(
     JSON.stringify(
@@ -190,13 +173,26 @@ router.get('/_check', (req, res) => {
         would_serve: scheme === 'https' || String(process.env.PROVISIONING_ALLOW_HTTP || '').toLowerCase() === 'true',
         scheme_seen: scheme,
         express_protocol: req.protocol,
+        // As they arrived, before the scheme was reconciled -- so a header
+        // this deployment is quietly rewriting is visible rather than hidden
+        // behind the correction that compensates for it.
         headers: { 'x-forwarded-proto': forwarded, 'cf-visitor': visitor },
+        scheme_taken_from: req.schemeFixedFromVisitor
+          ? 'cf-visitor (X-Forwarded-Proto disagreed -- a hop is rewriting it)'
+          : forwarded
+            ? 'x-forwarded-proto'
+            : 'the connection itself',
         trust_proxy: Boolean(req.app.get('trust proxy')),
         client_ip: req.ip,
         // The thing to fix, when there is one.
         advice:
           scheme === 'https'
-            ? 'This request counts as encrypted. Phones can provision over this path.'
+            ? req.schemeFixedFromVisitor
+              ? 'This request counts as encrypted -- established from CF-Visitor, because a hop ' +
+                'between the edge and the portal set X-Forwarded-Proto to http. Phones can ' +
+                'provision over this path. Worth fixing at that hop anyway: in nginx, ' +
+                'proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;'
+              : 'This request counts as encrypted. Phones can provision over this path.'
             : forwarded === 'http'
               ? 'A hop between the edge and the portal set X-Forwarded-Proto to http. If you fetched ' +
                 'an https URL, fix it there -- in nginx: proxy_set_header X-Forwarded-Proto ' +

@@ -966,6 +966,40 @@ describe('provisioning over plain HTTP', () => {
     }
   });
 
+  test('HSTS comes back when CF-Visitor is the only honest header', async () => {
+    // The bug the provisioning 403 uncovered, and the reason the correction
+    // moved into middleware rather than staying in this route: HSTS is only
+    // sent over HTTPS, so a deployment whose X-Forwarded-Proto says http was
+    // silently serving every page of the portal without it.
+    const fixed = await fetch(`${base3}/api/health`, {
+      headers: { 'x-forwarded-proto': 'http', 'cf-visitor': '{"scheme":"https"}' },
+    });
+    assert.match(
+      fixed.headers.get('strict-transport-security') ?? '',
+      /max-age=\d+/,
+      'HSTS was withheld from a request that reached the edge over TLS',
+    );
+
+    // And still withheld from one that really is plaintext -- sending it would
+    // pin a developer's browser to a scheme their laptop does not serve.
+    const plain = await fetch(`${base3}/api/health`, { headers: { 'x-forwarded-proto': 'http' } });
+    assert.equal(plain.headers.get('strict-transport-security'), null);
+  });
+
+  test('/_check names the header that is lying, not just the conclusion', async () => {
+    // Reporting only "https" would hide the misconfiguration the correction is
+    // compensating for, and it is worth fixing at the hop.
+    const res = await fetch(`${base3}/prov/_check`, {
+      headers: { 'x-forwarded-proto': 'http', 'cf-visitor': '{"scheme":"https"}' },
+    });
+    const seen = await res.json();
+    assert.equal(seen.would_serve, true);
+    // The raw headers, not the reconciled ones.
+    assert.equal(seen.headers['x-forwarded-proto'], 'http');
+    assert.match(seen.scheme_taken_from, /cf-visitor/);
+    assert.match(seen.advice, /proxy_set_header X-Forwarded-Proto/);
+  });
+
   test('/_check reports the scheme the portal sees, and carries no secret', async () => {
     // The only way to see these headers as the portal sees them without a
     // packet capture. It answers about the request that was just made.
