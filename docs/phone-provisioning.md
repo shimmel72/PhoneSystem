@@ -316,6 +316,35 @@ from. Assign it a line under **Users** first.
 `server/.env`, so the phone would be told to register to nothing. This one
 affects every phone on the platform, not just this handset.
 
+**The phone fetched the file and nothing changed.** The commonest cause by
+far, and it is silent by design: **a phone ignores a parameter it does not
+recognise.** A config file written for one firmware family downloads perfectly
+on another, applies nothing, and reports no error.
+
+Check the firmware first, before suspecting the credentials — the phone tells
+you in its User-Agent, which is on the **Last fetched** column (hover for the
+full string). Yealink split its parameter names at V81:
+
+| | V80 and earlier | V81 and later |
+|---|---|---|
+| server | `account.1.sip_server_host` | `account.1.sip_server.1.address` |
+| port | `account.1.sip_server_port` | `account.1.sip_server.1.port` |
+| transport | `account.1.transport` | `account.1.sip_server.1.transport_type` |
+
+The shipped Yealink template now carries **both**, so each firmware takes the
+half it understands. If you wrote your own, do the same — the cost is a few
+duplicate lines and the alternative is a handset that looks provisioned and is
+not.
+
+Two more worth ruling out on a file that fetched but did nothing:
+
+- **The first line must be exactly `#!version:1.0.0.1`** on a Yealink, with no
+  blank line, comment or byte-order mark ahead of it. Without it the whole file
+  is discarded.
+- **A phone only re-reads when told.** After changing a template, press
+  **Re-read** or reboot the handset; most phones also apply nothing if the file
+  is byte-identical to the one they already have.
+
 **A model in use cannot be deleted.** Deleting would set those devices' model
 to nothing and leave a fleet that can no longer be regenerated — discovered the
 next time one is factory-reset. Disable it instead: same effect, reversible.

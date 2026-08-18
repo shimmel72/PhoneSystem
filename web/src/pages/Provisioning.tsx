@@ -292,7 +292,17 @@ export function Provisioning() {
         p.provisioned_at ? (
           <div>
             <p className="text-xs text-slate-800 dark:text-neutral-200">{relative(p.provisioned_at)}</p>
-            <p className="tnum text-[11px] text-slate-500 dark:text-neutral-400">{p.provisioned_ip}</p>
+            {/* The phone names its own firmware here, which is the first thing
+                to check when a handset fetches its file and nothing changes:
+                a parameter the firmware does not recognise is ignored in
+                silence. Full string on hover; the model and version is the
+                part worth seeing at a glance. */}
+            <p
+              className="tnum truncate text-[11px] text-slate-500 dark:text-neutral-400"
+              title={p.provisioned_agent || undefined}
+            >
+              {firmwareOf(p.provisioned_agent) || p.provisioned_ip}
+            </p>
           </div>
         ) : (
           <span className="text-xs text-slate-400">never</span>
@@ -789,6 +799,20 @@ function ServerCard({ server, params }: { server: Server | null; params: any }) 
       )}
     </Card>
   );
+}
+
+/**
+ * The model and firmware out of a phone's User-Agent.
+ *
+ * Yealink sends "Yealink SIP-T54W 96.86.0.15 00:15:65:ab:cd:ef" and the
+ * middle of that is the answer to the question a fetched-but-unapplied file
+ * raises. Anything unrecognised is shown as it arrived rather than guessed at.
+ */
+function firmwareOf(agent: string | undefined) {
+  if (!agent) return '';
+  const version = /\b\d+\.\d+\.\d+[\d.]*/.exec(agent)?.[0];
+  const model = /(SIP-\w+|VVX[\w -]*|GXP\w+|GRP\w+)/i.exec(agent)?.[0];
+  return [model, version].filter(Boolean).join(' ') || agent.slice(0, 28);
 }
 
 /** Phones waiting on the same thing, said once. */

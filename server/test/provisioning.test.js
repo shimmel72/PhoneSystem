@@ -1033,6 +1033,73 @@ describe('provisioning over plain HTTP', () => {
   });
 });
 
+describe('bringing a starter template forward on upgrade', () => {
+  /**
+   * The Yealink template shipped with only V81+ parameter names, so a phone on
+   * older firmware fetched the file, recognised none of the server settings,
+   * applied nothing and reported no error. Platforms that already loaded that
+   * version need the fixed one -- but only where nobody has edited it.
+   */
+  let db4;
+  let mod4;
+
+  before(async () => {
+    process.env.DB_PATH = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'prov-refresh-')), 'r.db');
+    mod4 = await import('../src/db/index.js');
+    mod4.migrate();
+    db4 = mod4.db;
+  });
+
+  test('an untouched platform template is replaced with the current one', async () => {
+    const { STARTER_PHONE_MODELS } = await import('../src/data/phone-models.js');
+    const yealink = STARTER_PHONE_MODELS.find((m) => m.vendor === 'Yealink');
+    const old = yealink.supersedes[0];
+
+    // Put the database back into the state an existing install is in.
+    db4.prepare(`UPDATE phone_models SET template = ? WHERE reseller_id IS NULL AND vendor = 'Yealink'`)
+      .run(old);
+    mod4.migrate();
+
+    const now = db4
+      .prepare(`SELECT template FROM phone_models WHERE reseller_id IS NULL AND vendor = 'Yealink'`)
+      .get().template;
+    assert.equal(now, yealink.template);
+    // The point of the change: both firmware families in one file.
+    assert.match(now, /account\.1\.sip_server\.1\.address/);
+    assert.match(now, /account\.1\.sip_server_host/);
+  });
+
+  test("a template somebody edited is left exactly as they left it", async () => {
+    // Even when the edit is what shipped plus one line. An upgrade that
+    // overwrote it would be an upgrade that undoes decisions.
+    const mine = '#!version:1.0.0.1\naccount.1.enable = 1\n## mine\n';
+    db4.prepare(`UPDATE phone_models SET template = ? WHERE reseller_id IS NULL AND vendor = 'Yealink'`)
+      .run(mine);
+    mod4.migrate();
+    assert.equal(
+      db4.prepare(`SELECT template FROM phone_models WHERE reseller_id IS NULL AND vendor = 'Yealink'`).get().template,
+      mine,
+    );
+  });
+
+  test("a reseller's own copy is never touched", async () => {
+    const { STARTER_PHONE_MODELS } = await import('../src/data/phone-models.js');
+    const old = STARTER_PHONE_MODELS.find((m) => m.vendor === 'Yealink').supersedes[0];
+    db4.prepare("INSERT INTO resellers (id,name,slug) VALUES (77,'R','r77')").run();
+    // Byte-identical to what shipped, but theirs -- so still not ours to change.
+    db4.prepare(
+      `INSERT INTO phone_models (reseller_id,vendor,model,file_pattern,format,template)
+       VALUES (77,'Yealink','T4x / T5x series','{mac}.cfg','text',?)`,
+    ).run(old);
+
+    mod4.migrate();
+    assert.equal(
+      db4.prepare(`SELECT template FROM phone_models WHERE reseller_id = 77`).get().template,
+      old,
+    );
+  });
+});
+
 describe('rendering, in isolation', () => {
   let provisioning;
   before(async () => {

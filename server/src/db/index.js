@@ -595,6 +595,51 @@ function phoneModelSeed() {
 }
 
 /**
+ * Brings a starter template forward, when nobody has touched it.
+ *
+ * The Yealink template shipped with only V81+ parameter names. A phone on
+ * older firmware fetches that file, recognises none of the server settings,
+ * applies nothing and reports no error -- indistinguishable, from the outside,
+ * from provisioning that never ran. The fix is a file carrying both families,
+ * and a platform that already loaded the old one needs to receive it.
+ *
+ * Only a byte-identical match is replaced. A row an operator has edited is
+ * theirs, even if what they wrote is what shipped plus one line, and an
+ * upgrade that overwrote it would be an upgrade that undoes decisions. So a
+ * template is compared against the exact text of every version this project
+ * has shipped, and anything else is left alone.
+ */
+function refreshStarterPhoneModels() {
+  let updated = 0;
+  for (const m of STARTER_PHONE_MODELS) {
+    if (!m.supersedes?.length) continue;
+    const row = db
+      .prepare(`SELECT id, template FROM phone_models WHERE reseller_id IS NULL AND vendor = ? AND model = ?`)
+      .get(m.vendor, m.model);
+    if (!row || row.template === m.template) continue;
+    if (!m.supersedes.includes(row.template)) continue; // edited: not ours to change
+    db.prepare('UPDATE phone_models SET template = ?, notes = ? WHERE id = ?').run(m.template, m.notes, row.id);
+    updated++;
+    console.log(`[db] updated the ${m.vendor} ${m.model} provisioning template to the current one`);
+  }
+  // A phone only re-reads its file when told to, so say what is outstanding
+  // rather than leaving somebody to wonder why nothing changed on the desk.
+  if (updated) {
+    const affected = db
+      .prepare(
+        `SELECT count(*) AS n FROM devices d JOIN phone_models m ON m.id = d.phone_model_id
+          WHERE m.reseller_id IS NULL AND d.provisioned_at IS NOT NULL`,
+      )
+      .get().n;
+    if (affected) {
+      console.log(
+        `[db]   ${affected} phone(s) already fetched the old one -- press Re-read, or reboot them, to pick this up`,
+      );
+    }
+  }
+}
+
+/**
  * Points each account at the carrier connection its own trunk already has.
  *
  * Every customer gets a trunk when the account is created, and that trunk
@@ -947,6 +992,7 @@ export function migrate() {
   taxSeed();
   agreementSeed();
   phoneModelSeed();
+  refreshStarterPhoneModels();
 
   // What the delivery sweep asks for: pending, and due.
   db.exec(
