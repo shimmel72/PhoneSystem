@@ -142,12 +142,68 @@ describe('a person and their service', () => {
         tenant_id: 1,
       },
     });
+    // A number too, since service needs one -- but the extension is the
+    // thing being complained about, and it is checked first so the message
+    // is about the field they filled in.
+    const spare = (await api('/dids?tenantId=1')).body.data.find((d) => !d.destination_id);
     const res = await api(`/people/${other.body.data.id}/service`, {
       method: 'POST',
-      body: { extension: '1001' },
+      body: { extension: '1001', did_id: spare?.id },
     });
     assert.equal(res.status, 409);
     assert.match(res.body.error, /already in use/i);
+  });
+
+  test('service without a number is refused', async () => {
+    // An extension on its own is reachable from the desk beside them and
+    // from nowhere outside -- and every screen says the line is up, so
+    // nobody finds out until a customer cannot get through.
+    const other = await api('/users', {
+      method: 'POST',
+      body: {
+        name: 'Robin',
+        email: 'robin@acme.com',
+        password: 'test-password-1234',
+        role: 'customer_user',
+        tenant_id: 1,
+      },
+    });
+    const res = await api(`/people/${other.body.data.id}/service`, {
+      method: 'POST',
+      body: { extension: '1055' },
+    });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /number/i);
+
+    // And nothing was made on the way to refusing. A half-built line would
+    // hold the extension against the next attempt.
+    const profile = (await api(`/people/${other.body.data.id}`)).body.data;
+    assert.equal(profile.has_service, false);
+    assert.deepEqual(profile.devices, []);
+    const lines = await api('/extensions?tenantId=1');
+    assert.ok(!lines.body.data.some((e) => e.number === '1055'), 'a refused request left a line behind');
+  });
+
+  test('a number already ringing somewhere is not quietly moved', async () => {
+    const taken = (await api('/dids?tenantId=1')).body.data.find((d) => d.destination_id);
+    if (taken) {
+      const other = await api('/users', {
+        method: 'POST',
+        body: {
+          name: 'Sam',
+          email: 'sam@acme.com',
+          password: 'test-password-1234',
+          role: 'customer_user',
+          tenant_id: 1,
+        },
+      });
+      const res = await api(`/people/${other.body.data.id}/service`, {
+        method: 'POST',
+        body: { extension: '1056', did_id: taken.id },
+      });
+      assert.equal(res.status, 409);
+      assert.match(res.body.error, /already rings/i);
+    }
   });
 
   test('taking service away releases the line rather than deleting it', async () => {

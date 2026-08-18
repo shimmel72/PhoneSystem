@@ -417,11 +417,15 @@ function GrantService({
       open
       onClose={onClose}
       title={`Give ${target.name} service`}
-      description="An extension makes their phone ring. A direct number lets the outside world reach it."
+      description="An extension makes their phone ring on the desk. A number is how anyone outside reaches it."
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={!extension || save.isPending} onClick={() => save.mutate(undefined)}>
+          <Button
+            variant="primary"
+            disabled={!extension || !didId || save.isPending}
+            onClick={() => save.mutate(undefined)}
+          >
             {save.isPending ? 'Setting up…' : 'Enable service'}
           </Button>
         </>
@@ -432,12 +436,22 @@ function GrantService({
         <Field label="Extension number" hint="2-6 digits. Their handset signs in as this.">
           <Input value={extension} onChange={(e) => setExtension(e.target.value)} placeholder="1001" />
         </Field>
+        {/*
+          Not optional. An extension on its own is reachable from the desk
+          beside them and from nowhere outside -- and every screen would say
+          the line is up, so nobody finds out until a customer cannot get
+          through.
+        */}
         <Field
           label="Direct number"
-          hint={spare.length ? 'One of this account’s unrouted numbers' : 'No unrouted numbers on this account'}
+          hint={
+            spare.length
+              ? 'One of this account’s spare numbers. This is what the outside world dials.'
+              : 'This account has no spare numbers'
+          }
         >
           <Select value={didId} disabled={!spare.length} onChange={(e) => setDidId(e.target.value)}>
-            <option value="">No direct number</option>
+            <option value="">Choose a number…</option>
             {spare.map((d) => (
               <option key={d.id} value={d.id}>
                 {d.e164}
@@ -446,6 +460,12 @@ function GrantService({
             ))}
           </Select>
         </Field>
+        {!spare.length && (
+          <p className="rounded-lg bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+            Service needs a number, and this account has none spare. Add or buy one under Phone numbers,
+            then come back.
+          </p>
+        )}
       </div>
     </Modal>
   );
@@ -466,7 +486,12 @@ function UserModal({
       name: '',
       email: '',
       password: '',
-      role: isCustomer ? 'customer_user' : 'customer_admin',
+      // Somebody on an account's phone system is a person with a phone.
+      // The account's administrator is created with the account itself, so
+      // this screen never needs to ask -- and a dropdown offering four
+      // answers to a question with one is how a plain user ends up an
+      // administrator by a mis-click.
+      role: 'customer_user',
       can_price: 0,
       plan_id: '',
       status: 'active',
@@ -583,15 +608,25 @@ function UserModal({
           />
         )}
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Access level">
-            <Select value={form.role} onChange={(e) => set({ role: e.target.value })}>
-              {roles.map((r) => (
-                <option key={r} value={r}>
-                  {ROLE_LABEL[r]}
-                </option>
-              ))}
-            </Select>
-          </Field>
+          {/*
+            Only when editing. A new person on a customer's phone system is a
+            plain user by definition -- the account's administrator comes with
+            the account -- so the question is not asked. It stays on an
+            existing person because somebody has to be able to promote the
+            next administrator when the first one leaves, and nothing else
+            can.
+          */}
+          {target && (
+            <Field label="Access level">
+              <Select value={form.role} onChange={(e) => set({ role: e.target.value })}>
+                {roles.map((r) => (
+                  <option key={r} value={r}>
+                    {ROLE_LABEL[r]}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
           {target && (
             <Field label="Status">
               <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>

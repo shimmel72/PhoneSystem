@@ -176,8 +176,13 @@ const serviceSchema = z.object({
  *
  * Turning it on is three things that were three screens: list them as
  * somebody who may hold a line, create the line, and point a number at it.
- * Any of them can be left for later -- an extension with no number is a
- * perfectly good internal-only phone -- so only the first is compulsory.
+ *
+ * All three are compulsory. An extension with no number is reachable from
+ * the desk next to it and from nowhere else -- their customers cannot call
+ * them, and the person who switched service on has no way of knowing that
+ * from any screen, because everything says the line is up. "Has service"
+ * should mean the phone works, and a phone the outside world cannot reach
+ * does not.
  */
 router.post(
   '/:id/service',
@@ -189,6 +194,55 @@ router.post(
     const existing = line(user.id);
     if (existing && !body.extension) {
       return res.json({ data: { has_service: true, extension_id: existing.id }, state: 'existing' });
+    }
+
+    // What they typed, checked before what they chose. Both refusals happen
+    // before anything is written, but "that extension is taken" is about the
+    // field they just filled in and should not be hidden behind a complaint
+    // about a different one.
+    if (!existing && body.extension) {
+      const taken = db
+        .prepare('SELECT 1 FROM extensions WHERE tenant_id = ? AND number = ?')
+        .get(user.tenant_id, body.extension);
+      if (taken) throw new HttpError(409, `${body.extension} is already in use on this account`);
+    }
+
+    /**
+     * The number, resolved and checked before anything is written.
+     *
+     * Ordered this way deliberately: refusing after the extension exists
+     * would leave a line half made, with a handset credential issued and no
+     * way to reach it, and the next attempt would collide with the number it
+     * had already taken.
+     *
+     * Somebody who already has a number keeps it -- re-running this to change
+     * an extension must not demand a second one.
+     */
+    const reachable = existing
+      ? db
+          .prepare(
+            `SELECT 1 FROM dids WHERE destination_type = 'extension'
+                AND destination_id = ? AND status = 'active'`,
+          )
+          .get(existing.id)
+      : null;
+
+    let did = null;
+    if (body.did_id) {
+      did = db.prepare('SELECT * FROM dids WHERE id = ?').get(body.did_id);
+      if (!did || did.tenant_id !== user.tenant_id) throw new HttpError(404, 'Number not found');
+      if (did.destination_id && did.destination_type !== 'unrouted') {
+        throw new HttpError(409, `${did.e164} already rings somewhere. Release it first.`);
+      }
+    }
+
+    if (!did && !reachable) {
+      throw new HttpError(
+        422,
+        'Give them a number as well. An extension on its own is reachable from the desk beside them ' +
+          'and from nowhere outside, which is not service. If this account has none spare, add one ' +
+          'under Phone numbers first.',
+      );
     }
 
     db.prepare(
@@ -208,11 +262,6 @@ router.post(
 
     let ext = existing;
     if (!ext && body.extension) {
-      const taken = db
-        .prepare('SELECT 1 FROM extensions WHERE tenant_id = ? AND number = ?')
-        .get(user.tenant_id, body.extension);
-      if (taken) throw new HttpError(409, `${body.extension} is already in use on this account`);
-
       const tenant = db.prepare('SELECT slug FROM tenants WHERE id = ?').get(user.tenant_id);
       const made = db.transaction(() => {
         const id = db
@@ -244,9 +293,7 @@ router.post(
       ext = db.prepare('SELECT * FROM extensions WHERE id = ?').get(made);
     }
 
-    if (body.did_id && ext) {
-      const did = db.prepare('SELECT * FROM dids WHERE id = ?').get(body.did_id);
-      if (!did || did.tenant_id !== user.tenant_id) throw new HttpError(404, 'Number not found');
+    if (did && ext) {
       db.prepare(
         "UPDATE dids SET destination_type = 'extension', destination_id = ? WHERE id = ?",
       ).run(ext.id, did.id);
