@@ -91,6 +91,19 @@ export function preflight(env = process.env) {
     unsafe.push('CORS_ORIGIN is "*", which lets any site on the internet call this API with a session.');
   }
 
+  if (isProduction(env) && String(env.PROVISIONING_ALLOW_HTTP || '').toLowerCase() === 'true') {
+    // The lab switch, left on. Behind a Cloudflare Tunnel it is also
+    // unnecessary: the edge answers on 443 and cloudflared says so in
+    // X-Forwarded-Proto, so a phone using the https URL passes the check
+    // without this -- the only requests this switch admits are the plaintext
+    // ones, which are exactly the ones that must be refused.
+    unsafe.push(
+      'PROVISIONING_ALLOW_HTTP is on in production. Phone config files -- each containing a SIP ' +
+        'password -- would be served over plain HTTP. Behind a Cloudflare Tunnel this is not needed: ' +
+        'https://… through the tunnel already passes the check. Remove it from server/.env.',
+    );
+  }
+
   // --- things that are simply not finished -------------------------------
   if (!env.PUBLIC_BASE_URL) {
     incomplete.push(

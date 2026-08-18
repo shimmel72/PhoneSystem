@@ -184,7 +184,74 @@ links and fax media URLs somewhere the customer or the carrier cannot reach —
 and the portal cannot tell, because it is fine from where it is standing. A
 wrong `CORS_ORIGIN` refuses the browser, which at least fails loudly.
 
-## 9. Point Telnyx at it
+## 9. Serving 443 — you already are
+
+A point that saves a lot of head-scratching: **nothing on your host ever
+listens on 443, and nothing needs to.** For a proxied hostname, Cloudflare's
+edge answers both 80 and 443 itself. TLS terminates at the edge with a
+certificate Cloudflare issues and renews; the request then travels down the
+tunnel — which is its own encrypted connection — and is handed to the portal
+on the loopback as plain HTTP. Your ISP blocking inbound 443 is irrelevant,
+because no inbound connection ever happens.
+
+So "set up the tunnel for 443" is not a configuration change. If
+`http://portal.cloudpathway.org` works through the tunnel today, then
+`https://portal.cloudpathway.org` almost certainly works already. Prove it:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' https://portal.cloudpathway.org/api/health
+```
+
+What is left is making HTTPS the *only* door, which matters twice over here:
+the portal carries sessions, and `/prov/…` hands a phone a config file with a
+SIP password in it.
+
+**1. Redirect plain HTTP at the edge.** Cloudflare dashboard → your zone →
+SSL/TLS → Edge Certificates → **Always Use HTTPS: on**. A phone or browser
+that asks on port 80 is redirected before it reaches you.
+
+**2. How the portal knows a tunneled request was encrypted.** `cloudflared`
+adds `X-Forwarded-Proto` carrying the scheme the visitor actually used at the
+edge, and the portal runs with `trust proxy` on — so a request that arrived at
+Cloudflare over HTTPS *counts as HTTPS*, even though the last hop to the
+loopback is plain HTTP. The provisioning endpoint's refusal of plaintext works
+correctly through the tunnel with no exception needed.
+
+Which means:
+
+**3. `PROVISIONING_ALLOW_HTTP` must not be set.** It was only ever the lab
+switch. Behind the tunnel it buys nothing — https requests already pass — and
+the only requests it would admit are the plaintext ones, which are exactly the
+ones that must be refused. The portal now refuses to start in production with
+it on.
+
+Verify the provisioning door from outside, both ways:
+
+```bash
+# Nonsense token over https: 404. The request got past the transport check
+# and was refused for its token -- which is the pass.
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  https://portal.cloudpathway.org/prov/00000000000000000000000000000000/test.cfg
+
+# Same over http: 301/308 (Always Use HTTPS) or 403. Anything but a config
+# file is the pass.
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  http://portal.cloudpathway.org/prov/00000000000000000000000000000000/test.cfg
+```
+
+**One caveat for the phones themselves.** A handset fetching over HTTPS has to
+trust the certificate Cloudflare's edge presents, and to check it, the phone's
+clock has to be roughly right. Yealink firmware ships a CA bundle that
+includes the roots Cloudflare uses, and syncs time by NTP before
+provisioning — the templates set `{{ntp_server}}` for exactly this reason. If
+a phone fetches fine by URL from a browser but never provisions, its date is
+the first thing to suspect: TLS validation fails silently on a phone that
+thinks it is January 2016. A phone with "Only Accept Trusted Certificates"
+disabled will skip the check entirely, which works but gives up the protection.
+
+---
+
+## 10. Point Telnyx at it
 
 In the Telnyx portal, set the webhook URL for your connection and number
 orders to:

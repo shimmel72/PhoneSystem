@@ -489,6 +489,12 @@ pass = {{sip_password}}')\`).run();
         SKIP_WEB_BUILD: '1',
         SIP_REGISTRAR_HOST: 'sip.example.com',
         PUBLIC_BASE_URL: 'https://portal.example.com',
+        // The lab switch, so these can run over plain HTTP on the loopback --
+        // which means this server must not look like production, or preflight
+        // (rightly) refuses to start it. '' keeps demo endpoints off without
+        // DEMO_MODE:'false', which is one of the two things that mark a host
+        // as production.
+        DEMO_MODE: '',
         PROVISIONING_ALLOW_HTTP: 'true',
       },
       stdio: 'ignore',
@@ -728,7 +734,8 @@ describe('registering a phone with the vendor, so it never has to be touched', (
         DB_PATH: dbPath4,
         PORT: String(port),
         JWT_SECRET: 'a'.repeat(48),
-        DEMO_MODE: 'false',
+        // A lab config must not claim production -- see the suite above.
+        DEMO_MODE: '',
         SKIP_WEB_BUILD: '1',
         SIP_REGISTRAR_HOST: 'sip.example.com',
         PUBLIC_BASE_URL: 'https://portal.example.com',
@@ -908,6 +915,28 @@ describe('provisioning over plain HTTP', () => {
     const real = await fetch(`${base3}/prov/${'a'.repeat(32)}/001565aabbcc.cfg`);
     const nonsense = await fetch(`${base3}/prov/nope/nope.cfg`);
     assert.equal(real.status, nonsense.status);
+  });
+
+  test('a request through a Cloudflare Tunnel counts as HTTPS', async () => {
+    // The deployment this exists for: the host cannot accept inbound 443, so
+    // TLS terminates at Cloudflare's edge and cloudflared delivers the request
+    // to the loopback as HTTP -- carrying X-Forwarded-Proto with the scheme
+    // the phone actually used. `trust proxy` is on, so that header is the
+    // answer to "was this encrypted", and no PROVISIONING_ALLOW_HTTP is
+    // needed. Past the gate, an unknown token is a 404 -- which is the proof:
+    // the request was refused for its token, not its transport.
+    const res = await fetch(`${base3}/prov/${'a'.repeat(32)}/001565aabbcc.cfg`, {
+      headers: { 'x-forwarded-proto': 'https' },
+    });
+    assert.equal(res.status, 404);
+
+    // And a phone that used plain http at the edge is still refused: the
+    // header reflects the visitor's scheme, so the tunnel does not launder
+    // plaintext into passing.
+    const plain = await fetch(`${base3}/prov/${'a'.repeat(32)}/001565aabbcc.cfg`, {
+      headers: { 'x-forwarded-proto': 'http' },
+    });
+    assert.equal(plain.status, 403);
   });
 });
 

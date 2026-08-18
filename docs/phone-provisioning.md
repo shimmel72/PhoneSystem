@@ -265,12 +265,17 @@ from a bad config.
 ### HTTPS is required
 
 Provisioning over plain HTTP is refused, not warned about. `PROVISIONING_ALLOW_HTTP=true`
-overrides it for a lab network you control and should never be set on anything
-carrying real calls.
+overrides it for a lab network you control, must never be set on anything
+carrying real calls, and the portal refuses to start in production with it on.
 
-Note what this means for a deployment behind a **Cloudflare Tunnel on port 80**:
-phones will be refused. The tunnel needs to terminate TLS for the hostname in
-`PUBLIC_BASE_URL` before handsets can provision through it.
+A deployment behind a **Cloudflare Tunnel** passes this check with nothing
+extra: Cloudflare's edge answers 443 itself (no inbound port on your host is
+involved), and `cloudflared` reports the scheme the phone actually used in
+`X-Forwarded-Proto`, which the portal trusts. A phone fetching the `https://`
+provisioning URL through the tunnel counts as encrypted; one asking over plain
+HTTP is still refused. See §9 of
+[docs/cloudflare-tunnel.md](cloudflare-tunnel.md) for the two edge settings
+worth flipping and how to verify from outside.
 
 ### If you serve the files yourself
 
