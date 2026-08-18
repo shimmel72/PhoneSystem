@@ -5,7 +5,7 @@ import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { del, fieldErrors, patch, post, put, useAction } from '../lib/hooks';
 import { StatTile } from '../components/charts';
-import { relative } from '../lib/format';
+import { relative, timeOfDay } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, EmptyState, ErrorNote, Field, Input,
   LoadingBlock, Modal, PageHeader, Select, StatusDot, Toggle, cx,
@@ -256,7 +256,7 @@ export function Provisioning() {
         ) : p.open ? (
           <Badge tone="good">
             <StatusDot tone="good" />
-            open{p.open_until ? ` until ${new Date(p.open_until.replace(' ', 'T') + 'Z').toLocaleTimeString()}` : ''}
+            open{p.open_until ? ` until ${timeOfDay(p.open_until)}` : ''}
           </Badge>
         ) : (
           <Badge tone="neutral">closed</Badge>

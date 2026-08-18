@@ -30,22 +30,60 @@ export const duration = (seconds: number | null | undefined) => {
 export const minutes = (seconds: number | null | undefined) =>
   `${Math.round((seconds ?? 0) / 60).toLocaleString('en-US')} min`;
 
-export const date = (value: string | null | undefined) =>
-  value ? new Date(value.replace(' ', 'T')).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '--';
+/**
+ * A timestamp from the server as a real moment.
+ *
+ * Everything the API returns is written by SQLite's `datetime('now')`, which
+ * is UTC in a shape that is not ISO: a space instead of a T, and no timezone
+ * marker. `new Date` reads a string like that as *local* time -- so on a
+ * machine in New York every stored moment came back four or five hours early.
+ *
+ * That was not a cosmetic problem. `relative()` already appended the Z and was
+ * right; `date()` and `dateTime()` did not, so the same instant rendered
+ * differently depending on which of them a screen happened to use, and the
+ * activity log timestamped events hours before they happened -- which is
+ * exactly the sort of thing somebody scrolls straight past while looking for
+ * an event that did occur.
+ *
+ * One definition, so the three of them cannot disagree again. An ISO string
+ * that already carries a zone (anything the portal itself generated) is left
+ * alone.
+ */
+export const moment = (value: string) =>
+  new Date(/[Zz]|[+-]\d{2}:?\d{2}$/.test(value) ? value : `${value.replace(' ', 'T')}Z`);
 
+export const date = (value: string | null | undefined) =>
+  value ? moment(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '--';
+
+/**
+ * Date and time, in the reader's own timezone, and named.
+ *
+ * The zone is spelled out because this is a phone system: somebody reading a
+ * call record or an activity log is often working out what happened relative
+ * to something a customer told them on the phone, and a bare "2:14 PM" invites
+ * them to assume a zone rather than know one. It also settles EST against EDT
+ * without anybody having to remember the date.
+ */
 export const dateTime = (value: string | null | undefined) =>
   value
-    ? new Date(value.replace(' ', 'T')).toLocaleString('en-US', {
+    ? moment(value).toLocaleString('en-US', {
         month: 'short',
         day: 'numeric',
         hour: 'numeric',
         minute: '2-digit',
+        timeZoneName: 'short',
       })
+    : '--';
+
+/** Just the clock, in the reader's own zone -- for something happening today. */
+export const timeOfDay = (value: string | null | undefined) =>
+  value
+    ? moment(value).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
     : '--';
 
 export const relative = (value: string | null | undefined) => {
   if (!value) return 'never';
-  const then = new Date(value.replace(' ', 'T') + (value.includes('Z') ? '' : 'Z')).getTime();
+  const then = moment(value).getTime();
   const mins = Math.round((Date.now() - then) / 60000);
 
   // Future times read forwards. Subtracting them from now gives a negative

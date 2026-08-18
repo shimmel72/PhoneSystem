@@ -316,6 +316,19 @@ from. Assign it a line under **Users** first.
 `server/.env`, so the phone would be told to register to nothing. This one
 affects every phone on the platform, not just this handset.
 
+**Is the phone reaching us at all?** One command answers it, and it is the
+first thing to run when a handset comes up unconfigured:
+
+```bash
+npm run provisioning-log          # last 24h; pass a number for other windows
+```
+
+Every request a phone has made, newest first, in this machine's timezone —
+served or refused, with the reason and the phone's own User-Agent. **Nothing at
+all** is itself the answer: the handset is not reaching the portal, so the
+problem is the provisioning URL on the phone or the network between them, not
+anything in here.
+
 **Last fetched is older than the last time you tried.** The phone is almost
 certainly reaching the portal and being refused — look at its row, which now
 says *"asked 2 minutes ago — refused"* with the reason.
