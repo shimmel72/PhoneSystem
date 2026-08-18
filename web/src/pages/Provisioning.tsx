@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, download, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
-import { del, fieldErrors, patch, post, useAction } from '../lib/hooks';
+import { del, fieldErrors, patch, post, put, useAction } from '../lib/hooks';
 import { StatTile } from '../components/charts';
 import { relative } from '../lib/format';
 import {
@@ -55,6 +55,10 @@ type Ready = {
   provisioned_ip: string;
   provisioned_agent: string;
   has_credentials: boolean;
+  vendor: string;
+  redirect_status: string;
+  redirect_error: string;
+  redirect_at: string | null;
 };
 
 type Server = {
@@ -91,8 +95,33 @@ export function Provisioning() {
   const readyPhones: Ready[] = status?.ready ?? [];
   const blocked: Blocked[] = status?.blocked ?? [];
   const server: Server | null = status?.server ?? null;
+  const redirectVendors: Record<string, boolean> = status?.redirect ?? {};
+  const canAutoRegister = (v: string) => redirectVendors[v] === true;
 
   const invalidateStatus: any[] = [['provisioning-status'], ['devices']];
+
+  // Registering a phone with its vendor is the zero-touch path: point the MAC
+  // here and ship the box. It fails loudly per phone, so the register/bulk
+  // actions surface exactly which handset the vendor would not take.
+  const register = useAction({
+    request: (p: Ready) => post(`/provisioning/devices/${p.device_id}/redirect${qs(params)}`, {}),
+    invalidate: invalidateStatus,
+    success: (_res: any, p: Ready) => `${p.label} registered — ship it, it will provision itself on boot`,
+  });
+  const deregister = useAction({
+    request: (p: Ready) => del(`/provisioning/devices/${p.device_id}/redirect${qs(params)}`),
+    invalidate: invalidateStatus,
+    success: 'Removed from the vendor',
+  });
+  const bulkRegister = useAction({
+    request: () => post(`/provisioning/redirect/bulk${qs(params)}`, {}),
+    invalidate: invalidateStatus,
+    success: (res: any) => {
+      const n = res?.registered?.length ?? 0;
+      const f = res?.failed?.length ?? 0;
+      return f ? `${n} registered, ${f} could not be — see each phone below` : `${n} phone(s) registered`;
+    },
+  });
 
   // Opening a handset is the ordinary act here: an installer is standing at a
   // desk and the phone needs to be able to fetch for the next few minutes.
@@ -232,6 +261,31 @@ export function Provisioning() {
         ),
     },
     {
+      // The zero-touch half: has the vendor been told to send this MAC here.
+      // Only meaningful for a make the portal can register automatically; the
+      // rest say "manual", because the phone still has to be pointed here, just
+      // not from in here.
+      key: 'redirect',
+      header: 'Zero-touch',
+      render: (p) =>
+        p.redirect_status === 'registered' ? (
+          <Badge tone="good">
+            <StatusDot tone="good" />
+            registered
+          </Badge>
+        ) : p.redirect_status === 'failed' ? (
+          <Badge tone="critical" title={p.redirect_error}>
+            failed
+          </Badge>
+        ) : canAutoRegister(p.vendor) ? (
+          <span className="text-xs text-slate-400">not registered</span>
+        ) : (
+          <span className="text-xs text-slate-400" title="Point this MAC here in the vendor's console">
+            manual
+          </span>
+        ),
+    },
+    {
       key: 'last',
       header: 'Last fetched',
       render: (p) =>
@@ -250,7 +304,26 @@ export function Provisioning() {
       align: 'right',
       render: (p) => (
         <div className="flex flex-wrap justify-end gap-1.5">
-          {server?.enabled && !p.always && (
+          {/* Register with the vendor, when the make supports it and the phone
+              is not already registered. This is the button that means "ship
+              it and forget it". */}
+          {server?.enabled &&
+            canAutoRegister(p.vendor) &&
+            (p.redirect_status === 'registered' ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={deregister.isPending}
+                onClick={() => confirm(`Stop pointing ${p.label} here at the vendor?`) && deregister.mutate(p)}
+              >
+                Deregister
+              </Button>
+            ) : (
+              <Button size="sm" variant="secondary" disabled={register.isPending} onClick={() => register.mutate(p)}>
+                {p.redirect_status === 'failed' ? 'Retry' : 'Register'}
+              </Button>
+            ))}
+          {server?.enabled && !p.always && !p.has_credentials && (
             <Button
               size="sm"
               variant={p.open ? 'ghost' : 'secondary'}
@@ -286,6 +359,17 @@ export function Provisioning() {
         }
         actions={
           <div className="flex gap-2">
+            {entered && Object.values(redirectVendors).some(Boolean) && (
+              <Button
+                disabled={bulkRegister.isPending || !server?.enabled || !readyPhones.length}
+                onClick={() =>
+                  confirm('Register every ready phone with its vendor, pointing them all here?') &&
+                  bulkRegister.mutate(undefined)
+                }
+              >
+                {bulkRegister.isPending ? 'Registering…' : 'Register all'}
+              </Button>
+            )}
             {entered && (
               <Button disabled={bundle.isPending || !readyPhones.length} onClick={() => bundle.mutate(undefined)}>
                 {bundle.isPending ? 'Building…' : 'Download all'}
@@ -300,7 +384,19 @@ export function Provisioning() {
         }
       />
 
-      <ErrorNote error={error ?? bundle.error ?? copy.error ?? remove.error ?? openWindow.error ?? push.error} />
+      <ErrorNote
+        error={
+          error ??
+          bundle.error ??
+          copy.error ??
+          remove.error ??
+          openWindow.error ??
+          push.error ??
+          register.error ??
+          deregister.error ??
+          bulkRegister.error
+        }
+      />
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatTile label="Phone models" value={String(models.length)} sub="Makes and models with a template" />
@@ -347,12 +443,20 @@ export function Provisioning() {
 
       {entered && <ServerCard server={server} params={params} />}
 
+      {/* The vendor account that makes zero-touch possible. Reseller/platform
+          only -- it is their relationship with the hardware vendor, and a
+          customer never sees it. */}
+      {mayEdit && <RedirectAccountCard />}
+
       {entered && (
-        <div className="mb-6 grid gap-4 lg:grid-cols-2">
-          <Card>
+        <>
+          {/* Full width, because the row now carries actions -- Register,
+              Open, Re-read, File -- and a half-width card clipped them off the
+              right edge where nobody could reach them. */}
+          <Card className="mb-6">
             <CardHeader
               title="Phones ready to provision"
-              subtitle="Serve each file from your provisioning server under the name shown"
+              subtitle="Register a phone to point its MAC here at the vendor, or serve the file yourself"
             />
             <DataTable
               columns={phoneColumns}
@@ -363,7 +467,7 @@ export function Provisioning() {
             />
           </Card>
 
-          <Card>
+          <Card className="mb-6">
             <CardHeader
               title="Not ready yet"
               subtitle="What each one is waiting for — none of this is visible on the device list"
@@ -395,7 +499,7 @@ export function Provisioning() {
               </div>
             )}
           </Card>
-        </div>
+        </>
       )}
 
       <Card>
@@ -429,6 +533,133 @@ export function Provisioning() {
       )}
       {viewing && <FileModal phone={viewing} onClose={() => setViewing(null)} />}
     </>
+  );
+}
+
+/**
+ * The vendor account that lets a phone be pointed here without touching it.
+ *
+ * Yealink only for now, and set up once for the whole reseller: it is their
+ * account with the hardware vendor, under which their stock is registered, not
+ * anything a customer configures. The secret comes back masked and is only
+ * overwritten when a new one is typed, so opening this screen and saving does
+ * not wipe a working key.
+ *
+ * Test connection is the point of trust here: this is an integration the
+ * portal cannot exercise from its own tests, and a key issued for the wrong
+ * region fails exactly like a wrong key -- so the operator finds out against
+ * the live service, in Yealink's own words, rather than at a customer site.
+ */
+function RedirectAccountCard() {
+  const { data, refetch } = useQuery({
+    queryKey: ['redirect-account', 'yealink'],
+    queryFn: () => api<any>('/provisioning/redirect-account?vendor=yealink'),
+  });
+  const [form, setForm] = useState<any>(null);
+  const [tested, setTested] = useState<{ ok: boolean; detail: string } | null>(null);
+
+  // Seed the form from the server once, then leave it to the user. The secret
+  // is never sent back, so its field starts blank with a placeholder saying a
+  // key is already stored.
+  const f = form ?? {
+    access_key_id: data?.access_key_id ?? '',
+    access_key: '',
+    base_url: data?.base_url ?? '',
+  };
+  const set = (p: any) => setForm({ ...f, ...p });
+
+  const save = useAction({
+    request: () => put('/provisioning/redirect-account', { vendor: 'yealink', ...f }),
+    invalidate: [['redirect-account', 'yealink'], ['provisioning-status']],
+    success: 'Saved',
+    onDone: () => {
+      setTested(null);
+      refetch();
+    },
+  });
+
+  const test = useAction({
+    request: () => post('/provisioning/redirect-account/test', { vendor: 'yealink' }),
+    invalidate: [['redirect-account', 'yealink']],
+    onDone: (res: any) => setTested(res),
+  });
+
+  return (
+    <Card className="mb-6 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-neutral-100">
+            Yealink zero-touch (RPS)
+          </h3>
+          <p className="mt-0.5 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+            The API key from your Yealink Device Management / RPS account. With it, registering a
+            phone here tells Yealink to send that MAC to this portal — so a handset shipped in a box
+            configures itself when the customer plugs it in, on a network you never touch.
+          </p>
+        </div>
+        {data?.configured && (
+          <Badge tone={data.status === 'ok' ? 'good' : data.status === 'error' ? 'critical' : 'neutral'}>
+            {data.status === 'ok' ? 'connected' : data.status === 'error' ? 'key rejected' : 'not tested'}
+          </Badge>
+        )}
+      </div>
+
+      <ErrorNote error={save.error ?? test.error} />
+
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <Field label="Access key ID">
+          <Input value={f.access_key_id} onChange={(e) => set({ access_key_id: e.target.value })} placeholder="from Yealink → API" />
+        </Field>
+        <Field label="Access key secret" hint={data?.configured ? 'A key is stored — leave blank to keep it' : undefined}>
+          <Input
+            type="password"
+            value={f.access_key}
+            onChange={(e) => set({ access_key: e.target.value })}
+            placeholder={data?.configured ? '••••••••••••' : 'shown once by Yealink'}
+          />
+        </Field>
+        <Field
+          label="API base URL"
+          className="sm:col-span-2"
+          hint="Leave blank for the global cloud. Set it if your Yealink account is in another region and a key here is refused."
+        >
+          <Input value={f.base_url} onChange={(e) => set({ base_url: e.target.value })} placeholder="https://api-dm.yealink.com" />
+        </Field>
+      </div>
+
+      <div className="mt-3 flex items-center gap-2">
+        <Button variant="primary" size="sm" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
+          {save.isPending ? 'Saving…' : 'Save'}
+        </Button>
+        <Button
+          size="sm"
+          disabled={test.isPending || !data?.configured}
+          onClick={() => test.mutate(undefined)}
+        >
+          {test.isPending ? 'Testing…' : 'Test connection'}
+        </Button>
+      </div>
+
+      {tested && (
+        <p
+          className={cx(
+            'mt-3 rounded-lg px-3 py-2.5 text-xs leading-relaxed',
+            tested.ok
+              ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+              : 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300',
+          )}
+        >
+          {tested.ok ? '✓ ' : ''}
+          {tested.detail}
+        </p>
+      )}
+
+      {data?.last_error && !tested && (
+        <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+          Last test: {data.last_error}
+        </p>
+      )}
+    </Card>
   );
 }
 

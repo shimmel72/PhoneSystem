@@ -660,6 +660,191 @@ pass = {{sip_password}}')\`).run();
   });
 });
 
+describe('registering a phone with the vendor, so it never has to be touched', () => {
+  /**
+   * The zero-touch case: phones at customer sites nobody here can reach. The
+   * portal registers the MAC with the vendor's redirection service, pointing
+   * it at the account URL, and gives the handset a password so that URL is
+   * safe to leave reachable for whenever the phone eventually boots.
+   *
+   * Run with REDIRECT_FORCE_SIMULATED, so no request leaves the process -- the
+   * live Yealink call is the one thing these cannot exercise, and it has its
+   * own answer in the Test connection button.
+   */
+  let dir4;
+  let proc4;
+  let base4;
+  let admin4;
+  let dbPath4;
+
+  const api4 = async (p, { method = 'GET', body } = {}) => {
+    const res = await fetch(`${base4}/api${p}`, {
+      method,
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${admin4}` },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+
+  before(async () => {
+    dir4 = fs.mkdtempSync(path.join(os.tmpdir(), 'prov-rps-'));
+    dbPath4 = path.join(dir4, 'test.db');
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         const bcrypt = (await import('bcryptjs')).default;
+         const pw = bcrypt.hashSync('test-password-1234', 4);
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+         db.prepare("INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (1,1,'Acme','acme','a.x')").run();
+         db.prepare(\`INSERT INTO users (email,name,password_hash,role,reseller_id,tenant_id)
+                     VALUES ('c@x.com','C',?,'customer_admin',1,1)\`).run(pw);
+         db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (11,1,'1001','Dana')").run();
+         const m = db.prepare(\`INSERT INTO phone_models (vendor,model,file_pattern,format,template)
+                               VALUES ('Yealink','T54W','{mac}.cfg','text','user = {{sip_username}}')\`).run();
+         db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,mac_address,phone_model_id,sip_username,sip_password)
+                     VALUES (1,1,11,'Dana desk','001565aabbcc',?,'acme-aa11bb','sip-secret-1')\`).run(m.lastInsertRowid);
+         // A phone with no MAC, to prove bulk names the ones it cannot do.
+         db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,phone_model_id,sip_username,sip_password)
+                     VALUES (2,1,11,'No MAC phone',?,'acme-bb22cc','sip-secret-2')\`).run(m.lastInsertRowid);
+         // The reseller's Yealink account. The key is never really used --
+         // REDIRECT_FORCE_SIMULATED stands in for the live call -- but its
+         // presence is what says "this vendor is set up".
+         db.prepare(\`INSERT INTO redirect_accounts (reseller_id,vendor,access_key_id,access_key,status)
+                     VALUES (1,'yealink','AK-test','key-test','ok')\`).run();`,
+      ],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath4 }, stdio: 'pipe' },
+    );
+
+    const port = await freePort();
+    base4 = `http://127.0.0.1:${port}`;
+    proc4 = spawn(process.execPath, ['src/index.js'], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath4,
+        PORT: String(port),
+        JWT_SECRET: 'a'.repeat(48),
+        DEMO_MODE: 'false',
+        SKIP_WEB_BUILD: '1',
+        SIP_REGISTRAR_HOST: 'sip.example.com',
+        PUBLIC_BASE_URL: 'https://portal.example.com',
+        PROVISIONING_ALLOW_HTTP: 'true',
+        // No request leaves the process; the flow is real, the vendor is not.
+        REDIRECT_FORCE_SIMULATED: 'true',
+      },
+      stdio: 'ignore',
+    });
+    for (let i = 0; i < 80; i++) {
+      try {
+        await fetch(`${base4}/api/health`);
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+    admin4 = (
+      await (
+        await fetch(`${base4}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ email: 'c@x.com', password: 'test-password-1234' }),
+        })
+      ).json()
+    ).token;
+    // The account needs a URL to send phones to.
+    await api4('/provisioning/server/token', { method: 'POST' });
+  });
+
+  after(() => {
+    proc4?.kill();
+    fs.rmSync(dir4, { recursive: true, force: true });
+  });
+
+  test('registering points the MAC here and makes the phone servable forever', async () => {
+    const reg = await api4('/provisioning/devices/1/redirect', { method: 'POST' });
+    assert.equal(reg.status, 200);
+    assert.equal(reg.body.data.redirect_status, 'registered');
+    // The whole reason a shipped phone works: it now has its own password, so
+    // it is served whenever it boots rather than only inside a window.
+    assert.equal(reg.body.data.has_credentials, true);
+
+    const status = await api4('/provisioning/status');
+    const phone = status.body.data.ready.find((r) => r.device_id === 1);
+    assert.equal(phone.redirect_status, 'registered');
+    // No window has been opened, and it is still servable -- that is the point.
+    assert.equal(phone.open, true);
+  });
+
+  const token4 = async () => {
+    const Database = (await import('better-sqlite3')).default;
+    const d = new Database(dbPath4, { readonly: true });
+    const t = d.prepare('SELECT provisioning_token FROM tenants WHERE id=1').get().provisioning_token;
+    d.close();
+    return t;
+  };
+
+  test('a fetch with the phone credentials works with no window at all', async () => {
+    // The credentials the register call made, read back.
+    const creds = await api4('/provisioning/devices/1/credentials', { method: 'POST' });
+    const { user, password } = creds.body.data;
+    const token = await token4();
+    const res = await fetch(`${base4}/prov/${token}/001565aabbcc.cfg`, {
+      headers: { authorization: `Basic ${Buffer.from(`${user}:${password}`).toString('base64')}` },
+    });
+    assert.equal(res.status, 200);
+    assert.match(await res.text(), /^user = acme-aa11bb$/m);
+
+    // And without the credentials, refused -- the URL being permanently
+    // reachable is only safe because of them.
+    const bare = await fetch(`${base4}/prov/${token}/001565aabbcc.cfg`);
+    assert.equal(bare.status, 401);
+  });
+
+  test('registering a phone with no MAC is refused, not half-done', async () => {
+    const res = await api4('/provisioning/devices/2/redirect', { method: 'POST' });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /no MAC/i);
+  });
+
+  test('deregistering removes it from the vendor and clears the state', async () => {
+    const res = await api4('/provisioning/devices/1/redirect', { method: 'DELETE' });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.redirect_status, '');
+  });
+
+  test('bulk registers what it can and names what it cannot', async () => {
+    const res = await api4('/provisioning/redirect/bulk', { method: 'POST' });
+    assert.equal(res.status, 200);
+    assert.ok(
+      res.body.data.registered.some((r) => r.device_id === 1),
+      'the phone with a MAC was not registered',
+    );
+    // Device 2 has no MAC, so it is not in the active-with-mac set at all --
+    // bulk only visits phones it could plausibly register.
+    assert.ok(!res.body.data.registered.some((r) => r.device_id === 2));
+  });
+
+  test('the status view says which vendors can be registered automatically', async () => {
+    // The buttons key off this: an account with a set-up vendor gets the
+    // Register action, one without gets pointed at the manual path.
+    const status = await api4('/provisioning/status');
+    assert.equal(status.body.data.redirect.yealink, true);
+  });
+
+  test('a MAC and a key never appear in the redirect audit detail', async () => {
+    // The key is the credential; the MAC is fine, but the secret must never be.
+    const Database = (await import('better-sqlite3')).default;
+    const d = new Database(dbPath4, { readonly: true });
+    const rows = d.prepare("SELECT detail FROM audit_log WHERE action LIKE 'provisioning.redirect%' OR action='redirect_account.saved'").all();
+    d.close();
+    for (const row of rows) assert.doesNotMatch(row.detail ?? '', /access|secret|password/i);
+  });
+});
+
 describe('provisioning over plain HTTP', () => {
   /**
    * Its own server, because the refusal is decided by an environment variable

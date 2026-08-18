@@ -147,10 +147,20 @@ router.get('/:token/:file', (req, res) => {
     return refuse(res);
   }
 
-  // Credentials, when this handset carries them. Checked before the window so
-  // a phone that is authenticated but outside its window gets the same silence
-  // as anything else -- the window is not a hint about what exists.
-  if (device.provisioning_user) {
+  // Two ways a phone is allowed to be served, and which one applies depends on
+  // whether this handset carries credentials of its own.
+  //
+  // *With credentials* -- the shipped, zero-touch case. The phone was
+  // registered with the vendor's redirection service and given an HTTP
+  // password nobody else has, so it may fetch whenever it boots, which is the
+  // point: a phone posted to a customer boots for the first time at a moment
+  // nobody here chose. The credential is the gate, so there is no window.
+  //
+  // *Without credentials* -- the installer-at-a-desk case. Nothing
+  // authenticates the request, so time is the gate: served only inside a
+  // window somebody opened, which closes on the first fetch.
+  const hasCredentials = Boolean(device.provisioning_user);
+  if (hasCredentials) {
     const header = String(req.get('authorization') ?? '');
     const [scheme, encoded] = header.split(' ');
     const [user, password] = (scheme?.toLowerCase() === 'basic'
@@ -175,19 +185,19 @@ router.get('/:token/:file', (req, res) => {
         .type('text/plain')
         .send('Unauthorized\n');
     }
-  }
-
-  const openUntil = asMoment(device.provisioning_until);
-  const open = tenant.provisioning_always === 1 || (openUntil !== null && openUntil > Date.now());
-  if (!open) {
-    record({
-      req,
-      action: 'provisioning.window_closed',
-      tenantId: tenant.id,
-      deviceId: device.id,
-      detail: { file, closed_at: device.provisioning_until },
-    });
-    return refuse(res);
+  } else {
+    const openUntil = asMoment(device.provisioning_until);
+    const open = tenant.provisioning_always === 1 || (openUntil !== null && openUntil > Date.now());
+    if (!open) {
+      record({
+        req,
+        action: 'provisioning.window_closed',
+        tenantId: tenant.id,
+        deviceId: device.id,
+        detail: { file, closed_at: device.provisioning_until },
+      });
+      return refuse(res);
+    }
   }
 
   const result = renderForDevice(device.id);
@@ -218,8 +228,10 @@ router.get('/:token/:file', (req, res) => {
   ).run(
     req.ip || '',
     String(req.get('user-agent') ?? '').slice(0, 200),
-    // A window closes on the first successful fetch. An account set to always
-    // available has no window to close.
+    // A window closes on the first successful fetch. Left alone only for an
+    // always-available account. A credentialed phone is served by its password
+    // rather than by a window regardless, so clearing any leftover one here
+    // costs it nothing and avoids a stale window outliving the credential.
     tenant.provisioning_always === 1 ? 1 : 0,
     device.id,
   );

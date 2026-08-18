@@ -20,6 +20,7 @@ import {
   unknownPlaceholders,
   fileName,
 } from '../services/provisioning.js';
+import { redirectDriver, redirectDriverOverride } from '../services/redirect-provider.js';
 
 export const router = Router();
 
@@ -591,6 +592,362 @@ router.post(
   }),
 );
 
+// ---------------------------------------------------- vendor redirection --
+
+/**
+ * The redirection account that speaks for a device's reseller.
+ *
+ * Resolved through the device's account, because a customer login carries no
+ * reseller and the reseller is the one that holds the vendor account under
+ * which its stock was registered. Falls back to the platform's own row -- on a
+ * fresh install the operator ships the hardware -- and then to nothing, which
+ * means this vendor is not set up and the phone has to be pointed here by hand.
+ */
+function redirectAccountFor(tenant, vendor) {
+  const row = db
+    .prepare(
+      `SELECT * FROM redirect_accounts
+        WHERE vendor = ? AND (reseller_id = ? OR reseller_id IS NULL)
+        ORDER BY reseller_id IS NULL   -- the reseller's own wins over the platform's
+        LIMIT 1`,
+    )
+    .get(vendor, tenant.reseller_id ?? -1);
+  return row ?? null;
+}
+
+/** A live driver for that account, credentials decrypted, or null. */
+function driverForDevice(tenant, vendor) {
+  const test = redirectDriverOverride();
+  if (test) return { driver: test, account: { vendor, id: null } };
+  const account = redirectAccountFor(tenant, vendor);
+  if (!account) return { driver: null, account: null };
+  const driver = redirectDriver({
+    vendor: account.vendor,
+    keyId: account.access_key_id,
+    secret: account.access_key ? decrypt(account.access_key) : '',
+    baseUrl: account.base_url,
+  });
+  return { driver, account };
+}
+
+/** The vendor a device's phone model implies -- lower-cased, first word. */
+function vendorOf(device) {
+  const model = device.phone_model_id
+    ? db.prepare('SELECT vendor FROM phone_models WHERE id = ?').get(device.phone_model_id)
+    : null;
+  return String(model?.vendor || device.vendor || '').trim().toLowerCase().split(/\s+/)[0] || '';
+}
+
+/**
+ * Ensures a device has its own provisioning credentials, and returns them.
+ *
+ * Registering a phone with a redirection service is exactly the case that
+ * needs them: the URL is then reachable whenever the phone boots, which is any
+ * time from now until the customer unplugs it, so the credential is what keeps
+ * it from being a standing way to read a SIP password. Made here rather than
+ * asked for, so the zero-touch flow is one action and not three.
+ */
+function ensureDeviceCredentials(device) {
+  if (device.provisioning_user) {
+    return { user: device.provisioning_user, password: decrypt(device.provisioning_password) };
+  }
+  const user = device.sip_username;
+  const password = randomText(24);
+  db.prepare('UPDATE devices SET provisioning_user = ?, provisioning_password = ? WHERE id = ?')
+    .run(user, encrypt(password), device.id);
+  return { user, password };
+}
+
+const REDIRECT_VENDORS = new Set(['yealink']);
+
+/**
+ * The redirection account for the caller's book, for the setup screen.
+ *
+ * Reseller-scoped: it is the reseller's Yealink account, and the platform
+ * operator manages the platform default. A customer never sees this -- it is
+ * the reseller's relationship with the hardware vendor, not theirs.
+ */
+router.get(
+  '/redirect-account',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const vendor = (req.query.vendor || 'yealink').toString().toLowerCase();
+    const resellerId = req.scope.isSuper ? null : req.scope.resellerId;
+    const row = db
+      .prepare(
+        `SELECT * FROM redirect_accounts WHERE vendor = ? AND ${resellerId === null ? 'reseller_id IS NULL' : 'reseller_id = ?'}`,
+      )
+      .get(...(resellerId === null ? [vendor] : [vendor, resellerId]));
+    res.json({
+      data: row
+        ? {
+            vendor: row.vendor,
+            configured: Boolean(row.access_key_id && row.access_key),
+            access_key_id: row.access_key_id,
+            base_url: row.base_url,
+            status: row.status,
+            last_error: row.last_error,
+            last_tested_at: row.last_tested_at,
+          }
+        : { vendor, configured: false, access_key_id: '', base_url: '', status: 'unchecked' },
+    });
+  }),
+);
+
+const redirectAccountSchema = z.object({
+  vendor: z.enum(['yealink']).optional(),
+  access_key_id: z.string().optional(),
+  access_key: z.string().optional(),
+  base_url: z.string().optional(),
+});
+
+/** Saves the vendor account's API credentials. The secret is encrypted. */
+router.put(
+  '/redirect-account',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const body = parse(redirectAccountSchema, req.body);
+    const vendor = body.vendor || 'yealink';
+    const resellerId = req.scope.isSuper ? null : req.scope.resellerId;
+
+    const existing = db
+      .prepare(
+        `SELECT * FROM redirect_accounts WHERE vendor = ? AND ${resellerId === null ? 'reseller_id IS NULL' : 'reseller_id = ?'}`,
+      )
+      .get(...(resellerId === null ? [vendor] : [vendor, resellerId]));
+
+    // A blank secret on save means "leave the one you have" -- the field comes
+    // back masked, so echoing it would overwrite a real key with the mask.
+    const secret =
+      body.access_key !== undefined && body.access_key !== ''
+        ? encrypt(body.access_key)
+        : existing?.access_key ?? '';
+
+    if (existing) {
+      db.prepare(
+        `UPDATE redirect_accounts
+            SET access_key_id = ?, access_key = ?, base_url = ?, status = 'unchecked', last_error = ''
+          WHERE id = ?`,
+      ).run(body.access_key_id ?? existing.access_key_id, secret, body.base_url ?? existing.base_url, existing.id);
+    } else {
+      db.prepare(
+        `INSERT INTO redirect_accounts (reseller_id, vendor, access_key_id, access_key, base_url)
+         VALUES (?,?,?,?,?)`,
+      ).run(resellerId, vendor, body.access_key_id ?? '', secret, body.base_url ?? '');
+    }
+    audit(req, {
+      action: 'redirect_account.saved',
+      entity: 'redirect_account',
+      entityId: vendor,
+      // Never the key.
+      detail: { vendor, reseller_id: resellerId, base_url: body.base_url ?? existing?.base_url ?? '' },
+    });
+    res.json({ ok: true });
+  }),
+);
+
+/**
+ * Makes one real call to the vendor, and reports what it said.
+ *
+ * The whole point of it: this integration cannot be exercised from the
+ * portal's own tests, and a key issued for the wrong region fails exactly like
+ * a wrong key. So the operator gets to find out against the live service --
+ * with the vendor's own words -- rather than at a customer site.
+ */
+router.post(
+  '/redirect-account/test',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const vendor = (req.body?.vendor || 'yealink').toString().toLowerCase();
+    const resellerId = req.scope.isSuper ? null : req.scope.resellerId;
+    const row = db
+      .prepare(
+        `SELECT * FROM redirect_accounts WHERE vendor = ? AND ${resellerId === null ? 'reseller_id IS NULL' : 'reseller_id = ?'}`,
+      )
+      .get(...(resellerId === null ? [vendor] : [vendor, resellerId]));
+    if (!row || !row.access_key_id) throw new HttpError(422, 'Enter and save the API key first');
+
+    const driver =
+      redirectDriverOverride() ||
+      redirectDriver({ vendor, keyId: row.access_key_id, secret: decrypt(row.access_key), baseUrl: row.base_url });
+    if (!driver) throw new HttpError(422, `The portal cannot talk to ${vendor}'s redirection service`);
+
+    try {
+      const result = await driver.test();
+      db.prepare(`UPDATE redirect_accounts SET status='ok', last_error='', last_tested_at=datetime('now') WHERE id=?`)
+        .run(row.id);
+      res.json({ data: { ok: true, detail: result.detail ?? 'Connected' } });
+    } catch (err) {
+      db.prepare(`UPDATE redirect_accounts SET status='error', last_error=?, last_tested_at=datetime('now') WHERE id=?`)
+        .run(String(err.message).slice(0, 500), row.id);
+      // 200 with ok:false, not an error status: "the vendor refused these
+      // credentials" is the answer the operator asked for, not a failure of
+      // the request to test them.
+      res.json({ data: { ok: false, detail: err.message } });
+    }
+  }),
+);
+
+/**
+ * Registers this handset's MAC with its vendor, pointing it here.
+ *
+ * The single action that turns a phone in a box into a phone that provisions
+ * itself: it gives the device credentials (so the URL is safe to leave
+ * reachable), tells the vendor's cloud to send this MAC to this account's URL,
+ * and records how it went -- because the failure, a MAC the vendor does not
+ * recognise, is otherwise found only when the customer plugs the phone in.
+ */
+router.post(
+  '/devices/:id/redirect',
+  wrap(async (req, res) => {
+    const device = loadDevice(req);
+    requireCustomerAdmin(req);
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(device.tenant_id);
+
+    if (!device.mac_address) {
+      throw new HttpError(422, `${device.label} has no MAC address, so there is nothing to register.`);
+    }
+    if (!tenant.provisioning_token) {
+      throw new HttpError(422, 'Turn the provisioning URL on for this account first.');
+    }
+    // It has to be buildable, or the vendor points a phone at a URL that
+    // answers 404 -- said now rather than discovered at the customer site.
+    const check = renderForDevice(device.id);
+    if (check.problems.length) throw new HttpError(422, check.problems[0], { problems: check.problems });
+
+    const vendor = vendorOf(device);
+    if (!REDIRECT_VENDORS.has(vendor)) {
+      throw new HttpError(
+        422,
+        `Automatic registration is not available for ${vendor || 'this make'}. Register the MAC in the ` +
+          "vendor's console by hand, pointing it at this account's provisioning URL.",
+      );
+    }
+    const { driver } = driverForDevice(tenant, vendor);
+    if (!driver) {
+      throw new HttpError(
+        422,
+        `No ${vendor} redirection account is set up. Add its API key under Phone provisioning first.`,
+      );
+    }
+
+    const base = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+    if (!base) throw new HttpError(422, 'PUBLIC_BASE_URL is not set, so there is no address to send the phone to.');
+    const url = `${base}/prov/${tenant.provisioning_token}/`;
+    const creds = ensureDeviceCredentials(device);
+    const model = db.prepare('SELECT model FROM phone_models WHERE id=?').get(device.phone_model_id)?.model;
+
+    try {
+      await driver.register({ mac: device.mac_address, url, user: creds.user, password: creds.password, model });
+      db.prepare(`UPDATE devices SET redirect_status='registered', redirect_error='', redirect_at=datetime('now') WHERE id=?`)
+        .run(device.id);
+      audit(req, {
+        action: 'provisioning.redirect_registered',
+        entity: 'device',
+        entityId: device.id,
+        tenantId: device.tenant_id,
+        detail: { vendor, mac: device.mac_address },
+      });
+      res.json({ data: publicState(device.id), vendor });
+    } catch (err) {
+      db.prepare(`UPDATE devices SET redirect_status='failed', redirect_error=? WHERE id=?`)
+        .run(String(err.message).slice(0, 500), device.id);
+      audit(req, {
+        action: 'provisioning.redirect_failed',
+        entity: 'device',
+        entityId: device.id,
+        tenantId: device.tenant_id,
+        detail: { vendor, error: err.message },
+      });
+      throw new HttpError(err.status || 502, `${vendor} would not register ${device.label}: ${err.message}`);
+    }
+  }),
+);
+
+/** Removes the MAC from the vendor, so it stops being pointed here. */
+router.delete(
+  '/devices/:id/redirect',
+  wrap(async (req, res) => {
+    const device = loadDevice(req);
+    requireCustomerAdmin(req);
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(device.tenant_id);
+    const vendor = vendorOf(device);
+    const { driver } = driverForDevice(tenant, vendor);
+    if (driver && device.mac_address) {
+      await driver.unregister({ mac: device.mac_address }).catch(() => {});
+    }
+    db.prepare(`UPDATE devices SET redirect_status='', redirect_error='', redirect_at=NULL WHERE id=?`).run(device.id);
+    audit(req, {
+      action: 'provisioning.redirect_removed',
+      entity: 'device',
+      entityId: device.id,
+      tenantId: device.tenant_id,
+      detail: { vendor },
+    });
+    res.json({ data: publicState(device.id) });
+  }),
+);
+
+/**
+ * Registers every phone on the account that can be, in one go.
+ *
+ * The reason an account has more than a handful of phones is the reason this
+ * exists -- and it reports per phone rather than a single count, so the three
+ * that failed are named with why, not lost behind "17 of 20 registered".
+ */
+router.post(
+  '/redirect/bulk',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    if (!tenant.provisioning_token) throw new HttpError(422, 'Turn the provisioning URL on for this account first.');
+    const base = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+    if (!base) throw new HttpError(422, 'PUBLIC_BASE_URL is not set.');
+    const url = `${base}/prov/${tenant.provisioning_token}/`;
+
+    const rows = db
+      .prepare(`SELECT * FROM devices WHERE tenant_id = ? AND status = 'active' AND mac_address != ''`)
+      .all(tenant.id);
+
+    const registered = [];
+    const failed = [];
+    for (const device of rows) {
+      const vendor = vendorOf(device);
+      const { driver } = REDIRECT_VENDORS.has(vendor) ? driverForDevice(tenant, vendor) : { driver: null };
+      const check = renderForDevice(device.id);
+      if (!driver || check.problems.length) {
+        // Only counts as a failure worth naming when this is a phone somebody
+        // meant to register -- a make with no driver and no template is just
+        // not part of this.
+        if (REDIRECT_VENDORS.has(vendor)) {
+          failed.push({ device_id: device.id, label: device.label, error: check.problems[0] || `no ${vendor} account` });
+        }
+        continue;
+      }
+      const creds = ensureDeviceCredentials(device);
+      const model = db.prepare('SELECT model FROM phone_models WHERE id=?').get(device.phone_model_id)?.model;
+      try {
+        await driver.register({ mac: device.mac_address, url, user: creds.user, password: creds.password, model });
+        db.prepare(`UPDATE devices SET redirect_status='registered', redirect_error='', redirect_at=datetime('now') WHERE id=?`)
+          .run(device.id);
+        registered.push({ device_id: device.id, label: device.label });
+      } catch (err) {
+        db.prepare(`UPDATE devices SET redirect_status='failed', redirect_error=? WHERE id=?`)
+          .run(String(err.message).slice(0, 500), device.id);
+        failed.push({ device_id: device.id, label: device.label, error: err.message });
+      }
+    }
+    audit(req, {
+      action: 'provisioning.redirect_bulk',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: { registered: registered.length, failed: failed.length },
+    });
+    res.json({ data: { registered, failed } });
+  }),
+);
+
 /**
  * Tells a phone that is registered right now to go and re-read its file.
  *
@@ -730,6 +1087,14 @@ router.get(
         .map((r) => [r.endpoint, r]),
     );
 
+    // Which vendors this account can auto-register with, so the screen offers
+    // the button only where it would work. Keyed by vendor, since a mixed
+    // fleet may have some makes covered and others not.
+    const redirect = {};
+    for (const vendor of REDIRECT_VENDORS) {
+      redirect[vendor] = Boolean(redirectDriverOverride() || redirectAccountFor(tenant, vendor));
+    }
+
     res.json({
       data: {
         ready: files.map((f) => ({
@@ -738,12 +1103,15 @@ router.get(
           mac: f.device.mac_address,
           filename: f.filename,
           model: `${f.model.vendor} ${f.model.model}`,
+          vendor: String(f.model.vendor).trim().toLowerCase().split(/\s+/)[0],
           registered: Boolean(live.get(f.device.sip_username)?.registered),
           ...publicState(f.device.id),
         })),
         blocked: skipped,
         counts: { ready: files.length, blocked: skipped.length },
         server: serverInfo(tenant),
+        // Which makes can be pointed here automatically, for the buttons.
+        redirect,
       },
     });
   }),
@@ -806,23 +1174,32 @@ function publicState(id) {
     .prepare(
       `SELECT d.id, d.label, d.mac_address, d.provisioning_until, d.provisioned_at,
               d.provisioned_ip, d.provisioned_agent, d.provisioning_user,
+              d.redirect_status, d.redirect_error, d.redirect_at,
               t.provisioning_always
          FROM devices d JOIN tenants t ON t.id = d.tenant_id
         WHERE d.id = ?`,
     )
     .get(id);
   const until = asMoment(d.provisioning_until);
+  const credentialed = Boolean(d.provisioning_user);
   return {
     device_id: d.id,
     label: d.label,
-    // Three states, and the middle one is the one somebody is waiting on.
-    open: d.provisioning_always === 1 || (until !== null && until > Date.now()),
+    // A credentialed phone may fetch whenever it boots -- that is the shipped,
+    // zero-touch case, and its password is the gate rather than a window.
+    open: credentialed || d.provisioning_always === 1 || (until !== null && until > Date.now()),
     always: d.provisioning_always === 1,
     open_until: d.provisioning_until,
     provisioned_at: d.provisioned_at,
     provisioned_ip: d.provisioned_ip,
     provisioned_agent: d.provisioned_agent,
-    has_credentials: Boolean(d.provisioning_user),
+    has_credentials: credentialed,
+    // Whether the vendor's redirection service has been told where to send
+    // this MAC. This is the half that makes a phone find its way here without
+    // anybody touching it.
+    redirect_status: d.redirect_status || '',
+    redirect_error: d.redirect_error || '',
+    redirect_at: d.redirect_at,
   };
 }
 

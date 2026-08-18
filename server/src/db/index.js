@@ -241,6 +241,15 @@ const ADDED_COLUMNS = [
   // switch has to present rather than verify.
   ['devices', 'provisioning_user', "TEXT NOT NULL DEFAULT ''"],
   ['devices', 'provisioning_password', "TEXT NOT NULL DEFAULT ''"],
+  // Whether this handset's MAC has been registered with the vendor's
+  // redirection service, so a phone shipped to a site nobody can reach still
+  // finds its way here. '' means never attempted; the error is kept because
+  // the failure -- a MAC the vendor does not recognise, a key for the wrong
+  // region -- is the kind that is otherwise discovered only when a customer
+  // plugs a phone in and it comes up blank.
+  ['devices', 'redirect_status', "TEXT NOT NULL DEFAULT ''"], // '' | registered | failed
+  ['devices', 'redirect_error', "TEXT NOT NULL DEFAULT ''"],
+  ['devices', 'redirect_at', 'TEXT'],
 
   // ---- what a person's profile needs, and had nowhere to live -------------
   //
@@ -670,6 +679,9 @@ function encryptStoredSecrets() {
     // portal has to be able to hand it back to whoever is configuring the
     // phone, so it is encrypted rather than hashed, like the rest of these.
     ['devices', 'provisioning_password'],
+    // The API secret for a vendor's redirection service. Presented to the
+    // vendor to sign a request, never verified here, so encrypted not hashed.
+    ['redirect_accounts', 'access_key'],
     ['voicemail_boxes', 'pin'],
     ['extensions', 'voicemail_pin'],
     ['trunks', 'password'],

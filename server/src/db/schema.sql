@@ -379,6 +379,49 @@ CREATE TABLE IF NOT EXISTS phone_models (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_phone_model_unique
   ON phone_models(COALESCE(reseller_id, 0), vendor, model);
 
+-- ------------------------------------------------------- redirect accounts
+-- The credentials for a vendor's redirection service, which is the only way
+-- to provision a phone you will never physically touch, at a site whose
+-- network you do not control.
+--
+-- Every phone vendor bakes into its firmware the address of a service it
+-- phones home to on first boot -- Yealink's RPS, Grandstream's GDMS, Poly's
+-- ZTP. That service answers with one line: the provisioning URL to fetch
+-- from. Registering a MAC there ahead of time, pointing it at this portal, is
+-- what makes a phone shipped in a box configure itself when the customer plugs
+-- it in on the other side of the country.
+--
+-- So this holds the account that lets the portal do that registration. The
+-- secret is encrypted (see lib/secrets.js): it is a credential the portal
+-- presents to the vendor, not one it verifies, so it cannot be hashed.
+--
+-- reseller_id NULL is the platform's own account, used for any device whose
+-- reseller has not set up one of their own -- the platform operator ships the
+-- hardware on a fresh install. A reseller's row is theirs, for the Yealink
+-- account they registered their own stock under.
+CREATE TABLE IF NOT EXISTS redirect_accounts (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  reseller_id    INTEGER REFERENCES resellers(id) ON DELETE CASCADE,
+  vendor         TEXT    NOT NULL DEFAULT 'yealink',   -- yealink | grandstream | ...
+  -- The API credential pair issued in the vendor's management console. The id
+  -- travels in a header on every request; the secret only ever signs one and
+  -- is never sent.
+  access_key_id  TEXT    NOT NULL DEFAULT '',
+  access_key     TEXT    NOT NULL DEFAULT '',          -- encrypted
+  -- The API base, because the vendor runs regional clouds and a key issued in
+  -- one is refused in another. Blank means "use the driver's default".
+  base_url       TEXT    NOT NULL DEFAULT '',
+  -- What the last Test connection found, so the screen can say whether these
+  -- credentials actually work rather than only that they are filled in.
+  status         TEXT    NOT NULL DEFAULT 'unchecked', -- unchecked | ok | error
+  last_error     TEXT    NOT NULL DEFAULT '',
+  last_tested_at TEXT,
+  created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+-- One account per vendor per owner.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_redirect_account_unique
+  ON redirect_accounts(COALESCE(reseller_id, 0), vendor);
+
 -- ------------------------------------------------------- E911 locations
 -- Where a *device* physically is, so an emergency call can be dispatched to
 -- whoever is using it.

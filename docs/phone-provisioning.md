@@ -62,12 +62,16 @@ ask*, and all four end at the same endpoint:
 | **Vendor redirection** (Yealink RPS, Polycom ZTP, Grandstream GDMS, Snom SRAPS) | anywhere in the world | an account with the vendor, MACs registered with them |
 | **SIP NOTIFY `check-sync`** | for a phone already provisioned | the phone registered, and already holding the URL |
 
-**Recommendation.** Use DHCP option 66 where you control the network — it is
-free, it takes one line, and a phone plugged in anywhere on that LAN comes up
-configured. Use the vendor's redirection service for phones you ship to a
-customer site you do not control; it is the only true out-of-the-box path, and
-it is worth the account you have to open with each vendor. Type the URL by hand
-for the occasional one-off.
+**Recommendation.** If the phones are at customer sites whose networks you do
+not control — the ordinary case for a hosted provider — **vendor redirection is
+the only option that fits**, because it is the only one that needs neither the
+phone in your hand nor access to the network it will live on. DHCP option 66 is
+excellent where you *do* control the network (your own office, a site you
+install), but it is off the table when someone else runs the LAN.
+
+**Yealink redirection is wired into the portal** (see the next section). For
+the others you register the MAC in the vendor's own console by hand, pointing
+it at this account's provisioning URL.
 
 **Re-read** in the portal is the fourth row. For a phone that is registered and
 already provisioned, it sends a SIP NOTIFY telling the handset to check for
@@ -77,6 +81,73 @@ it does nothing for a phone that has never been provisioned. Most phones only
 reboot if something actually changed, and one with check-sync switched off
 answers "OK" and ignores it, which looks identical from this end. The portal
 reports what it sent, not what the phone did.
+
+---
+
+## Zero-touch with Yealink (phones you never touch)
+
+This is the path for a hosted provider: a phone shipped in a box to a customer
+on the other side of the country, plugged into a network you have no access to,
+that configures itself when it powers on.
+
+It works because every Yealink phone, in its firmware, phones home to Yealink's
+**RPS** (Redirection and Provisioning Service) on first boot. RPS looks up the
+MAC and answers with one line — the URL to fetch its real configuration from.
+Register the MAC there ahead of time, pointing it at this portal, and the phone
+finds its way here on its own.
+
+### One-time setup
+
+1. Open a **Yealink Device Management / RPS** account (the reseller account you
+   register your own stock under), and in it create an **API key** — an access
+   key ID and secret.
+2. In the portal, **Phone provisioning → Yealink zero-touch (RPS)**, paste the
+   key ID and secret. Leave the base URL blank unless your Yealink account is
+   in a non-global region.
+3. Press **Test connection.** This makes one real call to Yealink and shows you
+   what it said. Do not skip it — a key issued for the wrong region is refused
+   in exactly the same way as a wrong key, and this is where you find that out,
+   rather than at a customer site with a dead phone.
+
+> Only a reseller or the platform operator sets this up — it is your account
+> with the hardware vendor. Customers never see it.
+
+### Per phone
+
+1. Enter the phone's make, model and **MAC** under **Devices** (the MAC is on
+   the label underneath the handset, or on the box — you can read it off before
+   you ship).
+2. Set its **provisioning template**, and make sure the account's
+   **Provisioning URL** is turned on.
+3. On **Phone provisioning**, press **Register** on that phone (or **Register
+   all** to do the whole account at once).
+
+Registering does three things: it tells Yealink to send that MAC to this
+account's URL, it gives the handset its own HTTP password, and it records the
+result. The password matters — a registered phone may fetch its file *whenever
+it boots*, which is any time from now until the customer unplugs it, so the
+credential is what keeps that permanently-reachable URL from being a standing
+way to read a SIP password. You do not set the "let phones fetch at any time"
+switch for this; a registered phone is servable on its own, by its password.
+
+4. Ship the phone. The customer plugs it in. It boots, contacts Yealink, gets
+   redirected here, authenticates with its password, and provisions itself. The
+   phone's row shows **registered** under Zero-touch and, once it has fetched,
+   a timestamp under Last fetched.
+
+### When it does not work
+
+- **Register failed, "MAC not recognised" (or similar).** Yealink only knows
+  about MACs in your account. A phone bought outside your Yealink channel may
+  need to be added to your account first, or claimed — check the phone shows up
+  in the Yealink console. The exact vendor message is on the phone's row and in
+  the activity log.
+- **The phone never fetches (Last fetched stays empty).** It never reached
+  Yealink, or Yealink is not redirecting it. Confirm the MAC in the Yealink
+  console points at your URL, and that the phone has internet and its clock is
+  set (TLS fails on a phone whose date is wrong).
+- **Test connection fails.** The key, the region, or the base URL. The message
+  is Yealink's own.
 
 ---
 
