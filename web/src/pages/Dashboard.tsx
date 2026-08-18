@@ -87,6 +87,13 @@ function PlatformView({ d }: { d: any }) {
           value={number(d.totals.dids)}
           sub={`${number(d.totals.unassigned_dids)} unassigned in inventory`}
         />
+        <Link to="/provisioning" className="block">
+          <StatTile
+            label="Phones to provision"
+            value={number(d.totals.provisionable)}
+            sub={`${number(d.totals.phone_models)} phone model(s) with a template`}
+          />
+        </Link>
       </div>
 
       <div className="mb-6 grid gap-4 lg:grid-cols-2">
@@ -165,6 +172,18 @@ function ResellerView({ d }: { d: any }) {
           sub={`${d.outstanding.count} open invoice(s)`}
           tone={d.outstanding.cents > 0 ? 'warning' : undefined}
         />
+        <Link to="/provisioning" className="block">
+          <StatTile
+            label="Phones to provision"
+            value={number(d.totals.provisionable)}
+            tone={d.totals.unprovisionable ? 'warning' : undefined}
+            sub={
+              d.totals.unprovisionable
+                ? `${number(d.totals.unprovisionable)} waiting on a MAC or a model · ${d.totals.phone_models} templates`
+                : `${d.totals.phone_models} phone model(s) you can use`
+            }
+          />
+        </Link>
       </div>
 
       <div className="mb-6 grid gap-4 lg:grid-cols-2">
@@ -340,6 +359,10 @@ function CustomerView({ d }: { d: any }) {
               { label: 'Queues', value: d.counts.queues, to: '/routing' },
               { label: 'IVR menus', value: d.counts.ivrs, to: '/routing' },
               { label: 'Open invoices', value: d.open_invoices.length, to: '/billing' },
+              // Phones a config file can be built for right now. The number
+              // beside it is the one worth acting on -- a handset with no MAC
+              // or no model looks completely normal on the device list.
+              { label: 'Phones to provision', value: d.counts.provisionable, to: '/provisioning' },
             ].map((item) => (
               <Link
                 key={item.label}

@@ -19,6 +19,8 @@ type Device = {
   kind: string;
   vendor: string;
   model: string;
+  phone_model_id: number | null;
+  phone_model_name: string | null;
   mac_address: string;
   sip_username: string;
   transport: string;
@@ -88,7 +90,7 @@ export function Devices() {
           </p>
           <p className="text-xs text-slate-500 dark:text-neutral-400">
             {KINDS[d.kind] ?? d.kind}
-            {d.vendor && ` · ${d.vendor} ${d.model}`}
+            {d.phone_model_name ? ` · ${d.phone_model_name}` : d.vendor ? ` · ${d.vendor} ${d.model}` : ''}
           </p>
         </div>
       ),
@@ -212,6 +214,7 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
       extension_id: '',
       vendor: '',
       model: '',
+      phone_model_id: '',
       mac_address: '',
       transport: 'transport-udp',
       max_contacts: 1,
@@ -230,6 +233,11 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
     queryFn: () => api<any[]>(`/extensions${qs(params)}`),
     enabled: canEdit,
   });
+  const { data: phoneModels = [] } = useQuery({
+    queryKey: ['phone-models'],
+    queryFn: () => api<any[]>('/provisioning/models'),
+    enabled: canEdit,
+  });
 
   const save = useAction({
     request: (body: any) => {
@@ -237,10 +245,11 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
         ...body,
         user_id: body.user_id === '' ? null : Number(body.user_id),
         extension_id: body.extension_id === '' ? null : Number(body.extension_id),
+        phone_model_id: body.phone_model_id === '' ? null : Number(body.phone_model_id),
       };
       return device ? patch(`/devices/${device.id}`, payload) : post(`/devices${qs(params)}`, payload);
     },
-    invalidate: [['devices'], ['extensions']],
+    invalidate: [['devices'], ['extensions'], ['provisioning-status']],
     success: device ? 'Device saved' : 'Device added',
     onDone: onClose,
   });
@@ -322,7 +331,27 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
               <Field label="Model">
                 <Input value={form.model} onChange={(e) => set({ model: e.target.value })} placeholder="T54W" />
               </Field>
-              <Field label="MAC address" hint="For zero-touch provisioning">
+              {/* What can actually be generated for this handset, as opposed
+                  to the free text above describing it. Only models this
+                  account may use are offered -- the server checks again. */}
+              <Field
+                label="Provisioning template"
+                className="sm:col-span-2"
+                hint="Sets what an auto-provisioning file for this phone contains. Add a make and model under Phone provisioning if it is not listed."
+              >
+                <Select
+                  value={form.phone_model_id ?? ''}
+                  onChange={(e) => set({ phone_model_id: e.target.value })}
+                >
+                  <option value="">None — this phone is set up by hand</option>
+                  {phoneModels.map((m: any) => (
+                    <option key={m.id} value={m.id}>
+                      {m.vendor} {m.model}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="MAC address" hint="The phone asks for a file named after this — it is on the label underneath">
                 <Input value={form.mac_address} onChange={(e) => set({ mac_address: e.target.value })} placeholder="001565abcdef" />
               </Field>
               <Field label="Transport">

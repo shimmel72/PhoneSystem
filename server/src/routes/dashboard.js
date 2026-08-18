@@ -32,7 +32,10 @@ async function platformDashboard() {
         (SELECT count(*) FROM dids WHERE tenant_id IS NULL)     AS unassigned_dids,
         (SELECT count(*) FROM users)                            AS users,
         (SELECT count(*) FROM trunks WHERE status='registered') AS trunks_up,
-        (SELECT count(*) FROM trunks)                           AS trunks`,
+        (SELECT count(*) FROM trunks)                           AS trunks,
+        (SELECT count(*) FROM phone_models WHERE status='active') AS phone_models,
+        (SELECT count(*) FROM devices WHERE phone_model_id IS NOT NULL
+                                        AND mac_address != '')  AS provisionable`,
     )
     .get();
 
@@ -132,7 +135,16 @@ async function resellerDashboard(resellerId) {
         (SELECT count(*) FROM extensions e JOIN tenants t ON t.id=e.tenant_id
           WHERE t.reseller_id = @id)                                                 AS extensions,
         (SELECT count(*) FROM dids WHERE reseller_id = @id)                          AS dids,
-        (SELECT count(*) FROM dids WHERE reseller_id = @id AND tenant_id IS NULL)    AS spare_dids`,
+        (SELECT count(*) FROM dids WHERE reseller_id = @id AND tenant_id IS NULL)    AS spare_dids,
+        -- Templates this reseller can use: the platform's, plus their own.
+        (SELECT count(*) FROM phone_models
+          WHERE status='active' AND (reseller_id IS NULL OR reseller_id = @id))      AS phone_models,
+        (SELECT count(*) FROM devices d JOIN tenants t ON t.id = d.tenant_id
+          WHERE t.reseller_id = @id AND d.phone_model_id IS NOT NULL
+            AND d.mac_address != '')                                                 AS provisionable,
+        (SELECT count(*) FROM devices d JOIN tenants t ON t.id = d.tenant_id
+          WHERE t.reseller_id = @id AND d.status='active'
+            AND (d.phone_model_id IS NULL OR d.mac_address = ''))                    AS unprovisionable`,
     )
     .get({ id: resellerId });
 
@@ -260,6 +272,24 @@ async function customerDashboard(tenantId) {
       ring_groups: db.prepare('SELECT count(*) AS n FROM ring_groups WHERE tenant_id=?').get(tenantId).n,
       queues: db.prepare('SELECT count(*) AS n FROM queues WHERE tenant_id=?').get(tenantId).n,
       ivrs: db.prepare('SELECT count(*) AS n FROM ivrs WHERE tenant_id=?').get(tenantId).n,
+      // Phones that could be auto-provisioned, and phones that cannot be yet.
+      // Counted from the two things a config file needs and neither of which
+      // anything else on this screen would reveal as missing: a template for
+      // the make and model, and the MAC the phone names its file after.
+      provisionable: db
+        .prepare(
+          `SELECT count(*) AS n FROM devices
+            WHERE tenant_id=? AND status='active' AND phone_model_id IS NOT NULL
+              AND mac_address != ''`,
+        )
+        .get(tenantId).n,
+      unprovisionable: db
+        .prepare(
+          `SELECT count(*) AS n FROM devices
+            WHERE tenant_id=? AND status='active'
+              AND (phone_model_id IS NULL OR mac_address = '')`,
+        )
+        .get(tenantId).n,
     },
     open_invoices: openInvoices,
     recent_calls: db

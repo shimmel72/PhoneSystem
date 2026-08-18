@@ -31,12 +31,14 @@ router.get(
       .prepare(
         `SELECT d.id, d.tenant_id, d.user_id, d.extension_id, d.label, d.kind, d.vendor,
                 d.model, d.mac_address, d.transport, d.codecs, d.max_contacts, d.status,
-                d.last_seen_at, d.created_at, d.sip_username,
+                d.last_seen_at, d.created_at, d.sip_username, d.phone_model_id,
                 u.name AS user_name, u.email AS user_email,
-                e.number AS extension_number, e.display_name AS extension_name
+                e.number AS extension_number, e.display_name AS extension_name,
+                pm.vendor || ' ' || pm.model AS phone_model_name
            FROM devices d
            LEFT JOIN users u      ON u.id = d.user_id
            LEFT JOIN extensions e ON e.id = d.extension_id
+           LEFT JOIN phone_models pm ON pm.id = d.phone_model_id
           WHERE d.tenant_id = ?
           ORDER BY u.name, d.label`,
       )
@@ -131,6 +133,9 @@ const deviceSchema = z.object({
   extension_id: optionalId(),
   vendor: z.string().optional(),
   model: z.string().optional(),
+  // Which provisioning template builds this handset's config file. Free text
+  // vendor/model above describes the hardware; this is what can be rendered.
+  phone_model_id: optionalId(),
   mac_address: z.string().optional(),
   transport: z.enum(['transport-udp', 'transport-tcp', 'transport-tls', 'transport-wss']).optional(),
   codecs: z.string().optional(),
@@ -151,9 +156,9 @@ router.post(
     const info = db
       .prepare(
         `INSERT INTO devices (tenant_id, user_id, extension_id, label, kind, vendor, model,
-                              mac_address, sip_username, sip_password, transport, codecs,
-                              max_contacts, status)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                              phone_model_id, mac_address, sip_username, sip_password, transport,
+                              codecs, max_contacts, status)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         tenant.id,
@@ -163,6 +168,7 @@ router.post(
         body.kind ?? 'desk_phone',
         body.vendor ?? '',
         body.model ?? '',
+        assertModelUsable(body.phone_model_id, tenant.id),
         normalizeMac(body.mac_address),
         nextSipUsername(tenant.slug),
         sipSecret(),
@@ -206,15 +212,21 @@ router.patch(
     const allowed =
       req.user.role === 'customer_user'
         ? ['label']
-        : ['label', 'kind', 'vendor', 'model', 'mac_address', 'transport', 'codecs',
-           'max_contacts', 'status', 'user_id', 'extension_id'];
+        : ['label', 'kind', 'vendor', 'model', 'phone_model_id', 'mac_address', 'transport',
+           'codecs', 'max_contacts', 'status', 'user_id', 'extension_id'];
 
     const sets = [];
     const params = [];
     for (const key of allowed) {
       if (body[key] === undefined) continue;
       sets.push(`${key} = ?`);
-      params.push(key === 'mac_address' ? normalizeMac(body[key]) : body[key]);
+      params.push(
+        key === 'mac_address'
+          ? normalizeMac(body[key])
+          : key === 'phone_model_id'
+            ? assertModelUsable(body[key], device.tenant_id)
+            : body[key],
+      );
     }
     if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
     params.push(device.id);
@@ -303,8 +315,8 @@ function assertExtensionInTenant(extensionId, tenantId) {
 function publicDevice(id) {
   return db
     .prepare(
-      `SELECT id, tenant_id, user_id, extension_id, label, kind, vendor, model, mac_address,
-              sip_username, transport, codecs, max_contacts, status, created_at
+      `SELECT id, tenant_id, user_id, extension_id, label, kind, vendor, model, phone_model_id,
+              mac_address, sip_username, transport, codecs, max_contacts, status, created_at
          FROM devices WHERE id = ?`,
     )
     .get(id);
@@ -323,3 +335,25 @@ function nextSipUsername(slug) {
 }
 
 const normalizeMac = (mac) => (mac ?? '').replace(/[^a-fA-F0-9]/g, '').toLowerCase();
+
+/**
+ * A provisioning template this account is allowed to use.
+ *
+ * Platform templates are offered to everybody; a reseller's are for their own
+ * customers. Without the check an id typed into the request would set a
+ * customer's phones to a competitor's template -- which is not a leak of the
+ * template's contents, but it is a fleet that regenerates into somebody
+ * else's file the next time anybody presses the button.
+ */
+function assertModelUsable(modelId, tenantId) {
+  if (!modelId) return null;
+  const usable = db
+    .prepare(
+      `SELECT m.id FROM phone_models m
+         JOIN tenants t ON t.id = ?
+        WHERE m.id = ? AND (m.reseller_id IS NULL OR m.reseller_id = t.reseller_id)`,
+    )
+    .get(tenantId, Number(modelId));
+  if (!usable) throw new HttpError(422, 'That phone model is not available on this account');
+  return usable.id;
+}

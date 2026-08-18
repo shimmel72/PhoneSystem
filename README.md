@@ -105,6 +105,11 @@ systemd, nginx and TLS, SELinux, spool permissions, and what to check before
 you take live calls. [docs/postgres-migration.md](docs/postgres-migration.md)
 covers moving the data to PostgreSQL, which is what realtime needs.
 
+Handing somebody a phone that configures itself:
+[docs/phone-provisioning.md](docs/phone-provisioning.md) covers the templates,
+the file each vendor asks for, and how to serve them without publishing every
+SIP password on the account.
+
 ---
 
 ## A guided tour

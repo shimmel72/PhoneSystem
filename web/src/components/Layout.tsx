@@ -54,6 +54,12 @@ const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // that does not exist yet.
       { to: '/quotes', label: 'Quotes', icon: 'quote', needs: 'pricing', roles: ['reseller_admin', 'reseller_tech'] },
       { to: '/plans', label: 'Plans', icon: 'layers', roles: ['reseller_admin', 'reseller_tech'] },
+      // The same route as the one under Phone system. Only one shell is ever
+      // on screen, so only one of the two is ever visible -- and a template
+      // belongs to the reseller rather than to a customer, so it has to be
+      // reachable without entering one.
+      { to: '/provisioning', label: 'Phone provisioning', icon: 'download',
+        roles: ['super_admin', 'reseller_admin', 'reseller_tech'] },
       { to: '/invoices', label: 'Invoices', icon: 'receipt', needs: 'pricing' },
     ],
   },
@@ -67,6 +73,12 @@ const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // without the second.
       { to: '/users', label: 'Users', icon: 'user' },
       { to: '/devices', label: 'Devices', icon: 'device' },
+      // Beside Devices, because it is the same hardware seen from the other
+      // end: a device is what registers, and this is the file that tells it
+      // how. Staff reach the same screen from their own console -- see the
+      // Customers section -- since the templates are theirs and not any one
+      // account's.
+      { to: '/provisioning', label: 'Phone provisioning', icon: 'download' },
       // Porting is not its own nav entry: it is reached from the Phone
       // numbers page, which is where you are when you want a number brought
       // in. /porting is still a route, so the link and any bookmark work.
@@ -112,6 +124,7 @@ const ICONS: Record<string, ReactNode> = {
   quote: <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6M9 13h6M9 17h4" />,
   percent: <path d="M19 5L5 19M6.5 9a2.5 2.5 0 100-5 2.5 2.5 0 000 5zM17.5 20a2.5 2.5 0 100-5 2.5 2.5 0 000 5z" />,
   device: <path d="M7 2h10a1 1 0 011 1v18a1 1 0 01-1 1H7a1 1 0 01-1-1V3a1 1 0 011-1zM11 18h2" />,
+  download: <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3" />,
   voicemail: <path d="M6 15a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM18 15a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM6 15h12" />,
   mic: <path d="M12 2a3 3 0 013 3v6a3 3 0 01-6 0V5a3 3 0 013-3zM19 10v1a7 7 0 01-14 0v-1M12 18v4M8 22h8" />,
   lock: <path d="M5 11h14v10H5zM8 11V7a4 4 0 018 0v4" />,

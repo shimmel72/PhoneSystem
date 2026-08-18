@@ -38,6 +38,7 @@ const ICONS: Record<string, string> = {
   rates: 'M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82zM7 7h.01',
   tax: 'M19 5L5 19M6.5 9a2.5 2.5 0 100-5 2.5 2.5 0 000 5zM17.5 20a2.5 2.5 0 100-5 2.5 2.5 0 000 5z',
   security: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM12 8v4M12 16h.01',
+  provisioning: 'M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3',
 };
 
 export function StaffHome() {
@@ -79,6 +80,18 @@ export function StaffHome() {
   const open = quotes.filter((q) => ['draft', 'sent'].includes(q.status)).length;
   const owing = tenants.filter((t) => (t.balance_due_cents ?? 0) > 0).length;
 
+  // Where a handset's config file comes from. On this page rather than only
+  // inside a customer because the templates belong to the reseller: they are
+  // written once for a make and model and used by every account.
+  const provisioning: Tile = {
+    to: '/provisioning',
+    title: 'Phone provisioning',
+    blurb: 'Makes and models, and the config files they boot from',
+    stat: number(dashboard?.totals?.phone_models ?? 0),
+    statLabel: (dashboard?.totals?.phone_models ?? 0) === 1 ? 'phone model' : 'phone models',
+    icon: 'provisioning',
+  };
+
   const tiles: Tile[] = ([
     {
       to: '/customers',
@@ -111,7 +124,10 @@ export function StaffHome() {
     // "whose customers?" and "whose pricing?" are questions that cannot be
     // asked here, and both live on a reseller's page instead. A reseller
     // admin is already the answer to that question, so they keep both.
-    .filter((t) => !isSuper || !['/customers', '/plans', '/quotes'].includes(t.to));
+    .filter((t) => !isSuper || !['/customers', '/plans', '/quotes'].includes(t.to))
+    // A reseller's, alongside the rest of selling phone service. The platform
+    // operator gets it in the group below instead, where their own tools are.
+    .concat(isSuper ? [] : [provisioning]);
 
   /**
    * The platform operator's own work, which is not a reseller's.
@@ -174,6 +190,7 @@ export function StaffHome() {
       blurb: 'Who is attacking the switch, and who is banned',
       icon: 'security',
     },
+    provisioning,
     {
       to: '/invoices',
       title: 'Reports',

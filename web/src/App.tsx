@@ -33,6 +33,7 @@ import { Emergency } from './pages/Emergency';
 import { Porting } from './pages/Porting';
 import { PortStatus } from './pages/PortStatus';
 import { Devices } from './pages/Devices';
+import { Provisioning } from './pages/Provisioning';
 import { AuditLog } from './pages/AuditLog';
 import { Settings } from './pages/Settings';
 
@@ -94,6 +95,7 @@ export function App() {
           <Route path="porting" element={isAdmin ? <Porting /> : <Navigate to="/porting/status" replace />} />
         )}
         <Route path="devices" element={<Devices />} />
+        <Route path="provisioning" element={<Provisioning />} />
         <Route path="audit" element={<AuditLog />} />
         <Route path="settings" element={<Settings />} />
 

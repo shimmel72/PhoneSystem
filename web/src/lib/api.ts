@@ -77,6 +77,37 @@ export async function apiPage<T = any>(
   };
 }
 
+/**
+ * Saves a file from an authenticated endpoint.
+ *
+ * A plain link cannot do this: the browser navigates to it with no
+ * Authorization header, and every one of these endpoints answers 401 to a
+ * request that carries no session. So it is fetched, turned into a blob and
+ * handed to a synthetic link.
+ *
+ * The file name comes from the server's own content-disposition when it sends
+ * one -- a config file has to be named what the phone will ask for, and a
+ * name invented here would be a second place that rule lives.
+ */
+export async function download(path: string, fallbackName: string) {
+  const res = await fetch(`/api${path}`, {
+    headers: { ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+  });
+  if (!res.ok) {
+    const payload = await res.json().catch(() => ({}));
+    throw new ApiError(res.status, payload.error || `Download failed (${res.status})`, payload.details);
+  }
+
+  const disposition = res.headers.get('content-disposition') ?? '';
+  const named = /filename="([^"]+)"/.exec(disposition)?.[1];
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = named || fallbackName;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 /** Builds `?a=1&b=2`, skipping empty values. */
 export function qs(params: Record<string, string | number | boolean | undefined | null>) {
   const search = new URLSearchParams();

@@ -317,6 +317,10 @@ CREATE TABLE IF NOT EXISTS devices (
   fax_mode       TEXT    NOT NULL DEFAULT '',
   vendor         TEXT    NOT NULL DEFAULT '',
   model          TEXT    NOT NULL DEFAULT '',
+  -- Which phone_models row builds this handset's config file. NULL means
+  -- nobody has said what it is, and vendor/model above stay as free text --
+  -- they describe the hardware, this decides what can be generated for it.
+  phone_model_id INTEGER REFERENCES phone_models(id) ON DELETE SET NULL,
   mac_address    TEXT    NOT NULL DEFAULT '',      -- for zero-touch provisioning
   sip_username   TEXT    NOT NULL UNIQUE,
   sip_password   TEXT    NOT NULL,
@@ -330,6 +334,50 @@ CREATE TABLE IF NOT EXISTS devices (
 CREATE INDEX IF NOT EXISTS idx_devices_tenant ON devices(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_devices_user   ON devices(user_id);
 CREATE INDEX IF NOT EXISTS idx_devices_ext    ON devices(extension_id);
+
+-- -------------------------------------------------------------- phone models
+-- A make and model of handset, and the config file it expects.
+--
+-- Auto-provisioning is one idea implemented differently by every vendor:
+-- the phone boots, asks a server for a file named after its own MAC address,
+-- and configures itself from what comes back. What differs is only the file
+-- name and the syntax inside it -- Yealink wants `<mac>.cfg` holding
+-- `account.1.auth_name = ...`, Grandstream wants `cfg<mac>.xml` holding
+-- numbered `<P35>` elements, Polycom wants `<mac>-phone.cfg` holding
+-- attributes on a `<reg>` element.
+--
+-- So the model is the unit: one row per make and model, holding the template
+-- and the name the phone will ask for. Rendering it for a device is
+-- substitution and nothing more.
+--
+-- reseller_id NULL means the platform's own, offered to everybody. A row with
+-- a reseller is that reseller's alone -- they support their own hardware and
+-- their template is not something another reseller should inherit, or edit.
+CREATE TABLE IF NOT EXISTS phone_models (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  reseller_id  INTEGER REFERENCES resellers(id) ON DELETE CASCADE,
+  vendor       TEXT    NOT NULL,                     -- "Yealink"
+  model        TEXT    NOT NULL,                     -- "T54W"
+  -- What the phone asks the provisioning server for. {mac} is substituted,
+  -- and its absence is allowed: some deployments serve one file to a whole
+  -- fleet from a directory named per customer.
+  file_pattern TEXT    NOT NULL DEFAULT '{mac}.cfg',
+  -- Decides the content type and, more importantly, how a substituted value
+  -- is escaped. An unescaped `&` in an XML config file makes the phone
+  -- discard the whole file, which it reports as nothing at all.
+  format       TEXT    NOT NULL DEFAULT 'text',      -- text | xml
+  template     TEXT    NOT NULL DEFAULT '',
+  -- Anything the person provisioning it has to know: which firmware this was
+  -- written against, where the phone's provisioning URL field lives.
+  notes        TEXT    NOT NULL DEFAULT '',
+  status       TEXT    NOT NULL DEFAULT 'active',    -- active | disabled
+  created_at   TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+-- One row per make and model per owner. COALESCE because SQLite treats every
+-- NULL as distinct in a UNIQUE index, which would allow any number of
+-- platform-wide duplicates of the same handset.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_phone_model_unique
+  ON phone_models(COALESCE(reseller_id, 0), vendor, model);
 
 -- ------------------------------------------------------- E911 locations
 -- Where a *device* physically is, so an emergency call can be dispatched to

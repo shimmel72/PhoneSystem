@@ -1,0 +1,302 @@
+import { db } from '../db/index.js';
+import { decrypt } from '../lib/secrets.js';
+import { registrarHost, sipPort } from '../lib/sip.js';
+
+/**
+ * Auto-provisioning: turning a handset's settings into the file it asks for.
+ *
+ * A phone that supports provisioning boots, asks a server for a file named
+ * after its own MAC address, and configures itself from what comes back. Every
+ * vendor implements the same idea differently, and the differences are only
+ * two: what the file is called, and what the syntax inside it is. So a phone
+ * model here is a template plus a file name, and rendering one for a device is
+ * substitution -- nothing is generated per vendor in code, because a vendor
+ * this codebase has never heard of would then be unprovisionable until
+ * somebody shipped a release.
+ *
+ * Three rules, each of which exists because breaking it fails silently.
+ *
+ * *A placeholder that is not a variable is refused when the template is
+ * saved*, not when a file is generated. `{{sip_pasword}}` renders as those
+ * literal characters, the phone stores them as its password, and what you get
+ * is a handset that will not register with a config file that looks right.
+ * The moment to catch a typo is while somebody is looking at the template.
+ *
+ * *Values are escaped for the format they land in.* An `&` in a display name
+ * makes an XML config file unparseable, and a phone that cannot parse its
+ * config file does not report a parse error -- it ignores the file and boots
+ * with the settings it already had, which looks exactly like provisioning
+ * that has not been tried yet.
+ *
+ * *Newlines are stripped from every substituted value.* A display name
+ * containing a line break would otherwise inject a line into a key=value
+ * config file -- `admin.password`, say -- from a field any account
+ * administrator can edit.
+ */
+
+/** Everything a template may refer to, and what it means. */
+export const VARIABLES = [
+  ['mac', 'MAC address, lower case, no separators — 001565abcdef'],
+  ['mac_upper', 'MAC address, upper case, no separators — 001565ABCDEF'],
+  ['mac_colons', 'MAC address with colons — 00:15:65:ab:cd:ef'],
+  ['sip_username', 'SIP username, for both the user ID and the auth ID'],
+  ['sip_password', 'SIP password for this device alone'],
+  ['extension', 'The number people dial to reach this phone'],
+  ['display_name', 'What shows on the called party’s screen'],
+  ['label', 'The device’s name in the portal — "Dana’s desk phone"'],
+  ['server', 'The host the phone registers to'],
+  ['port', 'The SIP port for this device’s transport'],
+  ['transport', 'udp, tcp, tls or wss'],
+  ['transport_yealink', 'Yealink’s numbering for the transport: 0 UDP, 1 TCP, 2 TLS'],
+  ['domain', 'The account’s SIP domain'],
+  ['codecs', 'Allowed codecs, comma separated'],
+  ['tenant_name', 'The customer account this phone belongs to'],
+  ['timezone', 'The account’s timezone — America/New_York'],
+  ['voicemail_number', 'What this phone dials to reach voicemail'],
+  ['ntp_server', 'Time server, from NTP_SERVER (default pool.ntp.org)'],
+  ['admin_password', 'The phone’s own web-interface password, from PHONE_ADMIN_PASSWORD'],
+];
+
+const NAMES = new Set(VARIABLES.map(([name]) => name));
+
+/** `{{name}}`, with optional spaces inside the braces. */
+const PLACEHOLDER = /\{\{\s*([a-z0-9_]+)\s*\}\}/gi;
+
+/**
+ * Placeholders in a template that name nothing.
+ *
+ * Returned rather than thrown so the caller decides -- saving a template is a
+ * 422 naming the typo, while the editor shows them as you type.
+ */
+export function unknownPlaceholders(template) {
+  const found = new Set();
+  for (const [, name] of String(template ?? '').matchAll(PLACEHOLDER)) {
+    if (!NAMES.has(name.toLowerCase())) found.add(name);
+  }
+  return [...found];
+}
+
+/**
+ * One substituted value, made safe for where it is going.
+ *
+ * Newlines go first and unconditionally: they are the only character that can
+ * turn a value into an extra setting, and no format escapes them into
+ * harmlessness.
+ */
+function escapeValue(value, format) {
+  const flat = String(value ?? '').replace(/[\r\n]+/g, ' ');
+  if (format !== 'xml') return flat;
+  return flat
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+/** Substitutes into a template. Unknown placeholders are left alone and named. */
+export function render(template, vars, { format = 'text' } = {}) {
+  const unknown = new Set();
+  const text = String(template ?? '').replace(PLACEHOLDER, (whole, name) => {
+    const key = name.toLowerCase();
+    if (!NAMES.has(key)) {
+      unknown.add(name);
+      return whole;
+    }
+    return escapeValue(vars[key], format);
+  });
+  return { text, unknown: [...unknown] };
+}
+
+/**
+ * The file name the phone will ask for.
+ *
+ * Single braces rather than double, because it is a name and not a template --
+ * and because `{mac}` is how every vendor's own documentation writes it.
+ */
+export function fileName(pattern, vars) {
+  return String(pattern || '{mac}.cfg').replace(/\{([a-z0-9_]+)\}/gi, (whole, name) => {
+    const key = name.toLowerCase();
+    // No escaping: a file name is not a document, and every variable that
+    // sensibly appears in one (mac, extension, sip_username) is already safe.
+    return NAMES.has(key) ? String(vars[key] ?? '').replace(/[^A-Za-z0-9._-]/g, '') : whole;
+  });
+}
+
+/**
+ * What a device's config file says, before a template is applied to it.
+ *
+ * Reads the device, its extension, its account and the switch's own address --
+ * the same registrar the credentials panel prints, through the same
+ * normalisation, so a handset provisioned by file and one set up by hand are
+ * given the identical address. They disagreed once and the difference was a
+ * fleet that would not register while the on-screen instructions were right.
+ */
+export function deviceVariables(deviceId) {
+  const device = db
+    .prepare(
+      `SELECT d.*, e.number AS extension_number, e.display_name AS extension_name,
+              t.name AS tenant_name, t.sip_domain, t.timezone AS tenant_timezone,
+              u.name AS user_name
+         FROM devices d
+         LEFT JOIN extensions e ON e.id = d.extension_id
+         LEFT JOIN users u      ON u.id = d.user_id
+         JOIN tenants t         ON t.id = d.tenant_id
+        WHERE d.id = ?`,
+    )
+    .get(Number(deviceId));
+  if (!device) return null;
+
+  const mac = (device.mac_address || '').toLowerCase();
+  const transport = device.transport.replace('transport-', '');
+  const registrar = registrarHost();
+
+  return {
+    device,
+    registrar,
+    vars: {
+      mac,
+      mac_upper: mac.toUpperCase(),
+      mac_colons: (mac.match(/.{1,2}/g) ?? []).join(':'),
+      sip_username: device.sip_username,
+      sip_password: decrypt(device.sip_password),
+      extension: device.extension_number ?? '',
+      display_name: device.extension_name || device.user_name || device.label,
+      label: device.label,
+      server: registrar.host || device.sip_domain || '',
+      port: String(sipPort(device.transport)),
+      transport,
+      // Yealink asks for a number here and a name is silently taken as 0,
+      // which is UDP -- so a TLS deployment quietly provisions itself
+      // unencrypted.
+      transport_yealink: transport === 'tls' ? '2' : transport === 'tcp' ? '1' : '0',
+      domain: device.sip_domain,
+      codecs: device.codecs,
+      tenant_name: device.tenant_name,
+      timezone: device.tenant_timezone || 'America/New_York',
+      voicemail_number: process.env.VOICEMAIL_FEATURE_CODE || '*97',
+      ntp_server: process.env.NTP_SERVER || 'pool.ntp.org',
+      admin_password: process.env.PHONE_ADMIN_PASSWORD || '',
+    },
+  };
+}
+
+/**
+ * The whole file for one device, or the reasons there isn't one.
+ *
+ * Problems are collected rather than thrown one at a time, because they are
+ * all the same kind of thing -- something on the device that has to be filled
+ * in before a phone can be provisioned -- and finding them one restart at a
+ * time is how provisioning a room full of handsets takes an afternoon.
+ */
+export function renderForDevice(deviceId) {
+  const loaded = deviceVariables(deviceId);
+  if (!loaded) return { problems: ['That device does not exist'] };
+  const { device, registrar, vars } = loaded;
+
+  const model = device.phone_model_id
+    ? db.prepare('SELECT * FROM phone_models WHERE id = ?').get(device.phone_model_id)
+    : null;
+
+  const problems = [];
+  if (!model) {
+    // The device already records a make as free text, typed by whoever
+    // entered the handset. Naming the template that matches it turns "set a
+    // model on the device" into something somebody can act on without first
+    // working out which of six templates applies.
+    const candidates = device.vendor
+      ? db
+          .prepare(
+            `SELECT m.vendor, m.model FROM phone_models m
+               JOIN tenants t ON t.id = ?
+              WHERE m.status = 'active' AND lower(m.vendor) = lower(?)
+                AND (m.reseller_id IS NULL OR m.reseller_id = t.reseller_id)
+              ORDER BY m.model LIMIT 3`,
+          )
+          .all(device.tenant_id, device.vendor)
+      : [];
+
+    // Phrased without the device's name in it, deliberately. These are listed
+    // under the phone they belong to, and an account with twenty phones in the
+    // same state produced twenty paragraphs that differed only in the name at
+    // the front -- so the screen groups identical reasons, which it can only
+    // do if identical reasons are identical strings.
+    problems.push(
+      'No provisioning template is set, so there is nothing to build a config file from. ' +
+        (candidates.length
+          ? `Recorded as a ${device.vendor}${device.model ? ` ${device.model}` : ''}, so ` +
+            `${candidates.map((c) => `${c.vendor} ${c.model}`).join(' or ')} is probably the one.`
+          : 'Add this make and model under Phone provisioning, then set it on the device.'),
+    );
+    return { device, problems };
+  }
+  if (model.status !== 'active') {
+    problems.push(`The ${model.vendor} ${model.model} template is disabled.`);
+  }
+  if (!model.template.trim()) {
+    problems.push(`The ${model.vendor} ${model.model} template is empty.`);
+  }
+  // The MAC is only required when the file is named after it -- which is the
+  // usual case, and the one where its absence produces a file no phone will
+  // ever ask for.
+  if (!vars.mac && /\{mac[a-z_]*\}/i.test(model.file_pattern)) {
+    problems.push(
+      `No MAC address. A ${model.vendor} ${model.model} asks for a file named after its own, so ` +
+        'without it there is no name to save this as. It is on the label underneath the phone.',
+    );
+  }
+  if (!vars.extension && /\{\{\s*extension\s*\}\}/i.test(model.template)) {
+    problems.push(
+      'Not on an extension, so the file would give this phone a blank line to dial from. ' +
+        'Assign it a line first.',
+    );
+  }
+  if (!vars.server) {
+    problems.push(
+      'No registrar address is configured, so the phone would be told to register to nothing. ' +
+        'Set SIP_REGISTRAR_HOST in server/.env.',
+    );
+  }
+  if (problems.length) return { device, model, problems };
+
+  const { text, unknown } = render(model.template, vars, { format: model.format });
+  return {
+    device,
+    model,
+    problems: [],
+    // A template saved before a variable was renamed. Not fatal -- the rest of
+    // the file is right and refusing it would strand a fleet -- but it is in
+    // the response and on the screen, because those characters go into the
+    // phone exactly as written.
+    unknown,
+    // Only when there is something to say. Silence means the address is good.
+    warning: registrar.problem ?? null,
+    filename: fileName(model.file_pattern, vars),
+    contentType: model.format === 'xml' ? 'application/xml' : 'text/plain',
+    body: text,
+  };
+}
+
+/**
+ * Every device on an account that can be provisioned, and what stops the rest.
+ *
+ * Both halves matter: a bundle that quietly contains eleven of a customer's
+ * twelve phones is worse than one that says which phone is missing and why.
+ */
+export function renderForTenant(tenantId) {
+  const rows = db
+    .prepare(`SELECT id FROM devices WHERE tenant_id = ? AND status = 'active' ORDER BY id`)
+    .all(Number(tenantId));
+
+  const files = [];
+  const skipped = [];
+  for (const { id } of rows) {
+    const result = renderForDevice(id);
+    if (result.problems.length) {
+      skipped.push({ device_id: id, label: result.device?.label ?? '', problems: result.problems });
+    } else {
+      files.push(result);
+    }
+  }
+  return { files, skipped };
+}

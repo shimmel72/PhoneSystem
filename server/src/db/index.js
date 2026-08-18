@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { encrypt } from '../lib/secrets.js';
+import { STARTER_PHONE_MODELS } from '../data/phone-models.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -207,6 +208,10 @@ const ADDED_COLUMNS = [
   // arrive, so two accounts on one connection means one account's inbound
   // calls reaching the other's switch configuration.
   ['tenants', 'telnyx_connection_id', "TEXT NOT NULL DEFAULT ''"],
+  // Which phone_models row builds this handset's provisioning file. The
+  // vendor and model columns beside it are free text describing the hardware;
+  // this is the thing that can actually be rendered.
+  ['devices', 'phone_model_id', 'INTEGER REFERENCES phone_models(id) ON DELETE SET NULL'],
 
   // ---- what a person's profile needs, and had nowhere to live -------------
   //
@@ -525,6 +530,30 @@ function releaseOrphanedNumbers() {
   }
   if (freed) console.log(`[db] ${freed} number(s) rang something that no longer exists -- now unassigned`);
   return freed;
+}
+
+/**
+ * The provisioning templates a fresh platform starts with.
+ *
+ * Only when there are none at all. Not "insert any that are missing": a
+ * platform that deleted the Polycom template deleted it on purpose, and an
+ * upgrade that quietly puts it back is an upgrade that undoes decisions.
+ *
+ * Platform-owned, so every reseller inherits them and none can edit them --
+ * copying one is a button, and a copy is theirs to change.
+ */
+function phoneModelSeed() {
+  if (db.prepare('SELECT count(*) AS n FROM phone_models').get().n) return;
+  const insert = db.prepare(
+    `INSERT INTO phone_models (reseller_id, vendor, model, file_pattern, format, template, notes)
+     VALUES (NULL,?,?,?,?,?,?)`,
+  );
+  db.transaction(() => {
+    for (const m of STARTER_PHONE_MODELS) {
+      insert.run(m.vendor, m.model, m.file_pattern, m.format, m.template, m.notes);
+    }
+  })();
+  console.log(`[db] loaded ${STARTER_PHONE_MODELS.length} starter phone provisioning template(s)`);
 }
 
 /**
@@ -864,6 +893,7 @@ export function migrate() {
 
   taxSeed();
   agreementSeed();
+  phoneModelSeed();
 
   // What the delivery sweep asks for: pending, and due.
   db.exec(
