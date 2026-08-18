@@ -250,6 +250,16 @@ const ADDED_COLUMNS = [
   ['devices', 'redirect_status', "TEXT NOT NULL DEFAULT ''"], // '' | registered | failed
   ['devices', 'redirect_error', "TEXT NOT NULL DEFAULT ''"],
   ['devices', 'redirect_at', 'TEXT'],
+  // When this handset last asked for its file and was turned away, and why.
+  //
+  // Kept on the device rather than only in the audit log because it answers
+  // the question somebody actually has -- "is the phone even reaching us?" --
+  // and without it a phone knocking every sixty seconds and being refused is
+  // indistinguishable on screen from a phone that has never tried. That is a
+  // real state: the window closes on the first fetch, so the second boot is
+  // refused by design, and the only trace was a log line nobody reads.
+  ['devices', 'refused_at', 'TEXT'],
+  ['devices', 'refused_reason', "TEXT NOT NULL DEFAULT ''"],
 
   // ---- what a person's profile needs, and had nowhere to live -------------
   //

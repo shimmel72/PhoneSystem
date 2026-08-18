@@ -59,6 +59,8 @@ type Ready = {
   redirect_status: string;
   redirect_error: string;
   redirect_at: string | null;
+  refused_at: string | null;
+  refused_reason: string;
 };
 
 type Server = {
@@ -289,7 +291,26 @@ export function Provisioning() {
       key: 'last',
       header: 'Last fetched',
       render: (p) =>
-        p.provisioned_at ? (
+        // A phone that asked since its last successful fetch and was turned
+        // away. Shown ahead of the timestamp because it is the newer fact and
+        // the more useful one: "Last fetched 15 minutes ago" on its own reads
+        // as a phone that has gone quiet, when in truth it knocked a minute
+        // ago and the portal said no.
+        p.refused_at && (!p.provisioned_at || p.refused_at > p.provisioned_at) ? (
+          <div>
+            <p className="text-xs font-medium text-amber-700 dark:text-amber-400">
+              asked {relative(p.refused_at)} — refused
+            </p>
+            <p className="text-[11px] leading-snug text-amber-700/80 dark:text-amber-400/80">
+              {p.refused_reason}
+            </p>
+            {p.provisioned_at && (
+              <p className="text-[11px] text-slate-500 dark:text-neutral-400">
+                last got a file {relative(p.provisioned_at)}
+              </p>
+            )}
+          </div>
+        ) : p.provisioned_at ? (
           <div>
             <p className="text-xs text-slate-800 dark:text-neutral-200">{relative(p.provisioned_at)}</p>
             {/* The phone names its own firmware here, which is the first thing

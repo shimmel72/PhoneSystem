@@ -151,6 +151,27 @@ function record({ req, action, tenantId = null, deviceId = null, detail = {} }) 
 }
 
 /**
+ * Notes on the handset that it asked and was turned away.
+ *
+ * The audit log already has every refusal, and that is the wrong place for
+ * this one fact: the question it answers -- "is the phone even reaching us?"
+ * -- is asked while looking at the phone's row, and a handset knocking every
+ * boot and being refused looked exactly like one that had never tried.
+ *
+ * Most often it is not a fault at all: the window closes on the first
+ * successful fetch, so the next boot is refused by design. Saying so beats
+ * leaving somebody to conclude the phone is dead.
+ */
+function noteRefusal(deviceId, reason) {
+  try {
+    db.prepare(`UPDATE devices SET refused_at = datetime('now'), refused_reason = ? WHERE id = ?`)
+      .run(String(reason).slice(0, 200), deviceId);
+  } catch (err) {
+    console.error('[provisioning] could not note refusal', err.message);
+  }
+}
+
+/**
  * What the portal sees of a request that reached it, and nothing else.
  *
  * The one question this endpoint's 403 raises -- "the phone used https, so why
@@ -267,6 +288,7 @@ router.get('/:token/:file', (req, res) => {
         deviceId: device.id,
         detail: { file },
       });
+      noteRefusal(device.id, 'wrong or missing provisioning credentials');
       return res
         .status(401)
         .set('www-authenticate', 'Basic realm="provisioning", charset="UTF-8"')
@@ -284,6 +306,12 @@ router.get('/:token/:file', (req, res) => {
         deviceId: device.id,
         detail: { file, closed_at: device.provisioning_until },
       });
+      noteRefusal(
+        device.id,
+        device.provisioned_at
+          ? 'the window had closed -- it shuts on the first fetch, so press Open again to let this phone re-read'
+          : 'no window was open -- press Open beside this phone, or register it with the vendor',
+      );
       return refuse(res);
     }
   }
@@ -301,6 +329,7 @@ router.get('/:token/:file', (req, res) => {
       deviceId: device.id,
       detail: { file, problems: result.problems },
     });
+    noteRefusal(device.id, result.problems[0]);
     return refuse(res);
   }
 
@@ -311,6 +340,7 @@ router.get('/:token/:file', (req, res) => {
   db.prepare(
     `UPDATE devices
         SET provisioned_at = datetime('now'), provisioned_ip = ?, provisioned_agent = ?,
+            refused_at = NULL, refused_reason = '',
             provisioning_until = CASE WHEN ? THEN provisioning_until ELSE NULL END
       WHERE id = ?`,
   ).run(

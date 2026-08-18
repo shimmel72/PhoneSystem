@@ -1175,6 +1175,7 @@ function publicState(id) {
       `SELECT d.id, d.label, d.mac_address, d.provisioning_until, d.provisioned_at,
               d.provisioned_ip, d.provisioned_agent, d.provisioning_user,
               d.redirect_status, d.redirect_error, d.redirect_at,
+              d.refused_at, d.refused_reason,
               t.provisioning_always
          FROM devices d JOIN tenants t ON t.id = d.tenant_id
         WHERE d.id = ?`,
@@ -1200,6 +1201,12 @@ function publicState(id) {
     redirect_status: d.redirect_status || '',
     redirect_error: d.redirect_error || '',
     redirect_at: d.redirect_at,
+    // The phone asked and was turned away. Usually not a fault -- the window
+    // shuts on the first fetch -- but it is the difference between a handset
+    // that cannot reach the portal and one the portal is refusing, which look
+    // identical from a desk.
+    refused_at: d.refused_at,
+    refused_reason: d.refused_reason || '',
   };
 }
 

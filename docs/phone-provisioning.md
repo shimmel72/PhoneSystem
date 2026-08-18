@@ -316,6 +316,16 @@ from. Assign it a line under **Users** first.
 `server/.env`, so the phone would be told to register to nothing. This one
 affects every phone on the platform, not just this handset.
 
+**Last fetched is older than the last time you tried.** The phone is almost
+certainly reaching the portal and being refused — look at its row, which now
+says *"asked 2 minutes ago — refused"* with the reason.
+
+The usual reason is not a fault: **the window shuts on the first successful
+fetch**. One phone, one file, one chance. So the second boot is turned away by
+design. Press **Open** again, or — for a phone that should be able to fetch on
+every boot for the life of the handset — **Register** it with the vendor, which
+gives it its own password and drops the window entirely.
+
 **The phone fetched the file and nothing changed.** The commonest cause by
 far, and it is silent by design: **a phone ignores a parameter it does not
 recognise.** A config file written for one firmware family downloads perfectly

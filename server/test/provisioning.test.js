@@ -573,6 +573,38 @@ pass = {{sip_password}}')\`).run();
     assert.ok(phone.provisioned_at, 'the fetch was not recorded on the device');
   });
 
+  test('a phone refused after its window shut says so on its own row', async () => {
+    // The state that reads as "the phone has stopped trying": it fetched once,
+    // the window closed behind it as designed, and every boot since has been
+    // turned away. Last fetched alone shows the old success and nothing about
+    // the knocking, so a working phone and a dead one look identical.
+    const before = await api2('/provisioning/status');
+    const was = before.body.data.ready.find((r) => r.device_id === deviceId);
+    assert.ok(was.provisioned_at, 'expected an earlier successful fetch');
+
+    // The phone tries again, and is refused.
+    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 404);
+
+    const after = await api2('/provisioning/status');
+    const now = after.body.data.ready.find((r) => r.device_id === deviceId);
+    assert.ok(now.refused_at, 'the refusal was not recorded on the device');
+    assert.match(now.refused_reason, /window had closed/i);
+    // And it does not pretend the phone got a file.
+    assert.equal(now.provisioned_at, was.provisioned_at);
+  });
+
+  test('a successful fetch clears the refusal', async () => {
+    // Otherwise a stale warning outlives the problem and the screen keeps
+    // reporting a fault that is fixed.
+    await api2(`/provisioning/devices/${deviceId}/open`, { method: 'POST' });
+    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 200);
+
+    const status = await api2('/provisioning/status');
+    const phone = status.body.data.ready.find((r) => r.device_id === deviceId);
+    assert.equal(phone.refused_at, null);
+    assert.equal(phone.refused_reason, '');
+  });
+
   test('a MAC this account does not own is not found', async () => {
     await api2(`/provisioning/devices/${deviceId}/open`, { method: 'POST' });
     assert.equal((await call(`/prov/${token}/00156500ffff.cfg`)).status, 404);
