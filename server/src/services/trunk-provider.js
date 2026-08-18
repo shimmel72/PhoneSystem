@@ -207,6 +207,67 @@ async function providerFor(name) {
 }
 
 /**
+ * Records the trunk's carrier connection on the account it belongs to.
+ *
+ * The trunk creates a connection at the carrier and, until now, kept its id
+ * only on the trunk row. The account row has a connection id of its own, and
+ * everything to do with *numbers* reads that one: ordering a number attaches
+ * it to the account's connection, the nightly import decides whose a number
+ * is by it, and closing an account tears that one down.
+ *
+ * So an account created with a trunk had two halves that did not know about
+ * each other. Ordering the first number found the account's field empty and
+ * created a *second* connection at the carrier -- and a second connection is
+ * not a duplicate row to tidy up later, it is a second place their calls can
+ * arrive, with the switch registered to one and the numbers attached to the
+ * other. Half the calls ring nowhere and nothing on either screen says why.
+ *
+ * Filling it in from the trunk closes that: one connection per account, made
+ * once, when the account is.
+ *
+ * Deliberately narrow about when it writes:
+ *
+ *   - only a connection the carrier confirmed. A simulated one is not
+ *     something a real number can ever be attached to, and writing it would
+ *     leave an install that later moves to a live carrier ordering numbers
+ *     onto a connection id no carrier has heard of.
+ *   - never over an id the account already has. That one is what its existing
+ *     numbers are attached to; replacing it silently moves the account off its
+ *     own inbound calls.
+ *   - never an id another account holds, which is the tenancy breach the
+ *     unique index exists to stop. Reported rather than thrown: the trunk is
+ *     already created at this point and losing it over this would be worse.
+ */
+export function adoptConnectionForTenant({ db, tenantId, connectionId, state }) {
+  const id = String(connectionId ?? '').trim();
+  if (!id) return { adopted: false, reason: 'none' };
+  if (state !== 'created' && state !== 'adopted') return { adopted: false, reason: 'not_real' };
+
+  const tenant = db.prepare('SELECT id, telnyx_connection_id FROM tenants WHERE id = ?').get(tenantId);
+  if (!tenant) return { adopted: false, reason: 'no_tenant' };
+  if (tenant.telnyx_connection_id) {
+    return { adopted: false, reason: tenant.telnyx_connection_id === id ? 'already' : 'different' };
+  }
+
+  const held = db
+    .prepare('SELECT id FROM tenants WHERE telnyx_connection_id = ? AND id != ?')
+    .get(id, tenant.id);
+  if (held) {
+    return {
+      adopted: false,
+      reason: 'held',
+      warning:
+        `The carrier connection for this trunk (${id}) is already recorded against another ` +
+        'account, so it was not attached to this one. Two accounts on one connection means one ' +
+        "customer's inbound calls landing in the other's phone system -- check the carrier console.",
+    };
+  }
+
+  db.prepare('UPDATE tenants SET telnyx_connection_id = ? WHERE id = ?').run(id, tenant.id);
+  return { adopted: true, reason: 'set', connectionId: id };
+}
+
+/**
  * The trunk a customer account carries its calls on.
  *
  * One trunk per customer, created with the account rather than afterwards.
@@ -305,9 +366,20 @@ export async function ensureTenantTrunk({ db, tenant, provider = 'telnyx' }) {
       carrier.state,
     );
 
+  // The account's numbers terminate on the connection this trunk just made,
+  // so the account is told which one that is. Without this the first number
+  // ordered creates a second connection -- see adoptConnectionForTenant.
+  const adopted = adoptConnectionForTenant({
+    db,
+    tenantId: tenant.id,
+    connectionId: carrier.id,
+    state: carrier.state,
+  });
+
   return {
     trunk: db.prepare('SELECT * FROM trunks WHERE id=?').get(info.lastInsertRowid),
     state: carrier.state,
-    warning: carrier.warning,
+    connection: adopted.adopted ? adopted.connectionId : null,
+    warning: [carrier.warning, adopted.warning].filter(Boolean).join(' ') || null,
   };
 }

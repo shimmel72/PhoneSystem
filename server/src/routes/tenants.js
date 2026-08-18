@@ -111,6 +111,42 @@ export async function ensureConnection(tenantId) {
     return { id: tenant.telnyx_connection_id, created: false };
   }
 
+  // The account's own trunk already has a connection at the carrier, and that
+  // is the one its calls arrive on. Creating another here would put the
+  // numbers on one connection and the switch's registration on the other.
+  //
+  // This is the path every account created before the trunk started recording
+  // its connection on the account takes -- including any whose first number is
+  // ordered between the upgrade and the next restart.
+  const fromTrunk = db
+    .prepare(
+      `SELECT provider_connection_id AS id FROM trunks
+        WHERE owner_type='tenant' AND owner_id=? AND provider_connection_id != ''
+          AND provider_state IN ('created','adopted')
+        ORDER BY id LIMIT 1`,
+    )
+    .get(tenant.id);
+  if (fromTrunk?.id) {
+    // Held by somebody else means the trunk and the accounts disagree about
+    // whose connection this is, and nothing good comes of guessing: creating a
+    // third connection here would attach the numbers to one the switch does
+    // not register to, so they would be bought and ring nowhere. Said before
+    // any money is spent rather than after.
+    const held = db
+      .prepare('SELECT name FROM tenants WHERE telnyx_connection_id = ? AND id != ?')
+      .get(fromTrunk.id, tenant.id);
+    if (held) {
+      throw new HttpError(
+        409,
+        `This account's trunk uses carrier connection ${fromTrunk.id}, which is already recorded ` +
+          'against a different account. Sort that out at the carrier before buying numbers for ' +
+          'this one -- they would arrive on a connection this account does not answer.',
+      );
+    }
+    db.prepare('UPDATE tenants SET telnyx_connection_id = ? WHERE id = ?').run(fromTrunk.id, tenant.id);
+    return { id: fromTrunk.id, created: false, adopted: 'trunk' };
+  }
+
   const provider = numberProvider();
   const made = await provider.createConnection({
     name: `${tenant.name} (${tenant.slug})`,
@@ -237,10 +273,29 @@ router.post(
       });
     }
 
+    if (trunk.connection) {
+      audit(req, {
+        action: 'tenant.connection_created',
+        entity: 'tenant',
+        entityId: id,
+        tenantId: id,
+        detail: { connection_id: trunk.connection, from: 'trunk' },
+      });
+    }
+
     res.status(201).json({
-      data: tenant,
+      // Re-read: the trunk may have just written the carrier connection onto
+      // the account, and returning the row from before that shows an empty
+      // connection field on a customer that has one.
+      data: db.prepare('SELECT * FROM tenants WHERE id=?').get(id),
       trunk: trunk.trunk
-        ? { id: trunk.trunk.id, name: trunk.trunk.name, state: trunk.state, warning: trunk.warning }
+        ? {
+            id: trunk.trunk.id,
+            name: trunk.trunk.name,
+            state: trunk.state,
+            connection: trunk.connection,
+            warning: trunk.warning,
+          }
         : { state: trunk.state, warning: trunk.warning },
     });
   }),
@@ -345,9 +400,19 @@ router.post(
         },
       });
     }
+    if (result.connection) {
+      audit(req, {
+        action: 'tenant.connection_created',
+        entity: 'tenant',
+        entityId: tenant.id,
+        tenantId: tenant.id,
+        detail: { connection_id: result.connection, from: 'trunk' },
+      });
+    }
     res.json({
       data: { id: result.trunk.id, name: result.trunk.name },
       state: result.state,
+      connection: result.connection ?? null,
       warning: result.warning,
     });
   }),

@@ -190,6 +190,17 @@ customer, so there is nothing to work out. Where a shared trunk has to
 identify the account from the number dialled, and a number missing from that
 map reaches the wrong account or none at all.
 
+The id of that connection is written onto the account itself, in **Telnyx
+connection ID**, because that is the field the rest of the portal reads:
+ordering a number attaches it to the account's connection, the nightly import
+decides whose a number is by it, and closing an account tears that one down.
+Leaving it empty made the first number ordered create a *second* connection —
+the switch registered to one, the numbers attached to the other, and half the
+calls arrived nowhere. Existing accounts are pointed at their trunk's
+connection on the next restart; one that two accounts' trunks somehow share is
+left alone and named in the log, because guessing there would put one
+customer's inbound calls in the other's phone system.
+
 Accounts created before this have none; provision one from the customer's own
 screen (**Customers → the account → Provision**). It is idempotent, so
 pressing it twice cannot split a customer across two connections. A cancelled

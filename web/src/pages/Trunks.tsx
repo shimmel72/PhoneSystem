@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { del, patch, post, useAction } from '../lib/hooks';
+import { del, patch, useAction } from '../lib/hooks';
 import {
   Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, StatusDot, statusTone,
@@ -227,8 +227,17 @@ function TrunkModal({ trunk, onClose }: { trunk: Trunk | null; onClose: () => vo
   });
 
   const save = useAction({
-    request: (body: any) => (trunk ? patch(`/platform/trunks/${trunk.id}`, body) : post('/platform/trunks', body)),
-    invalidate: [['trunks']],
+    request: (body: any) =>
+      trunk
+        ? patch(`/platform/trunks/${trunk.id}`, body)
+        : // envelope, because what happened at the carrier sits beside the
+          // trunk row rather than inside it -- and api() unwraps `data` by
+          // default, which threw it away and made every message below read
+          // "Trunk added" however the carrier half went.
+          api('/platform/trunks', { method: 'POST', body, envelope: true }),
+    // A trunk made for a customer records its connection on that customer's
+    // account, so the account lists are stale as soon as this returns.
+    invalidate: [['trunks'], ['tenants'], ['customers']],
     // What happened at the carrier, said here rather than left in the API
     // response. Adopting an existing connection means the password could not
     // be read back and has to be entered by hand, and a missing outbound

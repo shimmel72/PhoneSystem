@@ -61,7 +61,10 @@ describe('provisioning a trunk at the carrier', () => {
            const s = state();
            if (s.mode === 'fail') throw new Error('the carrier said no');
            return {
-             id: 'made-1',
+             // Named by the test when it cares which connection came back --
+             // the account rows enforce one connection per customer, so a
+             // stub that answers with one id forever cannot exercise that.
+             id: s.id || 'made-1',
              name,
              username: username || 'carrier-issued',
              password: password || 'carrier-secret',
@@ -275,6 +278,71 @@ describe('provisioning a trunk at the carrier', () => {
     assert.equal(trunks.body.data.filter((t) => t.owner_type === 'tenant' && t.owner_id === id).length, 1);
   });
 
+  test("the trunk's connection becomes the account's connection", async () => {
+    // The account row is what everything to do with numbers reads: ordering a
+    // number attaches it to the account's connection, the import decides whose
+    // a number is by it, closing the account tears that one down. Leaving it
+    // empty made the first number ordered create a *second* connection -- the
+    // switch registered to one, the numbers attached to the other, and half
+    // the calls arrived nowhere.
+    fs.writeFileSync(stub, JSON.stringify({ mode: 'create', id: 'conn-solo' }));
+    const res = await api('/tenants', { method: 'POST', body: { name: 'Connected Co', reseller_id: 9 } });
+    assert.equal(res.status, 201);
+    assert.equal(res.body.trunk.connection, 'conn-solo');
+    assert.equal(res.body.data.telnyx_connection_id, 'conn-solo');
+  });
+
+  test('a second account does not take a connection the first already holds', async () => {
+    // Two accounts on one connection means one customer's inbound calls
+    // landing in the other's dialplan, and no care taken elsewhere in the
+    // portal prevents it -- it happens at the carrier before a call ever
+    // reaches the switch.
+    fs.writeFileSync(stub, JSON.stringify({ mode: 'create', id: 'conn-shared' }));
+    const first = await api('/tenants', { method: 'POST', body: { name: 'First Co', reseller_id: 9 } });
+    assert.equal(first.body.data.telnyx_connection_id, 'conn-shared');
+
+    const res = await api('/tenants', { method: 'POST', body: { name: 'Second Co', reseller_id: 9 } });
+    assert.equal(res.status, 201);
+    assert.equal(res.body.data.telnyx_connection_id, '');
+    assert.match(res.body.trunk.warning, /already recorded against another account/i);
+    // The account and its trunk are still created. The connection is a thing
+    // for a person to sort out at the carrier, not a reason to lose a customer.
+    assert.ok(res.body.trunk.id);
+
+    // And it is refused before anybody spends money. Making a third connection
+    // here would attach bought numbers to one the switch never registers to,
+    // so they would ring nowhere and the bill would arrive anyway.
+    const conn = await api(`/tenants/${res.body.data.id}/telnyx-connection`, { method: 'POST' });
+    assert.equal(conn.status, 409);
+    assert.match(conn.body.error, /already recorded against a different account/i);
+  });
+
+  test('a carrier that refused leaves the connection field alone', async () => {
+    fs.writeFileSync(stub, JSON.stringify({ mode: 'fail' }));
+    const res = await api('/tenants', { method: 'POST', body: { name: 'Carrierless Co', reseller_id: 9 } });
+    assert.equal(res.body.data.telnyx_connection_id, '');
+    // Not a connection id anybody could order a number onto.
+    assert.equal(res.body.trunk.connection, null);
+  });
+
+  test('ordering a number reuses the trunk connection rather than making one', async () => {
+    // The path every account created before this takes. ensureConnection used
+    // to see an empty field and create a connection at the carrier, which is
+    // the duplicate this whole exercise exists to prevent.
+    fs.writeFileSync(stub, JSON.stringify({ mode: 'create', id: 'conn-reuse' }));
+    const made = await api('/tenants', { method: 'POST', body: { name: 'Predates Co', reseller_id: 9 } });
+    const id = made.body.data.id;
+    // Put it back in the state an older account is in: trunk has the
+    // connection, the account does not.
+    await api(`/tenants/${id}`, { method: 'PATCH', body: { telnyx_connection_id: '' } });
+    assert.equal((await api(`/tenants/${id}`)).body.data.telnyx_connection_id, '');
+
+    const conn = await api(`/tenants/${id}/telnyx-connection`, { method: 'POST' });
+    assert.equal(conn.status, 200);
+    assert.equal(conn.body.created, false, 'a second connection was created at the carrier');
+    assert.equal(conn.body.data.telnyx_connection_id, 'conn-reuse');
+  });
+
   test('a trunk cannot be assigned to an owner that was not named', async () => {
     // It used to accept the kind and drop the id, saving a customer-owned
     // trunk owned by nobody -- which renders into the shared context and
@@ -348,6 +416,50 @@ describe('a customer account gets its own trunk', () => {
     assert.equal(res.trunk.username, '');
     // Nothing to register with, so it must not claim it registers.
     assert.equal(res.trunk.registration, 0);
+  });
+
+  test('an upgrade points existing accounts at the connection their trunk made', async () => {
+    // Every account created before the trunk started recording its connection
+    // on the account has the id in one place and the empty field in the other,
+    // and the first number ordered creates a second connection at the carrier.
+    // One local fact, written where the rest of the portal looks for it.
+    const mod = await import('../src/db/index.js');
+    db2.prepare(
+      "INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (7,1,'Older','older','o.x')",
+    ).run();
+    db2.prepare(
+      `INSERT INTO trunks (owner_type,owner_id,name,provider,host,provider_connection_id,provider_state)
+       VALUES ('tenant',7,'Older (older)','telnyx','sip.telnyx.com','2467890123456789','created')`,
+    ).run();
+
+    mod.migrate();
+    assert.equal(
+      db2.prepare('SELECT telnyx_connection_id AS c FROM tenants WHERE id=7').get().c,
+      '2467890123456789',
+    );
+  });
+
+  test('the backfill leaves a connection two accounts could claim alone', async () => {
+    // Awarding it to whichever row sorted first would put one customer's
+    // inbound calls in the other's phone system, which is the one outcome
+    // worse than an empty field somebody has to fill in.
+    const mod = await import('../src/db/index.js');
+    for (const id of [8, 9]) {
+      db2.prepare(
+        `INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (?,1,'T${id}','t${id}','t.x')`,
+      ).run(id);
+      db2.prepare(
+        `INSERT INTO trunks (owner_type,owner_id,name,provider,host,provider_connection_id,provider_state)
+         VALUES ('tenant',?,'T','telnyx','sip.telnyx.com','999888777','created')`,
+      ).run(id);
+    }
+
+    mod.migrate();
+    assert.equal(db2.prepare('SELECT telnyx_connection_id AS c FROM tenants WHERE id=8').get().c, '');
+    assert.equal(db2.prepare('SELECT telnyx_connection_id AS c FROM tenants WHERE id=9').get().c, '');
+
+    db2.prepare('DELETE FROM trunks WHERE owner_id IN (8,9)').run();
+    db2.prepare('DELETE FROM tenants WHERE id IN (8,9)').run();
   });
 
   test("its calls land in that customer's context and nobody else's", async () => {

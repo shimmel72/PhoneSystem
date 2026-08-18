@@ -528,6 +528,71 @@ function releaseOrphanedNumbers() {
 }
 
 /**
+ * Points each account at the carrier connection its own trunk already has.
+ *
+ * Every customer gets a trunk when the account is created, and that trunk
+ * creates a connection at the carrier. The id of it was kept on the trunk row
+ * and nowhere else -- but everything to do with numbers reads the account's
+ * own `telnyx_connection_id`: ordering a number attaches it there, the import
+ * decides whose a number is by it, closing an account tears that one down.
+ *
+ * So accounts created before this had two halves that did not know about each
+ * other, and the first number ordered created a *second* connection: the
+ * switch registered to one, the numbers attached to the other, and half the
+ * calls arrived nowhere with nothing on screen to explain it.
+ *
+ * Only fills a field that is empty, and only from a connection the carrier
+ * confirmed. Nothing here talks to the carrier -- it is one local fact being
+ * written where the rest of the portal looks for it.
+ */
+function adoptTrunkConnections() {
+  const rows = db
+    .prepare(
+      `SELECT t.id AS tenant_id, tr.provider_connection_id AS cid
+         FROM tenants t
+         JOIN trunks tr ON tr.owner_type='tenant' AND tr.owner_id = t.id
+        WHERE t.telnyx_connection_id = ''
+          AND tr.provider_connection_id != ''
+          AND tr.provider_state IN ('created','adopted')
+        ORDER BY t.id, tr.id`,
+    )
+    .all();
+  if (!rows.length) return 0;
+
+  // One connection, one account -- the rule the unique index enforces. An id
+  // that two accounts could claim is left for a person to sort out rather than
+  // awarded to whichever row came first.
+  const seen = new Map();
+  for (const r of rows) seen.set(r.cid, (seen.get(r.cid) ?? 0) + 1);
+
+  let set = 0;
+  const contested = [];
+  const update = db.prepare(
+    `UPDATE tenants SET telnyx_connection_id = ?
+      WHERE id = ? AND telnyx_connection_id = ''
+        AND NOT EXISTS (SELECT 1 FROM tenants o WHERE o.telnyx_connection_id = ? AND o.id != tenants.id)`,
+  );
+  const done = new Set();
+  db.transaction(() => {
+    for (const r of rows) {
+      if (done.has(r.tenant_id)) continue; // an account's first trunk wins
+      if (seen.get(r.cid) > 1) {
+        contested.push(r.cid);
+        continue;
+      }
+      set += update.run(r.cid, r.tenant_id, r.cid).changes;
+      done.add(r.tenant_id);
+    }
+  })();
+
+  if (set) console.log(`[db] ${set} account(s) now point at the carrier connection their trunk created`);
+  for (const cid of new Set(contested)) {
+    console.log(`[db]   left alone: connection ${cid} is on more than one account's trunk`);
+  }
+  return set;
+}
+
+/**
  * Encrypts the credentials that were written before encryption existed.
  *
  * Idempotent by construction: encrypt() returns anything already wrapped
@@ -767,6 +832,9 @@ export function migrate() {
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_tenant_connection
        ON tenants(telnyx_connection_id) WHERE telnyx_connection_id != ''`,
   );
+  // After the index above, deliberately: it is the rule this must not break,
+  // so it is in force before the backfill writes a row.
+  adoptTrunkConnections();
   db.exec('CREATE INDEX IF NOT EXISTS idx_users_plan ON users(plan_id)');
   // Tax rates, loaded once. A table with no rows in it means every quote
   // shows no tax and says the state is unknown -- correct, but useless out of

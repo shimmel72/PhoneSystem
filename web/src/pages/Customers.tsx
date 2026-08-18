@@ -370,8 +370,14 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
   // Also safe to press twice: a customer split across two carrier connections
   // has their numbers on one and their switch registering to the other.
   const makeTrunk = useAction({
-    request: () => post(`/tenants/${tenant?.id}/trunk`, {}),
-    invalidate: [['trunks']],
+    // envelope: the state, the warning and the connection this trunk gave the
+    // account all sit beside `data`, and unwrapping dropped every one of them.
+    request: () => api(`/tenants/${tenant?.id}/trunk`, { method: 'POST', body: {}, envelope: true }),
+    invalidate: [['trunks'], ['tenants'], ['customers']],
+    // The trunk's connection is this account's connection, so the field above
+    // fills in as soon as the trunk exists rather than staying empty until
+    // somebody presses Generate and makes a second one.
+    onDone: (res: any) => res?.connection && set({ telnyx_connection_id: res.connection }),
     success: (res: any) =>
       res?.warning
         ? res.warning
@@ -391,8 +397,13 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
     request: (body: any) =>
       tenant
         ? patch(`/tenants/${tenant.id}`, body)
-        : post('/tenants', { ...body, plan_id: body.plan_id || null }),
-    invalidate: [['tenants'], ['dashboard'], ['trunks']],
+        : // envelope, because what happened to the trunk sits beside the
+          // account rather than inside it -- and api() unwraps `data` by
+          // default, which threw the trunk away and made every one of the
+          // messages below read "Customer account created" however the
+          // carrier half went.
+          api('/tenants', { method: 'POST', body: { ...body, plan_id: body.plan_id || null }, envelope: true }),
+    invalidate: [['tenants'], ['customers'], ['dashboard'], ['trunks']],
     // What happened to the account's carrier trunk, said here.
     //
     // The trunk is created with the account, and the Trunks page is the
@@ -505,7 +516,9 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
                 </Button>
               </div>
               <p className="-mt-1 text-xs text-slate-500 dark:text-neutral-400">
-                Leave it empty and one is created the first time you buy a number for this account.
+                Filled in from this account's trunk when that trunk is created at the carrier. Empty
+                means there is no carrier connection yet — one is made the first time you buy a
+                number.
               </p>
             </div>
           )}

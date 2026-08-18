@@ -7,7 +7,7 @@ import { audit } from '../lib/audit.js';
 import { listRates, rateReview, upsertRate } from '../services/tax.js';
 import { rerateTenant } from '../services/rating.js';
 import { asterisk } from '../services/asterisk.js';
-import { loadTrunkProvider } from '../services/trunk-provider.js';
+import { loadTrunkProvider, adoptConnectionForTenant } from '../services/trunk-provider.js';
 
 export const router = Router();
 
@@ -191,9 +191,34 @@ router.post(
       // The connection id, never the secret it came with.
       detail: { name: body.name, carrier: carrier.state, connection_id: carrier.id ?? null },
     });
+
+    // A trunk made for one customer tells that customer's account which
+    // connection its numbers terminate on -- the same thing creating an
+    // account does, because this screen is the other way a customer ends up
+    // with a trunk, and an account whose connection field is empty orders its
+    // first number onto a second connection nobody asked for.
+    const adopted =
+      ownerType === 'tenant'
+        ? adoptConnectionForTenant({ db, tenantId: ownerId, connectionId: carrier.id, state: carrier.state })
+        : { adopted: false };
+    if (adopted.adopted) {
+      audit(req, {
+        action: 'tenant.connection_created',
+        entity: 'tenant',
+        entityId: ownerId,
+        tenantId: ownerId,
+        detail: { connection_id: adopted.connectionId, from: 'trunk' },
+      });
+    }
+
     res.status(201).json({
       data: db.prepare('SELECT * FROM trunks WHERE id=?').get(info.lastInsertRowid),
-      carrier: { state: carrier.state, id: carrier.id ?? null, warning: carrier.warning },
+      carrier: {
+        state: carrier.state,
+        id: carrier.id ?? null,
+        connection_assigned: adopted.adopted ? ownerId : null,
+        warning: [carrier.warning, adopted.warning].filter(Boolean).join(' ') || null,
+      },
     });
   }),
 );
