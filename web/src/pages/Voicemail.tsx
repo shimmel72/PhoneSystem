@@ -6,10 +6,11 @@ import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { del, fieldErrors, post, put, useAction, usePaging } from '../lib/hooks';
 import { dateTime, duration, number, phone, relative } from '../lib/format';
+import { record, toBase64 } from '../lib/record-wav';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, Field, Input, LoadingBlock,
-  Modal, PageHeader, Select, Toggle,
+  Modal, PageHeader, Select, Toggle, useToast,
 } from '../components/ui';
 
 type Message = {
@@ -34,6 +35,19 @@ type Message = {
   is_mine: boolean;
   playable: boolean;
   denial_reason: string | null;
+  // Whether the person it was left for was actually told. A separate axis
+  // from `status`: a message can be recorded perfectly and never reach them.
+  delivered_to: string;
+  delivery_status: '' | 'pending' | 'sent' | 'filed' | 'skipped' | 'failed';
+  delivery_error: string;
+  delivery_attempts: number;
+  // Same treatment for the transcript: recorded rather than inferred from an
+  // empty string, because "no text" has four causes and they need four
+  // different answers.
+  transcript: string;
+  transcript_status: '' | 'pending' | 'done' | 'failed' | 'skipped';
+  transcript_error: string;
+  transcript_attempts: number;
 };
 
 type Box = {
@@ -48,6 +62,7 @@ type Box = {
   attach_audio: 0 | 1;
   delete_after_email: 0 | 1;
   say_caller_id: 0 | 1;
+  transcribe: 0 | 1;
   max_messages: number;
   max_seconds: number;
   has_pin: boolean;
@@ -57,6 +72,15 @@ type Box = {
   heard: number;
   total: number;
   seconds: number;
+  greetings: Greeting[];
+};
+
+type Greeting = {
+  kind: 'unavail' | 'temp';
+  present: boolean;
+  bytes: number;
+  recorded_at: string | null;
+  until: string | null;
 };
 
 /**
@@ -74,14 +98,16 @@ export function Voicemail() {
   const [filters, setFilters] = useState({ q: '', boxId: '', unheard: '' });
   const [playing, setPlaying] = useState<Message | null>(null);
   const [editing, setEditing] = useState<Box | null>(null);
+  const [greeting, setGreeting] = useState<Box | null>(null);
   const [showAllBoxes, setShowAllBoxes] = useState(false);
 
   const isPlainUser = user?.role === 'customer_user';
   const query = { ...params, ...filters };
 
   const paging = usePaging('voicemail', query);
+  const key = ['voicemail', query, paging.offset, paging.limit];
   const { data: listed, isLoading } = useQuery({
-    queryKey: ['voicemail', query, paging.offset, paging.limit],
+    queryKey: key,
     queryFn: () => apiPage<Message>(`/voicemail${qs({ ...query, limit: paging.limit, offset: paging.offset })}`),
     enabled: ready,
   });
@@ -171,19 +197,30 @@ export function Voicemail() {
         ),
     },
     {
+      key: 'email',
+      header: 'Emailed',
+      render: (m) => <DeliveryNote m={m} />,
+    },
+    {
       key: 'act',
       header: '',
       align: 'right',
-      render: (m) =>
-        m.playable ? (
-          <Button size="sm" onClick={() => setPlaying(m)}>
-            Play
-          </Button>
-        ) : (
-          <span className="text-xs text-slate-400" title={m.denial_reason ?? ''}>
-            no access
-          </span>
-        ),
+      render: (m) => (
+        <div className="flex justify-end gap-1">
+          {m.playable && NEEDS_RESEND.has(m.delivery_status) && m.status === 'stored' && (
+            <Redeliver id={m.id} invalidate={key} />
+          )}
+          {m.playable ? (
+            <Button size="sm" onClick={() => setPlaying(m)}>
+              Play
+            </Button>
+          ) : (
+            <span className="text-xs text-slate-400" title={m.denial_reason ?? ''}>
+              no access
+            </span>
+          )}
+        </div>
+      ),
     },
   ];
 
@@ -336,22 +373,35 @@ export function Voicemail() {
                 // is edited -- on Users, alongside their plan and their lines.
                 // A shared mailbox has no user page to live on, so it keeps
                 // its own settings here.
-                render: (b: Box) =>
-                  b.shared ? (
-                    canEdit && (
-                      <Button size="sm" onClick={() => setEditing(b)}>
-                        Settings
+                render: (b: Box) => (
+                  <div className="flex items-center justify-end gap-2">
+                    {/* A greeting is not a provisioning setting -- it is what
+                        this mailbox says to the world, and it belongs to
+                        whoever holds it. So it is here, on the page a person
+                        opens to deal with their voicemail, rather than inside
+                        the form where somebody's plan and lines are edited. */}
+                    {isCustomer && (
+                      <Button size="sm" variant="ghost" onClick={() => setGreeting(b)}>
+                        {b.greetings?.some((g) => g.present) ? 'Greeting' : 'Add greeting'}
                       </Button>
-                    )
-                  ) : b.user_name ? (
-                    <Link
-                      to="/users"
-                      className="text-xs text-indigo-600 hover:underline dark:text-indigo-400"
-                      title={`Voicemail settings live with ${b.user_name} on the Users page`}
-                    >
-                      Settings on Users
-                    </Link>
-                  ) : null,
+                    )}
+                    {b.shared
+                      ? canEdit && (
+                          <Button size="sm" onClick={() => setEditing(b)}>
+                            Settings
+                          </Button>
+                        )
+                      : b.user_name && (
+                          <Link
+                            to="/users"
+                            className="text-xs text-indigo-600 hover:underline dark:text-indigo-400"
+                            title={`Voicemail settings live with ${b.user_name} on the Users page`}
+                          >
+                            Settings on Users
+                          </Link>
+                        )}
+                  </div>
+                ),
               },
             ]}
           />
@@ -367,6 +417,7 @@ export function Voicemail() {
 
       {playing && <PlayerModal message={playing} onClose={() => setPlaying(null)} />}
       {editing && <BoxModal box={editing} onClose={() => setEditing(null)} />}
+      {greeting && <GreetingModal box={greeting} onClose={() => setGreeting(null)} />}
     </>
   );
 }
@@ -435,6 +486,8 @@ function PlayerModal({ message, onClose }: { message: Message; onClose: () => vo
         ) : (
           <LoadingBlock label="Preparing playback" />
         )}
+        <Transcript message={message} invalidate={invalidate} />
+
         <dl className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
           <div>
             <dt className="text-slate-500 dark:text-neutral-400">Caller</dt>
@@ -467,7 +520,13 @@ function BoxModal({ box, onClose }: { box: Box; onClose: () => void }) {
     attach_audio: Boolean(box.attach_audio),
     delete_after_email: Boolean(box.delete_after_email),
     say_caller_id: Boolean(box.say_caller_id),
+    transcribe: Boolean(box.transcribe),
     max_seconds: box.max_seconds,
+  });
+  const { data: summary } = useQuery({
+    queryKey: ['voicemail-can-transcribe'],
+    queryFn: () => api<any>('/voicemail/summary'),
+    staleTime: 5 * 60_000,
   });
   const [pin, setPin] = useState('');
   const [revealed, setRevealed] = useState<string | null>(null);
@@ -567,6 +626,26 @@ function BoxModal({ box, onClose }: { box: Box; onClose: () => void }) {
           )}
         </div>
 
+        {/* Only where the platform can actually do it. A switch that sits on
+            doing nothing is worse than no switch. */}
+        {summary?.can_transcribe && (
+          <div className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+            <p className="text-sm font-medium text-slate-800 dark:text-neutral-200">Transcription</p>
+            <Toggle
+              checked={form.transcribe}
+              onChange={(v) => set({ transcribe: v })}
+              label="Read every new message out into text"
+            />
+            {form.transcribe && (
+              <p className="text-xs text-slate-500 dark:text-neutral-400">
+                The text appears here and in the notification email. Each message is sent to a
+                transcription service and is charged for, so this is off until somebody turns it on. Any
+                single message can be read out on demand without this.
+              </p>
+            )}
+          </div>
+        )}
+
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Longest message" hint="Callers are cut off after this">
             <Select
@@ -589,5 +668,367 @@ function BoxModal({ box, onClose }: { box: Box; onClose: () => void }) {
         </div>
       </div>
     </Modal>
+  );
+}
+
+/**
+ * Whether the person it was left for was actually told.
+ *
+ * Deliberately its own column rather than a badge folded into the state one.
+ * A message can be recorded perfectly and never reach anybody, and the two
+ * failures have different fixes -- one is the switch, the other is the mail
+ * server -- so showing them in one place is how the second gets mistaken for
+ * the first.
+ *
+ * Empty for a mailbox with no address, which is not a failure. Nothing is
+ * owed to somebody who did not ask to be emailed.
+ */
+function DeliveryNote({ m }: { m: Message }) {
+  const note: Record<string, { text: string; className: string }> = {
+    sent: { text: `to ${m.delivered_to}`, className: 'text-slate-500 dark:text-neutral-400' },
+    filed: { text: 'written to the outbox', className: 'text-slate-500 dark:text-neutral-400' },
+    pending: {
+      text: m.delivery_attempts ? `sending — retry ${m.delivery_attempts}` : 'sending…',
+      className: 'text-slate-500 dark:text-neutral-400',
+    },
+    skipped: { text: 'no mail server', className: 'text-amber-600 dark:text-amber-400' },
+    failed: { text: 'not emailed', className: 'text-red-600 dark:text-red-400' },
+  };
+  const shown = note[m.delivery_status];
+  if (!shown) return <span className="text-xs text-slate-400">—</span>;
+
+  return (
+    <p className={`max-w-[16rem] text-xs ${shown.className}`} title={m.delivery_error || undefined}>
+      {shown.text}
+      {/* The reason, where there is one. Somebody has to be able to tell a bad
+          address from a mail server that happened to be down. */}
+      {m.delivery_status === 'failed' && m.delivery_error ? `: ${m.delivery_error}` : ''}
+    </p>
+  );
+}
+
+/** The states worth offering a resend for: nothing went, and something could. */
+const NEEDS_RESEND = new Set(['skipped', 'failed']);
+
+function Redeliver({ id, invalidate }: { id: number; invalidate: any[] }) {
+  const toast = useToast();
+  const again = useAction({
+    request: () => post(`/voicemail/${id}/redeliver`),
+    invalidate: [invalidate],
+    // The request succeeding is not the mail going out. A resend against a
+    // server that is still refusing returns 200 with a failure on the row,
+    // and toasting that green is exactly the lie this column exists to avoid.
+    onDone: (d: any) => {
+      const went = d.delivery_status === 'sent' || d.delivery_status === 'filed';
+      toast(
+        went ? `Emailed to ${d.delivered_to}` : d.delivery_error || 'Still could not email it',
+        went ? 'good' : 'critical',
+      );
+    },
+  });
+  return (
+    <Button size="sm" variant="ghost" disabled={again.isPending} onClick={() => again.mutate(undefined)}>
+      {again.isPending ? 'Emailing…' : 'Email again'}
+    </Button>
+  );
+}
+
+// ---------------------------------------------------------------- greetings ---
+
+const GREETING_LABEL = {
+  unavail: {
+    title: 'Greeting',
+    hint: 'What every caller hears before the beep. Without one they get the standard “the person at extension … is unavailable”.',
+  },
+  temp: {
+    title: 'Temporary greeting',
+    hint: 'Overrides the greeting above while it is set — on holiday, off sick, closed for the afternoon. Give it an end date and it comes down by itself.',
+  },
+} as const;
+
+/**
+ * Recording what callers hear.
+ *
+ * Read from the spool rather than from the row, because the file is what a
+ * caller actually hears and the two can disagree: somebody records a greeting
+ * from their handset, or a backup is restored that predates one.
+ */
+function GreetingModal({ box, onClose }: { box: Box; onClose: () => void }) {
+  return (
+    <Modal
+      open
+      wide
+      onClose={onClose}
+      title={`What callers hear — mailbox ${box.mailbox}`}
+      description={box.user_name ? `${box.user_name}'s line` : box.name || 'Shared mailbox'}
+      footer={<Button onClick={onClose}>Done</Button>}
+    >
+      <Greetings box={box} />
+    </Modal>
+  );
+}
+
+function Greetings({ box }: { box: Box }) {
+  const { data, isLoading } = useQuery({
+    queryKey: ['voicemail-greetings', box.id],
+    // The envelope, not just `data`: `can_convert` sits beside it and says
+    // whether an uploaded MP3 could be read at all on this server.
+    queryFn: () => api<any>(`/voicemail/boxes/${box.id}/greetings`, { envelope: true }),
+  });
+  const greetings: Greeting[] = data?.data ?? [];
+
+  return (
+    <div className="space-y-3">
+      {isLoading ? (
+        <LoadingBlock />
+      ) : (
+        greetings.map((g) => <GreetingRow key={g.kind} box={box} greeting={g} />)
+      )}
+      {/* Said once, and only when it matters. A WAV needs nothing installed;
+          an MP3 needs a decoder on the switch, and finding that out after
+          recording something is the wrong moment. */}
+      {data && !data.can_convert && (
+        <p className="text-xs text-slate-500 dark:text-neutral-400">
+          Recording here works as it is. Uploading an MP3 or M4A needs ffmpeg on the phone server —
+          without it, upload a WAV.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function GreetingRow({ box, greeting }: { box: Box; greeting: Greeting }) {
+  const toast = useToast();
+  const [recorder, setRecorder] = useState<any>(null);
+  const [elapsed, setElapsed] = useState(0);
+  const [until, setUntil] = useState(greeting.until ? greeting.until.slice(0, 10) : '');
+  const [src, setSrc] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const invalidate = [['voicemail-greetings', box.id], ['voicemail-boxes']];
+  const label = GREETING_LABEL[greeting.kind];
+
+  // A running count, because a recorder with no elapsed time is one people
+  // stop too early and one they forget is running.
+  useEffect(() => {
+    if (!recorder) return;
+    const t = setInterval(() => setElapsed((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [recorder]);
+
+  const upload = useAction({
+    request: (body: any) => post(`/voicemail/boxes/${box.id}/greetings/${greeting.kind}`, body),
+    invalidate,
+    success: 'Callers will hear this now',
+    onDone: () => setSrc(null),
+  });
+
+  const remove = useAction({
+    request: () => del(`/voicemail/boxes/${box.id}/greetings/${greeting.kind}`),
+    invalidate,
+    success: greeting.kind === 'temp' ? 'Back to the normal greeting' : 'Back to the standard greeting',
+    onDone: () => setSrc(null),
+  });
+
+  const send = async (blob: Blob, filename: string) => {
+    const audio = await toBase64(blob);
+    upload.mutate({
+      audio,
+      filename,
+      until: greeting.kind === 'temp' && until ? new Date(`${until}T23:59:59Z`).toISOString() : null,
+    });
+  };
+
+  const start = async () => {
+    try {
+      setElapsed(0);
+      setRecorder(await record());
+    } catch {
+      // Refused, or no microphone. Naming both is the difference between
+      // somebody fixing it and somebody assuming the feature is broken.
+      toast('No microphone — check the browser has permission for this site', 'critical');
+    }
+  };
+
+  const finish = async () => {
+    const blob = await recorder.stop();
+    setRecorder(null);
+    if (elapsed < 1) {
+      toast('That was too short to be a greeting', 'critical');
+      return;
+    }
+    await send(blob, 'greeting.wav');
+  };
+
+  // Hearing it before deciding it is right. A greeting nobody plays back is
+  // one that goes live with a cough at the start of it.
+  const listen = async () => {
+    const res: any = await post(`/voicemail/boxes/${box.id}/greetings/${greeting.kind}/playback-token`);
+    setSrc(`/api/voicemail/boxes/${box.id}/greetings/${greeting.kind}/audio?token=${encodeURIComponent(res.token)}`);
+  };
+
+  return (
+    <div className="rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <p className="text-sm text-slate-800 dark:text-neutral-200">
+            {label.title}{' '}
+            {greeting.present ? (
+              <Badge tone="good">recorded</Badge>
+            ) : (
+              <span className="text-xs text-slate-400">not set</span>
+            )}
+          </p>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">{label.hint}</p>
+          {greeting.present && greeting.recorded_at && (
+            <p className="mt-1 text-xs text-slate-400">
+              Recorded {relative(greeting.recorded_at)}
+              {greeting.until ? ` · comes down ${dateTime(greeting.until)}` : ''}
+            </p>
+          )}
+        </div>
+
+        <div className="flex shrink-0 gap-1">
+          {recorder ? (
+            <>
+              <Button size="sm" variant="primary" onClick={finish}>
+                Stop ({elapsed}s)
+              </Button>
+              <Button size="sm" onClick={() => { recorder.cancel(); setRecorder(null); }}>
+                Cancel
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button size="sm" disabled={upload.isPending} onClick={start}>
+                {upload.isPending ? 'Saving…' : 'Record'}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => fileRef.current?.click()}>
+                Upload
+              </Button>
+              {greeting.present && (
+                <>
+                  <Button size="sm" variant="ghost" onClick={listen}>
+                    Listen
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={remove.isPending} onClick={() => remove.mutate(undefined)}>
+                    Remove
+                  </Button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      {greeting.kind === 'temp' && (
+        <div className="mt-3 max-w-xs">
+          <Field
+            label="Take it down on"
+            hint="Leave blank to keep it until you remove it yourself"
+          >
+            <Input type="date" value={until} onChange={(e) => setUntil(e.target.value)} />
+          </Field>
+        </div>
+      )}
+
+      {src && <audio className="mt-3 w-full" src={src} controls autoPlay />}
+      <ErrorNote error={upload.error || remove.error} />
+
+      <input
+        ref={fileRef}
+        type="file"
+        accept="audio/*,.wav,.mp3,.m4a"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) send(file, file.name);
+        }}
+      />
+    </div>
+  );
+}
+
+// -------------------------------------------------------------- transcript ---
+
+/**
+ * What the caller said, as best a machine could make out.
+ *
+ * Every state is shown, including the ones where there is no text, because
+ * "no transcript" has four separate causes and they need four different
+ * responses: this mailbox does not ask for one, the platform has no provider,
+ * the recording was silence, the service refused it. A blank space is the
+ * answer to none of them, and is how "transcription does not work" becomes a
+ * support ticket nobody can act on.
+ */
+function Transcript({ message: opened, invalidate }: { message: Message; invalidate: any[][] }) {
+  const toast = useToast();
+  // The modal is handed the row as it was when it opened, and invalidating the
+  // list behind it does not change that object. Without keeping the answer
+  // here, pressing "read it out" says "Transcribed" in a toast and leaves the
+  // panel saying there is no transcript -- which reads as the feature being
+  // broken at the exact moment it worked.
+  const [fresh, setFresh] = useState<Partial<Message> | null>(null);
+  const message = { ...opened, ...fresh } as Message;
+
+  const { data: summary } = useQuery({
+    queryKey: ['voicemail-can-transcribe'],
+    queryFn: () => api<any>('/voicemail/summary'),
+    staleTime: 5 * 60_000,
+  });
+
+  const ask = useAction({
+    request: () => post(`/voicemail/${message.id}/transcribe`),
+    invalidate,
+    onDone: (d: any) => {
+      setFresh(d);
+      // A 200 is not a transcript. The request succeeding while the provider
+      // refused the audio is exactly the case a green toast would lie about.
+      const got = d.transcript_status === 'done';
+      toast(got ? 'Transcribed' : d.transcript_error || 'It could not be read out', got ? 'good' : 'critical');
+    },
+  });
+
+  const note: Record<string, string> = {
+    pending: message.transcript_attempts ? 'Reading it out — retrying' : 'Reading it out…',
+    failed: message.transcript_error || 'It could not be read out',
+    skipped: message.transcript_error || 'Not transcribed',
+  };
+
+  return (
+    <div className="rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-xs font-medium text-slate-700 dark:text-neutral-300">Transcript</p>
+        {summary?.can_transcribe && message.status === 'stored' && message.transcript_status !== 'pending' && (
+          <Button size="sm" variant="ghost" disabled={ask.isPending} onClick={() => ask.mutate(undefined)}>
+            {ask.isPending ? 'Reading…' : message.transcript ? 'Try again' : 'Read it out'}
+          </Button>
+        )}
+      </div>
+
+      {message.transcript ? (
+        <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-slate-800 dark:text-neutral-200">
+          {message.transcript}
+        </p>
+      ) : (
+        <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">
+          {note[message.transcript_status] ??
+            (summary?.can_transcribe
+              ? 'Not transcribed. This mailbox does not transcribe automatically — read it out above, or turn it on in the mailbox settings.'
+              : 'No transcription provider is configured on this platform.')}
+        </p>
+      )}
+
+      {/* A machine transcript of a phone call is a rough one, and somebody
+          acting on a wrong number or a wrong amount because it read cleanly is
+          the harm worth spending a line to avoid. */}
+      {message.transcript && (
+        <p className="mt-2 text-xs text-slate-400">
+          Machine-written from a phone recording, so names and numbers are often wrong. Play the message
+          before acting on anything that matters.
+        </p>
+      )}
+      <ErrorNote error={ask.error} />
+    </div>
   );
 }

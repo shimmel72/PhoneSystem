@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { encrypt } from '../lib/secrets.js';
+import { decrypt, encrypt } from '../lib/secrets.js';
 import { randomPin } from '../lib/slug.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -132,6 +132,195 @@ export function syncBoxes(tenantId = null) {
     if (ensureBoxForExtension(e)) created++;
   }
   return { extensions: exts.length, created };
+}
+
+/**
+ * Reads back PINs changed from a handset.
+ *
+ * app_voicemail lets somebody change their PIN from the retrieval menu, and by
+ * default writes the new one back into voicemail.conf. That file is generated,
+ * so the next sync would silently revert it -- a person sets a new PIN, it
+ * works, and a minute later their old one is back. voicemail.conf therefore
+ * sets `passwordlocation=spooldir`, which puts it in `secret.conf` beside the
+ * mailbox instead, where regeneration cannot touch it.
+ *
+ * Which leaves the other half of the problem: the portal would go on showing
+ * the PIN it last wrote, and an administrator reading it out to somebody would
+ * be reading out a PIN that no longer opens the mailbox. So the spool is the
+ * authority here and this copies from it, not to it.
+ *
+ * Called from the sync before the file is rendered, so one pass both learns
+ * the new PIN and writes it back out.
+ */
+export function syncPinsFromSpool() {
+  const root = storageRoot();
+  if (!fs.existsSync(root)) return { checked: 0, updated: 0 };
+
+  const boxes = db.prepare("SELECT * FROM voicemail_boxes WHERE status = 'active'").all();
+  let checked = 0;
+  let updated = 0;
+  for (const box of boxes) {
+    const file = resolveFile(path.posix.join(`tenant-${box.tenant_id}`, box.mailbox, 'secret.conf'));
+    if (!file || !fs.existsSync(file)) continue;
+    checked++;
+    let pin;
+    try {
+      pin = /^\s*password\s*=\s*(\S+)\s*$/m.exec(fs.readFileSync(file, 'utf8'))?.[1];
+    } catch {
+      // Unreadable spool. Not a reason to fail the sync -- the mailbox still
+      // works, the portal just shows the older PIN.
+      continue;
+    }
+    // Digits only, and never empty: anything else is a file we do not
+    // understand, and overwriting a working PIN with it would lock the
+    // mailbox out of the portal's copy for no gain.
+    if (!pin || !/^\d+$/.test(pin)) continue;
+    if (decrypt(box.pin) === pin) continue;
+    db.prepare('UPDATE voicemail_boxes SET pin = ?, updated_at = datetime(\'now\') WHERE id = ?')
+      .run(encrypt(pin), box.id);
+    updated++;
+  }
+  return { checked, updated };
+}
+
+// --------------------------------------------------------------- greetings ---
+
+/**
+ * The two greetings a mailbox can have, and the files app_voicemail reads
+ * them from.
+ *
+ * These are not paths the portal invents. app_voicemail looks for particular
+ * filenames inside the mailbox directory, and a greeting saved anywhere else
+ * is a file nobody plays:
+ *
+ *   unavail  the normal greeting -- "you have reached...". The generated
+ *            dialplan always calls VoiceMail() with the `u` flag, so this is
+ *            the one every caller hears.
+ *   temp     overrides it entirely while it exists. On holiday, off sick,
+ *            closed for the afternoon. Kept as a separate file rather than
+ *            replacing the normal one, so turning it off restores what was
+ *            there instead of losing it.
+ *
+ * `busy` is deliberately not offered. Nothing in the generated dialplan calls
+ * VoiceMail() with `b`, so a busy greeting recorded here would be a thing a
+ * customer spent time on that no caller could ever reach.
+ */
+export const GREETINGS = { unavail: 'unavail', temp: 'temp' };
+
+/** The directory app_voicemail keeps one mailbox's files in. */
+export const mailboxDir = (box) =>
+  resolveFile(path.posix.join(`tenant-${box.tenant_id}`, String(box.mailbox)));
+
+/** Where one greeting lives, relative to the voicemail root. */
+export const greetingPath = (box, kind) =>
+  path.posix.join(`tenant-${box.tenant_id}`, String(box.mailbox), `${GREETINGS[kind]}.wav`);
+
+/**
+ * Writes a greeting and records that it is there.
+ *
+ * The file and the column are set together on purpose. app_voicemail reads
+ * the file and the portal reads the column, and a screen that says a greeting
+ * is set while callers hear the default is the failure this whole area is
+ * prone to.
+ */
+export function saveGreeting(box, kind, wav, { until = null } = {}) {
+  const relative = greetingPath(box, kind);
+  const full = resolveFile(relative);
+  if (!full) throw new Error(`Refusing to write a greeting outside the voicemail root: ${relative}`);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, wav);
+
+  if (kind === 'temp') {
+    db.prepare(
+      `UPDATE voicemail_boxes SET temp_greeting_path=?, temp_greeting_until=?, updated_at=datetime('now')
+        WHERE id=?`,
+    ).run(relative, until, box.id);
+  } else {
+    db.prepare(
+      `UPDATE voicemail_boxes SET greeting_path=?, updated_at=datetime('now') WHERE id=?`,
+    ).run(relative, box.id);
+  }
+  return boxFor(box.id);
+}
+
+/**
+ * Removes a greeting, so callers hear the standard one again.
+ *
+ * The file has to go, not just the column. app_voicemail reads the directory,
+ * not the database -- clearing the column alone would leave the holiday
+ * greeting playing to every caller while the portal showed it as off, which
+ * is the most expensive way for this to be wrong.
+ */
+export function clearGreeting(box, kind) {
+  const full = resolveFile(greetingPath(box, kind));
+  try {
+    if (full && fs.existsSync(full)) fs.unlinkSync(full);
+  } catch (err) {
+    // Reported rather than swallowed: the column is about to say there is no
+    // greeting, and if the file is still there that statement is false.
+    throw new Error(`The greeting file could not be removed: ${err.message}`);
+  }
+  if (kind === 'temp') {
+    db.prepare(
+      `UPDATE voicemail_boxes SET temp_greeting_path='', temp_greeting_until=NULL,
+              updated_at=datetime('now') WHERE id=?`,
+    ).run(box.id);
+  } else {
+    db.prepare(`UPDATE voicemail_boxes SET greeting_path='', updated_at=datetime('now') WHERE id=?`)
+      .run(box.id);
+  }
+  return boxFor(box.id);
+}
+
+/**
+ * What each greeting actually is on disk, which is not always what the row
+ * says.
+ *
+ * Asked rather than assumed because both sides can move without the other:
+ * somebody records a greeting from the handset, or a spool is restored from a
+ * backup that predates one. The file is the authority -- it is what callers
+ * hear.
+ */
+export function greetingsFor(box) {
+  return Object.keys(GREETINGS).map((kind) => {
+    const relative = greetingPath(box, kind);
+    const full = resolveFile(relative);
+    const stat = full && fs.existsSync(full) ? fs.statSync(full) : null;
+    return {
+      kind,
+      present: Boolean(stat),
+      bytes: stat?.size ?? 0,
+      recorded_at: stat ? stat.mtime.toISOString() : null,
+      until: kind === 'temp' ? (box.temp_greeting_until ?? null) : null,
+    };
+  });
+}
+
+/**
+ * Takes down temporary greetings whose date has passed.
+ *
+ * The whole value of "until" is that nobody has to remember. A holiday
+ * greeting still playing in February is the failure this prevents, and it is
+ * one customers notice long before the provider does.
+ */
+export function expireTempGreetings({ now = new Date().toISOString() } = {}) {
+  const due = db
+    .prepare(
+      `SELECT * FROM voicemail_boxes
+        WHERE temp_greeting_until IS NOT NULL AND temp_greeting_until <= ?
+          AND temp_greeting_path != ''`,
+    )
+    .all(now);
+  let removed = 0;
+  for (const box of due) {
+    try {
+      clearGreeting(box, 'temp');
+      removed++;
+    } catch (err) {
+      console.error(`[voicemail] could not expire the temporary greeting on ${box.mailbox}: ${err.message}`);
+    }
+  }
+  return { due: due.length, removed };
 }
 
 // ------------------------------------------------------------------ counts ---
@@ -321,4 +510,23 @@ export const playbackToken = (messageId, userId) => mediaToken('voicemail', mess
 export function verifyPlaybackToken(token, expectedId) {
   const claims = verifyMediaToken('voicemail', token, expectedId);
   return claims && { messageId: claims.id, userId: claims.userId };
+}
+
+/**
+ * Which greeting, folded into the token's `kind` rather than into its id.
+ *
+ * The kind derives the signing key (see lib/media-token.js), so a token
+ * minted for the normal greeting does not merely compare unequal against the
+ * temporary one -- it fails the signature check outright, with no branch left
+ * to forget. The id stays the mailbox, which is what the route has.
+ */
+const greetingKind = (kind) => `voicemail-greeting/${GREETINGS[kind] ?? 'unknown'}`;
+
+export const greetingToken = (boxId, kind, userId) =>
+  mediaToken(greetingKind(kind), boxId, userId);
+
+export function verifyGreetingToken(token, boxId, kind) {
+  if (!Object.hasOwn(GREETINGS, kind)) return null;
+  const claims = verifyMediaToken(greetingKind(kind), token, boxId);
+  return claims && { boxId: claims.id, kind, userId: claims.userId };
 }

@@ -16,7 +16,10 @@ import { securityHeaders, throttle } from './middleware/throttle.js';
 import { forwardedScheme } from './middleware/forwarded-scheme.js';
 import { asterisk, driverKind } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
-import { sweepExpired as sweepVoicemail } from './services/voicemail.js';
+import { sweepExpired as sweepVoicemail, expireTempGreetings } from './services/voicemail.js';
+import { scanSpool } from './services/voicemail-store.js';
+import { sweepDeliveries as sweepVoicemailDeliveries } from './services/voicemail-delivery.js';
+import { sweepTranscripts } from './services/voicemail-transcribe.js';
 import { sweepOwnedNumbers } from './services/number-sync.js';
 import { sweepPending as sweepCnam } from './services/cnam-store.js';
 import { sweepInFlight as sweepFaxes, sweepDeliveries } from './services/fax-store.js';
@@ -363,6 +366,55 @@ async function runFaxSweep() {
   }
 }
 
+/**
+ * New voicemail, and telling people about it.
+ *
+ * Asterisk writes messages into a spool and does not tell the portal. Reading
+ * that spool was a button on the voicemail page and nothing else -- so a
+ * message existed on the handset, and in the portal only if a customer
+ * administrator happened to press "sync". Nobody presses it, so in practice
+ * the inbox was whatever it had been the last time somebody did, and no
+ * voicemail could ever be emailed on because nothing knew it had arrived.
+ *
+ * Two halves on one tick because the second cannot happen without the first,
+ * and running them apart means a message is found on one schedule and
+ * delivered on another for no reason.
+ */
+async function runVoicemailSweep() {
+  try {
+    const found = scanSpool();
+    if (found.indexed || found.missing) {
+      console.log(`[voicemail] spool: ${found.indexed} new, ${found.missing} gone, of ${found.found} on disk`);
+    }
+    // Before the email, not after. The transcript is most of what makes the
+    // notification worth reading, and a mail sent now with the text arriving
+    // in the portal five minutes later is two notifications where one would
+    // have done. sweepDeliveries() holds a message whose transcript is still
+    // being worked on, up to a bounded window.
+    const text = await sweepTranscripts();
+    if (text.done || text.failed) {
+      console.log(
+        `[voicemail] transcripts: ${text.done} done, ${text.retrying} retrying, ${text.failed} gave up, of ${text.due} due`,
+      );
+    }
+    const mail = await sweepVoicemailDeliveries();
+    if (mail.sent || mail.failed || mail.retrying) {
+      console.log(
+        `[voicemail] email: ${mail.sent} sent, ${mail.retrying} retrying, ${mail.failed} gave up, of ${mail.due} due`,
+      );
+    }
+    // Holiday greetings whose date has passed. The whole value of setting an
+    // end date is that nobody has to remember; one still playing in February
+    // is a thing customers notice long before their provider does.
+    const greetings = expireTempGreetings();
+    if (greetings.removed) {
+      console.log(`[voicemail] ${greetings.removed} temporary greeting(s) reached their end date`);
+    }
+  } catch (err) {
+    console.error('[voicemail] sweep failed:', err.message);
+  }
+}
+
 async function runCnamSweep() {
   try {
     const result = await sweepCnam();
@@ -394,6 +446,7 @@ const server = app.listen(PORT, () => {
   runRetentionSweep();
   runCnamSweep();
   runFaxSweep();
+  runVoicemailSweep();
 });
 
 const retentionTimer = setInterval(runRetentionSweep, RETENTION_INTERVAL_MS);
@@ -413,6 +466,14 @@ cnamTimer.unref?.();
 const FAX_INTERVAL_MS = Number(process.env.FAX_SWEEP_SECONDS || 10) * 1000;
 const faxTimer = setInterval(runFaxSweep, FAX_INTERVAL_MS);
 faxTimer.unref?.();
+
+// Somewhere between fax and CNAM. A voicemail notification that arrives three
+// minutes late is fine; one that arrives an hour late has been overtaken by
+// the person ringing back. The cost of a pass is a directory walk over the
+// spool -- no network, no carrier, no money -- so it can be frequent.
+const VOICEMAIL_SWEEP_MS = Number(process.env.VOICEMAIL_SWEEP_SECONDS || 60) * 1000;
+const voicemailTimer = setInterval(runVoicemailSweep, VOICEMAIL_SWEEP_MS);
+voicemailTimer.unref?.();
 
 // Slower than fax and CNAM: a number appearing at the carrier is not
 // something anybody is watching a screen for, and each pass is a paid API

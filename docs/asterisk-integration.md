@@ -243,9 +243,88 @@ its extension, ring group, queue or IVR.
   rendered into the endpoint as a `set_var`, and the dialplan applies
   `MixMonitor` accordingly.
 - Voicemail boxes live per tenant: `VoiceMail(<ext>@tenant-<id>)`, so mailbox
-  numbers are also isolated per account.
-- `vm_to_email` maps to the `email` attribute in `voicemail.conf` (or the
-  realtime `voicemail` table).
+  numbers are also isolated per account. Two customers can both have a
+  mailbox 1001 — the context is what keeps them apart, which is why the
+  dialplan always names one.
+- `voicemail.conf` is **generated**, by `renderVoicemailConf()`, and installed
+  by `scripts/sync-asterisk.mjs`. There is no realtime `voicemail` family:
+  PINs are encrypted at rest, so an ODBC lookup handed app_voicemail
+  `enc:v1:…` as the password. `extconfig.conf` must not map it.
+- `mailboxes=<box>@tenant-<id>` goes on the PJSIP endpoint and the AOR, which
+  is what lights the message-waiting lamp. The endpoint is the solicited half
+  (a handset that SUBSCRIBEs — the shipped Yealink template does),
+  the AOR the unsolicited half.
+- The **email field in `voicemail.conf` is deliberately empty.** The portal
+  sends the notification itself, from its own mailer, with a delivery status
+  and a retry. Filling in both is how a customer gets two emails per message.
+  app_voicemail's own notification is fire-and-forget — handed to a local MTA
+  and forgotten — so "did they get told" would have no answer anywhere.
+- The portal walks the spool every `VOICEMAIL_SWEEP_SECONDS` (default 60) and
+  emails what it finds. That sweep is the only thing that notices a message
+  has arrived at all; before it existed, the spool was read only when somebody
+  pressed *Sync* on the voicemail page.
+- A message older than `VOICEMAIL_NOTIFY_WITHIN_HOURS` (default 24) when it is
+  first seen is indexed, listed and playable, and **nobody is emailed**. The
+  portal can meet a spool with a year of history in it, and treating "new to
+  us" as "new" would mail all of it at once.
+- `delete_after_email` is applied by the portal, not by `delete=yes` in
+  `voicemail.conf` — app_voicemail's flag fires when *it* sends the
+  notification, which it is not doing. Only after a real send; the `file` mail
+  driver writing to a directory is not grounds for destroying the only copy.
+
+### Greetings
+
+Recorded from the portal and written straight into the spool, under the names
+app_voicemail reads:
+
+| Portal | File | When it plays |
+|---|---|---|
+| Greeting | `<mailbox>/unavail.wav` | Every caller. The dialplan always uses `VoiceMail(…,u)`. |
+| Temporary greeting | `<mailbox>/temp.wav` | Overrides the above entirely while it exists. |
+
+`busy.wav` is deliberately not offered — nothing in the generated dialplan
+calls `VoiceMail()` with `b`, so it would be a recording no caller could reach.
+
+Everything is converted to **16-bit mono PCM at 8000 Hz** on the way in, which
+is the only thing `format_wav` reads. Hand Asterisk the 44.1 kHz stereo file a
+laptop produces and it does not complain — it plays at the wrong speed, or
+plays nothing. A PCM WAV of any rate, depth or channel count is converted in
+process; an MP3 or M4A is a real decode and goes to `ffmpeg`, which the portal
+checks for and names in the error when it is missing. The portal's own recorder
+produces a conforming WAV in the browser, so recording in the page never needs
+ffmpeg.
+
+Clearing a greeting deletes the file as well as the column. app_voicemail reads
+the directory, so a cleared column with `temp.wav` still on disk means the
+holiday greeting plays to every caller while the portal shows it as off. A
+temporary greeting with an end date comes down on the sweep.
+
+### Transcription
+
+Asterisk is not involved. The portal reads the WAV out of the spool and posts
+it to a transcription service, so this works the same whoever wrote the file.
+
+`TRANSCRIPTION_PROVIDER` takes `simulated` (the default — invented text, for
+the demo), `off`, one of the presets `telnyx` / `openai` / `groq`, or `custom`
+with a `TRANSCRIPTION_URL`. There is one driver rather than one per vendor
+because every one of them — and whisper.cpp's own server, and LocalAI — speaks
+the same OpenAI-shaped `POST /audio/transcriptions`. Pointing the portal at
+something on the same host is three settings, which is the answer for anybody
+who does not want customer voicemail leaving the building.
+
+The notification email waits up to `VOICEMAIL_TRANSCRIPT_HOLD_MINUTES` for the
+text, because a transcript is most of what makes that email worth reading —
+but only that long, so a service that is down cannot sit on somebody's
+voicemail. Messages older than the notify window when first seen are never
+transcribed: switching this on should not bill for reading out the back
+catalogue.
+- `VOICEMAIL_DIR` must be the directory Asterisk writes into —
+  `<astspooldir>/voicemail`. If it is not, voicemail works perfectly on the
+  handset and the portal's inbox is empty forever. `asterisk-doctor` compares
+  the two.
+- A PIN changed from the retrieval menu lands in `secret.conf` beside the
+  mailbox (`passwordlocation=spooldir`), so regenerating the file cannot
+  revert it; the sync reads those back so the portal agrees.
 
 ---
 

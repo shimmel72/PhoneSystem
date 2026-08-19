@@ -43,9 +43,11 @@ process.chdir(path.join(import.meta.dirname, '..', 'server'));
 await import('../server/src/lib/env.js');
 
 const { db } = await import('../server/src/db/index.js');
-const { renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderOutbound, renderTrunks } = await import(
-  '../server/src/services/asterisk.js'
-);
+const {
+  renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderOutbound, renderTrunks,
+  renderVoicemailConf,
+} = await import('../server/src/services/asterisk.js');
+const { syncPinsFromSpool } = await import('../server/src/services/voicemail.js');
 
 const args = new Set(process.argv.slice(2));
 const dryRun = args.has('--dry-run');
@@ -70,7 +72,7 @@ const PJSIP_D = path.join(ETC, 'pjsip.d');
 const EXTEN_D = path.join(ETC, 'extensions.d');
 
 const log = (...a) => { if (!quiet) console.log(...a); };
-const changed = { pjsip: false, dialplan: false, features: false };
+const changed = { pjsip: false, dialplan: false, features: false, voicemail: false };
 let wrote = 0;
 let removed = 0;
 
@@ -166,6 +168,7 @@ if (!dryRun) {
     for (const name of fs.readdirSync(dir)) adoptOwnership(path.join(dir, name), ETC);
   }
   adoptOwnership(path.join(ETC, 'features.conf'), ETC);
+  adoptOwnership(path.join(ETC, 'voicemail.conf'), ETC);
 }
 
 // Cancelled accounts are deliberately included in neither: their endpoints
@@ -195,6 +198,19 @@ writeIfChanged(path.join(EXTEN_D, 'outbound.conf'), renderOutbound(), 'dialplan'
 // the portal that Asterisk had never been told about.
 writeIfChanged(path.join(PJSIP_D, 'trunks.conf'), renderTrunks(), 'pjsip');
 writeIfChanged(path.join(ETC, 'features.conf'), renderFeatures(), 'features');
+// The mailboxes. One file for the whole switch rather than one per account,
+// because voicemail.conf has no #include of its own -- the account separation
+// is the [tenant-<id>] context inside it, which is what VoiceMail() names.
+//
+// PINs are read back from the spool first. Somebody who changed theirs from a
+// handset has it stored beside their mailbox, and rendering without looking
+// would write the portal's older PIN back out -- reverting a change that had
+// been working since the last time this ran.
+{
+  const pins = dryRun ? { updated: 0 } : syncPinsFromSpool();
+  if (pins.updated) log(`  read back    ${pins.updated} voicemail PIN(s) changed from a handset`);
+}
+writeIfChanged(path.join(ETC, 'voicemail.conf'), renderVoicemailConf(), 'voicemail');
 
 // ----------------------------------------------------------------- prune ---
 
@@ -235,6 +251,12 @@ const reloads = [];
 if (changed.pjsip || forceReload) reloads.push('module reload res_pjsip.so');
 if (changed.dialplan || forceReload) reloads.push('dialplan reload');
 if (changed.features || forceReload) reloads.push('module reload features');
+// `voicemail reload` is not a command; the module is app_voicemail.so and
+// reloading it is what re-reads the mailboxes. Getting this wrong is quiet:
+// the file is written, the sync reports success, and the switch keeps the
+// mailbox list it loaded at boot -- so a new extension's voicemail does not
+// exist until somebody restarts Asterisk.
+if (changed.voicemail || forceReload) reloads.push('module reload app_voicemail.so');
 
 // SELinux, on the hosts that have it. A file created fresh in /etc/asterisk
 // normally inherits the directory's label, so this is belt and braces -- but
