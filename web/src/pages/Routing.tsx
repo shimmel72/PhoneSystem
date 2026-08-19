@@ -76,7 +76,7 @@ export function Routing() {
           <div className="flex flex-wrap gap-1">
             {r.options.map((o: any) => (
               <Badge key={o.digit} tone="info">
-                {o.digit} → {o.label || o.dest_type}
+                {o.digit} → {o.label || o.dest_label || o.dest_type}
               </Badge>
             ))}
           </div>
@@ -177,7 +177,10 @@ function RoutingForm({
       ? { name: '', number: '', strategy: 'ringall', ring_time: 20, members: [] }
       : tab === 'queues'
         ? { name: '', number: '', strategy: 'leastrecent', timeout: 30, max_wait: 300, members: [] }
-        : { name: '', number: '', greeting: 'custom/welcome', timeout: 8, options: [] };
+        : {
+            name: '', number: '', greeting: 'custom/welcome', timeout: 8, invalid_retries: 3,
+            options: [], timeout_dest: null, invalid_dest: null,
+          };
 
   const [form, setForm] = useState<any>(row ?? defaults);
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
@@ -286,7 +289,81 @@ function RoutingForm({
   );
 }
 
-/** The "press N for ..." table. */
+/**
+ * Where one menu option, or one fallback, sends the caller.
+ *
+ * Every destination the dialplan can render is offered here, which is the
+ * change: an option could reach an extension, a ring group or a queue and
+ * nothing else, so "press 2 to leave a message" was not something the product
+ * could express. The list comes from the same vocabulary the server validates
+ * against, so a type offered here is a type that will save.
+ */
+const DEST_TYPES = [
+  { value: 'extension', label: 'Extension' },
+  { value: 'ring_group', label: 'Ring group' },
+  { value: 'queue', label: 'Queue' },
+  { value: 'voicemail', label: 'Voicemail' },
+  { value: 'ivr', label: 'Another menu' },
+  { value: 'directory', label: 'Dial by name' },
+  { value: 'external', label: 'Outside number' },
+  { value: 'hangup', label: 'Hang up' },
+];
+
+function DestinationPicker({
+  value, onChange, targets, labelled,
+}: {
+  value: any;
+  onChange: (patch: any) => void;
+  targets: (type: string) => { id: number; label: string }[];
+  labelled: boolean;
+}) {
+  const type = value?.dest_type ?? '';
+  // Only these two need a second field, and they need different ones -- a row
+  // to point at, or a number to dial.
+  const wantsTarget = ['extension', 'ring_group', 'queue', 'voicemail', 'ivr'].includes(type);
+  const wantsNumber = type === 'external';
+
+  return (
+    <>
+      <Field label={labelled ? 'Goes to' : undefined}>
+        <Select
+          value={type}
+          onChange={(e) => onChange({ dest_type: e.target.value, dest_id: null, dest_value: '' })}
+        >
+          {DEST_TYPES.map((t) => (
+            <option key={t.value} value={t.value}>
+              {t.label}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      <Field label={labelled ? 'Destination' : undefined}>
+        {wantsTarget ? (
+          <Select value={value?.dest_id ?? ''} onChange={(e) => onChange({ dest_id: Number(e.target.value) })}>
+            <option value="">Choose...</option>
+            {targets(type).map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
+          </Select>
+        ) : wantsNumber ? (
+          <Input
+            value={value?.dest_value ?? ''}
+            onChange={(e) => onChange({ dest_value: e.target.value })}
+            placeholder="+1 216 555 0134"
+          />
+        ) : (
+          // Nothing more to say: the type is the whole answer. An empty box
+          // here would read as a field somebody forgot to fill in.
+          <p className="px-1 py-2 text-xs text-slate-500 dark:text-neutral-400">Nothing more to choose</p>
+        )}
+      </Field>
+    </>
+  );
+}
+
+/** The "press N for ..." table, and where a caller goes when they press nothing. */
 function IvrOptions({ form, set, extensions, params }: { form: any; set: (p: any) => void; extensions: any[]; params: any }) {
   const { data: groups = [] } = useQuery({
     queryKey: ['ring-groups', params],
@@ -296,16 +373,37 @@ function IvrOptions({ form, set, extensions, params }: { form: any; set: (p: any
     queryKey: ['queues', params],
     queryFn: () => api<any[]>(`/queues${qs(params)}`),
   });
+  const { data: boxes = [] } = useQuery({
+    queryKey: ['vm-boxes', params],
+    queryFn: () => api<any[]>(`/voicemail/boxes${qs(params)}`),
+  });
+  const { data: menus = [] } = useQuery({
+    queryKey: ['ivrs', params],
+    queryFn: () => api<any[]>(`/routing/ivrs${qs(params)}`),
+  });
 
   const targets = (type: string) =>
     type === 'extension'
       ? extensions.map((e) => ({ id: e.id, label: `${e.number} ${e.display_name}` }))
       : type === 'ring_group'
         ? groups.map((g) => ({ id: g.id, label: `${g.number} ${g.name}` }))
-        : queues.map((q) => ({ id: q.id, label: `${q.number} ${q.name}` }));
+        : type === 'queue'
+          ? queues.map((q) => ({ id: q.id, label: `${q.number} ${q.name}` }))
+          : type === 'voicemail'
+            ? boxes.map((b: any) => ({ id: b.id, label: `${b.mailbox} ${b.name}` }))
+            : type === 'ivr'
+              // A menu may point at itself -- "press 9 to hear this again" is a
+              // real option and the dialplan handles it, so it is not filtered
+              // out. What it must not do is be the only way out, which is what
+              // the fallbacks below are for.
+              ? menus.map((m: any) => ({ id: m.id, label: `${m.number} ${m.name}` }))
+              : [];
 
   const update = (i: number, patchObj: any) =>
     set({ options: form.options.map((o: any, idx: number) => (idx === i ? { ...o, ...patchObj } : o)) });
+
+  const fallback = (field: string) => (patchObj: any) =>
+    set({ [field]: { ...(form[field] ?? { dest_type: 'extension' }), ...patchObj } });
 
   return (
     <div>
@@ -327,23 +425,12 @@ function IvrOptions({ form, set, extensions, params }: { form: any; set: (p: any
             <Field label={i === 0 ? 'Digit' : undefined}>
               <Input value={o.digit} maxLength={1} onChange={(e) => update(i, { digit: e.target.value })} />
             </Field>
-            <Field label={i === 0 ? 'Goes to' : undefined}>
-              <Select value={o.dest_type} onChange={(e) => update(i, { dest_type: e.target.value, dest_id: null })}>
-                <option value="extension">Extension</option>
-                <option value="ring_group">Ring group</option>
-                <option value="queue">Queue</option>
-              </Select>
-            </Field>
-            <Field label={i === 0 ? 'Destination' : undefined}>
-              <Select value={o.dest_id ?? ''} onChange={(e) => update(i, { dest_id: Number(e.target.value) })}>
-                <option value="">Choose...</option>
-                {targets(o.dest_type).map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.label}
-                  </option>
-                ))}
-              </Select>
-            </Field>
+            <DestinationPicker
+              value={o}
+              onChange={(patchObj) => update(i, patchObj)}
+              targets={targets}
+              labelled={i === 0}
+            />
             <Field label={i === 0 ? 'Caller hears' : undefined}>
               <Input value={o.label ?? ''} onChange={(e) => update(i, { label: e.target.value })} placeholder="Sales" />
             </Field>
@@ -361,6 +448,46 @@ function IvrOptions({ form, set, extensions, params }: { form: any; set: (p: any
             No options yet -- callers would hear the greeting and then be hung up on.
           </p>
         )}
+      </div>
+
+      {/* The two callers a menu forgets about: the one who pressed something
+          that is not on it, and the one who pressed nothing at all. Both used
+          to be hung up on once the retries ran out, with no way to say
+          otherwise -- which is the one outcome no receptionist would choose. */}
+      <div className="mt-5 space-y-3 border-t border-slate-200 pt-4 dark:border-neutral-800">
+        <p className="text-xs font-medium text-slate-700 dark:text-neutral-300">
+          When the caller does not choose
+        </p>
+        {[
+          { field: 'timeout_dest', label: 'They press nothing' },
+          { field: 'invalid_dest', label: 'They press something else' },
+        ].map(({ field, label }) => (
+          <div key={field} className="grid items-end gap-2 sm:grid-cols-[190px_1fr_1fr]">
+            <Field label={label} hint={`After ${form.invalid_retries ?? 3} tries`}>
+              <Select
+                value={form[field] ? 'route' : 'hangup'}
+                onChange={(e) =>
+                  set({ [field]: e.target.value === 'route' ? { dest_type: 'extension', dest_id: null } : null })
+                }
+              >
+                <option value="hangup">Hang up</option>
+                <option value="route">Send them somewhere</option>
+              </Select>
+            </Field>
+            {form[field] ? (
+              <DestinationPicker
+                value={form[field]}
+                onChange={fallback(field)}
+                targets={targets}
+                labelled={false}
+              />
+            ) : (
+              <p className="text-xs text-slate-500 sm:col-span-2 dark:text-neutral-400">
+                The caller hears a goodbye and the call ends.
+              </p>
+            )}
+          </div>
+        ))}
       </div>
 
       <div className="mt-4 grid gap-4 sm:grid-cols-2">

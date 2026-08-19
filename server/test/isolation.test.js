@@ -452,6 +452,112 @@ describe('business rules', () => {
     assert.equal(res.status, 409);
   });
 
+  test('a menu option that points at nothing is refused, not saved', async () => {
+    // The whole reason this check exists. `dest_type` was a bare string and
+    // the target was never looked up, so a bad option saved cleanly, rendered
+    // a dialplan entry for a destination that does not exist, and was
+    // discovered by a caller pressing 2 and hearing the not-in-service tone --
+    // weeks later, by which point nobody connects it to the edit.
+    const menu = (await api('/routing/ivrs', { token: tokens.acme })).body.data[0];
+
+    const unknownType = await api(`/routing/ivrs/${menu.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { options: [{ digit: '1', dest_type: 'teleporter', dest_id: 1 }] },
+    });
+    assert.equal(unknownType.status, 422);
+
+    const missing = await api(`/routing/ivrs/${menu.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { options: [{ digit: '1', dest_type: 'queue', dest_id: 99999 }] },
+    });
+    assert.equal(missing.status, 422);
+    assert.match(missing.body.error, /not on this account/);
+
+    // ...and the menu is untouched, rather than half-saved.
+    const after = (await api(`/routing/ivrs`, { token: tokens.acme })).body.data.find((m) => m.id === menu.id);
+    assert.deepEqual(
+      after.options.map((o) => o.digit),
+      menu.options.map((o) => o.digit),
+    );
+  });
+
+  test('a menu option cannot reach another tenant’s extension', async () => {
+    const menu = (await api('/routing/ivrs', { token: tokens.acme })).body.data[0];
+    const otherTenant = (await api('/tenants', { token: tokens.super })).body.data.find(
+      (t) => t.name !== 'Acme Manufacturing',
+    );
+    const foreignExt = (await api(`/extensions?tenantId=${otherTenant.id}`, { token: tokens.super })).body.data[0];
+
+    const res = await api(`/routing/ivrs/${menu.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { options: [{ digit: '1', dest_type: 'extension', dest_id: foreignExt.id }] },
+    });
+    assert.equal(res.status, 422);
+  });
+
+  test('two options cannot claim the same digit', async () => {
+    // Both render, Asterisk takes the first, and the second silently does
+    // nothing -- a menu that is wrong in a way no screen shows.
+    const menu = (await api('/routing/ivrs', { token: tokens.acme })).body.data[0];
+    const ext = (await api('/extensions', { token: tokens.acme })).body.data[0];
+    const res = await api(`/routing/ivrs/${menu.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: {
+        options: [
+          { digit: '1', dest_type: 'extension', dest_id: ext.id },
+          { digit: '1', dest_type: 'extension', dest_id: ext.id },
+        ],
+      },
+    });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /only mean one thing/);
+  });
+
+  test('every destination type an option offers actually saves', async () => {
+    const menu = (await api('/routing/ivrs', { token: tokens.acme })).body.data[0];
+    const ext = (await api('/extensions', { token: tokens.acme })).body.data[0];
+    const box = (await api('/voicemail/boxes', { token: tokens.acme })).body.data[0];
+
+    const res = await api(`/routing/ivrs/${menu.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: {
+        options: [
+          { digit: '1', dest_type: 'extension', dest_id: ext.id, label: 'Reception' },
+          { digit: '2', dest_type: 'voicemail', dest_id: box.id, label: 'Message' },
+          { digit: '3', dest_type: 'directory', label: 'By name' },
+          { digit: '4', dest_type: 'external', dest_value: '+1 216 555 0134', label: 'After hours' },
+          { digit: '5', dest_type: 'ivr', dest_id: menu.id, label: 'Repeat' },
+          { digit: '9', dest_type: 'hangup', label: 'Goodbye' },
+        ],
+        timeout_dest: { dest_type: 'extension', dest_id: ext.id },
+      },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.options.length, 6);
+    assert.equal(res.body.data.timeout_dest.dest_id, ext.id);
+    // Read back with what each option points at in words, so the list can show
+    // "Reception (1001)" rather than "extension".
+    assert.match(res.body.data.options[0].dest_label, /1001/);
+  });
+
+  test('an outside number that is not dialable never reaches the config', async () => {
+    // This value is written into a generated dialplan file. A comma turns one
+    // option into two dialplan applications.
+    const menu = (await api('/routing/ivrs', { token: tokens.acme })).body.data[0];
+    const res = await api(`/routing/ivrs/${menu.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { options: [{ digit: '1', dest_type: 'external', dest_value: '555,Hangup()' }] },
+    });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /digits/);
+  });
+
   test('a DID cannot point at another tenant’s extension', async () => {
     const did = (await api('/dids', { token: tokens.acme })).body.data[0];
     const foreignExt = (

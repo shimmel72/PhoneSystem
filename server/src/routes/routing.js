@@ -5,6 +5,7 @@ import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { assertNumberFree, releaseNumbers } from '../lib/numbering.js';
+import { checkDestination, destinationEnum, describeDestination } from '../lib/destinations.js';
 
 export const router = Router();
 
@@ -17,6 +18,27 @@ export const router = Router();
  * app_queue's option surface plus agents with their own state, none of which
  * fits a shared three-field form. See routes/queues.js.
  */
+/**
+ * Where one option sends a caller.
+ *
+ * `dest_type` was a bare string, which is how a menu option came to be
+ * something that could be saved, look right on screen, and point at nothing:
+ * a typo passed validation, generated a dialplan entry for a destination that
+ * does not exist, and the first person to find out was a caller pressing 2 and
+ * hearing the not-in-service tone. The enum comes from lib/destinations so
+ * this cannot list a type the dialplan generator cannot render.
+ *
+ * Whether the thing it names actually exists on this account is a separate
+ * check -- assertDestinations() below -- because it needs the tenant, and zod
+ * does not have one.
+ */
+const destinationShape = z.object({
+  dest_type: z.enum(destinationEnum()),
+  dest_id: z.union([z.string(), z.number()]).nullable().optional(),
+  /** Only for `external`: the number dialled, since there is no row to name. */
+  dest_value: z.string().max(32).optional(),
+});
+
 const RESOURCES = {
   'ring-groups': {
     table: 'ring_groups',
@@ -36,6 +58,9 @@ const RESOURCES = {
     table: 'ivrs',
     label: 'IVR menu',
     jsonFields: ['options'],
+    // Stored as JSON like `options`, but a single object rather than a list,
+    // so an empty string means "hang up" instead of "[]".
+    objectFields: ['timeout_dest', 'invalid_dest'],
     schema: z.object({
       name: z.string().min(1, 'Name is required'),
       number: z.string().regex(/^\d{2,6}$/, 'Use 2-6 digits'),
@@ -43,16 +68,13 @@ const RESOURCES = {
       timeout: z.coerce.number().min(1).max(60).optional(),
       invalid_retries: z.coerce.number().min(1).max(10).optional(),
       direct_dial: z.coerce.boolean().optional(),
-      options: z
-        .array(
-          z.object({
-            digit: z.string().regex(/^[0-9*#]$/, 'Digit must be 0-9, * or #'),
-            dest_type: z.string(),
-            dest_id: z.union([z.string(), z.number()]).nullable().optional(),
-            label: z.string().optional(),
-          }),
-        )
-        .optional(),
+      options: z.array(destinationShape.extend({
+        digit: z.string().regex(/^[0-9*#]$/, 'Digit must be 0-9, * or #'),
+        label: z.string().max(60).optional(),
+      })).optional(),
+      // Null clears it, which is how a menu goes back to hanging up.
+      timeout_dest: destinationShape.nullable().optional(),
+      invalid_dest: destinationShape.nullable().optional(),
     }),
   },
 };
@@ -73,8 +95,72 @@ const hydrate = (def) => (row) => {
       out[f] = [];
     }
   }
+  for (const f of def.objectFields ?? []) {
+    try {
+      out[f] = row[f] ? JSON.parse(row[f]) : null;
+    } catch {
+      out[f] = null;
+    }
+  }
+  // What each option points at, in words, resolved now rather than stored
+  // beside the id -- a renamed ring group would otherwise leave every menu
+  // still showing the name it had when somebody picked it.
+  if (def.table === 'ivrs' && Array.isArray(out.options)) {
+    out.options = out.options.map((o) => ({
+      ...o,
+      dest_label: describeDestination(row.tenant_id, {
+        type: o.dest_type,
+        id: o.dest_id,
+        value: o.dest_value,
+      }),
+    }));
+  }
   return out;
 };
+
+/**
+ * Every destination on this save, checked against the account making it.
+ *
+ * Refused rather than saved-and-warned. A menu option that points at nothing
+ * is not a mistake somebody discovers on the screen they typed it into -- it
+ * is discovered by a caller, weeks later, pressing 2 and getting the
+ * not-in-service tone. The moment the mistake is visible is the moment the
+ * form is submitted, and that is the only moment anybody is in a position to
+ * fix it.
+ *
+ * Duplicate digits are the same class of problem wearing different clothes:
+ * two options both claiming 1 generate two dialplan entries for the same
+ * extension, Asterisk takes the first, and the second silently does nothing.
+ */
+function assertDestinations(tenantId, body) {
+  const problems = [];
+
+  const seen = new Set();
+  for (const opt of body.options ?? []) {
+    if (seen.has(opt.digit)) problems.push(`Two options both use ${opt.digit}. A digit can only mean one thing.`);
+    seen.add(opt.digit);
+
+    const why = checkDestination(tenantId, {
+      type: opt.dest_type,
+      id: opt.dest_id,
+      value: opt.dest_value,
+    });
+    if (why) problems.push(`Option ${opt.digit}: ${why}`);
+  }
+
+  for (const [field, what] of [['timeout_dest', 'no entry'], ['invalid_dest', 'invalid entry']]) {
+    const dest = body[field];
+    if (!dest) continue;
+    const why = checkDestination(tenantId, {
+      type: dest.dest_type,
+      id: dest.dest_id,
+      value: dest.dest_value,
+    });
+    if (why) problems.push(`Where a caller goes on ${what}: ${why}`);
+  }
+
+  if (problems.length) throw new HttpError(422, problems.join(' '));
+}
 
 router.get(
   '/:resource',
@@ -97,9 +183,13 @@ router.post(
     const body = parse(def.schema, req.body);
 
     assertNumberFree(tenant.id, body.number);
+    assertDestinations(tenant.id, body);
 
     const values = { ...body };
     for (const f of def.jsonFields) values[f] = JSON.stringify(body[f] ?? []);
+    for (const f of def.objectFields ?? []) {
+      if (values[f] !== undefined) values[f] = values[f] ? JSON.stringify(values[f]) : '';
+    }
     const columns = Object.keys(values);
     const info = db
       .prepare(
@@ -131,13 +221,19 @@ router.patch(
     if (body.number && body.number !== row.number) {
       assertNumberFree(row.tenant_id, body.number, { ignore: { table: def.table, id: row.id } });
     }
+    assertDestinations(row.tenant_id, body);
 
     const sets = [];
     const params = [];
     for (const [key, value] of Object.entries(body)) {
       if (value === undefined) continue;
       sets.push(`${key} = ?`);
-      params.push(def.jsonFields.includes(key) ? JSON.stringify(value) : normalize(value));
+      if (def.jsonFields.includes(key)) params.push(JSON.stringify(value));
+      // null is how a destination is cleared, and '' is what the column holds
+      // for "nothing set" -- JSON.stringify(null) would write the string
+      // "null", which parses back to a truthy-looking nothing.
+      else if ((def.objectFields ?? []).includes(key)) params.push(value ? JSON.stringify(value) : '');
+      else params.push(normalize(value));
     }
     if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
     params.push(row.id);

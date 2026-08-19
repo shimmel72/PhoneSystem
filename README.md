@@ -212,6 +212,41 @@ not a second copy of it. A line pointed at something other than a person has
 no holder and no SIP credential, because a number that opens a menu has no
 handset to give one to.
 
+**A menu option can go anywhere a call can go.** "Press 1 for sales" reaches
+an extension, a ring group, a queue, a mailbox, another menu (including
+itself, for "press 9 to hear this again"), the dial-by-name directory, an
+outside number, or a plain hang-up. Before this an option could reach the
+three things that are a number in the tenant context and nothing else, so
+"press 2 to leave a message" was not something the product could express.
+
+The types live in one place, `lib/destinations.js`, shared by the form that
+validates a save and the generator that renders the dialplan — so a type
+offered on screen is a type that will save, and a type that saves is one the
+switch can carry out.
+
+Every destination is checked against the account making it, **when it is
+saved**. `dest_type` used to be a bare string with no lookup: a typo saved
+cleanly, rendered an option pointing at nothing, and was discovered by a caller
+pressing 2 and hearing the not-in-service tone weeks later. Two options
+claiming the same digit are refused for the same reason — both render, Asterisk
+takes the first, and the second silently does nothing. A destination deleted
+*after* the fact still renders as a warning plus the not-in-service prompt,
+because the switch has to do something, and `npm run doctor` lists every option
+in that state.
+
+An option that dials an outside number goes through the account's own outbound
+context, so it uses their trunk, is rated against the wholesale deck and counts
+against their channel cap. The account's caller ID is set explicitly first:
+the normal path picks that up from `cid-<tenant>`, which is keyed by the
+extension placing the call, and a menu transfer has no extension — without it
+the leg out would present the number of whoever rang in.
+
+**Somewhere to go when nobody presses anything.** A menu also answers the
+caller who pressed something that is not on it and the one who pressed nothing
+at all. Both are retried first, and then land wherever the menu says — any of
+the destinations above. Hanging up is still the default, and is now a choice
+rather than the only thing the product could do.
+
 **One account, listed under a company.** A person may only be given a line at
 a company they are an *endpoint user* of — a row in `endpoint_users` pairing
 their login with that tenant. A plain customer login gets one when it is

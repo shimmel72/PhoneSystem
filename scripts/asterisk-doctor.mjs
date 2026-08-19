@@ -1166,6 +1166,68 @@ function isKnownWebProxy(address) {
   }
 }
 
+// Menu options that lead nowhere.
+//
+// Every option in the dialplan is generated from a row, and a row can outlive
+// what it points at: delete a ring group and the menu option that reached it
+// still renders -- as a warning and the not-in-service prompt, which is the
+// best the switch can do but is not something anybody sees. The caller finds
+// it. This is the same check the portal makes when somebody saves, applied to
+// what is actually in the database now.
+{
+  const { checkDestination } = await import('../server/src/lib/destinations.js');
+  const menus = db.prepare('SELECT * FROM ivrs ORDER BY tenant_id, number').all();
+  const named = new Map(tenants.map((t) => [t.id, t.name]));
+  const broken = [];
+  let empty = 0;
+
+  for (const menu of menus) {
+    let options = [];
+    try {
+      options = JSON.parse(menu.options || '[]');
+    } catch {
+      broken.push(`${named.get(menu.tenant_id) ?? menu.tenant_id} ${menu.number}: its options are not readable`);
+      continue;
+    }
+    // A menu with nothing on it plays the greeting and hangs up on whoever is
+    // listening. Not an error anywhere -- it just does nothing.
+    if (!Array.isArray(options) || !options.length) {
+      empty++;
+      broken.push(`${named.get(menu.tenant_id) ?? menu.tenant_id} ${menu.number} (${menu.name}): no options at all`);
+      continue;
+    }
+    for (const opt of options) {
+      const why = checkDestination(menu.tenant_id, {
+        type: opt.dest_type,
+        id: opt.dest_id,
+        value: opt.dest_value,
+      });
+      if (why) {
+        broken.push(
+          `${named.get(menu.tenant_id) ?? menu.tenant_id} ${menu.number} option ${opt.digit ?? '?'}: ${why}`,
+        );
+      }
+    }
+  }
+
+  if (!menus.length) {
+    // Nothing to say. An account with no menu is a normal account.
+  } else if (broken.length) {
+    warn('IVR menu options',
+      `${broken.length} option(s) lead nowhere -- a caller pressing them hears the not-in-service prompt:\n` +
+        broken.slice(0, 8).map((b) => `           ${b}`).join('\n') +
+        (broken.length > 8 ? `\n           ...and ${broken.length - 8} more` : ''),
+      empty
+        ? 'Open the menu under Routing -> IVR menus and give it options, or point the dead ones somewhere that exists.'
+        : 'Open the menu under Routing -> IVR menus and re-point them. The destination was probably deleted.');
+  } else {
+    const count = menus.reduce((n, m) => {
+      try { return n + JSON.parse(m.options || '[]').length; } catch { return n; }
+    }, 0);
+    ok('IVR menu options', `${count} option(s) across ${menus.length} menu(s), all reaching something`);
+  }
+}
+
 // cdr_manager: the file that decides whether call history exists.
 const cdrConf = path.join(ETC, 'cdr_manager.conf');
 const cdrRead = readConf(cdrConf);

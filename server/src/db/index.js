@@ -404,6 +404,21 @@ const ADDED_COLUMNS = [
   // rate for the same call and cost different amounts to carry; with one
   // column there is nothing on the row to say which part is which.
   ['cdrs', 'tax_cents', 'REAL NOT NULL DEFAULT 0'],
+  // Where a caller goes when the menu runs out of patience with them.
+  //
+  // A menu answers two things besides the digits on it: somebody who pressed
+  // something that is not an option, and somebody who pressed nothing at all.
+  // Both used to be hung up on once the retries were spent -- which is the one
+  // outcome no receptionist would ever choose, and it was not configurable.
+  //
+  // Stored as the same JSON shape an option carries ({dest_type, dest_id,
+  // dest_value}) rather than as three columns each, so there is exactly one
+  // description of what a destination is and the resolver cannot be given a
+  // shape it does not understand. Empty means hang up, which is what every
+  // menu did before this, so an upgrade changes nothing until somebody sets
+  // one.
+  ['ivrs', 'timeout_dest', "TEXT NOT NULL DEFAULT ''"],
+  ['ivrs', 'invalid_dest', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**

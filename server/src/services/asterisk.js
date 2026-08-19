@@ -11,6 +11,7 @@ import {
 import { decide, resolveExtension, record, recordSimulated } from './recording-store.js';
 import { presentableNumbers, presentedBy } from './caller-id.js';
 import { faxRoot, recordInbound } from './fax-store.js';
+import { externalDigits, destinationLabel } from '../lib/destinations.js';
 
 /**
  * Asterisk integration.
@@ -2266,21 +2267,9 @@ function renderIvrs(tenant, ivrs, exts) {
     );
 
     for (const opt of options) {
-      const number = destinationNumber(tenant.id, opt.dest_type, opt.dest_id);
-      if (!number) {
-        // A menu option pointing at something deleted answers and says so,
-        // rather than jumping to an extension that does not exist.
-        L.push(
-          `exten => ${opt.digit},1,NoOp(option ${opt.digit} points at a ${sanitize(opt.dest_type)} that is not on this account)`,
-          ' same => n,Playback(ss-noservice)',
-          ' same => n,Hangup()',
-          '',
-        );
-        continue;
-      }
       L.push(
-        `exten => ${opt.digit},1,NoOp(${sanitize(opt.label || opt.dest_type)})`,
-        ` same => n,Goto(tenant-${tenant.id},${number},1)`,
+        `exten => ${opt.digit},1,NoOp(${sanitize(opt.label || destinationLabel(opt.dest_type))})`,
+        ...destinationLines(tenant, opt, `menu ${sanitize(ivr.number)} option ${sanitize(opt.digit)}`),
         '',
       );
     }
@@ -2301,18 +2290,119 @@ function renderIvrs(tenant, ivrs, exts) {
     // A caller who presses something that is not on the menu, and one who
     // presses nothing at all. Both used to fall off the end of the dialplan,
     // which hangs up on somebody who is still listening.
-    for (const [ext, what] of [['i', 'invalid'], ['t', 'no entry']]) {
+    //
+    // After the retries are used up they land wherever the menu says -- a
+    // receptionist, a mailbox, the directory. Hanging up is still available
+    // and is still the default, but it is now a choice somebody made rather
+    // than the only thing the product could do.
+    for (const [ext, what, prompt, dest] of [
+      ['i', 'invalid', 'invalid', ivrDest(ivr.invalid_dest)],
+      ['t', 'no entry', 'vm-goodbye', ivrDest(ivr.timeout_dest)],
+    ]) {
       L.push(
         `exten => ${ext},1,NoOp(${what})`,
-        ext === 'i' ? ' same => n,Playback(invalid)' : ' same => n,Playback(vm-goodbye)',
+        ` same => n,Playback(${prompt})`,
         ' same => n,Set(IVR_TRIES=$[${IVR_TRIES} + 1])',
         ` same => n,GotoIf($[\${IVR_TRIES} < ${retries}]?s,menu)`,
-        ' same => n,Hangup()',
+        ...(dest
+          ? destinationLines(tenant, dest, `menu ${sanitize(ivr.number)} ${what}`)
+          : [' same => n,Hangup()']),
         '',
       );
     }
   }
   return L;
+}
+
+/** The timeout/invalid destination on an IVR row, which is a JSON object or nothing. */
+function ivrDest(text) {
+  try {
+    const parsed = JSON.parse(text || 'null');
+    return parsed && typeof parsed === 'object' && parsed.dest_type ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The dialplan for "and then what?", for every kind of destination there is.
+ *
+ * An IVR option used to be able to reach an extension, a ring group or a
+ * queue, because those are the three things that are a number in the tenant
+ * context and a Goto was the whole implementation. A mailbox, the company
+ * directory, another menu and an outside number all needed something else, so
+ * none of them could be chosen -- "press 2 to leave a message" was not a thing
+ * the product could express.
+ *
+ * `where` names the option in the warning a broken destination generates, so
+ * whoever reads the console knows which digit on which menu is dead rather
+ * than that something, somewhere, points at nothing.
+ */
+function destinationLines(tenant, dest, where) {
+  const type = dest?.dest_type;
+  const bad = (why) => [
+    ` same => n,NoOp(WARNING ${where} ${why})`,
+    // A caller who reaches this hears an answer rather than silence and a
+    // dropped call. The option is broken either way; being told is better.
+    ' same => n,Playback(ss-noservice)',
+    ' same => n,Hangup()',
+  ];
+
+  if (type === 'hangup') {
+    return [' same => n,Playback(vm-goodbye)', ' same => n,Hangup()'];
+  }
+
+  if (type === 'directory') {
+    return [` same => n,Goto(tenant-${tenant.id},directory,1)`];
+  }
+
+  if (type === 'external') {
+    const digits = externalDigits(dest.dest_value);
+    // Never interpolated raw. This is the one destination that leaves the
+    // platform, and the value reaches a generated config file.
+    if (!digits) return bad('has an outside number that is not dialable');
+
+    // The number the account presents, set before the call leaves.
+    //
+    // The normal outbound path picks this up from cid-<tenant>, which is keyed
+    // by the extension placing the call -- and a menu transfer has no
+    // extension. Without this the leg out keeps the caller ID of the person
+    // who rang in, so the account would be presenting a stranger's number:
+    // spoofing, in the sense carriers now check for, and the leg is dropped or
+    // marked untrusted rather than delivered.
+    const presented = presentedBy(null, tenant);
+    return [
+      ` same => n,NoOp(Transferring to outside number ${digits})`,
+      ...(presented.e164
+        ? [` same => n,Set(CALLERID(num)=${presented.e164})`]
+        : [
+            ` same => n,NoOp(WARNING ${where} dials out and this account presents no number of its own)`,
+          ]),
+      // Through the account's own outbound context, so the call goes out on
+      // their trunk, is rated against the wholesale deck and counts against
+      // their channel cap. Dialling the trunk from here would be a call
+      // nothing bills and nothing counts.
+      ` same => n,Goto(outbound-tenant-${tenant.id},${digits},1)`,
+    ];
+  }
+
+  if (type === 'voicemail') {
+    const box = db
+      .prepare(`SELECT * FROM voicemail_boxes WHERE id = ? AND tenant_id = ? AND status = 'active'`)
+      .get(Number(dest.dest_id), tenant.id);
+    if (!box) return bad('points at a mailbox that is not on this account');
+    return [
+      ' same => n,Answer()',
+      // `u` is the unavailable greeting -- what the mailbox owner recorded for
+      // exactly this, somebody who rang and did not reach them.
+      ` same => n,VoiceMail(${box.mailbox}@tenant-${tenant.id},u)`,
+      ' same => n,Hangup()',
+    ];
+  }
+
+  const number = destinationNumber(tenant.id, type, dest?.dest_id);
+  if (!number) return bad(`points at a ${sanitize(type || 'destination')} that is not on this account`);
+  return [` same => n,Goto(tenant-${tenant.id},${number},1)`];
 }
 
 function safeJson(text) {
