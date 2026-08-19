@@ -288,11 +288,19 @@ calls `VoiceMail()` with `b`, so it would be a recording no caller could reach.
 Everything is converted to **16-bit mono PCM at 8000 Hz** on the way in, which
 is the only thing `format_wav` reads. Hand Asterisk the 44.1 kHz stereo file a
 laptop produces and it does not complain — it plays at the wrong speed, or
-plays nothing. A PCM WAV of any rate, depth or channel count is converted in
-process; an MP3 or M4A is a real decode and goes to `ffmpeg`, which the portal
-checks for and names in the error when it is missing. The portal's own recorder
-produces a conforming WAV in the browser, so recording in the page never needs
-ffmpeg.
+plays nothing.
+
+**Conversion happens in the browser**, using the decoders it already ships for
+every format it can play: WAV, MP3, M4A, MP4, AAC, OGG, FLAC. So an MP3
+greeting works on a switch with nothing installed on it, and the file that
+reaches the server is the same one the portal's recorder produces. Stereo is
+mixed down rather than taking channel 0 — a recording with the voice panned
+would otherwise arrive quiet or silent.
+
+The server keeps two fallbacks for what does not come through the page. A PCM
+WAV of any rate, depth or channel count is converted in process; anything else
+goes to `ffmpeg` if it is installed. `ffmpeg` is therefore optional and only
+matters to an API client posting a compressed file directly.
 
 Clearing a greeting deletes the file as well as the column. app_voicemail reads
 the directory, so a cleared column with `temp.wav` still on disk means the

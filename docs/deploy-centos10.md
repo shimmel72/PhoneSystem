@@ -427,10 +427,11 @@ In `menuselect`, make sure these are on — each backs a portal feature:
 | `res_config_odbc` | only if you go realtime (§7) |
 | `func_odbc` | inbound DID → tenant lookup |
 
-`ffmpeg` is optional, and only for one thing: uploading an **MP3 or M4A**
-greeting. Recording a greeting in the portal produces a conforming WAV in the
-browser, and an uploaded WAV is converted in process — both work with nothing
-installed. `dnf install ffmpeg-free` if you want the other formats accepted.
+`ffmpeg` is optional and most deployments do not need it. The portal converts
+greetings in the browser — recording, and uploading a WAV, MP3, M4A or MP4 —
+and the server converts a plain WAV in process. It only matters for an API
+client posting a compressed file directly to `/api/voicemail/boxes/:id/
+greetings/:kind`. `dnf install ffmpeg-free` if you want that accepted.
 
 ### The AMI account
 

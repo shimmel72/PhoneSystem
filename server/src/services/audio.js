@@ -222,10 +222,16 @@ export function toAsteriskWav(buffer, filename = '') {
 
   const ext = (path.extname(filename) || '').toLowerCase();
   if (!hasFfmpeg()) {
+    // Reached only when the browser could not decode it either -- the portal
+    // converts an upload before sending, using the decoders the browser
+    // already ships, so an MP3 or M4A picked in the page never gets here.
+    // What does get here is a format nothing on either side can open, or an
+    // API client posting the file directly.
     throw new AudioError(
-      `A ${ext ? ext.replace('.', '').toUpperCase() : 'compressed'} recording has to be converted before ` +
-        'Asterisk can play it, and ffmpeg is not installed on this server. Either upload a WAV, or ask ' +
-        'your administrator to install ffmpeg (dnf install ffmpeg-free).',
+      `This server cannot read a ${ext ? ext.replace('.', '').toUpperCase() : 'compressed'} recording: ` +
+        'ffmpeg is not installed, and it is not a format that can be converted without one. Upload a ' +
+        'WAV, MP3 or M4A through the portal, which converts it in the browser -- or ask your ' +
+        'administrator to install ffmpeg (dnf install ffmpeg-free).',
     );
   }
   try {
