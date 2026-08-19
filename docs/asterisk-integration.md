@@ -257,6 +257,20 @@ its extension, ring group, queue or IVR.
 - The **email field in `voicemail.conf` is deliberately empty.** The portal
   sends the notification itself, from its own mailer, with a delivery status
   and a retry. Filling in both is how a customer gets two emails per message.
+  app_voicemail's own notification is fire-and-forget — handed to a local MTA
+  and forgotten — so "did they get told" would have no answer anywhere.
+- The portal walks the spool every `VOICEMAIL_SWEEP_SECONDS` (default 60) and
+  emails what it finds. That sweep is the only thing that notices a message
+  has arrived at all; before it existed, the spool was read only when somebody
+  pressed *Sync* on the voicemail page.
+- A message older than `VOICEMAIL_NOTIFY_WITHIN_HOURS` (default 24) when it is
+  first seen is indexed, listed and playable, and **nobody is emailed**. The
+  portal can meet a spool with a year of history in it, and treating "new to
+  us" as "new" would mail all of it at once.
+- `delete_after_email` is applied by the portal, not by `delete=yes` in
+  `voicemail.conf` — app_voicemail's flag fires when *it* sends the
+  notification, which it is not doing. Only after a real send; the `file` mail
+  driver writing to a directory is not grounds for destroying the only copy.
 - `VOICEMAIL_DIR` must be the directory Asterisk writes into —
   `<astspooldir>/voicemail`. If it is not, voicemail works perfectly on the
   handset and the portal's inbox is empty forever. `asterisk-doctor` compares

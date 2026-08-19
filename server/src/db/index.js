@@ -295,6 +295,22 @@ const ADDED_COLUMNS = [
   // "follow the account" would start deleting audio somebody had explicitly
   // asked to keep, once, quietly, on upgrade.
   ['tenants', 'voicemail_retention_days', 'INTEGER NOT NULL DEFAULT 90'],
+  // Whether the person the message was left for was actually told about it.
+  //
+  // A separate axis from `status`, for the same reason a fax has one: a
+  // message can arrive perfectly and still never reach the person waiting for
+  // it, and those are different failures with different fixes. One is a
+  // switch problem, the other is a mail problem, and a single column would
+  // have made the second look like the first.
+  //
+  // '' means there is nobody to tell -- the mailbox has no address. Anything
+  // else is pending | sent | filed | failed | skipped.
+  ['voicemail_messages', 'delivered_to', "TEXT NOT NULL DEFAULT ''"],
+  ['voicemail_messages', 'delivery_status', "TEXT NOT NULL DEFAULT ''"],
+  ['voicemail_messages', 'delivery_error', "TEXT NOT NULL DEFAULT ''"],
+  ['voicemail_messages', 'delivery_attempts', 'INTEGER NOT NULL DEFAULT 0'],
+  ['voicemail_messages', 'delivery_next_attempt_at', 'TEXT'],
+  ['voicemail_messages', 'delivered_at', 'TEXT'],
 ];
 
 /**

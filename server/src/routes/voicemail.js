@@ -13,6 +13,7 @@ import {
   resolveFile, mimeFor, sweepExpired, syncBoxes,
 } from '../services/voicemail.js';
 import { scanSpool } from '../services/voicemail-store.js';
+import { deliverMessage, redeliver, sweepDeliveries } from '../services/voicemail-delivery.js';
 
 export const router = Router();
 
@@ -374,6 +375,42 @@ router.post(
   }),
 );
 
+/**
+ * Emails a message on again.
+ *
+ * The case this exists for is the one that always happens: mail was not
+ * configured, or was configured wrongly, while a day of messages came in.
+ * They are all sitting there marked not emailed, and after the fix somebody
+ * needs a way to send them without re-recording anything.
+ *
+ * Sends immediately rather than waiting for the sweep, because whoever
+ * pressed it is watching to see whether the fix worked.
+ */
+router.post(
+  '/:id/redeliver',
+  wrap(async (req, res) => {
+    const { message, box } = loadMessage(req);
+    // Same test as playing it: mailing somebody a recording is a stronger act
+    // than listening to it, never a weaker one.
+    const denial = playbackDenial(req, box, message, recordingSettingsFor(message.tenant_id));
+    if (denial) throw new HttpError(403, denial);
+    if (!req.scope.isCustomer) {
+      throw new HttpError(403, 'Only the account can email its own voicemail on');
+    }
+
+    redeliver(message.id);
+    const after = await deliverMessage(message.id);
+    audit(req, {
+      action: 'voicemail.redelivered',
+      entity: 'voicemail_message',
+      entityId: message.id,
+      tenantId: message.tenant_id,
+      detail: { to: after.delivered_to, result: after.delivery_status },
+    });
+    res.json({ data: after });
+  }),
+);
+
 router.delete(
   '/:id',
   wrap(async (req, res) => {
@@ -425,14 +462,19 @@ router.post(
     const boxes = syncBoxes(tenant.id);
     const spool = scanSpool(tenant.id);
     const swept = sweepExpired();
+    // Anything the scan just found and has somebody to tell. Waiting for the
+    // timer would make pressing this look like it had done half a job -- the
+    // message appears in the list and the email arrives a minute later, which
+    // is exactly long enough for somebody to conclude email is broken.
+    const mail = await sweepDeliveries();
     audit(req, {
       action: 'voicemail.sync',
       entity: 'tenant',
       entityId: tenant.id,
       tenantId: tenant.id,
-      detail: { ...boxes, ...spool, ...swept },
+      detail: { ...boxes, ...spool, ...swept, emailed: mail.sent },
     });
-    res.json({ data: { ...boxes, ...spool, ...swept } });
+    res.json({ data: { ...boxes, ...spool, ...swept, mail } });
   }),
 );
 

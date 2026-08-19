@@ -64,6 +64,7 @@ export function ingest({
   receivedAt = new Date().toISOString(),
   relativePath,
   retentionDays,
+  notify = true,
 }) {
   const full = resolveFile(relativePath);
   if (!full) throw new Error(`Refusing to index a message outside the voicemail root: ${relativePath}`);
@@ -72,14 +73,21 @@ export function ingest({
   db.prepare(
     `INSERT INTO voicemail_messages
        (tenant_id, box_id, msg_id, folder, caller_id_num, caller_id_name, called_number,
-        duration, path, format, bytes, sha256, status, received_at, expires_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        duration, path, format, bytes, sha256, status, received_at, expires_at,
+        delivered_to, delivery_status)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(tenant_id, path) DO UPDATE SET
        folder   = excluded.folder,
        duration = excluded.duration,
        bytes    = excluded.bytes,
        sha256   = excluded.sha256,
        status   = excluded.status`,
+    // Deliberately no delivery columns in the DO UPDATE. The spool is walked
+    // repeatedly -- every sweep, and again after a restart -- and carrying
+    // the insert values across on conflict would set an already-delivered
+    // message back to pending. The customer would get the same voicemail
+    // emailed to them once a minute, forever, and the retry policy would look
+    // like it was working.
   ).run(
     Number(tenantId),
     Number(box.id),
@@ -96,6 +104,11 @@ export function ingest({
     stat ? 'stored' : 'missing',
     receivedAt,
     expiryFor(receivedAt, retentionDays),
+    // Who to tell, resolved now rather than at send time: a mailbox whose
+    // address is changed later should not silently redirect the messages
+    // already sitting in it.
+    box.email ?? '',
+    box.email && notify ? 'pending' : '',
   );
 
   return db
@@ -110,9 +123,31 @@ export function ingest({
  * disappears from the spool, and an inbox in the portal that still lists it
  * is worse than one that admits it is gone.
  */
+/**
+ * How recent a message has to be for finding it to count as it arriving.
+ *
+ * The spool is the source of truth and the portal may meet it at any point:
+ * pointed at a switch that has been taking messages for a year, restarted
+ * after a week down, or upgraded to a version that emails. Every message in
+ * that spool is new to the database, and treating "new to us" as "new" would
+ * email a year of somebody's voicemail to them in one pass -- with the retry
+ * policy dutifully making sure it arrived.
+ *
+ * So a message older than this is indexed, listed and playable, and nobody is
+ * told about it. Generous by default, because the cost of being wrong in this
+ * direction is one late notification and in the other is a mailbox flood.
+ */
+export const notifyWithinHours = () =>
+  Math.max(0, Number(process.env.VOICEMAIL_NOTIFY_WITHIN_HOURS || 24));
+
+/** Whether finding a message with this timestamp counts as it arriving. */
+export const isFresh = (receivedAt, now = Date.now()) =>
+  new Date(receivedAt).getTime() >= now - notifyWithinHours() * 3600_000;
+
 export function scanSpool(tenantId = null) {
   const root = storageRoot();
   if (!fs.existsSync(root)) return { found: 0, indexed: 0, missing: 0 };
+  const now = Date.now();
 
   const boxes = db
     .prepare(`SELECT * FROM voicemail_boxes ${tenantId ? 'WHERE tenant_id = ?' : ''}`)
@@ -134,6 +169,7 @@ export function scanSpool(tenantId = null) {
         const already = db
           .prepare('SELECT id FROM voicemail_messages WHERE tenant_id=? AND path=?')
           .get(box.tenant_id, relative);
+        const receivedAt = info.origtime ?? new Date().toISOString();
         ingest({
           tenantId: box.tenant_id,
           box,
@@ -142,8 +178,12 @@ export function scanSpool(tenantId = null) {
           callerName: info.name ?? '',
           callerNumber: info.number ?? '',
           duration: info.duration ?? 0,
-          receivedAt: info.origtime ?? new Date().toISOString(),
+          receivedAt,
           relativePath: relative,
+          // Only a message that is actually new. Anything already in the Old
+          // folder has been listened to on a handset, so a notification for it
+          // is late by definition.
+          notify: folder === 'INBOX' && isFresh(receivedAt, now),
         });
         if (!already) indexed++;
       }
@@ -203,5 +243,10 @@ export function leaveSimulated({
   return ingest({
     tenantId, box, msgId, callerName, callerNumber, calledNumber, duration, receivedAt: at,
     relativePath: relative,
+    // The same rule the spool walk uses. The demo seed spreads messages across
+    // the last few weeks, and without this, seeding a deployment that has real
+    // mail configured emails two dozen invented voicemails to whoever the
+    // mailboxes point at.
+    notify: isFresh(at),
   });
 }

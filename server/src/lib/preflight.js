@@ -148,8 +148,9 @@ export function preflight(env = process.env) {
 
   if (!mailer().configured) {
     incomplete.push(
-      'No mail transport is configured. Received faxes will not be emailed on, quotes cannot be sent ' +
-        'from the portal, and expiring quotes will not remind anybody.',
+      'No mail transport is configured. Voicemail will not be emailed to the people it is left for, ' +
+        'received faxes will not be emailed on, quotes cannot be sent from the portal, and expiring ' +
+        'quotes will not remind anybody.',
     );
   }
 

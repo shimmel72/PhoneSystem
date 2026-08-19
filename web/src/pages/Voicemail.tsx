@@ -9,7 +9,7 @@ import { dateTime, duration, number, phone, relative } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, Field, Input, LoadingBlock,
-  Modal, PageHeader, Select, Toggle,
+  Modal, PageHeader, Select, Toggle, useToast,
 } from '../components/ui';
 
 type Message = {
@@ -34,6 +34,12 @@ type Message = {
   is_mine: boolean;
   playable: boolean;
   denial_reason: string | null;
+  // Whether the person it was left for was actually told. A separate axis
+  // from `status`: a message can be recorded perfectly and never reach them.
+  delivered_to: string;
+  delivery_status: '' | 'pending' | 'sent' | 'filed' | 'skipped' | 'failed';
+  delivery_error: string;
+  delivery_attempts: number;
 };
 
 type Box = {
@@ -80,8 +86,9 @@ export function Voicemail() {
   const query = { ...params, ...filters };
 
   const paging = usePaging('voicemail', query);
+  const key = ['voicemail', query, paging.offset, paging.limit];
   const { data: listed, isLoading } = useQuery({
-    queryKey: ['voicemail', query, paging.offset, paging.limit],
+    queryKey: key,
     queryFn: () => apiPage<Message>(`/voicemail${qs({ ...query, limit: paging.limit, offset: paging.offset })}`),
     enabled: ready,
   });
@@ -171,19 +178,30 @@ export function Voicemail() {
         ),
     },
     {
+      key: 'email',
+      header: 'Emailed',
+      render: (m) => <DeliveryNote m={m} />,
+    },
+    {
       key: 'act',
       header: '',
       align: 'right',
-      render: (m) =>
-        m.playable ? (
-          <Button size="sm" onClick={() => setPlaying(m)}>
-            Play
-          </Button>
-        ) : (
-          <span className="text-xs text-slate-400" title={m.denial_reason ?? ''}>
-            no access
-          </span>
-        ),
+      render: (m) => (
+        <div className="flex justify-end gap-1">
+          {m.playable && NEEDS_RESEND.has(m.delivery_status) && m.status === 'stored' && (
+            <Redeliver id={m.id} invalidate={key} />
+          )}
+          {m.playable ? (
+            <Button size="sm" onClick={() => setPlaying(m)}>
+              Play
+            </Button>
+          ) : (
+            <span className="text-xs text-slate-400" title={m.denial_reason ?? ''}>
+              no access
+            </span>
+          )}
+        </div>
+      ),
     },
   ];
 
@@ -589,5 +607,67 @@ function BoxModal({ box, onClose }: { box: Box; onClose: () => void }) {
         </div>
       </div>
     </Modal>
+  );
+}
+
+/**
+ * Whether the person it was left for was actually told.
+ *
+ * Deliberately its own column rather than a badge folded into the state one.
+ * A message can be recorded perfectly and never reach anybody, and the two
+ * failures have different fixes -- one is the switch, the other is the mail
+ * server -- so showing them in one place is how the second gets mistaken for
+ * the first.
+ *
+ * Empty for a mailbox with no address, which is not a failure. Nothing is
+ * owed to somebody who did not ask to be emailed.
+ */
+function DeliveryNote({ m }: { m: Message }) {
+  const note: Record<string, { text: string; className: string }> = {
+    sent: { text: `to ${m.delivered_to}`, className: 'text-slate-500 dark:text-neutral-400' },
+    filed: { text: 'written to the outbox', className: 'text-slate-500 dark:text-neutral-400' },
+    pending: {
+      text: m.delivery_attempts ? `sending — retry ${m.delivery_attempts}` : 'sending…',
+      className: 'text-slate-500 dark:text-neutral-400',
+    },
+    skipped: { text: 'no mail server', className: 'text-amber-600 dark:text-amber-400' },
+    failed: { text: 'not emailed', className: 'text-red-600 dark:text-red-400' },
+  };
+  const shown = note[m.delivery_status];
+  if (!shown) return <span className="text-xs text-slate-400">—</span>;
+
+  return (
+    <p className={`max-w-[16rem] text-xs ${shown.className}`} title={m.delivery_error || undefined}>
+      {shown.text}
+      {/* The reason, where there is one. Somebody has to be able to tell a bad
+          address from a mail server that happened to be down. */}
+      {m.delivery_status === 'failed' && m.delivery_error ? `: ${m.delivery_error}` : ''}
+    </p>
+  );
+}
+
+/** The states worth offering a resend for: nothing went, and something could. */
+const NEEDS_RESEND = new Set(['skipped', 'failed']);
+
+function Redeliver({ id, invalidate }: { id: number; invalidate: any[] }) {
+  const toast = useToast();
+  const again = useAction({
+    request: () => post(`/voicemail/${id}/redeliver`),
+    invalidate: [invalidate],
+    // The request succeeding is not the mail going out. A resend against a
+    // server that is still refusing returns 200 with a failure on the row,
+    // and toasting that green is exactly the lie this column exists to avoid.
+    onDone: (d: any) => {
+      const went = d.delivery_status === 'sent' || d.delivery_status === 'filed';
+      toast(
+        went ? `Emailed to ${d.delivered_to}` : d.delivery_error || 'Still could not email it',
+        went ? 'good' : 'critical',
+      );
+    },
+  });
+  return (
+    <Button size="sm" variant="ghost" disabled={again.isPending} onClick={() => again.mutate(undefined)}>
+      {again.isPending ? 'Emailing…' : 'Email again'}
+    </Button>
   );
 }
