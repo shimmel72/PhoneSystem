@@ -272,3 +272,138 @@ describe('emailing a voicemail on', () => {
     assert.equal(delivery.callerLabel({}), 'an unknown caller');
   });
 });
+
+describe('passing a message on, and filing it', () => {
+  let dir2;
+  let db2;
+  let store2;
+
+  before(async () => {
+    dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'vmmove-'));
+    process.env.VOICEMAIL_DIR = path.join(dir2, 'spool');
+    db2 = db;
+    store2 = store;
+  });
+
+  after(() => fs.rmSync(dir2, { recursive: true, force: true }));
+
+  const inSpool = (...p) => path.join(process.env.VOICEMAIL_DIR, ...p);
+
+  test('saving a message moves the file, not just the row', () => {
+    // The spool is what the handset reads. A save that left the file in INBOX
+    // would show as saved in the portal and still new on the phone -- the two
+    // disagreeing in the direction nobody checks.
+    const msg = leave(boxOf('1001'));
+    const after = store2.moveToFolder(msg, 'Old');
+    assert.equal(after.folder, 'Old');
+    assert.match(after.path, /\/Old\//);
+    assert.ok(fs.existsSync(inSpool(after.path)), 'the audio did not move');
+    assert.ok(!fs.existsSync(inSpool(msg.path)), 'the audio is still in INBOX');
+    // The caller details go with it, or app_voicemail cannot read the message
+    // back.
+    assert.ok(fs.existsSync(inSpool(after.path).replace(/\.wav$/, '.txt')));
+  });
+
+  test('a move renumbers rather than overwriting what is already there', () => {
+    // app_voicemail numbers per folder, so INBOX and Old each have their own
+    // msg0000. Moving across without renumbering silently replaces whatever
+    // sat at that number -- one message destroying another, with the row for
+    // the lost one still on screen pointing at the survivor's audio.
+    db2.prepare('DELETE FROM voicemail_messages').run();
+    fs.rmSync(process.env.VOICEMAIL_DIR, { recursive: true, force: true });
+
+    const first = leave(boxOf('1001'));
+    const kept = store2.moveToFolder(first, 'Old');
+    const second = leave(boxOf('1001'));
+    assert.equal(second.msg_id, first.msg_id, 'the two should collide on number');
+
+    const moved = store2.moveToFolder(second, 'Old');
+    assert.notEqual(moved.path, kept.path);
+    assert.ok(fs.existsSync(inSpool(kept.path)), 'the earlier saved message was overwritten');
+    assert.ok(fs.existsSync(inSpool(moved.path)));
+  });
+
+  test('forwarding copies, so the message stays in your own inbox', () => {
+    // A move is not what anybody means by forward, and it is only noticed
+    // when they go looking for the message again.
+    const mine = leave(boxOf('1001'));
+    const copy = store2.copyToMailbox(mine, boxOf('1002'), { forwardedBy: 'Dana' });
+    assert.equal(copy.box_id, boxOf('1002').id);
+    assert.equal(copy.forwarded_by, 'Dana');
+    assert.ok(fs.existsSync(inSpool(mine.path)), 'forwarding removed it from the sender');
+    assert.ok(fs.existsSync(inSpool(copy.path)));
+    // The caller travels, because who originally rang is the useful fact.
+    assert.equal(copy.caller_id_num, mine.caller_id_num);
+  });
+
+  test('a forwarded copy is dated now, not when the original arrived', () => {
+    // It is new to this person. Dated to the original it files below messages
+    // they have already dealt with, and falls past the notify window unheard.
+    const old = new Date(Date.now() - 6 * 86_400_000).toISOString();
+    const mine = leave(boxOf('1001'), { receivedAt: old });
+    // Forwarded to a mailbox that *has* an address, so "was the recipient
+    // told" is a question with an answer.
+    const copy = store2.copyToMailbox(mine, boxOf('1003'));
+    assert.ok(new Date(copy.received_at).getTime() > Date.now() - 60_000);
+    assert.equal(copy.delivery_status, 'pending', 'the recipient was not told about it');
+  });
+
+  test('a folder that is not one of app_voicemail\'s is refused', () => {
+    const msg = leave(boxOf('1001'));
+    assert.throws(() => store2.moveToFolder(msg, '../../etc'), /Not a voicemail folder/);
+  });
+});
+
+describe('who forwarded a message survives the spool sweep', () => {
+  test('the sweep does not wipe the attribution, and can be beaten to the insert', () => {
+    // Forwarding writes the file and then indexes it; the sweep walks the same
+    // directory every minute knowing nothing about who forwarded what.
+    // Whichever gets there first wins the INSERT, so both orders have to work.
+    fs.rmSync(process.env.VOICEMAIL_DIR, { recursive: true, force: true });
+    db.prepare('DELETE FROM voicemail_messages').run();
+
+    const mine = leave(boxOf('1001'));
+    const copy = store.copyToMailbox(mine, boxOf('1003'), { forwardedBy: 'Dana Whitfield' });
+    assert.equal(copy.forwarded_by, 'Dana Whitfield');
+
+    // The sweep runs afterwards and must not clear it.
+    store.scanSpool();
+    assert.equal(
+      db.prepare('SELECT forwarded_by FROM voicemail_messages WHERE id=?').get(copy.id).forwarded_by,
+      'Dana Whitfield',
+      'the sweep wiped the name off a forwarded message',
+    );
+  });
+});
+
+describe('a spool file the sweep cannot read', () => {
+  test('one unreadable timestamp does not stop every other message being indexed', () => {
+    // parseMessageInfo ran `new Date(NaN).toISOString()`, which throws, inside
+    // the walk over every mailbox on the switch. One .txt with an origtime an
+    // older Asterisk wrote differently, or a backup copied half way, and no
+    // message on the platform gets indexed -- the inbox simply stops updating.
+    fs.rmSync(process.env.VOICEMAIL_DIR, { recursive: true, force: true });
+    db.prepare('DELETE FROM voicemail_messages').run();
+
+    const good = leave(boxOf('1001'));
+    const dir = path.dirname(path.join(process.env.VOICEMAIL_DIR, good.path));
+    fs.writeFileSync(
+      path.join(dir, 'msg0009.txt'),
+      '[message]\norigmailbox=1001\ncallerid="X" <1>\norigtime=not-a-number\nduration=3\n',
+    );
+    fs.copyFileSync(path.join(process.env.VOICEMAIL_DIR, good.path), path.join(dir, 'msg0009.wav'));
+
+    assert.doesNotThrow(() => store.scanSpool());
+    assert.equal(
+      db.prepare('SELECT count(*) AS n FROM voicemail_messages').get().n,
+      2,
+      'the bad file stopped the good one being indexed',
+    );
+  });
+
+  test('a message with no readable time is dated now rather than dropped', () => {
+    assert.equal(store.parseMessageInfo('origtime=not-a-number').origtime, null);
+    assert.equal(store.parseMessageInfo('origtime=').origtime, null);
+    assert.match(store.parseMessageInfo('origtime=1755600000').origtime, /^2025-/);
+  });
+});

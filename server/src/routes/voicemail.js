@@ -17,8 +17,10 @@ import {
 import { AudioError, hasFfmpeg, secondsOf, toAsteriskWav } from '../services/audio.js';
 import { assertTranscriptionConfigured, transcriptionAvailable } from '../services/transcription.js';
 import { retranscribe, transcribeMessage } from '../services/voicemail-transcribe.js';
-import { scanSpool } from '../services/voicemail-store.js';
-import { deliverMessage, redeliver, sweepDeliveries } from '../services/voicemail-delivery.js';
+import { FOLDERS, copyToMailbox, moveToFolder, scanSpool } from '../services/voicemail-store.js';
+import {
+  attachmentName as downloadName, deliverMessage, forwardByEmail, redeliver, sweepDeliveries,
+} from '../services/voicemail-delivery.js';
 
 export const router = Router();
 
@@ -480,6 +482,28 @@ audioRouter.get(
     res.setHeader('accept-ranges', 'bytes');
     res.setHeader('content-type', mimeFor(message.format));
     res.setHeader('cache-control', 'private, no-store');
+    // Same route, same token, same permission check -- a download is a
+    // playback somebody keeps, and giving it a route of its own would be a
+    // second place for that check to be got wrong.
+    if (req.query.download) {
+      res.setHeader('content-disposition', `attachment; filename="${downloadName(message)}"`);
+      audit(
+        // This router is mounted outside the session check -- the token is
+        // the credential -- so req.user is unset and audit() would record the
+        // download as anonymous. `listener` is the person the token names and
+        // whose access was just re-checked above, which is exactly who the
+        // log wants. "Who has heard this" is the question that gets asked of
+        // a voicemail, and an unattributed answer is no answer.
+        { ...req, user: listener },
+        {
+          action: 'voicemail.downloaded',
+          entity: 'voicemail_message',
+          entityId: message.id,
+          tenantId: message.tenant_id,
+          detail: { mailbox: box?.mailbox, from: message.caller_id_num },
+        },
+      );
+    }
 
     if (range) {
       res.status(206);
@@ -629,6 +653,113 @@ router.post(
       detail: { mailbox: box.mailbox, result: after.transcript_status, provider: after.transcript_provider },
     });
     res.json({ data: after });
+  }),
+);
+
+/**
+ * Save, restore, or flag a message urgent.
+ *
+ * These are folder moves, and the file moves with them. The spool is what the
+ * handset reads, so saving a message in the portal that left the file in
+ * INBOX would show it as saved here and still new on the phone -- the two
+ * disagreeing in the direction nobody checks.
+ */
+router.post(
+  '/:id/folder/:folder',
+  wrap(async (req, res) => {
+    const { message, box } = loadMessage(req);
+    const denial = playbackDenial(req, box, message, recordingSettingsFor(message.tenant_id));
+    if (denial) throw new HttpError(403, denial);
+    if (!Object.hasOwn(FOLDERS, req.params.folder)) {
+      throw new HttpError(404, 'A message can be in INBOX, Old or Urgent');
+    }
+    if (message.status !== 'stored') {
+      throw new HttpError(422, 'The recording is no longer stored, so there is nothing to move');
+    }
+
+    const after = moveToFolder(message, req.params.folder);
+    // Saving a message is having dealt with it, so the lamp goes out. Not the
+    // other way round: putting one back in the inbox is somebody meaning to
+    // come back to it, which is exactly what unheard means.
+    if (req.params.folder === 'Old' && !after.listened_at) {
+      db.prepare('UPDATE voicemail_messages SET listened_at = datetime(\'now\'), listened_by = ? WHERE id = ?')
+        .run(req.user.id, after.id);
+    }
+    res.json({ data: db.prepare('SELECT * FROM voicemail_messages WHERE id = ?').get(after.id) });
+  }),
+);
+
+const forwardSchema = z
+  .object({
+    box_id: z.coerce.number().optional(),
+    email: z.string().email().optional(),
+  })
+  .refine((v) => v.box_id || v.email, 'Say where to forward it');
+
+/**
+ * Passes a message on: to a colleague's mailbox, or out to an address.
+ *
+ * A copy either way. Forwarding a voicemail must not take it out of your own
+ * inbox -- that is a move, it is not what anybody means by forward, and it is
+ * only noticed when they go looking for the message again.
+ *
+ * Both halves are audited by name. A voicemail is somebody speaking in
+ * confidence to one person, and passing it to a second is a disclosure --
+ * more so to an address outside the system, which nothing here can recall.
+ */
+router.post(
+  '/:id/forward',
+  wrap(async (req, res) => {
+    const { message, box } = loadMessage(req);
+    const denial = playbackDenial(req, box, message, recordingSettingsFor(message.tenant_id));
+    if (denial) throw new HttpError(403, denial);
+    if (!req.scope.isCustomer) {
+      throw new HttpError(403, 'Only the account can pass its own voicemail on');
+    }
+    if (message.status !== 'stored') {
+      throw new HttpError(422, 'The recording is no longer stored, so there is nothing to forward');
+    }
+    const body = parse(forwardSchema, req.body);
+
+    const out = {};
+    if (body.box_id) {
+      const target = boxFor(body.box_id);
+      // Scoped, and checked here rather than trusted from the body: a mailbox
+      // id from another account would otherwise put a customer's private
+      // message into a stranger's inbox.
+      if (!target || target.tenant_id !== message.tenant_id) {
+        throw new HttpError(404, 'No such mailbox on this account');
+      }
+      if (target.id === box.id) throw new HttpError(422, 'That message is already in this mailbox');
+      const copy = copyToMailbox(message, target, { forwardedBy: req.user.name || req.user.email });
+      out.mailbox = target.mailbox;
+      out.message_id = copy?.id ?? null;
+      audit(req, {
+        action: 'voicemail.forwarded',
+        entity: 'voicemail_message',
+        entityId: message.id,
+        tenantId: message.tenant_id,
+        detail: { from: box.mailbox, to: target.mailbox, caller: message.caller_id_num },
+      });
+    }
+
+    if (body.email) {
+      const sent = await forwardByEmail(message.id, box, body.email, req.user);
+      out.email = body.email;
+      out.delivered = sent.ok;
+      out.error = sent.error;
+      audit(req, {
+        action: 'voicemail.emailed',
+        entity: 'voicemail_message',
+        entityId: message.id,
+        tenantId: message.tenant_id,
+        // The address is the point of the record: this is a recording leaving
+        // the system to somewhere nothing here controls.
+        detail: { mailbox: box.mailbox, to: body.email, delivered: sent.ok },
+      });
+    }
+
+    res.json({ data: out });
   }),
 );
 

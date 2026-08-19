@@ -359,6 +359,13 @@ const ADDED_COLUMNS = [
   // every other destination on the platform is named.
   ['tenants', 'operator_type', "TEXT NOT NULL DEFAULT ''"],
   ['tenants', 'operator_id', 'INTEGER'],
+  // Who passed this message on, when it did not come from the caller direct.
+  //
+  // Worth storing rather than inferring: the caller id on a forwarded message
+  // is the person who originally rang, which is the useful fact and also the
+  // one that makes a forward indistinguishable from a call you missed. The
+  // recipient is owed both halves.
+  ['voicemail_messages', 'forwarded_by', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**

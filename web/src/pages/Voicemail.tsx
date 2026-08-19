@@ -32,6 +32,10 @@ type Message = {
   received_at: string;
   listened_at: string | null;
   unheard: boolean;
+  /** INBOX | Old | Urgent — the folder in the spool, which the handset reads too. */
+  folder: string;
+  /** Who passed it on, when it did not come from the caller direct. */
+  forwarded_by: string;
   is_mine: boolean;
   playable: boolean;
   denial_reason: string | null;
@@ -426,6 +430,7 @@ function PlayerModal({ message, onClose }: { message: Message; onClose: () => vo
   const { isCustomer } = useAuth();
   const [src, setSrc] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const [forwarding, setForwarding] = useState(false);
   const audioRef = useRef<HTMLAudioElement>(null);
 
   useEffect(() => {
@@ -456,6 +461,17 @@ function PlayerModal({ message, onClose }: { message: Message; onClose: () => vo
     onDone: onClose,
   });
 
+  const file = useAction({
+    request: (folder: string) => post(`/voicemail/${message.id}/folder/${folder}`),
+    invalidate,
+    success: (_d: any, folder: string) =>
+      folder === 'Old' ? 'Saved' : 'Back in the inbox',
+    // Closed rather than left open showing the old folder. The button would
+    // otherwise still read "Save" on a message that is now saved, because the
+    // modal holds the row as it was when it opened.
+    onDone: onClose,
+  });
+
   return (
     <Modal
       open
@@ -469,6 +485,14 @@ function PlayerModal({ message, onClose }: { message: Message; onClose: () => vo
           <Button disabled={markUnread.isPending} onClick={() => markUnread.mutate(undefined)}>
             Mark as new
           </Button>
+          {isCustomer && message.status === 'stored' && (
+            <>
+              <Button disabled={file.isPending} onClick={() => file.mutate(message.folder === 'Old' ? 'INBOX' : 'Old')}>
+                {message.folder === 'Old' ? 'Back to inbox' : 'Save'}
+              </Button>
+              <Button onClick={() => setForwarding(true)}>Forward</Button>
+            </>
+          )}
           {/* A reseller may be allowed to listen and still not to destroy:
               hearing and deleting are different permissions. */}
           {isCustomer && (
@@ -482,11 +506,25 @@ function PlayerModal({ message, onClose }: { message: Message; onClose: () => vo
       <div className="space-y-4">
         <ErrorNote error={error || markUnread.error || remove.error} />
         {src ? (
-          <audio ref={audioRef} src={src} controls autoPlay preload="metadata" className="w-full" />
+          <div className="space-y-2">
+            <audio ref={audioRef} src={src} controls autoPlay preload="metadata" className="w-full" />
+            {/* The same URL and the same token as the player. A download is a
+                playback somebody keeps, so it goes through the one route
+                whose permission check is already right. */}
+            <a
+              href={`${src}&download=1`}
+              className="text-xs text-indigo-600 hover:underline dark:text-indigo-400"
+            >
+              Download this message
+            </a>
+          </div>
         ) : (
           <LoadingBlock label="Preparing playback" />
         )}
         <Transcript message={message} invalidate={invalidate} />
+        {forwarding && (
+          <ForwardModal message={message} invalidate={invalidate} onClose={() => setForwarding(false)} />
+        )}
 
         <dl className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
           <div>
@@ -1030,5 +1068,100 @@ function Transcript({ message: opened, invalidate }: { message: Message; invalid
       )}
       <ErrorNote error={ask.error} />
     </div>
+  );
+}
+
+/**
+ * Passing a message on: to a colleague's mailbox, or out to an address.
+ *
+ * A copy either way — forwarding must not take the message out of your own
+ * inbox, which is a thing people only notice when they go looking for it
+ * again.
+ *
+ * The warning on the email half is not decoration. A voicemail is somebody
+ * speaking in confidence to one person; sending it to an address outside the
+ * system puts a copy somewhere nothing here can reach, and the audit log
+ * records it by name for that reason.
+ */
+function ForwardModal({
+  message, invalidate, onClose,
+}: { message: Message; invalidate: any[][]; onClose: () => void }) {
+  const toast = useToast();
+  const [to, setTo] = useState<{ box_id: string; email: string }>({ box_id: '', email: '' });
+
+  const { data: boxes = [] } = useQuery({
+    queryKey: ['voicemail-boxes-forward', message.tenant_id],
+    queryFn: () => api<Box[]>('/voicemail/boxes'),
+  });
+
+  const send = useAction({
+    request: () =>
+      post(`/voicemail/${message.id}/forward`, {
+        ...(to.box_id ? { box_id: Number(to.box_id) } : {}),
+        ...(to.email ? { email: to.email } : {}),
+      }),
+    invalidate,
+    onDone: (d: any) => {
+      // Two halves, and either can fail on its own. A single green toast for
+      // a request where the mailbox copy landed and the email bounced would
+      // be the wrong half of the truth.
+      const said = [
+        d.mailbox ? `Copied to mailbox ${d.mailbox}` : '',
+        d.email ? (d.delivered ? `Emailed to ${d.email}` : d.error || `Could not email ${d.email}`) : '',
+      ].filter(Boolean);
+      toast(said.join(' · '), d.email && !d.delivered ? 'critical' : 'good');
+      onClose();
+    },
+  });
+
+  const ready = to.box_id || to.email;
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Forward this message"
+      description={`From ${message.caller_id_name || phone(message.caller_id_num) || 'an unknown caller'}`}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={send.isPending || !ready} onClick={() => send.mutate(undefined)}>
+            {send.isPending ? 'Sending...' : 'Forward'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={send.error} />
+        <Field label="To a mailbox on this account" hint="They get a copy; yours stays where it is">
+          <Select value={to.box_id} onChange={(e) => setTo((t) => ({ ...t, box_id: e.target.value }))}>
+            <option value="">Nobody</option>
+            {boxes
+              .filter((b) => b.id !== message.box_id)
+              .map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.mailbox} — {b.user_name ?? b.name ?? 'shared'}
+                </option>
+              ))}
+          </Select>
+        </Field>
+
+        <Field label="Or to an email address" hint="Leave blank to send only to the mailbox above">
+          <Input
+            type="email"
+            value={to.email}
+            onChange={(e) => setTo((t) => ({ ...t, email: e.target.value }))}
+            placeholder="someone@example.com"
+          />
+        </Field>
+
+        {to.email && (
+          <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
+            The recording leaves this system. Anyone with access to that inbox can hear it, nothing here
+            can recall it, and the activity log will record that you sent it there.
+          </p>
+        )}
+      </div>
+    </Modal>
   );
 }
