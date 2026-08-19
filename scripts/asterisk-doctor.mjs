@@ -1150,6 +1150,59 @@ function isKnownWebProxy(address) {
   } else {
     ok('Outbound trunks', `all ${tenants.length} account(s) have a trunk to call out on`);
   }
+
+  // A trunk that exists is not a trunk that can authenticate.
+  //
+  // When the portal finds a connection at the carrier already named after the
+  // account it adopts it rather than making a second one -- and a carrier
+  // never returns the password of an existing connection, so the trunk row
+  // gets the username and an empty password. The account is created, the
+  // screens look complete, and every outbound INVITE is answered 403 because
+  // it was never authenticated. Inbound is unaffected, which is what makes
+  // this so confusing to look at: calls arrive perfectly and none leave.
+  const unusable = db
+    .prepare(
+      `SELECT t.id, t.name, t.provider_state, t.username, t.password,
+              CASE t.owner_type WHEN 'tenant'
+                   THEN (SELECT name FROM tenants WHERE id = t.owner_id) ELSE t.owner_type END AS owner
+         FROM trunks t
+        WHERE t.status != 'disabled' AND t.registration = 1
+          AND (t.password = '' OR t.username = '')`,
+    )
+    .all();
+
+  if (unusable.length) {
+    const adopted = unusable.filter((t) => t.provider_state === 'adopted');
+    bad('Trunk credentials',
+      `${unusable.length} trunk(s) register but have no ${unusable[0].password === '' ? 'password' : 'username'}: ` +
+        unusable.slice(0, 5).map((t) => `${t.name} (${t.owner})`).join(', ') +
+        (unusable.length > 5 ? `, and ${unusable.length - 5} more` : '') +
+        ' -- outbound calls cannot be authenticated and the carrier answers 403',
+      adopted.length
+        ? 'These connections already existed at the carrier and were adopted, so the password could ' +
+          'not be read back. Copy it from the carrier console onto the trunk under SIP trunks, then: ' +
+          'sudo systemctl start phonesystem-sync'
+        : 'Set the credential on the trunk under SIP trunks, then: sudo systemctl start phonesystem-sync');
+  }
+
+  // The carrier half that never got made at all.
+  const failed = db
+    .prepare(
+      `SELECT t.name, t.provider_state,
+              CASE t.owner_type WHEN 'tenant'
+                   THEN (SELECT name FROM tenants WHERE id = t.owner_id) ELSE t.owner_type END AS owner
+         FROM trunks t
+        WHERE t.status != 'disabled' AND t.provider_state IN ('failed', 'not_attempted')`,
+    )
+    .all();
+  if (failed.length) {
+    warn('Trunk provisioning',
+      `${failed.length} trunk(s) whose carrier connection was never created: ` +
+        failed.slice(0, 5).map((t) => `${t.name} (${t.owner}, ${t.provider_state})`).join(', '),
+      'The portal has a trunk row the carrier knows nothing about. Re-run provisioning from ' +
+        'Customers -> the account -> Provision, or create the connection by hand and put its ' +
+        'credentials on the trunk.');
+  }
 }
 
 // Voicemail, which fails in three separate places and looks the same from a
