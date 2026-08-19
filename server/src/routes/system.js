@@ -11,6 +11,7 @@ import { audit } from '../lib/audit.js';
 import { throttle } from '../middleware/throttle.js';
 import {
   asterisk, renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderOutbound,
+  renderVoicemailConf,
 } from '../services/asterisk.js';
 import { settingsFor, onDemandAllowed, relativePathFor, storageRoot } from '../services/recording.js';
 import { extensionForChannel } from '../services/recording-store.js';
@@ -307,6 +308,17 @@ router.get(
       return res.type('text/plain').send(renderFromPstn());
     }
 
+    // Every mailbox on the switch, and every PIN in clear -- app_voicemail
+    // needs the digits, so there is no version of this file that is safe for
+    // a customer to read. Switch-wide as well: voicemail.conf has no
+    // #include, so one file carries every account's contexts.
+    if (req.params.kind === 'voicemail') {
+      if (req.user.role !== 'super_admin') {
+        throw new HttpError(403, 'The mailbox file carries every account on the platform, and their PINs');
+      }
+      return res.type('text/plain').send(renderVoicemailConf());
+    }
+
     const tenant = req.scope.resolveTenant(req);
     if (req.params.kind === 'pjsip') {
       // SIP secrets live in this output, so admins only.
@@ -314,7 +326,10 @@ router.get(
       return res.type('text/plain').send(renderPjsipConf(tenant.id));
     }
     if (req.params.kind === 'dialplan') return res.type('text/plain').send(renderDialplan(tenant.id));
-    throw new HttpError(404, 'Unknown config type -- try pjsip, dialplan, features, from-pstn or outbound');
+    throw new HttpError(
+      404,
+      'Unknown config type -- try pjsip, dialplan, voicemail, features, from-pstn or outbound',
+    );
   }),
 );
 

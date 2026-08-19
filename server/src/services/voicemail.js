@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { encrypt } from '../lib/secrets.js';
+import { decrypt, encrypt } from '../lib/secrets.js';
 import { randomPin } from '../lib/slug.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -132,6 +132,55 @@ export function syncBoxes(tenantId = null) {
     if (ensureBoxForExtension(e)) created++;
   }
   return { extensions: exts.length, created };
+}
+
+/**
+ * Reads back PINs changed from a handset.
+ *
+ * app_voicemail lets somebody change their PIN from the retrieval menu, and by
+ * default writes the new one back into voicemail.conf. That file is generated,
+ * so the next sync would silently revert it -- a person sets a new PIN, it
+ * works, and a minute later their old one is back. voicemail.conf therefore
+ * sets `passwordlocation=spooldir`, which puts it in `secret.conf` beside the
+ * mailbox instead, where regeneration cannot touch it.
+ *
+ * Which leaves the other half of the problem: the portal would go on showing
+ * the PIN it last wrote, and an administrator reading it out to somebody would
+ * be reading out a PIN that no longer opens the mailbox. So the spool is the
+ * authority here and this copies from it, not to it.
+ *
+ * Called from the sync before the file is rendered, so one pass both learns
+ * the new PIN and writes it back out.
+ */
+export function syncPinsFromSpool() {
+  const root = storageRoot();
+  if (!fs.existsSync(root)) return { checked: 0, updated: 0 };
+
+  const boxes = db.prepare("SELECT * FROM voicemail_boxes WHERE status = 'active'").all();
+  let checked = 0;
+  let updated = 0;
+  for (const box of boxes) {
+    const file = resolveFile(path.posix.join(`tenant-${box.tenant_id}`, box.mailbox, 'secret.conf'));
+    if (!file || !fs.existsSync(file)) continue;
+    checked++;
+    let pin;
+    try {
+      pin = /^\s*password\s*=\s*(\S+)\s*$/m.exec(fs.readFileSync(file, 'utf8'))?.[1];
+    } catch {
+      // Unreadable spool. Not a reason to fail the sync -- the mailbox still
+      // works, the portal just shows the older PIN.
+      continue;
+    }
+    // Digits only, and never empty: anything else is a file we do not
+    // understand, and overwriting a working PIN with it would lock the
+    // mailbox out of the portal's copy for no gain.
+    if (!pin || !/^\d+$/.test(pin)) continue;
+    if (decrypt(box.pin) === pin) continue;
+    db.prepare('UPDATE voicemail_boxes SET pin = ?, updated_at = datetime(\'now\') WHERE id = ?')
+      .run(encrypt(pin), box.id);
+    updated++;
+  }
+  return { checked, updated };
 }
 
 // ------------------------------------------------------------------ counts ---

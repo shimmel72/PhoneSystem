@@ -1297,7 +1297,9 @@ export function renderPjsipConf(tenantId) {
   if (!tenant) return '';
   const devices = db
     .prepare(
-      `SELECT d.*, e.number, e.display_name, e.call_recording, e.status AS extension_status
+      `SELECT d.*, e.number, e.display_name, e.call_recording, e.status AS extension_status,
+              (SELECT b.mailbox FROM voicemail_boxes b
+                WHERE b.extension_id = d.extension_id AND b.status = 'active') AS mailbox
          FROM devices d
          LEFT JOIN extensions e ON e.id = d.extension_id
         WHERE d.tenant_id = ?
@@ -1362,6 +1364,17 @@ export function renderPjsipConf(tenantId) {
       'force_rport=yes',
       'rewrite_contact=yes',
       'rtp_symmetric=yes',
+      // The message-waiting lamp. Without this line the handset subscribes for
+      // MWI -- the shipped Yealink template sets subscribe_mwi=1 -- and
+      // Asterisk answers that it knows of no such mailbox, so the lamp never
+      // lights however many messages are waiting. The endpoint side is the
+      // solicited half, for a phone that asks; the AOR below is the
+      // unsolicited half, for one that does not.
+      d.mailbox ? `mailboxes=${d.mailbox}@tenant-${tenant.id}` : '',
+      // Both halves are configured, so say which wins. Without this a phone
+      // that subscribes gets an unsolicited NOTIFY as well and some handsets
+      // double-count -- two new messages shown for one.
+      d.mailbox ? 'mwi_subscribe_replaces_unsolicited=yes' : '',
       recording !== 'off' ? `set_var=RECORD=${recording}` : '',
       '',
       `[${id}]`,
@@ -1375,6 +1388,10 @@ export function renderPjsipConf(tenantId) {
       `max_contacts=${d.max_contacts}`,
       'remove_existing=yes',
       'qualify_frequency=60',
+      // For a handset that never subscribes: Asterisk pushes the NOTIFY at it
+      // unasked. Harmless for one that does subscribe, because the endpoint
+      // above says the subscription replaces this.
+      d.mailbox ? `mailboxes=${d.mailbox}@tenant-${tenant.id}` : '',
       '',
     );
   }
@@ -1540,6 +1557,192 @@ export function renderTrunks() {
   }
   return L.join('\n') + '\n';
 }
+
+/**
+ * The zone name app_voicemail uses for an IANA timezone.
+ *
+ * `tz=` in a mailbox line does not take a timezone -- it takes the name of an
+ * entry in [zonemessages], which is where the timezone and the spoken date
+ * format live together. So every distinct timezone in use needs a stanza and
+ * a name, and the name has to be derived from the zone rather than chosen,
+ * or two accounts in America/New_York would get two stanzas that differ only
+ * by label.
+ */
+const zoneName = (tz) => String(tz || 'America/New_York').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+
+/**
+ * voicemail.conf -- the mailboxes themselves.
+ *
+ * This did not exist, and its absence was invisible from every screen that
+ * matters. The dialplan generated `VoiceMail(1001@tenant-3,u)` for every line
+ * with voicemail switched on, extconfig.conf pointed app_voicemail at a
+ * `voicemail` realtime view, and that view had been dropped -- deliberately,
+ * because PINs are encrypted at rest and a realtime lookup handed Asterisk
+ * `enc:v1:...` as the password. So the switch had no mailbox called 1001 in
+ * any context, and every caller invited to leave a message was talking to a
+ * channel that hung up on them. The portal's inbox stayed empty because
+ * nothing was ever written to the spool it reads.
+ *
+ * Generated rather than realtime for the same reason ps_auths is: this file
+ * is written by the sync, which decrypts on the way out, so there is exactly
+ * one place the switch's idea of a mailbox comes from.
+ *
+ * Two decisions worth stating, because both look like omissions:
+ *
+ *   *The email field is left empty.* app_voicemail will happily send the
+ *   notification itself, and the portal also sends one -- with the audio
+ *   attached, a delivery status and a retry. Filling in both fields is how a
+ *   customer gets two emails per message, one of which nothing here can
+ *   account for. The address stays in the database, where the portal's mailer
+ *   reads it.
+ *
+ *   *passwordlocation=spooldir.* By default a PIN changed from a handset is
+ *   written back into voicemail.conf -- a generated file, so the next sync
+ *   silently reverts it and the person's new PIN stops working a minute after
+ *   they set it. Writing it beside the mailbox instead survives regeneration;
+ *   scripts/voicemail-pins.mjs reads those back so the portal agrees.
+ */
+export function renderVoicemailConf() {
+  const tenants = db
+    .prepare("SELECT id, name, slug FROM tenants WHERE status != 'cancelled' ORDER BY id")
+    .all();
+  const boxes = db
+    .prepare(
+      `SELECT b.*, e.number AS extension_number
+         FROM voicemail_boxes b
+         LEFT JOIN extensions e ON e.id = b.extension_id
+        WHERE b.status = 'active'
+        ORDER BY b.tenant_id, b.mailbox`,
+    )
+    .all();
+  const byTenant = new Map();
+  for (const b of boxes) {
+    if (!byTenant.has(b.tenant_id)) byTenant.set(b.tenant_id, []);
+    byTenant.get(b.tenant_id).push(b);
+  }
+
+  const L = [
+    '; ---- voicemail -- generated by PhoneSystem portal',
+    `; ${new Date().toISOString()}`,
+    '; Edits here are overwritten by the next sync. Change mailboxes in the portal.',
+    '',
+    '[general]',
+    // wav only, and only wav. The portal indexes the spool by filename and
+    // reads `msgNNNN.wav`; adding gsm or wav49 would write a second file per
+    // message that nothing here plays, and wav49 writes `.WAV` -- an extension
+    // the scanner matches case-insensitively and then mislabels.
+    'format=wav',
+    // Asterisk does not send the mail. See above.
+    'attach=no',
+    'sendvoicemail=no',
+    'mailcmd=/bin/true',
+    // Read the caller's number back before the message, and say when it
+    // arrived. Both are per-mailbox settings below as well; these are the
+    // defaults a mailbox created outside the portal would get.
+    'envelope=yes',
+    'saycid=no',
+    'sayduration=yes',
+    'saydurationm=1',
+    // A message is not deleted from the spool when it is emailed: the portal
+    // is not a delivery guarantee, and the handset's inbox is the customer's.
+    'delete=no',
+    'maxlogins=3',
+    // Silence is what ends a recording when somebody puts the handset down
+    // without hanging up. Without it the mailbox records the full maxsecs of
+    // nothing and the customer gets a five-minute message of dial tone.
+    'maxsilence=5',
+    'silencethreshold=128',
+    'minsecs=2',
+    // A PIN changed on a handset must not be reverted by the next sync.
+    'passwordlocation=spooldir',
+    // Nothing in the generated dialplan defines an `o` or `a` extension in the
+    // vm-* contexts, so a caller pressing 0 or * would be sent somewhere that
+    // does not exist and dropped mid-sentence. Off until there is somewhere
+    // for them to go.
+    'operator=no',
+    'review=no',
+    '',
+  ];
+
+  // One [zonemessages] entry per distinct timezone in use. The format string
+  // is app_voicemail's own default, spelled out rather than inherited: the
+  // stock file's `eastern` entry is the only reason a default exists at all,
+  // and this file replaces it.
+  const zones = new Map();
+  for (const b of boxes) zones.set(zoneName(b.timezone), b.timezone || 'America/New_York');
+  if (!zones.size) zones.set(zoneName('America/New_York'), 'America/New_York');
+  L.push('[zonemessages]');
+  for (const [name, tz] of [...zones].sort(([a], [b]) => a.localeCompare(b))) {
+    L.push(`${name}=${tz}|'vm-received' Q 'digits/at' IMp`);
+  }
+  L.push('');
+
+  // One context per account, named to match the dialplan. Two accounts may
+  // both have a mailbox 1001; the context is what keeps them apart, and it is
+  // why VoiceMail() is always generated with `@tenant-<id>`.
+  for (const t of tenants) {
+    const mine = byTenant.get(t.id) ?? [];
+    L.push(`[tenant-${t.id}]  ; ${sanitize(t.name)} (${sanitize(t.slug)})`);
+    if (!mine.length) {
+      L.push('; no mailboxes on this account', '');
+      continue;
+    }
+    for (const b of mine) {
+      // mailbox => password,name,email,pager,options
+      //
+      // The options are pipe-separated inside the fifth field, which is why
+      // they are built as a list and joined rather than written inline: a
+      // stray comma in one of them would silently become a sixth field.
+      const options = [
+        `tz=${zoneName(b.timezone)}`,
+        `attach=no`,
+        `saycid=${b.say_caller_id ? 'yes' : 'no'}`,
+        // Whether the mailbox copy goes once the portal has emailed it. Named
+        // delete_after_email in the portal because that is when it happens.
+        `delete=${b.delete_after_email ? 'yes' : 'no'}`,
+        `maxmsg=${Math.max(1, Number(b.max_messages) || 100)}`,
+        `maxsecs=${Math.max(10, Number(b.max_seconds) || 300)}`,
+      ].join('|');
+      L.push(
+        `${b.mailbox} => ${vmPin(b)},${vmField(b.name) || b.mailbox},,,${options}`,
+      );
+    }
+    L.push('');
+  }
+
+  return L.join('\n') + '\n';
+}
+
+/**
+ * A mailbox PIN, decrypted, and safe to sit in the first field of a mailbox
+ * line.
+ *
+ * app_voicemail wants digits. Anything else here is not a weaker PIN, it is a
+ * mailbox that cannot be entered at all -- and a comma would end the field
+ * and shift every option along by one. An empty or unusable PIN becomes a
+ * refusal to log in rather than a mailbox anyone can open: `-` is not
+ * enterable on a keypad, which is the safe direction to fail.
+ */
+function vmPin(box) {
+  const digits = String(decrypt(box.pin) ?? '').replace(/\D/g, '');
+  return digits || '-';
+}
+
+/**
+ * Text safe to put in one field of a mailbox line.
+ *
+ * sanitize() is not enough here, and the difference is the comma. A mailbox
+ * line is comma-separated, so a mailbox named "Sales, general" -- an entirely
+ * reasonable thing to type into the portal -- shifts the email into the name,
+ * the pager into the email and the options into the pager. The result is a
+ * mailbox with no options and an email address of "general", which
+ * app_voicemail loads without complaint.
+ *
+ * The pipe goes too. It separates the options in the fifth field, and while a
+ * pipe in the name is harmless where the name sits today, a field order that
+ * ever changes would make it a live problem quietly.
+ */
+const vmField = (value) => sanitize(value).replace(/[,|=]/g, ' ').replace(/\s+/g, ' ').trim();
 
 /**
  * features.conf -- the DTMF codes people press during a call.

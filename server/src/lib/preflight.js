@@ -133,6 +133,19 @@ export function preflight(env = process.env) {
     }
   }
 
+  // The portal reads the spool app_voicemail writes into. Left unset on a real
+  // switch it defaults to server/data/voicemail, which Asterisk has never
+  // heard of -- so voicemail answers, records and plays back on the handset
+  // while the portal's inbox stays empty forever. Nothing on any screen says
+  // why, which is why it is said here.
+  if (isProduction(env) && !env.VOICEMAIL_DIR) {
+    incomplete.push(
+      'VOICEMAIL_DIR is unset, so the portal is reading server/data/voicemail while Asterisk writes ' +
+        'messages to /var/spool/asterisk/voicemail. Voicemail will work on the handset and no message ' +
+        'will ever appear in the portal. Set VOICEMAIL_DIR=/var/spool/asterisk/voicemail.',
+    );
+  }
+
   if (!mailer().configured) {
     incomplete.push(
       'No mail transport is configured. Received faxes will not be emailed on, quotes cannot be sent ' +

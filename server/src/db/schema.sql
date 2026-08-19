@@ -1433,6 +1433,15 @@ CREATE VIEW ps_endpoints AS
     'yes'                           AS rewrite_contact,
     'yes'                           AS rtp_symmetric,
     d.transport                     AS transport,
+    -- The message-waiting lamp. Empty when the line has no mailbox, which
+    -- PJSIP reads as "no MWI" rather than as a mailbox called nothing.
+    coalesce(
+      (SELECT b.mailbox || '@tenant-' || b.tenant_id
+         FROM voicemail_boxes b
+        WHERE b.extension_id = d.extension_id AND b.status = 'active'),
+      ''
+    )                               AS mailboxes,
+    'yes'                           AS mwi_subscribe_replaces_unsolicited,
     -- The effective policy, not the extension's own field: 'inherit' means
     -- the account decides, so the account has to be consulted here too.
     CASE
@@ -1473,35 +1482,36 @@ CREATE VIEW ps_aors AS
     d.max_contacts AS max_contacts,
     60             AS default_expiration,
     'yes'          AS remove_existing,
-    'yes'          AS qualify_frequency
+    'yes'          AS qualify_frequency,
+    -- Unsolicited MWI, for a handset that does not subscribe. The endpoint
+    -- view carries the solicited half.
+    coalesce(
+      (SELECT b.mailbox || '@tenant-' || b.tenant_id
+         FROM voicemail_boxes b
+        WHERE b.extension_id = d.extension_id AND b.status = 'active'),
+      ''
+    )              AS mailboxes
   FROM devices d;
 
--- app_voicemail realtime. Column names are the ones app_voicemail looks for,
--- not ours, which is why they are terse and inconsistent -- that is the
--- application's schema and it is not ours to tidy.
---
--- Point extconfig.conf at it (`voicemail => odbc,portal`) and the switch
--- reads PINs, email settings and greetings straight from the portal. Without
--- it, every VoiceMail() call in the generated dialplan hits a mailbox that
--- does not exist and the caller hears nothing.
---
--- The context is `tenant-<id>`, matching the dialplan, so two accounts may
--- both have a mailbox 1001 without colliding.
 -- voicemail: removed.
 --
--- This was a realtime view: Asterisk could read credentials straight out of
--- the database through it. Credentials are encrypted at rest now (see
--- lib/secrets.js) and Asterisk cannot decrypt, so a realtime lookup returned
--- 'enc:v1:...' as the password -- authentication failing while both ends
--- looked correctly configured.
+-- This was a realtime view app_voicemail read mailboxes through. PINs are
+-- encrypted at rest now (see lib/secrets.js) and Asterisk cannot decrypt, so
+-- the lookup returned 'enc:v1:...' as the password -- a mailbox nobody could
+-- enter, while both ends looked correctly configured.
 --
 -- Rather than leave a second way to configure the switch that silently
 -- disagrees with the first, there is one: generated config files.
--- sync-asterisk.mjs writes them and decrypts on the way out, and
--- asterisk-doctor.mjs checks they are what Asterisk is actually reading.
+-- renderVoicemailConf() in services/asterisk.js writes voicemail.conf and
+-- decrypts on the way out, sync-asterisk.mjs installs it, and
+-- asterisk-doctor.mjs checks it is what Asterisk is actually reading.
 --
 -- The view is dropped rather than merely unused, because a view that exists
--- is a view somebody will point realtime at.
+-- is a view somebody will point realtime at -- and extconfig.conf did,
+-- until this was fixed, at a view that had already been dropped. Every
+-- VoiceMail() in the generated dialplan reached a mailbox that did not
+-- exist: the caller was invited to leave a message and the channel hung up
+-- on them mid-sentence.
 DROP VIEW IF EXISTS voicemail;
 
 -- app_queue realtime. Column names are app_queue's, not ours -- terse and

@@ -70,9 +70,11 @@ const { ENV_FILE, envFileProblems } = await import('../server/src/lib/env.js');
 const { db } = await import('../server/src/db/index.js');
 const { AmiClient } = await import('../server/src/services/ami.js');
 const { parseRegistrarHost } = await import('../server/src/lib/sip.js');
-const { renderPjsipConf, renderDialplan, renderFromPstn, renderOutbound, outboundTrunkFor, driverKind } = await import(
-  '../server/src/services/asterisk.js'
-);
+const {
+  renderPjsipConf, renderDialplan, renderFromPstn, renderOutbound, renderVoicemailConf,
+  outboundTrunkFor, driverKind,
+} = await import('../server/src/services/asterisk.js');
+const { storageRoot: voicemailRoot } = await import('../server/src/services/voicemail.js');
 
 const args = new Set(process.argv.slice(2));
 const verbose = args.has('--verbose');
@@ -146,6 +148,7 @@ for (const t of tenants) {
 }
 files.push(checkFile(path.join(ETC, 'extensions.d', 'from-pstn.conf'), renderFromPstn(), 'inbound routing'));
 files.push(checkFile(path.join(ETC, 'extensions.d', 'outbound.conf'), renderOutbound(), 'outbound routing'));
+files.push(checkFile(path.join(ETC, 'voicemail.conf'), renderVoicemailConf(), 'mailboxes'));
 
 const stale = files.filter((f) => f.state === 'stale');
 const missing = files.filter((f) => f.state === 'missing');
@@ -989,6 +992,90 @@ function isKnownWebProxy(address) {
       'Customers -> the account -> Provision creates one.');
   } else {
     ok('Outbound trunks', `all ${tenants.length} account(s) have a trunk to call out on`);
+  }
+}
+
+// Voicemail, which fails in three separate places and looks the same from a
+// handset in all of them: the mailbox does not exist on the switch, the switch
+// writes messages somewhere the portal does not read, or the line has
+// voicemail switched on and no mailbox row at all.
+{
+  const enabled = db
+    .prepare(
+      `SELECT count(*) AS n FROM extensions e
+        JOIN tenants t ON t.id = e.tenant_id
+       WHERE e.voicemail_enabled = 1 AND t.status != 'cancelled'`,
+    )
+    .get().n;
+  const boxes = db
+    .prepare(
+      `SELECT count(*) AS n FROM voicemail_boxes b
+        JOIN tenants t ON t.id = b.tenant_id
+       WHERE b.status = 'active' AND t.status != 'cancelled'`,
+    )
+    .get().n;
+
+  // A line with voicemail on and no mailbox is the failure the dialplan
+  // cannot see: VoiceMail() is generated for it and there is nowhere to put
+  // the message.
+  const orphaned = db
+    .prepare(
+      `SELECT e.number, t.name FROM extensions e
+         JOIN tenants t ON t.id = e.tenant_id
+        WHERE e.voicemail_enabled = 1 AND t.status != 'cancelled'
+          AND NOT EXISTS (SELECT 1 FROM voicemail_boxes b
+                           WHERE b.extension_id = e.id AND b.status = 'active')
+        ORDER BY t.name, e.number`,
+    )
+    .all();
+
+  if (!enabled && !boxes) {
+    ok('Voicemail', 'no line has voicemail switched on');
+  } else if (orphaned.length) {
+    bad('Voicemail',
+      `${orphaned.length} line(s) have voicemail switched on with no mailbox, so a caller is invited to ` +
+        `leave a message and the call is dropped: ${orphaned.slice(0, 5).map((o) => `${o.number} (${o.name})`).join(', ')}` +
+        (orphaned.length > 5 ? `, and ${orphaned.length - 5} more` : ''),
+      `node ${path.join(import.meta.dirname, '..', 'server', 'src', 'services', 'voicemail.js')} is where they ` +
+        'are made -- restarting the portal runs syncBoxes() and creates them.');
+  } else {
+    ok('Voicemail', `${boxes} mailbox(es) across ${tenants.length} account(s)`);
+  }
+
+  // The one that is invisible from every screen: Asterisk writes into
+  // <astspooldir>/voicemail and the portal reads VOICEMAIL_DIR. If those are
+  // not the same directory, voicemail works perfectly on the handset and the
+  // portal's inbox is empty forever -- with nothing anywhere saying why.
+  const portalRoot = voicemailRoot();
+  const astConf = readConf(path.join(ETC, 'asterisk.conf'));
+  const spool = astConf.text ? /^\s*astspooldir\s*=>?\s*(.+?)\s*$/m.exec(astConf.text)?.[1] : null;
+  const astRoot = path.join(spool || '/var/spool/asterisk', 'voicemail');
+
+  if (!boxes) {
+    // Nothing to compare; the check above has already said so.
+  } else if (astConf.denied) {
+    warn('Voicemail spool',
+      `could not read ${path.join(ETC, 'asterisk.conf')} to find the spool, so it cannot be compared with ` +
+        `the portal's VOICEMAIL_DIR (${portalRoot})`,
+      READ_FIX);
+  } else if (path.resolve(astRoot) !== path.resolve(portalRoot)) {
+    bad('Voicemail spool',
+      `Asterisk writes messages to ${astRoot} and the portal reads ${portalRoot}. Voicemail will work on ` +
+        'the handset and the portal inbox will stay empty forever',
+      `Set VOICEMAIL_DIR=${astRoot} in ${ENV_FILE} and restart the portal.`);
+  } else if (!fs.existsSync(portalRoot)) {
+    // Not yet a fault: app_voicemail creates it with the first message.
+    warn('Voicemail spool',
+      `${portalRoot} does not exist yet -- Asterisk creates it when the first message is left`);
+  } else {
+    try {
+      fs.readdirSync(portalRoot);
+      ok('Voicemail spool', `${portalRoot}, readable by the portal`);
+    } catch {
+      bad('Voicemail spool',
+        `${portalRoot} exists and the portal cannot read it, so no message will ever appear in the portal`,
+        'sudo usermod -aG asterisk phonesystem (then restart the portal).');
+    }
   }
 }
 

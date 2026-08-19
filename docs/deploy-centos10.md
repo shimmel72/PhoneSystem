@@ -422,7 +422,7 @@ In `menuselect`, make sure these are on — each backs a portal feature:
 | `res_pjsip*` | endpoints, the whole SIP stack |
 | `app_queue` | call queues |
 | `app_mixmonitor` | call recording, including one-touch |
-| `app_voicemail` | voicemail, and its email delivery |
+| `app_voicemail` | taking and playing back messages (the portal sends the email) |
 | `res_fax`, `res_fax_spandsp` | receiving and sending fax |
 | `res_config_odbc` | only if you go realtime (§7) |
 | `func_odbc` | inbound DID → tenant lookup |
@@ -672,8 +672,13 @@ worse trade. The unit is hardened accordingly (`ProtectSystem=strict`,
 ### Why not realtime yet
 
 Realtime means Asterisk reading the portal's database over ODBC, and the views
-for it (`ps_endpoints`, `ps_auths`, `ps_aors`, `voicemail`, `ast_queues`,
-`ast_queue_members`) already exist in the schema. The obstacle is the driver:
+for it (`ps_endpoints`, `ps_aors`, `ast_queues`, `ast_queue_members`) already
+exist in the schema. Two do not, and will not: `ps_auths` and `voicemail` were
+dropped because SIP passwords and voicemail PINs are encrypted at rest, so a
+realtime lookup handed Asterisk `enc:v1:…` as the credential — registration and
+mailbox entry failing while both ends looked correctly configured. Those two
+come from generated files whatever else moves to realtime. The obstacle for the
+rest is the driver:
 **there is no packaged SQLite ODBC driver on EL10**, so you would be building
 `sqliteodbc` from source and pointing two processes at one SQLite file — which
 is a poor arrangement for concurrent writers regardless of the driver.

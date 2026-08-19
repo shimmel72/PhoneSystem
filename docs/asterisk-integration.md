@@ -243,9 +243,27 @@ its extension, ring group, queue or IVR.
   rendered into the endpoint as a `set_var`, and the dialplan applies
   `MixMonitor` accordingly.
 - Voicemail boxes live per tenant: `VoiceMail(<ext>@tenant-<id>)`, so mailbox
-  numbers are also isolated per account.
-- `vm_to_email` maps to the `email` attribute in `voicemail.conf` (or the
-  realtime `voicemail` table).
+  numbers are also isolated per account. Two customers can both have a
+  mailbox 1001 — the context is what keeps them apart, which is why the
+  dialplan always names one.
+- `voicemail.conf` is **generated**, by `renderVoicemailConf()`, and installed
+  by `scripts/sync-asterisk.mjs`. There is no realtime `voicemail` family:
+  PINs are encrypted at rest, so an ODBC lookup handed app_voicemail
+  `enc:v1:…` as the password. `extconfig.conf` must not map it.
+- `mailboxes=<box>@tenant-<id>` goes on the PJSIP endpoint and the AOR, which
+  is what lights the message-waiting lamp. The endpoint is the solicited half
+  (a handset that SUBSCRIBEs — the shipped Yealink template does),
+  the AOR the unsolicited half.
+- The **email field in `voicemail.conf` is deliberately empty.** The portal
+  sends the notification itself, from its own mailer, with a delivery status
+  and a retry. Filling in both is how a customer gets two emails per message.
+- `VOICEMAIL_DIR` must be the directory Asterisk writes into —
+  `<astspooldir>/voicemail`. If it is not, voicemail works perfectly on the
+  handset and the portal's inbox is empty forever. `asterisk-doctor` compares
+  the two.
+- A PIN changed from the retrieval menu lands in `secret.conf` beside the
+  mailbox (`passwordlocation=spooldir`), so regenerating the file cannot
+  revert it; the sync reads those back so the portal agrees.
 
 ---
 
