@@ -2,7 +2,7 @@ import path from 'node:path';
 import { decrypt } from '../lib/secrets.js';
 import { db } from '../db/index.js';
 import { AmiClient } from './ami.js';
-import { rateCall, defaultDeckFor } from './rating.js';
+import { rateCall, defaultDeckFor, taxPctFor } from './rating.js';
 import { locationFor, isDispatchable, formatAddress, callerName } from './e911.js';
 import {
   settingsFor, policyFor, storageRoot, onDemandAllowed, touchSounds, touchCode,
@@ -244,13 +244,19 @@ class MockDriver {
       const deck = defaultDeckFor(tenant);
       const billsec = Math.max(0, ch.duration - 4);
       const r = deck
-        ? rateCall({ deckId: deck.id, dialed: ch.connected, billsec, direction: ch.direction })
-        : { millicentsPerMin: 0, costCents: 0 };
+        ? rateCall({
+            deckId: deck.id,
+            dialed: ch.connected,
+            billsec,
+            direction: ch.direction,
+            taxPct: taxPctFor(tenant),
+          })
+        : { millicentsPerMin: 0, costCents: 0, taxCents: 0 };
       const info = db
         .prepare(
           `INSERT INTO cdrs (tenant_id, uniqueid, calldate, clid, src, dst, direction, channel,
-                             disposition, duration, billsec, rate_millicents, cost_cents)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                             disposition, duration, billsec, rate_millicents, cost_cents, tax_cents)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         )
         .run(
           ch.tenant_id,
@@ -266,6 +272,7 @@ class MockDriver {
           billsec,
           r.millicentsPerMin,
           r.costCents,
+          r.taxCents,
         );
       this.#maybeRecord(ch, Number(info.lastInsertRowid), billsec);
       // A one-touch recording still running when the call ended finishes here.
@@ -639,13 +646,19 @@ export class AmiDriver {
     const r = deck
       ? // Rated on what was actually dialled out, never on the substitute
         // above: an inbound call is not a call to its own DID.
-        rateCall({ deckId: deck.id, dialed: e.Destination, billsec, direction })
-      : { millicentsPerMin: 0, costCents: 0 };
+        rateCall({
+          deckId: deck.id,
+          dialed: e.Destination,
+          billsec,
+          direction,
+          taxPct: taxPctFor(tenant),
+        })
+      : { millicentsPerMin: 0, costCents: 0, taxCents: 0 };
     const info = db
       .prepare(
         `INSERT INTO cdrs (tenant_id, uniqueid, calldate, clid, src, dst, direction, channel,
-                           disposition, duration, billsec, rate_millicents, cost_cents)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                           disposition, duration, billsec, rate_millicents, cost_cents, tax_cents)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         tenantId,
@@ -661,6 +674,7 @@ export class AmiDriver {
         billsec,
         r.millicentsPerMin,
         r.costCents,
+        r.taxCents,
       );
 
     this.#indexRecording(e, { tenantId, cdrId: Number(info.lastInsertRowid), direction, billsec });

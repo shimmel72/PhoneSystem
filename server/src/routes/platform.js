@@ -4,8 +4,8 @@ import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
-import { listRates, rateReview, upsertRate } from '../services/tax.js';
-import { defaultDeckFor, rerateTenant, tenantsPricedBy } from '../services/rating.js';
+import { listRates, rateFor, rateReview, upsertRate } from '../services/tax.js';
+import { wholesaleDeck, rerateTenant, tenantsPricedBy } from '../services/rating.js';
 import { asterisk } from '../services/asterisk.js';
 import { loadTrunkProvider, adoptConnectionForTenant, outboundProfileId } from '../services/trunk-provider.js';
 
@@ -334,118 +334,61 @@ function loadTrunk(req) {
 }
 
 // ------------------------------------------------------------- rate decks ---
+//
+// One deck. Every account on the platform is priced from the same wholesale
+// rates, and what differs between two of them is the tax for the state each is
+// billed in -- resolved onto the account when its trunk is created.
+//
+// So there is nothing here to create, delete or put in effect. Those routes
+// existed to manage a shelf of decks, and every one of them had the same
+// failure at the bottom of it: a deck is created empty, an empty deck matches
+// no prefix, and a call priced against no prefix costs zero with no error
+// anywhere. What is left is the deck itself and the rates in it.
 
+/**
+ * The wholesale deck, the accounts it prices, and anything retired.
+ *
+ * Retired decks are listed rather than hidden. A deployment upgraded from the
+ * per-owner arrangement still has those rows, somebody spent time on the rates
+ * in them, and a deck that prices nobody sitting unlabelled in a list is
+ * exactly the confusion this change was meant to end.
+ */
 router.get(
   '/rate-decks',
   requireRole('super_admin'),
   wrap(async (req, res) => {
-    const s = req.scope;
-    const rows = s.isSuper
-      ? db.prepare('SELECT * FROM rate_decks ORDER BY name').all()
-      : db
-          .prepare(
-            `SELECT * FROM rate_decks
-              WHERE owner_type='platform' OR (owner_type='reseller' AND owner_id=?) ORDER BY name`,
-          )
-          .all(s.resellerId);
-    const withCounts = rows.map((d) => ({
+    const deck = wholesaleDeck();
+    const rows = db.prepare('SELECT * FROM rate_decks ORDER BY id').all();
+    const decorate = (d) => ({
       ...d,
       rate_count: db.prepare('SELECT count(*) AS n FROM rates WHERE deck_id=?').get(d.id).n,
-      editable: s.isSuper || d.owner_type === 'reseller',
-      owner_name: ownerName(d),
-      // How many accounts this deck actually prices. A deck that exists and
-      // prices nobody looks identical to one in use until this is on screen,
-      // which is exactly the confusion adding a second deck creates.
+      wholesale: d.id === deck.id,
+      // Editable by the platform only. A reseller reads the wholesale rates
+      // -- they are the cost their margin is measured against -- and does not
+      // set them.
+      editable: req.scope.isSuper && d.id === deck.id,
       tenant_count: tenantsPricedBy(d.id).length,
-    }));
-    res.json({ data: withCounts });
-  }),
-);
-
-/** Whose deck this is, in words, for a list that mixes platform and resellers. */
-function ownerName(deck) {
-  if (deck.owner_type !== 'reseller') return 'Platform';
-  return (
-    db.prepare('SELECT name FROM resellers WHERE id=?').get(deck.owner_id)?.name ??
-    // A deck whose reseller has been deleted. Worth naming rather than
-    // showing blank: it is a deck nothing can reach and somebody should
-    // remove it.
-    `Reseller ${deck.owner_id} (gone)`
-  );
-}
-
-const deckSchema = z.object({
-  name: z.string().min(1, 'Give the deck a name').max(120),
-  currency: z.string().length(3).optional(),
-  // Only a super admin may aim a deck at somebody; a reseller creating one
-  // gets their own, and the route ignores what they asked for.
-  owner_type: z.enum(['platform', 'reseller']).optional(),
-  owner_id: z.coerce.number().nullish(),
-});
-
-/**
- * A new rate deck.
- *
- * Created stood down, never in effect, and that is the important part. A deck
- * is created empty, so a new one that took over pricing on the spot would
- * make every call free the moment it was saved -- findRate() matches nothing
- * and rateCall() returns a cost of zero, on live calls, with no error
- * anywhere. Putting it in effect is a separate, deliberate act once the rates
- * are in it.
- *
- * The exception is an owner who has no deck at all: there is nothing to
- * displace, they are already falling through to the platform's wholesale
- * rates, and a deck that cannot be reached is not a safer state than one that
- * can.
- */
-router.post(
-  '/rate-decks',
-  requireRole('super_admin'),
-  wrap(async (req, res) => {
-    const body = parse(deckSchema, req.body);
-    const owner = req.scope.isSuper
-      ? {
-          type: body.owner_type ?? 'platform',
-          id: body.owner_type === 'reseller' ? body.owner_id ?? null : null,
-        }
-      : { type: 'reseller', id: req.scope.resellerId };
-
-    if (owner.type === 'reseller') {
-      if (!owner.id) throw new HttpError(422, 'Say which reseller this deck belongs to');
-      if (!db.prepare('SELECT id FROM resellers WHERE id=?').get(owner.id)) {
-        throw new HttpError(422, 'No such reseller');
-      }
-    }
-
-    const hasOne = db
-      .prepare(
-        `SELECT count(*) AS n FROM rate_decks
-          WHERE owner_type=? AND coalesce(owner_id,-1)=coalesce(?,-1) AND active=1`,
-      )
-      .get(owner.type, owner.id).n;
-
-    const info = db
-      .prepare('INSERT INTO rate_decks (owner_type, owner_id, name, currency, active) VALUES (?,?,?,?,?)')
-      .run(owner.type, owner.id, body.name.trim(), body.currency ?? 'USD', hasOne ? 0 : 1);
-
-    const deck = db.prepare('SELECT * FROM rate_decks WHERE id=?').get(info.lastInsertRowid);
-    audit(req, {
-      action: 'rate_deck.created',
-      entity: 'rate_deck',
-      entityId: deck.id,
-      detail: { name: deck.name, owner: ownerName(deck), in_effect: !hasOne },
     });
-    res.status(201).json({ data: deck });
+    res.json({
+      data: decorate(deck),
+      retired: rows.filter((d) => d.id !== deck.id).map(decorate),
+    });
   }),
 );
 
-/** Rename a deck, or change what it is priced in. */
+/** Rename the wholesale deck, or change what it is priced in. */
 router.put(
   '/rate-decks/:id',
   requireRole('super_admin'),
   wrap(async (req, res) => {
     const deck = loadDeck(req, { forWrite: true });
-    const body = parse(deckSchema.partial({ name: true }), req.body);
+    const body = parse(
+      z.object({
+        name: z.string().min(1, 'Give the deck a name').max(120).optional(),
+        currency: z.string().length(3).optional(),
+      }),
+      req.body,
+    );
     db.prepare('UPDATE rate_decks SET name = ?, currency = ? WHERE id = ?').run(
       (body.name ?? deck.name).trim(),
       body.currency ?? deck.currency,
@@ -458,120 +401,6 @@ router.put(
       detail: { was: deck.name, now: body.name ?? deck.name },
     });
     res.json({ data: db.prepare('SELECT * FROM rate_decks WHERE id=?').get(deck.id) });
-  }),
-);
-
-/**
- * Puts one deck in effect, standing down the others its owner has.
- *
- * Exactly one deck per owner prices calls, so this is a swap rather than a
- * toggle -- offering "deactivate" on its own would let somebody leave an
- * owner with none, which is a silent fall-through to wholesale rates rather
- * than an error.
- *
- * Refused for an empty deck. It is the same failure creating one in effect
- * would be: no prefix matches, every call rates at zero, and the first sign
- * of it is an invoice.
- */
-router.post(
-  '/rate-decks/:id/activate',
-  requireRole('super_admin'),
-  wrap(async (req, res) => {
-    const deck = loadDeck(req, { forWrite: true });
-    const rates = db.prepare('SELECT count(*) AS n FROM rates WHERE deck_id=?').get(deck.id).n;
-    if (!rates) {
-      throw new HttpError(
-        422,
-        `"${deck.name}" has no rates in it. A deck with no prefixes prices every call at zero, so add ` +
-          'the rates first and then put it in effect.',
-      );
-    }
-
-    const moved = db.transaction(() => {
-      db.prepare(
-        `UPDATE rate_decks SET active = 0
-          WHERE owner_type=? AND coalesce(owner_id,-1)=coalesce(?,-1) AND id <> ?`,
-      ).run(deck.owner_type, deck.owner_id, deck.id);
-      db.prepare('UPDATE rate_decks SET active = 1 WHERE id = ?').run(deck.id);
-      return tenantsPricedBy(deck.id).length;
-    })();
-
-    audit(req, {
-      action: 'rate_deck.activated',
-      entity: 'rate_deck',
-      entityId: deck.id,
-      detail: { name: deck.name, accounts: moved },
-    });
-    // Existing calls keep the price they were rated at. Repricing history is
-    // the re-rate button, which is a separate decision with a separate audit
-    // entry -- changing what tomorrow costs and rewriting what last month
-    // cost are not the same act.
-    res.json({ data: { deck: db.prepare('SELECT * FROM rate_decks WHERE id=?').get(deck.id), accounts: moved } });
-  }),
-);
-
-/**
- * Removes a deck, and refuses when that would leave calls unpriced.
- *
- * Three outcomes, and the difference between them is what happens to the
- * accounts it prices:
- *
- *   nobody         deleted.
- *   somebody, and
- *   there is
- *   somewhere for
- *   them to fall   deleted, and the response says how many moved and onto
- *                  what, so the screen can have said so first. A reseller's
- *                  customers landing on platform wholesale rates is a real
- *                  repricing and it is also the documented fallback.
- *   somebody, and
- *   nothing to
- *   fall back to   refused. This is the last platform deck: every call on the
- *                  platform would rate at zero -- silently, on live traffic,
- *                  discovered on an invoice.
- */
-router.delete(
-  '/rate-decks/:id',
-  requireRole('super_admin'),
-  wrap(async (req, res) => {
-    const deck = loadDeck(req, { forWrite: true });
-    const priced = tenantsPricedBy(deck.id);
-
-    if (priced.length) {
-      // What each of them would fall onto once this row is gone. Worked out
-      // by asking, rather than reasoned about: the fallback rule lives in
-      // defaultDeckFor and having a second copy of it here is how the two
-      // start to disagree.
-      const stranded = db.transaction(() => {
-        db.prepare('UPDATE rate_decks SET active = 0 WHERE id = ?').run(deck.id);
-        const out = priced.filter((t) => !defaultDeckFor(t));
-        db.prepare('UPDATE rate_decks SET active = ? WHERE id = ?').run(deck.active, deck.id);
-        return out;
-      })();
-
-      if (stranded.length) {
-        throw new HttpError(
-          409,
-          `"${deck.name}" is the only deck pricing ${stranded.length} account(s), and there is nothing ` +
-            'for them to fall back to. Every call they place would be billed at zero. Create a ' +
-            'replacement deck and put it in effect first.',
-        );
-      }
-    }
-
-    const name = deck.name;
-    // Counted before the delete. `rates` cascades on the foreign key, so
-    // asking afterwards records that a deck of nothing was removed however
-    // many thousand prefixes went with it.
-    const rates = db.prepare('SELECT count(*) AS n FROM rates WHERE deck_id=?').get(deck.id).n;
-    db.prepare('DELETE FROM rate_decks WHERE id = ?').run(deck.id);
-    audit(req, {
-      action: 'rate_deck.deleted',
-      entity: 'rate_deck',
-      entityId: deck.id,
-      detail: { name, rates, repriced_accounts: priced.length },
-    });
-    res.json({ data: { deleted: name, repriced_accounts: priced.length } });
   }),
 );
 
@@ -641,7 +470,15 @@ router.delete(
   }),
 );
 
-/** Re-prices historical calls after a deck edit. */
+/**
+ * Re-prices historical calls after a rate or a tax rate changes.
+ *
+ * Both, deliberately. rerateTenant() re-runs the wholesale rate *and* the tax
+ * snapshot on the account, so this is also how a corrected state rate reaches
+ * calls that were already costed -- which is a decision somebody makes here,
+ * with an audit entry, rather than something that happens as a side effect of
+ * editing a row in the tax table.
+ */
 router.post(
   '/rate-decks/:id/rerate',
   requireRole('super_admin'),
@@ -662,11 +499,57 @@ router.post(
 function loadDeck(req, { forWrite = false } = {}) {
   const deck = db.prepare('SELECT * FROM rate_decks WHERE id = ?').get(Number(req.params.id));
   if (!deck) throw new HttpError(404, 'Rate deck not found');
-  if (req.scope.isSuper) return deck;
-  if (deck.owner_type === 'reseller' && deck.owner_id === req.scope.resellerId) return deck;
-  if (!forWrite && deck.owner_type === 'platform') return deck;
-  throw new HttpError(403, 'Platform rate decks can only be changed by the platform operator');
+  if (!forWrite) return deck;
+  if (!req.scope.isSuper) {
+    throw new HttpError(403, 'The wholesale rates can only be changed by the platform operator');
+  }
+  // A retired deck is read-only for everybody. Editing rates that price
+  // nobody is work that quietly does nothing.
+  if (deck.id !== wholesaleDeck().id) {
+    throw new HttpError(
+      409,
+      `"${deck.name}" is a retired deck and prices no accounts. Every account is priced from the ` +
+        'wholesale deck -- edit that one.',
+    );
+  }
+  return deck;
 }
+
+/**
+ * The tax actually riding on wholesale, by state, with the accounts behind it.
+ *
+ * Built from the snapshots on the accounts rather than from the tax table, and
+ * that is the whole value of it. The tax table lists fifty states, most of
+ * which price nobody; this lists the handful in use and, crucially, the
+ * accounts sitting on no rate at all -- costed at bare wholesale, which is
+ * understated by whatever their state charges and looks exactly like a correct
+ * number everywhere else in the portal.
+ */
+router.get(
+  '/call-tax',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const rows = db
+      .prepare(
+        `SELECT coalesce(tax_state,'') AS state, coalesce(tax_pct,0) AS tax_pct, count(*) AS accounts
+           FROM tenants
+          GROUP BY coalesce(tax_state,''), coalesce(tax_pct,0)
+          ORDER BY count(*) DESC, state`,
+      )
+      .all();
+    res.json({
+      data: rows.map((r) => ({
+        state: r.state,
+        // Named from the tax table rather than stored twice: a state renamed
+        // there would otherwise keep its old name here forever.
+        name: r.state ? (rateFor(r.state)?.name ?? '') : 'No billing state',
+        tax_pct: r.tax_pct,
+        accounts: r.accounts,
+        known: Boolean(r.state),
+      })),
+    });
+  }),
+);
 
 // ------------------------------------------------------------- tax rates ---
 

@@ -35,7 +35,7 @@ const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // Platform only: both describe what it costs to carry a call, and a
       // rate deck is that per destination.
       { to: '/trunks', label: 'SIP trunks', icon: 'link', roles: ['super_admin'] },
-      { to: '/rates', label: 'Rate decks', icon: 'tag', roles: ['super_admin'] },
+      { to: '/rates', label: 'Wholesale rates', icon: 'tag', roles: ['super_admin'] },
       { to: '/tax', label: 'Tax rates', icon: 'percent', roles: ['super_admin', 'reseller_admin'] },
       // One jail protects the whole switch, and the banned list is a running
       // account of who is attacking the platform. Neither is a reseller's.

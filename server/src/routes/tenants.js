@@ -9,6 +9,7 @@ import { numberProvider } from '../services/number-provider.js';
 import { slugify } from '../lib/slug.js';
 import { assertPlanUsable } from '../lib/plans.js';
 import { ensureTenantTrunk } from '../services/trunk-provider.js';
+import { applyTenantTax } from '../services/tenant-tax.js';
 
 export const router = Router();
 
@@ -171,6 +172,11 @@ const tenantSchema = z.object({
   billing_email: z.string().email().or(z.literal('')).optional(),
   phone: z.string().optional(),
   address: z.string().optional(),
+  // Where the service is billed, as a two-letter state. This is what decides
+  // the tax -- both on the monthly invoice and on top of the wholesale rate
+  // the account's calls are costed at. Empty means nobody has said, which is
+  // costed as no tax and reported rather than guessed at.
+  billing_state: z.string().length(2).or(z.literal('')).optional(),
   timezone: z.string().optional(),
   status: z.enum(['active', 'suspended', 'trial']).optional(),
   // Kari's Law: who on site is alerted when 911 is dialled. An account
@@ -216,8 +222,8 @@ router.post(
       const info = db
         .prepare(
           `INSERT INTO tenants (reseller_id, plan_id, name, slug, sip_domain, billing_email,
-                                phone, address, timezone, status, max_channels)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+                                phone, address, billing_state, timezone, status, max_channels)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
         )
         .run(
           resellerId,
@@ -228,6 +234,7 @@ router.post(
           body.billing_email ?? '',
           body.phone ?? '',
           body.address ?? '',
+          (body.billing_state ?? '').toUpperCase(),
           body.timezone ?? 'America/New_York',
           body.status ?? 'active',
           body.max_channels ?? 20,
@@ -303,6 +310,11 @@ router.post(
             warning: trunk.warning,
           }
         : { state: trunk.state, warning: trunk.warning },
+      // What this account's calls will be costed at: the one wholesale deck,
+      // plus the tax for the state it is billed in. Returned rather than left
+      // to be discovered, because "no billing state" is a silent 0% and the
+      // person creating the account is the only one who can fix it.
+      tax: trunk.tax ?? null,
     });
   }),
 );
@@ -346,9 +358,11 @@ router.patch(
       // the other things a customer may set about themselves.
       ? ['billing_email', 'phone', 'address', 'timezone', 'emergency_notify',
          'voicemail_retention_days', 'operator_type', 'operator_id']
-      : ['name', 'billing_email', 'phone', 'address', 'timezone', 'status', 'max_channels',
-         'plan_id', 'emergency_notify', 'telnyx_connection_id', 'voicemail_retention_days',
-         'operator_type', 'operator_id'];
+      // billing_state is not in the customer's list. It decides what tax they
+      // are charged, which is not a field the party being charged sets.
+      : ['name', 'billing_email', 'phone', 'address', 'billing_state', 'timezone', 'status',
+         'max_channels', 'plan_id', 'emergency_notify', 'telnyx_connection_id',
+         'voicemail_retention_days', 'operator_type', 'operator_id'];
     if (req.scope.isCustomer && req.user.role !== 'customer_admin') {
       throw new HttpError(403, 'Only account administrators can change company settings');
     }
@@ -362,14 +376,39 @@ router.patch(
     const sets = [];
     const params = [];
     for (const key of allowed) {
-      if (body[key] !== undefined) (sets.push(`${key} = ?`), params.push(body[key]));
+      if (body[key] === undefined) continue;
+      sets.push(`${key} = ?`);
+      params.push(key === 'billing_state' ? String(body[key]).toUpperCase() : body[key]);
     }
     if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
     params.push(tenant.id);
     db.prepare(`UPDATE tenants SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 
+    // Moving the billing state re-resolves what the account's calls are costed
+    // at. Forced, because the point of changing it is to change the answer --
+    // and it is the one edit that must not leave the snapshot behind, since
+    // nothing else on the account would show the two disagreeing.
+    //
+    // Calls already costed keep their price. Re-costing history is the re-rate
+    // button, which is a separate decision with its own audit entry.
+    let tax = null;
+    if (body.billing_state !== undefined && !req.scope.isCustomer) {
+      tax = applyTenantTax({
+        db,
+        tenant: db.prepare('SELECT * FROM tenants WHERE id=?').get(tenant.id),
+        force: true,
+      });
+      audit(req, {
+        action: 'tenant.tax_resolved',
+        entity: 'tenant',
+        entityId: tenant.id,
+        tenantId: tenant.id,
+        detail: { state: tax.state, source: tax.source, tax_pct: tax.tax_pct, known: tax.known },
+      });
+    }
+
     audit(req, { action: 'tenant.updated', entity: 'tenant', entityId: tenant.id, tenantId: tenant.id, detail: body });
-    res.json({ data: db.prepare('SELECT * FROM tenants WHERE id=?').get(tenant.id) });
+    res.json({ data: db.prepare('SELECT * FROM tenants WHERE id=?').get(tenant.id), tax });
   }),
 );
 
@@ -420,6 +459,7 @@ router.post(
       data: { id: result.trunk.id, name: result.trunk.name },
       state: result.state,
       connection: result.connection ?? null,
+      tax: result.tax ?? null,
       warning: result.warning,
     });
   }),

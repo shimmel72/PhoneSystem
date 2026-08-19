@@ -2,7 +2,8 @@ import 'dotenv/config';
 import bcrypt from 'bcryptjs';
 import { db, migrate, DB_PATH } from './index.js';
 import { generateInvoice, payInvoice, monthStart, addMonths } from '../services/billing.js';
-import { rateCall, defaultDeckFor } from '../services/rating.js';
+import { rateCall, defaultDeckFor, taxPctFor } from '../services/rating.js';
+import { applyTenantTax } from '../services/tenant-tax.js';
 import fs from 'node:fs';
 import { settingsFor, storageRoot } from '../services/recording.js';
 import { decide, recordSimulated, resolveExtension } from '../services/recording-store.js';
@@ -72,9 +73,12 @@ const insert = (sql) => db.prepare(sql);
 
 // ------------------------------------------------------------- rate decks ---
 
+// One deck, for everybody. What separates two accounts is not the rate but
+// the tax on top of it -- the state each is billed in, resolved onto the
+// account when its trunk is created.
 const platformDeck = insert(
-  `INSERT INTO rate_decks (owner_type, owner_id, name) VALUES ('platform', NULL, ?)`,
-).run('Platform Wholesale US/CA').lastInsertRowid;
+  `INSERT INTO rate_decks (owner_type, owner_id, name, active) VALUES ('platform', NULL, ?, 1)`,
+).run('Platform wholesale').lastInsertRowid;
 
 const RATES = [
   ['1', 'US & Canada', 850, 6],
@@ -152,12 +156,6 @@ for (const r of resellers) {
   r.id = resellerStmt.run(
     r.name, r.slug, r.brand, r.color, r.email, r.phone, r.agreement, r.discount, 'active',
   ).lastInsertRowid;
-  // Each reseller marks up the platform deck for their own customers.
-  const deckId = insert(`INSERT INTO rate_decks (owner_type, owner_id, name) VALUES ('reseller', ?, ?)`)
-    .run(r.id, `${r.brand} Retail Rates`).lastInsertRowid;
-  for (const [prefix, desc, price, inc] of RATES) {
-    rateStmt.run(deckId, prefix, desc, Math.round(price * 1.6), inc);
-  }
 }
 
 // ------------------------------------------------------------------- plans ---
@@ -786,12 +784,24 @@ userStmt.run('super@platform.demo.com', 'Alex Rivera', hash, 'super_admin', null
 userStmt.run('admin@northwind.demo.com', 'Jamie Chen', hash, 'reseller_admin', resellers[0].id, null, null, 'active', '-6 hours');
 userStmt.run('admin@beacon.demo.com', 'Priya Raman', hash, 'reseller_admin', resellers[1].id, null, null, 'active', '-1 days');
 
+// --------------------------------------------------------------- call tax ---
+//
+// What the live portal does when a trunk is created: work out where the
+// account is billed and write that state's rate onto it. Done here so the
+// seeded call history costs the way real traffic will -- one wholesale rate
+// for everybody, and the state tax on top of it.
+
+for (const t of tenants) {
+  const row = db.prepare('SELECT * FROM tenants WHERE id=?').get(t.id);
+  applyTenantTax({ db, tenant: row });
+}
+
 // -------------------------------------------------------------------- CDRs ---
 
 const cdrStmt = insert(
   `INSERT INTO cdrs (tenant_id, uniqueid, calldate, clid, src, dst, direction, channel,
-                     disposition, duration, billsec, rate_millicents, cost_cents)
-   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                     disposition, duration, billsec, rate_millicents, cost_cents, tax_cents)
+   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 );
 
 const DAYS = 90;
@@ -830,7 +840,9 @@ const writeCdrs = db.transaction(() => {
           : rnd() < 0.06 ? `${pick(['44', '52', '91', '61'])}${between(1000000, 9999999)}`
           : external;
 
-        const priced = deck ? rateCall({ deckId: deck.id, dialed: dst, billsec, direction }) : { millicentsPerMin: 0, costCents: 0 };
+        const priced = deck
+          ? rateCall({ deckId: deck.id, dialed: dst, billsec, direction, taxPct: taxPctFor(tenantRow) })
+          : { millicentsPerMin: 0, costCents: 0, taxCents: 0 };
         cdrStmt.run(
           t.id,
           `${t.slug}-${d}-${c}-${between(1000, 9999)}`,
@@ -845,6 +857,7 @@ const writeCdrs = db.transaction(() => {
           billsec,
           priced.millicentsPerMin,
           priced.costCents,
+          priced.taxCents,
         );
       }
     }

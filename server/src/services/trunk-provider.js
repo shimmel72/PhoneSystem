@@ -1,6 +1,7 @@
 import { HttpError } from '../lib/http.js';
 import { telnyxRequest } from './telnyx.js';
 import { randomText } from '../lib/slug.js';
+import { applyTenantTax } from './tenant-tax.js';
 
 /**
  * Creating the carrier's half of a trunk.
@@ -480,10 +481,22 @@ export async function ensureTenantTrunk({ db, tenant, provider = 'telnyx' }) {
     state: carrier.state,
   });
 
+  // What this account's minutes cost, settled at the same moment it gains the
+  // ability to place a call.
+  //
+  // Every account is priced from the one wholesale deck; the state tax is the
+  // only thing that differs between two of them, and this is where it is
+  // resolved and written down. Doing it here rather than at the first call is
+  // what makes it answerable -- there is a person on the other end of account
+  // creation who can be told the state did not resolve, and no such person
+  // when a CDR arrives at 3am.
+  const tax = applyTenantTax({ db, tenant });
+
   return {
     trunk: db.prepare('SELECT * FROM trunks WHERE id=?').get(info.lastInsertRowid),
     state: carrier.state,
     connection: adopted.adopted ? adopted.connectionId : null,
-    warning: [carrier.warning, adopted.warning].filter(Boolean).join(' ') || null,
+    tax,
+    warning: [carrier.warning, adopted.warning, tax.warning].filter(Boolean).join(' ') || null,
   };
 }

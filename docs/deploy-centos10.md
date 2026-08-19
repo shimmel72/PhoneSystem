@@ -962,7 +962,10 @@ call out at all.
 - [ ] Send a quote to yourself and accept it from the link
 - [ ] **Review the tax table** — it ships as 51 unverified estimates and the
       screen says so
-- [ ] Review the rate decks; the seeded ones are illustrative
+- [ ] Review the wholesale rates; the seeded ones are illustrative. One deck
+      costs every account, and an empty one records every call at $0.00
+- [ ] Set the billing state on each account — it is the tax added on top of
+      wholesale, resolved when the trunk is created
 - [ ] Back up `/opt/phonesystem/data` — the SQLite file, and the recording,
       voicemail and fax trees if they live there
 - [ ] Set `E911_PROVIDER` / `CNAM_PROVIDER` / `PORTING_PROVIDER` to `telnyx`

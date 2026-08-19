@@ -380,6 +380,30 @@ const ADDED_COLUMNS = [
   ['voicemail_messages', 'sms_status', "TEXT NOT NULL DEFAULT ''"],
   ['voicemail_messages', 'sms_error', "TEXT NOT NULL DEFAULT ''"],
   ['voicemail_messages', 'sms_attempts', 'INTEGER NOT NULL DEFAULT 0'],
+  // The state tax that rides on top of wholesale for this account, resolved
+  // and written when its trunk is created.
+  //
+  // A snapshot, not a lookup, and that is the point of storing it at all.
+  // Every account is priced from the one wholesale deck, so what a minute
+  // costs to carry differs between two accounts only by where they are
+  // billed. Reading the tax table live would mean correcting a typo in a rate
+  // silently re-costed every call ever placed from that state; writing it once
+  // means an account is costed at the rate that was in force when it was set
+  // up, and moving it is a re-rate somebody asked for.
+  //
+  // tax_state is empty when no rate was found -- distinct from billing_state,
+  // which records where the account is regardless of whether the table has a
+  // rate for it. tax_set_at is what says the question has been asked at all,
+  // so an account provisioned before this existed is told apart from one whose
+  // state genuinely resolved to nothing.
+  ['tenants', 'tax_state', "TEXT NOT NULL DEFAULT ''"],
+  ['tenants', 'tax_pct', 'REAL NOT NULL DEFAULT 0'],
+  ['tenants', 'tax_set_at', 'TEXT'],
+  // State tax on the carrier cost of one call, kept beside the cost rather
+  // than folded into it. Two accounts in two states pay the same wholesale
+  // rate for the same call and cost different amounts to carry; with one
+  // column there is nothing on the row to say which part is which.
+  ['cdrs', 'tax_cents', 'REAL NOT NULL DEFAULT 0'],
 ];
 
 /**
@@ -843,32 +867,55 @@ function encryptStoredSecrets() {
 }
 
 /**
- * Leaves each owner with exactly one deck in effect.
+ * Leaves the platform with exactly one deck: wholesale.
  *
- * The `active` column defaults to 1, which is right for the overwhelmingly
- * common case of one deck per owner and wrong for anybody who already has two
- * -- they would come out of the migration with both marked active, which is
- * the same ambiguity in a new place.
+ * Decks used to be per-owner, with a reseller's deck displacing the
+ * platform's. Every account is now priced from the same wholesale rates and
+ * differs only by the state tax on top, so this collapses whatever a database
+ * has into that shape.
  *
- * The oldest wins, because it is the one that has been pricing their calls up
- * to now under the old `LIMIT 1`. Not guaranteed -- that query had no ORDER BY
- * -- but it is the likeliest, and picking the newest would silently reprice
- * somebody on upgrade. Nothing here changes what anyone is charged.
+ * Three cases, and none of them delete anything:
+ *
+ *   a platform deck exists   it is the wholesale deck. The oldest wins if
+ *                            there is more than one -- it is the one that has
+ *                            been pricing calls up to now.
+ *   only reseller decks      the oldest is promoted to platform, so a
+ *                            deployment whose only rates lived on a reseller
+ *                            deck keeps its prices rather than dropping to
+ *                            nothing. Promoting is the conservative move:
+ *                            those rates were already pricing somebody.
+ *   no decks at all          nothing to do. wholesaleDeck() creates one the
+ *                            first time anything asks.
+ *
+ * Every other deck is stood down rather than removed. The rates in it are
+ * somebody's work and deleting them in a migration is not a decision this gets
+ * to make; the rates page and the doctor both name them as retired, which is
+ * the part that matters -- a deck that prices nobody must not sit in a list
+ * looking live.
  */
-function settleActiveRateDecks() {
+function settleWholesaleDeck() {
   if (!hasColumn('rate_decks', 'active')) return;
+
+  const platform = db
+    .prepare(`SELECT min(id) AS id FROM rate_decks WHERE owner_type='platform'`)
+    .get().id;
+
+  let wholesaleId = platform;
+  if (!wholesaleId) {
+    const oldest = db.prepare('SELECT min(id) AS id FROM rate_decks').get().id;
+    if (!oldest) return;
+    db.prepare(`UPDATE rate_decks SET owner_type='platform', owner_id=NULL WHERE id=?`).run(oldest);
+    wholesaleId = oldest;
+    console.log(`[db] rate deck ${oldest} promoted to the platform wholesale deck -- one deck prices every account`);
+  }
+
   const { changes } = db
-    .prepare(
-      `UPDATE rate_decks SET active = 0
-        WHERE active = 1
-          AND id <> (SELECT min(d.id) FROM rate_decks d
-                      WHERE d.owner_type = rate_decks.owner_type
-                        AND coalesce(d.owner_id, -1) = coalesce(rate_decks.owner_id, -1))`,
-    )
-    .run();
+    .prepare('UPDATE rate_decks SET active = 0 WHERE id <> ? AND active = 1').run(wholesaleId);
+  db.prepare('UPDATE rate_decks SET active = 1 WHERE id = ?').run(wholesaleId);
   if (changes) {
     console.log(
-      `[db] ${changes} rate deck(s) stood down -- one deck per owner is in effect, the oldest`,
+      `[db] ${changes} rate deck(s) retired -- every account is priced from the wholesale deck, ` +
+        'plus the tax for the state it is billed in',
     );
   }
 }
@@ -1042,9 +1089,9 @@ export function migrate() {
   // Every account gets an explicit recording policy row, defaulting to off.
   seedRecordingSettings();
 
-  // One rate deck per owner in effect, so what a call costs is a decision
-  // rather than a race.
-  settleActiveRateDecks();
+  // One wholesale deck prices every account; the state tax on the account is
+  // what makes two of them cost different amounts.
+  settleWholesaleDeck();
 
   // Every line with voicemail switched on gets a mailbox.
   //

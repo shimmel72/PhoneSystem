@@ -78,7 +78,6 @@ const { storageRoot: voicemailRoot } = await import('../server/src/services/voic
 const { transcriptionAvailable, transcriptionProvider } = await import(
   '../server/src/services/transcription.js'
 );
-const { defaultDeckFor } = await import('../server/src/services/rating.js');
 
 const args = new Set(process.argv.slice(2));
 const verbose = args.has('--verbose');
@@ -90,7 +89,10 @@ const warn = (name, detail, fix) => results.push({ level: 'warn', name, detail, 
 const bad = (name, detail, fix) => results.push({ level: 'bad', name, detail, fix });
 
 const tenants = db
-  .prepare("SELECT id, name, slug, sip_domain FROM tenants WHERE status != 'cancelled' ORDER BY id")
+  .prepare(
+    `SELECT id, name, slug, sip_domain, billing_state, tax_state, tax_pct, tax_set_at
+       FROM tenants WHERE status != 'cancelled' ORDER BY id`,
+  )
   .all();
 
 // ------------------------------------------------------- 1. portal -> disk ---
@@ -1102,38 +1104,65 @@ function isKnownWebProxy(address) {
   }
 }
 
-// Whether anything prices a call.
+// Whether anything prices a call, and whether the tax on it was ever worked
+// out.
 //
-// With no rate deck, defaultDeckFor() returns nothing, rateCall() is never
-// reached, and every CDR is written at a cost of zero. Not an error, not a
-// warning in a log -- call history fills up normally and every line says
-// $0.00. The first time anybody notices is an invoice, or a quarter of
-// invoices.
+// One wholesale deck prices every account. With no rates in it, findRate()
+// matches nothing, rateCall() returns zero, and every CDR is written at a cost
+// of $0.00 -- not an error, not a warning in a log. Call history fills up
+// normally and every line reads as free. The first time anybody notices is an
+// invoice, or a quarter of invoices.
+//
+// The tax is the same failure one level down: an account whose billing state
+// was never resolved is costed at bare wholesale, which is understated by
+// whatever that state charges and looks exactly like a correct number.
 {
-  const priced = tenants.filter((t) => defaultDeckFor(t));
-  const decks = db.prepare('SELECT count(*) AS n FROM rate_decks WHERE active = 1').get().n;
+  const deck = db.prepare(`SELECT * FROM rate_decks WHERE owner_type='platform' AND active=1 ORDER BY id LIMIT 1`).get();
+  const rates = deck ? db.prepare('SELECT count(*) AS n FROM rates WHERE deck_id=?').get(deck.id).n : 0;
+  const retired = db.prepare('SELECT count(*) AS n FROM rate_decks WHERE active = 0').get().n;
 
   if (!tenants.length) {
     // Nothing to say; the account checks above have covered it.
-  } else if (!decks) {
+  } else if (!deck) {
     bad('Call rating',
-      `no rate deck is in effect anywhere, so every call on the platform is being recorded at $0.00 ` +
-        `-- ${tenants.length} account(s) are billing nothing for their calls`,
-      'Rate decks -> New deck, add the prefixes, then "Put in effect".');
-  } else if (!priced.length) {
+      'there is no wholesale deck, so every call on the platform is being recorded at $0.00 ' +
+        `-- ${tenants.length} account(s) are costing nothing for their calls`,
+      'Open Rate decks in the portal once: the wholesale deck is created on first view, then add the prefixes.');
+  } else if (!rates) {
     bad('Call rating',
-      `${decks} rate deck(s) exist and none of them prices any account, so every call is recorded at ` +
-        '$0.00',
-      'A deck has to belong to the platform, or to the reseller whose customers it should price.');
-  } else if (priced.length < tenants.length) {
-    const without = tenants.filter((t) => !defaultDeckFor(t));
-    warn('Call rating',
-      `${without.length} of ${tenants.length} account(s) have no rate deck and are billing nothing for ` +
-        `calls: ${without.slice(0, 5).map((t) => t.name).join(', ')}` +
-        (without.length > 5 ? `, and ${without.length - 5} more` : ''),
-      'A platform deck covers every account whose reseller has none of its own.');
+      `the wholesale deck "${deck.name}" has no rates in it, so every call is recorded at $0.00 ` +
+        `-- ${tenants.length} account(s) are costing nothing for their calls`,
+      'Rate decks -> add the prefixes and rates. A deck with no prefixes matches nothing and prices every call at zero.');
   } else {
-    ok('Call rating', `all ${tenants.length} account(s) are priced against a deck`);
+    ok('Call rating', `all ${tenants.length} account(s) priced from "${deck.name}" (${rates} rate(s))`);
+  }
+
+  if (retired) {
+    ok('Retired rate decks',
+      `${retired} deck(s) from before one wholesale deck priced everything -- kept, priced against nobody`);
+  }
+
+  // The state tax on top of wholesale, resolved when the trunk was created.
+  if (tenants.length) {
+    const unset = tenants.filter((t) => !t.tax_set_at);
+    const unknown = tenants.filter((t) => t.tax_set_at && !t.tax_state);
+    if (unset.length) {
+      warn('Call tax',
+        `${unset.length} of ${tenants.length} account(s) predate per-state call tax and are costed at bare ` +
+          `wholesale: ${unset.slice(0, 5).map((t) => t.name).join(', ')}` +
+          (unset.length > 5 ? `, and ${unset.length - 5} more` : ''),
+        'Set the billing state on each account -- saving it resolves the rate. New accounts get it when their trunk is created.');
+    }
+    if (unknown.length) {
+      warn('Call tax',
+        `${unknown.length} account(s) have no usable billing state, so their calls carry no state tax: ` +
+          unknown.slice(0, 5).map((t) => `${t.name}${t.billing_state ? ` (${t.billing_state} is not in the tax table)` : ''}`).join(', ') +
+          (unknown.length > 5 ? `, and ${unknown.length - 5} more` : ''),
+        'Set the billing state on the account, and add the state under Tax rates if it is missing.');
+    }
+    if (!unset.length && !unknown.length) {
+      ok('Call tax', `every account carries the tax rate for the state it is billed in`);
+    }
   }
 }
 

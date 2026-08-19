@@ -5,25 +5,36 @@ import { del, post, put, useAction } from '../lib/hooks';
 import { number } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
-  PageHeader, Select, cx,
+  PageHeader,
 } from '../components/ui';
+
+/**
+ * Wholesale rates: one deck, for every account on the platform.
+ *
+ * This page used to manage a shelf of decks — one per reseller, displacing the
+ * platform's — and every arrangement of them had the same failure underneath:
+ * a deck is created empty, an empty deck matches no prefix, and a call priced
+ * against no prefix costs zero. No error, no log line, and the first sign of
+ * it is an invoice that has been wrong all month.
+ *
+ * There is one deck now. What separates two accounts is not the rate but the
+ * tax on top of it — the state each is billed in, resolved onto the account
+ * when its trunk is created. So this page shows the rates, and the tax panel
+ * shows which states are actually in use behind them.
+ */
 
 type Deck = {
   id: number;
   name: string;
-  owner_type: string;
-  owner_id: number | null;
-  owner_name: string;
   currency: string;
   rate_count: number;
   editable: boolean;
-  /** Whether this is the deck its owner's calls are actually priced against. */
+  wholesale: boolean;
   active: 0 | 1;
-  /** How many accounts it prices. A deck in effect for nobody is worth seeing. */
+  /** How many accounts it prices — every account, for the wholesale deck. */
   tenant_count: number;
 };
 
-type Reseller = { id: number; name: string };
 type Rate = {
   id: number;
   prefix: string;
@@ -33,29 +44,38 @@ type Rate = {
   increment_sec: number;
 };
 
+/** What each state's accounts are costed at on top of wholesale. */
+type TaxUse = {
+  state: string;
+  name: string;
+  tax_pct: number;
+  accounts: number;
+  known: boolean;
+};
+
 /** Rates are stored in millicents/min so sub-cent pricing survives maths. */
 const perMinute = (millicents: number) => `$${(millicents / 100000).toFixed(5).replace(/0+$/, '0')}`;
 
 export function RateDecks() {
-  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
-  const [newDeck, setNewDeck] = useState(false);
-  const [renaming, setRenaming] = useState<Deck | null>(null);
+  const [renaming, setRenaming] = useState(false);
 
-  const { data: decks = [], isLoading } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: ['rate-decks'],
-    queryFn: () => api<Deck[]>('/platform/rate-decks'),
+    queryFn: () => api<{ data: Deck; retired: Deck[] }>('/platform/rate-decks', { envelope: true }),
   });
-
-  // Looked up by id rather than held as an object, so the panel re-renders
-  // with the deck's new name and rate count after an edit instead of showing
-  // the copy it was selected from.
-  const deck = decks.find((d) => d.id === selectedId) ?? decks[0] ?? null;
+  const deck = data?.data ?? null;
+  const retired = data?.retired ?? [];
 
   const { data: rates = [], isLoading: ratesLoading } = useQuery({
     queryKey: ['rates', deck?.id],
     queryFn: () => api<Rate[]>(`/platform/rate-decks/${deck!.id}/rates`),
     enabled: !!deck,
+  });
+
+  const { data: taxUse = [] } = useQuery({
+    queryKey: ['call-tax'],
+    queryFn: () => api<TaxUse[]>('/platform/call-tax'),
   });
 
   const remove = useAction({
@@ -66,176 +86,73 @@ export function RateDecks() {
 
   const rerate = useAction({
     request: () => post(`/platform/rate-decks/${deck!.id}/rerate`, {}),
-    invalidate: [['cdrs'], ['cdr-summary'], ['dashboard']],
+    invalidate: [['cdrs'], ['cdr-summary'], ['dashboard'], ['call-tax']],
     success: (d: any) => `Re-priced ${number(d.rerated_calls)} calls across ${d.tenants} account(s)`,
-  });
-
-  const activate = useAction({
-    request: () => post(`/platform/rate-decks/${deck!.id}/activate`, {}),
-    invalidate: [['rate-decks']],
-    success: (d: any) =>
-      d.accounts
-        ? `${deck!.name} now prices ${d.accounts} account(s)`
-        : `${deck!.name} is in effect — no accounts are priced by it yet`,
-  });
-
-  const removeDeck = useAction({
-    request: () => del(`/platform/rate-decks/${deck!.id}`),
-    invalidate: [['rate-decks']],
-    success: (d: any) =>
-      d.repriced_accounts
-        ? `Deleted ${d.deleted} — ${d.repriced_accounts} account(s) moved onto the next deck`
-        : `Deleted ${d.deleted}`,
-    onDone: () => setSelectedId(null),
   });
 
   return (
     <>
       <PageHeader
-        title="Rate decks"
-        subtitle="What a minute costs, by dialled prefix. Longest prefix wins."
+        title="Wholesale rates"
+        subtitle="What a minute costs, by dialled prefix. Longest prefix wins, and every account is priced from this one deck."
         actions={
-          <>
-            {deck?.editable && (
-              <>
-                <Button onClick={() => rerate.mutate(undefined)} disabled={rerate.isPending}>
-                  {rerate.isPending ? 'Re-rating...' : 'Re-rate existing calls'}
-                </Button>
-                <Button onClick={() => setAdding(true)}>Add rate</Button>
-              </>
-            )}
-            <Button variant="primary" onClick={() => setNewDeck(true)}>
-              New deck
-            </Button>
-          </>
+          deck?.editable && (
+            <>
+              <Button onClick={() => rerate.mutate(undefined)} disabled={rerate.isPending}>
+                {rerate.isPending ? 'Re-rating...' : 'Re-rate existing calls'}
+              </Button>
+              <Button variant="primary" onClick={() => setAdding(true)}>
+                Add rate
+              </Button>
+            </>
+          )
         }
       />
 
-      {isLoading ? (
+      {isLoading || !deck ? (
         <LoadingBlock />
       ) : (
-        decks.length === 0 ? (
-          /* A platform with no decks at all. Worth its own screen rather than
-             an empty column beside "No deck selected": nothing here is broken,
-             something has simply never been set up -- and until it is, every
-             call is recorded at $0.00 with no error anywhere. */
-          <Card>
-            <div className="p-10 text-center">
-              <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">
-                No rate decks yet
-              </p>
-              <p className="mx-auto mt-2 max-w-md text-sm text-slate-500 dark:text-neutral-400">
-                A deck holds the price of a minute for each dialled prefix. Until one is in effect,
-                every call is recorded at $0.00 — call history and invoices will show nothing owed.
-              </p>
-              <Button variant="primary" className="mt-4" onClick={() => setNewDeck(true)}>
-                Create the first deck
-              </Button>
-            </div>
-          </Card>
-        ) : (
-        <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
-          <div className="space-y-2">
-            {decks.map((d) => (
-              <button
-                key={d.id}
-                onClick={() => setSelectedId(d.id)}
-                className={cx(
-                  'w-full rounded-xl border p-3.5 text-left transition',
-                  deck?.id === d.id
-                    ? 'border-indigo-400 bg-indigo-50 dark:border-indigo-500 dark:bg-indigo-950/50'
-                    : 'border-slate-200 bg-white hover:border-slate-300 dark:border-neutral-800 dark:bg-neutral-900',
+        <div className="space-y-4">
+          {/* An empty deck is the one state that has to be impossible to miss:
+              it is not broken, nothing errors, and every call on the platform
+              is being recorded at $0.00 until somebody adds a prefix. */}
+          {deck.rate_count === 0 && (
+            <Card>
+              <div className="p-8 text-center">
+                <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">
+                  No rates yet — every call is costing $0.00
+                </p>
+                <p className="mx-auto mt-2 max-w-lg text-sm text-slate-500 dark:text-neutral-400">
+                  A rate is the price of a minute for one dialled prefix. With none, nothing matches,
+                  and every call is recorded at zero — call history and margin reporting will show
+                  nothing spent. Start with <span className="tnum">1</span> for US &amp; Canada.
+                </p>
+                {deck.editable && (
+                  <Button variant="primary" className="mt-4" onClick={() => setAdding(true)}>
+                    Add the first rate
+                  </Button>
                 )}
-              >
-                <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">{d.name}</p>
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">{d.owner_name}</p>
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  {/* Which deck actually prices calls is the question this
-                      page could not answer before decks could be added, and
-                      the one that decides what customers are charged. */}
-                  {d.active ? (
-                    <Badge tone="good">in effect</Badge>
-                  ) : (
-                    <Badge tone="neutral">draft</Badge>
-                  )}
-                  <span className="text-xs text-slate-500 dark:text-neutral-400">
-                    {d.rate_count} prefixes
-                  </span>
-                  {/* `!!` because active is 0 or 1, not a boolean: `0 && …`
-                      evaluates to 0, and React renders that as a stray digit
-                      rather than as nothing. */}
-                  {!!d.active && (
-                    <span
-                      className="text-xs text-slate-500 dark:text-neutral-400"
-                      title="Accounts whose calls this deck prices"
-                    >
-                      · {d.tenant_count} account{d.tenant_count === 1 ? '' : 's'}
-                    </span>
-                  )}
-                </div>
-              </button>
-            ))}
-          </div>
+              </div>
+            </Card>
+          )}
 
           <Card>
             <CardHeader
-              title={deck?.name ?? 'No deck selected'}
+              title={deck.name}
               subtitle={
-                !deck
-                  ? undefined
-                  : !deck.editable
-                    ? 'Read-only — this deck belongs to the platform operator'
-                    : deck.active
-                      ? `In effect for ${deck.owner_name} — pricing ${deck.tenant_count} account${deck.tenant_count === 1 ? '' : 's'}`
-                      : `A draft for ${deck.owner_name}. Nothing is priced against it until you put it in effect.`
+                deck.editable
+                  ? `Priced in ${deck.currency} — every account on the platform (${deck.tenant_count}) is costed from this deck, plus the tax for the state it is billed in`
+                  : 'Read-only — the wholesale rates are set by the platform operator'
               }
               action={
-                deck?.editable && (
-                  <div className="flex gap-1">
-                    {!deck.active && (
-                      <Button
-                        size="sm"
-                        disabled={activate.isPending || !deck.rate_count}
-                        title={
-                          deck.rate_count
-                            ? undefined
-                            : 'A deck with no prefixes would price every call at zero'
-                        }
-                        onClick={() =>
-                          confirm(
-                            `Price ${deck.owner_name}'s calls against "${deck.name}" from now on?\n\n` +
-                              'Calls already made keep the price they were rated at — use "Re-rate ' +
-                              'existing calls" if you want history repriced too.',
-                          ) && activate.mutate(undefined)
-                        }
-                      >
-                        {activate.isPending ? 'Applying...' : 'Put in effect'}
-                      </Button>
-                    )}
-                    <Button size="sm" variant="ghost" onClick={() => setRenaming(deck)}>
-                      Rename
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={removeDeck.isPending}
-                      onClick={() =>
-                        confirm(
-                          `Delete "${deck.name}" and its ${deck.rate_count} prefixes?` +
-                            (deck.tenant_count
-                              ? `\n\n${deck.tenant_count} account(s) are priced against it. They will fall back ` +
-                                'to the next deck that applies to them, which will change what they are charged.'
-                              : ''),
-                        ) && removeDeck.mutate(undefined)
-                      }
-                    >
-                      Delete deck
-                    </Button>
-                  </div>
+                deck.editable && (
+                  <Button size="sm" variant="ghost" onClick={() => setRenaming(true)}>
+                    Rename
+                  </Button>
                 )
               }
             />
-            <ErrorNote error={activate.error || removeDeck.error} />
+            <ErrorNote error={remove.error || rerate.error} />
             {ratesLoading ? (
               <LoadingBlock />
             ) : (
@@ -257,7 +174,7 @@ export function RateDecks() {
                     render: (r) => <span className="tnum">{r.connect_fee_millicents ? perMinute(r.connect_fee_millicents) : '--'}</span>,
                   },
                   { key: 'inc', header: 'Increment', align: 'right', render: (r) => `${r.increment_sec}s` },
-                  ...(deck?.editable
+                  ...(deck.editable
                     ? [
                         {
                           key: 'act', header: '', align: 'right' as const,
@@ -273,131 +190,118 @@ export function RateDecks() {
               />
             )}
           </Card>
+
+          <Card>
+            <CardHeader
+              title="Tax on top, by state"
+              subtitle="Resolved onto each account when its trunk is created, and applied to every call it places"
+            />
+            <DataTable
+              rows={taxUse}
+              rowKey={(t) => t.state || 'none'}
+              dense
+              empty="No accounts yet"
+              columns={[
+                {
+                  key: 'state', header: 'State',
+                  render: (t) =>
+                    t.state ? (
+                      <span className="tnum font-medium">{t.state}</span>
+                    ) : (
+                      <span className="text-slate-500 dark:text-neutral-400">Not set</span>
+                    ),
+                },
+                { key: 'name', header: '', render: (t) => t.name || '--' },
+                {
+                  key: 'pct', header: 'On wholesale', align: 'right',
+                  render: (t) => <span className="tnum">{t.tax_pct.toFixed(2)}%</span>,
+                },
+                {
+                  key: 'accounts', header: 'Accounts', align: 'right',
+                  render: (t) => <span className="tnum">{t.accounts}</span>,
+                },
+                {
+                  key: 'status', header: '', align: 'right',
+                  render: (t) =>
+                    t.known ? (
+                      <Badge tone="good">rated</Badge>
+                    ) : (
+                      // Costed at bare wholesale. Understated rather than
+                      // wrong, and invisible without saying so here.
+                      <Badge tone="warning">no rate</Badge>
+                    ),
+                },
+              ]}
+            />
+            <p className="border-t border-slate-200 px-4 py-3 text-xs text-slate-500 dark:border-neutral-800 dark:text-neutral-400">
+              An account with no billing state is costed at bare wholesale with no tax on it. Set the
+              state on the account and its rate is resolved on save; use “Re-rate existing calls” if
+              calls already costed should be recosted too.
+            </p>
+          </Card>
+
+          {/* Decks from before this was collapsed. Kept — the rates in them are
+              somebody's work — but they price nobody, and a retired deck
+              sitting unlabelled beside the live one is exactly the confusion
+              this page was rebuilt to end. */}
+          {retired.length > 0 && (
+            <Card>
+              <CardHeader
+                title="Retired decks"
+                subtitle="From before one wholesale deck priced every account. Kept as they are; nothing is priced against them."
+              />
+              <DataTable
+                rows={retired}
+                rowKey={(d) => d.id}
+                dense
+                empty=""
+                columns={[
+                  { key: 'name', header: 'Deck', render: (d) => d.name },
+                  { key: 'rates', header: 'Prefixes', align: 'right', render: (d) => <span className="tnum">{d.rate_count}</span> },
+                  { key: 'status', header: '', align: 'right', render: () => <Badge tone="neutral">prices nobody</Badge> },
+                ]}
+              />
+            </Card>
+          )}
         </div>
-        )
       )}
 
       {adding && deck && <RateModal deckId={deck.id} onClose={() => setAdding(false)} />}
-      {newDeck && <DeckModal onClose={() => setNewDeck(false)} onCreated={setSelectedId} />}
-      {renaming && <DeckModal deck={renaming} onClose={() => setRenaming(null)} />}
+      {renaming && deck && <RenameModal deck={deck} onClose={() => setRenaming(false)} />}
     </>
   );
 }
 
-/**
- * Making a deck, or renaming one.
- *
- * A new deck is created as a draft — never in effect — because it is created
- * empty, and an empty deck matches no prefix and prices every call at zero.
- * The one exception the API makes is an owner who has no deck at all, which
- * the note below states rather than leaving somebody to discover.
- */
-function DeckModal({
-  deck,
-  onClose,
-  onCreated,
-}: {
-  deck?: Deck;
-  onClose: () => void;
-  onCreated?: (id: number) => void;
-}) {
-  const editing = !!deck;
-  const [form, setForm] = useState({
-    name: deck?.name ?? '',
-    owner_type: deck?.owner_type ?? 'platform',
-    owner_id: deck?.owner_id ? String(deck.owner_id) : '',
-  });
-
-  // Only needed to aim a new deck at somebody, so it is not fetched when
-  // renaming — where the owner cannot be changed anyway.
-  const { data: resellers = [] } = useQuery({
-    queryKey: ['resellers-brief'],
-    queryFn: () => api<Reseller[]>('/resellers'),
-    enabled: !editing,
-  });
+function RenameModal({ deck, onClose }: { deck: Deck; onClose: () => void }) {
+  const [name, setName] = useState(deck.name);
 
   const save = useAction({
-    request: () =>
-      editing
-        ? put(`/platform/rate-decks/${deck!.id}`, { name: form.name })
-        : post('/platform/rate-decks', {
-            name: form.name,
-            owner_type: form.owner_type,
-            owner_id: form.owner_type === 'reseller' ? Number(form.owner_id) : null,
-          }),
+    request: () => put(`/platform/rate-decks/${deck.id}`, { name }),
     invalidate: [['rate-decks']],
-    success: editing ? 'Deck renamed' : 'Deck created',
-    onDone: (d: any) => {
-      if (!editing && d?.id) onCreated?.(d.id);
-      onClose();
-    },
+    success: 'Renamed',
+    onDone: onClose,
   });
-
-  const ready = form.name.trim() && (editing || form.owner_type === 'platform' || form.owner_id);
 
   return (
     <Modal
       open
       onClose={onClose}
-      title={editing ? `Rename ${deck!.name}` : 'New rate deck'}
-      description={
-        editing
-          ? 'Only the name changes — the prefixes and what they cost stay as they are'
-          : 'A deck holds the per-minute price of each dialled prefix'
-      }
+      title={`Rename ${deck.name}`}
+      description="Only the name changes — the prefixes and what they cost stay as they are"
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={save.isPending || !ready} onClick={() => save.mutate(undefined)}>
-            {save.isPending ? 'Saving...' : editing ? 'Rename' : 'Create deck'}
+          <Button variant="primary" disabled={save.isPending || !name.trim()} onClick={() => save.mutate(undefined)}>
+            {save.isPending ? 'Saving...' : 'Rename'}
           </Button>
         </>
       }
     >
       <div className="space-y-4">
         <ErrorNote error={save.error} />
-        <Field label="Name" hint="What this deck is for, e.g. “Wholesale US/CA 2027”">
-          <Input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} />
+        <Field label="Name" hint="What these rates are, e.g. “Wholesale US/CA 2027”">
+          <Input value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
-
-        {!editing && (
-          <>
-            <Field
-              label="Belongs to"
-              hint="A reseller's deck prices their customers' calls. The platform deck is what everyone else falls back to."
-            >
-              <Select
-                value={form.owner_type}
-                onChange={(e) => setForm((f) => ({ ...f, owner_type: e.target.value }))}
-              >
-                <option value="platform">Platform (wholesale)</option>
-                <option value="reseller">A reseller</option>
-              </Select>
-            </Field>
-
-            {form.owner_type === 'reseller' && (
-              <Field label="Reseller">
-                <Select
-                  value={form.owner_id}
-                  onChange={(e) => setForm((f) => ({ ...f, owner_id: e.target.value }))}
-                >
-                  <option value="">Choose a reseller...</option>
-                  {resellers.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            )}
-
-            <p className="rounded-lg border border-slate-200 px-3 py-2.5 text-xs text-slate-600 dark:border-neutral-800 dark:text-neutral-400">
-              A new deck starts empty, so it is created as a draft and prices nothing. Add the prefixes,
-              then put it in effect. The exception is an owner who has no deck at all — there is nothing
-              to displace, so it takes effect straight away.
-            </p>
-          </>
-        )}
       </div>
     </Modal>
   );

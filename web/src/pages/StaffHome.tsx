@@ -66,10 +66,16 @@ export function StaffHome() {
   // number on every first visit.
   const resellersQ = useQuery({ queryKey: ['resellers'], queryFn: () => api<any[]>('/resellers') });
   const trunksQ = useQuery({ queryKey: ['trunks'], queryFn: () => api<any[]>('/platform/trunks') });
-  const ratesQ = useQuery({ queryKey: ['rate-decks'], queryFn: () => api<any[]>('/platform/rate-decks') });
+  const ratesQ = useQuery({
+    queryKey: ['rate-decks'],
+    queryFn: () => api<{ data: any }>('/platform/rate-decks', { envelope: true }),
+  });
   const resellers = resellersQ.data ?? [];
   const trunks = trunksQ.data ?? [];
-  const rates = ratesQ.data ?? [];
+  // Prefixes, not decks. There is one deck and there always will be, so a
+  // count of it says nothing; what decides whether calls are priced at all is
+  // whether anything is in it.
+  const ratePrefixes = ratesQ.data?.data?.rate_count ?? 0;
 
   // A tile that has not been told anything yet says so. Rendering a real
   // number over an empty array states a fact the page does not have, and "0
@@ -177,10 +183,10 @@ export function StaffHome() {
     },
     {
       to: '/rates',
-      title: 'Rate decks',
+      title: 'Wholesale rates',
       blurb: 'What it costs you to carry a call',
-      stat: settled(ratesQ, number(rates.length)),
-      statLabel: rates.length === 1 ? 'deck' : 'decks',
+      stat: settled(ratesQ, number(ratePrefixes)),
+      statLabel: ratePrefixes === 1 ? 'prefix' : 'prefixes',
       icon: 'rates',
     },
     { to: '/tax', title: 'Tax rates', blurb: 'What is added, and where it applies', icon: 'tax' },

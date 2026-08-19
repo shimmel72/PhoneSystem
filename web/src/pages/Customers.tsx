@@ -30,6 +30,8 @@ type Tenant = {
   billing_email: string;
   phone: string;
   address: string;
+  /** Two-letter state. Decides the tax on the invoice and on the account's calls. */
+  billing_state?: string;
   max_channels: number;
   telnyx_connection_id?: string;
 };
@@ -348,6 +350,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
       billing_email: '',
       phone: '',
       address: '',
+      billing_state: '',
       max_channels: 20,
       telnyx_connection_id: '',
       admin_email: '',
@@ -356,6 +359,11 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
     },
   );
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+
+  const { data: states = [] } = useQuery({
+    queryKey: ['tax-rates-brief'],
+    queryFn: () => api<any[]>('/platform/tax-rates'),
+  });
 
   // Generating is safe to press twice: the server returns the existing
   // connection untouched rather than making a second one, which would be two
@@ -546,9 +554,30 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
           )}
         </div>
 
-        <Field label="Address">
-          <Input value={form.address} onChange={(e) => set({ address: e.target.value })} />
-        </Field>
+        <div className="grid gap-4 sm:grid-cols-[1fr_240px]">
+          <Field label="Address">
+            <Input value={form.address} onChange={(e) => set({ address: e.target.value })} />
+          </Field>
+          {/* Not a duplicate of the address. This one number decides the tax on
+              the account's invoice *and* the tax on top of wholesale that its
+              calls are costed at -- so it is a list rather than something
+              parsed out of free text, where "Springfield, MO" and "Springfield,
+              MA" are one typo apart. Left unset it is costed at no tax at all,
+              which is understated and looks exactly like a correct number. */}
+          <Field label="Billed in" hint="Decides the tax on the invoice and on calls">
+            <Select
+              value={form.billing_state ?? ''}
+              onChange={(e) => set({ billing_state: e.target.value })}
+            >
+              <option value="">Not set — no tax applied</option>
+              {states.map((st: any) => (
+                <option key={st.state} value={st.state}>
+                  {st.name} — {st.tax_pct}%
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
 
         {!tenant && (
           <div className="space-y-4 border-t border-slate-200 pt-4 dark:border-neutral-800">

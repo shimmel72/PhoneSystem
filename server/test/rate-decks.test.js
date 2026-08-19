@@ -5,34 +5,32 @@ import os from 'node:os';
 import path from 'node:path';
 
 /**
- * Rate decks: making them, and which one prices a call.
+ * One wholesale deck, and the state tax that rides on top of it.
  *
- * There were no routes to create, rename or delete a deck -- only to edit the
- * rates inside one. Every deck on every deployment came from the seed, and a
- * platform administrator who wanted a new one had no way to make it.
+ * Decks used to be per-owner, with a reseller's deck displacing the
+ * platform's, and no arrangement of them was safe: a deck is created empty, an
+ * empty deck matches no prefix, and a call priced against no prefix costs
+ * zero. Not an exception -- rateCall() is simply never reached. Call history
+ * fills up normally, every line reads $0.00, and the first sign of it is an
+ * invoice.
  *
- * Adding that is the small half. The large half is that a second deck for one
- * owner had no defined meaning: defaultDeckFor() was `LIMIT 1` with no ORDER
- * BY, so which deck priced a reseller's calls was whatever SQLite returned,
- * and it could differ between the live rating of a call and the re-rate that
- * followed. Nothing would have shown the disagreement -- two numbers on two
- * screens, both plausible.
+ * So there is one deck now. Every account is priced from it, and what
+ * separates two accounts is the tax for the state each is billed in, resolved
+ * onto the account when its trunk is created.
  *
- * So most of this is about the states that cost money: a deck in effect with
- * nothing in it (every call free), a deleted deck with nothing to fall back to
- * (every call free), and a delete that quietly moves a reseller's customers
- * onto wholesale rates.
+ * What is tested here is the part that costs money if it is wrong: that the
+ * deck always exists, that the tax is a snapshot rather than a live lookup,
+ * and that a database from the old shape comes out of the migration with
+ * exactly one deck pricing everybody.
  */
 
 let db;
 let rating;
 let dir;
 
-const deckId = (name) => db.prepare('SELECT id FROM rate_decks WHERE name = ?').get(name).id;
 const active = (name) => db.prepare('SELECT active FROM rate_decks WHERE name = ?').get(name).active;
 const tenant = (id) => db.prepare('SELECT * FROM tenants WHERE id = ?').get(id);
 
-/** A deck with one prefix in it, so it can legitimately be put in effect. */
 function makeDeck(name, { owner_type = 'platform', owner_id = null, active: on = 1, rates = 1 } = {}) {
   const info = db
     .prepare('INSERT INTO rate_decks (owner_type, owner_id, name, currency, active) VALUES (?,?,?,?,?)')
@@ -69,75 +67,83 @@ describe('which deck prices a call', () => {
 
   after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  test("a reseller's own deck beats the platform's", () => {
+  test('every account is priced from the same deck', () => {
     makeDeck('Platform wholesale');
-    makeDeck('Northwind retail', { owner_type: 'reseller', owner_id: 1 });
-    assert.equal(rating.defaultDeckFor(tenant(1)).name, 'Northwind retail');
-    // Beacon has none of their own, so they fall through -- which is what
-    // makes a new reseller work on day one.
+    assert.equal(rating.defaultDeckFor(tenant(1)).name, 'Platform wholesale');
+    // A different reseller's customer, and the same deck. That is the change:
+    // there is nothing for a reseller deck to displace any more.
     assert.equal(rating.defaultDeckFor(tenant(2)).name, 'Platform wholesale');
   });
 
-  test('a draft deck does not price anything, however new it is', () => {
-    // The failure this prevents: a deck is created empty, so one that took
-    // effect on creation would match no prefix and rate every call at zero --
-    // on live traffic, discovered on an invoice.
-    makeDeck('Northwind retail', { owner_type: 'reseller', owner_id: 1 });
-    makeDeck('Northwind 2027', { owner_type: 'reseller', owner_id: 1, active: 0, rates: 0 });
-    assert.equal(rating.defaultDeckFor(tenant(1)).name, 'Northwind retail');
+  test('the deck is created rather than missing', () => {
+    // The old failure mode was an account with no deck at all: not an error,
+    // just a call that was never priced. There is no state that produces that
+    // now -- asking for the deck makes one.
+    assert.equal(db.prepare('SELECT count(*) AS n FROM rate_decks').get().n, 0);
+    const deck = rating.wholesaleDeck();
+    assert.equal(deck.name, rating.WHOLESALE_NAME);
+    assert.equal(deck.owner_type, 'platform');
+    assert.equal(deck.active, 1);
+    // And asking again does not make a second.
+    assert.equal(rating.wholesaleDeck().id, deck.id);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM rate_decks').get().n, 1);
   });
 
-  test('two decks marked active still resolve to one, not to whichever', () => {
+  test('a retired deck prices nobody, and the wholesale deck prices everybody', () => {
+    const retired = makeDeck('Northwind retail', { owner_type: 'reseller', owner_id: 1, active: 0 });
+    const wholesale = makeDeck('Platform wholesale');
+    assert.deepEqual(rating.tenantsPricedBy(retired), []);
+    assert.deepEqual(rating.tenantsPricedBy(wholesale).map((t) => t.name), ['Acme', 'Globex']);
+  });
+
+  test('two platform decks marked active still resolve to one, not to whichever', () => {
     // The portal cannot produce this state; SQL at a prompt can, and a
-    // deployment that has been repaired by hand should not start pricing by
-    // coin toss. Lowest id wins, and it wins every time.
-    makeDeck('First', { owner_type: 'reseller', owner_id: 1 });
-    makeDeck('Second', { owner_type: 'reseller', owner_id: 1 });
+    // deployment repaired by hand should not start pricing by coin toss.
+    makeDeck('First');
+    makeDeck('Second');
     const picked = new Set();
     for (let i = 0; i < 20; i++) picked.add(rating.defaultDeckFor(tenant(1)).name);
     assert.deepEqual([...picked], ['First']);
   });
-
-  test('an account with nothing to fall back on has no deck at all', () => {
-    // Not an exception, and that is the danger: rateCall() is simply never
-    // reached and the call costs nothing.
-    assert.equal(rating.defaultDeckFor(tenant(1)), undefined);
-  });
-
-  test('which accounts a deck prices is answered by asking, not by its owner', () => {
-    // A platform deck prices every account whose reseller has no deck of its
-    // own -- which is not something the deck row knows about itself.
-    const platform = makeDeck('Platform wholesale');
-    const nw = makeDeck('Northwind retail', { owner_type: 'reseller', owner_id: 1 });
-    assert.deepEqual(rating.tenantsPricedBy(nw).map((t) => t.name), ['Acme']);
-    assert.deepEqual(rating.tenantsPricedBy(platform).map((t) => t.name), ['Globex']);
-  });
 });
 
-describe('the migration onto one deck per owner', () => {
-  test('an owner who already had two decks comes out with one in effect', async () => {
-    // `active` defaults to 1, which is right for one deck per owner and wrong
-    // for anybody who already had two -- they would come out of the migration
-    // with both marked active, which is the same ambiguity in a new place.
-    //
-    // Set up as the pre-migration shape, then migrate() again: it is
-    // idempotent, and this is the state it has to settle.
+describe('the migration onto one wholesale deck', () => {
+  test('a database of per-owner decks comes out with one deck pricing everybody', async () => {
     db.prepare('DELETE FROM rate_decks').run();
-    makeDeck('Old retail', { owner_type: 'reseller', owner_id: 1 });
-    makeDeck('Newer retail', { owner_type: 'reseller', owner_id: 1 });
-    makeDeck('Platform wholesale');
+    makeDeck('Old wholesale');
+    makeDeck('Newer wholesale');
+    makeDeck('Northwind retail', { owner_type: 'reseller', owner_id: 1 });
     makeDeck('Beacon retail', { owner_type: 'reseller', owner_id: 2 });
 
     const mod = await import('../src/db/index.js');
     mod.migrate();
 
-    // The oldest keeps pricing their calls: it is the one the old `LIMIT 1`
-    // most likely returned, so nobody is repriced by upgrading.
-    assert.equal(active('Old retail'), 1);
-    assert.equal(active('Newer retail'), 0);
-    // Owners with a single deck are untouched, including a different
-    // reseller -- the "one per owner" rule is per owner, not per table.
-    assert.equal(active('Platform wholesale'), 1);
-    assert.equal(active('Beacon retail'), 1);
+    // The oldest platform deck keeps pricing calls: it is the one that has
+    // been doing it, so nobody is repriced by upgrading.
+    assert.equal(active('Old wholesale'), 1);
+    assert.equal(active('Newer wholesale'), 0);
+    // Reseller decks are retired, not deleted. The rates in them are
+    // somebody's work; what matters is that they price nobody and that the
+    // portal says so rather than leaving them looking live.
+    assert.equal(active('Northwind retail'), 0);
+    assert.equal(active('Beacon retail'), 0);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM rate_decks').get().n, 4);
+    assert.equal(rating.defaultDeckFor(tenant(1)).name, 'Old wholesale');
+  });
+
+  test('a deployment whose only rates lived on a reseller deck keeps them', async () => {
+    // Dropping to no deck at all would price every call at zero, silently.
+    // Promoting the one deck that exists is the conservative move: those
+    // rates were already pricing somebody.
+    db.prepare('DELETE FROM rate_decks').run();
+    makeDeck('Northwind retail', { owner_type: 'reseller', owner_id: 1 });
+
+    const mod = await import('../src/db/index.js');
+    mod.migrate();
+
+    const deck = rating.defaultDeckFor(tenant(1));
+    assert.equal(deck.name, 'Northwind retail');
+    assert.equal(deck.owner_type, 'platform');
+    assert.equal(deck.owner_id, null);
   });
 });

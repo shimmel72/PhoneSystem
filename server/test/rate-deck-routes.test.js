@@ -7,27 +7,24 @@ import path from 'node:path';
 import net from 'node:net';
 
 /**
- * What a platform administrator may do to a rate deck.
+ * The wholesale deck over HTTP.
  *
- * Nothing, until this. There were routes for the rates *inside* a deck and
- * none for the deck itself: no create, no rename, no delete. Every deck on
- * every deployment came from the seed, and the page offered "Add rate" on a
- * list of decks nobody could add to.
+ * There is one deck and every account is priced from it, so the routes that
+ * created, deleted and swapped decks are gone -- along with the two ways they
+ * silently made calls free: an empty deck put in effect matches no prefix and
+ * costs every call zero, and deleting the last deck pricing an account left
+ * defaultDeckFor() returning nothing at all. Neither was an exception. Both
+ * were discovered on an invoice.
  *
- * The permission was never the problem -- a super admin passed every check
- * already -- so what is asserted here is mostly the guards on the two actions
- * that can silently make calls free:
- *
- *   putting an empty deck in effect, which matches no prefix, so rateCall()
- *   returns a cost of zero on live traffic; and
- *
- *   deleting the last deck that prices an account, which leaves
- *   defaultDeckFor() returning nothing at all -- not an exception, just no
- *   rate, discovered on an invoice.
+ * What is asserted here is what replaced them: the deck is always there, it is
+ * the same deck for every account, a retired deck cannot be edited into
+ * looking live again, and the per-state tax that now separates two accounts is
+ * reported rather than left to be found.
  */
 
 const ROOT = path.join(import.meta.dirname, '..');
 let dir;
+let DB_PATH;
 let proc;
 let BASE;
 let token;
@@ -48,6 +45,7 @@ describe('managing rate decks', () => {
   before(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deck-routes-'));
     const dbPath = path.join(dir, 'd.db');
+    DB_PATH = dbPath;
 
     execFileSync(
       process.execPath,
@@ -111,117 +109,116 @@ describe('managing rate decks', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  test('a platform administrator can make a deck', async () => {
-    const res = await api('/platform/rate-decks', { method: 'POST', body: { name: 'Wholesale 2027' } });
-    assert.equal(res.status, 201);
-    assert.equal(res.body.data.owner_type, 'platform');
-  });
-
-  test('a new deck is a draft, because it is created empty', async () => {
-    // An empty deck in effect matches no prefix, so every call rates at zero.
-    // The first sign of that is an invoice.
-    assert.equal((await byName('Wholesale 2027')).active, 0);
-    assert.equal((await byName('Wholesale')).active, 1, 'the deck in use was displaced');
-  });
-
-  test('an empty deck cannot be put in effect', async () => {
-    const deck = await byName('Wholesale 2027');
-    const res = await api(`/platform/rate-decks/${deck.id}/activate`, { method: 'POST' });
-    assert.equal(res.status, 422);
-    assert.match(res.body.error, /no rates in it/);
-    assert.match(res.body.error, /every call at zero/);
-  });
-
-  test('with rates in it, it takes over and the old one stands down', async () => {
-    const deck = await byName('Wholesale 2027');
-    await api(`/platform/rate-decks/${deck.id}/rates`, {
-      method: 'POST',
-      body: { prefix: '1', description: 'US/CA', millicents_per_min: 1200 },
-    });
-    const res = await api(`/platform/rate-decks/${deck.id}/activate`, { method: 'POST' });
+  test('there is one deck, and it is the same deck for every account', async () => {
+    const res = await api('/platform/rate-decks');
     assert.equal(res.status, 200);
-    // Exactly one deck per owner prices calls, so this is a swap.
-    assert.equal((await byName('Wholesale 2027')).active, 1);
-    assert.equal((await byName('Wholesale')).active, 0);
-    assert.equal(res.body.data.accounts, 1, 'it should report whose prices it just changed');
+    assert.equal(res.body.data.name, 'Wholesale');
+    assert.equal(res.body.data.wholesale, true);
+    assert.equal(res.body.data.editable, true);
+    // Every account on the platform, because that is what the deck is now.
+    assert.equal(res.body.data.tenant_count, 1);
+    assert.deepEqual(res.body.retired, []);
   });
 
-  test('a deck can be renamed without touching its rates', async () => {
-    const deck = await byName('Wholesale 2027');
+  test('a deck cannot be created, and there is nothing to put in effect', async () => {
+    // The routes are gone rather than guarded. A guard is something somebody
+    // argues their way past; a missing route is not.
+    assert.equal((await api('/platform/rate-decks', { method: 'POST', body: { name: 'Second' } })).status, 404);
+    const deck = (await api('/platform/rate-decks')).body.data;
+    assert.equal((await api(`/platform/rate-decks/${deck.id}/activate`, { method: 'POST' })).status, 404);
+    assert.equal((await api(`/platform/rate-decks/${deck.id}`, { method: 'DELETE' })).status, 404);
+  });
+
+  test('rates go in and come back out', async () => {
+    const deck = (await api('/platform/rate-decks')).body.data;
+    const res = await api(`/platform/rate-decks/${deck.id}/rates`, {
+      method: 'POST',
+      body: { prefix: '44', description: 'United Kingdom', millicents_per_min: 1400 },
+    });
+    assert.equal(res.status, 201);
+    const rates = (await api(`/platform/rate-decks/${deck.id}/rates`)).body.data;
+    assert.deepEqual(rates.map((r) => r.prefix).sort(), ['1', '44']);
+    assert.equal((await api('/platform/rate-decks')).body.data.rate_count, 2);
+  });
+
+  test('the deck can be renamed without touching its rates', async () => {
+    const deck = (await api('/platform/rate-decks')).body.data;
     const res = await api(`/platform/rate-decks/${deck.id}`, {
       method: 'PUT',
       body: { name: 'Wholesale US/CA 2027' },
     });
     assert.equal(res.status, 200);
-    const after = await byName('Wholesale US/CA 2027');
+    const after = (await api('/platform/rate-decks')).body.data;
+    assert.equal(after.name, 'Wholesale US/CA 2027');
     assert.equal(after.rate_count, deck.rate_count);
-    assert.equal(after.active, 1);
   });
 
-  test('the list says who owns each deck and how many accounts it prices', async () => {
-    // A deck that exists and prices nobody looks identical to one in use
-    // until this is on screen -- which is exactly the confusion that being
-    // able to add a second deck creates.
-    const deck = await byName('Wholesale US/CA 2027');
-    assert.equal(deck.owner_name, 'Platform');
-    assert.equal(deck.tenant_count, 1);
-    assert.equal((await byName('Wholesale')).tenant_count, 0, 'a stood-down deck prices nobody');
-  });
+  test('a retired deck is listed as retired, and refuses edits', async () => {
+    // A deployment upgraded from the per-owner arrangement still has these
+    // rows. Editing rates that price nobody is work that quietly does
+    // nothing, which is the failure this whole change is about.
+    const id = await addRetiredDeck();
+    const listed = (await api('/platform/rate-decks')).body;
+    assert.deepEqual(listed.retired.map((d) => d.name), ['Northwind retail']);
+    assert.equal(listed.retired[0].tenant_count, 0);
+    assert.equal(listed.retired[0].editable, false);
 
-  test('a deck nobody is priced against is deleted without ceremony', async () => {
-    const spare = await byName('Wholesale');
-    const res = await api(`/platform/rate-decks/${spare.id}`, { method: 'DELETE' });
-    assert.equal(res.status, 200);
-    assert.equal(res.body.data.repriced_accounts, 0);
-    assert.equal(await byName('Wholesale'), undefined);
-  });
-
-  test('deleting the last deck pricing an account is refused', async () => {
-    // Not a tidiness rule. Without it, defaultDeckFor() returns nothing for
-    // Acme, rateCall() is never reached, and every call they place is billed
-    // at zero -- silently, on live traffic.
-    const deck = await byName('Wholesale US/CA 2027');
-    const res = await api(`/platform/rate-decks/${deck.id}`, { method: 'DELETE' });
-    assert.equal(res.status, 409);
-    assert.match(res.body.error, /nothing for them to fall back to/);
-    assert.match(res.body.error, /billed at zero/);
-    assert.ok(await byName('Wholesale US/CA 2027'), 'the deck was deleted anyway');
-  });
-
-  test("deleting a reseller's deck moves their customers onto wholesale, and says so", async () => {
-    // Allowed, because the fallback is real and documented -- but it changes
-    // what a customer is charged, so the count comes back for the screen to
-    // have warned about first.
-    const made = await api('/platform/rate-decks', {
-      method: 'POST',
-      body: { name: 'Northwind retail', owner_type: 'reseller', owner_id: 1 },
-    });
-    const id = made.body.data.id;
-    await api(`/platform/rate-decks/${id}/rates`, {
+    const res = await api(`/platform/rate-decks/${id}/rates`, {
       method: 'POST',
       body: { prefix: '1', millicents_per_min: 2000 },
     });
-    await api(`/platform/rate-decks/${id}/activate`, { method: 'POST' });
-    assert.equal((await byName('Northwind retail')).tenant_count, 1);
+    assert.equal(res.status, 409);
+    assert.match(res.body.error, /retired deck/);
+    assert.match(res.body.error, /prices no accounts/);
+  });
 
-    const res = await api(`/platform/rate-decks/${id}`, { method: 'DELETE' });
+  test('the tax riding on wholesale is reported by state, including the accounts with none', async () => {
+    // Acme has no billing state, so its calls carry no state tax at all --
+    // understated, and indistinguishable from a correct number anywhere else
+    // in the portal unless something says so.
+    const res = await api('/platform/call-tax');
     assert.equal(res.status, 200);
-    assert.equal(res.body.data.repriced_accounts, 1);
-    // ...and they landed on the platform deck rather than nowhere.
-    assert.equal((await byName('Wholesale US/CA 2027')).tenant_count, 1);
+    const none = res.body.data.find((r) => !r.state);
+    assert.ok(none, 'an account with no billing state should be reported');
+    assert.equal(none.accounts, 1);
+    assert.equal(none.tax_pct, 0);
+    assert.equal(none.known, false);
   });
 
-  test('a deck aimed at a reseller that does not exist is refused', async () => {
-    const res = await api('/platform/rate-decks', {
-      method: 'POST',
-      body: { name: 'Ghost', owner_type: 'reseller', owner_id: 999 },
-    });
-    assert.equal(res.status, 422);
-    assert.match(res.body.error, /No such reseller/);
-  });
+  test('setting the billing state resolves the rate onto the account', async () => {
+    const res = await api('/tenants/1', { method: 'PATCH', body: { billing_state: 'OH' } });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.billing_state, 'OH');
+    assert.equal(res.body.tax.state, 'OH');
+    assert.equal(res.body.tax.known, true);
+    assert.ok(res.body.tax.tax_pct > 0);
+    // And the snapshot is on the row, not looked up each time a call lands.
+    assert.equal(res.body.data.tax_state, 'OH');
+    assert.equal(res.body.data.tax_pct, res.body.tax.tax_pct);
 
-  test('a deck with no name is refused', async () => {
-    const res = await api('/platform/rate-decks', { method: 'POST', body: { name: '' } });
-    assert.equal(res.status, 422);
+    const tax = (await api('/platform/call-tax')).body.data;
+    assert.deepEqual(tax.map((r) => r.state), ['OH']);
+    assert.equal(tax[0].accounts, 1);
   });
 });
+
+/** A deck from the per-owner arrangement, inserted the way an upgrade leaves one. */
+async function addRetiredDeck() {
+  const res = await api('/platform/rate-decks');
+  const wholesaleId = res.body.data.id;
+  // Written straight to the database: the portal has no route that makes one
+  // any more, which is the point.
+  execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `const { db } = await import('./src/db/index.js');
+       db.prepare("INSERT INTO rate_decks (owner_type,owner_id,name,active) VALUES ('reseller',1,'Northwind retail',0)").run();`,
+    ],
+    { cwd: ROOT, env: { ...process.env, DB_PATH: DB_PATH }, stdio: 'pipe' },
+  );
+  const after = (await api('/platform/rate-decks')).body;
+  assert.equal(after.data.id, wholesaleId, 'the wholesale deck should not have moved');
+  return after.retired[0].id;
+}

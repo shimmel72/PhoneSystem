@@ -58,6 +58,7 @@ export function usageSummary(tenantId, periodStart, periodEnd) {
          count(*)                       AS calls,
          coalesce(sum(billsec), 0)      AS billsec,
          coalesce(sum(cost_cents), 0)   AS cost_cents,
+         coalesce(sum(tax_cents), 0)    AS call_tax_cents,
          coalesce(sum(CASE WHEN direction='outbound' THEN billsec ELSE 0 END), 0) AS outbound_sec,
          coalesce(sum(CASE WHEN direction='inbound'  THEN billsec ELSE 0 END), 0) AS inbound_sec
        FROM cdrs
@@ -100,9 +101,17 @@ export function usageSummary(tenantId, periodStart, periodEnd) {
     discount_pct: tenant.discount_pct || 0,
     discount_cents: discount,
     subscription_cents: subtotal,
-    // What those minutes cost the platform to carry. Margin reporting only --
-    // this is never billed on.
+    // What those minutes cost the platform to carry: the wholesale rate, and
+    // the tax for the state this account is billed in on top of it. Margin
+    // reporting only -- neither is billed on, because a plan is all-inclusive.
+    //
+    // Kept apart because they answer different questions. The wholesale figure
+    // is the same for every account and is what a rate change moves; the tax
+    // is what makes carrying a minute for a customer in one state cost more
+    // than the same minute in another.
     carrier_cost_cents: Math.round(calls.cost_cents),
+    carrier_tax_cents: Math.round(calls.call_tax_cents),
+    carrier_total_cents: Math.round(calls.cost_cents + calls.call_tax_cents),
     tax: rated,
     tax_cents: taxCents,
     estimated_total_cents: subtotal + taxCents,

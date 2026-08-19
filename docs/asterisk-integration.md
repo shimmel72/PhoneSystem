@@ -406,7 +406,11 @@ catalogue.
       display them for provisioning)
 - [ ] Postgres instead of SQLite if you're past a few hundred tenants
 - [ ] `max_channels` per tenant enforced on the switch as well as in the portal
-- [ ] Rate decks reviewed — the seeded ones are illustrative, not real carrier
-      pricing
+- [ ] Wholesale rates reviewed — the seeded ones are illustrative, not real
+      carrier pricing. There is one deck and every account is costed from it;
+      with no rates in it every call is recorded at $0.00 and nothing errors
+- [ ] A billing state on every account — it decides the tax added to the
+      wholesale rate. An account with none is costed at bare wholesale, which
+      is understated and looks exactly like a correct number
 - [ ] `npm run doctor` green on the target host — in particular that
       `better-sqlite3` loads on the Node the service actually runs under

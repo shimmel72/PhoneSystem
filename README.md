@@ -998,9 +998,46 @@ their old `wholesale_discount_pct`.
 
 Money is integer cents; call rates are integer *millicents per minute* so
 sub-cent pricing survives arithmetic and is rounded exactly once. Rating does
-longest-prefix matching against a rate deck (platform decks, or a reseller's
-own marked-up deck) and applies carrier-style billing increments. Invoice
+longest-prefix matching and applies carrier-style billing increments. Invoice
 generation is idempotent per `(tenant, period)`.
+
+#### One wholesale deck, plus tax by state
+
+There is exactly one rate deck. Every account on the platform is costed from
+it, and what separates two accounts is the tax for the state each is billed
+in — resolved onto the account when its trunk is created, and stored there as
+`tax_state` / `tax_pct`.
+
+Decks used to be per-owner, with a reseller's deck displacing the platform's,
+and every arrangement of them shared one failure: a deck is created empty, an
+empty deck matches no prefix, and a call priced against no prefix costs zero.
+Not an exception — `rateCall()` is simply never reached. Call history fills up
+normally, every line reads `$0.00`, and the first sign of it is an invoice.
+So the deck is now created on demand rather than able to be missing, cannot be
+deleted, and cannot be swapped for an empty one.
+
+The state is worked out in order of how much somebody meant it: the account's
+**billing state** if it is set, then a **verified E911 location**, then the end
+of the account's address if it is in the shape a US address ends in. Nothing
+less than that resolves — guessing from free text is how an account in Ontario
+gets billed Ohio's communications tax. An account that resolves to nothing is
+costed at bare wholesale with 0% on it, said out loud on the rates page, in the
+account's response and by `asterisk-doctor`.
+
+The tax is a **snapshot**, not a live lookup. Correcting a typo in the tax
+table changes what new accounts are costed at; re-costing an existing one is
+the re-rate button, a deliberate act with an audit entry. On a CDR the two
+stay in separate columns — `cost_cents` is the wholesale cost, `tax_cents` is
+the state tax on it — because two accounts in two states pay the same
+per-minute rate for the same call and cost different amounts to carry, and one
+column leaves nothing on the row to say which part is which.
+
+Both are platform cost, reported for margin. Neither reaches a customer's
+invoice: a plan is all-inclusive, with no allowance and no cap.
+
+Decks from before this was collapsed are retired rather than deleted — the
+rates in them are somebody's work — and the rates page lists them as pricing
+nobody, which is the part that matters.
 
 ### Quoting
 
