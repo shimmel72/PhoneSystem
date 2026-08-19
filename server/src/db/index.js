@@ -419,6 +419,17 @@ const ADDED_COLUMNS = [
   // one.
   ['ivrs', 'timeout_dest', "TEXT NOT NULL DEFAULT ''"],
   ['ivrs', 'invalid_dest', "TEXT NOT NULL DEFAULT ''"],
+  // When this mailbox's PIN was last set in the portal.
+  //
+  // A column of its own rather than reusing updated_at, which moves when
+  // somebody edits a mailbox name or an email address. The two are compared
+  // against the mtime of the switch's own secret.conf to decide which side
+  // changed the PIN more recently, and an unrelated save outranking a real
+  // handset change would revert somebody's PIN for them.
+  //
+  // Null means nobody has changed it since the mailbox was created, which is
+  // why a handset change always wins over a seeded PIN.
+  ['voicemail_boxes', 'pin_changed_at', 'TEXT'],
 ];
 
 /**

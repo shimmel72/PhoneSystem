@@ -12,7 +12,7 @@ import {
   boxFor, counts, holderOf, messageFilter, playbackDenial, playbackToken, verifyPlaybackToken,
   resolveFile, mimeFor, sweepExpired, syncBoxes,
   GREETINGS, greetingPath, greetingsFor, saveGreeting, clearGreeting, expireTempGreetings,
-  greetingToken, verifyGreetingToken,
+  greetingToken, verifyGreetingToken, writeSpoolPin,
 } from '../services/voicemail.js';
 import { AudioError, hasFfmpeg, secondsOf, toAsteriskWav } from '../services/audio.js';
 import { assertTranscriptionConfigured, transcriptionAvailable } from '../services/transcription.js';
@@ -147,10 +147,27 @@ router.put(
       );
     }
     if (!sets.length) throw new HttpError(400, 'Nothing to change');
+    // Stamped only when the PIN itself moves, so an edit to the mailbox name
+    // cannot outrank a PIN somebody set from a handset.
+    if (body.pin !== undefined) sets.push(`pin_changed_at = datetime('now')`);
     params.push(box.id);
     db.prepare(
       `UPDATE voicemail_boxes SET ${sets.join(', ')}, updated_at=datetime('now') WHERE id = ?`,
     ).run(...params);
+
+    // Written to the switch now rather than at the next sync.
+    //
+    // app_voicemail reads the PIN from secret.conf beside the mailbox --
+    // voicemail.conf only supplies it when that file does not exist -- so
+    // without this the new PIN reaches the portal's screens and never reaches
+    // the phone. Somebody reads out the number the portal shows and it is
+    // refused, which is indistinguishable from mistyping it.
+    let pinWarning = null;
+    if (body.pin !== undefined && !writeSpoolPin(box, String(body.pin))) {
+      pinWarning =
+        'The new PIN was saved but could not be written to the voicemail spool, so the phone may ' +
+        'still want the old one. Check the spool is writable, then run: sudo systemctl start phonesystem-sync';
+    }
 
     audit(req, {
       action: 'voicemail.box_updated',
@@ -165,7 +182,7 @@ router.put(
         email_was: before.email,
       },
     });
-    res.json({ data: { ...boxFor(box.id), pin: undefined } });
+    res.json({ data: { ...boxFor(box.id), pin: undefined }, warning: pinWarning });
   }),
 );
 

@@ -209,17 +209,21 @@ describe('voicemail.conf', () => {
     fs.mkdirSync(box, { recursive: true });
     fs.writeFileSync(path.join(box, 'secret.conf'), '[general]\npassword=778899\n');
 
-    assert.deepEqual(voicemail.syncPinsFromSpool(), { checked: 1, updated: 1 });
+    // Every active mailbox is looked at now, not only the ones the switch has
+    // already written a file for -- the rest get theirs seeded, so the two
+    // sides agree from the start rather than while a fallback happens to hold.
+    const first = voicemail.reconcilePins();
+    assert.equal(first.adopted, 1, 'the handset change should be learned');
     assert.match(lineFor(asterisk.renderVoicemailConf(), '1001'), /=> 778899,/);
 
-    // Idempotent: a second pass has nothing to learn.
-    assert.deepEqual(voicemail.syncPinsFromSpool(), { checked: 1, updated: 0 });
+    // Idempotent: a second pass has nothing to learn and nothing to write.
+    assert.deepEqual(voicemail.reconcilePins(), { checked: first.checked, adopted: 0, pushed: 0 });
   });
 
   test('a secret.conf that is not a PIN leaves the working one alone', () => {
     const box = path.join(process.env.VOICEMAIL_DIR, 'tenant-1', '1001');
     fs.writeFileSync(path.join(box, 'secret.conf'), '[general]\npassword=\n');
-    voicemail.syncPinsFromSpool();
+    voicemail.reconcilePins();
     assert.match(lineFor(asterisk.renderVoicemailConf(), '1001'), /=> 778899,/);
   });
 

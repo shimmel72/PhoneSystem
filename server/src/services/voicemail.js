@@ -162,53 +162,132 @@ export function syncBoxes(tenantId = null) {
 }
 
 /**
- * Reads back PINs changed from a handset.
+ * Where app_voicemail actually reads a mailbox PIN from.
  *
- * app_voicemail lets somebody change their PIN from the retrieval menu, and by
- * default writes the new one back into voicemail.conf. That file is generated,
- * so the next sync would silently revert it -- a person sets a new PIN, it
- * works, and a minute later their old one is back. voicemail.conf therefore
- * sets `passwordlocation=spooldir`, which puts it in `secret.conf` beside the
- * mailbox instead, where regeneration cannot touch it.
- *
- * Which leaves the other half of the problem: the portal would go on showing
- * the PIN it last wrote, and an administrator reading it out to somebody would
- * be reading out a PIN that no longer opens the mailbox. So the spool is the
- * authority here and this copies from it, not to it.
- *
- * Called from the sync before the file is rendered, so one pass both learns
- * the new PIN and writes it back out.
+ * voicemail.conf sets `passwordlocation=spooldir`, so the authority is this
+ * file beside the mailbox and the PIN in voicemail.conf is only a fallback for
+ * when it does not exist. That was the right call for handset changes -- the
+ * conf file is generated, so a PIN changed from the retrieval menu would be
+ * reverted by the next sync -- and it quietly broke the other direction:
+ * nothing wrote this file, so once it existed a PIN changed in the portal
+ * could never reach the switch. The portal showed the new PIN, the phone kept
+ * wanting the old one, and each looked right on its own.
  */
-export function syncPinsFromSpool() {
+const secretPath = (box) => path.posix.join(`tenant-${box.tenant_id}`, box.mailbox, 'secret.conf');
+
+/** What app_voicemail has for this mailbox, or null if it has never written one. */
+export function spoolPin(box) {
+  const file = resolveFile(secretPath(box));
+  if (!file || !fs.existsSync(file)) return null;
+  try {
+    const pin = /^\s*password\s*=\s*(\S+)\s*$/m.exec(fs.readFileSync(file, 'utf8'))?.[1];
+    // Digits only. Anything else is a file we do not understand, and acting
+    // on it would be worse than leaving it alone.
+    return pin && /^\d+$/.test(pin) ? { pin, at: fs.statSync(file).mtime } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Writes the PIN where app_voicemail will read it.
+ *
+ * Ownership is matched to the mailbox directory rather than left as whoever
+ * the portal runs as. A secret.conf that Asterisk cannot read is worse than
+ * none at all: with no file it falls back to voicemail.conf and the mailbox
+ * still opens, while an unreadable one is a mailbox nobody can enter.
+ *
+ * 0600 against the directory's owner, because this is a credential sitting in
+ * a tree that also holds audio the portal serves.
+ */
+export function writeSpoolPin(box, pin) {
+  const digits = String(pin ?? '').replace(/\D/g, '');
+  if (!digits) return false;
+  const file = resolveFile(secretPath(box));
+  if (!file) return false;
+
+  try {
+    const dir = path.dirname(file);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file, `[general]\npassword = ${digits}\n`, { mode: 0o600 });
+    try {
+      const owner = fs.statSync(dir);
+      fs.chownSync(file, owner.uid, owner.gid);
+    } catch {
+      // EPERM when the portal is not root and does not own the tree. The file
+      // is still written; the doctor reports it if Asterisk cannot read it.
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Makes the portal's PIN and the switch's agree, newest change winning.
+ *
+ * This used to copy one way only -- spool to portal -- on the reasoning that
+ * a PIN changed from a handset is the live one and the portal should catch up.
+ * True as far as it went, and it made a PIN changed in the portal impossible:
+ * the sync read the older spool PIN back over the newly saved one, then
+ * rendered voicemail.conf from the reverted value, which app_voicemail was
+ * ignoring anyway. The change looked saved, showed correctly for a while, and
+ * never reached the phone.
+ *
+ * Neither side is the authority. The most recent change is. `pin_changed_at`
+ * records when the portal's was set -- a column of its own rather than
+ * `updated_at`, which moves when somebody edits a mailbox name and would let
+ * an unrelated save outrank a real handset change.
+ *
+ * A mailbox with no secret.conf gets one written from the portal's PIN, so the
+ * two agree from the start instead of depending on a fallback that stops
+ * applying the first time somebody uses the retrieval menu.
+ */
+export function reconcilePins() {
   const root = storageRoot();
-  if (!fs.existsSync(root)) return { checked: 0, updated: 0 };
+  if (!fs.existsSync(root)) return { checked: 0, adopted: 0, pushed: 0 };
 
   const boxes = db.prepare("SELECT * FROM voicemail_boxes WHERE status = 'active'").all();
   let checked = 0;
-  let updated = 0;
+  let adopted = 0;
+  let pushed = 0;
+
   for (const box of boxes) {
-    const file = resolveFile(path.posix.join(`tenant-${box.tenant_id}`, box.mailbox, 'secret.conf'));
-    if (!file || !fs.existsSync(file)) continue;
+    const ours = String(decrypt(box.pin) ?? '').replace(/\D/g, '');
+    const theirs = spoolPin(box);
     checked++;
-    let pin;
-    try {
-      pin = /^\s*password\s*=\s*(\S+)\s*$/m.exec(fs.readFileSync(file, 'utf8'))?.[1];
-    } catch {
-      // Unreadable spool. Not a reason to fail the sync -- the mailbox still
-      // works, the portal just shows the older PIN.
+
+    if (!theirs) {
+      // Never written by Asterisk. Seed it, so the switch and the portal are
+      // reading the same number rather than agreeing by coincidence.
+      if (ours && writeSpoolPin(box, ours)) pushed++;
       continue;
     }
-    // Digits only, and never empty: anything else is a file we do not
-    // understand, and overwriting a working PIN with it would lock the
-    // mailbox out of the portal's copy for no gain.
-    if (!pin || !/^\d+$/.test(pin)) continue;
-    if (decrypt(box.pin) === pin) continue;
-    db.prepare('UPDATE voicemail_boxes SET pin = ?, updated_at = datetime(\'now\') WHERE id = ?')
-      .run(encrypt(pin), box.id);
-    updated++;
+    if (theirs.pin === ours) continue;
+
+    const changedHere = asInstant(box.pin_changed_at);
+    // No record of the portal's PIN ever being changed means it is the one
+    // seeded when the mailbox was made, so a handset change is necessarily
+    // newer.
+    const portalWins = changedHere && changedHere.getTime() > theirs.at.getTime();
+
+    if (portalWins) {
+      if (writeSpoolPin(box, ours)) pushed++;
+    } else {
+      db.prepare(
+        `UPDATE voicemail_boxes SET pin = ?, pin_changed_at = ?, updated_at = datetime('now') WHERE id = ?`,
+      ).run(encrypt(theirs.pin), theirs.at.toISOString(), box.id);
+      adopted++;
+    }
   }
-  return { checked, updated };
+  return { checked, adopted, pushed };
 }
+
+/** @deprecated Kept as the old name; reconcilePins does both directions. */
+export const syncPinsFromSpool = () => {
+  const out = reconcilePins();
+  return { checked: out.checked, updated: out.adopted };
+};
 
 // --------------------------------------------------------------- greetings ---
 

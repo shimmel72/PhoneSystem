@@ -212,6 +212,17 @@ not a second copy of it. A line pointed at something other than a person has
 no holder and no SIP credential, because a number that opens a menu has no
 handset to give one to.
 
+**The PIN the portal shows is the PIN the phone wants.** `voicemail.conf` sets
+`passwordlocation=spooldir`, so app_voicemail reads the PIN from `secret.conf`
+beside the mailbox and falls back to the generated file only when that does not
+exist — which is what stops a PIN changed from a handset being reverted by the
+next sync. Both directions are written now: a PIN changed in the portal is
+pushed to the spool immediately, and the sync reconciles the two with the most
+recent change winning (`pin_changed_at` against the file's mtime, so editing a
+mailbox name cannot outrank a real handset change). `npm run doctor` reports any
+mailbox where the two disagree, because otherwise the symptom is somebody
+reading out a correct-looking PIN that the phone refuses.
+
 **A menu option can go anywhere a call can go.** "Press 1 for sales" reaches
 an extension, a ring group, a queue, a mailbox, another menu (including
 itself, for "press 9 to hear this again"), the dial-by-name directory, an

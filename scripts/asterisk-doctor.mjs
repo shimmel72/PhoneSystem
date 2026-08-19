@@ -1084,6 +1084,47 @@ function isKnownWebProxy(address) {
     }
   }
 
+  // Whether the PIN the portal shows is the PIN the phone wants.
+  //
+  // voicemail.conf sets passwordlocation=spooldir, so app_voicemail reads
+  // secret.conf beside the mailbox and only falls back to voicemail.conf when
+  // that file is absent. A mailbox where the two disagree is one where
+  // somebody reads the PIN out of the portal and the phone refuses it -- which
+  // looks exactly like mistyping it, and no log line anywhere says otherwise.
+  {
+    const { spoolPin } = await import('../server/src/services/voicemail.js');
+    const { decrypt } = await import('../server/src/lib/secrets.js');
+    const boxes = db.prepare("SELECT * FROM voicemail_boxes WHERE status = 'active'").all();
+    const disagree = [];
+    let unwritten = 0;
+
+    for (const b of boxes) {
+      const ours = String(decrypt(b.pin) ?? '').replace(/\D/g, '');
+      const theirs = spoolPin(b);
+      if (!theirs) {
+        // Still on the voicemail.conf fallback. It works, until the first time
+        // anybody changes their PIN from a handset.
+        unwritten++;
+        continue;
+      }
+      if (theirs.pin !== ours) disagree.push(`${b.mailbox} (${b.name || 'unnamed'})`);
+    }
+
+    if (!boxes.length) {
+      // Covered by the mailbox check above.
+    } else if (disagree.length) {
+      bad('Voicemail PINs',
+        `${disagree.length} mailbox(es) want a different PIN than the portal shows: ` +
+          disagree.slice(0, 6).join(', ') + (disagree.length > 6 ? `, and ${disagree.length - 6} more` : ''),
+        'sudo systemctl start phonesystem-sync -- it reconciles them, newest change winning.');
+    } else if (unwritten) {
+      ok('Voicemail PINs',
+        `${boxes.length - unwritten} on the switch, ${unwritten} still on the voicemail.conf fallback`);
+    } else {
+      ok('Voicemail PINs', `all ${boxes.length} agree with the switch`);
+    }
+  }
+
   // A mailbox set to transcribe on a platform with no provider: the switch is
   // on, the screen says it is on, and every message comes back skipped.
   const wanting = db

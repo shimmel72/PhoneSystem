@@ -47,7 +47,7 @@ const {
   renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderOutbound, renderTrunks,
   renderVoicemailConf,
 } = await import('../server/src/services/asterisk.js');
-const { syncPinsFromSpool } = await import('../server/src/services/voicemail.js');
+const { reconcilePins } = await import('../server/src/services/voicemail.js');
 
 const args = new Set(process.argv.slice(2));
 const dryRun = args.has('--dry-run');
@@ -207,8 +207,9 @@ writeIfChanged(path.join(ETC, 'features.conf'), renderFeatures(), 'features');
 // would write the portal's older PIN back out -- reverting a change that had
 // been working since the last time this ran.
 {
-  const pins = dryRun ? { updated: 0 } : syncPinsFromSpool();
-  if (pins.updated) log(`  read back    ${pins.updated} voicemail PIN(s) changed from a handset`);
+  const pins = dryRun ? { adopted: 0, pushed: 0 } : reconcilePins();
+  if (pins.adopted) log(`  read back    ${pins.adopted} voicemail PIN(s) changed from a handset`);
+  if (pins.pushed) log(`  wrote        ${pins.pushed} voicemail PIN(s) set in the portal`);
 }
 writeIfChanged(path.join(ETC, 'voicemail.conf'), renderVoicemailConf(), 'voicemail');
 
