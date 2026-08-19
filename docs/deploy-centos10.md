@@ -427,6 +427,11 @@ In `menuselect`, make sure these are on — each backs a portal feature:
 | `res_config_odbc` | only if you go realtime (§7) |
 | `func_odbc` | inbound DID → tenant lookup |
 
+`ffmpeg` is optional, and only for one thing: uploading an **MP3 or M4A**
+greeting. Recording a greeting in the portal produces a conforming WAV in the
+browser, and an uploaded WAV is converted in process — both work with nothing
+installed. `dnf install ffmpeg-free` if you want the other formats accepted.
+
 ### The AMI account
 
 This is how the portal talks to the switch: live channels, endpoint state,

@@ -16,7 +16,7 @@ import { securityHeaders, throttle } from './middleware/throttle.js';
 import { forwardedScheme } from './middleware/forwarded-scheme.js';
 import { asterisk, driverKind } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
-import { sweepExpired as sweepVoicemail } from './services/voicemail.js';
+import { sweepExpired as sweepVoicemail, expireTempGreetings } from './services/voicemail.js';
 import { scanSpool } from './services/voicemail-store.js';
 import { sweepDeliveries as sweepVoicemailDeliveries } from './services/voicemail-delivery.js';
 import { sweepOwnedNumbers } from './services/number-sync.js';
@@ -390,6 +390,13 @@ async function runVoicemailSweep() {
       console.log(
         `[voicemail] email: ${mail.sent} sent, ${mail.retrying} retrying, ${mail.failed} gave up, of ${mail.due} due`,
       );
+    }
+    // Holiday greetings whose date has passed. The whole value of setting an
+    // end date is that nobody has to remember; one still playing in February
+    // is a thing customers notice long before their provider does.
+    const greetings = expireTempGreetings();
+    if (greetings.removed) {
+      console.log(`[voicemail] ${greetings.removed} temporary greeting(s) reached their end date`);
     }
   } catch (err) {
     console.error('[voicemail] sweep failed:', err.message);

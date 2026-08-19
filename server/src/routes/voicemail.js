@@ -11,7 +11,10 @@ import { settingsFor as recordingSettingsFor } from '../services/recording.js';
 import {
   boxFor, counts, holderOf, messageFilter, playbackDenial, playbackToken, verifyPlaybackToken,
   resolveFile, mimeFor, sweepExpired, syncBoxes,
+  GREETINGS, greetingPath, greetingsFor, saveGreeting, clearGreeting, expireTempGreetings,
+  greetingToken, verifyGreetingToken,
 } from '../services/voicemail.js';
+import { AudioError, hasFfmpeg, secondsOf, toAsteriskWav } from '../services/audio.js';
 import { scanSpool } from '../services/voicemail-store.js';
 import { deliverMessage, redeliver, sweepDeliveries } from '../services/voicemail-delivery.js';
 
@@ -75,6 +78,10 @@ router.get(
           // where it is listed.
           shared: b.user_id === null,
           general: b.extension_id === null,
+          // Read from the spool rather than from the row: the file is what a
+          // caller hears, and it can move without the database -- somebody
+          // records a greeting from the handset, or a backup is restored.
+          greetings: greetingsFor(b),
           ...counts(b.id),
         })),
     });
@@ -182,6 +189,126 @@ router.get(
       detail: { mailbox: box.mailbox, own: holderOf(box) === req.user.id },
     });
     res.json({ data: { mailbox: box.mailbox, pin: decrypt(box.pin) } });
+  }),
+);
+
+// --------------------------------------------------------------- greetings ---
+
+/**
+ * What each greeting is, read from the spool rather than from the row.
+ *
+ * The file is the authority: it is what a caller actually hears, and it can
+ * move without the database -- somebody records one from the handset, or a
+ * spool is restored from a backup.
+ */
+router.get(
+  '/boxes/:id/greetings',
+  wrap(async (req, res) => {
+    const box = loadBox(req);
+    res.json({ data: greetingsFor(box), can_convert: hasFfmpeg() });
+  }),
+);
+
+const greetingSchema = z.object({
+  // The recording, base64, like an outbound fax. A greeting is seconds of
+  // 8 kHz mono audio -- tens of kilobytes -- so one request is simpler than a
+  // multipart endpoint, which would be a second authentication surface for
+  // one button.
+  audio: z.string().min(1),
+  filename: z.string().max(200).optional(),
+  // Only for the temporary greeting: when it should stop playing by itself.
+  until: z.string().datetime().nullish(),
+});
+
+/**
+ * Records a greeting.
+ *
+ * The holder of the mailbox, or an account administrator. A reseller cannot:
+ * changing what a caller hears when they ring a customer is speaking as that
+ * customer, which is not support, however much of the switch the provider
+ * runs. Setting a PIN is provisioning; this is not.
+ */
+router.post(
+  '/boxes/:id/greetings/:kind',
+  wrap(async (req, res) => {
+    const box = loadBox(req, { write: true });
+    const kind = req.params.kind;
+    if (!Object.hasOwn(GREETINGS, kind)) {
+      throw new HttpError(404, 'A mailbox has two greetings: its normal one and a temporary one');
+    }
+    if (!req.scope.isCustomer) {
+      throw new HttpError(403, 'A greeting is what callers hear from this account, so only the account may set it');
+    }
+    const body = parse(greetingSchema, req.body);
+
+    const raw = Buffer.from(body.audio.replace(/^data:[^,]*,/, ''), 'base64');
+    if (raw.length > 8 * 1024 * 1024) throw new HttpError(413, 'That recording is too long');
+
+    let wav;
+    try {
+      // Converted here rather than stored as uploaded. Asterisk plays 16-bit
+      // mono PCM at 8 kHz and nothing else; hand it a 44.1 kHz stereo file
+      // and callers hear a chipmunk, or silence, with nothing on any screen
+      // suggesting the greeting is the problem.
+      wav = toAsteriskWav(raw, body.filename ?? '');
+    } catch (err) {
+      if (err instanceof AudioError) throw new HttpError(422, err.message);
+      throw err;
+    }
+
+    const seconds = secondsOf(wav);
+    if (seconds > 120) throw new HttpError(422, 'A greeting has to be under two minutes');
+
+    const after = saveGreeting(box, kind, wav, {
+      until: kind === 'temp' ? (body.until ?? null) : null,
+    });
+    audit(req, {
+      action: 'voicemail.greeting_set',
+      entity: 'voicemail_box',
+      entityId: box.id,
+      tenantId: box.tenant_id,
+      detail: { mailbox: box.mailbox, greeting: kind, seconds: Math.round(seconds), until: body.until ?? null },
+    });
+    res.json({ data: { box: after, greetings: greetingsFor(after) } });
+  }),
+);
+
+/** Puts the standard greeting back. */
+router.delete(
+  '/boxes/:id/greetings/:kind',
+  wrap(async (req, res) => {
+    const box = loadBox(req, { write: true });
+    if (!Object.hasOwn(GREETINGS, req.params.kind)) throw new HttpError(404, 'No such greeting');
+    if (!req.scope.isCustomer) {
+      throw new HttpError(403, 'A greeting is what callers hear from this account, so only the account may change it');
+    }
+    const after = clearGreeting(box, req.params.kind);
+    audit(req, {
+      action: 'voicemail.greeting_cleared',
+      entity: 'voicemail_box',
+      entityId: box.id,
+      tenantId: box.tenant_id,
+      detail: { mailbox: box.mailbox, greeting: req.params.kind },
+    });
+    res.json({ data: { box: after, greetings: greetingsFor(after) } });
+  }),
+);
+
+/**
+ * The greeting itself, so somebody can hear what callers hear before deciding
+ * it is right.
+ *
+ * A token like the message player uses, for the same reason: an <audio>
+ * element cannot send an Authorization header.
+ */
+router.post(
+  '/boxes/:id/greetings/:kind/playback-token',
+  wrap(async (req, res) => {
+    const box = loadBox(req);
+    if (!Object.hasOwn(GREETINGS, req.params.kind)) throw new HttpError(404, 'No such greeting');
+    const full = resolveFile(greetingPath(box, req.params.kind));
+    if (!full || !fs.existsSync(full)) throw new HttpError(404, 'That greeting has not been recorded');
+    res.json({ data: { token: greetingToken(box.id, req.params.kind, req.user.id) } });
   }),
 );
 
@@ -349,6 +476,58 @@ audioRouter.get(
     res.setHeader('content-type', mimeFor(message.format));
     res.setHeader('cache-control', 'private, no-store');
 
+    if (range) {
+      res.status(206);
+      res.setHeader('content-range', `bytes ${range.start}-${range.end}/${size}`);
+      res.setHeader('content-length', range.end - range.start + 1);
+      fs.createReadStream(full, { start: range.start, end: range.end }).pipe(res);
+      return;
+    }
+    res.setHeader('content-length', size);
+    fs.createReadStream(full).pipe(res);
+  }),
+);
+
+/**
+ * A greeting, for the player.
+ *
+ * Its own path rather than a variant of `/:id/audio`. A mailbox id and a
+ * message id are both bare numbers, so one route taking either would hand out
+ * a greeting when asked for a message, or the reverse -- and the token is
+ * what stops that being an access-control bug rather than only a confusing
+ * one.
+ */
+audioRouter.get(
+  '/boxes/:id/greetings/:kind/audio',
+  wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const kind = req.params.kind;
+    const claims = verifyGreetingToken(req.query.token, id, kind);
+    if (!claims) throw new HttpError(401, 'Playback link is invalid or has expired');
+
+    const box = boxFor(id);
+    if (!box) throw new HttpError(404, 'Mailbox not found');
+
+    // The token says who asked; the permission is re-checked against current
+    // state, so revoking access takes effect inside the token's lifetime.
+    const listener = db.prepare('SELECT * FROM users WHERE id = ?').get(claims.userId);
+    if (!listener || listener.status !== 'active') throw new HttpError(401, 'Session is no longer valid');
+    if (!withinTenancy(listener, box.tenant_id)) throw new HttpError(404, 'Mailbox not found');
+    // A greeting is not a message: it is what the mailbox says to the world,
+    // so hearing it is not the private act playing somebody's voicemail is.
+    // The check is tenancy and holding, not playbackDenial.
+    if (listener.role === 'customer_user' && holderOf(box) !== listener.id) {
+      throw new HttpError(404, 'Mailbox not found');
+    }
+
+    const full = resolveFile(greetingPath(box, kind));
+    if (!full || !fs.existsSync(full)) throw new HttpError(410, 'That greeting is no longer on disk');
+
+    const size = fs.statSync(full).size;
+    const range = parseRange(req.headers.range, size);
+    res.setHeader('accept-ranges', 'bytes');
+    res.setHeader('content-type', 'audio/wav');
+    res.setHeader('cache-control', 'private, no-store');
     if (range) {
       res.status(206);
       res.setHeader('content-range', `bytes ${range.start}-${range.end}/${size}`);

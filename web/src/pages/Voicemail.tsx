@@ -6,6 +6,7 @@ import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { del, fieldErrors, post, put, useAction, usePaging } from '../lib/hooks';
 import { dateTime, duration, number, phone, relative } from '../lib/format';
+import { record, toBase64 } from '../lib/record-wav';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, Field, Input, LoadingBlock,
@@ -63,6 +64,15 @@ type Box = {
   heard: number;
   total: number;
   seconds: number;
+  greetings: Greeting[];
+};
+
+type Greeting = {
+  kind: 'unavail' | 'temp';
+  present: boolean;
+  bytes: number;
+  recorded_at: string | null;
+  until: string | null;
 };
 
 /**
@@ -80,6 +90,7 @@ export function Voicemail() {
   const [filters, setFilters] = useState({ q: '', boxId: '', unheard: '' });
   const [playing, setPlaying] = useState<Message | null>(null);
   const [editing, setEditing] = useState<Box | null>(null);
+  const [greeting, setGreeting] = useState<Box | null>(null);
   const [showAllBoxes, setShowAllBoxes] = useState(false);
 
   const isPlainUser = user?.role === 'customer_user';
@@ -354,22 +365,35 @@ export function Voicemail() {
                 // is edited -- on Users, alongside their plan and their lines.
                 // A shared mailbox has no user page to live on, so it keeps
                 // its own settings here.
-                render: (b: Box) =>
-                  b.shared ? (
-                    canEdit && (
-                      <Button size="sm" onClick={() => setEditing(b)}>
-                        Settings
+                render: (b: Box) => (
+                  <div className="flex items-center justify-end gap-2">
+                    {/* A greeting is not a provisioning setting -- it is what
+                        this mailbox says to the world, and it belongs to
+                        whoever holds it. So it is here, on the page a person
+                        opens to deal with their voicemail, rather than inside
+                        the form where somebody's plan and lines are edited. */}
+                    {isCustomer && (
+                      <Button size="sm" variant="ghost" onClick={() => setGreeting(b)}>
+                        {b.greetings?.some((g) => g.present) ? 'Greeting' : 'Add greeting'}
                       </Button>
-                    )
-                  ) : b.user_name ? (
-                    <Link
-                      to="/users"
-                      className="text-xs text-indigo-600 hover:underline dark:text-indigo-400"
-                      title={`Voicemail settings live with ${b.user_name} on the Users page`}
-                    >
-                      Settings on Users
-                    </Link>
-                  ) : null,
+                    )}
+                    {b.shared
+                      ? canEdit && (
+                          <Button size="sm" onClick={() => setEditing(b)}>
+                            Settings
+                          </Button>
+                        )
+                      : b.user_name && (
+                          <Link
+                            to="/users"
+                            className="text-xs text-indigo-600 hover:underline dark:text-indigo-400"
+                            title={`Voicemail settings live with ${b.user_name} on the Users page`}
+                          >
+                            Settings on Users
+                          </Link>
+                        )}
+                  </div>
+                ),
               },
             ]}
           />
@@ -385,6 +409,7 @@ export function Voicemail() {
 
       {playing && <PlayerModal message={playing} onClose={() => setPlaying(null)} />}
       {editing && <BoxModal box={editing} onClose={() => setEditing(null)} />}
+      {greeting && <GreetingModal box={greeting} onClose={() => setGreeting(null)} />}
     </>
   );
 }
@@ -669,5 +694,221 @@ function Redeliver({ id, invalidate }: { id: number; invalidate: any[] }) {
     <Button size="sm" variant="ghost" disabled={again.isPending} onClick={() => again.mutate(undefined)}>
       {again.isPending ? 'Emailing…' : 'Email again'}
     </Button>
+  );
+}
+
+// ---------------------------------------------------------------- greetings ---
+
+const GREETING_LABEL = {
+  unavail: {
+    title: 'Greeting',
+    hint: 'What every caller hears before the beep. Without one they get the standard “the person at extension … is unavailable”.',
+  },
+  temp: {
+    title: 'Temporary greeting',
+    hint: 'Overrides the greeting above while it is set — on holiday, off sick, closed for the afternoon. Give it an end date and it comes down by itself.',
+  },
+} as const;
+
+/**
+ * Recording what callers hear.
+ *
+ * Read from the spool rather than from the row, because the file is what a
+ * caller actually hears and the two can disagree: somebody records a greeting
+ * from their handset, or a backup is restored that predates one.
+ */
+function GreetingModal({ box, onClose }: { box: Box; onClose: () => void }) {
+  return (
+    <Modal
+      open
+      wide
+      onClose={onClose}
+      title={`What callers hear — mailbox ${box.mailbox}`}
+      description={box.user_name ? `${box.user_name}'s line` : box.name || 'Shared mailbox'}
+      footer={<Button onClick={onClose}>Done</Button>}
+    >
+      <Greetings box={box} />
+    </Modal>
+  );
+}
+
+function Greetings({ box }: { box: Box }) {
+  const { data, isLoading } = useQuery({
+    queryKey: ['voicemail-greetings', box.id],
+    // The envelope, not just `data`: `can_convert` sits beside it and says
+    // whether an uploaded MP3 could be read at all on this server.
+    queryFn: () => api<any>(`/voicemail/boxes/${box.id}/greetings`, { envelope: true }),
+  });
+  const greetings: Greeting[] = data?.data ?? [];
+
+  return (
+    <div className="space-y-3">
+      {isLoading ? (
+        <LoadingBlock />
+      ) : (
+        greetings.map((g) => <GreetingRow key={g.kind} box={box} greeting={g} />)
+      )}
+      {/* Said once, and only when it matters. A WAV needs nothing installed;
+          an MP3 needs a decoder on the switch, and finding that out after
+          recording something is the wrong moment. */}
+      {data && !data.can_convert && (
+        <p className="text-xs text-slate-500 dark:text-neutral-400">
+          Recording here works as it is. Uploading an MP3 or M4A needs ffmpeg on the phone server —
+          without it, upload a WAV.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function GreetingRow({ box, greeting }: { box: Box; greeting: Greeting }) {
+  const toast = useToast();
+  const [recorder, setRecorder] = useState<any>(null);
+  const [elapsed, setElapsed] = useState(0);
+  const [until, setUntil] = useState(greeting.until ? greeting.until.slice(0, 10) : '');
+  const [src, setSrc] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const invalidate = [['voicemail-greetings', box.id], ['voicemail-boxes']];
+  const label = GREETING_LABEL[greeting.kind];
+
+  // A running count, because a recorder with no elapsed time is one people
+  // stop too early and one they forget is running.
+  useEffect(() => {
+    if (!recorder) return;
+    const t = setInterval(() => setElapsed((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [recorder]);
+
+  const upload = useAction({
+    request: (body: any) => post(`/voicemail/boxes/${box.id}/greetings/${greeting.kind}`, body),
+    invalidate,
+    success: 'Callers will hear this now',
+    onDone: () => setSrc(null),
+  });
+
+  const remove = useAction({
+    request: () => del(`/voicemail/boxes/${box.id}/greetings/${greeting.kind}`),
+    invalidate,
+    success: greeting.kind === 'temp' ? 'Back to the normal greeting' : 'Back to the standard greeting',
+    onDone: () => setSrc(null),
+  });
+
+  const send = async (blob: Blob, filename: string) => {
+    const audio = await toBase64(blob);
+    upload.mutate({
+      audio,
+      filename,
+      until: greeting.kind === 'temp' && until ? new Date(`${until}T23:59:59Z`).toISOString() : null,
+    });
+  };
+
+  const start = async () => {
+    try {
+      setElapsed(0);
+      setRecorder(await record());
+    } catch {
+      // Refused, or no microphone. Naming both is the difference between
+      // somebody fixing it and somebody assuming the feature is broken.
+      toast('No microphone — check the browser has permission for this site', 'critical');
+    }
+  };
+
+  const finish = async () => {
+    const blob = await recorder.stop();
+    setRecorder(null);
+    if (elapsed < 1) {
+      toast('That was too short to be a greeting', 'critical');
+      return;
+    }
+    await send(blob, 'greeting.wav');
+  };
+
+  // Hearing it before deciding it is right. A greeting nobody plays back is
+  // one that goes live with a cough at the start of it.
+  const listen = async () => {
+    const res: any = await post(`/voicemail/boxes/${box.id}/greetings/${greeting.kind}/playback-token`);
+    setSrc(`/api/voicemail/boxes/${box.id}/greetings/${greeting.kind}/audio?token=${encodeURIComponent(res.token)}`);
+  };
+
+  return (
+    <div className="rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <p className="text-sm text-slate-800 dark:text-neutral-200">
+            {label.title}{' '}
+            {greeting.present ? (
+              <Badge tone="good">recorded</Badge>
+            ) : (
+              <span className="text-xs text-slate-400">not set</span>
+            )}
+          </p>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">{label.hint}</p>
+          {greeting.present && greeting.recorded_at && (
+            <p className="mt-1 text-xs text-slate-400">
+              Recorded {relative(greeting.recorded_at)}
+              {greeting.until ? ` · comes down ${dateTime(greeting.until)}` : ''}
+            </p>
+          )}
+        </div>
+
+        <div className="flex shrink-0 gap-1">
+          {recorder ? (
+            <>
+              <Button size="sm" variant="primary" onClick={finish}>
+                Stop ({elapsed}s)
+              </Button>
+              <Button size="sm" onClick={() => { recorder.cancel(); setRecorder(null); }}>
+                Cancel
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button size="sm" disabled={upload.isPending} onClick={start}>
+                {upload.isPending ? 'Saving…' : 'Record'}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => fileRef.current?.click()}>
+                Upload
+              </Button>
+              {greeting.present && (
+                <>
+                  <Button size="sm" variant="ghost" onClick={listen}>
+                    Listen
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={remove.isPending} onClick={() => remove.mutate(undefined)}>
+                    Remove
+                  </Button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      {greeting.kind === 'temp' && (
+        <div className="mt-3 max-w-xs">
+          <Field
+            label="Take it down on"
+            hint="Leave blank to keep it until you remove it yourself"
+          >
+            <Input type="date" value={until} onChange={(e) => setUntil(e.target.value)} />
+          </Field>
+        </div>
+      )}
+
+      {src && <audio className="mt-3 w-full" src={src} controls autoPlay />}
+      <ErrorNote error={upload.error || remove.error} />
+
+      <input
+        ref={fileRef}
+        type="file"
+        accept="audio/*,.wav,.mp3,.m4a"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) send(file, file.name);
+        }}
+      />
+    </div>
   );
 }

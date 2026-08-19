@@ -271,6 +271,33 @@ its extension, ring group, queue or IVR.
   `voicemail.conf` — app_voicemail's flag fires when *it* sends the
   notification, which it is not doing. Only after a real send; the `file` mail
   driver writing to a directory is not grounds for destroying the only copy.
+
+### Greetings
+
+Recorded from the portal and written straight into the spool, under the names
+app_voicemail reads:
+
+| Portal | File | When it plays |
+|---|---|---|
+| Greeting | `<mailbox>/unavail.wav` | Every caller. The dialplan always uses `VoiceMail(…,u)`. |
+| Temporary greeting | `<mailbox>/temp.wav` | Overrides the above entirely while it exists. |
+
+`busy.wav` is deliberately not offered — nothing in the generated dialplan
+calls `VoiceMail()` with `b`, so it would be a recording no caller could reach.
+
+Everything is converted to **16-bit mono PCM at 8000 Hz** on the way in, which
+is the only thing `format_wav` reads. Hand Asterisk the 44.1 kHz stereo file a
+laptop produces and it does not complain — it plays at the wrong speed, or
+plays nothing. A PCM WAV of any rate, depth or channel count is converted in
+process; an MP3 or M4A is a real decode and goes to `ffmpeg`, which the portal
+checks for and names in the error when it is missing. The portal's own recorder
+produces a conforming WAV in the browser, so recording in the page never needs
+ffmpeg.
+
+Clearing a greeting deletes the file as well as the column. app_voicemail reads
+the directory, so a cleared column with `temp.wav` still on disk means the
+holiday greeting plays to every caller while the portal shows it as off. A
+temporary greeting with an end date comes down on the sweep.
 - `VOICEMAIL_DIR` must be the directory Asterisk writes into —
   `<astspooldir>/voicemail`. If it is not, voicemail works perfectly on the
   handset and the portal's inbox is empty forever. `asterisk-doctor` compares
