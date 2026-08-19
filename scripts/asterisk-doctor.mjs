@@ -70,7 +70,7 @@ const { ENV_FILE, envFileProblems } = await import('../server/src/lib/env.js');
 const { db } = await import('../server/src/db/index.js');
 const { AmiClient } = await import('../server/src/services/ami.js');
 const { parseRegistrarHost } = await import('../server/src/lib/sip.js');
-const { renderPjsipConf, renderDialplan, renderFromPstn, driverKind } = await import(
+const { renderPjsipConf, renderDialplan, renderFromPstn, renderOutbound, outboundTrunkFor, driverKind } = await import(
   '../server/src/services/asterisk.js'
 );
 
@@ -145,6 +145,7 @@ for (const t of tenants) {
   );
 }
 files.push(checkFile(path.join(ETC, 'extensions.d', 'from-pstn.conf'), renderFromPstn(), 'inbound routing'));
+files.push(checkFile(path.join(ETC, 'extensions.d', 'outbound.conf'), renderOutbound(), 'outbound routing'));
 
 const stale = files.filter((f) => f.state === 'stale');
 const missing = files.filter((f) => f.state === 'missing');
@@ -970,6 +971,27 @@ function isKnownWebProxy(address) {
   }
 }
 
+// The other direction, and the one that fails per account rather than
+// platform-wide: outbound leaves by the account's own trunk, so an account
+// without one has working phones, working internal calls, working inbound --
+// and every outside call refused. Nothing else on this report would say so.
+{
+  const withoutTrunk = tenants.filter((t) => !outboundTrunkFor(t.id));
+  if (!tenants.length) {
+    // Nothing to say; the account checks above have covered it.
+  } else if (withoutTrunk.length === tenants.length) {
+    bad('Outbound trunks', `none of the ${tenants.length} account(s) has a carrier trunk, so no outbound ` +
+      'call can be placed by anybody',
+      'Create the customer\'s trunk from Customers -> the account -> Provision, or add one under SIP trunks.');
+  } else if (withoutTrunk.length) {
+    warn('Outbound trunks', `${withoutTrunk.length} of ${tenants.length} account(s) have no carrier trunk ` +
+      `and cannot call out: ${withoutTrunk.map((t) => t.name).join(', ')}`,
+      'Customers -> the account -> Provision creates one.');
+  } else {
+    ok('Outbound trunks', `all ${tenants.length} account(s) have a trunk to call out on`);
+  }
+}
+
 // cdr_manager: the file that decides whether call history exists.
 const cdrConf = path.join(ETC, 'cdr_manager.conf');
 const cdrRead = readConf(cdrConf);
@@ -1168,14 +1190,25 @@ if (driverKind() !== 'ami') {
     } else {
       ok('from-pstn loaded', 'inbound entry context present');
     }
-    // The one context the portal never generates, and every outbound call
-    // ends at it.
+    // Every outbound call ends at this context. It is generated now -- it
+    // used to be hand-written naming one endpoint for the whole platform,
+    // which stopped being right when each customer got their own trunk.
     if (!loaded.includes(`[ Context 'outbound'`)) {
       bad('outbound context', 'every tenant dialplan ends at Goto(outbound,...) and there is no such context, ' +
         'so no outbound call can complete',
-        'See §8 of docs/deploy-centos10.md -- it is hand-written, pointing at your trunk.');
+        deliveryFix('extensions.d', 'sudo asterisk -rx "dialplan reload"'));
     } else {
-      ok('outbound context', 'present');
+      // The dispatcher being present is not the same as an account having
+      // somewhere to go: it hands over to outbound-tenant-<id>, and an
+      // account whose context is missing gets a Goto into nothing.
+      const noContext = tenants.filter((t) => !loaded.includes(`[ Context 'outbound-tenant-${t.id}'`));
+      if (noContext.length) {
+        bad('outbound context', `the dispatcher is loaded but ${noContext.length} account(s) have no outbound ` +
+          `context: ${noContext.map((t) => `tenant-${t.id}`).join(', ')}`,
+          deliveryFix('extensions.d', 'sudo asterisk -rx "dialplan reload"'));
+      } else {
+        ok('outbound context', `present, with ${tenants.length} account context(s)`);
+      }
     }
   }
 

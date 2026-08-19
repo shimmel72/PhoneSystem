@@ -2252,7 +2252,11 @@ function assignedTarget(tenant, ext) {
       // many digits were dialled, so an inbound call to extension 1001 was
       // filed as an internal one.
       ' same => n,Set(CDR(direction)=outbound)',
-      ` same => n,Dial(PJSIP/${sanitize(ext.assigned_value)}@outbound,45)`,
+      // Through [outbound], not at a PJSIP endpoint called "outbound" -- there
+      // is no such endpoint, and this line dialled one for as long as it has
+      // existed. Goto gets the account's own trunk, its number format and its
+      // recording options, which is what the note above always claimed.
+      ` same => n,Goto(outbound,${toE164(ext.assigned_value)},1)`,
     ];
   }
 
@@ -2596,6 +2600,200 @@ function startRecording(settings) {
 }
 
 /**
+ * A dialled number in the shape the carrier expects.
+ *
+ * Telnyx -- and every carrier the portal provisions -- wants +E.164 on an
+ * outbound INVITE. A ten-digit number sent as ten digits is refused with a
+ * 404, which reads on this end as "that number does not exist" and sends
+ * somebody looking at the number rather than at its format.
+ *
+ * Used at render time for numbers already in the database (a call forward, an
+ * extension that rings an outside line). Digits somebody dials on a handset
+ * are normalised in the dialplan instead, by normaliseLines() below -- they
+ * are not known until the call is placed.
+ *
+ * OUTBOUND_DIAL_FORMAT=raw turns all of this off, for a carrier that wants
+ * national format. Nothing is guessed in that mode: what was dialled is sent.
+ */
+export function toE164(value, country = '1') {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  if (dialFormat() === 'raw') return raw.replace(/[^\d+*#]/g, '');
+  if (raw.startsWith('+')) return `+${raw.slice(1).replace(/\D/g, '')}`;
+
+  const digits = raw.replace(/\D/g, '');
+  // An international prefix somebody typed as they would dial it.
+  if (digits.startsWith('011')) return `+${digits.slice(3)}`;
+  if (digits.length === 11 && digits.startsWith(country)) return `+${digits}`;
+  if (digits.length === 10) return `+${country}${digits}`;
+  // Anything else -- a short code, a feature code, an extension, something
+  // unusual -- is passed through rather than mangled into a number that would
+  // reach somebody else. Not `digits`: that strips the star off *97, which is
+  // a different thing entirely from 97.
+  return raw.replace(/[^\d+*#]/g, '');
+}
+
+const dialFormat = () => (process.env.OUTBOUND_DIAL_FORMAT || 'e164').trim().toLowerCase();
+
+/**
+ * Both shapes a dialled number arrives in.
+ *
+ * `_X.` matches digits and does *not* match a number beginning with a plus --
+ * X is 0-9 only. The tenant contexts offer `_+.` as one of their outbound
+ * patterns, so a handset configured to dial E.164 sends one, and a context
+ * that only carried `_X.` would drop exactly those calls with no matching
+ * extension. Both patterns, everywhere, running the same body.
+ */
+const DIALLED_PATTERNS = ['_X.', '_+X.'];
+
+/**
+ * Normalising in dialplan, for digits only known at call time.
+ *
+ * Ordered so no branch can catch a number meant for the one below it: the
+ * international prefix is longest and is tested first, and each step jumps
+ * straight to the dial once the number carries a plus. Written out rather than
+ * folded into one expression because this is what somebody reads at 2am with a
+ * customer on the phone.
+ *
+ * Operates on DIALNUM rather than EXTEN because the two entry patterns above
+ * set it and then share this body -- EXTEN would be whichever label got here.
+ */
+function normaliseLines(label) {
+  if (dialFormat() === 'raw') return [];
+  return [
+    ` same => n,GotoIf($["\${DIALNUM:0:1}" = "+"]?${label})`,
+    ' same => n,ExecIf($["${DIALNUM:0:3}" = "011"]?Set(DIALNUM=+${DIALNUM:3}))',
+    ` same => n,GotoIf($["\${DIALNUM:0:1}" = "+"]?${label})`,
+    ' same => n,ExecIf($[${LEN(${DIALNUM})} = 11 & "${DIALNUM:0:1}" = "1"]?Set(DIALNUM=+${DIALNUM}))',
+    ` same => n,GotoIf($["\${DIALNUM:0:1}" = "+"]?${label})`,
+    ' same => n,ExecIf($[${LEN(${DIALNUM})} = 10]?Set(DIALNUM=+1${DIALNUM}))',
+  ];
+}
+
+/** The trunk an account's outbound calls leave by, or null. */
+export function outboundTrunkFor(tenantId) {
+  return (
+    db
+      .prepare(
+        `SELECT * FROM trunks WHERE owner_type='tenant' AND owner_id=? AND status != 'disabled'
+          ORDER BY id LIMIT 1`,
+      )
+      .get(tenantId) ?? null
+  );
+}
+
+/**
+ * Where one account's outbound calls go.
+ *
+ * One context per account, and that is the whole reason this is generated at
+ * all. The hand-written version it replaces named a single endpoint --
+ * `trunk-primary` -- for the entire platform. That was right when a trunk was
+ * a platform-wide thing and wrong the moment every customer got their own: one
+ * account's calls would leave by another account's carrier connection, billed
+ * to them and presenting their caller id.
+ *
+ * An account with no trunk is refused here, with a cause the switch logs,
+ * rather than dialled into an endpoint that does not exist -- which Asterisk
+ * reports as a chan_pjsip warning several layers away from anything naming the
+ * account.
+ */
+function renderOutboundForTenant(tenant) {
+  const trunk = outboundTrunkFor(tenant.id);
+  const L = [`[outbound-tenant-${tenant.id}]  ; ${sanitize(tenant.name)}`];
+
+  if (!trunk) {
+    for (const pattern of DIALLED_PATTERNS) {
+      L.push(
+        `exten => ${pattern},1,NoOp(No carrier trunk on this account -- outbound refused)`,
+        ` same => n,Verbose(1,PhoneSystem: tenant-${tenant.id} (${sanitize(tenant.name)}) has no trunk; outbound \${EXTEN} refused)`,
+        // 38 is "network out of order": a fault at this end, which is what
+        // this is, rather than a busy or an invalid number worth redialling.
+        ' same => n,Hangup(38)',
+      );
+    }
+    L.push('');
+    return L;
+  }
+
+  const id = trunkId(trunk);
+  for (const pattern of DIALLED_PATTERNS) {
+    L.push(
+      `exten => ${pattern},1,Set(DIALNUM=\${EXTEN})`,
+      ` same => n,NoOp(Outbound \${DIALNUM} for ${sanitize(tenant.name)} via ${id})`,
+      ...normaliseLines('dial'),
+      // DIALOPTS carries the recording announcement and the one-touch option
+      // out of the tenant context. A call that skips it is a call the account
+      // believes is being recorded and is not.
+      ` same => n(dial),Dial(PJSIP/\${DIALNUM}@${id},60,\${DIALOPTS})`,
+      ' same => n,NoOp(Outbound ended: ${DIALSTATUS})',
+      ' same => n,Hangup()',
+    );
+  }
+  L.push('');
+  return L;
+}
+
+/**
+ * The shared entry point every tenant context jumps into.
+ *
+ * It does the two things that are the same for everybody -- carry the
+ * recording options, and work out whose call this is -- then hands over to
+ * that account's own context. The account comes from the channel's
+ * accountcode, which the endpoint stamps and which survives the Goto.
+ *
+ * Platform-wide like from-pstn, because one context cannot live in each
+ * tenant's file while every tenant's file jumps to it.
+ */
+export function renderOutbound() {
+  const tenants = db
+    .prepare(`SELECT id, name FROM tenants WHERE status != 'cancelled' ORDER BY id`)
+    .all();
+
+  const dispatch = () => [
+    ' same => n,Set(DIALOPTS=${REC_TOUCH_OPT}${IF($["${REC_ANNOUNCE}"!=""]?A(${REC_ANNOUNCE}))})',
+    // No accountcode means the channel did not come from an endpoint this
+    // portal generated. Refusing beats guessing an account and billing them.
+    ' same => n,GotoIf($["${CHANNEL(accountcode)}" = ""]?unknown,1)',
+    ' same => n,Goto(outbound-${CHANNEL(accountcode)},${EXTEN},1)',
+  ];
+
+  const L = [
+    '; ---- outbound -- generated by PhoneSystem portal, do not edit by hand',
+    `; ${new Date().toISOString()}`,
+    ';',
+    '; Every tenant context ends its outbound patterns with Goto(outbound,...).',
+    '; This dispatches to the account that placed the call, so each one leaves',
+    '; by its own carrier trunk. Regenerate whenever a trunk changes:',
+    ';   curl -H "Authorization: Bearer $TOKEN" \\',
+    ';        $PORTAL/api/system/config/outbound > /etc/asterisk/extensions.d/outbound.conf',
+    ';',
+    `; Numbers are sent as ${dialFormat() === 'raw' ? 'dialled (OUTBOUND_DIAL_FORMAT=raw)' : '+E.164'}.`,
+    '',
+    '[outbound]',
+  ];
+
+  for (const pattern of DIALLED_PATTERNS) {
+    L.push(
+      `exten => ${pattern},1,NoOp(Outbound \${EXTEN} from \${CHANNEL(endpoint)} for \${CHANNEL(accountcode)})`,
+      ...dispatch(),
+    );
+  }
+  L.push(
+    '',
+    'exten => unknown,1,NoOp(Outbound call with no account -- refused)',
+    ' same => n,Verbose(1,PhoneSystem: outbound ${EXTEN} from ${CHANNEL(endpoint)} has no accountcode; refused)',
+    ' same => n,Hangup(38)',
+    '',
+  );
+
+  // One per account, so a Goto can never land in a context that is not there.
+  for (const t of tenants) L.push(...renderOutboundForTenant(t));
+  if (!tenants.length) L.push('; No active accounts yet -- nothing to route.', '');
+
+  return L.join('\n') + '\n';
+}
+
+/**
  * Renders the `from-pstn` entry context: every DID on the platform, routed to
  * the tenant that owns it.
  *
@@ -2769,7 +2967,18 @@ export function renderDialplan(tenantId) {
     }
     // Do-not-disturb: straight to the mailbox without ringing anything.
     if (e.dnd) L.push(` same => n,Goto(vm-${e.number},s,1)`);
-    if (e.call_forward) L.push(` same => n,Dial(PJSIP/${sanitize(e.call_forward)}@outbound,30)`);
+    // Dial rather than Goto here, unlike the case above: what follows this
+    // line is where the call goes when the forward does not answer, and a
+    // Goto would never come back to it. Dialled straight at the account's
+    // trunk, since [outbound] is a context and not an endpoint.
+    if (e.call_forward) {
+      const trunk = outboundTrunkFor(tenant.id);
+      L.push(
+        trunk
+          ? ` same => n,Dial(PJSIP/${toE164(e.call_forward)}@${trunkId(trunk)},30)`
+          : ` same => n,NoOp(WARNING ${e.number} forwards to ${sanitize(e.call_forward)} but the account has no trunk)`,
+      );
+    }
     if (anyRecording) {
       // A call reaching an extension is inbound when it came off a DID and
       // internal when it came from another handset. The DID block sets the

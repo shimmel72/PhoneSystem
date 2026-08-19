@@ -861,27 +861,61 @@ match, dial straight back out through your trunk, and bill the account for it.
 If you later move to realtime, `deploy/asterisk/extensions.conf` has the
 `func_odbc` version that looks the tenant up live instead of being refetched.
 
-### Outbound: give `[outbound]` your endpoint name
+### Outbound: generated, like everything else
 
 Every tenant context ends its outbound patterns with `Goto(outbound,${EXTEN},1)`,
-and the portal does not generate that context — it is where your carrier choice
-lives. `deploy/asterisk/extensions.conf` has it, written for endpoints named
-`trunk-primary` and `trunk-failover`:
+and **the portal generates that context**. It used to be hand-written, naming a
+single endpoint for the whole platform — which was right when a trunk was a
+platform-wide thing, and wrong the moment every customer got their own. A
+shared file would put one account's calls on another account's carrier
+connection: billed to them, presenting their caller id.
 
-```bash
-sudo sh -c "sed -n '/^\[outbound\]/,\$p' \
-  /opt/phonesystem/app/deploy/asterisk/extensions.conf \
-  > /etc/asterisk/extensions.d/outbound.conf"
-sudo vi /etc/asterisk/extensions.d/outbound.conf   # trunk-primary -> your endpoint name
+The generated version dispatches on the channel's accountcode, so each account
+leaves by its own trunk:
+
+```
+[outbound]                      -> reads ${CHANNEL(accountcode)}
+  [outbound-tenant-1]           -> Dial(PJSIP/${DIALNUM}@trunk-7)
+  [outbound-tenant-2]           -> Hangup(38): no trunk on this account
 ```
 
-Drop the failover `Dial` line if you only have the one trunk. Leave the
-`DIALOPTS` line alone: it carries the recording announcement and the one-touch
-option out of the tenant context, and a call that skips it is a call the
-account believes is being recorded and is not.
+`phonesystem-sync` writes it with the rest:
 
-Without this context, internal calls work perfectly and every outbound call
-fails — which reads like a carrier fault for about an hour.
+```bash
+sudo systemctl start phonesystem-sync
+sudo asterisk -rx "dialplan reload"
+sudo asterisk -rx "dialplan show outbound"
+```
+
+Or fetch it directly, as with `from-pstn`:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  "$PORTAL/api/system/config/outbound" > /etc/asterisk/extensions.d/outbound.conf
+```
+
+**Delete any hand-written `outbound.conf` first.** One naming `trunk-primary`
+will keep working and keep sending every account's calls out of one trunk,
+which is a billing problem rather than a broken one — the calls connect.
+
+**Numbers are sent as +E.164**, which is what Telnyx wants: `2165550123`,
+`12165550123` and `011442071234567` all leave as `+…`. A carrier that wants
+national format instead takes `OUTBOUND_DIAL_FORMAT=raw` in `server/.env`,
+which sends exactly what was dialled and guesses nothing.
+
+**Two things the portal cannot do for you**, both at the carrier:
+
+- **Attach an outbound voice profile** to the connection in the Telnyx console.
+  Without one the connection registers, receives calls perfectly, and rejects
+  every outbound call — the portal warns about this when it creates a trunk,
+  because it is where outbound spending is configured and not something to
+  create on somebody's behalf.
+- **Set the caller id** each line presents, under Phone numbers. A call
+  presenting a number the account does not own is rejected by the carrier, or
+  delivered with the carrier's own number substituted.
+
+`npm run doctor` reports which accounts have no trunk, and therefore cannot
+call out at all.
 
 ---
 

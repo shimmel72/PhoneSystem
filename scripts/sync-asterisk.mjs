@@ -43,7 +43,7 @@ process.chdir(path.join(import.meta.dirname, '..', 'server'));
 await import('../server/src/lib/env.js');
 
 const { db } = await import('../server/src/db/index.js');
-const { renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderTrunks } = await import(
+const { renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderOutbound, renderTrunks } = await import(
   '../server/src/services/asterisk.js'
 );
 
@@ -185,6 +185,11 @@ for (const t of tenants) {
 }
 
 writeIfChanged(path.join(EXTEN_D, 'from-pstn.conf'), renderFromPstn(), 'dialplan');
+// Where every account's outbound calls leave by. Generated for the same
+// reason from-pstn is: it names each account's own trunk, so a platform whose
+// customers each have one cannot be served by a hand-written file naming one
+// endpoint for everybody.
+writeIfChanged(path.join(EXTEN_D, 'outbound.conf'), renderOutbound(), 'dialplan');
 // The carrier trunks. Written into pjsip.d like any other endpoint, because
 // that is what they are -- and because until this existed a trunk was a row in
 // the portal that Asterisk had never been told about.
