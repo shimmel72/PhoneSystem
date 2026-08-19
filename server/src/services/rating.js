@@ -18,11 +18,57 @@ export function findRate(deckId, dialed) {
     .get(deckId, digits);
 }
 
+/**
+ * The deck that prices this account's calls.
+ *
+ * Their reseller's, if the reseller has one; the platform's wholesale deck
+ * otherwise. That fallback is what makes a new reseller work on day one, and
+ * it is also why deleting a reseller's deck is a repricing rather than an
+ * error -- their customers quietly move onto wholesale rates.
+ *
+ * `active` and the ORDER BY are both load-bearing. This used to be `LIMIT 1`
+ * with neither, which is fine while every owner has exactly one deck and
+ * undefined the moment one has two: the deck pricing a reseller's calls would
+ * be whatever SQLite returned that time, and it could differ between the live
+ * rating of a call and the re-rate that followed. Nothing anywhere would have
+ * shown the disagreement -- it is two numbers on two screens, both plausible.
+ *
+ * The ORDER BY stays even with `active`, because a database somebody has
+ * edited by hand can still have two rows marked active, and "the lowest id
+ * wins" is a worse answer than a crash only if nobody ever looks. The portal
+ * cannot produce that state; SQL at a prompt can.
+ */
 export function defaultDeckFor(tenant) {
   const own = db
-    .prepare(`SELECT * FROM rate_decks WHERE owner_type='reseller' AND owner_id=? LIMIT 1`)
+    .prepare(
+      `SELECT * FROM rate_decks
+        WHERE owner_type='reseller' AND owner_id=? AND active=1
+        ORDER BY id LIMIT 1`,
+    )
     .get(tenant.reseller_id);
-  return own || db.prepare(`SELECT * FROM rate_decks WHERE owner_type='platform' LIMIT 1`).get();
+  return (
+    own ||
+    db
+      .prepare(`SELECT * FROM rate_decks WHERE owner_type='platform' AND active=1 ORDER BY id LIMIT 1`)
+      .get()
+  );
+}
+
+/**
+ * Which accounts one deck actually prices, by id.
+ *
+ * Asked by working forward from every account rather than backward from the
+ * deck, because the answer depends on the fallback: a platform deck prices
+ * every account whose reseller has no deck of its own, which is not something
+ * the deck row knows about itself.
+ *
+ * This is what makes deleting a deck answerable. Without it the only honest
+ * options are refusing every delete or allowing one that silently reprices
+ * somebody's customers.
+ */
+export function tenantsPricedBy(deckId) {
+  const tenants = db.prepare('SELECT id, name, reseller_id FROM tenants').all();
+  return tenants.filter((t) => defaultDeckFor(t)?.id === Number(deckId));
 }
 
 /**

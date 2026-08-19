@@ -334,6 +334,19 @@ const ADDED_COLUMNS = [
   // tables get it, because staff read the same screens.
   ['users', 'timezone', "TEXT NOT NULL DEFAULT ''"],
   ['staff', 'timezone', "TEXT NOT NULL DEFAULT ''"],
+  // Which of an owner's decks actually prices their calls.
+  //
+  // There was no way to say. defaultDeckFor() took `LIMIT 1` with no ORDER BY,
+  // which is fine while every owner has exactly one deck and undefined the
+  // moment one has two -- the deck that prices a reseller's calls would be
+  // whatever SQLite happened to return, and it could change between queries.
+  // Nothing surfaced that, so the first person to add a second deck would have
+  // priced their customers by coin toss.
+  //
+  // Defaults to 1 so every existing deck stays in effect exactly as it is
+  // today; the backfill below picks a winner where that leaves an owner with
+  // more than one.
+  ['rate_decks', 'active', 'INTEGER NOT NULL DEFAULT 1'],
 ];
 
 /**
@@ -796,6 +809,37 @@ function encryptStoredSecrets() {
   if (done) console.log(`[db] encrypted ${done} stored credential(s) at rest`);
 }
 
+/**
+ * Leaves each owner with exactly one deck in effect.
+ *
+ * The `active` column defaults to 1, which is right for the overwhelmingly
+ * common case of one deck per owner and wrong for anybody who already has two
+ * -- they would come out of the migration with both marked active, which is
+ * the same ambiguity in a new place.
+ *
+ * The oldest wins, because it is the one that has been pricing their calls up
+ * to now under the old `LIMIT 1`. Not guaranteed -- that query had no ORDER BY
+ * -- but it is the likeliest, and picking the newest would silently reprice
+ * somebody on upgrade. Nothing here changes what anyone is charged.
+ */
+function settleActiveRateDecks() {
+  if (!hasColumn('rate_decks', 'active')) return;
+  const { changes } = db
+    .prepare(
+      `UPDATE rate_decks SET active = 0
+        WHERE active = 1
+          AND id <> (SELECT min(d.id) FROM rate_decks d
+                      WHERE d.owner_type = rate_decks.owner_type
+                        AND coalesce(d.owner_id, -1) = coalesce(rate_decks.owner_id, -1))`,
+    )
+    .run();
+  if (changes) {
+    console.log(
+      `[db] ${changes} rate deck(s) stood down -- one deck per owner is in effect, the oldest`,
+    );
+  }
+}
+
 function seedRecordingSettings() {
   const { changes } = db
     .prepare(
@@ -964,6 +1008,10 @@ export function migrate() {
 
   // Every account gets an explicit recording policy row, defaulting to off.
   seedRecordingSettings();
+
+  // One rate deck per owner in effect, so what a call costs is a decision
+  // rather than a race.
+  settleActiveRateDecks();
 
   // Every line with voicemail switched on gets a mailbox.
   //
