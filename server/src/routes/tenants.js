@@ -179,6 +179,12 @@ const tenantSchema = z.object({
   // The account's default. 0 keeps messages until the mailbox is full; a
   // mailbox set to -1 follows whatever this says.
   voicemail_retention_days: z.coerce.number().int().min(0).max(3650).optional(),
+  // Who a caller reaches by pressing 0 rather than leaving a message. The
+  // same shape as a DID destination, so it resolves the same way and cannot
+  // drift from how every other destination on the platform is named. Empty
+  // turns the escape off.
+  operator_type: z.enum(['', 'extension', 'ring_group', 'queue', 'ivr']).optional(),
+  operator_id: optionalId(),
   max_channels: z.coerce.number().min(1).max(1000).optional(),
   // The Telnyx connection this account's numbers terminate on. Set by the
   // reseller or the platform; not by the customer, who does not administer
@@ -339,9 +345,10 @@ router.patch(
       // by an administrator rather than mailbox by mailbox -- so it sits with
       // the other things a customer may set about themselves.
       ? ['billing_email', 'phone', 'address', 'timezone', 'emergency_notify',
-         'voicemail_retention_days']
+         'voicemail_retention_days', 'operator_type', 'operator_id']
       : ['name', 'billing_email', 'phone', 'address', 'timezone', 'status', 'max_channels',
-         'plan_id', 'emergency_notify', 'telnyx_connection_id', 'voicemail_retention_days'];
+         'plan_id', 'emergency_notify', 'telnyx_connection_id', 'voicemail_retention_days',
+         'operator_type', 'operator_id'];
     if (req.scope.isCustomer && req.user.role !== 'customer_admin') {
       throw new HttpError(403, 'Only account administrators can change company settings');
     }

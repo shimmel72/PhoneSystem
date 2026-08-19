@@ -1634,8 +1634,31 @@ export function renderVoicemailConf() {
     'format=wav',
     // Asterisk does not send the mail. See above.
     'attach=no',
-    'sendvoicemail=no',
     'mailcmd=/bin/true',
+    // Compose and forward a message to a colleague from inside the retrieval
+    // menu -- "leave a message for another user", and passing one on with a
+    // note in front of it.
+    //
+    // This was off, with a comment saying it was because the portal sends the
+    // email. That reasoning was wrong: `attach` is the setting about email,
+    // and this one is about a person forwarding a recording to somebody else
+    // on the same switch. Turning it off removed a feature nobody had decided
+    // to remove.
+    'sendvoicemail=yes',
+    // Hear the message back, re-record it, before it is left. On every
+    // business system anybody has used, and its absence is noticed by the
+    // caller rather than by the customer -- you cannot fix the message you
+    // fumbled.
+    'review=yes',
+    // Say the name the mailbox holder recorded rather than reading the
+    // extension digits out. `greet.wav` is recorded from the portal (see
+    // services/voicemail.js) or from the menu.
+    //
+    // Not `forcename`: that traps somebody in a recording prompt the first
+    // time they check their messages, which is the moment they are least
+    // expecting it and most likely to hang up. It is offered, not demanded.
+    'forcename=no',
+    'forcegreetings=no',
     // Read the caller's number back before the message, and say when it
     // arrived. Both are per-mailbox settings below as well; these are the
     // defaults a mailbox created outside the portal would get.
@@ -1655,12 +1678,19 @@ export function renderVoicemailConf() {
     'minsecs=2',
     // A PIN changed on a handset must not be reverted by the next sync.
     'passwordlocation=spooldir',
-    // Nothing in the generated dialplan defines an `o` or `a` extension in the
-    // vm-* contexts, so a caller pressing 0 or * would be sent somewhere that
-    // does not exist and dropped mid-sentence. Off until there is somewhere
-    // for them to go.
-    'operator=no',
-    'review=no',
+    // Press 0 to reach a person instead of leaving a message.
+    //
+    // Safe to turn on globally only because every vm-* context now defines an
+    // `o` extension -- see renderVoicemail(). app_voicemail looks for `o` in
+    // whatever context the mailbox was reached from, so an account with no
+    // operator configured still needs somewhere for the caller to land, and
+    // that somewhere apologises and offers the beep again rather than
+    // dropping them mid-sentence.
+    //
+    // No `exitcontext` here on purpose. It is a single global name, and where
+    // 0 should go is a fact about one account -- pointing every customer's
+    // callers at one context is the opposite of what this setting is for.
+    'operator=yes',
     '',
   ];
 
@@ -1697,6 +1727,26 @@ export function renderVoicemailConf() {
         `tz=${zoneName(b.timezone)}`,
         `attach=no`,
         `saycid=${b.say_caller_id ? 'yes' : 'no'}`,
+        // Ring the caller back from inside the retrieval menu.
+        //
+        // Named per account, and the context it names reaches this account's
+        // extensions and nothing else -- see renderVmCallback(). The obvious
+        // choice, `tenant-<id>`, would have been wrong in a way that costs
+        // money: that context carries the outbound patterns, so a callback to
+        // the number of whoever last rang would have placed a real PSTN call,
+        // billed to the customer, authorised by a four-digit PIN on a mailbox
+        // reachable from any phone in the world. Voicemail PINs are the
+        // classic toll-fraud way in.
+        `callback=vm-callback-${t.id}`,
+        // Where pressing 0 is looked up, named per account.
+        //
+        // Without it app_voicemail looks for an `o` extension in whatever
+        // context the caller reached the mailbox from -- and VoiceMail() is
+        // generated in seven different places, so "press 0" would work from a
+        // line's own mailbox and do nothing from a ring group's fallback, an
+        // IVR's, or a DID that drops straight into a general box. Naming one
+        // context makes the answer the same wherever the caller came from.
+        `exitcontext=vm-operator-${t.id}`,
         // Whether the mailbox copy goes once the portal has emailed it. Named
         // delete_after_email in the portal because that is when it happens.
         `delete=${b.delete_after_email ? 'yes' : 'no'}`,
@@ -2028,6 +2078,45 @@ function renderVoicemail(tenant) {
 
   const L = ['', `; ================= voicemail =================`, ''];
 
+  // Where a caller who presses 0 goes, if this account has said.
+  const operator = destinationNumber(tenant.id, tenant.operator_type, tenant.operator_id);
+
+  /**
+   * Where pressing 0 goes, in one place per account.
+   *
+   * Every mailbox names this as its `exitcontext`, which is what makes the
+   * answer the same wherever the caller reached the mailbox from -- a line's
+   * own box, a ring group's fallback, an IVR, a DID dropping into a general
+   * box. Left to the default, app_voicemail looks for `o` in the calling
+   * context, and only one of those seven has one.
+   *
+   * Generated even when the account has named no operator. Without an `o`
+   * extension anywhere, Asterisk plays "sorry" and returns the caller to the
+   * beep -- serviceable, and it tells them nothing about why. Saying that
+   * nobody is available is the same length and is true.
+   *
+   * `a` is deliberately not defined. Pressing `*` at the greeting reaches the
+   * mailbox login, which is how somebody checks their own messages after
+   * ringing their own extension, and defining `a` would take that away.
+   */
+  L.push(`[vm-operator-${tenant.id}]`);
+  L.push(
+    ...(operator
+      ? [
+          'exten => o,1,NoOp(caller pressed 0 for an operator)',
+          ` same => n,Goto(tenant-${tenant.id},${operator},1)`,
+        ]
+      : [
+          'exten => o,1,NoOp(0 pressed, no operator configured for this account)',
+          // "The person you are trying to reach is not available" -- true,
+          // and the closest stock prompt to "there is nobody to put you
+          // through to".
+          ' same => n,Playback(vm-nobodyavail)',
+          ' same => n,Hangup()',
+        ]),
+    '',
+  );
+
   // One context per line, because DND jumps straight to it by number. `u`
   // plays the unavailable greeting -- the caller was never rung, so "busy"
   // would be a lie.
@@ -2058,6 +2147,29 @@ function renderVoicemail(tenant) {
       );
     }
   }
+
+  /**
+   * Where the retrieval menu's "call this person back" lands.
+   *
+   * Extensions only, listed one by one rather than matched by pattern. The
+   * whole point is that nothing else is reachable: a pattern loose enough to
+   * cover the extensions would also cover a PSTN number that happens to be
+   * the same length, and this context is entered on the strength of a
+   * four-digit PIN from any phone in the world.
+   */
+  L.push(`[vm-callback-${tenant.id}]`);
+  for (const e of exts) {
+    L.push(`exten => ${e.number},1,Goto(tenant-${tenant.id},${e.number},1)`);
+  }
+  L.push(
+    // Anything else -- which is every outside number. Said out loud, because
+    // "nothing happened" reads as a broken phone, and this is a deliberate
+    // refusal rather than a fault.
+    'exten => _X.,1,NoOp(callback refused: ${EXTEN} is not an extension on this account)',
+    ' same => n,Playback(vm-nobodyavail)',
+    ' same => n,Hangup()',
+    '',
+  );
 
   // Where a ring group lands when nobody answers.
   for (const g of groups) {
@@ -2504,6 +2616,51 @@ function renderVoicemailAccess(tenant) {
     ' same => n,Answer()',
     ` same => n,VoiceMailMain(@tenant-${tenant.id})`,
     ' same => n,Hangup()',
+    '',
+    ...renderDirectory(tenant),
+  ];
+}
+
+/**
+ * Dial by name: the caller spells a surname and is put through.
+ *
+ * app_directory reads the same mailbox contexts app_voicemail does, so the
+ * list is every mailbox on the account and it cannot drift from the phone
+ * system -- somebody who joins is in the directory the moment they have a
+ * mailbox, and somebody who leaves is out of it the moment they do not.
+ *
+ * Two flags are load-bearing:
+ *
+ *   f  match on first name as well as last. Stock Asterisk asks for the last
+ *      name only, and a caller who has been told "Dana in accounts" and does
+ *      not know a surname is stuck with an option nobody explains.
+ *   e  read the extension number out. It is what a caller writes down so they
+ *      can ring straight through next time, and without it the directory is
+ *      a one-time transfer rather than something anybody learns from.
+ *
+ * A name recording (`greet.wav`) is what the caller hears when a match is
+ * found. Without one Asterisk spells the name out letter by letter, which is
+ * correct, slow, and the reason recording a name is offered in the portal.
+ *
+ * Reachable as a feature code and as a routing destination, because the two
+ * uses are different: *411 is for somebody already inside the company, and an
+ * IVR option is for the outside caller the directory actually exists for.
+ */
+function renderDirectory(tenant) {
+  return [
+    '; ---- dial by name',
+    'exten => *411,1,NoOp(Company directory)',
+    ' same => n,Answer()',
+    ' same => n,Wait(1)',
+    ` same => n,Directory(tenant-${tenant.id},tenant-${tenant.id},fe)`,
+    // Directory() returns here when the caller gives up or matches nothing.
+    // Falling off the end would hang up on them without a word.
+    ' same => n,Playback(vm-goodbye)',
+    ' same => n,Hangup()',
+    '',
+    // The same thing under a name, so an IVR or a DID can point at it the way
+    // it points at anything else -- see DESTINATION_TABLES.
+    `exten => directory,1,Goto(*411,1)`,
     '',
   ];
 }

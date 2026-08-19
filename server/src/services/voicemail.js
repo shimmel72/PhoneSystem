@@ -200,12 +200,19 @@ export function syncPinsFromSpool() {
  *            closed for the afternoon. Kept as a separate file rather than
  *            replacing the normal one, so turning it off restores what was
  *            there instead of losing it.
+ *   greet    the person's spoken name, not a greeting at all -- two or three
+ *            words. Asterisk plays it in place of reading the extension
+ *            digits out ("please leave a message for <name>"), it is what a
+ *            caller hears in the dial-by-name directory before being put
+ *            through, and it is what the retrieval menu says when somebody
+ *            forwards a message to a colleague. Without it every one of those
+ *            reads out a number.
  *
  * `busy` is deliberately not offered. Nothing in the generated dialplan calls
  * VoiceMail() with `b`, so a busy greeting recorded here would be a thing a
  * customer spent time on that no caller could ever reach.
  */
-export const GREETINGS = { unavail: 'unavail', temp: 'temp' };
+export const GREETINGS = { unavail: 'unavail', temp: 'temp', name: 'greet' };
 
 /** The directory app_voicemail keeps one mailbox's files in. */
 export const mailboxDir = (box) =>
@@ -235,11 +242,19 @@ export function saveGreeting(box, kind, wav, { until = null } = {}) {
       `UPDATE voicemail_boxes SET temp_greeting_path=?, temp_greeting_until=?, updated_at=datetime('now')
         WHERE id=?`,
     ).run(relative, until, box.id);
-  } else {
+  } else if (kind === 'unavail') {
     db.prepare(
       `UPDATE voicemail_boxes SET greeting_path=?, updated_at=datetime('now') WHERE id=?`,
     ).run(relative, box.id);
   }
+  // The name recording has no column, deliberately. Only two of the three
+  // kinds ever had one, and greetingsFor() reads the spool rather than the
+  // row anyway -- adding a third column would be a second place for the same
+  // fact to be wrong, for a file whose presence is already the answer.
+  //
+  // The `else if` matters: this was an `else`, so once `name` existed a name
+  // recording would have written its path into greeting_path and the portal
+  // would have reported somebody's spoken name as their greeting.
   return boxFor(box.id);
 }
 
@@ -265,10 +280,13 @@ export function clearGreeting(box, kind) {
       `UPDATE voicemail_boxes SET temp_greeting_path='', temp_greeting_until=NULL,
               updated_at=datetime('now') WHERE id=?`,
     ).run(box.id);
-  } else {
+  } else if (kind === 'unavail') {
     db.prepare(`UPDATE voicemail_boxes SET greeting_path='', updated_at=datetime('now') WHERE id=?`)
       .run(box.id);
   }
+  // Same as saveGreeting: the name recording is a file and nothing else, so
+  // removing it is removing the file. An `else` here would clear the
+  // greeting's column when somebody deleted their name recording.
   return boxFor(box.id);
 }
 

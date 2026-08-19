@@ -146,7 +146,22 @@ describe('voicemail.conf', () => {
     assert.ok(!asterisk.renderVoicemailConf().includes('dana@example.com'));
     // And the general default agrees, for a mailbox made outside the portal.
     assert.match(asterisk.renderVoicemailConf(), /^attach=no$/m);
-    assert.match(asterisk.renderVoicemailConf(), /^sendvoicemail=no$/m);
+  });
+
+  test('a person can forward a message to a colleague from the menu', () => {
+    // This assertion used to read `sendvoicemail=no`, in the test above,
+    // offered as evidence that the portal rather than Asterisk sends the
+    // email. That was wrong twice over: `attach` is the setting about email,
+    // and `sendvoicemail` is about a person passing a recording to somebody
+    // else on the same switch. The mistake was in a comment, in the config,
+    // and pinned here -- which is how it survived.
+    assert.match(asterisk.renderVoicemailConf(), /^sendvoicemail=yes$/m);
+  });
+
+  test('a caller can hear their message back before leaving it', () => {
+    // Its absence is noticed by the caller and not by the customer: you
+    // cannot fix the message you fumbled, and nobody rings back to say so.
+    assert.match(asterisk.renderVoicemailConf(), /^review=yes$/m);
   });
 
   test("the mailbox's own settings reach the line", () => {
@@ -214,6 +229,75 @@ describe('voicemail.conf', () => {
     const stored = db.prepare('SELECT pin FROM voicemail_boxes WHERE tenant_id=1 AND mailbox=?').get('1001').pin;
     assert.match(stored, /^enc:v1:/, 'the PIN was written to the database in clear');
     assert.match(lineFor(asterisk.renderVoicemailConf(), '1001'), /=> 778899,/);
+  });
+});
+
+describe('pressing 0, calling back, and the directory', () => {
+  test('every mailbox names one operator context, whatever it was reached from', () => {
+    // VoiceMail() is generated in seven places. Left to the default,
+    // app_voicemail looks for `o` in whichever context the caller came from,
+    // so "press 0" would work from a line's own mailbox and do nothing from a
+    // ring group's fallback, an IVR, or a DID dropping into a general box.
+    const conf = asterisk.renderVoicemailConf();
+    for (const line of mailboxLines(conf)) {
+      assert.match(line, /exitcontext=vm-operator-\d+/, `no operator context on: ${line}`);
+    }
+    assert.match(conf, /^operator=yes$/m);
+  });
+
+  test('the operator context exists even when no operator is configured', () => {
+    // Without an `o` extension anywhere, Asterisk plays "sorry" and drops the
+    // caller back at the beep having explained nothing. The context is always
+    // generated so there is always an answer.
+    const dialplan = asterisk.renderDialplan(1);
+    assert.match(dialplan, /^\[vm-operator-1\]$/m);
+    const ctx = dialplan.slice(dialplan.indexOf('[vm-operator-1]'));
+    assert.match(ctx, /^exten => o,1,/m);
+    assert.match(ctx, /no operator configured/);
+  });
+
+  test('with one configured, 0 reaches it', () => {
+    db.prepare("UPDATE tenants SET operator_type='extension', operator_id=2 WHERE id=1").run();
+    const ctx = asterisk.renderDialplan(1).slice(asterisk.renderDialplan(1).indexOf('[vm-operator-1]'));
+    assert.match(ctx, /Goto\(tenant-1,1002,1\)/);
+    db.prepare("UPDATE tenants SET operator_type='', operator_id=NULL WHERE id=1").run();
+  });
+
+  test('calling back from the menu cannot reach an outside number', () => {
+    // The expensive one. The obvious context to name is `tenant-<id>`, which
+    // carries the outbound patterns -- so a callback to whoever last rang
+    // would place a real PSTN call, billed to the customer, authorised by a
+    // four-digit PIN on a mailbox reachable from any phone in the world.
+    const conf = asterisk.renderVoicemailConf();
+    for (const line of mailboxLines(conf)) {
+      assert.match(line, /callback=vm-callback-\d+/);
+      assert.ok(!/callback=tenant-/.test(line), 'callback points at the context that can dial out');
+    }
+
+    const dialplan = asterisk.renderDialplan(1);
+    const from = dialplan.indexOf('[vm-callback-1]');
+    const ctx = dialplan.slice(from, dialplan.indexOf('\n[', from + 1));
+    // Extensions listed one by one. A pattern loose enough to cover them
+    // would also cover a PSTN number of the same length.
+    assert.match(ctx, /^exten => 1001,1,Goto\(tenant-1,1001,1\)$/m);
+    assert.match(ctx, /^exten => 1002,1,Goto\(tenant-1,1002,1\)$/m);
+    // ...and everything else is refused out loud, not by falling through.
+    assert.match(ctx, /callback refused/);
+    assert.ok(!/Goto\(outbound/.test(ctx), 'the callback context can reach the outbound dialplan');
+  });
+
+  test('the directory is reachable, and reads the extension out', () => {
+    const dialplan = asterisk.renderDialplan(1);
+    assert.match(dialplan, /exten => \*411,1,NoOp\(Company directory\)/);
+    // `f` matches on a first name too -- a caller told "Dana in accounts" has
+    // no surname to spell. `e` reads the extension out, so the directory is
+    // something people learn a number from rather than a one-time transfer.
+    assert.match(dialplan, /Directory\(tenant-1,tenant-1,fe\)/);
+    // Named as well as numbered, so an IVR can point at it.
+    assert.match(dialplan, /^exten => directory,1,Goto\(\*411,1\)$/m);
+    // And it says goodbye rather than falling off the end in silence.
+    const at = dialplan.indexOf('exten => *411');
+    assert.match(dialplan.slice(at, at + 300), /Playback\(vm-goodbye\)/);
   });
 });
 

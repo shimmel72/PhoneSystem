@@ -415,6 +415,8 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
     timezone: tenant.timezone,
     emergency_notify: tenant.emergency_notify ?? '',
     voicemail_retention_days: tenant.voicemail_retention_days ?? 90,
+    operator_type: tenant.operator_type ?? '',
+    operator_id: tenant.operator_id ?? null,
   });
 
   const save = useAction({
@@ -496,6 +498,8 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
             <option value="365">A year</option>
           </Select>
         </Field>
+
+        <OperatorField form={form} setForm={setForm} tenant={tenant} canEdit={canEdit} />
       </div>
 
       <dl className="grid gap-3 border-t border-slate-200 pt-4 text-sm sm:grid-cols-3 dark:border-neutral-800">
@@ -581,5 +585,92 @@ function BrandingCard() {
         </Button>
       </div>
     </Card>
+  );
+}
+
+/**
+ * Who a caller reaches by pressing 0 instead of leaving a message.
+ *
+ * One setting for the whole account rather than one per mailbox, because it
+ * answers "who picks up the phone here" — a fact about the company. Per
+ * mailbox it would be a field a hundred people each leave blank, and a
+ * caller's experience of pressing 0 would depend on whose voicemail they
+ * happened to reach.
+ *
+ * Blank turns the escape off, which is what every mailbox did before this
+ * existed. Not left as an accident: a caller who presses 0 and gets nothing
+ * is worse than one who was never invited to.
+ */
+function OperatorField({
+  form, setForm, tenant, canEdit,
+}: { form: any; setForm: any; tenant: any; canEdit: boolean }) {
+  const { isCustomer } = useAuth();
+  const scoped = isCustomer ? {} : { tenantId: tenant.id };
+
+  // Fetched only once a kind is chosen, so opening Settings does not pull
+  // four lists nobody is going to look at.
+  const kind = form.operator_type;
+  const source = {
+    extension: '/extensions',
+    ring_group: '/routing/ring-groups',
+    queue: '/queues',
+    ivr: '/routing/ivrs',
+  }[kind as string];
+
+  const { data: options = [] } = useQuery({
+    queryKey: ['operator-targets', kind, tenant.id],
+    queryFn: () => api<any[]>(`${source}${qs(scoped as any)}`),
+    enabled: !!source,
+  });
+
+  const label = (o: any) => `${o.number} — ${o.display_name ?? o.name}`;
+
+  return (
+    <Field
+      label="Press 0 for"
+      className="sm:col-span-2"
+      hint={
+        form.operator_type
+          ? 'A caller listening to any mailbox on this account can press 0 to reach this instead'
+          : 'Pressing 0 does nothing. Callers can only leave a message.'
+      }
+    >
+      <div className="grid gap-2 sm:grid-cols-2">
+        <Select
+          value={form.operator_type}
+          disabled={!canEdit}
+          onChange={(e) =>
+            // The id is cleared with the kind. Left behind it is an id from
+            // the previous list, which resolves to a different thing or to
+            // nothing — and a "press 0" that silently goes nowhere is the
+            // failure this whole field exists to prevent.
+            setForm((f: any) => ({ ...f, operator_type: e.target.value, operator_id: null }))
+          }
+        >
+          <option value="">Nobody — leave a message only</option>
+          <option value="extension">A person</option>
+          <option value="ring_group">A ring group</option>
+          <option value="queue">A queue</option>
+          <option value="ivr">A menu</option>
+        </Select>
+
+        {!!source && (
+          <Select
+            value={form.operator_id ?? ''}
+            disabled={!canEdit}
+            onChange={(e) =>
+              setForm((f: any) => ({ ...f, operator_id: e.target.value ? Number(e.target.value) : null }))
+            }
+          >
+            <option value="">Choose...</option>
+            {options.map((o: any) => (
+              <option key={o.id} value={o.id}>
+                {label(o)}
+              </option>
+            ))}
+          </Select>
+        )}
+      </div>
+    </Field>
   );
 }

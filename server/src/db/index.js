@@ -347,6 +347,18 @@ const ADDED_COLUMNS = [
   // today; the backfill below picks a winner where that leaves an owner with
   // more than one.
   ['rate_decks', 'active', 'INTEGER NOT NULL DEFAULT 1'],
+  // Where a caller goes when they press 0 rather than leaving a message.
+  //
+  // One per account rather than per mailbox: it is "who answers the phone
+  // here", which is a fact about the company, and a per-mailbox version is a
+  // field a hundred people each leave blank. Empty means the escape is off
+  // and 0 is ignored, which is what every mailbox did before this.
+  //
+  // Same shape as a DID destination -- extension | ring_group | queue | ivr --
+  // so it resolves through destinationNumber() and cannot drift from how
+  // every other destination on the platform is named.
+  ['tenants', 'operator_type', "TEXT NOT NULL DEFAULT ''"],
+  ['tenants', 'operator_id', 'INTEGER'],
 ];
 
 /**
