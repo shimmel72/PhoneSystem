@@ -834,6 +834,43 @@ if (sorcery.text) {
     } else {
       ok('Security logging', `security events are being written to ${present[0]}`);
     }
+
+    // How big those files have got.
+    //
+    // fail2ban reads a log from a stored position, and from the beginning when
+    // it has no position for it -- a fresh install, a lost database, a jail
+    // renamed. "From the beginning" of a file measured in gigabytes means
+    // running the failregex over every line of months of history before it
+    // reaches anything happening now. It is not hung, and it is also not
+    // banning anybody, and there is nothing in `fail2ban-client status` that
+    // distinguishes the two.
+    //
+    // The underlying fault is that nothing is rotating the file. Asterisk
+    // holds the descriptor, so this is `logger rotate` rather than anything
+    // logrotate does on its own.
+    const MB = 1024 * 1024;
+    const huge = present
+      .map((f) => ({ file: f, size: (() => { try { return fs.statSync(f).size; } catch { return 0; } })() }))
+      .filter((f) => f.size > 100 * MB)
+      .sort((a, b) => b.size - a.size);
+
+    if (huge.length) {
+      const say = (n) => `${(n / 1024 / MB).toFixed(2)} GB`;
+      const worst = huge[0];
+      const rotate = 'sudo asterisk -rx "logger rotate" && sudo systemctl restart fail2ban';
+      if (worst.size > 500 * MB) {
+        bad('Security log size',
+          `${worst.file} is ${say(worst.size)} and nothing is rotating it -- fail2ban re-reads from ` +
+            'the start whenever it has no stored position, so it spends its time on months of ' +
+            'history instead of the attack happening now',
+          `${rotate} -- then add a rotatestrategy to logger.conf so it does not come back.`);
+      } else {
+        warn('Security log size',
+          `${worst.file} is ${say(worst.size)} -- large enough that fail2ban is slow to start and ` +
+            'fail2ban-regex looks like it has hung',
+          rotate);
+      }
+    }
   }
 
 }

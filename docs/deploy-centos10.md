@@ -783,6 +783,33 @@ then `sudo asterisk -rx "logger reload"`. Route them to **one** file and point
 the jail at that one: security events in both `security` and `messages`, with
 a jail reading both, counts every attempt twice and silently halves `maxretry`.
 
+**And rotate it.** A switch on a public address writes a security event per
+scan attempt, continuously, and nothing rotates that file on its own —
+Asterisk holds the descriptor, so logrotate cannot simply move it. Left alone
+it reaches a gigabyte in weeks, and at that size fail2ban stops working in a
+way that looks like nothing at all: it reads a log from a stored position and
+from the *beginning* when it has none — a fresh install, a lost database, a
+renamed jail — so it spends its time running the failregex over months of
+history while the attack in front of it goes unanswered. `fail2ban-client
+status` shows a healthy jail throughout.
+
+In `/etc/asterisk/logger.conf`, above `[logfiles]`:
+
+```ini
+[general]
+rotatestrategy = rotate
+```
+
+Asterisk then rotates on `logger rotate`. Drive it nightly:
+
+```bash
+printf '/var/log/asterisk/security {\n  daily\n  rotate 14\n  missingok\n  notifempty\n  sharedscripts\n  postrotate\n    /usr/sbin/asterisk -rx "logger rotate" > /dev/null 2>&1 || true\n  endscript\n}\n' \
+  | sudo tee /etc/logrotate.d/asterisk-security
+```
+
+`asterisk-doctor.mjs` fails on a security log over 500 MB for exactly this
+reason.
+
 Check the filter matches your log before trusting it — a filter that matches
 nothing bans nothing and looks identical to one that works:
 
