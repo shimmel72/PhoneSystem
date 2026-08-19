@@ -314,3 +314,96 @@ describe('the greeting kinds the server offers and the page renders', () => {
     }
   });
 });
+
+describe('levelling a greeting', () => {
+  /** A stereo WAV with the voice on one channel only, and silence on the other. */
+  function panned({ seconds = 1, rate = 8000, amplitude = 0.5, channel = 0 } = {}) {
+    const frames = Math.round(seconds * rate);
+    const data = Buffer.alloc(frames * 2 * 2);
+    for (let f = 0; f < frames; f++) {
+      const v = Math.sin((2 * Math.PI * 440 * f) / rate) * amplitude;
+      data.writeInt16LE(Math.round((channel === 0 ? v : 0) * 32767), f * 4);
+      data.writeInt16LE(Math.round((channel === 1 ? v : 0) * 32767), f * 4 + 2);
+    }
+    const header = Buffer.alloc(44);
+    header.write('RIFF', 0);
+    header.writeUInt32LE(36 + data.length, 4);
+    header.write('WAVE', 8);
+    header.write('fmt ', 12);
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20);
+    header.writeUInt16LE(2, 22);
+    header.writeUInt32LE(rate, 24);
+    header.writeUInt32LE(rate * 4, 28);
+    header.writeUInt16LE(4, 32);
+    header.writeUInt16LE(16, 34);
+    header.write('data', 36);
+    header.writeUInt32LE(data.length, 40);
+    return Buffer.concat([header, data]);
+  }
+
+  /** Loudest sample in a converted file, 0..1. */
+  const peakOf = (wav) => {
+    const { data } = audio.parseWav(wav);
+    let peak = 0;
+    for (let i = 0; i + 1 < data.length; i += 2) {
+      const v = Math.abs(data.readInt16LE(i)) / 32768;
+      if (v > peak) peak = v;
+    }
+    return peak;
+  };
+
+  test('a voice on one channel only does not come out at half volume', () => {
+    // The bug this exists for. Mixing to mono by averaging is the safe way to
+    // avoid clipping and it costs exactly 6 dB on a hard-panned source --
+    // which is what a lot of USB microphones and phone apps produce. The
+    // greeting arrives audible, quiet, and indistinguishable from somebody
+    // having recorded it badly.
+    for (const channel of [0, 1]) {
+      const out = audio.toAsteriskWav(panned({ channel, amplitude: 0.5 }), 'g.wav');
+      assert.ok(
+        peakOf(out) > 0.6,
+        `voice on channel ${channel} came out at ${peakOf(out).toFixed(2)} of full scale`,
+      );
+    }
+  });
+
+  test('a quiet recording is lifted, and a hot one brought down', () => {
+    // A phone at arm's length against a proper microphone is twenty-odd dB,
+    // and over a telephone codec at 8 kHz the quiet one is hard to make out.
+    const quiet = audio.toAsteriskWav(panned({ amplitude: 0.05 }), 'g.wav');
+    const hot = audio.toAsteriskWav(panned({ amplitude: 1.0 }), 'g.wav');
+    assert.ok(peakOf(quiet) > 0.6, `quiet stayed at ${peakOf(quiet).toFixed(2)}`);
+    assert.ok(peakOf(hot) <= 0.75, `hot stayed at ${peakOf(hot).toFixed(2)}`);
+    // Both land on the same target, which is the point -- one greeting should
+    // not be twice as loud as the next.
+    assert.ok(Math.abs(peakOf(quiet) - peakOf(hot)) < 0.05);
+  });
+
+  test('a muted microphone is not amplified into a roar of hiss', () => {
+    // Without a cap, near-silence gets multiplied until its noise floor
+    // reaches the target. A caller hearing that is worse off than one hearing
+    // nothing at all.
+    const nearSilent = audio.normalise(new Float32Array(8000).fill(0.0005));
+    assert.ok(Math.max(...nearSilent.map(Math.abs)) < 0.01);
+  });
+
+  test('DC offset is removed rather than counted as signal', () => {
+    // Some capture chains carry one. The peak would otherwise be the offset
+    // rather than the voice, so the levelling would read a loud file and
+    // leave the actual speech quiet.
+    const withOffset = new Float32Array(8000);
+    for (let i = 0; i < withOffset.length; i++) {
+      withOffset[i] = 0.6 + Math.sin((2 * Math.PI * 440 * i) / 8000) * 0.05;
+    }
+    const out = audio.normalise(withOffset);
+    const mean = out.reduce((a, b) => a + b, 0) / out.length;
+    assert.ok(Math.abs(mean) < 0.01, `offset survived: mean ${mean.toFixed(3)}`);
+    assert.ok(Math.max(...out.map(Math.abs)) > 0.3, 'the speech was left quiet');
+  });
+
+  test('silence stays silent rather than becoming something', () => {
+    const silent = audio.normalise(new Float32Array(8000));
+    assert.ok(silent.every((v) => v === 0));
+  });
+});

@@ -97,22 +97,54 @@ export function wavHeader(samples, rate = RATE) {
   return header;
 }
 
-/** Every supported sample width, as floats in -1..1, mixed down to mono. */
+/** One sample, as a float in -1..1, whatever width the file uses. */
+function sampleAt(data, at, codec, bits) {
+  if (codec === 3 && bits === 32) return data.readFloatLE(at);
+  if (bits === 8) return (data.readUInt8(at) - 128) / 128; // 8-bit WAV is unsigned
+  if (bits === 16) return data.readInt16LE(at) / 32768;
+  if (bits === 24) return data.readIntLE(at, 3) / 8388608;
+  if (bits === 32) return data.readInt32LE(at) / 2147483648;
+  return 0;
+}
+
+/**
+ * Every supported sample width, as floats in -1..1, mixed down to mono.
+ *
+ * Divided by the channels that actually carry signal rather than by the
+ * channel count. Dividing by the count is the textbook mixdown and it is
+ * wrong here in a specific, common way: a voice recorded onto one channel
+ * only -- which is what a great many USB microphones and phone apps produce
+ * -- is averaged with a channel of silence and comes out at exactly half
+ * amplitude. That is a greeting the caller can hear and has to strain at, and
+ * it looks like somebody recorded it badly rather than like a stereo file.
+ *
+ * Counting the live channels handles all of it: a genuine stereo recording
+ * still averages, so it cannot clip; a hard-panned one keeps its level; and a
+ * channel carrying only faint bleed does not drag the other one down.
+ */
 function toMonoFloats({ codec, channels, bits, data }) {
   const width = bits / 8;
   const frames = Math.floor(data.length / (width * channels));
+
+  // What each channel actually contains, measured before anything is mixed.
+  const peaks = new Array(channels).fill(0);
+  for (let f = 0; f < frames; f++) {
+    for (let c = 0; c < channels; c++) {
+      const v = Math.abs(sampleAt(data, (f * channels + c) * width, codec, bits));
+      if (v > peaks[c]) peaks[c] = v;
+    }
+  }
+  const loudest = Math.max(...peaks, 0);
+  // 5% of the loudest -- about -26 dB down. Below that a channel is bleed or
+  // noise rather than a second copy of the voice, and counting it would halve
+  // the result for nothing.
+  const live = Math.max(1, peaks.filter((p) => p > loudest * 0.05).length);
+
   const out = new Float32Array(frames);
   for (let f = 0; f < frames; f++) {
     let sum = 0;
-    for (let c = 0; c < channels; c++) {
-      const at = (f * channels + c) * width;
-      if (codec === 3 && bits === 32) sum += data.readFloatLE(at);
-      else if (bits === 8) sum += (data.readUInt8(at) - 128) / 128; // 8-bit WAV is unsigned
-      else if (bits === 16) sum += data.readInt16LE(at) / 32768;
-      else if (bits === 24) sum += (data.readIntLE(at, 3)) / 8388608;
-      else if (bits === 32) sum += data.readInt32LE(at) / 2147483648;
-    }
-    out[f] = sum / channels;
+    for (let c = 0; c < channels; c++) sum += sampleAt(data, (f * channels + c) * width, codec, bits);
+    out[f] = sum / live;
   }
   return out;
 }
@@ -143,6 +175,68 @@ export function resample(floats, from, to = RATE) {
 
 const clamp16 = (v) => Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
 
+/** What a greeting is levelled to. -3 dBFS: loud, with headroom before clipping. */
+const TARGET_PEAK = 0.7;
+
+/**
+ * How far a quiet recording is allowed to be lifted.
+ *
+ * Without a cap, a file of near-silence gets multiplied until its noise floor
+ * reaches the target -- so a greeting somebody recorded with the microphone
+ * muted comes back as a caller hearing a roar of hiss, which is worse than
+ * hearing nothing. Roughly +24 dB, which covers somebody recording on a laptop
+ * across the room and stops short of turning a room tone into a roar.
+ */
+const MAX_GAIN = 16;
+
+/** Below this a file has nothing in it worth lifting -- see MAX_GAIN. */
+const NOISE_FLOOR = 0.002;
+
+/**
+ * Brings a recording to a consistent, audible level.
+ *
+ * Two problems, one answer.
+ *
+ * The first is stereo. Mixing to mono by averaging is the safe way to avoid
+ * clipping, and it costs exactly 6 dB on a hard-panned source -- a voice
+ * recorded onto one channel only, which is what a lot of USB microphones and
+ * phone apps produce. Averaging turns that into a greeting at half volume:
+ * audible, quiet, and indistinguishable from a bad recording. Normalising
+ * afterwards puts it back.
+ *
+ * The second is that greetings arrive at wildly different levels anyway --
+ * a phone at arm's length against a proper microphone is twenty-odd dB, and
+ * over a telephone codec at 8 kHz the quiet one is genuinely hard to make out.
+ * Every phone system normalises its prompts for this reason.
+ *
+ * DC offset is removed first because some cheap capture chains carry one, and
+ * an offset recording has less headroom than its waveform suggests -- the peak
+ * measured below would be the offset rather than the voice.
+ */
+export function normalise(samples) {
+  if (!samples.length) return samples;
+
+  let sum = 0;
+  for (let i = 0; i < samples.length; i++) sum += samples[i];
+  const dc = sum / samples.length;
+
+  let peak = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const v = Math.abs(samples[i] - dc);
+    if (v > peak) peak = v;
+  }
+  // Nothing to work with. Returned unchanged rather than amplified: see
+  // MAX_GAIN.
+  if (peak < NOISE_FLOOR) return samples;
+
+  // Quieter *and* louder. A recording already hot enough to clip through the
+  // resampler is brought down, which is the same fix in the other direction.
+  const gain = Math.min(TARGET_PEAK / peak, MAX_GAIN);
+  const out = new Float32Array(samples.length);
+  for (let i = 0; i < samples.length; i++) out[i] = (samples[i] - dc) * gain;
+  return out;
+}
+
 /** Converts a PCM WAV of any shape. Returns null if this is not one we can read. */
 export function convertWav(buffer) {
   const wav = parseWav(buffer);
@@ -151,7 +245,10 @@ export function convertWav(buffer) {
   if (!wav || (wav.codec !== 1 && wav.codec !== 3)) return null;
   if (![8, 16, 24, 32].includes(wav.bits) || !wav.channels) return null;
 
-  const mono = resample(toMonoFloats(wav), wav.rate, RATE);
+  // Normalised after resampling, not before: the box filter in resample()
+  // only ever lowers a peak, so levelling first would leave the output a
+  // little under target for no reason.
+  const mono = normalise(resample(toMonoFloats(wav), wav.rate, RATE));
   const samples = Buffer.alloc(mono.length * 2);
   for (let i = 0; i < mono.length; i++) samples.writeInt16LE(clamp16(mono[i]), i * 2);
   return Buffer.concat([wavHeader(samples), samples]);

@@ -112,7 +112,11 @@ export async function record(): Promise<Recorder> {
       release();
       let all = flatten(chunks);
       if (rate !== RATE) all = resample(all, rate, RATE);
-      return new Blob([toWav(all)], { type: 'audio/wav' });
+      // Recordings need this as much as uploads do: browser microphone levels
+      // vary enormously between machines, and the browser's own gain control
+      // is aimed at a conversation rather than at a prompt played down a
+      // phone line.
+      return new Blob([toWav(normalise(all))], { type: 'audio/wav' });
     },
   };
 }
@@ -146,19 +150,45 @@ export async function decodeToWav(file: Blob): Promise<Blob | null> {
     ctx = new AudioContext();
     const decoded = await ctx.decodeAudioData(bytes);
 
-    // Mixed down rather than taking channel 0. A stereo recording with the
-    // voice panned — or one where the speaker is only on the right — would
-    // otherwise come out quiet or silent, which reads as a broken upload.
+    // Mixed down by the channels that actually carry signal, not by the
+    // channel count.
+    //
+    // Dividing by the count is the textbook mixdown and it is wrong here in a
+    // specific, common way: a voice recorded onto one channel only — what a
+    // great many USB microphones and phone apps produce — is averaged with a
+    // channel of silence and arrives at exactly half amplitude. The caller can
+    // hear it and has to strain, and it looks like a bad recording rather than
+    // a stereo file. Taking channel 0 instead would be worse still: a voice on
+    // the right would come out silent.
+    //
+    // Counting the live channels covers all of it. A genuine stereo recording
+    // still averages, so it cannot clip; a hard-panned one keeps its level.
     const frames = decoded.length;
+    const channels = [];
+    for (let c = 0; c < decoded.numberOfChannels; c++) channels.push(decoded.getChannelData(c));
+
+    const peaks = channels.map((data) => {
+      let peak = 0;
+      for (let i = 0; i < frames; i++) {
+        const v = Math.abs(data[i]);
+        if (v > peak) peak = v;
+      }
+      return peak;
+    });
+    const loudest = Math.max(...peaks, 0);
+    // 5% of the loudest, about -26 dB down: below that a channel is bleed
+    // rather than a second copy of the voice.
+    const live = Math.max(1, peaks.filter((p) => p > loudest * 0.05).length);
+
     const mono = new Float32Array(frames);
-    for (let c = 0; c < decoded.numberOfChannels; c++) {
-      const data = decoded.getChannelData(c);
-      for (let i = 0; i < frames; i++) mono[i] += data[i] / decoded.numberOfChannels;
+    for (const data of channels) {
+      for (let i = 0; i < frames; i++) mono[i] += data[i] / live;
     }
 
     const at8k = decoded.sampleRate === RATE ? mono : resample(mono, decoded.sampleRate, RATE);
     if (at8k.length < RATE / 4) return null; // under a quarter second: not a greeting
-    return new Blob([toWav(at8k)], { type: 'audio/wav' });
+    // After the resample, because the box filter only ever lowers a peak.
+    return new Blob([toWav(normalise(at8k))], { type: 'audio/wav' });
   } catch {
     return null;
   } finally {
@@ -195,6 +225,54 @@ function resample(input: Float32Array, from: number, to: number): Float32Array {
     for (let j = start; j < end; j++) sum += input[j];
     out[i] = sum / (end - start);
   }
+  return out;
+}
+
+/** What a greeting is levelled to. -3 dBFS: loud, with headroom before clipping. */
+const TARGET_PEAK = 0.7;
+/** How far a quiet recording is lifted before it is just amplified hiss. ~+24 dB. */
+const MAX_GAIN = 16;
+/** Below this there is nothing worth lifting. */
+const NOISE_FLOOR = 0.002;
+
+/**
+ * Brings a recording to a consistent, audible level.
+ *
+ * Mirrors normalise() in services/audio.js, and exists for the same two
+ * reasons.
+ *
+ * Mixing stereo to mono by averaging avoids clipping and costs exactly 6 dB on
+ * a hard-panned source — a voice recorded onto one channel only, which is what
+ * plenty of USB microphones and phone apps produce. That arrives as a greeting
+ * at half volume: audible, quiet, and indistinguishable from a bad recording.
+ *
+ * And greetings differ hugely in level anyway. A phone held at arm's length
+ * against a proper microphone is twenty-odd dB, and through a telephone codec
+ * at 8 kHz the quiet one is genuinely hard to make out. Levelling both is one
+ * pass.
+ *
+ * DC offset goes first: some capture chains carry one, and the peak measured
+ * below would otherwise be the offset rather than the voice.
+ */
+export function normalise(samples: Float32Array): Float32Array {
+  if (!samples.length) return samples;
+
+  let sum = 0;
+  for (let i = 0; i < samples.length; i++) sum += samples[i];
+  const dc = sum / samples.length;
+
+  let peak = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const v = Math.abs(samples[i] - dc);
+    if (v > peak) peak = v;
+  }
+  // A muted microphone. Amplifying its noise floor to the target would give
+  // the caller a roar of hiss, which is worse than hearing nothing.
+  if (peak < NOISE_FLOOR) return samples;
+
+  const gain = Math.min(TARGET_PEAK / peak, MAX_GAIN);
+  const out = new Float32Array(samples.length);
+  for (let i = 0; i < samples.length; i++) out[i] = (samples[i] - dc) * gain;
   return out;
 }
 

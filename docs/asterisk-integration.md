@@ -293,9 +293,22 @@ plays nothing.
 **Conversion happens in the browser**, using the decoders it already ships for
 every format it can play: WAV, MP3, M4A, MP4, AAC, OGG, FLAC. So an MP3
 greeting works on a switch with nothing installed on it, and the file that
-reaches the server is the same one the portal's recorder produces. Stereo is
-mixed down rather than taking channel 0 — a recording with the voice panned
-would otherwise arrive quiet or silent.
+reaches the server is the same one the portal's recorder produces.
+
+Stereo is mixed down by the channels that **carry signal**, not by the channel
+count. Dividing by the count is the textbook mixdown and it is wrong in a
+common way: a voice recorded onto one channel only — what a great many USB
+microphones and phone apps produce — is averaged with a channel of silence and
+arrives at half amplitude. Taking channel 0 instead is worse: a voice on the
+right comes out silent. A genuine stereo recording still averages, so it
+cannot clip.
+
+The result is then **levelled to −3 dBFS**, with DC offset removed first and
+the boost capped at about +24 dB so a muted microphone is not amplified into a
+roar of hiss. Greetings otherwise arrive twenty-odd dB apart depending on how
+somebody recorded them, and over a telephone codec at 8 kHz the quiet ones are
+genuinely hard to make out. The recorder gets the same treatment — browser
+microphone levels vary just as much.
 
 The server keeps two fallbacks for what does not come through the page. A PCM
 WAV of any rate, depth or channel count is converted in process; anything else
