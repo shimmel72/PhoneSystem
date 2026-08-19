@@ -452,6 +452,57 @@ describe('business rules', () => {
     assert.equal(res.status, 409);
   });
 
+  test('inside one account, the numbers list is only that account’s', async () => {
+    // The bug this pins: the in-account list used to mix the operator's
+    // unassigned pool in with the account's own numbers, so it could answer
+    // "what can I give them" as well as "what have they got". Two answers in
+    // one table read as one inventory -- and a number bought for one customer
+    // but never assigned to them showed up inside every other customer's
+    // account, under a heading naming the account you were in.
+    const tenants = (await api('/tenants', { token: tokens.super })).body.data;
+    const acme = tenants.find((t) => t.name === 'Acme Manufacturing');
+
+    const listed = (await api(`/dids?tenantId=${acme.id}`, { token: tokens.super })).body.data;
+    assert.ok(listed.length, 'the account should have numbers of its own');
+    for (const d of listed) {
+      assert.equal(d.tenant_id, acme.id, `${d.e164} is not this account's`);
+    }
+    // Specifically: nothing unassigned, which is what used to leak.
+    assert.equal(listed.filter((d) => d.tenant_id === null).length, 0);
+  });
+
+  test('withStock cannot be used to widen a scoped numbers list', async () => {
+    // The parameter is gone rather than guarded. A guard is something a
+    // forgotten call site slips past; a parameter the route does not read
+    // cannot be passed by accident.
+    const tenants = (await api('/tenants', { token: tokens.super })).body.data;
+    const acme = tenants.find((t) => t.name === 'Acme Manufacturing');
+    const withStock = (await api(`/dids?tenantId=${acme.id}&withStock=true`, { token: tokens.super })).body.data;
+    for (const d of withStock) assert.equal(d.tenant_id, acme.id);
+  });
+
+  test('a customer sees their own numbers and no spare stock', async () => {
+    const mine = (await api('/dids', { token: tokens.acme })).body.data;
+    assert.ok(mine.length);
+    const acme = (await api('/tenants', { token: tokens.super })).body.data.find(
+      (t) => t.name === 'Acme Manufacturing',
+    );
+    for (const d of mine) assert.equal(d.tenant_id, acme.id);
+
+    // And asking for the operator's inventory directly gets them nothing of
+    // the sort -- the customer branch never reads these filters.
+    const asking = (await api('/dids?unassigned=true', { token: tokens.acme })).body.data;
+    for (const d of asking) assert.equal(d.tenant_id, acme.id);
+  });
+
+  test('a customer cannot read another account’s numbers by asking for them', async () => {
+    const tenants = (await api('/tenants', { token: tokens.super })).body.data;
+    const other = tenants.find((t) => t.name !== 'Acme Manufacturing');
+    const acme = tenants.find((t) => t.name === 'Acme Manufacturing');
+    const res = (await api(`/dids?tenantId=${other.id}`, { token: tokens.acme })).body.data;
+    for (const d of res) assert.equal(d.tenant_id, acme.id, 'the tenantId parameter must not widen a customer');
+  });
+
   test('a menu option that points at nothing is refused, not saved', async () => {
     // The whole reason this check exists. `dest_type` was a bare string and
     // the target was never looked up, so a bad option saved cleanly, rendered

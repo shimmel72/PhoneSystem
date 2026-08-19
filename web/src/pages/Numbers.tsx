@@ -55,6 +55,7 @@ export function Numbers() {
   const [routing, setRouting] = useState<Did | null>(null);
   const [naming, setNaming] = useState<Did | null>(null);
   const [adding, setAdding] = useState(false);
+  const [assigning, setAssigning] = useState(false);
   const [buying, setBuying] = useState(false);
   // Inside a customer's phone system, start on their numbers.
   //
@@ -68,16 +69,19 @@ export function Numbers() {
 
   // Admins browse the whole inventory; customers only see their own numbers.
   //
-  // While entered: this account's numbers *and* the reseller's unassigned
-  // stock, never another customer's. Scoping to the tenant alone was wrong --
-  // it answered "what have they got" and hid the answer to "what can I give
-  // them", which is the other half of why anybody opens this page inside an
-  // account. Spare stock then vanished from every view a reseller had of it,
-  // because the filter that used to show it is not offered while entered.
+  // While entered: this account's numbers, and only those.
+  //
+  // Spare stock used to be mixed in here so the page could answer "what can I
+  // give them" as well as "what have they got". Two answers in one list read
+  // as one inventory: a number held for another customer but not yet assigned
+  // to them appeared inside every account on the platform, under a heading
+  // naming the account you were in. Giving somebody a spare is now its own
+  // button, which is a better place for it anyway -- it is a deliberate act,
+  // not a thing to notice in a table.
   const listParams = isCustomer
     ? {}
     : entered
-      ? { ...params, withStock: true }
+      ? params
       : filter === 'assigned'
         ? params
         : filter === 'spare'
@@ -106,21 +110,16 @@ export function Numbers() {
         </div>
       ),
     },
-    // Whose the number is. Inside an account there are two answers rather
-    // than one -- theirs, or spare stock waiting to be given to somebody --
-    // so the column earns its place there too; it just stops repeating the
-    // account name, which is the part that was noise.
-    ...(!isCustomer
+    // Whose the number is. Only outside an account: inside one, every row
+    // belongs to the account named at the top of the page, so the column was
+    // either blank or repeating the heading.
+    ...(!isCustomer && !entered
       ? [
           {
             key: 'tenant',
-            header: entered ? '' : 'Assigned to',
+            header: 'Assigned to',
             render: (d: Did) =>
-              d.tenant_name ? (
-                entered ? null : <span>{d.tenant_name}</span>
-              ) : (
-                <Badge tone="info">available</Badge>
-              ),
+              d.tenant_name ? <span>{d.tenant_name}</span> : <Badge tone="info">available</Badge>,
           } as Column<Did>,
         ]
       : []),
@@ -208,7 +207,7 @@ export function Numbers() {
           isCustomer
             ? 'The numbers on your account and where each one rings'
             : entered && current
-              ? `${current.name}'s numbers, and the spare ones you can give them`
+              ? `${current.name}'s numbers, and where each one rings`
               : 'DID inventory across your customers'
         }
         actions={
@@ -240,6 +239,14 @@ export function Numbers() {
                 Port a number in
               </Button>
             )}
+            {/* Giving this account a number the operator already holds.
+                Only inside an account, because that is the only place the
+                question has an answer -- and a button rather than spare stock
+                sitting in the list, so assigning one is something somebody
+                chose to do. */}
+            {!isCustomer && entered && canEdit && (
+              <Button onClick={() => setAssigning(true)}>Assign a spare</Button>
+            )}
             {!isCustomer && <Button onClick={() => setAdding(true)}>Add manually</Button>}
             {!isCustomer && (
               <Button variant="primary" onClick={() => setBuying(true)}>
@@ -268,7 +275,82 @@ export function Numbers() {
       {naming && <CnamModal did={naming} onClose={() => setNaming(null)} invalidate={key} />}
       {adding && <AddNumberModal onClose={() => setAdding(false)} invalidate={key} />}
       {buying && <BuyNumbersModal onClose={() => setBuying(false)} invalidate={key} />}
+      {assigning && current && (
+        <AssignSpareModal tenant={current} onClose={() => setAssigning(false)} invalidate={key} />
+      )}
     </>
+  );
+}
+
+/**
+ * Gives one of the operator's spare numbers to this account.
+ *
+ * The spare pool is inventory the platform or the reseller holds, not
+ * something an account owns -- so it is behind a button that names what it is
+ * doing, rather than sitting in the account's own list of numbers where it
+ * reads as theirs. Which is how a number bought for one customer and never
+ * assigned ended up visible inside every other customer's account.
+ */
+function AssignSpareModal({
+  tenant, onClose, invalidate,
+}: {
+  tenant: { id: number; name: string };
+  onClose: () => void;
+  invalidate: any[];
+}) {
+  const [picked, setPicked] = useState('');
+
+  const { data: spares = [], isLoading } = useQuery({
+    queryKey: ['dids', { unassigned: true }],
+    queryFn: () => api<Did[]>('/dids?unassigned=true'),
+  });
+
+  const assign = useAction({
+    request: () => patch(`/dids/${picked}`, { tenant_id: tenant.id }),
+    invalidate: [invalidate, ['dids', { unassigned: true }], ['customers'], ['tenants']],
+    success: `Assigned to ${tenant.name}`,
+    onDone: onClose,
+  });
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Give ${tenant.name} a number`}
+      description="Numbers you hold that are not assigned to anybody yet"
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={!picked || assign.isPending} onClick={() => assign.mutate(undefined)}>
+            {assign.isPending ? 'Assigning...' : 'Assign'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={assign.error} />
+        {isLoading ? (
+          <LoadingBlock />
+        ) : spares.length ? (
+          <Field label="Spare number">
+            <Select value={picked} onChange={(e) => setPicked(e.target.value)}>
+              <option value="">Choose a number...</option>
+              {spares.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {phone(d.e164)}
+                  {d.label ? ` -- ${d.label}` : ''}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        ) : (
+          <p className="rounded-lg border border-dashed border-slate-300 px-4 py-6 text-center text-sm text-slate-500 dark:border-neutral-700 dark:text-neutral-400">
+            No spare numbers. Buy one, port one in, or add one manually -- then it can be given to
+            this account.
+          </p>
+        )}
+      </div>
+    </Modal>
   );
 }
 

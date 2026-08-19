@@ -58,17 +58,22 @@ router.get(
       params.push(...f.params);
       if (req.query.tenantId) {
         s.assertTenant(req.query.tenantId);
-        // With stock: this account's numbers, plus the reseller's own
-        // unassigned inventory. Which is what a screen scoped to one customer
-        // has to show, because the two questions asked there are "what have
-        // they got" and "what can I give them" -- and the second one has no
-        // answer from their rows alone. Never another customer's, which is
-        // the whole reason this is scoped rather than showing everything.
-        if (req.query.withStock === 'true') {
-          sql += ' AND (d.tenant_id = ? OR d.tenant_id IS NULL)';
-        } else {
-          sql += ' AND d.tenant_id = ?';
-        }
+        // Scoped to one account means that account, and nothing else.
+        //
+        // This used to have a `withStock` mode that also returned the
+        // reseller's unassigned inventory, on the reasoning that a screen
+        // inside a customer answers two questions: what have they got, and
+        // what can I give them. The second answer does not belong in the
+        // first list. Mixed together they read as one inventory -- a number
+        // held for another customer but never assigned to them shows up
+        // inside every account on the platform, which is not a fact anybody
+        // in that account should be reading, and is easy to act on by
+        // mistake.
+        //
+        // Giving somebody a spare is a deliberate act with its own picker,
+        // asking for `unassigned` below, so nothing has been lost by
+        // separating them.
+        sql += ' AND d.tenant_id = ?';
         params.push(Number(req.query.tenantId));
       }
       if (req.query.unassigned === 'true') sql += ' AND d.tenant_id IS NULL';

@@ -398,26 +398,37 @@ describe('buying numbers from the carrier', () => {
     assert.ok(bank.some((d) => d.id === did.id), 'a released number did not return to the bank');
   });
 
-  test('an account view shows their numbers and the stock they can be given', async () => {
-    // Two questions get asked on a screen scoped to one customer: what have
-    // they got, and what can I give them. Answering only the first hid every
-    // spare number from the reseller, because the filter that used to show
-    // them is not offered while inside an account.
+  test('an account view shows that account and nothing else', async () => {
+    // This used to answer two questions at once -- what have they got, and
+    // what can I give them -- by returning the operator's unassigned pool
+    // alongside the account's own numbers. Two answers in one list read as
+    // one inventory: a number bought for one customer but never assigned to
+    // them appeared inside every other customer's account, under a heading
+    // naming the account you were in.
+    //
+    // Giving somebody a spare is a deliberate act with its own picker, which
+    // asks for `unassigned` rather than widening this.
+    const scoped = (await api(`/dids?tenantId=${tenantA}`, { token })).body.data;
+    assert.ok(scoped.length, 'the account should have numbers of its own');
+    assert.ok(scoped.every((d) => d.tenant_id === tenantA), 'the list is not strictly one account');
+    assert.equal(scoped.filter((d) => d.tenant_id === null).length, 0, 'spare stock leaked in');
+
+    // The parameter that used to widen it is gone rather than guarded -- a
+    // forgotten call site cannot slip past something the route does not read.
     const withStock = (await api(`/dids?tenantId=${tenantA}&withStock=true`, { token })).body.data;
-    assert.ok(withStock.some((d) => d.tenant_id === tenantA), "the account's own numbers are missing");
-    assert.ok(withStock.some((d) => d.tenant_id === null), 'unassigned stock is missing');
-
-    // And still never another customer's, which is the reason this is scoped
-    // rather than showing everything.
-    assert.ok(
-      withStock.every((d) => d.tenant_id === tenantA || d.tenant_id === null),
-      "another account's number was included",
+    assert.deepEqual(
+      withStock.map((d) => d.id).sort(),
+      scoped.map((d) => d.id).sort(),
+      'withStock still changes what a scoped list returns',
     );
+  });
 
-    // Without the flag it stays strictly the one account -- the pickers that
-    // offer "a spare number for this person" depend on that.
-    const strict = (await api(`/dids?tenantId=${tenantA}`, { token })).body.data;
-    assert.ok(strict.every((d) => d.tenant_id === tenantA));
+  test('the spare pool is still reachable, on its own', async () => {
+    // What the picker behind "Assign a spare" asks for. Inventory the
+    // operator holds, listed as such rather than mixed into somebody's
+    // account.
+    const spare = (await api('/dids?unassigned=true', { token })).body.data;
+    assert.ok(spare.every((d) => d.tenant_id === null), 'an assigned number was offered as spare');
   });
 
   test('a spare number can be given to a person, which claims it for the account', async () => {
