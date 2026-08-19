@@ -30,6 +30,21 @@ import { randomText } from '../lib/slug.js';
  * on either side explains.
  */
 
+/**
+ * The outbound voice profile new connections are put on.
+ *
+ * Platform-wide, because there is one Telnyx account behind TELNYX_API_KEY and
+ * a voice profile belongs to it. It decides whether an outbound call is
+ * allowed and what it may cost, which is why the portal does not create one:
+ * that is a commercial decision. Naming an existing one here is not, and
+ * without it every connection the portal makes registers, receives calls
+ * perfectly, and rejects every call the customer places.
+ *
+ * `npm run telnyx-profiles` lists the ids on the account.
+ */
+export const outboundProfileId = () =>
+  (process.env.TELNYX_OUTBOUND_VOICE_PROFILE_ID || '').trim();
+
 class TelnyxTrunks {
   get name() {
     return 'telnyx';
@@ -78,7 +93,65 @@ class TelnyxTrunks {
    * -- "acme" -- is almost certainly taken, and the failure for that is a 422
    * naming a field the person never filled in.
    */
-  async create({ name, username, password }) {
+  /**
+   * The outbound voice profiles this Telnyx account has.
+   *
+   * Offered so the id in TELNYX_OUTBOUND_VOICE_PROFILE_ID can be found and
+   * checked rather than copied out of a console by hand -- a profile id that
+   * belongs to a different account is refused in exactly the same way as a
+   * malformed one.
+   */
+  async listOutboundProfiles() {
+    const rows = await this.#call('GET', '/outbound_voice_profiles?page[size]=100');
+    return (Array.isArray(rows) ? rows : []).map((p) => ({
+      id: String(p.id),
+      name: p.name ?? '',
+      // What it is for: these are the two that decide whether a call is
+      // allowed and what it may cost.
+      enabled: p.enabled !== false,
+      service_plan: p.service_plan ?? '',
+      usage_limit: p.usage_payment_limit ?? '',
+    }));
+  }
+
+  /**
+   * One connection as the carrier has it, by id.
+   *
+   * Asked of Telnyx rather than read from the trunk row, because the question
+   * -- is this connection able to place a call -- is about the carrier's copy,
+   * and the portal's row has never recorded the answer.
+   */
+  async findConnection(connectionId) {
+    if (!connectionId) return null;
+    const c = await this.#call('GET', `/credential_connections/${connectionId}`);
+    if (!c?.id) return null;
+    return {
+      id: String(c.id),
+      name: c.connection_name ?? '',
+      active: c.active !== false,
+      outbound_profile: c.outbound?.outbound_voice_profile_id
+        ? String(c.outbound.outbound_voice_profile_id)
+        : null,
+    };
+  }
+
+  /** Puts an existing connection onto an outbound voice profile. */
+  async attachOutboundProfile(connectionId, profileId) {
+    if (!connectionId || !profileId) throw new HttpError(422, 'A connection and a profile are required');
+    const updated = await this.#call('PATCH', `/credential_connections/${connectionId}`, {
+      outbound: { outbound_voice_profile_id: String(profileId) },
+    });
+    const got = updated?.outbound?.outbound_voice_profile_id ?? null;
+    // Telnyx answers 200 for a PATCH it did not apply, so what came back is
+    // checked rather than the status. A connection reported as fixed and left
+    // unable to place a call is the failure this whole thing exists to avoid.
+    if (String(got) !== String(profileId)) {
+      throw new HttpError(502, `Telnyx accepted the change but the connection is on profile ${got ?? 'none'}`);
+    }
+    return { id: String(connectionId), outbound_profile: String(got) };
+  }
+
+  async create({ name, username, password, outboundProfileId }) {
     const user = username || `ps${randomText(10).toLowerCase()}`;
     const secret = password || randomText(24);
 
@@ -90,7 +163,14 @@ class TelnyxTrunks {
       // The switch registers to Telnyx, which is what makes this work from a
       // host with no static address of its own.
       inbound: { ani_number_format: '+E.164', dnis_number_format: '+e164' },
-      outbound: { ani_override: '', ani_override_type: 'always' },
+      outbound: {
+        ani_override: '',
+        ani_override_type: 'always',
+        // What makes an outbound call possible at all. Without it the
+        // connection registers, receives calls perfectly, and rejects every
+        // call the customer tries to place.
+        ...(outboundProfileId ? { outbound_voice_profile_id: String(outboundProfileId) } : {}),
+      },
     });
     if (!created?.id) {
       throw new HttpError(502, 'Telnyx created a connection without returning an id');
@@ -128,16 +208,31 @@ class SimulatedTrunks {
     return null;
   }
 
-  async create({ name, username, password }) {
+  async create({ name, username, password, outboundProfileId }) {
     return {
       id: `sim-${randomText(12).toLowerCase()}`,
       name,
       username: username || `sim${randomText(8).toLowerCase()}`,
       password: password || randomText(24),
       active: true,
-      outbound_profile: null,
+      // Reflects what it was asked for, so the caller's handling of "the
+      // profile did not attach" is exercised in simulation too.
+      outbound_profile: outboundProfileId ? String(outboundProfileId) : null,
       simulated: true,
     };
+  }
+
+  async listOutboundProfiles() {
+    return [{ id: 'sim-profile-1', name: 'Simulated outbound', enabled: true, service_plan: '', usage_limit: '' }];
+  }
+
+  async findConnection(connectionId) {
+    if (!connectionId) return null;
+    return { id: String(connectionId), name: '', active: true, outbound_profile: 'sim-profile-1' };
+  }
+
+  async attachOutboundProfile(connectionId, profileId) {
+    return { id: String(connectionId), outbound_profile: String(profileId), simulated: true };
   }
 }
 
@@ -321,18 +416,27 @@ export async function ensureTenantTrunk({ db, tenant, provider = 'telnyx' }) {
               `A connection named "${name}" already existed at the carrier and was used. ` +
               'Its password cannot be read back -- set it on the trunk by hand.',
           }
-        : await driver.create({ name }).then((made) => ({
+        : await driver.create({ name, outboundProfileId: outboundProfileId() }).then((made) => ({
             state: made.simulated ? 'simulated' : 'created',
             id: made.id,
             username: made.username,
             password: made.password,
+            outbound_profile: made.outbound_profile ?? null,
             warning: made.simulated
               ? 'This is a simulated carrier connection. It exercises the portal end to end ' +
                 'and will not carry a call.'
               : made.outbound_profile
                 ? null
-                : 'No outbound voice profile is attached, so outbound calls will be rejected ' +
-                  'by the carrier. Attach one in the Telnyx console.',
+                : outboundProfileId()
+                  // Asked for and not applied, which is a different problem
+                  // from never having been configured -- most often an id
+                  // belonging to a different Telnyx account.
+                  ? `The outbound voice profile ${outboundProfileId()} was requested and the carrier ` +
+                    'did not apply it, so outbound calls will be rejected. Check the id belongs to ' +
+                    'this Telnyx account: npm run telnyx-profiles'
+                  : 'No outbound voice profile is attached, so outbound calls will be rejected by ' +
+                    'the carrier. Set TELNYX_OUTBOUND_VOICE_PROFILE_ID in server/.env -- ' +
+                    'npm run telnyx-profiles lists the ids on your account.',
           }));
     } catch (err) {
       // The account is still created. A carrier that could not be reached is

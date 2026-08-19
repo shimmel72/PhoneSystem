@@ -7,7 +7,7 @@ import { audit } from '../lib/audit.js';
 import { listRates, rateReview, upsertRate } from '../services/tax.js';
 import { rerateTenant } from '../services/rating.js';
 import { asterisk } from '../services/asterisk.js';
-import { loadTrunkProvider, adoptConnectionForTenant } from '../services/trunk-provider.js';
+import { loadTrunkProvider, adoptConnectionForTenant, outboundProfileId } from '../services/trunk-provider.js';
 
 export const router = Router();
 
@@ -293,6 +293,10 @@ async function provisionAtCarrier(body) {
       name: body.name,
       username: body.username,
       password: body.password,
+      // Same profile as a customer trunk gets. A connection made from this
+      // screen and one made with an account should not differ in whether the
+      // customer can call out.
+      outboundProfileId: outboundProfileId(),
     });
     return {
       state: made.simulated ? 'simulated' : 'created',
@@ -303,10 +307,15 @@ async function provisionAtCarrier(body) {
         ? null
         : // Without one, the connection registers and receives calls and
           // every outbound call is rejected. Creating a profile is where
-          // outbound spending is configured, so it is named rather than
-          // made silently.
-          'No outbound voice profile is attached to this connection, so outbound calls will be ' +
-          'rejected by the carrier. Attach one in the Telnyx console.',
+          // outbound spending is configured, so the portal names an existing
+          // one rather than making one silently.
+          outboundProfileId()
+          ? `The outbound voice profile ${outboundProfileId()} was requested and the carrier did not ` +
+            'apply it, so outbound calls will be rejected. Check the id belongs to this Telnyx ' +
+            'account: npm run telnyx-profiles'
+          : 'No outbound voice profile is attached to this connection, so outbound calls will be ' +
+            'rejected by the carrier. Set TELNYX_OUTBOUND_VOICE_PROFILE_ID in server/.env -- ' +
+            'npm run telnyx-profiles lists the ids on your account.',
     };
   } catch (err) {
     return {

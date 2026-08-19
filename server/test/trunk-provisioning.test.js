@@ -57,7 +57,7 @@ describe('provisioning a trunk at the carrier', () => {
            if (s.mode !== 'adopt') return null;
            return { id: 'existing-1', name, username: 'already-there', password: null, active: true };
          },
-         async create({ name, username, password }) {
+         async create({ name, username, password, outboundProfileId }) {
            const s = state();
            if (s.mode === 'fail') throw new Error('the carrier said no');
            return {
@@ -69,7 +69,14 @@ describe('provisioning a trunk at the carrier', () => {
              username: username || 'carrier-issued',
              password: password || 'carrier-secret',
              active: true,
-             outbound_profile: s.profile ? 'ovp-1' : null,
+             // Echoes what it was handed, so the path from the environment
+             // through to the carrier call can be asserted. 'refuses-profile'
+             // ignores it, which is what an id belonging to a different Telnyx
+             // account looks like from here.
+             outbound_profile:
+               s.mode === 'refuses-profile'
+                 ? null
+                 : (outboundProfileId || (s.profile ? 'ovp-1' : null)),
            };
          },
        };`,
@@ -109,6 +116,7 @@ describe('provisioning a trunk at the carrier', () => {
         SKIP_WEB_BUILD: '1',
         TRUNK_STUB: stub,
         TRUNK_PROVIDER_MODULE: './trunk-provider-stub.mjs',
+        TELNYX_OUTBOUND_VOICE_PROFILE_ID: 'ovp-configured',
       },
       stdio: 'ignore',
     });
@@ -181,12 +189,31 @@ describe('provisioning a trunk at the carrier', () => {
     assert.match(res.body.carrier.warning, /carrier said no/);
   });
 
-  test('a missing outbound voice profile is named, because outbound would fail', async () => {
-    // The connection registers and receives calls perfectly well without one,
-    // and every outbound call is rejected by the carrier.
+  test('the configured outbound voice profile is attached as the connection is made', async () => {
+    // The whole reason this is wired: a connection without one registers,
+    // receives calls perfectly, and rejects every call the customer places.
+    // Attaching it by hand in the carrier console, per customer, is the step
+    // that gets forgotten.
     const res = await make();
-    assert.match(res.body.carrier.warning, /outbound voice profile/i);
+    assert.equal(res.status, 201);
+    assert.equal(res.body.carrier.warning, null, 'a profile was configured, so there is nothing to warn about');
+  });
 
+  test('a profile the carrier would not apply is named as that, not as a missing one', async () => {
+    // An id belonging to a different Telnyx account is refused exactly like a
+    // typo, so the message has to say which of the two states this is: asked
+    // for and not applied, rather than never configured.
+    fs.writeFileSync(stub, JSON.stringify({ mode: 'refuses-profile' }));
+    const res = await make();
+    assert.equal(res.status, 201);
+    assert.match(res.body.carrier.warning, /was requested and the carrier did not apply it/);
+    assert.match(res.body.carrier.warning, /ovp-configured/);
+  });
+
+  test('a connection that came back with a profile is not warned about', async () => {
+    // The connection registers and receives calls perfectly well without one,
+    // and every outbound call is rejected by the carrier -- so silence here
+    // has to mean the profile really is attached, not that nothing checked.
     fs.writeFileSync(stub, JSON.stringify({ mode: 'create', profile: true }));
     const withProfile = await make();
     assert.equal(withProfile.body.carrier.warning, null);
@@ -397,6 +424,41 @@ describe('a customer account gets its own trunk', () => {
     const again = await ensureTenantTrunk({ db: db2, tenant, provider: 'simulated' });
     assert.equal(again.state, 'existing');
     assert.equal(db2.prepare("SELECT count(*) AS n FROM trunks WHERE owner_id=1").get().n, 1);
+  });
+
+  test('with no profile configured, the warning names the setting to add', async () => {
+    // A fresh platform. The connection is made and cannot place a call, and
+    // the message has to name what to do rather than describe the state --
+    // "attach one in the Telnyx console" is a sentence somebody reads twice
+    // and still does not know where to put anything.
+    const { ensureTenantTrunk, __setTrunkProvider } = await import('../src/services/trunk-provider.js');
+    const was = process.env.TELNYX_OUTBOUND_VOICE_PROFILE_ID;
+    delete process.env.TELNYX_OUTBOUND_VOICE_PROFILE_ID;
+    __setTrunkProvider({
+      name: 'telnyx',
+      async findByName() {
+        return null;
+      },
+      async create({ name }) {
+        return { id: 'c-1', name, username: 'u', password: 'p', active: true, outbound_profile: null };
+      },
+    });
+
+    db2.prepare(
+      "INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (5,1,'NoProfile','noprofile','n.x')",
+    ).run();
+    const res = await ensureTenantTrunk({
+      db: db2,
+      tenant: db2.prepare('SELECT * FROM tenants WHERE id=5').get(),
+      provider: 'telnyx',
+    });
+
+    assert.match(res.warning, /TELNYX_OUTBOUND_VOICE_PROFILE_ID/);
+    assert.match(res.warning, /telnyx-profiles/);
+
+    __setTrunkProvider(null);
+    if (was === undefined) delete process.env.TELNYX_OUTBOUND_VOICE_PROFILE_ID;
+    else process.env.TELNYX_OUTBOUND_VOICE_PROFILE_ID = was;
   });
 
   test('a carrier the portal cannot provision says so, loudly', async () => {

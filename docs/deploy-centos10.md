@@ -905,11 +905,23 @@ which sends exactly what was dialled and guesses nothing.
 
 **Two things the portal cannot do for you**, both at the carrier:
 
-- **Attach an outbound voice profile** to the connection in the Telnyx console.
-  Without one the connection registers, receives calls perfectly, and rejects
-  every outbound call — the portal warns about this when it creates a trunk,
-  because it is where outbound spending is configured and not something to
-  create on somebody's behalf.
+- **Name an outbound voice profile.** Without one a connection registers,
+  receives calls perfectly, and rejects every outbound call. Create the profile
+  in the Telnyx console — it is where the spending limit and the allowed
+  destinations live, which is why the portal does not create one — then put its
+  id in `server/.env` and the portal attaches it to every connection it makes
+  from then on:
+
+  ```bash
+  npm run telnyx-profiles              # the ids on your account
+  # TELNYX_OUTBOUND_VOICE_PROFILE_ID=<id> in server/.env, then restart
+  npm run telnyx-profiles -- --check   # which existing trunks have none
+  npm run telnyx-profiles -- --attach  # put those on it
+  ```
+
+  `--attach` exists because every connection made before this was configured
+  has the problem, and fixing them one at a time in the console is the sort of
+  task somebody abandons half way through.
 - **Set the caller id** each line presents, under Phone numbers. A call
   presenting a number the account does not own is rejected by the carrier, or
   delivered with the carrier's own number substituted.

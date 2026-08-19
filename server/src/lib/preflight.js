@@ -118,6 +118,21 @@ export function preflight(env = process.env) {
     );
   }
 
+  // A Telnyx platform with no outbound voice profile: every connection the
+  // portal creates will register, receive calls perfectly, and reject every
+  // call a customer places. Worth saying at boot, because the symptom arrives
+  // as "outbound does not work" long after the trunk was made.
+  {
+    const carrier = (env.TRUNK_PROVIDER || env.NUMBER_PROVIDER || '').trim().toLowerCase();
+    if (carrier === 'telnyx' && !(env.TELNYX_OUTBOUND_VOICE_PROFILE_ID || '').trim()) {
+      incomplete.push(
+        'TELNYX_OUTBOUND_VOICE_PROFILE_ID is unset while trunks are provisioned at Telnyx. New ' +
+          'connections will be created without an outbound voice profile, which means they can ' +
+          'receive calls and cannot place any. `npm run telnyx-profiles` lists the ids.',
+      );
+    }
+  }
+
   if (!mailer().configured) {
     incomplete.push(
       'No mail transport is configured. Received faxes will not be emailed on, quotes cannot be sent ' +
