@@ -78,6 +78,7 @@ const { storageRoot: voicemailRoot } = await import('../server/src/services/voic
 const { transcriptionAvailable, transcriptionProvider } = await import(
   '../server/src/services/transcription.js'
 );
+const { defaultDeckFor } = await import('../server/src/services/rating.js');
 
 const args = new Set(process.argv.slice(2));
 const verbose = args.has('--verbose');
@@ -1098,6 +1099,41 @@ function isKnownWebProxy(address) {
         'TRANSCRIPTION_URL for something on this host), or turn the setting off.');
   } else if (wanting) {
     ok('Voicemail transcription', `${wanting} mailbox(es), via ${transcriptionProvider().name}`);
+  }
+}
+
+// Whether anything prices a call.
+//
+// With no rate deck, defaultDeckFor() returns nothing, rateCall() is never
+// reached, and every CDR is written at a cost of zero. Not an error, not a
+// warning in a log -- call history fills up normally and every line says
+// $0.00. The first time anybody notices is an invoice, or a quarter of
+// invoices.
+{
+  const priced = tenants.filter((t) => defaultDeckFor(t));
+  const decks = db.prepare('SELECT count(*) AS n FROM rate_decks WHERE active = 1').get().n;
+
+  if (!tenants.length) {
+    // Nothing to say; the account checks above have covered it.
+  } else if (!decks) {
+    bad('Call rating',
+      `no rate deck is in effect anywhere, so every call on the platform is being recorded at $0.00 ` +
+        `-- ${tenants.length} account(s) are billing nothing for their calls`,
+      'Rate decks -> New deck, add the prefixes, then "Put in effect".');
+  } else if (!priced.length) {
+    bad('Call rating',
+      `${decks} rate deck(s) exist and none of them prices any account, so every call is recorded at ` +
+        '$0.00',
+      'A deck has to belong to the platform, or to the reseller whose customers it should price.');
+  } else if (priced.length < tenants.length) {
+    const without = tenants.filter((t) => !defaultDeckFor(t));
+    warn('Call rating',
+      `${without.length} of ${tenants.length} account(s) have no rate deck and are billing nothing for ` +
+        `calls: ${without.slice(0, 5).map((t) => t.name).join(', ')}` +
+        (without.length > 5 ? `, and ${without.length - 5} more` : ''),
+      'A platform deck covers every account whose reseller has none of its own.');
+  } else {
+    ok('Call rating', `all ${tenants.length} account(s) are priced against a deck`);
   }
 }
 
