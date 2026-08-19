@@ -154,7 +154,15 @@ describe('converting a recording for Asterisk', () => {
     } catch (err) {
       assert.ok(err instanceof audio.AudioError);
       assert.match(err.message, audio.hasFfmpeg() ? /could not be read as audio/ : /ffmpeg is not installed/);
-      if (!audio.hasFfmpeg()) assert.match(err.message, /upload a WAV/);
+      // The advice used to be "upload a WAV", which stopped being true when
+      // the portal started converting uploads in the browser: an MP3 picked
+      // in the page never reaches this path at all. What is left here is a
+      // format neither side can open, or an API client posting the file
+      // directly -- so the message names both ways out.
+      if (!audio.hasFfmpeg()) {
+        assert.match(err.message, /through the portal, which converts it in the browser/);
+        assert.match(err.message, /install ffmpeg/);
+      }
     }
   });
 
@@ -277,5 +285,32 @@ describe('a mailbox greeting', () => {
     assert.equal(voicemail.verifyGreetingToken(forTemp, 2, 'temp'), null);
     // And a message token is not a greeting token, in either direction.
     assert.equal(voicemail.verifyGreetingToken(voicemail.playbackToken(1, 7), 1, 'temp'), null);
+  });
+});
+
+describe('the greeting kinds the server offers and the page renders', () => {
+  test('every kind the API returns has a label on the Voicemail page', () => {
+    // Not hypothetical. `name` was added to the server's GREETINGS map and the
+    // page's label map was not, so `label.title` threw -- and because it threw
+    // while rendering the list, the *whole* greetings panel went blank for
+    // every mailbox, not just the one kind that was missing. The server and
+    // the page have to agree, so the agreement is checked.
+    const server = fs.readFileSync(
+      path.join(import.meta.dirname, '..', 'src', 'services', 'voicemail.js'),
+      'utf8',
+    );
+    const kinds = [...
+      /export const GREETINGS = \{([^}]*)\}/.exec(server)[1].matchAll(/(\w+)\s*:/g)
+    ].map((m) => m[1]);
+    assert.ok(kinds.length >= 3, `only found ${kinds.length} kinds: ${kinds}`);
+
+    const page = fs.readFileSync(
+      path.join(import.meta.dirname, '..', '..', 'web', 'src', 'pages', 'Voicemail.tsx'),
+      'utf8',
+    );
+    const labels = /const GREETING_LABEL = \{([\s\S]*?)\n\} as const;/.exec(page)[1];
+    for (const kind of kinds) {
+      assert.match(labels, new RegExp(`^\\s{2}${kind}: \\{`, 'm'), `no label for the "${kind}" greeting`);
+    }
   });
 });

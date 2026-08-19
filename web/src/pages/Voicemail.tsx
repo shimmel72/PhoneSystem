@@ -6,7 +6,7 @@ import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { del, fieldErrors, post, put, useAction, usePaging } from '../lib/hooks';
 import { dateTime, duration, number, phone, relative } from '../lib/format';
-import { record, toBase64 } from '../lib/record-wav';
+import { decodeToWav, record, toBase64 } from '../lib/record-wav';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, Field, Input, LoadingBlock,
@@ -80,7 +80,7 @@ type Box = {
 };
 
 type Greeting = {
-  kind: 'unavail' | 'temp';
+  kind: 'unavail' | 'temp' | 'name';
   present: boolean;
   bytes: number;
   recorded_at: string | null;
@@ -782,7 +782,26 @@ const GREETING_LABEL = {
     title: 'Temporary greeting',
     hint: 'Overrides the greeting above while it is set — on holiday, off sick, closed for the afternoon. Give it an end date and it comes down by itself.',
   },
+  name: {
+    title: 'Your name',
+    hint: 'Two or three words, just the name. Played instead of reading the extension digits out, and it is what a caller hears in the dial-by-name directory.',
+  },
 } as const;
+
+/**
+ * A greeting kind the server knows about and this page does not.
+ *
+ * Not hypothetical: `name` was added to the server's list and this map was
+ * not, so every mailbox's greetings panel crashed on `label.title` — the whole
+ * section, for every kind, because one of the three had no entry. Falling back
+ * to the kind's own name keeps the panel working while making the omission
+ * obvious to whoever added it.
+ */
+const labelFor = (kind: string) =>
+  (GREETING_LABEL as Record<string, { title: string; hint: string }>)[kind] ?? {
+    title: kind,
+    hint: '',
+  };
 
 /**
  * Recording what callers hear.
@@ -825,12 +844,12 @@ function Greetings({ box }: { box: Box }) {
       {/* Said once, and only when it matters. A WAV needs nothing installed;
           an MP3 needs a decoder on the switch, and finding that out after
           recording something is the wrong moment. */}
-      {data && !data.can_convert && (
-        <p className="text-xs text-slate-500 dark:text-neutral-400">
-          Recording here works as it is. Uploading an MP3 or M4A needs ffmpeg on the phone server —
-          without it, upload a WAV.
-        </p>
-      )}
+      <p className="text-xs text-slate-500 dark:text-neutral-400">
+        Record here, or upload a WAV, MP3, M4A or MP4 — the file is converted in your browser to the
+        format the phone system plays.
+        {!data?.can_convert &&
+          ' A format your browser cannot open would need ffmpeg on the phone server, which is not installed.'}
+      </p>
     </div>
   );
 }
@@ -841,9 +860,10 @@ function GreetingRow({ box, greeting }: { box: Box; greeting: Greeting }) {
   const [elapsed, setElapsed] = useState(0);
   const [until, setUntil] = useState(greeting.until ? greeting.until.slice(0, 10) : '');
   const [src, setSrc] = useState<string | null>(null);
+  const [converting, setConverting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const invalidate = [['voicemail-greetings', box.id], ['voicemail-boxes']];
-  const label = GREETING_LABEL[greeting.kind];
+  const label = labelFor(greeting.kind);
 
   // A running count, because a recorder with no elapsed time is one people
   // stop too early and one they forget is running.
@@ -874,6 +894,35 @@ function GreetingRow({ box, greeting }: { box: Box; greeting: Greeting }) {
       filename,
       until: greeting.kind === 'temp' && until ? new Date(`${until}T23:59:59Z`).toISOString() : null,
     });
+  };
+
+  /**
+   * An uploaded file, converted here before it is sent.
+   *
+   * The browser has decoders for every format it can play, so an MP3 or an M4A
+   * becomes the 8 kHz mono WAV Asterisk reads without anything being installed
+   * on the phone system. What reaches the server is then the same thing the
+   * recorder produces.
+   *
+   * If the browser cannot decode it the original goes up unchanged, so a
+   * server that does have ffmpeg still gets its turn — better than refusing
+   * something that would have worked.
+   */
+  const upload_ = async (file: File) => {
+    // decodeAudioData needs the whole file in memory, and somebody will
+    // eventually pick a video by mistake. Refused with the reason rather than
+    // by locking the tab up.
+    if (file.size > 60 * 1024 * 1024) {
+      toast('That file is too large to be a greeting — pick the audio, not a video', 'critical');
+      return;
+    }
+    setConverting(true);
+    try {
+      const wav = await decodeToWav(file);
+      await send(wav ?? file, wav ? file.name.replace(/\.[^.]*$/, '') + '.wav' : file.name);
+    } finally {
+      setConverting(false);
+    }
   };
 
   const start = async () => {
@@ -937,11 +986,16 @@ function GreetingRow({ box, greeting }: { box: Box; greeting: Greeting }) {
             </>
           ) : (
             <>
-              <Button size="sm" disabled={upload.isPending} onClick={start}>
+              <Button size="sm" disabled={upload.isPending || converting} onClick={start}>
                 {upload.isPending ? 'Saving…' : 'Record'}
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => fileRef.current?.click()}>
-                Upload
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={upload.isPending || converting}
+                onClick={() => fileRef.current?.click()}
+              >
+                {converting ? 'Converting…' : 'Upload'}
               </Button>
               {greeting.present && (
                 <>
@@ -975,12 +1029,14 @@ function GreetingRow({ box, greeting }: { box: Box; greeting: Greeting }) {
       <input
         ref={fileRef}
         type="file"
-        accept="audio/*,.wav,.mp3,.m4a"
+        accept="audio/*,video/mp4,.wav,.mp3,.m4a,.mp4,.aac,.ogg,.flac"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
+          // Cleared before the await, or picking the same file twice in a row
+          // fires no change event the second time and the button looks dead.
           e.target.value = '';
-          if (file) send(file, file.name);
+          if (file) upload_(file);
         }}
       />
     </div>

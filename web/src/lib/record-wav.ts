@@ -117,6 +117,55 @@ export async function record(): Promise<Recorder> {
   };
 }
 
+/**
+ * Turns an uploaded MP3, M4A, MP4 or anything else the browser can play into
+ * the WAV Asterisk reads.
+ *
+ * Decoding happens here rather than on the switch, and that is the whole
+ * point. A compressed file is a real decode — hand-rolling one would be a
+ * worse bug than the dependency — so the server's only option is to shell out
+ * to ffmpeg, which then has to be installed on the phone system for a button
+ * in a web page to work. The browser already ships decoders for every format
+ * it can play. Using them means an MP3 greeting works on a switch with nothing
+ * installed on it, and the file that arrives is the file that gets played.
+ *
+ * Returns null when the browser cannot decode it — a format it does not
+ * support, or an MP4 whose audio track it will not open. The caller falls back
+ * to uploading the original, so a server that *does* have ffmpeg still gets
+ * its chance rather than the upload being refused twice over.
+ */
+export async function decodeToWav(file: Blob): Promise<Blob | null> {
+  let ctx: AudioContext | undefined;
+  try {
+    const bytes = await file.arrayBuffer();
+    // Not fixed at 8000 like the recorder's: decodeAudioData resamples to the
+    // context rate, and some browsers refuse to decode at all into a context
+    // whose rate is far outside what they consider sane. Decode at whatever
+    // the file is, then resample with the same box filter used everywhere
+    // else.
+    ctx = new AudioContext();
+    const decoded = await ctx.decodeAudioData(bytes);
+
+    // Mixed down rather than taking channel 0. A stereo recording with the
+    // voice panned — or one where the speaker is only on the right — would
+    // otherwise come out quiet or silent, which reads as a broken upload.
+    const frames = decoded.length;
+    const mono = new Float32Array(frames);
+    for (let c = 0; c < decoded.numberOfChannels; c++) {
+      const data = decoded.getChannelData(c);
+      for (let i = 0; i < frames; i++) mono[i] += data[i] / decoded.numberOfChannels;
+    }
+
+    const at8k = decoded.sampleRate === RATE ? mono : resample(mono, decoded.sampleRate, RATE);
+    if (at8k.length < RATE / 4) return null; // under a quarter second: not a greeting
+    return new Blob([toWav(at8k)], { type: 'audio/wav' });
+  } catch {
+    return null;
+  } finally {
+    ctx?.close().catch(() => {});
+  }
+}
+
 function flatten(chunks: Float32Array[]): Float32Array {
   let total = 0;
   for (const c of chunks) total += c.length;
