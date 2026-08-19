@@ -652,6 +652,92 @@ if (sorcery.text) {
   }
 }
 
+// Who is currently banned, and whether any of them should not be.
+//
+// "Is it catching attackers" and "is it catching anybody else" are separate
+// questions, and the second one is the expensive one. A banned carrier address
+// stops every inbound call to the platform; a banned office address locks a
+// customer out of their own handsets. Both look like an outage with no cause,
+// because nothing in Asterisk logs a packet that a firewall dropped before it
+// arrived -- the switch simply goes quiet.
+//
+// Checked against what the portal already knows: the hosts its trunks point
+// at, and the addresses phones fetched their configuration from.
+{
+  const jailName = (() => {
+    try {
+      const out = execFileSync('fail2ban-client', ['status'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      return (out.match(/[\w.-]*asterisk[\w.-]*/i) || [])[0] ?? '';
+    } catch {
+      return '';
+    }
+  })();
+
+  const banned = (() => {
+    if (!jailName) return [];
+    const detail = fail2banStatus(jailName);
+    const line = (detail.match(/Banned IP list:\s*(.*)/) || [])[1] ?? '';
+    return line.trim().split(/\s+/).filter(Boolean);
+  })();
+
+  if (!jailName) {
+    // The check above already said the jail is missing.
+  } else if (!banned.length) {
+    ok('fail2ban bans', 'nobody is banned right now');
+  } else {
+    // What the carrier's signalling arrives from. Resolved rather than
+    // assumed: the trunk row holds a hostname, and the ban list holds
+    // addresses.
+    const hosts = db
+      .prepare("SELECT DISTINCT host FROM trunks WHERE host != '' AND status != 'disabled'")
+      .all()
+      .map((t) => t.host);
+
+    const carrierIps = new Map();
+    for (const host of hosts) {
+      try {
+        const addrs = await dns.lookup(host, { all: true });
+        for (const a of addrs) carrierIps.set(a.address, host);
+      } catch {
+        // Unresolvable now says nothing about whether it is banned, and a
+        // doctor that fails on a DNS hiccup is worse than one that reports
+        // what it could see.
+      }
+    }
+
+    const provisioned = db
+      .prepare("SELECT DISTINCT provisioned_ip AS ip FROM devices WHERE provisioned_ip != ''")
+      .all()
+      .map((d) => d.ip);
+
+    const carrierBanned = banned.filter((ip) => carrierIps.has(ip));
+    const officeBanned = banned.filter((ip) => provisioned.includes(ip));
+
+    if (carrierBanned.length) {
+      bad('fail2ban bans',
+        `the carrier is banned: ${carrierBanned.map((ip) => `${ip} (${carrierIps.get(ip)})`).join(', ')} -- ` +
+          'every inbound call is being dropped before it reaches the switch',
+        `sudo fail2ban-client set ${jailName} unbanip ${carrierBanned.join(' ')} && ` +
+          `add them to ignoreip in /etc/fail2ban/jail.d/${jailName}.conf so it cannot happen again`);
+    }
+    if (officeBanned.length) {
+      bad('fail2ban bans',
+        `${officeBanned.length} address(es) that phones provisioned from are banned: ${officeBanned.join(', ')} -- ` +
+          'those handsets cannot register',
+        `sudo fail2ban-client set ${jailName} unbanip ${officeBanned.join(' ')} && ` +
+          'add the site to ignoreip. A handset left on a stale password after a provisioning ' +
+          'change fails repeatedly and gets the whole office banned with it.');
+    }
+    if (!carrierBanned.length && !officeBanned.length) {
+      ok('fail2ban bans',
+        `${banned.length} banned, none of them a carrier address or a site a phone provisioned from`);
+    }
+  }
+}
+
 {
   // Whether the portal can lift a ban, which is a different question from
   // whether fail2ban is banning.
