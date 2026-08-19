@@ -12,6 +12,7 @@
     "diagnose": "node scripts/diagnose.mjs",
     "provisioning-log": "node scripts/provisioning-log.mjs",
     "telnyx-profiles": "node scripts/telnyx-profiles.mjs",
+    "billing-states": "node scripts/billing-states.mjs",
     "setup": "npm install && npm run seed && npm run doctor",
     "init-db": "node scripts/init-db.mjs",
     "create-admin": "node scripts/create-admin.mjs",
