@@ -114,6 +114,26 @@ export function RateDecks() {
       {isLoading ? (
         <LoadingBlock />
       ) : (
+        decks.length === 0 ? (
+          /* A platform with no decks at all. Worth its own screen rather than
+             an empty column beside "No deck selected": nothing here is broken,
+             something has simply never been set up -- and until it is, every
+             call is recorded at $0.00 with no error anywhere. */
+          <Card>
+            <div className="p-10 text-center">
+              <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">
+                No rate decks yet
+              </p>
+              <p className="mx-auto mt-2 max-w-md text-sm text-slate-500 dark:text-neutral-400">
+                A deck holds the price of a minute for each dialled prefix. Until one is in effect,
+                every call is recorded at $0.00 — call history and invoices will show nothing owed.
+              </p>
+              <Button variant="primary" className="mt-4" onClick={() => setNewDeck(true)}>
+                Create the first deck
+              </Button>
+            </div>
+          </Card>
+        ) : (
         <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
           <div className="space-y-2">
             {decks.map((d) => (
@@ -254,6 +274,7 @@ export function RateDecks() {
             )}
           </Card>
         </div>
+        )
       )}
 
       {adding && deck && <RateModal deckId={deck.id} onClose={() => setAdding(false)} />}
