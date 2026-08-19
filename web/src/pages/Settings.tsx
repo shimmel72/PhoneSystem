@@ -3,12 +3,13 @@ import { useQuery } from '@tanstack/react-query';
 import { api, getToken, qs } from '../lib/api';
 import { useAuth, ROLE_LABEL } from '../lib/auth';
 import { useTenant, useTenantParam } from '../lib/tenant';
-import { patch, post, useAction } from '../lib/hooks';
+import { patch, post, put, useAction } from '../lib/hooks';
 import {
   Badge, Button, Card, CardHeader, ErrorNote, Field, Input, LoadingBlock, PageHeader, Select,
   StatusDot, useToast,
 } from '../components/ui';
-import { duration } from '../lib/format';
+import { currentZone, duration } from '../lib/format';
+import { zoneLabel, zonesFor } from '../lib/timezones';
 
 export function Settings() {
   const { user, isCustomer, isReseller, isSuper, canEdit } = useAuth();
@@ -37,6 +38,7 @@ export function Settings() {
 
       <div className="grid gap-4 lg:grid-cols-2">
         <ProfileCard />
+        <TimeZoneCard />
         <PasswordCard />
         {canEdit && <MailCard />}
 
@@ -238,6 +240,10 @@ function ProfileCard() {
           ['Access level', ROLE_LABEL[user!.role]],
           ['Reseller', user?.reseller?.name ?? 'Platform'],
           ['Account', user?.tenant?.name ?? '--'],
+          // Said here as well as in the card that sets it, because "why does
+          // this call say 2:14" is a question somebody asks while looking at
+          // a call log, not while looking for a preference.
+          ['Times shown in', zoneLabel(currentZone())],
         ].map(([k, v]) => (
           <div key={k as string} className="flex justify-between gap-4 py-3">
             <dt className="text-slate-500 dark:text-neutral-400">{k}</dt>
@@ -248,6 +254,119 @@ function ProfileCard() {
     </Card>
   );
 }
+
+/**
+ * What zone this person reads times in.
+ *
+ * Theirs alone: it changes what they see and nothing about the system. That
+ * is why it sits beside their password rather than in the account details
+ * below, which are settings one person makes on everybody's behalf.
+ *
+ * "Follow the account" is the default and stays an explicit option, because a
+ * technician who set their own zone while travelling needs a way back that is
+ * not guessing which city their customer is in.
+ */
+function TimeZoneCard() {
+  const { user, refreshUser } = useAuth();
+  const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const accountZone = user?.tenant?.timezone;
+  const [choice, setChoice] = useState(user?.timezone_own ?? '');
+
+  const save = useAction({
+    request: () => put('/auth/timezone', { timezone: choice }),
+    // The whole page re-renders in the new zone the moment this returns,
+    // because the formatters read from the same place the auth context sets.
+    onDone: (d: any) => refreshUser(d.user ?? d),
+    success: 'Times now shown in your zone',
+  });
+
+  // What they will actually see, worked out the same way the server does, so
+  // the line below is never a different answer from the screens behind it.
+  const effective = choice || accountZone || device;
+
+  return (
+    <Card>
+      <CardHeader
+        title="Time zone"
+        subtitle="Every time on every screen is shown in this zone"
+      />
+      <div className="space-y-4 p-5">
+        <ErrorNote error={save.error} />
+        <Field
+          label="Show times in"
+          hint={
+            accountZone
+              ? undefined
+              : 'You have no account zone to follow, so this is worth setting'
+          }
+        >
+          <Select value={choice} onChange={(e) => setChoice(e.target.value)}>
+            <option value="">
+              {accountZone ? `Follow the account — ${zoneLabel(accountZone)}` : 'Follow the account'}
+            </option>
+            {zonesFor(device, user?.timezone_own).map((tz) => (
+              <option key={tz} value={tz}>
+                {zoneLabel(tz)}
+              </option>
+            ))}
+          </Select>
+        </Field>
+
+        {/* The one-click answer for the common case, offered rather than
+            applied: a setting the portal writes on its own is one nobody
+            knows is there when it turns out to be wrong.
+            Only worth saying when the device disagrees with what is in
+            effect -- otherwise it is a line telling somebody something they
+            can already see. */}
+        {device !== effective && (
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            This device is in {zoneLabel(device)}.{' '}
+            <button
+              type="button"
+              className="text-indigo-600 hover:underline dark:text-indigo-400"
+              onClick={() => setChoice(device)}
+            >
+              Use it instead
+            </button>
+          </p>
+        )}
+
+        {/* A preview of an unsaved choice, and nothing at all once it is
+            saved -- by then every timestamp on every other screen is the
+            demonstration. */}
+        {choice !== (user?.timezone_own ?? '') && (
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            Times would read <span className="tnum">{dateTimeIn(effective)}</span>.
+          </p>
+        )}
+
+        <Button
+          variant="primary"
+          disabled={save.isPending || choice === (user?.timezone_own ?? '')}
+          onClick={() => save.mutate(undefined)}
+        >
+          {save.isPending ? 'Saving...' : 'Save'}
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+/** The clock in a zone the reader has not committed to yet, for the preview. */
+const dateTimeIn = (zone: string) => {
+  try {
+    return new Date().toLocaleString('en-US', {
+      timeZone: zone,
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZoneName: 'short',
+    });
+  } catch {
+    return 'an unrecognised zone';
+  }
+};
 
 function PasswordCard() {
   const [form, setForm] = useState({ current_password: '', new_password: '' });
@@ -322,15 +441,18 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
         <Field label="Address">
           <Input value={form.address} disabled={!canEdit} onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))} />
         </Field>
-        <Field label="Time zone">
+        <Field
+          label="Time zone"
+          hint="What everyone on this account sees times in, unless they have set their own"
+        >
           <Select
             value={form.timezone}
             disabled={!canEdit}
             onChange={(e) => setForm((f) => ({ ...f, timezone: e.target.value }))}
           >
-            {['America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'UTC'].map((tz) => (
+            {zonesFor(form.timezone).map((tz) => (
               <option key={tz} value={tz}>
-                {tz}
+                {zoneLabel(tz)}
               </option>
             ))}
           </Select>

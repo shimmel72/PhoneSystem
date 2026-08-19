@@ -92,6 +92,63 @@ router.get(
   wrap(async (req, res) => res.json({ user: publicUser(req.user) })),
 );
 
+/**
+ * A zone this machine can actually convert into.
+ *
+ * Checked against Intl rather than a shipped list, because the list of
+ * timezones is the operating system's and changes underneath us -- a name
+ * validated against a hardcoded array and then rejected by Intl at render
+ * time would be a preference that saves cleanly and breaks every screen.
+ *
+ * Empty is a legitimate value: it means "follow the account", which is how
+ * somebody turns their own setting back off.
+ */
+const knownZone = (value) => {
+  if (!value) return true;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const timezoneSchema = z.object({
+  timezone: z
+    .string()
+    .max(64)
+    .refine(knownZone, 'That is not a timezone this server recognises'),
+});
+
+/**
+ * The zone this person reads times in.
+ *
+ * Their own setting, not an administrative one: it changes what *they* see
+ * and nothing else. Blank means follow the account, which is the default and
+ * the way back to it.
+ */
+router.put(
+  '/timezone',
+  authenticate,
+  wrap(async (req, res) => {
+    const { timezone } = parse(timezoneSchema, req.body);
+    // The table the account is actually in. Ids repeat across the two, so
+    // updating `users` by a staff id would set an unrelated customer's
+    // preference and leave the staff member's unchanged -- the same trap
+    // change-password documents below.
+    db.prepare(
+      req.user.is_staff
+        ? 'UPDATE staff SET timezone = ? WHERE id = ?'
+        : 'UPDATE users SET timezone = ? WHERE id = ?',
+    ).run(timezone.trim(), req.user.id);
+
+    // Not audited. What zone somebody reads a screen in is a display
+    // preference, not an action on the system, and an audit log that records
+    // it is one people stop reading.
+    res.json({ user: publicUser({ ...req.user, timezone: timezone.trim() }) });
+  }),
+);
+
 const passwordSchema = z.object({
   current_password: z.string().min(1),
   new_password: z.string().min(8, 'Use at least 8 characters'),
@@ -167,7 +224,9 @@ export function publicUser(u) {
         .get(u.reseller_id)
     : null;
   const tenant = u.tenant_id
-    ? db.prepare('SELECT id, name, slug, status, plan_id FROM tenants WHERE id=?').get(u.tenant_id)
+    ? db
+        .prepare('SELECT id, name, slug, status, plan_id, timezone FROM tenants WHERE id=?')
+        .get(u.tenant_id)
     : null;
   return {
     id: u.id,
@@ -183,6 +242,41 @@ export function publicUser(u) {
     tenant_id: u.tenant_id,
     reseller,
     tenant,
+    // What zone this person reads times in, and whether they picked it.
+    //
+    // Two fields rather than one because the screen has to be able to say
+    // *why* it is showing Eastern -- "your account is in New York" and "you
+    // chose New York" are different answers, and only one of them is a thing
+    // somebody would think to go and change.
+    timezone: viewerTimezone(u, tenant),
+    timezone_own: u.timezone || '',
     last_login_at: u.last_login_at,
   };
+}
+
+/**
+ * The zone one signed-in person reads timestamps in.
+ *
+ * Everything the API returns is UTC, and the portal used to render all of it
+ * in whatever zone the browser was in. That is right often enough to hide how
+ * wrong it is the rest of the time: a technician in Denver reading a Boston
+ * customer's call history sees times two hours off the ones the customer is
+ * describing down the phone, with nothing on screen suggesting the two
+ * disagree.
+ *
+ * The account's zone is the fallback rather than the browser's, because on a
+ * phone system that is the zone the calls actually happened in -- and it is
+ * the same for everyone looking at the account, which is what makes two
+ * people able to talk about one call. Somebody who wants their own says so.
+ *
+ * Platform and reseller staff have no single account, so they fall through to
+ * PLATFORM_TIMEZONE. They are the people most likely to set their own.
+ */
+export function viewerTimezone(u, tenant = null) {
+  const own = String(u?.timezone ?? '').trim();
+  if (own) return own;
+  const account = tenant ?? (u?.tenant_id
+    ? db.prepare('SELECT timezone FROM tenants WHERE id=?').get(u.tenant_id)
+    : null);
+  return account?.timezone || process.env.PLATFORM_TIMEZONE || 'America/New_York';
 }

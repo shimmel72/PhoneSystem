@@ -52,8 +52,50 @@ export const minutes = (seconds: number | null | undefined) =>
 export const moment = (value: string) =>
   new Date(/[Zz]|[+-]\d{2}:?\d{2}$/.test(value) ? value : `${value.replace(' ', 'T')}Z`);
 
+/**
+ * The zone the signed-in person reads times in.
+ *
+ * Module-level rather than a hook, because these formatters are called from
+ * table column definitions, sort comparators and toast strings — places that
+ * are not components and cannot take one. The auth provider sets it as soon
+ * as it knows who is signed in, and clears it on sign-out.
+ *
+ * `undefined` means the browser's own zone, which is both a sensible thing to
+ * render before /auth/me answers and what a signed-out screen should use.
+ *
+ * The zone matters to `date()` as much as to `dateTime()`: a call at 8pm
+ * Eastern is stored as the next day in UTC, so a date rendered in the wrong
+ * zone puts it on the wrong day — which is worse than being an hour out,
+ * because it moves the row out of the day somebody is looking for entirely.
+ */
+let viewerZone: string | undefined;
+
+export function setViewerZone(zone: string | null | undefined) {
+  // A zone the browser cannot convert into would throw inside every date on
+  // every screen. Checked once here so a bad stored value degrades to the
+  // browser's zone instead of a blank page.
+  if (!zone) return void (viewerZone = undefined);
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone });
+    viewerZone = zone;
+  } catch {
+    viewerZone = undefined;
+  }
+}
+
+/** What is in effect now, for a screen that wants to say so. */
+export const currentZone = () =>
+  viewerZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 export const date = (value: string | null | undefined) =>
-  value ? moment(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '--';
+  value
+    ? moment(value).toLocaleDateString('en-US', {
+        timeZone: viewerZone,
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      })
+    : '--';
 
 /**
  * Date and time, in the reader's own timezone, and named.
@@ -67,6 +109,7 @@ export const date = (value: string | null | undefined) =>
 export const dateTime = (value: string | null | undefined) =>
   value
     ? moment(value).toLocaleString('en-US', {
+        timeZone: viewerZone,
         month: 'short',
         day: 'numeric',
         hour: 'numeric',
@@ -78,7 +121,12 @@ export const dateTime = (value: string | null | undefined) =>
 /** Just the clock, in the reader's own zone -- for something happening today. */
 export const timeOfDay = (value: string | null | undefined) =>
   value
-    ? moment(value).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
+    ? moment(value).toLocaleTimeString('en-US', {
+        timeZone: viewerZone,
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZoneName: 'short',
+      })
     : '--';
 
 export const relative = (value: string | null | undefined) => {
