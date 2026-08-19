@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, setToken, getToken } from './api';
+import { setViewerZone } from './format';
 
 export type Role =
   | 'super_admin'
@@ -25,7 +26,11 @@ export type User = {
     brand_color: string;
     code: string;
   } | null;
-  tenant?: { id: number; name: string; slug: string; status: string } | null;
+  tenant?: { id: number; name: string; slug: string; status: string; timezone?: string } | null;
+  /** The zone this person reads times in: their own, or their account's. */
+  timezone?: string;
+  /** Their own setting. Empty means they follow the account. */
+  timezone_own?: string;
 };
 
 type AuthValue = {
@@ -33,6 +38,8 @@ type AuthValue = {
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
   logout: () => void;
+  /** Replace the signed-in user after they change something about themselves. */
+  refreshUser: (user: User | null) => void;
   /** True when the caller may change things, not just look at them. */
   canEdit: boolean;
   isSuper: boolean;
@@ -50,13 +57,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
+  /**
+   * One place that both stores who is signed in and tells the formatters what
+   * zone to render in.
+   *
+   * Every path that changes the user has to do both, and there are four of
+   * them -- restoring a session, signing in, signing out, changing the
+   * setting. Three of the four doing it is how somebody changes their zone,
+   * sees it take effect, and finds the old one back after a refresh.
+   */
+  const arrive = (next: User | null) => {
+    setUser(next);
+    setViewerZone(next?.timezone);
+  };
+
   useEffect(() => {
     if (!getToken()) {
       setLoading(false);
       return;
     }
     api<{ user: User }>('/auth/me')
-      .then((r) => setUser(r.user))
+      .then((r) => arrive(r.user))
       .catch(() => setToken(null))
       .finally(() => setLoading(false));
   }, []);
@@ -71,12 +92,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           body: { email, password },
         });
         setToken(res.token);
-        setUser(res.user);
+        arrive(res.user);
       },
       logout() {
         setToken(null);
-        setUser(null);
+        arrive(null);
       },
+      /** After the person changes their own zone, so screens re-render in it. */
+      refreshUser: arrive,
       canEdit: user?.role !== 'customer_user',
       isSuper: user?.role === 'super_admin',
       isReseller: user?.role === 'reseller_admin' || user?.role === 'reseller_tech',

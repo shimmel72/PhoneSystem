@@ -320,6 +320,20 @@ const ADDED_COLUMNS = [
   ['voicemail_messages', 'transcript_error', "TEXT NOT NULL DEFAULT ''"],
   ['voicemail_messages', 'transcript_attempts', 'INTEGER NOT NULL DEFAULT 0'],
   ['voicemail_messages', 'transcript_provider', "TEXT NOT NULL DEFAULT ''"],
+  // What zone this person reads times in.
+  //
+  // Every timestamp the API returns is UTC, and the portal was rendering all
+  // of them in whatever zone the *browser* happened to be in. That is right
+  // often enough to hide how wrong it is the rest of the time: a support
+  // technician in Denver reading a Boston customer's call history is looking
+  // at times two hours off the ones the customer is describing down the
+  // phone, and nothing on the screen suggests the two are different.
+  //
+  // Empty means "follow the account", which is the more useful default for a
+  // phone system -- the office's zone is the one calls happen in. Both login
+  // tables get it, because staff read the same screens.
+  ['users', 'timezone', "TEXT NOT NULL DEFAULT ''"],
+  ['staff', 'timezone', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**
