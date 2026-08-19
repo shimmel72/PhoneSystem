@@ -19,6 +19,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
+import { requireDatabase } from './lib/require-db.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const serverDir = path.join(here, '..', 'server');
@@ -29,7 +30,10 @@ if (fs.existsSync(envFile)) {
   const dotenv = await import('dotenv');
   dotenv.config({ path: envFile });
 }
-process.env.DB_PATH ??= path.join(serverDir, 'data', 'phonesystem.db');
+// Before anything opens it: better-sqlite3 would create an empty database and
+// this would then report no trunks at all, which is the wrong answer to the
+// question somebody is here to ask.
+requireDatabase({ serverDir, envFile, what: 'Checking outbound voice profiles' });
 
 const { trunkProvider, outboundProfileId } = await import(
   path.join(serverDir, 'src', 'services', 'trunk-provider.js')

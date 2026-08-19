@@ -34,6 +34,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
+import { requireDatabase } from './lib/require-db.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const serverDir = path.join(here, '..', 'server');
@@ -45,7 +46,7 @@ if (fs.existsSync(envFile)) {
   const dotenv = await import('dotenv');
   dotenv.config({ path: envFile });
 }
-process.env.DB_PATH ??= path.join(serverDir, 'data', 'phonesystem.db');
+requireDatabase({ serverDir, envFile, what: 'Setting billing states' });
 
 const { db } = await import(path.join(serverDir, 'src', 'db', 'index.js'));
 const { applyTenantTax, resolveBillingState } = await import(
