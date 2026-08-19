@@ -347,6 +347,39 @@ const ADDED_COLUMNS = [
   // today; the backfill below picks a winner where that leaves an owner with
   // more than one.
   ['rate_decks', 'active', 'INTEGER NOT NULL DEFAULT 1'],
+  // Where a caller goes when they press 0 rather than leaving a message.
+  //
+  // One per account rather than per mailbox: it is "who answers the phone
+  // here", which is a fact about the company, and a per-mailbox version is a
+  // field a hundred people each leave blank. Empty means the escape is off
+  // and 0 is ignored, which is what every mailbox did before this.
+  //
+  // Same shape as a DID destination -- extension | ring_group | queue | ivr --
+  // so it resolves through destinationNumber() and cannot drift from how
+  // every other destination on the platform is named.
+  ['tenants', 'operator_type', "TEXT NOT NULL DEFAULT ''"],
+  ['tenants', 'operator_id', 'INTEGER'],
+  // Who passed this message on, when it did not come from the caller direct.
+  //
+  // Worth storing rather than inferring: the caller id on a forwarded message
+  // is the person who originally rang, which is the useful fact and also the
+  // one that makes a forward indistinguishable from a call you missed. The
+  // recipient is owed both halves.
+  ['voicemail_messages', 'forwarded_by', "TEXT NOT NULL DEFAULT ''"],
+  // Whether this number is registered for messaging with the carrier.
+  //
+  // Not the same as owning it, and the difference is invisible: a US long code
+  // that has not been registered for messaging will accept a send and deliver
+  // nothing -- carriers filter on the sending number, and the API reports
+  // success either way. Off by default, so a number is used for texts only
+  // once somebody says it is ready.
+  ['dids', 'sms_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  // How a voicemail notification text went, on the same three-column pattern
+  // as the email: what was tried, what came back, and how many times.
+  ['voicemail_messages', 'sms_to', "TEXT NOT NULL DEFAULT ''"],
+  ['voicemail_messages', 'sms_status', "TEXT NOT NULL DEFAULT ''"],
+  ['voicemail_messages', 'sms_error', "TEXT NOT NULL DEFAULT ''"],
+  ['voicemail_messages', 'sms_attempts', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 /**

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
-import { resolveFile, mimeFor } from './voicemail.js';
+import { asInstant, resolveFile, mimeFor } from './voicemail.js';
 
 /**
  * Emailing a voicemail on to the person it was left for.
@@ -85,9 +85,8 @@ export function duration(seconds) {
  * the person then cannot find it in a list sorted by time.
  */
 export function receivedIn(receivedAt, timezone) {
-  const raw = String(receivedAt ?? '').trim();
-  const at = new Date(/[Z+]|\d-\d\d:\d\d$/.test(raw) ? raw : `${raw.replace(' ', 'T')}Z`);
-  if (Number.isNaN(at.valueOf())) return raw;
+  const at = asInstant(receivedAt);
+  if (Number.isNaN(at.valueOf())) return String(receivedAt ?? '').trim();
   try {
     // Spelled out as components rather than dateStyle/timeStyle, which cannot
     // be combined with timeZoneName -- Intl throws "Invalid option : option"
@@ -264,6 +263,66 @@ function afterDelivery(msg) {
     // The email went, which is the part somebody is waiting on. A mailbox
     // copy that outlives its setting is a tidying problem, not a failure.
     console.error(`[voicemail] emailed ${msg.path} but could not remove it: ${err.message}`);
+  }
+}
+
+/**
+ * Emails one message to an address that is not the mailbox's own.
+ *
+ * Deliberately separate from deliverMessage(). That one owns the mailbox's
+ * delivery status and its retries, and a person forwarding a recording to
+ * their accountant must not reset any of it -- the notification the mailbox
+ * holder got is a different fact from this send, and folding them together
+ * would make one look like the other on screen.
+ *
+ * So: one attempt, no retry, no state written. Whoever pressed the button is
+ * watching, and can press it again.
+ */
+export async function forwardByEmail(messageId, box, to, sender) {
+  const msg = messageFor(messageId);
+  if (!msg) throw new HttpError(404, 'Message not found');
+
+  const driver = mailer();
+  if (!driver.configured) {
+    return { ok: false, error: 'No mail transport is configured, so nothing could be sent.' };
+  }
+
+  const full = resolveFile(msg.path);
+  if (!full || !fs.existsSync(full)) {
+    return { ok: false, error: 'The recording could not be read from the switch.' };
+  }
+  const bytes = fs.statSync(full).size;
+  if (bytes > maxAttachBytes()) {
+    return {
+      ok: false,
+      error: `The recording is ${(bytes / 1024 / 1024).toFixed(1)} MB, too large to email.`,
+    };
+  }
+
+  const who = callerLabel(msg);
+  const by = sender?.name || sender?.email || 'somebody';
+  const lines = [
+    `${by} has forwarded you a voicemail.`,
+    '',
+    `From:     ${who}`,
+    `Length:   ${duration(msg.duration)}`,
+    `Received: ${receivedIn(msg.received_at, msg.box_timezone)}`,
+    `Mailbox:  ${box?.name || box?.mailbox || msg.mailbox}`,
+  ];
+  if (msg.transcript) {
+    lines.push('', 'What they said, as best a machine could make out:', '', msg.transcript);
+  }
+
+  try {
+    await driver.send({
+      to,
+      subject: `Fwd: voicemail from ${who} — ${duration(msg.duration)}`,
+      text: `${lines.join('\n')}\n`,
+      attachments: [{ path: full, filename: attachmentName(msg), contentType: mimeFor(msg.format) }],
+    });
+    return { ok: true, error: '' };
+  } catch (err) {
+    return { ok: false, error: err.message };
   }
 }
 

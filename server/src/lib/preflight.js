@@ -146,6 +146,20 @@ export function preflight(env = process.env) {
     );
   }
 
+  // A platform texting from Telnyx with no way to choose a sending number.
+  // Every send needs either a number on the account registered for messaging
+  // or a messaging profile to pick one from; with neither, the API refuses and
+  // no voicemail notification is ever texted.
+  if ((env.SMS_PROVIDER || '').toLowerCase() === 'telnyx'
+      && !(env.TELNYX_MESSAGING_PROFILE_ID || '').trim()
+      && !(env.SMS_FROM_NUMBER || '').trim()) {
+    incomplete.push(
+      'SMS_PROVIDER is telnyx with neither TELNYX_MESSAGING_PROFILE_ID nor SMS_FROM_NUMBER set. A text ' +
+        'can only be sent for an account that has its own number marked for messaging; every other ' +
+        'account\'s voicemail notifications will fail.',
+    );
+  }
+
   if (!mailer().configured) {
     incomplete.push(
       'No mail transport is configured. Voicemail will not be emailed to the people it is left for, ' +

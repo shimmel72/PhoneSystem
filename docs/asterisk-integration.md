@@ -299,6 +299,54 @@ the directory, so a cleared column with `temp.wav` still on disk means the
 holiday greeting plays to every caller while the portal shows it as off. A
 temporary greeting with an end date comes down on the sweep.
 
+### The retrieval menu
+
+Configured on, and the defaults are not app_voicemail's:
+
+| | |
+|---|---|
+| `sendvoicemail=yes` | Forward a message to a colleague, or leave one for them. |
+| `review=yes` | The caller hears their message back before leaving it. |
+| `operator=yes` | Press 0 for a person. |
+| `callback=vm-callback-<id>` | Ring the caller back — **internal extensions only**. |
+| `exitcontext=vm-operator-<id>` | Where 0 is looked up, per account. |
+
+Two of those are load-bearing in ways that are not obvious.
+
+`callback` names a generated context listing this account's extensions one by
+one. The obvious choice — `tenant-<id>` — carries the outbound patterns, so a
+callback would place a real PSTN call billed to the customer, on the authority
+of a four-digit PIN, from a mailbox reachable from any phone in the world.
+Voicemail PINs are the classic toll-fraud way in.
+
+`exitcontext` is named rather than left to the default because `VoiceMail()` is
+generated in seven places. By default app_voicemail looks for `o` in whichever
+context the caller arrived from, so 0 would work from a line's own mailbox and
+do nothing from a ring group's fallback, an IVR, or a DID dropping into a
+general box. The operator destination itself is one setting per account
+(`tenants.operator_type` / `operator_id`, the same shape as a DID destination).
+
+### Dial by name
+
+`*411`, and `exten => directory` so an IVR can point at it. `Directory()` reads
+the same mailbox contexts app_voicemail does, so the list cannot drift from the
+phone system. Flags `fe`: match on first names too (a caller told "Dana in
+accounts" has no surname to spell), and read the extension out so people learn
+a number rather than needing the directory every time.
+
+### Voicemail by text
+
+`SMS_PROVIDER` (`simulated` | `telnyx` | `off`) with `sms_notify` per mailbox.
+Who rang and how long, plus the first line of the transcript if it fits in one
+160-character segment — never the recording.
+
+The sending number is the part that fails silently. A US long code that has not
+been registered for messaging **accepts the send and delivers nothing**, so the
+number comes from `dids.sms_enabled` (which is not the same as owning it),
+falling back to `SMS_FROM_NUMBER` and then to the messaging profile's pool. A
+notification older than `VOICEMAIL_SMS_STALE_MINUTES` is dropped rather than
+sent: unlike an email, a text that arrives an hour late is worse than none.
+
 ### Transcription
 
 Asterisk is not involved. The portal reads the WAV out of the spool and posts

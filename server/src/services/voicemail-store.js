@@ -3,7 +3,7 @@ import path from 'node:path';
 import { db } from './../db/index.js';
 import { writeWav } from './recording-store.js';
 import {
-  boxFor, relativePathFor, resolveFile, sha256File, expiryFor, storageRoot,
+  asInstant, boxFor, relativePathFor, resolveFile, sha256File, expiryFor, storageRoot,
 } from './voicemail.js';
 
 /**
@@ -38,11 +38,20 @@ export function parseMessageInfo(text) {
   const cid = info.callerid ?? '';
   // `"Dana Whitfield" <2165550123>`, or bare digits, or "unknown".
   const named = /^"?([^"<]*)"?\s*<([^>]*)>$/.exec(cid.trim());
+  // Guarded, not trusted. `new Date(NaN).toISOString()` throws, and this runs
+  // inside the sweep that walks every mailbox on the switch -- so one .txt
+  // with an unreadable origtime, written by an older Asterisk or half-copied
+  // by a backup, would stop every message on the platform being indexed. The
+  // caller already falls back to "now" for a null.
+  const seconds = Number(info.origtime);
+  const origtime =
+    info.origtime && Number.isFinite(seconds) ? new Date(seconds * 1000).toISOString() : null;
+
   return {
     name: (named ? named[1] : '').trim(),
     number: (named ? named[2] : cid).trim(),
     duration: Number(info.duration || 0),
-    origtime: info.origtime ? new Date(Number(info.origtime) * 1000).toISOString() : null,
+    origtime,
     folder: info.folder ?? null,
   };
 }
@@ -65,6 +74,7 @@ export function ingest({
   relativePath,
   retentionDays,
   notify = true,
+  forwardedBy = '',
 }) {
   const full = resolveFile(relativePath);
   if (!full) throw new Error(`Refusing to index a message outside the voicemail root: ${relativePath}`);
@@ -74,14 +84,28 @@ export function ingest({
     `INSERT INTO voicemail_messages
        (tenant_id, box_id, msg_id, folder, caller_id_num, caller_id_name, called_number,
         duration, path, format, bytes, sha256, status, received_at, expires_at,
-        delivered_to, delivery_status, transcript_status)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        delivered_to, delivery_status, transcript_status, forwarded_by,
+        sms_to, sms_status)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(tenant_id, path) DO UPDATE SET
        folder   = excluded.folder,
        duration = excluded.duration,
        bytes    = excluded.bytes,
        sha256   = excluded.sha256,
-       status   = excluded.status`,
+       status   = excluded.status,
+       -- Set when the incoming value has one, kept otherwise.
+       --
+       -- Forwarding writes the file and then indexes it, and the spool sweep
+       -- walks the same directory every minute knowing nothing about who
+       -- forwarded what. Whichever gets there first wins the INSERT: if the
+       -- sweep does, the row is created with no attribution and the forward's
+       -- own ingest arrives at this clause. Taking excluded.forwarded_by
+       -- unconditionally would be the opposite bug: every sweep passes an
+       -- empty string, so it would wipe the name off every forwarded message
+       -- a minute after it was set.
+       forwarded_by = CASE WHEN excluded.forwarded_by != ''
+                           THEN excluded.forwarded_by
+                           ELSE voicemail_messages.forwarded_by END`,
     // Deliberately no delivery columns in the DO UPDATE. The spool is walked
     // repeatedly -- every sweep, and again after a restart -- and carrying
     // the insert values across on conflict would set an already-delivered
@@ -113,6 +137,13 @@ export function ingest({
     // back catalogue on the first sweep after this was switched on would be a
     // provider bill for text nobody asked for and nobody will read.
     box.transcribe && notify ? 'pending' : '',
+    forwardedBy,
+    // The same rule as the email: resolved now, and only for a message
+    // somebody is actually about to be told about. Texting the back catalogue
+    // on the first sweep after this was switched on is a carrier bill and a
+    // phone full of buzzes about calls from last year.
+    box.sms_notify ?? '',
+    box.sms_notify && notify ? 'pending' : '',
   );
 
   return db
@@ -212,6 +243,131 @@ export function scanSpool(tenantId = null) {
   return { found, indexed, missing };
 }
 
+/** The folders app_voicemail keeps messages in, and what each one means here. */
+export const FOLDERS = {
+  INBOX: 'INBOX',
+  Old: 'Old',
+  Urgent: 'Urgent',
+};
+
+/**
+ * The next free message number in a folder.
+ *
+ * app_voicemail numbers messages per folder, not per mailbox, so INBOX and
+ * Old each have their own msg0000. Moving a message across without renumbering
+ * would overwrite whatever already sat at that number in the destination --
+ * one message silently replacing another, with the row for the lost one still
+ * on screen pointing at the survivor's audio.
+ */
+function nextMessageId(dir) {
+  const taken = new Set(
+    fs.existsSync(dir)
+      ? fs.readdirSync(dir)
+          .map((f) => /^msg(\d+)\./i.exec(f)?.[1])
+          .filter(Boolean)
+          .map(Number)
+      : [],
+  );
+  let n = 0;
+  while (taken.has(n)) n++;
+  return `msg${String(n).padStart(4, '0')}`;
+}
+
+/**
+ * Moves a message between folders, on disk and in the database.
+ *
+ * The spool is the authority -- it is what the handset reads -- so saving a
+ * message in the portal has to move the file, or the person's phone still
+ * shows it as new. Updating only the row would make the two disagree in the
+ * direction nobody checks.
+ *
+ * Both files move. app_voicemail keeps the caller details in a .txt beside
+ * the audio, and a folder holding one without the other is a message it
+ * cannot read back.
+ */
+export function moveToFolder(message, folder) {
+  if (!Object.hasOwn(FOLDERS, folder)) throw new Error(`Not a voicemail folder: ${folder}`);
+  const box = db.prepare('SELECT * FROM voicemail_boxes WHERE id = ?').get(message.box_id);
+  if (!box) throw new Error('The mailbox this message belongs to is gone');
+  if (message.folder === folder) return message;
+
+  const from = resolveFile(message.path);
+  const dir = resolveFile(path.posix.join(`tenant-${box.tenant_id}`, String(box.mailbox), folder));
+  if (!from || !dir) throw new Error('Refusing to move a message outside the voicemail root');
+  fs.mkdirSync(dir, { recursive: true });
+
+  const msgId = nextMessageId(dir);
+  const relative = path.posix.join(
+    `tenant-${box.tenant_id}`, String(box.mailbox), folder, `${msgId}.wav`,
+  );
+
+  if (fs.existsSync(from)) {
+    fs.renameSync(from, path.join(dir, `${msgId}.wav`));
+    const info = from.replace(/\.[^.]+$/, '.txt');
+    if (fs.existsSync(info)) fs.renameSync(info, path.join(dir, `${msgId}.txt`));
+  }
+
+  db.prepare('UPDATE voicemail_messages SET folder = ?, path = ?, msg_id = ? WHERE id = ?')
+    .run(folder, relative, msgId, message.id);
+  return db.prepare('SELECT * FROM voicemail_messages WHERE id = ?').get(message.id);
+}
+
+/**
+ * Puts a copy of one message in another mailbox.
+ *
+ * A copy, not a move: forwarding a voicemail to a colleague must not take it
+ * out of your own inbox, which is what a rename would do and what somebody
+ * would only notice when they went looking for it again.
+ *
+ * The caller details go across unchanged, so the person receiving it sees who
+ * originally rang rather than who passed it on -- that is the useful fact, and
+ * `forwarded_by` carries the other half.
+ */
+export function copyToMailbox(message, target, { forwardedBy = '' } = {}) {
+  const dir = resolveFile(path.posix.join(`tenant-${target.tenant_id}`, String(target.mailbox), 'INBOX'));
+  const from = resolveFile(message.path);
+  if (!dir || !from) throw new Error('Refusing to copy a message outside the voicemail root');
+  if (!fs.existsSync(from)) throw new Error('The recording is no longer on disk');
+  fs.mkdirSync(dir, { recursive: true });
+
+  const msgId = nextMessageId(dir);
+  const relative = path.posix.join(
+    `tenant-${target.tenant_id}`, String(target.mailbox), 'INBOX', `${msgId}.wav`,
+  );
+  fs.copyFileSync(from, path.join(dir, `${msgId}.wav`));
+  // A .txt is written rather than copied, because origmailbox has to name the
+  // new box: app_voicemail reads that back when the recipient plays it, and a
+  // file claiming to belong to somebody else's mailbox is one it mis-reports.
+  fs.writeFileSync(
+    path.join(dir, `${msgId}.txt`),
+    [
+      '[message]',
+      `origmailbox=${target.mailbox}`,
+      `callerid="${String(message.caller_id_name ?? '').replace(/"/g, '')}" <${message.caller_id_num ?? ''}>`,
+      `origtime=${Math.floor((asInstant(message.received_at).getTime() || Date.now()) / 1000)}`,
+      `duration=${message.duration ?? 0}`,
+      '',
+    ].join('\n'),
+  );
+
+  return ingest({
+    tenantId: target.tenant_id,
+    box: target,
+    msgId,
+    folder: 'INBOX',
+    callerName: message.caller_id_name ?? '',
+    callerNumber: message.caller_id_num ?? '',
+    calledNumber: message.called_number ?? '',
+    duration: message.duration ?? 0,
+    // Now, not when the original arrived: it is new to this person, and dating
+    // it to the original would file it below messages they have already dealt
+    // with and drop it past the notify window unheard.
+    receivedAt: new Date().toISOString(),
+    relativePath: relative,
+    forwardedBy,
+  });
+}
+
 /**
  * Writes a message the way Asterisk would, for the simulated switch: a real
  * playable WAV and the .txt beside it. A demo inbox whose player does nothing
@@ -221,10 +377,15 @@ export function leaveSimulated({
   tenantId, box, callerName, callerNumber, calledNumber = '', duration = 20, receivedAt,
 }) {
   const at = receivedAt ?? new Date().toISOString();
-  const next = db
-    .prepare('SELECT count(*) AS n FROM voicemail_messages WHERE box_id = ?')
-    .get(Number(box.id)).n;
-  const msgId = `msg${String(next).padStart(4, '0')}`;
+  // Numbered from what is in the folder, not from a count of rows.
+  //
+  // Counting rows was wrong in two directions: it counts every folder, so a
+  // saved message left a gap, and it goes *down* when one is deleted -- so
+  // the next message written would take a number a surviving file already
+  // held, overwriting it. app_voicemail numbers per folder and so does this.
+  const dir = resolveFile(path.posix.join(`tenant-${tenantId}`, String(box.mailbox), 'INBOX'));
+  if (!dir) return null;
+  const msgId = nextMessageId(dir);
   const relative = relativePathFor({ tenantId, mailbox: box.mailbox, folder: 'INBOX', msgId });
   const full = resolveFile(relative);
   if (!full) return null;
