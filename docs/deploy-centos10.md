@@ -770,11 +770,24 @@ sudo systemctl enable --now fail2ban
 sudo fail2ban-client status phonesystem-asterisk
 ```
 
+**First make sure Asterisk writes security events at all.** They are their own
+log level and a stock `logger.conf` routes none of them anywhere, so the jail
+runs, reports zero, and looks exactly like a quiet night on a switch that is
+being hammered. In `/etc/asterisk/logger.conf` under `[logfiles]`:
+
+```ini
+security => security
+```
+
+then `sudo asterisk -rx "logger reload"`. Route them to **one** file and point
+the jail at that one: security events in both `security` and `messages`, with
+a jail reading both, counts every attempt twice and silently halves `maxretry`.
+
 Check the filter matches your log before trusting it — a filter that matches
 nothing bans nothing and looks identical to one that works:
 
 ```bash
-sudo fail2ban-regex /var/log/asterisk/messages \
+sudo fail2ban-regex /var/log/asterisk/security \
   /etc/fail2ban/filter.d/phonesystem-asterisk.conf
 ```
 

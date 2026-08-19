@@ -82,6 +82,9 @@ const { transcriptionAvailable, transcriptionProvider } = await import(
 const args = new Set(process.argv.slice(2));
 const verbose = args.has('--verbose');
 const ETC = process.env.ASTERISK_ETC || '/etc/asterisk';
+// Where logger.conf's bare filenames land. Overridable for the same reason
+// ASTERISK_ETC is: a switch built from source does not use the packaged paths.
+const LOG_DIR = process.env.ASTERISK_LOG_DIR || '/var/log/asterisk';
 
 const results = [];
 const ok = (name, detail) => results.push({ level: 'ok', name, detail });
@@ -805,7 +808,32 @@ if (sorcery.text) {
       'Add "security => security" under [logfiles] in logger.conf, then: ' +
         'sudo asterisk -rx "logger reload"');
   } else if (logger.text) {
-    ok('Security logging', 'security events are being written');
+    // Where they land, and whether the jail is reading that. A jail pointed at
+    // a file Asterisk never creates logs "Have not found any log file" and,
+    // depending on the version, does not start at all -- which shows up as no
+    // jail rather than as a jail with a bad path, and sends somebody
+    // reinstalling fail2ban.
+    const routed = [...logger.text.matchAll(/^\s*([\w./-]+)\s*=>[^\n]*\bsecurity\b/gm)].map((m) => m[1]);
+    const files = routed.map((name) =>
+      name.startsWith('/') ? name : path.join(LOG_DIR, name),
+    );
+    const present = files.filter((f) => fs.existsSync(f));
+
+    if (!present.length) {
+      bad('Security logging',
+        `logger.conf routes security events to ${files.join(', ')} and none of those files exist yet`,
+        'sudo asterisk -rx "logger reload" -- and if it stays missing, check the [logfiles] name is ' +
+          'a filename rather than a level.');
+    } else if (routed.length > 1) {
+      // Harmless on its own, and a trap the moment the jail lists both: every
+      // attempt is then read once per file, so maxretry is silently halved.
+      warn('Security logging',
+        `security events go to ${routed.length} files (${routed.join(', ')}) -- make sure the ` +
+          'fail2ban jail lists only one of them',
+        `grep logpath /etc/fail2ban/jail.d/*asterisk*.conf -- listing both counts every attempt twice`);
+    } else {
+      ok('Security logging', `security events are being written to ${present[0]}`);
+    }
   }
 
 }
