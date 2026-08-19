@@ -16,6 +16,7 @@ import {
 } from '../services/voicemail.js';
 import { AudioError, hasFfmpeg, secondsOf, toAsteriskWav } from '../services/audio.js';
 import { assertTranscriptionConfigured, transcriptionAvailable } from '../services/transcription.js';
+import { smsAvailable } from '../services/sms-provider.js';
 import { retranscribe, transcribeMessage } from '../services/voicemail-transcribe.js';
 import { FOLDERS, copyToMailbox, moveToFolder, scanSpool } from '../services/voicemail-store.js';
 import {
@@ -398,7 +399,9 @@ router.get(
     // Whether this platform can transcribe at all. Offering the button on a
     // deployment with no provider is offering a 503 -- and the mailbox
     // setting is worse, because it would sit switched on doing nothing.
-    res.json({ data: { ...row, can_transcribe: transcriptionAvailable() } });
+    res.json({
+      data: { ...row, can_transcribe: transcriptionAvailable(), can_sms: smsAvailable() },
+    });
   }),
 );
 

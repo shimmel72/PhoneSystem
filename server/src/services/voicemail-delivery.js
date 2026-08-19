@@ -3,7 +3,7 @@ import path from 'node:path';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
-import { resolveFile, mimeFor } from './voicemail.js';
+import { asInstant, resolveFile, mimeFor } from './voicemail.js';
 
 /**
  * Emailing a voicemail on to the person it was left for.
@@ -85,9 +85,8 @@ export function duration(seconds) {
  * the person then cannot find it in a list sorted by time.
  */
 export function receivedIn(receivedAt, timezone) {
-  const raw = String(receivedAt ?? '').trim();
-  const at = new Date(/[Z+]|\d-\d\d:\d\d$/.test(raw) ? raw : `${raw.replace(' ', 'T')}Z`);
-  if (Number.isNaN(at.valueOf())) return raw;
+  const at = asInstant(receivedAt);
+  if (Number.isNaN(at.valueOf())) return String(receivedAt ?? '').trim();
   try {
     // Spelled out as components rather than dateStyle/timeStyle, which cannot
     // be combined with timeZoneName -- Intl throws "Invalid option : option"

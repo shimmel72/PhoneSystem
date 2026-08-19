@@ -362,6 +362,17 @@ function Voicemail({ person, canEdit }: { person: any; canEdit: boolean }) {
   });
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
 
+  // Whether this platform can text at all. A field collecting a mobile number
+  // that nothing will ever send to is worse than no field: it reads as a
+  // feature, saves cleanly, and is silent forever -- which is exactly what
+  // sms_notify was before it was wired up.
+  const { data: summary } = useQuery({
+    queryKey: ['voicemail-can-transcribe'],
+    queryFn: () => api<any>('/voicemail/summary'),
+    staleTime: 5 * 60_000,
+  });
+  const smsLive = !!summary?.can_sms;
+
   // The current PIN, once somebody has asked for it. Not fetched with the
   // page: reading one is audited, and a profile view is not a request to read
   // somebody's credential.
@@ -430,15 +441,29 @@ function Voicemail({ person, canEdit }: { person: any; canEdit: boolean }) {
               </Button>
             </div>
           </Field>
-          <Field label="Greeting" hint="Recorded from the handset by dialling *97">
+          <Field
+            label="Greeting"
+            hint="Record or upload one on the Voicemail page, or from the handset by dialling *97"
+          >
             <Input value={box?.greeting_path ? 'Recorded' : 'Default system greeting'} disabled />
           </Field>
           <Field label="Send messages to" hint="Where voicemail-to-email goes">
             <Input type="email" value={form.email} onChange={(e) => set({ email: e.target.value })} />
           </Field>
-          <Field label="Text a notification to" hint="A mobile number. Leave blank for none.">
-            <Input value={form.sms_notify} onChange={(e) => set({ sms_notify: e.target.value })}
-              placeholder="+12125550143" />
+          <Field
+            label="Text a notification to"
+            hint={
+              smsLive
+                ? 'A mobile number. Who rang and how long, not the recording. Charged per message.'
+                : 'No SMS provider is configured on this platform, so nothing would be sent'
+            }
+          >
+            <Input
+              value={form.sms_notify}
+              disabled={!smsLive}
+              onChange={(e) => set({ sms_notify: e.target.value })}
+              placeholder="+12125550143"
+            />
           </Field>
           <Field
             label="Delete messages after"

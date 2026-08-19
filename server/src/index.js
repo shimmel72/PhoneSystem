@@ -20,6 +20,7 @@ import { sweepExpired as sweepVoicemail, expireTempGreetings } from './services/
 import { scanSpool } from './services/voicemail-store.js';
 import { sweepDeliveries as sweepVoicemailDeliveries } from './services/voicemail-delivery.js';
 import { sweepTranscripts } from './services/voicemail-transcribe.js';
+import { sweepSms as sweepVoicemailSms } from './services/voicemail-sms.js';
 import { sweepOwnedNumbers } from './services/number-sync.js';
 import { sweepPending as sweepCnam } from './services/cnam-store.js';
 import { sweepInFlight as sweepFaxes, sweepDeliveries } from './services/fax-store.js';
@@ -403,6 +404,17 @@ async function runVoicemailSweep() {
         `[voicemail] email: ${mail.sent} sent, ${mail.retrying} retrying, ${mail.failed} gave up, of ${mail.due} due`,
       );
     }
+    // Texts, after the transcript so the first line of it can go in one, and
+    // after the email because a text is the interruption -- if only one of the
+    // two is going to arrive in the next minute it should be the one with the
+    // recording attached.
+    const texts = await sweepVoicemailSms();
+    if (texts.sent || texts.failed) {
+      console.log(
+        `[voicemail] sms: ${texts.sent} sent, ${texts.retrying} retrying, ${texts.failed} gave up, of ${texts.due} due`,
+      );
+    }
+
     // Holiday greetings whose date has passed. The whole value of setting an
     // end date is that nobody has to remember; one still playing in February
     // is a thing customers notice long before their provider does.

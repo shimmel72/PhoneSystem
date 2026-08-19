@@ -28,6 +28,33 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 /** Retention default. Messages are not kept forever by accident. */
 export const DEFAULT_RETENTION_DAYS = 90;
 
+/**
+ * A stored timestamp as an instant, whichever of the two shapes it is in.
+ *
+ * received_at is written two ways and always has been: SQLite's
+ * `datetime('now')` default gives `2026-08-19 04:30:00`, and every path that
+ * ingests a message passes an ISO string with a T and a Z. Code that assumes
+ * the first appends its own 'Z' and produces `...000ZZ` on the second, which
+ * is an Invalid Date -- and the NaN then travels, silently, into whatever it
+ * was being used for.
+ *
+ * It lives here because three services need it and the arithmetic is subtle
+ * enough that a fourth hand-rolled copy is a fourth chance to get it wrong.
+ * It already went wrong twice: once writing `origtime=NaN` into a spool file,
+ * and once making an age comparison NaN so a staleness check never fired and
+ * every message passed it.
+ */
+export function asInstant(value) {
+  const raw = String(value ?? '').trim();
+  return new Date(/[Zz]|[+-]\d{2}:?\d{2}$/.test(raw) ? raw : `${raw.replace(' ', 'T')}Z`);
+}
+
+/** Minutes since a stored timestamp, or null when it cannot be read. */
+export function minutesSince(value, now = Date.now()) {
+  const at = asInstant(value).getTime();
+  return Number.isFinite(at) ? (now - at) / 60_000 : null;
+}
+
 // ---------------------------------------------------------------- storage ---
 
 /**

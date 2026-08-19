@@ -366,6 +366,20 @@ const ADDED_COLUMNS = [
   // one that makes a forward indistinguishable from a call you missed. The
   // recipient is owed both halves.
   ['voicemail_messages', 'forwarded_by', "TEXT NOT NULL DEFAULT ''"],
+  // Whether this number is registered for messaging with the carrier.
+  //
+  // Not the same as owning it, and the difference is invisible: a US long code
+  // that has not been registered for messaging will accept a send and deliver
+  // nothing -- carriers filter on the sending number, and the API reports
+  // success either way. Off by default, so a number is used for texts only
+  // once somebody says it is ready.
+  ['dids', 'sms_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  // How a voicemail notification text went, on the same three-column pattern
+  // as the email: what was tried, what came back, and how many times.
+  ['voicemail_messages', 'sms_to', "TEXT NOT NULL DEFAULT ''"],
+  ['voicemail_messages', 'sms_status', "TEXT NOT NULL DEFAULT ''"],
+  ['voicemail_messages', 'sms_error', "TEXT NOT NULL DEFAULT ''"],
+  ['voicemail_messages', 'sms_attempts', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 /**

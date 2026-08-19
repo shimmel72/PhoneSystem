@@ -3,7 +3,7 @@ import path from 'node:path';
 import { db } from './../db/index.js';
 import { writeWav } from './recording-store.js';
 import {
-  boxFor, relativePathFor, resolveFile, sha256File, expiryFor, storageRoot,
+  asInstant, boxFor, relativePathFor, resolveFile, sha256File, expiryFor, storageRoot,
 } from './voicemail.js';
 
 /**
@@ -57,19 +57,6 @@ export function parseMessageInfo(text) {
 }
 
 /**
- * A stored timestamp as an instant, whichever shape it is in.
- *
- * received_at is written two ways -- SQLite's datetime('now') default gives
- * `2026-08-19 04:30:00`, and every ingest path passes an ISO string with a T
- * and a Z. Appending 'Z' to the second produces `...000ZZ`, which is an
- * Invalid Date, and the NaN travels into a file as `origtime=NaN`.
- */
-const asInstant = (value) => {
-  const raw = String(value ?? '').trim();
-  return new Date(/[Zz]|[+-]\d{2}:?\d{2}$/.test(raw) ? raw : `${raw.replace(' ', 'T')}Z`);
-};
-
-/**
  * Records one message. Idempotent on (tenant_id, path): a rescan after a
  * restart updates rather than duplicating, which matters because the spool is
  * the source of truth and we walk it more than once.
@@ -97,8 +84,9 @@ export function ingest({
     `INSERT INTO voicemail_messages
        (tenant_id, box_id, msg_id, folder, caller_id_num, caller_id_name, called_number,
         duration, path, format, bytes, sha256, status, received_at, expires_at,
-        delivered_to, delivery_status, transcript_status, forwarded_by)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        delivered_to, delivery_status, transcript_status, forwarded_by,
+        sms_to, sms_status)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(tenant_id, path) DO UPDATE SET
        folder   = excluded.folder,
        duration = excluded.duration,
@@ -150,6 +138,12 @@ export function ingest({
     // provider bill for text nobody asked for and nobody will read.
     box.transcribe && notify ? 'pending' : '',
     forwardedBy,
+    // The same rule as the email: resolved now, and only for a message
+    // somebody is actually about to be told about. Texting the back catalogue
+    // on the first sweep after this was switched on is a carrier bill and a
+    // phone full of buzzes about calls from last year.
+    box.sms_notify ?? '',
+    box.sms_notify && notify ? 'pending' : '',
   );
 
   return db
