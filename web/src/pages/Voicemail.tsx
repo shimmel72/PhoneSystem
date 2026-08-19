@@ -41,6 +41,13 @@ type Message = {
   delivery_status: '' | 'pending' | 'sent' | 'filed' | 'skipped' | 'failed';
   delivery_error: string;
   delivery_attempts: number;
+  // Same treatment for the transcript: recorded rather than inferred from an
+  // empty string, because "no text" has four causes and they need four
+  // different answers.
+  transcript: string;
+  transcript_status: '' | 'pending' | 'done' | 'failed' | 'skipped';
+  transcript_error: string;
+  transcript_attempts: number;
 };
 
 type Box = {
@@ -55,6 +62,7 @@ type Box = {
   attach_audio: 0 | 1;
   delete_after_email: 0 | 1;
   say_caller_id: 0 | 1;
+  transcribe: 0 | 1;
   max_messages: number;
   max_seconds: number;
   has_pin: boolean;
@@ -478,6 +486,8 @@ function PlayerModal({ message, onClose }: { message: Message; onClose: () => vo
         ) : (
           <LoadingBlock label="Preparing playback" />
         )}
+        <Transcript message={message} invalidate={invalidate} />
+
         <dl className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
           <div>
             <dt className="text-slate-500 dark:text-neutral-400">Caller</dt>
@@ -510,7 +520,13 @@ function BoxModal({ box, onClose }: { box: Box; onClose: () => void }) {
     attach_audio: Boolean(box.attach_audio),
     delete_after_email: Boolean(box.delete_after_email),
     say_caller_id: Boolean(box.say_caller_id),
+    transcribe: Boolean(box.transcribe),
     max_seconds: box.max_seconds,
+  });
+  const { data: summary } = useQuery({
+    queryKey: ['voicemail-can-transcribe'],
+    queryFn: () => api<any>('/voicemail/summary'),
+    staleTime: 5 * 60_000,
   });
   const [pin, setPin] = useState('');
   const [revealed, setRevealed] = useState<string | null>(null);
@@ -609,6 +625,26 @@ function BoxModal({ box, onClose }: { box: Box; onClose: () => void }) {
             </p>
           )}
         </div>
+
+        {/* Only where the platform can actually do it. A switch that sits on
+            doing nothing is worse than no switch. */}
+        {summary?.can_transcribe && (
+          <div className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+            <p className="text-sm font-medium text-slate-800 dark:text-neutral-200">Transcription</p>
+            <Toggle
+              checked={form.transcribe}
+              onChange={(v) => set({ transcribe: v })}
+              label="Read every new message out into text"
+            />
+            {form.transcribe && (
+              <p className="text-xs text-slate-500 dark:text-neutral-400">
+                The text appears here and in the notification email. Each message is sent to a
+                transcription service and is charged for, so this is off until somebody turns it on. Any
+                single message can be read out on demand without this.
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Longest message" hint="Callers are cut off after this">
@@ -909,6 +945,90 @@ function GreetingRow({ box, greeting }: { box: Box; greeting: Greeting }) {
           if (file) send(file, file.name);
         }}
       />
+    </div>
+  );
+}
+
+// -------------------------------------------------------------- transcript ---
+
+/**
+ * What the caller said, as best a machine could make out.
+ *
+ * Every state is shown, including the ones where there is no text, because
+ * "no transcript" has four separate causes and they need four different
+ * responses: this mailbox does not ask for one, the platform has no provider,
+ * the recording was silence, the service refused it. A blank space is the
+ * answer to none of them, and is how "transcription does not work" becomes a
+ * support ticket nobody can act on.
+ */
+function Transcript({ message: opened, invalidate }: { message: Message; invalidate: any[][] }) {
+  const toast = useToast();
+  // The modal is handed the row as it was when it opened, and invalidating the
+  // list behind it does not change that object. Without keeping the answer
+  // here, pressing "read it out" says "Transcribed" in a toast and leaves the
+  // panel saying there is no transcript -- which reads as the feature being
+  // broken at the exact moment it worked.
+  const [fresh, setFresh] = useState<Partial<Message> | null>(null);
+  const message = { ...opened, ...fresh } as Message;
+
+  const { data: summary } = useQuery({
+    queryKey: ['voicemail-can-transcribe'],
+    queryFn: () => api<any>('/voicemail/summary'),
+    staleTime: 5 * 60_000,
+  });
+
+  const ask = useAction({
+    request: () => post(`/voicemail/${message.id}/transcribe`),
+    invalidate,
+    onDone: (d: any) => {
+      setFresh(d);
+      // A 200 is not a transcript. The request succeeding while the provider
+      // refused the audio is exactly the case a green toast would lie about.
+      const got = d.transcript_status === 'done';
+      toast(got ? 'Transcribed' : d.transcript_error || 'It could not be read out', got ? 'good' : 'critical');
+    },
+  });
+
+  const note: Record<string, string> = {
+    pending: message.transcript_attempts ? 'Reading it out — retrying' : 'Reading it out…',
+    failed: message.transcript_error || 'It could not be read out',
+    skipped: message.transcript_error || 'Not transcribed',
+  };
+
+  return (
+    <div className="rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-xs font-medium text-slate-700 dark:text-neutral-300">Transcript</p>
+        {summary?.can_transcribe && message.status === 'stored' && message.transcript_status !== 'pending' && (
+          <Button size="sm" variant="ghost" disabled={ask.isPending} onClick={() => ask.mutate(undefined)}>
+            {ask.isPending ? 'Reading…' : message.transcript ? 'Try again' : 'Read it out'}
+          </Button>
+        )}
+      </div>
+
+      {message.transcript ? (
+        <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-slate-800 dark:text-neutral-200">
+          {message.transcript}
+        </p>
+      ) : (
+        <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">
+          {note[message.transcript_status] ??
+            (summary?.can_transcribe
+              ? 'Not transcribed. This mailbox does not transcribe automatically — read it out above, or turn it on in the mailbox settings.'
+              : 'No transcription provider is configured on this platform.')}
+        </p>
+      )}
+
+      {/* A machine transcript of a phone call is a rough one, and somebody
+          acting on a wrong number or a wrong amount because it read cleanly is
+          the harm worth spending a line to avoid. */}
+      {message.transcript && (
+        <p className="mt-2 text-xs text-slate-400">
+          Machine-written from a phone recording, so names and numbers are often wrong. Play the message
+          before acting on anything that matters.
+        </p>
+      )}
+      <ErrorNote error={ask.error} />
     </div>
   );
 }

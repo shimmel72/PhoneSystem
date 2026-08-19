@@ -298,6 +298,26 @@ Clearing a greeting deletes the file as well as the column. app_voicemail reads
 the directory, so a cleared column with `temp.wav` still on disk means the
 holiday greeting plays to every caller while the portal shows it as off. A
 temporary greeting with an end date comes down on the sweep.
+
+### Transcription
+
+Asterisk is not involved. The portal reads the WAV out of the spool and posts
+it to a transcription service, so this works the same whoever wrote the file.
+
+`TRANSCRIPTION_PROVIDER` takes `simulated` (the default — invented text, for
+the demo), `off`, one of the presets `telnyx` / `openai` / `groq`, or `custom`
+with a `TRANSCRIPTION_URL`. There is one driver rather than one per vendor
+because every one of them — and whisper.cpp's own server, and LocalAI — speaks
+the same OpenAI-shaped `POST /audio/transcriptions`. Pointing the portal at
+something on the same host is three settings, which is the answer for anybody
+who does not want customer voicemail leaving the building.
+
+The notification email waits up to `VOICEMAIL_TRANSCRIPT_HOLD_MINUTES` for the
+text, because a transcript is most of what makes that email worth reading —
+but only that long, so a service that is down cannot sit on somebody's
+voicemail. Messages older than the notify window when first seen are never
+transcribed: switching this on should not bill for reading out the back
+catalogue.
 - `VOICEMAIL_DIR` must be the directory Asterisk writes into —
   `<astspooldir>/voicemail`. If it is not, voicemail works perfectly on the
   handset and the portal's inbox is empty forever. `asterisk-doctor` compares

@@ -74,8 +74,8 @@ export function ingest({
     `INSERT INTO voicemail_messages
        (tenant_id, box_id, msg_id, folder, caller_id_num, caller_id_name, called_number,
         duration, path, format, bytes, sha256, status, received_at, expires_at,
-        delivered_to, delivery_status)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        delivered_to, delivery_status, transcript_status)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(tenant_id, path) DO UPDATE SET
        folder   = excluded.folder,
        duration = excluded.duration,
@@ -109,6 +109,10 @@ export function ingest({
     // already sitting in it.
     box.email ?? '',
     box.email && notify ? 'pending' : '',
+    // Only a message somebody is about to be told about. Transcribing the
+    // back catalogue on the first sweep after this was switched on would be a
+    // provider bill for text nobody asked for and nobody will read.
+    box.transcribe && notify ? 'pending' : '',
   );
 
   return db

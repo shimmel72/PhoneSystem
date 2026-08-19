@@ -29,6 +29,16 @@ import { resolveFile, mimeFor } from './voicemail.js';
 
 const maxAttachBytes = () => Number(process.env.MAIL_MAX_ATTACHMENT_MB || 10) * 1024 * 1024;
 
+/**
+ * How long the email waits for a transcript before going without one.
+ *
+ * Long enough that a provider taking its time still gets the text into the
+ * message, short enough that one which is down does not sit on somebody's
+ * voicemail for an afternoon. Ten minutes is well past any real transcription
+ * of a two-minute recording.
+ */
+const transcriptHoldMinutes = () => Math.max(0, Number(process.env.VOICEMAIL_TRANSCRIPT_HOLD_MINUTES || 10));
+
 /** Whether the audio goes with the email at all. Per mailbox, and off is a real answer. */
 const attachAllowed = (msg) => Boolean(msg.attach_audio);
 
@@ -290,9 +300,26 @@ export async function sweepDeliveries({ limit = 25 } = {}) {
       `SELECT id FROM voicemail_messages
         WHERE delivery_status = 'pending' AND status = 'stored'
           AND (delivery_next_attempt_at IS NULL OR delivery_next_attempt_at <= ?)
+          -- A transcript still being worked on holds the email, because the
+          -- transcript is most of what makes the email worth reading -- an
+          -- email now and the text five minutes later in the portal is two
+          -- notifications and one of them is worse than nothing.
+          --
+          -- Bounded, though. A transcription provider that is down must not
+          -- hold somebody's voicemail indefinitely, so past the hold window
+          -- the message goes out with whatever it has.
+          --
+          -- Compared through julianday() rather than as strings. received_at
+          -- is written in two shapes: SQLite's datetime('now') default gives
+          -- 2026-08-19 04:30:00, and everything that ingests a message passes
+          -- an ISO 2026-08-19T04:30:00.000Z. A string comparison between the
+          -- two is decided by 'T' sorting after a space, so the hold would
+          -- never expire and a transcription outage would sit on the
+          -- account's voicemail indefinitely.
+          AND (transcript_status != 'pending' OR julianday(received_at) <= julianday(?))
         ORDER BY received_at LIMIT ?`,
     )
-    .all(sqlTime(), limit);
+    .all(sqlTime(), sqlTime(Date.now() - transcriptHoldMinutes() * 60_000), limit);
 
   const out = { due: due.length, sent: 0, failed: 0, retrying: 0, skipped: 0 };
   for (const row of due) {

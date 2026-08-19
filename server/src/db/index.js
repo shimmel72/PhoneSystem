@@ -311,6 +311,15 @@ const ADDED_COLUMNS = [
   ['voicemail_messages', 'delivery_attempts', 'INTEGER NOT NULL DEFAULT 0'],
   ['voicemail_messages', 'delivery_next_attempt_at', 'TEXT'],
   ['voicemail_messages', 'delivered_at', 'TEXT'],
+  // Transcription, on the same principle as delivery: the outcome is recorded
+  // rather than inferred from an empty `transcript`. "No text" and "we could
+  // not read it" and "this mailbox does not ask for one" are three different
+  // answers, and a customer who sees a message with no transcript is owed the
+  // right one.
+  ['voicemail_messages', 'transcript_status', "TEXT NOT NULL DEFAULT ''"],
+  ['voicemail_messages', 'transcript_error', "TEXT NOT NULL DEFAULT ''"],
+  ['voicemail_messages', 'transcript_attempts', 'INTEGER NOT NULL DEFAULT 0'],
+  ['voicemail_messages', 'transcript_provider', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**

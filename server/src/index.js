@@ -19,6 +19,7 @@ import { sweepExpired } from './services/recording.js';
 import { sweepExpired as sweepVoicemail, expireTempGreetings } from './services/voicemail.js';
 import { scanSpool } from './services/voicemail-store.js';
 import { sweepDeliveries as sweepVoicemailDeliveries } from './services/voicemail-delivery.js';
+import { sweepTranscripts } from './services/voicemail-transcribe.js';
 import { sweepOwnedNumbers } from './services/number-sync.js';
 import { sweepPending as sweepCnam } from './services/cnam-store.js';
 import { sweepInFlight as sweepFaxes, sweepDeliveries } from './services/fax-store.js';
@@ -384,6 +385,17 @@ async function runVoicemailSweep() {
     const found = scanSpool();
     if (found.indexed || found.missing) {
       console.log(`[voicemail] spool: ${found.indexed} new, ${found.missing} gone, of ${found.found} on disk`);
+    }
+    // Before the email, not after. The transcript is most of what makes the
+    // notification worth reading, and a mail sent now with the text arriving
+    // in the portal five minutes later is two notifications where one would
+    // have done. sweepDeliveries() holds a message whose transcript is still
+    // being worked on, up to a bounded window.
+    const text = await sweepTranscripts();
+    if (text.done || text.failed) {
+      console.log(
+        `[voicemail] transcripts: ${text.done} done, ${text.retrying} retrying, ${text.failed} gave up, of ${text.due} due`,
+      );
     }
     const mail = await sweepVoicemailDeliveries();
     if (mail.sent || mail.failed || mail.retrying) {

@@ -15,6 +15,8 @@ import {
   greetingToken, verifyGreetingToken,
 } from '../services/voicemail.js';
 import { AudioError, hasFfmpeg, secondsOf, toAsteriskWav } from '../services/audio.js';
+import { assertTranscriptionConfigured, transcriptionAvailable } from '../services/transcription.js';
+import { retranscribe, transcribeMessage } from '../services/voicemail-transcribe.js';
 import { scanSpool } from '../services/voicemail-store.js';
 import { deliverMessage, redeliver, sweepDeliveries } from '../services/voicemail-delivery.js';
 
@@ -391,7 +393,10 @@ router.get(
           WHERE ${where}`,
       )
       .get(...params);
-    res.json({ data: row });
+    // Whether this platform can transcribe at all. Offering the button on a
+    // deployment with no provider is offering a 503 -- and the mailbox
+    // setting is worse, because it would sit switched on doing nothing.
+    res.json({ data: { ...row, can_transcribe: transcriptionAvailable() } });
   }),
 );
 
@@ -585,6 +590,43 @@ router.post(
       entityId: message.id,
       tenantId: message.tenant_id,
       detail: { to: after.delivered_to, result: after.delivery_status },
+    });
+    res.json({ data: after });
+  }),
+);
+
+/**
+ * Reads out one message, on demand.
+ *
+ * Separate from the mailbox's own `transcribe` setting on purpose. That
+ * setting is "do this to everything, and bill me for it"; this is somebody
+ * looking at one message they cannot listen to right now. Pressing it on a
+ * mailbox that does not transcribe by default is a perfectly reasonable thing
+ * to want, and refusing it because of a setting about *future* messages would
+ * be answering a question nobody asked.
+ *
+ * Runs it immediately rather than queueing, because whoever pressed it is
+ * looking at the screen.
+ */
+router.post(
+  '/:id/transcribe',
+  wrap(async (req, res) => {
+    const { message, box } = loadMessage(req);
+    // The same test as playing it. A transcript is the content of a private
+    // message in a form that is easier to read, copy and forward than the
+    // audio -- never a weaker permission than hearing it.
+    const denial = playbackDenial(req, box, message, recordingSettingsFor(message.tenant_id));
+    if (denial) throw new HttpError(403, denial);
+    assertTranscriptionConfigured();
+
+    retranscribe(message.id);
+    const after = await transcribeMessage(message.id);
+    audit(req, {
+      action: 'voicemail.transcribed',
+      entity: 'voicemail_message',
+      entityId: message.id,
+      tenantId: message.tenant_id,
+      detail: { mailbox: box.mailbox, result: after.transcript_status, provider: after.transcript_provider },
     });
     res.json({ data: after });
   }),

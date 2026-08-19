@@ -75,6 +75,9 @@ const {
   outboundTrunkFor, driverKind,
 } = await import('../server/src/services/asterisk.js');
 const { storageRoot: voicemailRoot } = await import('../server/src/services/voicemail.js');
+const { transcriptionAvailable, transcriptionProvider } = await import(
+  '../server/src/services/transcription.js'
+);
 
 const args = new Set(process.argv.slice(2));
 const verbose = args.has('--verbose');
@@ -1076,6 +1079,25 @@ function isKnownWebProxy(address) {
         `${portalRoot} exists and the portal cannot read it, so no message will ever appear in the portal`,
         'sudo usermod -aG asterisk phonesystem (then restart the portal).');
     }
+  }
+
+  // A mailbox set to transcribe on a platform with no provider: the switch is
+  // on, the screen says it is on, and every message comes back skipped.
+  const wanting = db
+    .prepare(
+      `SELECT count(*) AS n FROM voicemail_boxes b
+        JOIN tenants t ON t.id = b.tenant_id
+       WHERE b.transcribe = 1 AND b.status = 'active' AND t.status != 'cancelled'`,
+    )
+    .get().n;
+  if (wanting && !transcriptionAvailable()) {
+    warn('Voicemail transcription',
+      `${wanting} mailbox(es) are set to transcribe and no provider is configured, so every message ` +
+        'comes back "not transcribed"',
+      `Set TRANSCRIPTION_PROVIDER in ${ENV_FILE} (telnyx, openai, groq, or custom with ` +
+        'TRANSCRIPTION_URL for something on this host), or turn the setting off.');
+  } else if (wanting) {
+    ok('Voicemail transcription', `${wanting} mailbox(es), via ${transcriptionProvider().name}`);
   }
 }
 
