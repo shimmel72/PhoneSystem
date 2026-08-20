@@ -8,7 +8,7 @@ import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
 import {
-  FAX_MODES, KINDS, allocateNumbers, createBulk, gapsFor, listResources,
+  FAX_MODES, KINDS, createResource, gapsFor, listResources, nextFreeNumber,
 } from '../services/resources.js';
 import {
   deliverInbound, listMessages, mimeFor, queueOutbound, redeliver, refreshMessage, resolveFax,
@@ -74,24 +74,35 @@ router.get(
             label: 'Fax adapter',
             hint: 'A fax machine plugged into an ATA. Takes an extension and a SIP credential.',
             needs_number: true,
+            has_hardware: true,
           },
           {
             value: 'web_fax',
             label: 'Web fax',
             hint: 'No hardware. The switch receives the fax and emails it. Needs a DID and a delivery address.',
             needs_number: false,
+            has_hardware: false,
+          },
+          {
+            value: 'paging',
+            label: 'Paging adapter',
+            hint: 'Overhead speakers on an adapter. Answers the moment it is dialled rather than ringing.',
+            needs_number: true,
+            has_hardware: true,
           },
           {
             value: 'virtual',
             label: 'Virtual extension',
             hint: 'A number with no handset -- forwards elsewhere or takes messages.',
             needs_number: true,
+            has_hardware: false,
           },
           {
             value: 'mailbox',
             label: 'Shared mailbox',
             hint: 'A mailbox no one person holds: a department, or a number that takes messages out of hours.',
             needs_number: true,
+            has_hardware: false,
           },
         ],
         fax_modes: FAX_MODES,
@@ -101,47 +112,55 @@ router.get(
 );
 
 /**
- * Checks a block is free before anybody commits to it.
+ * The first free extension number, so the form can fill one in.
  *
- * Separate from creating so the form can say "8000-8039 are free" while
- * somebody is still typing, rather than failing at the end of a run of forty.
+ * A suggestion and nothing more -- whoever is typing can put something else
+ * there, and the number is checked again on the way in, because between the
+ * suggestion and the save somebody else may have taken it.
  */
 router.get(
-  '/next-numbers',
+  '/next-number',
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
     const from = Number(req.query.from) || 8000;
-    const count = Math.min(Number(req.query.count) || 1, 200);
     try {
-      res.json({ data: { numbers: allocateNumbers(tenant.id, { from, count }), from, count } });
+      res.json({ data: { number: nextFreeNumber(tenant.id, { from }), from } });
     } catch (err) {
-      // A range that will not fit is a normal answer to this question, not an
-      // error the page should blow up on.
-      res.json({ data: { numbers: [], from, count, problem: err.message } });
+      // Nothing free in the range is a normal answer to this question, not an
+      // error the page should blow up on while somebody is mid-keystroke.
+      res.json({ data: { number: null, from, problem: err.message } });
     }
   }),
 );
 
-const bulkSchema = z.object({
+const createSchema = z.object({
   kind: z.enum(KINDS),
-  count: z.coerce.number().int().min(1).max(200),
-  start_number: z.coerce.number().int().min(10).optional(),
-  prefix: z.string().max(60).optional(),
+  name: z.string().max(120).optional(),
+  number: z.coerce.number().int().min(10).optional(),
+  did_id: optionalId(),
   deliver_to: z.string().email().or(z.literal('')).optional(),
   fax_mode: z.enum(['t38', 'passthrough']).optional(),
   email: z.string().email().or(z.literal('')).optional(),
+  // Only meaningful on the kinds that have a box on a wall. Sent for the
+  // others it is simply ignored -- zod drops what the schema does not name.
+  vendor: z.string().max(60).optional(),
+  model: z.string().max(60).optional(),
+  mac_address: z.string().max(32).optional(),
   tenant_id: z.coerce.number().optional(),
 });
 
+/** Kinds that answer on a dialable number of their own. */
+const NEEDS_NUMBER = new Set(['fax_ata', 'paging', 'virtual', 'mailbox']);
+
 router.post(
-  '/bulk',
+  '/',
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
     requireCustomerAdmin(req);
-    const body = parse(bulkSchema, req.body);
+    const body = parse(createSchema, req.body);
 
-    if (body.kind !== 'web_fax' && !body.start_number) {
-      throw new HttpError(422, 'A starting extension number is required for this kind');
+    if (NEEDS_NUMBER.has(body.kind) && !body.number) {
+      throw new HttpError(422, 'An extension number is required for this kind');
     }
     if (body.kind === 'web_fax' && !body.deliver_to) {
       // Refused rather than created empty: a web fax with nowhere to deliver
@@ -150,31 +169,31 @@ router.post(
       throw new HttpError(422, 'A delivery email address is required for a web fax');
     }
 
-    const made = createBulk(tenant, {
+    const made = createResource(tenant, {
       kind: body.kind,
-      count: body.count,
-      startNumber: body.start_number,
-      prefix: body.prefix,
+      name: body.name,
+      number: body.number ? String(body.number) : undefined,
+      didId: body.did_id,
       deliverTo: body.deliver_to,
       faxMode: body.fax_mode,
       email: body.email,
+      hardware: { vendor: body.vendor, model: body.model, macAddress: body.mac_address },
     });
 
     audit(req, {
-      action: 'resource.bulk_created',
+      action: 'resource.created',
       entity: 'tenant',
       entityId: tenant.id,
       tenantId: tenant.id,
       detail: {
         kind: body.kind,
-        count: made.length,
-        // The block that was consumed, which is the part somebody needs when
-        // they come to plan the next one.
-        numbers: made.map((m) => m.number ?? m.mailbox).filter(Boolean).join(', '),
+        name: made.name,
+        number: made.number ?? made.mailbox ?? '',
+        did: made.did_e164 ?? '',
       },
     });
 
-    res.status(201).json({ data: { created: made, count: made.length } });
+    res.status(201).json({ data: made });
   }),
 );
 

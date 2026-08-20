@@ -870,12 +870,9 @@ describe('devices', () => {
     const created = await api('/devices', {
       token: tokens.acme,
       method: 'POST',
-      body: {
-        label: 'Spare handset',
-        kind: 'softphone',
-        user_id: ext.user_id,
-        extension_id: ext.id,
-      },
+      // No extension: the line is whoever holds the handset has, and asking
+      // separately only ever let the two disagree.
+      body: { label: 'Spare handset', kind: 'softphone', user_id: ext.user_id },
     });
     assert.equal(created.status, 201);
     assert.equal(created.body.data.user_id, ext.user_id);
@@ -885,6 +882,80 @@ describe('devices', () => {
     const after = (await api('/devices', { token: tokens.acme })).body.data;
     assert.equal(after.length, before + 1);
     assert.ok(users.length > 0);
+  });
+
+  test('a new device rings the line of the person it is given to', async () => {
+    const ext = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => e.user_id);
+    const created = await api('/devices', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { label: 'Implied line phone', kind: 'softphone', user_id: ext.user_id },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.ok(created.body.data.extension_id, 'it should have been given a line without being asked');
+
+    // Their lowest-numbered line, which is the one they were given first.
+    const theirs = (await api('/extensions', { token: tokens.acme })).body.data
+      .filter((e) => e.user_id === ext.user_id && e.status === 'active')
+      .sort((a, b) => Number(a.number) - Number(b.number));
+    assert.equal(created.body.data.extension_id, theirs[0].id);
+  });
+
+  test('an extension cannot be set on a device from outside', async () => {
+    // The field is gone from the form; it has to be gone from the API too, or
+    // the disagreement it used to allow is one curl away.
+    const exts = (await api('/extensions', { token: tokens.acme })).body.data;
+    const mine = exts.find((e) => e.user_id);
+    const other = exts.find((e) => e.user_id && e.user_id !== mine.user_id);
+    assert.ok(other, 'the account should have two people with lines');
+
+    const created = await api('/devices', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { label: 'Smuggled line', kind: 'softphone', user_id: mine.user_id, extension_id: other.id },
+    });
+    assert.equal(created.status, 201);
+    assert.notEqual(
+      created.body.data.extension_id,
+      other.id,
+      'a handset must not ring a line belonging to somebody else',
+    );
+  });
+
+  test('handing a phone to somebody else moves the line it rings', async () => {
+    const exts = (await api('/extensions', { token: tokens.acme })).body.data.filter((e) => e.user_id);
+    const from = exts[0];
+    const to = exts.find((e) => e.user_id !== from.user_id);
+    assert.ok(to, 'the account should have two people with lines');
+
+    const created = await api('/devices', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { label: 'Handed over', kind: 'softphone', user_id: from.user_id },
+    });
+    assert.equal(created.status, 201);
+
+    const moved = await api(`/devices/${created.body.data.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { label: 'Handed over', user_id: to.user_id },
+    });
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    // In the same write. Left to a later step there is a window -- however
+    // short -- in which the phone is theirs and rings the person before them.
+    assert.notEqual(moved.body.data.extension_id, created.body.data.extension_id);
+  });
+
+  test('a shared handset nobody holds rings nothing', async () => {
+    const created = await api('/devices', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { label: 'Lobby phone', kind: 'desk_phone' },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    // A real configuration rather than a gap: a lobby phone has no identity
+    // and takes no calls.
+    assert.equal(created.body.data.extension_id, null);
   });
 
   test('a device cannot be given to a user on another account', async () => {
@@ -4390,80 +4461,152 @@ describe('resources', () => {
   const list = async (token = tokens.acme, query = '') =>
     (await api(`/resources${query}`, { token })).body.data;
 
-  const bulk = (body, token = tokens.acme) =>
-    api('/resources/bulk', { token, method: 'POST', body });
+  const create = (body, token = tokens.acme) =>
+    api('/resources', { token, method: 'POST', body });
 
-  test('a bulk run creates a contiguous block of free numbers', async () => {
-    const res = await bulk({ kind: 'virtual', count: 5, start_number: 8500, prefix: 'Overflow' });
+  /** A number on this account that nothing answers on yet. */
+  const spareDid = async (token = tokens.acme) =>
+    (await api('/dids', { token })).body.data.find((d) => d.destination_type === 'unrouted');
+
+  test('a virtual line is created as a real extension', async () => {
+    const res = await create({ kind: 'virtual', number: 8500, name: 'Overflow' });
     assert.equal(res.status, 201, JSON.stringify(res.body));
-    assert.equal(res.body.data.count, 5);
-    const numbers = res.body.data.created.map((c) => c.number);
-    assert.deepEqual(numbers, ['8500', '8501', '8502', '8503', '8504']);
+    assert.equal(res.body.data.number, '8500');
 
-    // And they are real extensions, not a parallel world -- a virtual line is
-    // an extension and belongs on the extensions screen too.
+    // Not a parallel world: a virtual line is an extension and belongs on the
+    // extensions screen too.
     const exts = (await api('/extensions', { token: tokens.acme })).body.data;
-    for (const n of numbers) assert.ok(exts.find((e) => e.number === n), `${n} should be an extension`);
+    assert.ok(exts.find((e) => e.number === '8500'), 'it should be an extension');
   });
 
-  test('the block skips numbers already in use', async () => {
-    // 8500-8504 are gone from the run above, so a request starting there has
-    // to step over them rather than collide or refuse.
-    const res = await bulk({ kind: 'virtual', count: 3, start_number: 8500 });
-    assert.equal(res.status, 201);
-    assert.deepEqual(res.body.data.created.map((c) => c.number), ['8505', '8506', '8507']);
+  test('the suggested number is one nothing already answers on', async () => {
+    const { body } = await api('/resources/next-number?from=8500', { token: tokens.acme });
+    // 8500 went above, so the suggestion has to step past it rather than
+    // hand out a number that will be refused the moment it is used.
+    assert.notEqual(body.data.number, '8500');
+
+    const res = await create({ kind: 'virtual', number: Number(body.data.number) });
+    assert.equal(res.status, 201, 'the number it suggested should be usable');
   });
 
-  test('a bulk run that cannot fit creates nothing at all', async () => {
-    // A partial run is worse than a failed one: it leaves somebody to work
-    // out which of the forty exist, with the numbering already moved.
-    const before = (await api('/extensions', { token: tokens.acme })).body.data.length;
-    const res = await bulk({ kind: 'virtual', count: 200, start_number: 9995 });
-    assert.equal(res.status, 422);
-    assert.match(res.body.error, /free number/);
-    const after = (await api('/extensions', { token: tokens.acme })).body.data.length;
-    assert.equal(after, before, 'nothing should have been created');
-  });
-
-  test('a bulk run cannot take a number a queue already answers on', async () => {
+  test('a number a queue already answers on is refused', async () => {
     const queues = (await api('/queues', { token: tokens.acme })).body.data;
     assert.ok(queues.length, 'the account should have a queue');
-    const taken = Number(queues[0].number);
-    const res = await bulk({ kind: 'virtual', count: 1, start_number: taken });
-    assert.equal(res.status, 201);
-    // Stepped over it rather than shadowing it -- Asterisk resolves one
-    // number in one context, so both would be a coin toss at call time.
-    assert.notEqual(res.body.data.created[0].number, String(taken));
+    // Asterisk resolves one number in one context, so two things on it is a
+    // coin toss at call time -- refused rather than shadowed.
+    const res = await create({ kind: 'virtual', number: Number(queues[0].number) });
+    assert.equal(res.status, 409);
+    assert.match(res.body.error, /already used by/);
+  });
+
+  test('a kind that needs a line is refused without one', async () => {
+    const res = await create({ kind: 'virtual', name: 'Nowhere' });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /extension number is required/i);
   });
 
   test('a web fax with nowhere to deliver is refused', async () => {
     // It would answer, spend a minute receiving the whole fax, and throw it
     // away -- which looks exactly like working.
-    const res = await bulk({ kind: 'web_fax', count: 2 });
+    const res = await create({ kind: 'web_fax', name: 'Nowhere fax' });
     assert.equal(res.status, 422);
     assert.match(res.body.error, /delivery email/i);
   });
 
   test('a fax adapter gets a line, a credential and fax-safe codecs', async () => {
-    const res = await bulk({
-      kind: 'fax_ata', count: 2, start_number: 8600, prefix: 'Front office fax', fax_mode: 't38',
+    const res = await create({
+      kind: 'fax_ata',
+      number: 8600,
+      name: 'Front office fax',
+      fax_mode: 't38',
+      vendor: 'Grandstream',
+      model: 'HT802',
+      mac_address: '00:15:65:AB:12:CD',
     });
     assert.equal(res.status, 201, JSON.stringify(res.body));
-    const made = res.body.data.created;
-    assert.ok(made[0].sip_username, 'an adapter has to register, so it needs a credential');
+    assert.ok(res.body.data.sip_username, 'an adapter has to register, so it needs a credential');
 
     const devices = (await api('/devices', { token: tokens.acme })).body.data;
-    const dev = devices.find((d) => d.sip_username === made[0].sip_username);
+    const dev = devices.find((d) => d.sip_username === res.body.data.sip_username);
     assert.ok(dev, 'the adapter should appear on the devices screen');
     assert.equal(dev.kind, 'fax_ata');
+    assert.equal(dev.vendor, 'Grandstream');
+    // Stored one way whatever was typed: a config file is fetched by the
+    // exact string the box puts in the URL.
+    assert.equal(dev.mac_address, '001565ab12cd');
+  });
+
+  test('a MAC that could never match a phone is refused rather than stored', async () => {
+    // Eleven digits was accepted, written down, and then never matched a
+    // request from any handset -- provisioning simply did not happen, with
+    // nothing anywhere saying why.
+    const res = await create({ kind: 'fax_ata', number: 8611, name: 'Bad mac', mac_address: '00:15:65:ab:12:c' });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /12 hex digits/);
+  });
+
+  test('a paging adapter answers instead of ringing', async () => {
+    const res = await create({
+      kind: 'paging', number: 8700, name: 'Warehouse speakers', vendor: 'Algo', model: '8301',
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+
+    const conf = await (
+      await fetch(`${BASE}/system/config/dialplan?tenantId=1`, {
+        headers: { authorization: `Bearer ${tokens.super}` },
+      })
+    ).text();
+
+    const at = conf.indexOf('exten => 8700,1,NoOp(');
+    assert.ok(at > -1, 'the paging line should be in the dialplan');
+    const block = conf.slice(at, conf.indexOf('\n\n', at));
+    // The headers are what tell the adapter to pick up. Without them it rings,
+    // and whoever dialled gets ringback instead of the warehouse.
+    assert.match(block, /Alert-Info: Ring Answer/);
+    assert.match(block, /answer-after=0/);
+    // A page is never recorded and never falls into a mailbox: the adapter
+    // answers instantly, so nothing ever rings out.
+    assert.doesNotMatch(block, /VoiceMail\(/);
+    assert.doesNotMatch(block, /MixMonitor/);
+  });
+
+  test('a number chosen at creation is pointed at the thing created', async () => {
+    // The step that used to be a second visit to another screen, and the one
+    // most often skipped -- so every resource created was unreachable.
+    const spare = await spareDid();
+    assert.ok(spare, 'the account should have a spare number');
+    const res = await create({ kind: 'virtual', number: 8520, name: 'Direct line', did_id: spare.id });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+
+    const did = (await api('/dids', { token: tokens.acme })).body.data.find((d) => d.id === spare.id);
+    assert.equal(did.destination_type, 'extension');
+    assert.equal(did.destination_id, res.body.data.id);
+  });
+
+  test('a number already answering somewhere cannot be taken', async () => {
+    const routed = (await api('/dids', { token: tokens.acme })).body.data.find(
+      (d) => d.destination_type !== 'unrouted' && d.destination_id,
+    );
+    assert.ok(routed, 'the account should have a routed number by now');
+    const res = await create({ kind: 'virtual', number: 8530, did_id: routed.id });
+    assert.equal(res.status, 409);
+    assert.match(res.body.error, /already answers/);
+  });
+
+  test('a number belonging to another account cannot be taken', async () => {
+    const all = (await api('/dids', { token: tokens.super })).body.data;
+    const notMine = all.find((d) => d.tenant_id && d.tenant_id !== 1);
+    assert.ok(notMine);
+    const res = await create({ kind: 'virtual', number: 8540, did_id: notMine.id });
+    assert.equal(res.status, 422);
   });
 
   test('what is missing is reported per resource', async () => {
     const data = await list();
     const faxes = data.resources.filter((r) => r.kind === 'fax_ata');
     assert.ok(faxes.length);
-    // Created without a number pointed at them, which is the normal state
-    // straight after a bulk run and the thing the screen exists to show.
+    // Created without a number pointed at them, which is the thing the screen
+    // exists to show.
     assert.ok(faxes.every((f) => f.gaps.some((g) => /no number/.test(g))));
     assert.ok(data.incomplete >= faxes.length);
   });
@@ -4475,6 +4618,16 @@ describe('resources', () => {
     assert.match(bare.gaps.join(' '), /calls reach nothing/);
   });
 
+  test('a paging adapter with hardware is not reported as broken', async () => {
+    // Unlike a fax line, no outside number is expected on one: paging is
+    // dialled from inside, and calling that a gap would train people to
+    // ignore the column.
+    const data = await list(tokens.acme, '?kind=paging');
+    const pager = data.resources.find((r) => r.name === 'Warehouse speakers');
+    assert.ok(pager, 'the paging adapter should be listed as a resource');
+    assert.deepEqual(pager.gaps, []);
+  });
+
   test('the needs-attention filter returns only what is incomplete', async () => {
     const data = await list(tokens.acme, '?incomplete=true');
     assert.ok(data.resources.length);
@@ -4484,7 +4637,7 @@ describe('resources', () => {
   test('a plain user cannot create resources', async () => {
     // None of these is anybody's personal setting -- which is exactly why
     // they need a screen of their own rather than living on a profile.
-    const res = await bulk({ kind: 'virtual', count: 1, start_number: 8700 }, tokens.acmeUser);
+    const res = await create({ kind: 'virtual', number: 8750 }, tokens.acmeUser);
     assert.equal(res.status, 403);
   });
 
@@ -4551,19 +4704,12 @@ describe('resources', () => {
   test('a web fax answers, receives and says where it went', async () => {
     // Set one up completely, rather than hoping an earlier test happened to
     // finish a web fax rather than an adapter.
-    const made = await bulk({ kind: 'web_fax', count: 1, deliver_to: 'faxes@acme.example' });
-    assert.equal(made.status, 201, JSON.stringify(made.body));
-    const line = made.body.data.created[0];
-    const spare = (await api('/dids', { token: tokens.acme })).body.data.find(
-      (d) => d.destination_type === 'unrouted',
-    );
+    const spare = await spareDid();
     assert.ok(spare, 'the account should have a spare number');
-    const point = await api(`/resources/fax/${line.id}`, {
-      token: tokens.acme,
-      method: 'PATCH',
-      body: { did_id: spare.id },
+    const made = await create({
+      kind: 'web_fax', name: 'Reception fax', deliver_to: 'faxes@acme.example', did_id: spare.id,
     });
-    assert.equal(point.status, 200, JSON.stringify(point.body));
+    assert.equal(made.status, 201, JSON.stringify(made.body));
 
     const res = await fetch(`${BASE}/system/config/dialplan?tenantId=1`, {
       headers: { authorization: `Bearer ${tokens.super}` },
@@ -4590,13 +4736,13 @@ describe('fax sending and the fax log', () => {
     (await api(`/resources/fax-messages${query}`, { token })).body.data;
 
   test('a fax line with no number cannot send', async () => {
-    const made = await api('/resources/bulk', {
+    const made = await api('/resources', {
       token: tokens.acme,
       method: 'POST',
-      body: { kind: 'web_fax', count: 1, deliver_to: 'faxes@acme.example', prefix: 'Sendtest' },
+      body: { kind: 'web_fax', deliver_to: 'faxes@acme.example', name: 'Sendtest' },
     });
-    assert.equal(made.status, 201);
-    lineId = made.body.data.created[0].id;
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    lineId = made.body.data.id;
 
     // Carriers reject a fax with no valid sending number, and the FCC
     // requires the sender's number on the page -- so this is refused here

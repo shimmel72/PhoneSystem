@@ -4,24 +4,22 @@ import { HttpError } from '../lib/http.js';
 import { randomPin as pin } from '../lib/slug.js';
 import { assertNumberFree } from '../lib/numbering.js';
 import { sipSecret } from '../lib/slug.js';
+import { PIN_DIGITS } from '../lib/pins.js';
+import { normalizeMac } from '../lib/mac.js';
 
 /**
  * Resources: the things on an account that are not a person.
  *
- * A fax machine on an adapter, a number that only forwards, a mailbox a
- * department shares, a fax line with no hardware at all. They are grouped
- * because of what they have in common operationally rather than technically:
- * nobody owns them, so nobody notices when they break, and they are created
- * in tens rather than one at a time -- a practice moving in brings forty fax
- * numbers, not one.
+ * A fax machine on an adapter, a paging horn in a warehouse, a number that
+ * only forwards, a mailbox a department shares, a fax line with no hardware
+ * at all. They are grouped because of what they have in common operationally
+ * rather than technically: nobody owns them, so nobody notices when they
+ * break, and there is no person's settings page they could live on.
  *
- * That second point is why bulk creation is the centre of this module rather
- * than an afterthought. Creating forty of anything through a form forty times
- * is how numbering collisions and half-finished rows get made.
- *
- * The four kinds map onto tables that already existed, deliberately:
+ * The kinds map onto tables that already existed, deliberately:
  *
  *   fax_ata  -- a device (kind fax_ata) on an extension (kind fax)
+ *   paging   -- a device (kind paging) on an extension (kind paging)
  *   virtual  -- an extension (kind virtual) with no device, on purpose
  *   mailbox  -- a voicemail box no single person holds
  *   web_fax  -- a fax_lines row, no hardware
@@ -30,11 +28,18 @@ import { sipSecret } from '../lib/slug.js';
  * and appears on the extensions screen too. What this adds is the *intent*,
  * which the database could not previously record -- and without it a line
  * with no handset is indistinguishable from a line somebody forgot to set up.
+ *
+ * Created one at a time. This used to be a bulk form, on the theory that a
+ * practice moving in brings forty fax numbers rather than one -- but a block
+ * of forty identical rows named "Fax 1".."Fax 40" is not forty configured fax
+ * lines. Each still needs its own number, its own hardware and its own
+ * delivery address afterwards, so the bulk run only moved the work rather
+ * than doing it, and left forty rows that all looked finished.
  */
 
-export const KINDS = ['fax_ata', 'virtual', 'mailbox', 'web_fax'];
+export const KINDS = ['fax_ata', 'paging', 'virtual', 'mailbox', 'web_fax'];
 
-export const EXTENSION_KINDS = ['user', 'virtual', 'fax'];
+export const EXTENSION_KINDS = ['user', 'virtual', 'fax', 'paging'];
 
 /** How fax can travel on an adapter, worst option last. */
 export const FAX_MODES = [
@@ -52,53 +57,37 @@ export const FAX_MODES = [
 
 // ------------------------------------------------------------- numbering ---
 
-/**
- * The next `count` free numbers at or above `from`, in this tenant's dialable
- * space.
- *
- * Allocated up front and as a block, because the alternative -- letting each
- * creation pick its own -- means a bulk run of forty can collide with itself
- * halfway through and leave twenty made and twenty not.
- *
- * `assertNumberFree` covers extensions, ring groups, queues and IVRs; this
- * asks it rather than querying extensions alone, so a block cannot be handed
- * out over the top of a queue.
- */
-export function allocateNumbers(tenantId, { from, count }) {
-  const start = Number(from);
-  if (!Number.isInteger(start) || start < 10) {
-    throw new HttpError(422, 'Start the range at a real extension number, e.g. 8000');
-  }
-  if (!Number.isInteger(count) || count < 1 || count > 200) {
-    // 200 is not a technical limit; it is the point past which somebody has
-    // almost certainly typed the wrong thing, and undoing a bulk run is
-    // considerably more work than doing it.
-    throw new HttpError(422, 'Create between 1 and 200 at a time');
-  }
-
-  const digits = String(start).length;
-  const taken = new Set(
+/** Everything already answering on a number in this tenant's dialable space. */
+const numbersInUse = (tenantId) =>
+  new Set(
     ['extensions', 'ring_groups', 'queues', 'ivrs'].flatMap((table) =>
       db.prepare(`SELECT number FROM ${table} WHERE tenant_id = ?`).all(Number(tenantId)).map((r) => r.number),
     ),
   );
 
-  const numbers = [];
-  // Bounded so a range with nothing free fails rather than spinning. The
-  // ceiling keeps every number the same length as the one asked for, because
-  // a block that silently grows from 8999 to 9000 has left the range the
-  // customer picked.
-  const ceiling = Number('9'.repeat(digits));
-  for (let n = start; n <= ceiling && numbers.length < count; n++) {
-    if (!taken.has(String(n))) numbers.push(String(n));
+/**
+ * The first free number at or above `from`.
+ *
+ * Only a suggestion -- the form fills it in and whoever is typing can put
+ * something else there. The number is checked again on the way in, because
+ * between the suggestion and the save somebody else may have taken it.
+ *
+ * Asks every table that answers on a number rather than extensions alone, so
+ * a suggestion cannot land on top of a queue or a menu.
+ */
+export function nextFreeNumber(tenantId, { from = 8000 } = {}) {
+  const start = Number(from);
+  if (!Number.isInteger(start) || start < 10) {
+    throw new HttpError(422, 'Start from a real extension number, e.g. 8000');
   }
-  if (numbers.length < count) {
-    throw new HttpError(
-      422,
-      `Only ${numbers.length} free number(s) at or above ${start} before the range runs out. Pick a lower start, or a smaller batch.`,
-    );
+  const taken = numbersInUse(tenantId);
+  // Bounded by the width of the number asked for: a suggestion that silently
+  // grows from 8999 to 9000 has left the range the customer picked.
+  const ceiling = Number('9'.repeat(String(start).length));
+  for (let n = start; n <= ceiling; n++) {
+    if (!taken.has(String(n))) return String(n);
   }
-  return numbers;
+  return null;
 }
 
 // -------------------------------------------------------------- readiness ---
@@ -123,6 +112,12 @@ export function gapsFor(resource) {
     case 'web_fax':
       if (!resource.did_e164) gaps.push('no number pointed at it');
       if (!resource.deliver_to) gaps.push('nowhere to deliver received faxes');
+      break;
+    case 'paging':
+      // No number pointed at it is normal here and not a gap: overhead paging
+      // is usually dialled from inside, and a DID on the warehouse speakers is
+      // the unusual choice rather than the expected one.
+      if (!resource.device_id) gaps.push('no adapter registered');
       break;
     case 'virtual':
       // A virtual line that neither forwards nor takes messages rings out to
@@ -180,21 +175,27 @@ export function listResources(tenantId) {
       created_at: f.created_at,
     }));
 
-  const virtuals = db
+  // Virtual lines and paging adapters are both an extension nobody holds, and
+  // differ only in whether hardware answers it -- so they are read together
+  // rather than by two near-identical queries that would drift apart.
+  const lines = db
     .prepare(
       `SELECT e.*, b.mailbox, b.email AS mailbox_email,
+              dev.id AS device_id, dev.label AS device_label,
+              dev.vendor, dev.model, dev.mac_address, dev.status AS device_status,
               (SELECT count(*) FROM devices d WHERE d.extension_id = e.id) AS device_count,
               (SELECT d.e164 FROM dids d
                 WHERE d.tenant_id = e.tenant_id AND d.destination_type = 'extension'
                   AND d.destination_id = e.id LIMIT 1) AS did_e164
          FROM extensions e
          LEFT JOIN voicemail_boxes b ON b.extension_id = e.id AND b.status = 'active'
-        WHERE e.tenant_id = ? AND e.kind = 'virtual'
+         LEFT JOIN devices dev       ON dev.extension_id = e.id AND dev.kind = 'paging'
+        WHERE e.tenant_id = ? AND e.kind IN ('virtual', 'paging')
         ORDER BY e.number`,
     )
     .all(id)
     .map((e) => ({
-      kind: 'virtual',
+      kind: e.kind,
       id: e.id,
       ref: `ext:${e.id}`,
       name: e.display_name,
@@ -204,6 +205,11 @@ export function listResources(tenantId) {
       call_forward: e.call_forward,
       mailbox: e.mailbox,
       email: e.mailbox_email,
+      device_id: e.device_id,
+      device_label: e.device_label,
+      vendor: e.vendor,
+      model: e.model,
+      mac_address: e.mac_address,
       device_count: e.device_count,
       created_at: e.created_at,
     }));
@@ -223,7 +229,7 @@ export function listResources(tenantId) {
     .all(id)
     // A virtual line's own mailbox is already shown against that line; listing
     // it twice would make the account look like it has more than it does.
-    .filter((b) => b.extension_kind !== 'virtual')
+    .filter((b) => b.extension_kind !== 'virtual' && b.extension_kind !== 'paging')
     .map((b) => ({
       kind: 'mailbox',
       id: b.id,
@@ -237,7 +243,7 @@ export function listResources(tenantId) {
       created_at: b.created_at,
     }));
 
-  const all = [...faxLines, ...virtuals, ...mailboxes].map((r) => ({ ...r, gaps: gapsFor(r) }));
+  const all = [...faxLines, ...lines, ...mailboxes].map((r) => ({ ...r, gaps: gapsFor(r) }));
 
   return {
     tenant_id: id,
@@ -254,36 +260,75 @@ export function listResources(tenantId) {
 const nextSipUsername = (tenantSlug, number) => `${tenantSlug}-${number}`;
 
 /**
- * Creates a block of resources in one transaction.
+ * Creates one resource, and points a number at it if one was chosen.
  *
- * All or nothing on purpose. A partial bulk run is worse than a failed one:
- * it leaves somebody to work out which twenty of the forty exist, and the
- * numbering has already moved under them.
+ * In a transaction because a resource is rarely one row: a fax adapter is an
+ * extension, a device and a fax_lines row, and a half-made one is worse than
+ * none -- it appears on this screen looking configured while missing the part
+ * that would let it answer.
+ *
+ * The DID is attached here rather than left to a second visit to the Phone
+ * numbers screen. Pointing a number at a thing is what makes the thing
+ * reachable, and every resource created without that step was a resource that
+ * did not work yet.
  */
-export function createBulk(tenant, { kind, count, startNumber, prefix, deliverTo, faxMode, email }) {
+export function createResource(tenant, { kind, number, name, didId, faxMode, deliverTo, email, hardware }) {
   if (!KINDS.includes(kind)) throw new HttpError(422, `Unknown resource kind: ${kind}`);
 
+  const label = (name || '').trim() || defaultName(kind);
   const made = db.transaction(() => {
-    // A web fax needs no dialable number at all, so it does not take one.
-    const needsNumber = kind !== 'web_fax';
-    const numbers = needsNumber ? allocateNumbers(tenant.id, { from: startNumber, count }) : [];
-    const rows = [];
-
-    for (let i = 0; i < count; i++) {
-      const n = numbers[i];
-      const label = `${prefix || defaultPrefix(kind)} ${i + 1}`.trim();
-      rows.push(createOne(tenant, kind, { number: n, label, deliverTo, faxMode, email }));
-    }
-    return rows;
+    const row = createOne(tenant, kind, { number, label, deliverTo, faxMode, email, hardware });
+    if (didId) attachDid(tenant, kind, row, didId);
+    return row;
   });
-
   return made();
 }
 
-const defaultPrefix = (kind) =>
-  ({ fax_ata: 'Fax', virtual: 'Virtual', mailbox: 'Mailbox', web_fax: 'Web fax' })[kind] ?? 'Resource';
+/**
+ * Points one of the account's numbers at the thing just created.
+ *
+ * The two columns are set together, always. A DID whose destination_type says
+ * 'fax' and whose destination_id is null routes a caller to nothing, and the
+ * Phone numbers screen shows it as routed -- which is the failure that is
+ * hardest to find, because the one screen that could explain it agrees the
+ * number is fine.
+ */
+function attachDid(tenant, kind, row, didId) {
+  const did = db
+    .prepare(`SELECT * FROM dids WHERE id = ? AND tenant_id = ? AND status = 'active'`)
+    .get(Number(didId), tenant.id);
+  if (!did) throw new HttpError(422, 'That number is not an active number on this account');
+  if (did.destination_type !== 'unrouted' && did.destination_id) {
+    // A number answering in two places is a coin toss at call time, and the
+    // caller gets whichever the dialplan reaches first.
+    throw new HttpError(409, `${did.e164} already answers somewhere. Free it first, or pick another number.`);
+  }
 
-function createOne(tenant, kind, { number, label, deliverTo, faxMode, email }) {
+  // What the DID has to say to reach each kind. A web fax and an ATA fax line
+  // are both fax_lines rows; the rest are reached through their extension.
+  const target =
+    kind === 'web_fax' || kind === 'fax_ata'
+      ? { type: 'fax', id: row.fax_line_id }
+      : kind === 'mailbox'
+        ? { type: 'voicemail', id: row.id }
+        : { type: 'extension', id: row.id };
+
+  db.prepare('UPDATE dids SET destination_type = ?, destination_id = ? WHERE id = ?')
+    .run(target.type, target.id, did.id);
+  row.did_e164 = did.e164;
+  return row;
+}
+
+const defaultName = (kind) =>
+  ({
+    fax_ata: 'Fax line',
+    paging: 'Paging adapter',
+    virtual: 'Virtual extension',
+    mailbox: 'Mailbox',
+    web_fax: 'Web fax',
+  })[kind] ?? 'Resource';
+
+function createOne(tenant, kind, { number, label, deliverTo, faxMode, email, hardware }) {
   if (kind === 'mailbox') {
     // A general mailbox: no line, reached by a DID or by *98 from a handset.
     // Its number is still taken from the dialable space so it can be given a
@@ -304,50 +349,67 @@ function createOne(tenant, kind, { number, label, deliverTo, faxMode, email }) {
          VALUES (?, ?, 'web', ?, ?)`,
       )
       .run(tenant.id, label, deliverTo || '', tenant.name);
-    return { kind, id: Number(info.lastInsertRowid), name: label };
+    const id = Number(info.lastInsertRowid);
+    return { kind, id, fax_line_id: id, name: label };
   }
 
-  // Both remaining kinds are a line, so the number has to be free of every
-  // other thing that answers on a number.
+  // Everything left is a line, so the number has to be free of every other
+  // thing that answers on a number.
   assertNumberFree(tenant.id, number);
-  const extensionKind = kind === 'fax_ata' ? 'fax' : 'virtual';
-  const ext = db
-    .prepare(
-      `INSERT INTO extensions (tenant_id, number, display_name, kind, voicemail_enabled)
-       VALUES (?,?,?,?,?)`,
-    )
-    // A fax line has no use for voicemail: a caller who reaches it hears fax
-    // tones, and a mailbox would collect a minute of them per call.
-    .run(tenant.id, number, label, extensionKind, kind === 'fax_ata' ? 0 : 1)
-    .lastInsertRowid;
+  const extensionKind = { fax_ata: 'fax', paging: 'paging' }[kind] ?? 'virtual';
+  const ext = Number(
+    db
+      .prepare(
+        `INSERT INTO extensions (tenant_id, number, display_name, kind, voicemail_enabled)
+         VALUES (?,?,?,?,?)`,
+      )
+      // A fax line has no use for voicemail: a caller who reaches it hears fax
+      // tones, and a mailbox would collect a minute of them per call. Nor does
+      // a paging adapter -- it answers instantly, so nothing ever rings out to
+      // a mailbox, and one would only collect whatever the room was saying.
+      .run(tenant.id, number, label, extensionKind, kind === 'virtual' ? 1 : 0)
+      .lastInsertRowid,
+  );
 
-  if (kind === 'fax_ata') {
+  if (kind === 'fax_ata' || kind === 'paging') {
+    const deviceKind = kind === 'fax_ata' ? 'fax_ata' : 'paging';
     const username = nextSipUsername(tenant.slug, number);
     db.prepare(
-      `INSERT INTO devices (tenant_id, extension_id, label, kind, sip_username, sip_password,
-                            codecs, fax_mode)
-       VALUES (?,?,?,?,?,?,?,?)`,
+      `INSERT INTO devices (tenant_id, extension_id, label, kind, vendor, model, mac_address,
+                            sip_username, sip_password, codecs, fax_mode)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
     ).run(
       tenant.id,
       ext,
       label,
-      'fax_ata',
+      deviceKind,
+      hardware?.vendor ?? '',
+      hardware?.model ?? '',
+      normalizeMac(hardware?.macAddress),
       username,
       encrypt(sipSecret()),
-      // No Opus and no transcoding: fax does not survive a compressing codec,
-      // and offering one is how a line that "sometimes works" is made.
+      // No Opus and no transcoding, for both. Fax does not survive a
+      // compressing codec, and a paging adapter drives an amplifier -- what
+      // comes out of a ceiling speaker is the codec's artefacts at volume.
       'ulaw,alaw',
-      faxMode || 't38',
+      kind === 'fax_ata' ? faxMode || 't38' : '',
     );
-    const line = { kind, id: Number(ext), number, name: label, sip_username: username };
-    db.prepare(
-      `INSERT INTO fax_lines (tenant_id, extension_id, name, mode, header) VALUES (?,?,?,'ata',?)`,
-    ).run(tenant.id, ext, label, tenant.name);
+    const line = { kind, id: ext, number, name: label, sip_username: username };
+
+    if (kind === 'fax_ata') {
+      line.fax_line_id = Number(
+        db
+          .prepare(
+            `INSERT INTO fax_lines (tenant_id, extension_id, name, mode, header) VALUES (?,?,?,'ata',?)`,
+          )
+          .run(tenant.id, ext, label, tenant.name).lastInsertRowid,
+      );
+    }
     return line;
   }
 
-  return { kind, id: Number(ext), number, name: label };
+  return { kind, id: ext, number, name: label };
 }
 
 // crypto-backed; see randomPin() in lib/slug.js for why it matters.
-const randomPin = () => pin(4);
+const randomPin = () => pin(PIN_DIGITS);

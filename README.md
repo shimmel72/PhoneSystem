@@ -1330,13 +1330,27 @@ it unless granted, a playback token opens exactly one recording, a legal hold
 refuses deletion, deleting keeps the row, changing retention re-dates what is
 already held, and what the parties were told is fixed at the time of the
 call),
-resources (a bulk run creates a contiguous block and steps over numbers a
-queue already answers on, a run that cannot fit creates nothing rather than
-half of it, a web fax with nowhere to deliver is refused rather than silently
-discarding what it receives, what is missing is reported per resource, a plain
-user cannot create any of them, a fax line is invisible across a tenant
-boundary and only accepts a number the account holds, and the dialplan keeps
-MixMonitor and voicemail away from a fax line),
+resources (a number a queue already answers on is refused rather than
+shadowed, the suggested extension is one nothing has taken, a number chosen at
+creation is pointed at the thing created and one already answering elsewhere is
+refused, a MAC that could never match a phone is refused rather than stored, a
+web fax with nowhere to deliver is refused rather than silently discarding what
+it receives, a paging adapter answers instead of ringing and is never recorded
+or sent to voicemail, what is missing is reported per resource, a plain user
+cannot create any of them, a fax line is invisible across a tenant boundary and
+only accepts a number the account holds, and the dialplan keeps MixMonitor and
+voicemail away from a fax line),
+the line a device rings as (derived from whoever holds the handset rather than
+picked, so the two cannot disagree: a phone added before its owner had a line
+picks one up when they get one, handing a phone over moves both people in one
+write, losing a line falls back to another or to nothing, an extension sent
+directly to the API is ignored, and a shared handset nobody holds rings
+nothing),
+the welcome email (it names the person, the company and what to sign in with,
+never carries the password or a voicemail PIN, links to the portal only when
+the platform knows its own address, and records on the row whether it was sent,
+filed, skipped for want of a mail server, or refused -- so a resend can tell
+the difference),
 sending a fax (a line with no number cannot send, a send queues rather than
 claiming it arrived, only the carrier moves it off queued, a refused send is
 still in the log, nothing a fax machine cannot render is accepted, a plain
@@ -1431,10 +1445,11 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Overview | `GET /dashboard` (returns the aggregate matching your role) |
 | Resellers | `GET/POST/PATCH/DELETE /resellers` |
 | Accounts | `GET/POST/PATCH/DELETE /tenants` |
+| Logins | `GET/POST/PATCH/DELETE /users`, `POST /users/:id/{reset-password,welcome}` |
 | PBX | `/extensions`, `/devices`, `/dids`, `/routing/{ring-groups,ivrs}` |
 | Queues | `GET/POST/PATCH/DELETE /queues`, `/queues/options`, `/queues/:id/{stats,calls}`, `/queues/:id/members{,/:extensionId,/:extensionId/pause}` |
 | Emergency | `GET/PUT/DELETE /e911/:deviceId`, `GET /e911`, `GET /e911/coverage` |
-| Resources | `GET /resources`, `/resources/{options,next-numbers}`, `POST /resources/bulk`, `PATCH/DELETE /resources/fax/:id` |
+| Resources | `GET /resources`, `/resources/{options,next-number}`, `POST /resources`, `PATCH/DELETE /resources/fax/:id` |
 | Fax | `GET/POST /resources/fax-messages`, `POST /resources/fax-messages/:id/{refresh,redeliver,document-token}`, `GET /resources/fax-messages/:id/document` (token, no session) |
 | Caller ID | `GET /caller-id`, `/caller-id/numbers`, `PUT /caller-id/default`, `PUT/DELETE /caller-id/numbers/:didId`, `POST /caller-id/numbers/:didId/{publish,refresh}` |
 | Porting | `GET/POST/PATCH /porting`, `/porting/{status,refresh,port-outs}`, `/porting/:id/{numbers,check-portability,loa,documents,submit,refresh,cancel}` |

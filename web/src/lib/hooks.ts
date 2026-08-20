@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useMutation, useQueryClient, type QueryKey } from '@tanstack/react-query';
 import { api, ApiError } from './api';
-import { usePageSize, useToast } from '../components/ui';
+import { usePageSize, useToast, type Tone } from '../components/ui';
 import { toastMessage } from './errors';
 
 /**
@@ -12,11 +12,18 @@ export function useAction<TVars = any, TData = any>({
   request,
   invalidate = [],
   success,
+  tone,
   onDone,
 }: {
   request: (vars: TVars) => Promise<TData>;
   invalidate?: QueryKey[];
   success?: string | ((data: TData, vars: TVars) => string);
+  // Not every 200 is good news. A request can succeed and still report that
+  // the thing it was for did not happen -- the mail server refused the
+  // message, the resend failed again -- and toasting that green is exactly
+  // the lie these screens exist to avoid. Defaults to 'good', which is what
+  // almost every caller means.
+  tone?: Tone | ((data: TData, vars: TVars) => Tone);
   onDone?: (data: TData, vars: TVars) => void;
 }) {
   const qc = useQueryClient();
@@ -26,7 +33,12 @@ export function useAction<TVars = any, TData = any>({
     mutationFn: request,
     onSuccess: (data, vars) => {
       for (const key of invalidate) qc.invalidateQueries({ queryKey: key });
-      if (success) toast(typeof success === 'function' ? success(data, vars) : success, 'good');
+      if (success) {
+        toast(
+          typeof success === 'function' ? success(data, vars) : success,
+          typeof tone === 'function' ? tone(data, vars) : (tone ?? 'good'),
+        );
+      }
       onDone?.(data, vars);
     },
     onError: (err: unknown) => {

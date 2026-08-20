@@ -443,6 +443,23 @@ const ADDED_COLUMNS = [
   // older than" -- so an upgrade signs nobody out.
   ['users', 'password_changed_at', 'TEXT'],
   ['staff', 'password_changed_at', 'TEXT'],
+  // Whether the person was ever told their account exists.
+  //
+  // Nothing used to email them at all, so an administrator adding twenty staff
+  // had twenty people to chase by hand -- and from the portal, somebody who
+  // was never told looked identical to somebody who had been told and had not
+  // bothered. Recorded rather than assumed for that reason: mail can be
+  // absent, refused or bounced, and each of those is a different thing to do
+  // about it.
+  //
+  //   ''       -- created before this existed, or nothing attempted yet
+  //   sent     -- a mail server accepted it
+  //   filed    -- written to the outbox by the file driver; nothing carried it
+  //   skipped  -- no mail transport configured on this platform
+  //   failed   -- tried and refused; welcome_error says what came back
+  ['users', 'welcome_status', "TEXT NOT NULL DEFAULT ''"],
+  ['users', 'welcome_error', "TEXT NOT NULL DEFAULT ''"],
+  ['users', 'welcome_at', 'TEXT'],
 ];
 
 /**

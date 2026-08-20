@@ -8,7 +8,7 @@ import { del, patch, post, put, useAction } from '../lib/hooks';
 import { money, relative } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, Column, cx, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
-  PageHeader, Select, StatusDot, statusTone, Toggle,
+  PageHeader, Select, StatusDot, statusTone, Toggle, useToast,
   PasswordField,
 } from '../components/ui';
 
@@ -36,6 +36,11 @@ type PortalUser = {
   plan_id: number | null;
   plan_name: string | null;
   monthly_price_cents: number | null;
+  // Whether this person was ever told their account exists: '' (nothing
+  // attempted), sent, filed, skipped or failed.
+  welcome_status?: string;
+  welcome_error?: string;
+  welcome_at?: string | null;
   extensions: UserExtension[];
 };
 
@@ -262,13 +267,37 @@ export function Users() {
         </Badge>
       ),
     },
-    { key: 'seen', header: 'Last sign-in', render: (u) => <span className="text-xs">{relative(u.last_login_at)}</span> },
+    {
+      key: 'seen',
+      header: 'Last sign-in',
+      render: (u) => (
+        <div>
+          <p className="text-xs">{relative(u.last_login_at)}</p>
+          {/* Somebody who has never signed in and was never told they have an
+              account is a different problem from somebody who was told and
+              has not bothered, and the two look identical without this. */}
+          {!u.last_login_at && u.welcome_status && u.welcome_status !== 'sent' && (
+            <p
+              className="text-xs text-amber-600 dark:text-amber-400"
+              title={u.welcome_error || undefined}
+            >
+              {u.welcome_status === 'skipped'
+                ? 'never emailed — no mail server'
+                : u.welcome_status === 'filed'
+                  ? 'welcome written to the outbox'
+                  : 'welcome email failed'}
+            </p>
+          )}
+        </div>
+      ),
+    },
     {
       key: 'act', header: '', align: 'right',
       render: (u) =>
         manageable(u) && (
           <div className="flex justify-end gap-1.5">
             <Button size="sm" onClick={() => setEditing(u)}>Edit</Button>
+            {NEEDS_WELCOME.has(u.welcome_status ?? '') && <ResendWelcome user={u} />}
             <Button size="sm" onClick={() => setResetting(u)}>Reset password</Button>
             {u.id !== user?.id && (
               <Button size="sm" variant="ghost" onClick={() => confirm(`Remove ${u.email}?`) && remove.mutate(u)}>
@@ -375,6 +404,48 @@ export function Users() {
     </>
   );
 }
+
+/**
+ * The states worth offering a resend for: nothing reached anybody, and could.
+ *
+ * Not `sent`, which would invite emailing people twice, and not `''` either --
+ * that is an account created before any of this existed, and a welcome email
+ * arriving months late reads as a compromise rather than a courtesy.
+ */
+const NEEDS_WELCOME = new Set(['skipped', 'failed']);
+
+function ResendWelcome({ user }: { user: PortalUser }) {
+  const toast = useToast();
+  const again = useAction({
+    request: () => post(`/users/${user.id}/welcome`),
+    invalidate: [['users']],
+    // The request succeeding is not the mail going out. A resend against a
+    // server still refusing returns 200 with a failure recorded on the row.
+    onDone: (d: any) => {
+      const went = d.status === 'sent' || d.status === 'filed';
+      toast(
+        went ? `Emailed to ${d.email}` : d.error || 'Still could not email it',
+        went ? 'good' : 'critical',
+      );
+    },
+  });
+  return (
+    <Button size="sm" variant="ghost" disabled={again.isPending} onClick={() => again.mutate(undefined)}>
+      {again.isPending ? 'Emailing...' : 'Send welcome'}
+    </Button>
+  );
+}
+
+/** What actually happened to the welcome email, in the words of somebody who has to act on it. */
+const WELCOME_NOTE: Record<string, string> = {
+  sent: 'User created and emailed',
+  filed: 'User created — the welcome email was written to the outbox, not sent',
+  skipped: 'User created, but nobody was emailed: no mail server is configured',
+  failed: 'User created, but the welcome email could not be sent',
+};
+
+/** The states where the person was actually told. */
+const SENT = new Set(['sent']);
 
 /**
  * The two questions turning service on actually asks.
@@ -572,7 +643,15 @@ function UserModal({
       return saved;
     },
     invalidate: [['users'], ['voicemail-boxes'], ['voicemail'], ['extensions'], ['dids-free'], ['endpoint-users']],
-    success: target ? 'User updated' : 'User invited',
+    // "User invited" was said whether or not anybody was told anything, which
+    // was true right up until it mattered. The account is created either way;
+    // what changes is whether the person knows, and that is the part the
+    // administrator needs to hear now rather than from them next week.
+    success: (d: any) =>
+      target
+        ? 'User updated'
+        : WELCOME_NOTE[d?.welcome?.status] ?? `${d?.name ?? 'User'} created`,
+    tone: (d: any) => (target || SENT.has(d?.welcome?.status) ? 'good' : 'warning'),
     onDone: onClose,
   });
 

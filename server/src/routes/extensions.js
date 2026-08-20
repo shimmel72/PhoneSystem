@@ -8,6 +8,7 @@ import { assertNumberFree, releaseNumbers } from '../lib/numbering.js';
 import { EXTENSION_MODES, settingsFor, policyFor } from '../services/recording.js';
 import { holdsNumber, isE164, normalizeE164, presentedBy } from '../services/caller-id.js';
 import { assertEndpointUser } from '../lib/endpoint-users.js';
+import { syncDeviceLines } from '../lib/device-lines.js';
 import {
   ASSIGNMENT_TYPES,
   assignmentTargets,
@@ -235,6 +236,11 @@ router.post(
           sipSecret(),
         );
       }
+      // Any handset this person already holds now rings this line. The case
+      // that needs it is the ordinary one: a phone was added for somebody
+      // before they had an extension, so it sat registered and ringing
+      // nothing, and the field that used to fix that is no longer on the form.
+      if (userId) syncDeviceLines(tenant.id, [userId]);
       return id;
     });
 
@@ -358,6 +364,12 @@ router.patch(
     params.push(ext.id);
     db.prepare(`UPDATE extensions SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 
+    // Both people, not just the new one. Somebody whose only line was taken
+    // away still has the handset in their hand, and it has to stop ringing a
+    // line that is no longer theirs -- which is the half that gets forgotten,
+    // because the screen you are looking at is the new holder's.
+    if (reassigning) syncDeviceLines(ext.tenant_id, [ext.user_id, nextUser]);
+
     audit(req, {
       action: 'extension.updated',
       entity: 'extension',
@@ -377,6 +389,10 @@ router.delete(
     // The number outlives what answered it: released, not deleted.
     releaseNumbers('extension', ext.id);
     db.prepare('DELETE FROM extensions WHERE id = ?').run(ext.id);
+    // The foreign key sets extension_id to NULL on every device that rang
+    // this line. If its holder has another, they should ring that instead of
+    // being left registered to nothing.
+    syncDeviceLines(ext.tenant_id, [ext.user_id]);
     // Leave any DID that pointed here unrouted rather than dangling.
     db.prepare(
       `UPDATE dids SET destination_type='unrouted', destination_id=NULL

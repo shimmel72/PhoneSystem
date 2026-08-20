@@ -3465,6 +3465,32 @@ export function renderDialplan(tenantId) {
       );
       continue;
     }
+    // Overhead paging. The adapter answers rather than rings, so the call has
+    // to be answered here first -- a one-way announcement into a room has no
+    // far end to negotiate with, and dialling it like a handset gives ringback
+    // to somebody who expected to be talking to the warehouse.
+    //
+    // The two headers are what tell the adapter to pick up: Alert-Info is what
+    // Algo and CyberData read, Call-Info is Polycom's spelling of the same
+    // thing. Sending both costs nothing and covers what people actually buy.
+    if (e.kind === 'paging') {
+      L.push(
+        // Answered here so the talk path is open the instant the adapter
+        // picks up, rather than the pager hearing a moment of nothing.
+        ' same => n,Answer()',
+        ...(targets.length
+          ? [
+              ' same => n,SIPAddHeader(Alert-Info: Ring Answer)',
+              ' same => n,SIPAddHeader(Call-Info: answer-after=0)',
+              ` same => n,Dial(${targets.join('&')},30)`,
+            ]
+          : [` same => n,NoOp(no paging adapter registered for ${e.number})`]),
+        ' same => n,Hangup()',
+        '',
+      );
+      continue;
+    }
+
     // Do-not-disturb: straight to the mailbox without ringing anything.
     if (e.dnd) L.push(` same => n,Goto(vm-${e.number},s,1)`);
     // Dial rather than Goto here, unlike the case above: what follows this

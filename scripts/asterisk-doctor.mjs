@@ -78,6 +78,7 @@ requireMigrated({
   needs: [
     ['tenants', 'tax_state'],
     ['ivrs', 'timeout_dest'],
+    ['users', 'welcome_status'],
   ],
   what: 'The doctor',
 });
@@ -1499,6 +1500,93 @@ function isKnownWebProxy(address) {
     if (!unset.length && !unknown.length) {
       ok('Call tax', `every account carries the tax rate for the state it is billed in`);
     }
+  }
+}
+
+// Handsets that register and ring nothing.
+//
+// A device's line is derived from whoever holds it, so this cannot disagree
+// the way it used to -- what it can still be is empty, and the cause is
+// always the same: the phone was assigned to somebody who has no extension.
+// It registers, it appears assigned on every screen, and it never rings.
+// Nothing in Asterisk complains, because an endpoint with no extension in
+// any context is a perfectly valid endpoint.
+{
+  const stranded = db
+    .prepare(
+      `SELECT d.label, d.sip_username, t.name AS tenant, u.name AS holder
+         FROM devices d
+         JOIN tenants t ON t.id = d.tenant_id
+         JOIN users u   ON u.id = d.user_id
+        WHERE d.extension_id IS NULL AND d.user_id IS NOT NULL AND d.status = 'active'
+        ORDER BY t.name, u.name`,
+    )
+    .all();
+
+  if (stranded.length) {
+    warn('Device lines',
+      `${stranded.length} handset(s) are assigned to somebody with no extension, so they register and ` +
+        `never ring: ${stranded.slice(0, 5).map((d) => `${d.holder} (${d.tenant})`).join(', ')}` +
+        (stranded.length > 5 ? `, and ${stranded.length - 5} more` : ''),
+      'Give the person a line under Users. The handsets they hold pick it up on the next save -- there is no separate field to set.');
+  } else {
+    ok('Device lines', 'every assigned handset rings the line of the person holding it');
+  }
+}
+
+// Paging adapters that nothing can page.
+{
+  const pagers = db
+    .prepare(
+      `SELECT e.number, e.display_name, t.name AS tenant,
+              (SELECT count(*) FROM devices d WHERE d.extension_id = e.id AND d.kind = 'paging') AS adapters
+         FROM extensions e
+         JOIN tenants t ON t.id = e.tenant_id
+        WHERE e.kind = 'paging'
+        ORDER BY t.name, e.number`,
+    )
+    .all();
+
+  if (pagers.length) {
+    const silent = pagers.filter((p) => !p.adapters);
+    if (silent.length) {
+      warn('Paging',
+        `${silent.length} paging line(s) have no adapter registered: ` +
+          silent.map((p) => `${p.tenant} ${p.number}`).join(', '),
+        'Register the adapter with the credentials on the Resources screen, or the line answers and plays to nobody.');
+    } else {
+      ok('Paging', `${pagers.length} paging line(s), each with an adapter`);
+    }
+  }
+}
+
+// Whether the people with logins were ever told they have one.
+{
+  const never = db
+    .prepare(
+      `SELECT welcome_status, count(*) AS n FROM users
+        WHERE last_login_at IS NULL AND welcome_status IN ('skipped', 'failed')
+        GROUP BY welcome_status`,
+    )
+    .all();
+  const count = (status) => never.find((r) => r.welcome_status === status)?.n ?? 0;
+  const skipped = count('skipped');
+  const failed = count('failed');
+
+  if (skipped || failed) {
+    // Two different problems. One is the platform having no mail at all; the
+    // other is mail that is configured and refusing, which is worth knowing
+    // about well before somebody notices their staff never signed in.
+    warn('Welcome email',
+      [
+        skipped && `${skipped} login(s) were never emailed because no mail transport is configured`,
+        failed && `${failed} welcome email(s) were refused by the mail server`,
+      ].filter(Boolean).join('; ') + ', and none of those people have ever signed in',
+      skipped
+        ? 'Set SMTP_HOST or the SES variables in server/.env, then use "Send welcome" on the Users screen.'
+        : 'Fix the mail server, then use "Send welcome" on the Users screen to try those accounts again.');
+  } else {
+    ok('Welcome email', 'nobody is sitting on a login they were never told about');
   }
 }
 

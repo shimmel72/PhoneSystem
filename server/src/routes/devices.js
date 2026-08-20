@@ -8,6 +8,8 @@ import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { sipSecret } from '../lib/slug.js';
+import { normalizeMac } from '../lib/mac.js';
+import { impliedExtensionFor } from '../lib/device-lines.js';
 
 export const router = Router();
 
@@ -130,7 +132,11 @@ const deviceSchema = z.object({
   label: z.string().min(2, 'Give the device a name'),
   kind: z.enum(['desk_phone', 'softphone', 'mobile', 'ata', 'conference']).optional(),
   user_id: optionalId(),
-  extension_id: optionalId(),
+  // No extension_id. A device rings as whatever line the person holding it
+  // has, and asking for it separately made it possible -- easy, in fact -- to
+  // hand somebody a handset assigned to them that rang somebody else's line,
+  // or nobody's. Two fields that must agree, with nothing enforcing it, is a
+  // field too many; it is derived below instead.
   vendor: z.string().optional(),
   model: z.string().optional(),
   // Which provisioning template builds this handset's config file. Free text
@@ -151,7 +157,6 @@ router.post(
     const body = parse(deviceSchema, req.body);
 
     if (body.user_id) assertUserInTenant(body.user_id, tenant.id);
-    if (body.extension_id) assertExtensionInTenant(body.extension_id, tenant.id);
 
     const info = db
       .prepare(
@@ -163,7 +168,7 @@ router.post(
       .run(
         tenant.id,
         body.user_id ?? null,
-        body.extension_id ?? null,
+        impliedExtensionFor(body.user_id, tenant.id),
         body.label,
         body.kind ?? 'desk_phone',
         body.vendor ?? '',
@@ -196,16 +201,13 @@ router.patch(
     assertOwnsDevice(req, device);
     const body = parse(deviceSchema.partial(), req.body);
 
-    // Reassigning a device -- to a different person or a different line -- is
-    // administrative. As with extensions, only a *changed* value counts: the
-    // edit form echoes the whole record back.
-    const moving =
-      (body.user_id !== undefined && (body.user_id ?? null) !== (device.user_id ?? null)) ||
-      (body.extension_id !== undefined && (body.extension_id ?? null) !== (device.extension_id ?? null));
+    // Reassigning a device to a different person is administrative. As with
+    // extensions, only a *changed* value counts: the edit form echoes the
+    // whole record back.
+    const moving = body.user_id !== undefined && (body.user_id ?? null) !== (device.user_id ?? null);
     if (moving) {
       requireCustomerAdmin(req);
       if (body.user_id) assertUserInTenant(body.user_id, device.tenant_id);
-      if (body.extension_id) assertExtensionInTenant(body.extension_id, device.tenant_id);
     }
 
     // A plain user may rename their own handset and little else.
@@ -213,7 +215,7 @@ router.patch(
       req.user.role === 'customer_user'
         ? ['label']
         : ['label', 'kind', 'vendor', 'model', 'phone_model_id', 'mac_address', 'transport',
-           'codecs', 'max_contacts', 'status', 'user_id', 'extension_id'];
+           'codecs', 'max_contacts', 'status', 'user_id'];
 
     const sets = [];
     const params = [];
@@ -227,6 +229,13 @@ router.patch(
             ? assertModelUsable(body[key], device.tenant_id)
             : body[key],
       );
+    }
+    // Handing a phone to somebody else moves which line it rings, in the same
+    // write. Left to a later step it would be a window -- however short -- in
+    // which the handset is Dana's and still rings the person before her.
+    if (moving) {
+      sets.push('extension_id = ?');
+      params.push(impliedExtensionFor(body.user_id, device.tenant_id));
     }
     if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
     params.push(device.id);
@@ -305,12 +314,6 @@ function assertUserInTenant(userId, tenantId) {
   return user;
 }
 
-function assertExtensionInTenant(extensionId, tenantId) {
-  const ext = db.prepare('SELECT id, tenant_id FROM extensions WHERE id = ?').get(Number(extensionId));
-  if (!ext || ext.tenant_id !== tenantId) throw new HttpError(422, 'That extension is not on this account');
-  return ext;
-}
-
 /** Never returns the password -- that is what /credentials is for. */
 function publicDevice(id) {
   return db
@@ -334,7 +337,6 @@ function nextSipUsername(slug) {
   throw new HttpError(500, 'Could not allocate a SIP username');
 }
 
-const normalizeMac = (mac) => (mac ?? '').replace(/[^a-fA-F0-9]/g, '').toLowerCase();
 
 /**
  * A provisioning template this account is allowed to use.

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, apiPage, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { useTenantParam } from '../lib/tenant';
+import { useTenantScope } from '../lib/tenant';
 import { del, patch, post, useAction, usePaging } from '../lib/hooks';
 import { dateTime, phone } from '../lib/format';
 import { StatTile } from '../components/charts';
@@ -12,7 +12,7 @@ import {
 } from '../components/ui';
 
 type Resource = {
-  kind: 'fax_ata' | 'virtual' | 'mailbox' | 'web_fax';
+  kind: 'fax_ata' | 'paging' | 'virtual' | 'mailbox' | 'web_fax';
   id: number;
   ref: string;
   name: string;
@@ -39,6 +39,7 @@ type Listing = {
 const KIND_LABEL: Record<string, string> = {
   fax_ata: 'Fax adapter',
   web_fax: 'Web fax',
+  paging: 'Paging adapter',
   virtual: 'Virtual extension',
   mailbox: 'Shared mailbox',
 };
@@ -52,7 +53,12 @@ const KIND_LABEL: Record<string, string> = {
  */
 export function Resources() {
   const { canEdit } = useAuth();
-  const params = useTenantParam();
+  // `ready` rather than the params alone: an admin's account selection arrives
+  // a tick after the page mounts, so firing immediately asks an
+  // account-scoped endpoint which account with no answer, and gets a 400 on
+  // every load. The list recovers on the retry, so the only trace was two
+  // failed requests in the console.
+  const { params, ready } = useTenantScope();
   const [kind, setKind] = useState('');
   const [onlyGaps, setOnlyGaps] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -63,6 +69,7 @@ export function Resources() {
   const { data, isLoading } = useQuery({
     queryKey: key,
     queryFn: () => api<Listing>(`/resources${qs(query as any)}`),
+    enabled: ready,
   });
 
   const remove = useAction({
@@ -169,11 +176,11 @@ export function Resources() {
     <>
       <PageHeader
         title="Resources"
-        subtitle="Fax lines, virtual extensions and shared mailboxes — everything on the account that is not a person"
+        subtitle="Fax lines, paging adapters, virtual extensions and shared mailboxes — everything on the account that is not a person"
         actions={
           canEdit && (
             <Button variant="primary" onClick={() => setCreating(true)}>
-              Create in bulk
+              Create a resource
             </Button>
           )
         }
@@ -220,7 +227,7 @@ export function Resources() {
             hint={
               onlyGaps
                 ? 'No resource is missing a number or a delivery address.'
-                : 'Fax lines, virtual extensions and shared mailboxes appear here once created.'
+                : 'Fax lines, paging adapters, virtual extensions and shared mailboxes appear here once created.'
             }
           />
         ) : (
@@ -228,31 +235,49 @@ export function Resources() {
         )}
       </Card>
 
-      <FaxLog params={params} canEdit={canEdit} lines={rows.filter((r) => r.kind === 'web_fax' || r.kind === 'fax_ata')} />
+      <FaxLog
+        params={params}
+        ready={ready}
+        canEdit={canEdit}
+        lines={rows.filter((r) => r.kind === 'web_fax' || r.kind === 'fax_ata')}
+      />
 
-      {creating && <BulkModal onClose={() => setCreating(false)} invalidate={key} params={params} />}
+      {creating && <CreateModal onClose={() => setCreating(false)} invalidate={key} params={params} />}
       {editing && <FaxModal line={editing} onClose={() => setEditing(null)} invalidate={key} params={params} />}
     </>
   );
 }
 
 /**
- * Creating a block at once.
+ * Creating one resource, completely.
  *
- * The whole reason this screen exists: a practice moving in brings forty fax
- * numbers, not one, and doing that through a single-item form forty times is
- * how numbering collisions and half-finished rows get made.
+ * This was a bulk form, on the theory that a practice moving in brings forty
+ * fax numbers rather than one. What it actually produced was forty rows named
+ * "Fax 1".."Fax 40", none of which had a number pointed at it, hardware
+ * recorded against it or an address to deliver to — so the run created forty
+ * things that looked finished on this screen and none that worked.
+ *
+ * So: one at a time, with everything that makes it work asked for here. The
+ * number is what makes a resource reachable, which is why it is on this form
+ * rather than a second trip to the Phone numbers screen.
  */
-function BulkModal({ onClose, invalidate, params }: { onClose: () => void; invalidate: any[]; params: any }) {
+function CreateModal({ onClose, invalidate, params }: { onClose: () => void; invalidate: any[]; params: any }) {
   const [form, setForm] = useState({
-    kind: 'web_fax',
-    count: 5,
-    start_number: 8000,
-    prefix: '',
+    kind: 'fax_ata',
+    name: '',
+    number: '',
+    did_id: '',
     deliver_to: '',
     fax_mode: 't38',
     email: '',
+    vendor: '',
+    model: '',
+    mac_address: '',
   });
+  // Whether the extension number was typed. The suggestion fills the field
+  // while it is untouched and stops the moment somebody types, so it cannot
+  // overwrite what they are in the middle of entering.
+  const [numberTouched, setNumberTouched] = useState(false);
   const set = (p: Partial<typeof form>) => setForm((f) => ({ ...f, ...p }));
 
   const { data: options } = useQuery({
@@ -261,41 +286,58 @@ function BulkModal({ onClose, invalidate, params }: { onClose: () => void; inval
   });
   const kindInfo = options?.kinds?.find((k: any) => k.value === form.kind);
   const needsNumber = kindInfo ? kindInfo.needs_number : form.kind !== 'web_fax';
+  const hasHardware = kindInfo?.has_hardware ?? false;
 
-  // Asked while they type, so a range that will not fit is known before the
-  // run rather than at the end of it.
-  const { data: preview } = useQuery({
-    queryKey: ['resource-numbers', params, form.start_number, form.count, needsNumber],
-    queryFn: () =>
-      api<any>(`/resources/next-numbers${qs({ ...params, from: form.start_number, count: form.count })}`),
-    enabled: needsNumber && form.count > 0,
+  // Only numbers that are not already answering somewhere: offering one that
+  // is would put a 409 in front of somebody who had no way of knowing.
+  const { data: dids = [] } = useQuery({
+    queryKey: ['dids', params],
+    queryFn: () => api<any[]>(`/dids${qs(params)}`),
   });
+  const free = dids.filter((d: any) => d.status === 'active' && (!d.destination_id || d.destination_type === 'unrouted'));
+
+  const { data: suggestion } = useQuery({
+    queryKey: ['resource-next-number', params],
+    queryFn: () => api<any>(`/resources/next-number${qs(params)}`),
+    enabled: needsNumber,
+  });
+  const number = numberTouched ? form.number : (form.number || suggestion?.number || '');
 
   const create = useAction({
-    request: () => post(`/resources/bulk${qs(params)}`, { ...form, tenant_id: params.tenantId }),
-    invalidate: [invalidate, ['resources'], ['extensions'], ['voicemail-boxes'], ['devices']],
-    success: (d: any) => `Created ${d.count} ${KIND_LABEL[form.kind].toLowerCase()}${d.count === 1 ? '' : 's'}`,
+    request: () =>
+      post(`/resources${qs(params)}`, {
+        kind: form.kind,
+        name: form.name,
+        ...(needsNumber ? { number } : {}),
+        ...(form.did_id ? { did_id: Number(form.did_id) } : {}),
+        ...(form.kind === 'web_fax' ? { deliver_to: form.deliver_to } : {}),
+        ...(form.kind === 'fax_ata' ? { fax_mode: form.fax_mode } : {}),
+        ...(form.kind === 'mailbox' ? { email: form.email } : {}),
+        ...(hasHardware
+          ? { vendor: form.vendor, model: form.model, mac_address: form.mac_address }
+          : {}),
+        tenant_id: params.tenantId,
+      }),
+    invalidate: [invalidate, ['resources'], ['extensions'], ['voicemail-boxes'], ['devices'], ['dids']],
+    success: (d: any) => `${d.name} created`,
     onDone: onClose,
   });
-
-  const numbers: string[] = preview?.numbers ?? [];
-  const range = numbers.length ? `${numbers[0]}–${numbers[numbers.length - 1]}` : null;
 
   return (
     <Modal
       open
       onClose={onClose}
-      title="Create resources in bulk"
-      description="One block, one transaction — all of them or none"
+      title="Create a resource"
+      description="Something on the account that is not a person"
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button
             variant="primary"
-            disabled={create.isPending || (needsNumber && numbers.length < form.count)}
+            disabled={create.isPending || (needsNumber && !number)}
             onClick={() => create.mutate(undefined)}
           >
-            {create.isPending ? 'Creating...' : `Create ${form.count}`}
+            {create.isPending ? 'Creating...' : 'Create'}
           </Button>
         </>
       }
@@ -313,52 +355,92 @@ function BulkModal({ onClose, invalidate, params }: { onClose: () => void; inval
           </Select>
         </Field>
 
+        <Field label="Name" error={create.error?.details?.name}>
+          <Input
+            value={form.name}
+            onChange={(e) => set({ name: e.target.value })}
+            placeholder={KIND_LABEL[form.kind]}
+          />
+        </Field>
+
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="How many">
-            <Input
-              type="number"
-              min={1}
-              max={200}
-              value={form.count}
-              onChange={(e) => set({ count: Number(e.target.value) })}
-            />
-          </Field>
           {needsNumber && (
-            <Field label="Starting at extension" hint={range ? `Will use ${range}` : undefined}>
+            <Field
+              label="Extension number"
+              hint={
+                suggestion?.problem
+                  ? suggestion.problem
+                  : !numberTouched && suggestion?.number
+                    ? `${suggestion.number} is free — change it if you want another`
+                    : 'What people dial from inside to reach it'
+              }
+              error={create.error?.details?.number}
+            >
               <Input
                 type="number"
-                value={form.start_number}
-                onChange={(e) => set({ start_number: Number(e.target.value) })}
+                value={number}
+                onChange={(e) => {
+                  setNumberTouched(true);
+                  set({ number: e.target.value });
+                }}
               />
             </Field>
           )}
+
+          <Field
+            label="Phone number"
+            hint={
+              free.length
+                ? 'The outside number that reaches it. Optional.'
+                : 'No unrouted numbers on this account — assign one under Phone numbers first.'
+            }
+          >
+            <Select value={form.did_id} onChange={(e) => set({ did_id: e.target.value })} disabled={!free.length}>
+              <option value="">No outside number</option>
+              {free.map((d: any) => (
+                <option key={d.id} value={d.id}>
+                  {phone(d.e164)}
+                  {d.label ? ` — ${d.label}` : ''}
+                </option>
+              ))}
+            </Select>
+          </Field>
         </div>
 
-        {needsNumber && preview?.problem && (
-          <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
-            {preview.problem}
-          </p>
+        {hasHardware && (
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label="Make">
+              <Input
+                value={form.vendor}
+                onChange={(e) => set({ vendor: e.target.value })}
+                placeholder={form.kind === 'paging' ? 'Algo' : 'Grandstream'}
+              />
+            </Field>
+            <Field label="Model">
+              <Input
+                value={form.model}
+                onChange={(e) => set({ model: e.target.value })}
+                placeholder={form.kind === 'paging' ? '8301' : 'HT802'}
+              />
+            </Field>
+            {/* Any spelling is accepted and stored one way. A config file is
+                fetched by the exact string the box puts in the URL, so two
+                people typing one MAC two ways must not make two devices. */}
+            <Field label="MAC address" hint="Optional — needed for zero-touch provisioning" error={create.error?.details?.mac_address}>
+              <Input
+                value={form.mac_address}
+                onChange={(e) => set({ mac_address: e.target.value })}
+                placeholder="00:15:65:ab:12:cd"
+              />
+            </Field>
+          </div>
         )}
-        {needsNumber && numbers.length > 0 && numbers.length === form.count && (
-          <p className="text-xs text-slate-500 dark:text-neutral-400">
-            {/* Gaps are skipped rather than refused, so a range with a queue
-                sitting in the middle of it still works. */}
-            Taking {range} — numbers already in use are skipped.
-          </p>
-        )}
-
-        <Field label="Name them" hint="A number is added to each, so “Fax” becomes Fax 1, Fax 2…">
-          <Input
-            value={form.prefix}
-            onChange={(e) => set({ prefix: e.target.value })}
-            placeholder={KIND_LABEL[form.kind].split(' ')[0]}
-          />
-        </Field>
 
         {form.kind === 'web_fax' && (
           <Field
             label="Deliver received faxes to"
             hint="Required. Without it the switch answers, receives the whole fax, and has nowhere to put it."
+            error={create.error?.details?.deliver_to}
           >
             <Input
               type="email"
@@ -522,7 +604,9 @@ const STATUS_TONE: Record<string, any> = {
  * machine and come back. So this polls while anything is in flight, and stops
  * once nothing is.
  */
-function FaxLog({ params, canEdit, lines }: { params: any; canEdit: boolean; lines: Resource[] }) {
+function FaxLog({
+  params, ready, canEdit, lines,
+}: { params: any; ready: boolean; canEdit: boolean; lines: Resource[] }) {
   const [sending, setSending] = useState(false);
   const [direction, setDirection] = useState('');
 
@@ -537,6 +621,7 @@ function FaxLog({ params, canEdit, lines }: { params: any; canEdit: boolean; lin
     // Only while something is actually moving. Polling a log that cannot
     // change is a request every few seconds for no reason.
     refetchInterval: (q) => ((q.state.data as any)?.in_flight ? 5000 : false),
+    enabled: ready,
   });
 
   const messages = data?.messages ?? [];

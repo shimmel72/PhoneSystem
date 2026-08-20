@@ -70,6 +70,8 @@ export function Devices() {
 
   const mayTouch = (d: Device) => canEdit || d.is_mine;
 
+  const stranded = devices.filter((d) => d.user_id && !d.extension_id).length;
+
   // How many people hold more than one — the reason this page exists.
   const multiDevice = new Set(
     devices
@@ -114,8 +116,12 @@ export function Devices() {
       render: (d) =>
         d.extension_number ? (
           <span className="tnum text-sm">{d.extension_number}</span>
+        ) : d.user_id ? (
+          <span className="text-xs text-amber-600 dark:text-amber-400">
+            {d.user_name} has no extension
+          </span>
         ) : (
-          <span className="text-xs text-amber-600 dark:text-amber-400">no extension</span>
+          <span className="text-xs text-slate-400 dark:text-neutral-500">shared — takes no calls</span>
         ),
     },
     { key: 'sip', header: 'SIP user', render: (d) => <span className="tnum text-xs">{d.sip_username}</span> },
@@ -173,11 +179,15 @@ export function Devices() {
           value={String(devices.filter((d) => !d.user_id).length)}
           sub="Shared handsets nobody owns"
         />
+        {/* A shared handset with no line is a lobby phone, which is a real
+            configuration and not a fault. The one worth flagging is a phone
+            somebody was given whose owner has no extension: it registers, it
+            looks assigned, and it never rings. */}
         <StatTile
-          label="Not on a line"
-          value={String(devices.filter((d) => !d.extension_id).length)}
-          tone={devices.some((d) => !d.extension_id) ? 'warning' : undefined}
-          sub="Registered but takes no calls"
+          label="Assigned but silent"
+          value={String(stranded)}
+          tone={stranded ? 'warning' : undefined}
+          sub={stranded ? 'Held by someone with no extension' : 'Every assigned phone rings a line'}
         />
       </div>
 
@@ -211,7 +221,6 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
       label: '',
       kind: 'desk_phone',
       user_id: '',
-      extension_id: '',
       vendor: '',
       model: '',
       phone_model_id: '',
@@ -239,12 +248,20 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
     enabled: canEdit,
   });
 
+  // Shown rather than chosen, and worked out the same way the server does it:
+  // the lowest-numbered active line the person holds. Numeric compare, because
+  // extension numbers are text and '1002' sorts before '900'.
+  const ringsAs = form.user_id
+    ? extensions
+        .filter((e: any) => String(e.user_id) === String(form.user_id) && e.status === 'active')
+        .sort((a: any, b: any) => Number(a.number) - Number(b.number))[0]?.number ?? null
+    : null;
+
   const save = useAction({
     request: (body: any) => {
       const payload = {
         ...body,
         user_id: body.user_id === '' ? null : Number(body.user_id),
-        extension_id: body.extension_id === '' ? null : Number(body.extension_id),
         phone_model_id: body.phone_model_id === '' ? null : Number(body.phone_model_id),
       };
       return device ? patch(`/devices/${device.id}`, payload) : post(`/devices${qs(params)}`, payload);
@@ -302,7 +319,22 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
                 </Select>
               </Field>
 
-              <Field label="Assigned to" hint="Leave blank for a shared handset nobody owns">
+              {/* One field, not two. This used to sit beside a "Rings as"
+                  picker, and nothing made the pair agree -- so a handset could
+                  be Dana's here and ring somebody else's line in the building.
+                  The line now follows the person, both when the device is
+                  assigned and when their extensions change underneath it. */}
+              <Field
+                label="Assigned to"
+                className="sm:col-span-2"
+                hint={
+                  form.user_id
+                    ? ringsAs
+                      ? `Rings as extension ${ringsAs}`
+                      : 'They have no extension yet, so this rings nothing until they get one'
+                    : 'Leave blank for a shared handset nobody owns — it takes no calls'
+                }
+              >
                 <Select value={form.user_id ?? ''} onChange={(e) => set({ user_id: e.target.value })}>
                   <option value="">Nobody — shared device</option>
                   {users
@@ -312,16 +344,6 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
                         {u.name}
                       </option>
                     ))}
-                </Select>
-              </Field>
-              <Field label="Rings as" hint="All devices on one extension ring together">
-                <Select value={form.extension_id ?? ''} onChange={(e) => set({ extension_id: e.target.value })}>
-                  <option value="">No extension — takes no calls</option>
-                  {extensions.map((e: any) => (
-                    <option key={e.id} value={e.id}>
-                      {e.number} — {e.display_name}
-                    </option>
-                  ))}
                 </Select>
               </Field>
 

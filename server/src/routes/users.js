@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
+import { sendWelcome } from '../services/user-welcome.js';
 import { assertPlanUsable } from '../lib/plans.js';
 import { can } from '../middleware/auth.js';
 import { ensureEndpointUser } from '../lib/endpoint-users.js';
@@ -29,6 +30,7 @@ router.get(
     let sql = `SELECT u.id, u.email, u.name, u.role, u.status, u.reseller_id, u.tenant_id, u.can_price,
              u.account_kind,
                       u.last_login_at, u.created_at, t.name AS tenant_name, r.name AS reseller_name,
+                      u.welcome_status, u.welcome_error, u.welcome_at,
                       u.plan_id, p.name AS plan_name, p.monthly_price_cents, p.max_extensions
                  FROM users u
                  LEFT JOIN tenants t   ON t.id = u.tenant_id
@@ -184,20 +186,77 @@ router.post(
       ensureEndpointUser(info.lastInsertRowid, tenant_id);
     }
 
+    // Told they have one. Awaited rather than left running, so the response
+    // carries what actually happened: an administrator who creates a login and
+    // is shown "created" has no way of knowing the mail server refused it, and
+    // the person it was for is the last to find out.
+    //
+    // It cannot fail the creation -- the account is the point and the email is
+    // a courtesy -- so sendWelcome swallows its own errors and records them.
+    const welcome = await sendWelcome(info.lastInsertRowid, {
+      tenant: tenant_id ? db.prepare('SELECT id, name FROM tenants WHERE id = ?').get(tenant_id) : null,
+      invitedBy: req.user.name || req.user.email,
+    });
+
     audit(req, {
       action: 'user.created',
       entity: 'user',
       entityId: info.lastInsertRowid,
       tenantId: tenant_id,
-      detail: { email: body.email, role: body.role },
+      detail: { email: body.email, role: body.role, welcome: welcome.status },
     });
     res.status(201).json({
-      data: db
-        .prepare(
-          'SELECT id,email,name,role,status,reseller_id,tenant_id,plan_id,can_price,account_kind FROM users WHERE id=?',
-        )
-        .get(info.lastInsertRowid),
+      data: {
+        ...db
+          .prepare(
+            'SELECT id,email,name,role,status,reseller_id,tenant_id,plan_id,can_price,account_kind FROM users WHERE id=?',
+          )
+          .get(info.lastInsertRowid),
+        welcome,
+      },
     });
+  }),
+);
+
+/**
+ * Sends the welcome email again.
+ *
+ * The case this exists for is a mail server that was down, absent or
+ * misconfigured when a batch of logins was created: the accounts are all
+ * there, all marked as never emailed, and after the fix somebody needs a way
+ * to actually tell those people without deleting and recreating them.
+ *
+ * Reports what happened rather than that the request succeeded. A resend
+ * against a server still refusing returns 200 with a failure recorded on the
+ * row, and calling that success is the lie this is here to prevent.
+ */
+router.post(
+  '/:id/welcome',
+  wrap(async (req, res) => {
+    // customer_admin rather than isCustomer, which a plain user also satisfies.
+    // assertManageable lets anybody through for their own row -- correct for
+    // editing your own name, wrong here, where it would let any account make
+    // the server send mail on request.
+    if (!can(req.user, 'manage_staff') && req.user.role !== 'customer_admin') {
+      throw new HttpError(403, 'Only an administrator can send a welcome email');
+    }
+    // The same check the edit route makes, so a reseller cannot email
+    // somebody on an account that is not theirs.
+    const target = assertManageable(req, req.params.id);
+    const welcome = await sendWelcome(target.id, {
+      tenant: target.tenant_id
+        ? db.prepare('SELECT id, name FROM tenants WHERE id = ?').get(target.tenant_id)
+        : null,
+      invitedBy: req.user.name || req.user.email,
+    });
+    audit(req, {
+      action: 'user.welcome_sent',
+      entity: 'user',
+      entityId: target.id,
+      tenantId: target.tenant_id,
+      detail: { to: target.email, result: welcome.status, error: welcome.error },
+    });
+    res.json({ data: { ...welcome, email: target.email } });
   }),
 );
 

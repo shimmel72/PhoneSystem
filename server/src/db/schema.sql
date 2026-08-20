@@ -257,6 +257,10 @@ CREATE TABLE IF NOT EXISTS extensions (
   -- provisioned yet. Both have no device; only one of them is a gap. Without
   -- this the readiness screens cannot tell them apart, and every empty line
   -- looks like an unfinished setup.
+  --   user    -- somebody's line, rung by the handsets they hold
+  --   virtual -- a number with no handset, on purpose: forwards or takes messages
+  --   fax     -- a fax machine on an adapter; carries fax, never speech
+  --   paging  -- overhead speakers on an adapter; answers rather than rings
   kind               TEXT    NOT NULL DEFAULT 'user',
   email              TEXT    NOT NULL DEFAULT '',
   -- SIP credentials are not here: they belong to the devices that register
@@ -305,7 +309,7 @@ CREATE TABLE IF NOT EXISTS devices (
   user_id        INTEGER REFERENCES users(id) ON DELETE SET NULL,
   extension_id   INTEGER REFERENCES extensions(id) ON DELETE SET NULL,
   label          TEXT    NOT NULL DEFAULT '',      -- "Dana's desk phone"
-  kind           TEXT    NOT NULL DEFAULT 'desk_phone', -- desk_phone|softphone|mobile|ata|fax_ata|conference
+  kind           TEXT    NOT NULL DEFAULT 'desk_phone', -- desk_phone|softphone|mobile|ata|fax_ata|paging|conference
   -- How fax travels on this device, for an ATA with a fax machine on it.
   -- Empty for anything that carries speech.
   --
