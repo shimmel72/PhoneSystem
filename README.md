@@ -1081,11 +1081,18 @@ column leaves nothing on the row to say which part is which.
 Both are platform cost, reported for margin. Neither reaches a customer's
 invoice: a plan is all-inclusive, with no allowance and no cap.
 
-Accounts that predate this carry no state at all. `npm run billing-states`
-resolves every one of them the same way account creation does, prints what it
-worked out and from where, and lists anything it could not resolve rather than
-guessing — `-- --set acme=TX` names one, `-- --state OH` fills in the rest,
-`-- --rerate` recosts calls already made, `-- --dry-run` changes nothing.
+Accounts that predate this carry no state at all.
+`sudo node scripts/billing-states.mjs` resolves every one of them the same way
+account creation does, prints what it worked out and from where, and lists
+anything it could not resolve rather than guessing — `--set acme=TX` names one,
+`--state OH` fills in the rest, `--rerate` recosts calls already made,
+`--dry-run` changes nothing.
+
+`npm run billing-states` is the same script and works on a checkout you own,
+but not on a deployment: npm runs it as you, and `server/.env` is not readable
+by you because it holds credentials, so `DB_PATH` never loads. Call `node` by
+path under `sudo` — `sudo npm run` does not help, because sudo replaces `PATH`
+and the flags after `--` do not survive the wrapper.
 
 Decks from before this was collapsed are retired rather than deleted — the
 rates in them are somebody's work — and the rates page lists them as pricing

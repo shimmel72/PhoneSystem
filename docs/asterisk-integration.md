@@ -412,6 +412,7 @@ catalogue.
 - [ ] A billing state on every account — it decides the tax added to the
       wholesale rate. An account with none is costed at bare wholesale, which
       is understated and looks exactly like a correct number.
-      `npm run billing-states` sets them all in one pass
+      `sudo node scripts/billing-states.mjs` sets them all in one pass
+      (as root, or the flags and `DB_PATH` never reach it)
 - [ ] `npm run doctor` green on the target host — in particular that
       `better-sqlite3` loads on the Node the service actually runs under

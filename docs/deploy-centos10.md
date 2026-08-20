@@ -1006,8 +1006,10 @@ call out at all.
       costs every account, and an empty one records every call at $0.00
 - [ ] Set the billing state on each account — it is the tax added on top of
       wholesale, resolved when the trunk is created. Accounts that predate
-      this have none, and `npm run billing-states` fills them in from the
-      addresses already on file (`-- --dry-run` first if you want to look)
+      this have none, and `sudo node scripts/billing-states.mjs` fills them
+      in from the addresses already on file (`--dry-run` first if you want to
+      look). Run it as root: `server/.env` is not world-readable, so as
+      yourself the script cannot find the database and refuses
 - [ ] Back up `/opt/phonesystem/data` — the SQLite file, and the recording,
       voicemail and fax trees if they live there
 - [ ] Set `E911_PROVIDER` / `CNAM_PROVIDER` / `PORTING_PROVIDER` to `telnyx`

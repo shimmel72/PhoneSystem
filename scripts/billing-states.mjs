@@ -11,11 +11,18 @@
  * the platform costed one way and half the other, with nothing saying which
  * accounts are which.
  *
- *   npm run billing-states                  set every account it can resolve
- *   npm run billing-states -- --dry-run     ...show what it would do instead
- *   npm run billing-states -- --state OH    ...and put the rest in Ohio
- *   npm run billing-states -- --set acme=TX --set globex=MA
- *   npm run billing-states -- --rerate      ...and recost calls already made
+ *   sudo node scripts/billing-states.mjs              set every account it can
+ *   sudo node scripts/billing-states.mjs --dry-run    ...show what it would do
+ *   sudo node scripts/billing-states.mjs --state OH   ...and put the rest in Ohio
+ *   sudo node scripts/billing-states.mjs --set acme=TX --set globex=MA
+ *   sudo node scripts/billing-states.mjs --rerate     ...and recost calls made
+ *
+ * `npm run billing-states` is the same thing on a checkout you own, and cannot
+ * work on a deployment: npm runs it as you, and server/.env is not readable by
+ * you because it holds credentials. sudo is not decoration here -- it is how
+ * the script gets to find out where the database is. Called by path rather
+ * than through npm because sudo replaces PATH, and `npm run x -- --flag` does
+ * not carry the flag through it.
  *
  * The state is worked out the same way account creation works it out, so this
  * cannot disagree with what a new account gets: the billing state if one is
@@ -38,6 +45,16 @@ import { requireDatabase, requireMigrated } from './lib/require-db.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const serverDir = path.join(here, '..', 'server');
+
+/**
+ * This script, spelled the way the reader just spelled it.
+ *
+ * Suggesting `npm run billing-states -- --state OH` to somebody who got here
+ * as `sudo node /opt/.../billing-states.mjs` is suggesting a command that will
+ * fail for them, for the permissions reason they already worked around once.
+ */
+const asInvoked = (...flags) =>
+  [process.getuid?.() === 0 ? 'sudo node' : 'node', process.argv[1], ...flags].join(' ');
 
 // The same .env the server reads, so this cannot point at a different database
 // than the one actually serving the portal.
@@ -173,8 +190,8 @@ if (unresolved.length) {
     console.log(`    ${t.slug.padEnd(20)} ${t.name}${t.address ? `  --  ${t.address}` : '  --  no address on file'}`);
   }
   console.log('\n  Name them, or put them all in one state:\n');
-  console.log(`    npm run billing-states -- --set ${unresolved[0].slug}=OH`);
-  console.log('    npm run billing-states -- --state OH\n');
+  console.log(`    ${asInvoked(`--set ${unresolved[0].slug}=OH`)}`);
+  console.log(`    ${asInvoked('--state OH')}\n`);
 }
 
 if (rerate) {
@@ -185,5 +202,5 @@ if (rerate) {
   console.log(`\n  Recosted ${calls} call(s) at the rates now on the accounts.\n`);
 } else if (done.length) {
   console.log('\n  Calls already costed keep the price they were costed at. To recost them:\n');
-  console.log('    npm run billing-states -- --rerate\n');
+  console.log(`    ${asInvoked('--rerate')}\n`);
 }
