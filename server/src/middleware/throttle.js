@@ -89,6 +89,46 @@ export function securityHeaders(req, res, next) {
   // Nothing here uses any of them.
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
 
+  // What the page is allowed to load and run.
+  //
+  // React escapes text, nothing here uses dangerouslySetInnerHTML and no HTML
+  // is rendered server-side with user data in it -- so this is not the control
+  // standing between the portal and stored script. It is the one that decides
+  // how bad it is if any of that ever stops being true, and it costs nothing
+  // to state now while the answer is simple.
+  //
+  //   script-src includes blob: because the greeting recorder builds its
+  //   AudioWorklet from a Blob URL -- worklet modules are governed by
+  //   script-src, so without it recording a greeting fails with a CSP error
+  //   rather than a microphone error, which is a confusing way to lose a
+  //   feature. It does not admit anything a stranger controls: a blob: URL is
+  //   minted by this page's own script.
+  //
+  //   style-src needs 'unsafe-inline' for React's style attributes. Inline
+  //   *attributes*, not inline <style> blocks, and they cannot carry script.
+  //
+  //   object-src 'none' and base-uri 'self' are the two that actually stop
+  //   things: no plugins, and no <base> tag rewriting where every relative
+  //   URL on the page points.
+  res.setHeader(
+    'Content-Security-Policy',
+    [
+      "default-src 'self'",
+      "script-src 'self' blob:",
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data: blob:",
+      "media-src 'self' blob:",
+      "font-src 'self' data:",
+      "connect-src 'self'",
+      "object-src 'none'",
+      "base-uri 'self'",
+      "form-action 'self'",
+      // The same statement as X-Frame-Options, for browsers that read this one
+      // instead. Both are sent because neither covers every browser in use.
+      "frame-ancestors 'none'",
+    ].join('; '),
+  );
+
   // Only over HTTPS: sending HSTS on a plain-HTTP dev server would pin a
   // developer's browser to a scheme their laptop is not serving.
   if (req.secure || req.get('x-forwarded-proto') === 'https') {

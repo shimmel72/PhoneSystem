@@ -4066,6 +4066,147 @@ describe('sessions end when they should', () => {
 
 });
 
+/**
+ * Injection, tried rather than reasoned about.
+ *
+ * Every statement in the app is prepared and every *value* is bound. The
+ * places that build SQL by interpolation put table and column names in it, and
+ * those come from fixed maps or from allowlists -- never from a request. The
+ * load-bearing part is that zod strips unknown keys, so the routes that build
+ * `SET a = ?, b = ?` from Object.entries(body) can only ever see keys the
+ * schema declared.
+ *
+ * That is an argument, and arguments rot. These fire the payloads at the real
+ * API and check the database is still standing and still telling the truth.
+ */
+describe('injection', () => {
+  const SQL_PAYLOADS = [
+    "'; DROP TABLE extensions; --",
+    "' OR '1'='1",
+    "1'); DELETE FROM users WHERE ('1'='1",
+    "\\'; UPDATE tenants SET max_channels = 9999; --",
+    "' UNION SELECT password_hash FROM users --",
+  ];
+
+  test('a payload in a text field is stored as text, and nothing else happens', async () => {
+    const before = (await api('/extensions', { token: tokens.acme })).body.data.length;
+
+    for (const payload of SQL_PAYLOADS) {
+      const made = await api('/extensions', {
+        token: tokens.acme,
+        method: 'POST',
+        body: { number: String(7100 + SQL_PAYLOADS.indexOf(payload)), display_name: payload },
+      });
+      assert.equal(made.status, 201, `${payload} was not stored: ${JSON.stringify(made.body)}`);
+      // Round-tripped exactly. An escaped-then-unescaped value would come back
+      // mangled, which is its own class of bug.
+      assert.equal(made.body.data.display_name, payload);
+    }
+
+    // The table is intact and grew by exactly what we added.
+    const after = (await api('/extensions', { token: tokens.acme })).body.data;
+    assert.equal(after.length, before + SQL_PAYLOADS.length, 'the extensions table did not survive intact');
+    // And nothing ran the UPDATE hidden in one of the payloads.
+    const acme = (await api('/tenants', { token: tokens.super })).body.data.find(
+      (t) => t.name === 'Acme Manufacturing',
+    );
+    assert.notEqual(acme.max_channels, 9999);
+  });
+
+  test('a payload in a query parameter changes nothing', async () => {
+    for (const payload of SQL_PAYLOADS) {
+      for (const path of ['/extensions?search=', '/cdrs?search=', '/users?search=']) {
+        const res = await api(`${path}${encodeURIComponent(payload)}`, { token: tokens.acme });
+        // 200 with rows, or a validation refusal. Never a 500, which is what a
+        // statement that reached the database malformed looks like.
+        assert.notEqual(res.status, 500, `${path}${payload} produced a server error`);
+      }
+    }
+    // Still able to read our own data afterwards.
+    assert.equal((await api('/extensions', { token: tokens.acme })).status, 200);
+  });
+
+  test('a payload in an id is refused rather than interpolated', async () => {
+    for (const payload of SQL_PAYLOADS) {
+      const res = await api(`/extensions/${encodeURIComponent(payload)}`, {
+        token: tokens.acme,
+        method: 'PATCH',
+        body: { display_name: 'x' },
+      });
+      assert.notEqual(res.status, 200, 'an id that is not a number was accepted');
+      assert.notEqual(res.status, 500);
+    }
+  });
+
+  test('a key the schema does not declare cannot reach the SQL', async () => {
+    // The property everything above rests on. If a schema ever gains
+    // .passthrough(), `SET ${key} = ?` becomes attacker-controlled and this is
+    // the test that notices.
+    const ext = (await api('/extensions', { token: tokens.acme })).body.data[0];
+    const res = await api(`/extensions/${ext.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { display_name: 'Legitimate', 'number = 9999, display_name': 'injected' },
+    });
+    assert.notEqual(res.status, 500, 'an undeclared key reached the statement');
+
+    const after = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => e.id === ext.id);
+    assert.equal(after.number, ext.number, 'an undeclared key changed a column it should not reach');
+  });
+
+  test('script in a stored field comes back as data, not as markup', async () => {
+    // The portal is a React SPA: text goes through JSX and is escaped on the
+    // way in. What must not happen is the *API* helpfully pre-rendering it, or
+    // a field being reflected into a header.
+    const payload = '<script>alert(document.cookie)</script>';
+    const made = await api('/routing/ring-groups', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { name: payload, number: '7222' },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+
+    const res = await fetch(`${BASE}/routing/ring-groups`, {
+      headers: { authorization: `Bearer ${tokens.acme}` },
+    });
+    const text = await res.text();
+    // JSON, and the payload appears escaped as JSON rather than as live markup.
+    assert.match(res.headers.get('content-type') ?? '', /application\/json/);
+    assert.ok(text.includes('\\u003cscript') || text.includes('<script>'), 'the value should round-trip');
+    // The critical part: the response is not HTML, so a browser navigating to
+    // it cannot execute what is inside.
+    assert.doesNotMatch(res.headers.get('content-type') ?? '', /text\/html/);
+  });
+
+  test('every response carries the headers that decide what a browser will run', async () => {
+    const res = await fetch(`${BASE}/health`);
+    const csp = res.headers.get('content-security-policy') ?? '';
+    assert.match(csp, /default-src 'self'/);
+    assert.match(csp, /object-src 'none'/);
+    assert.match(csp, /frame-ancestors 'none'/);
+    // The recorder builds its AudioWorklet from a Blob URL, and worklet
+    // modules are governed by script-src -- without blob:, recording a
+    // greeting fails as a CSP error rather than a microphone error.
+    assert.match(csp, /script-src [^;]*blob:/);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(res.headers.get('x-frame-options'), 'DENY');
+    assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+  });
+
+  test('a downloadable filename cannot break out of its header', async () => {
+    // Every filename put in a Content-Disposition is generated or stripped to
+    // a safe set at its own call site. A quote or a newline in one would let a
+    // stored value inject a header.
+    const { attachmentName } = await import('../src/services/voicemail-delivery.js');
+    const nasty = attachmentName({
+      caller_id_num: '"; evil="1',
+      received_at: '2026-08-19T10:00:00.000Z',
+      path: '/x/msg0000.wav',
+    });
+    assert.doesNotMatch(nasty, /["\r\n;]/, `a filename escaped its header: ${nasty}`);
+  });
+});
+
 describe('privilege escalation', () => {
   // Found in the account's own user list rather than through /auth/me, which
   // lives under the throttled /api/auth prefix -- a 429 there would come back
