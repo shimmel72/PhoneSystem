@@ -155,7 +155,15 @@ app.get('/api/health', (_req, res) =>
 // Sign-in is the one authenticated route a stranger can reach, and the only
 // one where guessing is the whole attack. Counted per address rather than per
 // account, so one address cannot work through a list of accounts either.
-app.use('/api/auth', throttle({ name: 'auth', limit: 20, windowMs: 60_000 }), authRoutes);
+// Per address, and configurable because one address is not one person: a
+// whole office behind a single NAT address shares this budget, and so does a
+// test suite. The per-account limiter inside the login routes is the one that
+// stops guessing at a known account, and it is not affected by this.
+app.use(
+  '/api/auth',
+  throttle({ name: 'auth', limit: Number(process.env.AUTH_RATE_LIMIT || 20), windowMs: 60_000 }),
+  authRoutes,
+);
 
 // Recording audio, before the session check. An <audio> element cannot send
 // an Authorization header, so this one path is authorised by a short-lived,

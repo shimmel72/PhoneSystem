@@ -73,6 +73,34 @@ export function authenticate(req, _res, next) {
   if (!user) return next(new HttpError(401, 'Account no longer exists'));
   if (user.status !== 'active') return next(new HttpError(403, 'Account is disabled'));
 
+  // A session older than the account's last password change is over.
+  //
+  // The account is re-read above so a disabled account or a changed role takes
+  // effect at once, and a changed password should be no different -- it was
+  // the one thing that did not. Somebody who changes their password because
+  // they were phished expects that to end the other session, and it did not:
+  // the stolen token stayed good for the rest of its twelve hours.
+  //
+  // Compared in whole seconds, because `iat` only has whole seconds. A token
+  // issued *in* the second the password changed is kept and one issued before
+  // it is not -- which is the grain the evidence actually has, and it is the
+  // right way round: the change-password route mints a replacement immediately
+  // after the update, and a stricter comparison would sometimes kill the token
+  // it had just handed back.
+  //
+  // The stamp is SQLite's `datetime('now')` -- UTC, with a space rather than a
+  // T -- so the Z is what makes Date.parse read it as UTC instead of as local
+  // time. Without it a server west of Greenwich would treat every change as
+  // hours in the future and sign nobody out; east of it, everybody.
+  const changedAt = user.password_changed_at ? Date.parse(user.password_changed_at + 'Z') : NaN;
+  if (
+    Number.isFinite(changedAt) &&
+    Number.isFinite(claims.iat) &&
+    claims.iat < Math.floor(changedAt / 1000)
+  ) {
+    return next(new HttpError(401, 'Your password was changed -- please sign in again'));
+  }
+
   req.user = user;
   req.tokenAudience = claims.aud_kind ?? 'portal';
   next();

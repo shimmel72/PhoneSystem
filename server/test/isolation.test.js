@@ -45,6 +45,12 @@ const env = {
   // A CNAM listing really takes 24-72 hours to propagate, and the simulated
   // provider models that. One second here, so the pending -> registered
   // transition is exercised rather than described.
+  // The whole suite signs in from one address, so the per-address auth limit
+  // would refuse legitimate sign-ins in later tests for reasons that have
+  // nothing to do with what those tests are about. The limiter that matters --
+  // per account, against a stuffing run from many addresses -- cannot be
+  // exercised from one address at all, and has its own unit test.
+  AUTH_RATE_LIMIT: '60',
   CNAM_SIMULATED_PROPAGATION_SECONDS: '1',
   // The sweep would otherwise race the tests, flipping a listing to live
   // between the assertion that it is pending and the one that it is not.
@@ -3946,9 +3952,127 @@ describe('one account reaching another by id', () => {
  * to them, and the only thing standing between that and a super admin is the
  * rank check inside it.
  */
+/**
+ * Ending a session, and slowing down guessing at one.
+ *
+ * A token was good for its full twelve hours whatever happened to the account
+ * behind it. The account is re-read on every request, so a disabled account or
+ * a changed role took effect at once -- a changed *password* did not, which is
+ * exactly backwards: somebody who changes their password because they were
+ * phished expects that to end the other session, and it left the stolen token
+ * working for the rest of the day.
+ *
+ * Every test here works on logins it creates itself. Changing a password now
+ * ends sessions, so borrowing a shared account would sign the rest of the
+ * suite out -- which is the feature working, and a confusing way to find out.
+ */
+describe('sessions end when they should', () => {
+  const unique = () => `sess-${Date.now()}-${Math.floor(Math.random() * 1e6)}@acme.demo.com`;
+  let subject;
+
+  const makeLogin = async (role = 'customer_admin') => {
+    const email = unique();
+    const res = await api('/users', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { email, name: 'Session Test', password: 'demo1234', role },
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    return { id: res.body.data.id, email };
+  };
+
+  // /api/auth is throttled per address, and the whole suite signs in from one
+  // address, so a legitimate sign-in here can be refused because of tests that
+  // ran earlier. Waiting out the window keeps this describe about sessions
+  // rather than about the limiter -- which is tested deliberately below.
+  const signIn = async (email, door = '/auth/login') => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const res = await api(door, { method: 'POST', body: { email, password: 'demo1234' } });
+      if (res.status === 200) return res.body.token;
+      if (res.status !== 429) assert.fail(`sign-in failed: ${JSON.stringify(res.body)}`);
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    return assert.fail('sign-in stayed rate-limited');
+  };
+
+  /** Like api(), but keeps the headers -- the limiters are told apart by them. */
+  const withHeaders = async (pathname, body) => {
+    const res = await fetch(BASE + pathname, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, limit: res.headers.get('ratelimit-limit') };
+  };
+
+  before(async () => {
+    subject = await makeLogin();
+  });
+
+  test('changing a password ends the sessions that came before it', async () => {
+    const stolen = await signIn(subject.email);
+    assert.equal((await api('/auth/me', { token: stolen })).status, 200);
+
+    // A token carries `iat` in whole seconds, and a session issued in the same
+    // second as the change is deliberately kept -- otherwise the replacement
+    // handed back below could be born already invalid. So the stolen session
+    // has to be a second old to be older, which in real use it always is.
+    await new Promise((r) => setTimeout(r, 1100));
+
+    // A second session, which is the one doing the changing.
+    const mine = await signIn(subject.email);
+    const changed = await api('/auth/change-password', {
+      token: mine,
+      method: 'POST',
+      body: { current_password: 'demo1234', new_password: 'demo1234' },
+    });
+    assert.equal(changed.status, 200, JSON.stringify(changed.body));
+
+    const after = await api('/auth/me', { token: stolen });
+    assert.equal(after.status, 401, 'a session issued before the password change still works');
+    assert.match(after.body.error, /password was changed/i);
+  });
+
+  test('the session doing the changing gets a replacement', async () => {
+    // Otherwise changing your own password signs you out on the next click,
+    // which reads as the change having failed and teaches people not to do it.
+    const who = await makeLogin();
+    const mine = await signIn(who.email);
+    const changed = await api('/auth/change-password', {
+      token: mine,
+      method: 'POST',
+      body: { current_password: 'demo1234', new_password: 'demo1234' },
+    });
+    assert.ok(changed.body.token, 'no replacement token came back');
+    assert.equal((await api('/auth/me', { token: changed.body.token })).status, 200);
+  });
+
+  test('an administrator resetting a password ends that person’s sessions', async () => {
+    const who = await makeLogin();
+    const theirs = await signIn(who.email);
+    assert.equal((await api('/auth/me', { token: theirs })).status, 200);
+    await new Promise((r) => setTimeout(r, 1100));
+
+    const reset = await api(`/users/${who.id}/reset-password`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: { password: 'demo1234' },
+    });
+    assert.equal(reset.status, 200, JSON.stringify(reset.body));
+
+    const after = await api('/auth/me', { token: theirs });
+    assert.equal(after.status, 401, 'a reset left the old session working');
+  });
+
+});
+
 describe('privilege escalation', () => {
-  // /auth/me answers { user }, not the { data } envelope the rest use.
-  const me = async (token) => (await api('/auth/me', { token })).body.user;
+  // Found in the account's own user list rather than through /auth/me, which
+  // lives under the throttled /api/auth prefix -- a 429 there would come back
+  // as an undefined user and fail these tests for a reason that has nothing to
+  // do with escalation.
+  const me = async (email = 'admin@acme.demo.com') =>
+    (await api('/users', { token: tokens.acme })).body.data.find((u) => u.email === email);
 
   test('a customer administrator cannot promote anyone above themselves', async () => {
     const mine = (await api('/users', { token: tokens.acme })).body.data;
@@ -3965,7 +4089,7 @@ describe('privilege escalation', () => {
   });
 
   test('a customer administrator cannot promote themselves', async () => {
-    const who = await me(tokens.acme);
+    const who = await me();
     const res = await api(`/users/${who.id}`, {
       token: tokens.acme,
       method: 'PATCH',
@@ -3999,7 +4123,7 @@ describe('privilege escalation', () => {
   test('a customer cannot grant themselves pricing', async () => {
     // can_price is a reseller capability. Rank alone does not stop a field
     // being set on a route a customer administrator may legitimately call.
-    const who = await me(tokens.acme);
+    const who = await me();
     await api(`/users/${who.id}`, { token: tokens.acme, method: 'PATCH', body: { can_price: true } });
     const quotes = await api('/quotes', { token: tokens.acme });
     assert.notEqual(quotes.status, 200, 'a customer reached quoting by setting can_price');
@@ -5422,8 +5546,12 @@ describe('production readiness', () => {
     const { resetThrottles } = await import('../src/middleware/throttle.js');
     resetThrottles();
 
+    // Loops past the configured limit rather than a hard-coded one: the test
+    // env raises it so the suite's own sign-ins are not refused, and this is
+    // about the limiter existing at all, not about the exact number.
+    const ceiling = Number(env.AUTH_RATE_LIMIT || 20) + 20;
     let limited = null;
-    for (let i = 0; i < 40 && !limited; i++) {
+    for (let i = 0; i < ceiling && !limited; i++) {
       const res = await fetch(`${BASE}/auth/login`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },

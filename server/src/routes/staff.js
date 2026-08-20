@@ -179,7 +179,11 @@ router.post(
     if (req.user.role === 'reseller_tech') throw new HttpError(403, 'A technician cannot reset logins');
     const target = loadStaff(req);
     const { password } = parse(z.object({ password: z.string().min(8) }), req.body);
-    db.prepare('UPDATE staff SET password_hash = ? WHERE id = ?').run(
+    db.prepare(
+      // Same reason as on a customer login: a reset ends the sessions that
+      // were open under the old password.
+      `UPDATE staff SET password_hash = ?, password_changed_at = datetime('now') WHERE id = ?`,
+    ).run(
       bcrypt.hashSync(password, 10),
       target.id,
     );

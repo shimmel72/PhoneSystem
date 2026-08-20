@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api, getToken, qs } from '../lib/api';
+import { api, getToken, setToken, qs } from '../lib/api';
 import { useAuth, ROLE_LABEL } from '../lib/auth';
 import { useTenant, useTenantParam } from '../lib/tenant';
 import { patch, post, put, useAction } from '../lib/hooks';
@@ -373,7 +373,14 @@ function PasswordCard() {
   const change = useAction({
     request: () => post('/auth/change-password', form),
     success: 'Password changed',
-    onDone: () => setForm({ current_password: '', new_password: '' }),
+    onDone: (data: any) => {
+      // Changing a password ends every session issued before it, including
+      // this one. The server hands back a replacement in the same response;
+      // without keeping it the next click is a 401 and the change looks like
+      // it failed.
+      if (data?.token) setToken(data.token);
+      setForm({ current_password: '', new_password: '' });
+    },
   });
 
   return (

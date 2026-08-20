@@ -294,7 +294,12 @@ router.post(
   wrap(async (req, res) => {
     const target = assertManageable(req, req.params.id);
     const { password } = parse(z.object({ password: z.string().min(8) }), req.body);
-    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
+    db.prepare(
+      // Stamped so every session the person already had stops working --
+      // an administrator resetting somebody's password is usually doing it
+      // because that password is no longer theirs alone.
+      `UPDATE users SET password_hash = ?, password_changed_at = datetime('now') WHERE id = ?`,
+    ).run(
       bcrypt.hashSync(password, 10),
       target.id,
     );

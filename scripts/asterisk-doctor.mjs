@@ -1185,6 +1185,39 @@ function isKnownWebProxy(address) {
         : 'Set the credential on the trunk under SIP trunks, then: sudo systemctl start phonesystem-sync');
   }
 
+  // Whether the audio is encrypted, or only the signalling.
+  //
+  // TLS on 5061 protects the credential and the call metadata and leaves the
+  // conversation itself as plain RTP beside it. That is the half people assume
+  // is covered when they are told the phones use TLS, and nothing configured it
+  // at all until recently -- so an estate provisioned before that is on TLS
+  // with its audio in the clear until the config is regenerated.
+  {
+    const tls = db
+      .prepare(`SELECT count(*) AS n FROM devices WHERE status='active' AND transport LIKE '%tls%'`)
+      .get().n;
+    const plain = db
+      .prepare(`SELECT count(*) AS n FROM devices WHERE status='active' AND transport NOT LIKE '%tls%'`)
+      .get().n;
+    const required = String(process.env.SRTP_REQUIRED || '').toLowerCase() === 'true';
+
+    if (tls && plain) {
+      warn('Media encryption',
+        `${tls} device(s) on TLS carry encrypted audio; ${plain} on UDP do not`,
+        'Move the rest to TLS -- see docs/deploy-centos10.md 7.9 -- or accept that their audio is ' +
+          'readable by anything on the path.');
+    } else if (tls && !required) {
+      ok('Media encryption', `all ${tls} device(s) on TLS, SRTP offered (set SRTP_REQUIRED=true to insist)`);
+    } else if (tls) {
+      ok('Media encryption', `all ${tls} device(s) on TLS with SRTP required`);
+    } else if (plain) {
+      warn('Media encryption',
+        `all ${plain} device(s) are on an unencrypted transport, so both the signalling and the ` +
+          'audio are readable by anything on the path',
+        'docs/deploy-centos10.md 7.9 covers moving handsets to TLS on 5061.');
+    }
+  }
+
   // Accounts with no number to present.
   //
   // Not a cosmetic gap. With nothing set Asterisk sends the channel's caller

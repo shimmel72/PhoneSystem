@@ -1379,6 +1379,28 @@ export function renderPjsipConf(tenantId) {
       'force_rport=yes',
       'rewrite_contact=yes',
       'rtp_symmetric=yes',
+      // Encrypt the conversation, not just the signalling.
+      //
+      // TLS on 5061 protects the credential and who called whom, and leaves
+      // the audio as plain RTP on the wire beside it -- so anybody on the path
+      // can record the call itself, which is the part people assume is covered
+      // when they are told the phones use TLS. Nothing set this at all.
+      //
+      // Only on TLS endpoints, and that pairing is deliberate rather than
+      // conservative: SDES carries the media key inside the SDP, so on an
+      // unencrypted transport the key travels in clear next to the audio it
+      // protects, which is theatre. A phone on UDP is left alone.
+      //
+      // Optimistic by default, because forcing it turns a handset that cannot
+      // do SRTP into a phone with no audio, and this ships to estates already
+      // in service. Set SRTP_REQUIRED=true once the fleet is known good --
+      // asterisk-doctor reports which side each device ended up on.
+      ...(String(d.transport ?? '').includes('tls')
+        ? [
+            'media_encryption=sdes',
+            `media_encryption_optimistic=${srtpRequired() ? 'no' : 'yes'}`,
+          ]
+        : []),
       // The message-waiting lamp. Without this line the handset subscribes for
       // MWI -- the shipped Yealink template sets subscribe_mwi=1 -- and
       // Asterisk answers that it knows of no such mailbox, so the lamp never
@@ -2060,6 +2082,15 @@ const ensureDir = (dir) => [
  * Parentheses go too: an unbalanced one in a display name closes the
  * application's argument list early, with the same result.
  */
+/**
+ * Whether a TLS handset must use SRTP or merely prefers it.
+ *
+ * Off by default: forcing encryption on a phone that cannot do it leaves the
+ * call connected and silent, which is worse than plain audio and harder to
+ * diagnose. Turned on once an estate is known to be capable.
+ */
+const srtpRequired = () => String(process.env.SRTP_REQUIRED || '').toLowerCase() === 'true';
+
 function sanitize(value) {
   return String(value ?? '')
     .replace(/["\r\n]/g, ' ')

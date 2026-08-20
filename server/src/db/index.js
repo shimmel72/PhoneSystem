@@ -430,6 +430,19 @@ const ADDED_COLUMNS = [
   // Null means nobody has changed it since the mailbox was created, which is
   // why a handset change always wins over a seeded PIN.
   ['voicemail_boxes', 'pin_changed_at', 'TEXT'],
+  // When this login's password last changed, so a session issued before it
+  // stops working.
+  //
+  // Nothing used to end a session early. A token was good for its full 12
+  // hours whatever happened to the account behind it, which is exactly wrong
+  // in the one situation a password gets changed for: somebody realises they
+  // have been phished, changes it, and the person who phished them keeps the
+  // session they already stole until it expires on its own.
+  //
+  // Null on every existing row, which reads as "no password change to be
+  // older than" -- so an upgrade signs nobody out.
+  ['users', 'password_changed_at', 'TEXT'],
+  ['staff', 'password_changed_at', 'TEXT'],
 ];
 
 /**

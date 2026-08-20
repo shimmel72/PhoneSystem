@@ -5,6 +5,7 @@ import { db } from '../db/index.js';
 import { signToken, authenticate, isPhoneAccount, asActor } from '../middleware/auth.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
+import { throttle } from '../middleware/throttle.js';
 
 export const router = Router();
 
@@ -13,8 +14,30 @@ const loginSchema = z.object({
   password: z.string().min(1, 'Password is required'),
 });
 
+/**
+ * A second limiter, keyed by the account being attacked rather than by who is
+ * attacking it.
+ *
+ * /api/auth is already throttled per address, which stops one host hammering
+ * the door and does nothing about the attack that matters: a list of stolen
+ * passwords tried against one known account from a thousand addresses. Each
+ * address makes one request and passes the per-address limit every time.
+ *
+ * Keyed on the email as typed, lowercased, so it cannot be sidestepped by
+ * changing the capitalisation. Ten a minute is far above what a person
+ * mistyping their own password reaches and far below what makes a stuffing
+ * run worthwhile.
+ */
+const perAccount = throttle({
+  name: 'login-account',
+  limit: 10,
+  windowMs: 60_000,
+  keyBy: (req) => String(req.body?.email ?? '').trim().toLowerCase() || req.ip,
+});
+
 router.post(
   '/login',
+  perAccount,
   wrap(async (req, res) => {
     const { email, password } = parse(loginSchema, req.body);
     // Staff first, then the customer side. One sign-in box, two populations:
@@ -67,6 +90,7 @@ router.post(
  */
 router.post(
   '/app/login',
+  perAccount,
   wrap(async (req, res) => {
     const { email, password } = parse(loginSchema, req.body);
     const user = db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(email);
@@ -166,17 +190,30 @@ router.post(
     // updating `users` by a staff id would set an unrelated customer's
     // password and leave the staff member's unchanged -- and both halves of
     // that are silent.
+    // Stamped in the same statement as the hash. Every session issued before
+    // this instant stops working -- see authenticate() -- which is the point
+    // of changing a password after somebody else has had it.
     db.prepare(
       req.user.is_staff
-        ? 'UPDATE staff SET password_hash = ? WHERE id = ?'
-        : 'UPDATE users SET password_hash = ? WHERE id = ?',
+        ? `UPDATE staff SET password_hash = ?, password_changed_at = datetime('now') WHERE id = ?`
+        : `UPDATE users SET password_hash = ?, password_changed_at = datetime('now') WHERE id = ?`,
     ).run(bcrypt.hashSync(new_password, 10), req.user.id);
     audit(req, {
       action: 'auth.password_changed',
       entity: req.user.is_staff ? 'staff' : 'user',
       entityId: req.user.id,
     });
-    res.json({ ok: true });
+    // Including the one being used to make the change, so a fresh one comes
+    // back with the response. Without it, changing your own password signs you
+    // out on the next click -- which reads as the change having gone wrong and
+    // teaches people not to do it.
+    const fresh = db
+      .prepare(req.user.is_staff ? 'SELECT * FROM staff WHERE id = ?' : 'SELECT * FROM users WHERE id = ?')
+      .get(req.user.id);
+    res.json({
+      ok: true,
+      token: signToken(req.user.is_staff ? asActor(fresh) : fresh, req.tokenAudience ?? 'portal'),
+    });
   }),
 );
 
