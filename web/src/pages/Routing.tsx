@@ -9,12 +9,22 @@ import {
   PageHeader, Select, cx,
 } from '../components/ui';
 
-type Tab = 'ring-groups' | 'queues' | 'ivrs';
+type Tab = 'ring-groups' | 'queues' | 'ivrs' | 'ai-receptionists';
 
-const TABS: { id: Tab; label: string; blurb: string }[] = [
-  { id: 'ring-groups', label: 'Ring groups', blurb: 'Ring several phones at once for a department' },
-  { id: 'queues', label: 'Call queues', blurb: 'Hold callers in line and distribute to agents' },
-  { id: 'ivrs', label: 'IVR menus', blurb: '"Press 1 for sales" auto-attendant menus' },
+// `one` is spelled out rather than derived by trimming the plural and
+// lowercasing it, which produced "New ivr menu" and "New ai receptionist" --
+// an acronym is not a word, and the button naming the thing you are about to
+// create is a poor place to discover that.
+const TABS: { id: Tab; label: string; one: string; blurb: string }[] = [
+  { id: 'ring-groups', label: 'Ring groups', one: 'ring group', blurb: 'Ring several phones at once for a department' },
+  { id: 'queues', label: 'Call queues', one: 'call queue', blurb: 'Hold callers in line and distribute to agents' },
+  { id: 'ivrs', label: 'IVR menus', one: 'IVR menu', blurb: '"Press 1 for sales" auto-attendant menus' },
+  {
+    id: 'ai-receptionists',
+    label: 'AI receptionists',
+    one: 'AI receptionist',
+    blurb: 'A caller says what they want instead of pressing their way through a menu',
+  },
 ];
 
 export function Routing() {
@@ -83,6 +93,62 @@ export function Routing() {
         ),
       },
     ],
+    'ai-receptionists': [
+      { key: 'num', header: 'Dial', render: (r: any) => <span className="tnum font-medium">{r.number}</span> },
+      {
+        key: 'name',
+        header: 'Receptionist',
+        render: (r: any) => (
+          <div>
+            <p className="font-medium text-slate-900 dark:text-neutral-100">{r.name}</p>
+            {r.status !== 'active' && <Badge tone="neutral">{r.status}</Badge>}
+          </div>
+        ),
+      },
+      {
+        key: 'greeting',
+        header: 'Opens with',
+        render: (r: any) => (
+          <span className="text-xs text-slate-600 dark:text-neutral-300">
+            {r.greeting ? `“${r.greeting.slice(0, 60)}${r.greeting.length > 60 ? '…' : ''}”` : '—'}
+          </span>
+        ),
+      },
+      {
+        key: 'options',
+        header: 'A caller can ask for',
+        render: (r: any) => (
+          <div className="flex flex-wrap gap-1">
+            {r.options.length ? (
+              r.options.map((o: any, i: number) => (
+                <Badge key={i} tone="info">
+                  {o.label || o.intent} → {o.dest_label || o.dest_type}
+                </Badge>
+              ))
+            ) : (
+              // A receptionist with nothing to offer can only take a message,
+              // whatever it says on the call.
+              <span className="text-xs text-amber-600 dark:text-amber-400">nothing yet</span>
+            )}
+          </div>
+        ),
+      },
+      {
+        key: 'out',
+        header: 'If it cannot help',
+        render: (r: any) => (
+          <span className="text-xs">
+            {r.unresolved_dest || r.fallback_dest ? (
+              <span className="text-slate-600 dark:text-neutral-300">routed</span>
+            ) : (
+              // The default, and the one worth flagging: a provider outage
+              // then means every caller to the business gets silence.
+              <span className="text-amber-600 dark:text-amber-400">hangs up</span>
+            )}
+          </span>
+        ),
+      },
+    ],
   }[tab];
 
   const allColumns = [
@@ -113,7 +179,7 @@ export function Routing() {
         actions={
           canEdit && (
             <Button variant="primary" onClick={() => setCreating(true)}>
-              New {TABS.find((t) => t.id === tab)!.label.replace(/s$/, '').toLowerCase()}
+              New {TABS.find((t) => t.id === tab)!.one}
             </Button>
           )
         }
@@ -177,10 +243,16 @@ function RoutingForm({
       ? { name: '', number: '', strategy: 'ringall', ring_time: 20, members: [] }
       : tab === 'queues'
         ? { name: '', number: '', strategy: 'leastrecent', timeout: 30, max_wait: 300, members: [] }
-        : {
-            name: '', number: '', greeting: 'custom/welcome', timeout: 8, invalid_retries: 3,
-            options: [], timeout_dest: null, invalid_dest: null,
-          };
+        : tab === 'ivrs'
+          ? {
+              name: '', number: '', greeting: 'custom/welcome', timeout: 8, invalid_retries: 3,
+              options: [], timeout_dest: null, invalid_dest: null,
+            }
+          : {
+              name: '', number: '', greeting: '', instructions: '', voice: '', language: 'en',
+              assistant_id: '', max_seconds: 300, options: [],
+              fallback_dest: null, unresolved_dest: null, status: 'active',
+            };
 
   const [form, setForm] = useState<any>(row ?? defaults);
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
@@ -205,7 +277,7 @@ function RoutingForm({
       open
       onClose={onClose}
       wide
-      title={row ? `Edit ${row.name}` : `New ${TABS.find((t) => t.id === tab)!.label.replace(/s$/, '').toLowerCase()}`}
+      title={row ? `Edit ${row.name}` : `New ${TABS.find((t) => t.id === tab)!.one}`}
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
@@ -261,9 +333,16 @@ function RoutingForm({
           </div>
         )}
 
-        {tab === 'ivrs' ? (
-          <IvrOptions form={form} set={set} extensions={extensions} params={params} />
-        ) : (
+        {tab === 'ivrs' && <IvrOptions form={form} set={set} extensions={extensions} params={params} />}
+
+        {tab === 'ai-receptionists' && (
+          <AiReceptionistFields form={form} set={set} extensions={extensions} params={params} />
+        )}
+
+        {/* A ring group and a queue ring a list of people. A menu and a
+            receptionist route to one, which is a different question and is
+            asked above. */}
+        {(tab === 'ring-groups' || tab === 'queues') && (
           <Field label={tab === 'queues' ? 'Agents' : 'Members'} hint="Extensions that ring when this is called">
             <div className="mt-1 grid max-h-56 gap-1 overflow-y-auto rounded-lg border border-slate-200 p-2 sm:grid-cols-2 dark:border-neutral-800">
               {extensions.map((e) => (
@@ -304,6 +383,7 @@ const DEST_TYPES = [
   { value: 'queue', label: 'Queue' },
   { value: 'voicemail', label: 'Voicemail' },
   { value: 'ivr', label: 'Another menu' },
+  { value: 'ai_receptionist', label: 'AI receptionist' },
   { value: 'directory', label: 'Dial by name' },
   { value: 'external', label: 'Outside number' },
   { value: 'hangup', label: 'Hang up' },
@@ -320,7 +400,7 @@ function DestinationPicker({
   const type = value?.dest_type ?? '';
   // Only these two need a second field, and they need different ones -- a row
   // to point at, or a number to dial.
-  const wantsTarget = ['extension', 'ring_group', 'queue', 'voicemail', 'ivr'].includes(type);
+  const wantsTarget = ['extension', 'ring_group', 'queue', 'voicemail', 'ivr', 'ai_receptionist'].includes(type);
   const wantsNumber = type === 'external';
 
   return (
@@ -363,8 +443,15 @@ function DestinationPicker({
   );
 }
 
-/** The "press N for ..." table, and where a caller goes when they press nothing. */
-function IvrOptions({ form, set, extensions, params }: { form: any; set: (p: any) => void; extensions: any[]; params: any }) {
+/**
+ * Everything a destination can point at, on this account.
+ *
+ * A hook rather than a copy in each editor: a menu option and a receptionist
+ * option answer the same question, and two lists of what can be chosen is two
+ * places for a destination type to be added to one and forgotten in the other
+ * -- which shows up as a type that saves fine and cannot be picked.
+ */
+function useTargets(params: any, extensions: any[]) {
   const { data: groups = [] } = useQuery({
     queryKey: ['ring-groups', params],
     queryFn: () => api<any[]>(`/routing/ring-groups${qs(params)}`),
@@ -380,6 +467,10 @@ function IvrOptions({ form, set, extensions, params }: { form: any; set: (p: any
   const { data: menus = [] } = useQuery({
     queryKey: ['ivrs', params],
     queryFn: () => api<any[]>(`/routing/ivrs${qs(params)}`),
+  });
+  const { data: bots = [] } = useQuery({
+    queryKey: ['ai-receptionists', params],
+    queryFn: () => api<any[]>(`/routing/ai-receptionists${qs(params)}`),
   });
 
   const targets = (type: string) =>
@@ -397,7 +488,218 @@ function IvrOptions({ form, set, extensions, params }: { form: any; set: (p: any
               // out. What it must not do is be the only way out, which is what
               // the fallbacks below are for.
               ? menus.map((m: any) => ({ id: m.id, label: `${m.number} ${m.name}` }))
-              : [];
+              : type === 'ai_receptionist'
+                ? bots.map((b: any) => ({ id: b.id, label: `${b.number} ${b.name}` }))
+                : [];
+
+  return targets;
+}
+
+/**
+ * What the receptionist says, what it knows, and what a caller can ask for.
+ *
+ * The last of those is the same question a menu asks -- "and then what?" -- so
+ * it uses the same destination picker and the same vocabulary. What differs is
+ * how the caller says which one they want, and that changes two things on this
+ * form: an option is named by a word rather than a digit, and there is a
+ * keypad shortcut beside it because a caller who has given up on talking will
+ * press something.
+ */
+function AiReceptionistFields({
+  form, set, extensions, params,
+}: { form: any; set: (p: any) => void; extensions: any[]; params: any }) {
+  const targets = useTargets(params, extensions);
+
+  const update = (i: number, patchObj: any) =>
+    set({ options: form.options.map((o: any, idx: number) => (idx === i ? { ...o, ...patchObj } : o)) });
+
+  const fallback = (field: string) => (patchObj: any) =>
+    set({ [field]: { ...(form[field] ?? { dest_type: 'extension' }), ...patchObj } });
+
+  /** Shown live, because what the agent may transfer to is not what was typed. */
+  const slug = (v: string) =>
+    String(v ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32);
+
+  return (
+    <>
+      <Field
+        label="What it says first"
+        hint="Spoken, not a recording — so it can name the company and the time of day"
+      >
+        <Input
+          value={form.greeting ?? ''}
+          onChange={(e) => set({ greeting: e.target.value })}
+          placeholder="Thanks for calling Acme Manufacturing — how can I help?"
+        />
+      </Field>
+
+      <Field
+        label="What it knows"
+        hint="Opening hours, how to describe the business, and anything it must never say. This is what makes it sound like the company rather than a robot."
+      >
+        <textarea
+          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
+          rows={5}
+          value={form.instructions ?? ''}
+          onChange={(e) => set({ instructions: e.target.value })}
+          placeholder={
+            'You are the receptionist for Acme Manufacturing in Cleveland.\n' +
+            'We are open 8am to 5pm Eastern, Monday to Friday.\n' +
+            'Be brief. Never quote prices or promise a delivery date.'
+          }
+        />
+      </Field>
+
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Field label="Voice" hint="Whatever your provider calls it">
+          <Input value={form.voice ?? ''} onChange={(e) => set({ voice: e.target.value })} placeholder="alloy" />
+        </Field>
+        <Field label="Language">
+          <Input value={form.language ?? 'en'} onChange={(e) => set({ language: e.target.value })} />
+        </Field>
+        <Field
+          label="Hang up after"
+          hint="Seconds. A stuck agent must not hold the call open."
+        >
+          <Input
+            type="number"
+            value={form.max_seconds ?? 300}
+            onChange={(e) => set({ max_seconds: Number(e.target.value) })}
+          />
+        </Field>
+      </div>
+
+      <Field
+        label="Agent id"
+        hint="Only if this account has its own agent at the provider. Blank uses the platform's."
+      >
+        <Input
+          value={form.assistant_id ?? ''}
+          onChange={(e) => set({ assistant_id: e.target.value })}
+          placeholder="assistant-4f2c…"
+        />
+      </Field>
+
+      <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">
+        <div className="mb-2 flex items-center justify-between">
+          <div>
+            <span className="text-xs font-medium text-slate-700 dark:text-neutral-300">
+              What a caller can ask for
+            </span>
+            {/* The part people get wrong: the agent can only ever transfer to
+                one of these. It is not a hint to a model, it is the whole list
+                of doors that exist in the dialplan. */}
+            <p className="text-xs text-slate-500 dark:text-neutral-400">
+              These are the only places the agent can send a caller. Anything else it is talked into
+              reaches nothing.
+            </p>
+          </div>
+          <Button
+            size="sm"
+            onClick={() =>
+              set({
+                options: [
+                  ...form.options,
+                  { intent: '', label: '', digit: '', dest_type: 'extension', dest_id: null },
+                ],
+              })
+            }
+          >
+            Add option
+          </Button>
+        </div>
+
+        <div className="space-y-2">
+          {form.options.map((o: any, i: number) => (
+            <div key={i} className="grid items-end gap-2 sm:grid-cols-[1fr_60px_1fr_1fr_auto]">
+              <Field
+                label={i === 0 ? 'Caller asks for' : undefined}
+                hint={o.intent && slug(o.intent) !== o.intent ? `the agent transfers to “${slug(o.intent)}”` : undefined}
+              >
+                <Input
+                  value={o.intent ?? ''}
+                  onChange={(e) => update(i, { intent: e.target.value })}
+                  placeholder="billing"
+                />
+              </Field>
+              <Field label={i === 0 ? 'Key' : undefined}>
+                <Input
+                  value={o.digit ?? ''}
+                  maxLength={1}
+                  onChange={(e) => update(i, { digit: e.target.value })}
+                />
+              </Field>
+              <DestinationPicker
+                value={o}
+                onChange={(patchObj) => update(i, patchObj)}
+                targets={targets}
+                labelled={i === 0}
+              />
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => set({ options: form.options.filter((_: any, idx: number) => idx !== i) })}
+              >
+                Remove
+              </Button>
+            </div>
+          ))}
+          {!form.options.length && (
+            <p className="rounded-lg border border-dashed border-slate-300 px-4 py-6 text-center text-sm text-slate-500 dark:border-neutral-700 dark:text-neutral-400">
+              No options yet — the agent can talk to callers and has nowhere to put them through to.
+            </p>
+          )}
+        </div>
+      </div>
+
+      {/* The two ways this ends badly, and they are genuinely different. One
+          is a conversation that did not land anywhere; the other is a provider
+          outage, where leaving the default means every caller to the business
+          gets silence and nobody is told. */}
+      <div className="mt-5 space-y-3 border-t border-slate-200 pt-4 dark:border-neutral-800">
+        <p className="text-xs font-medium text-slate-700 dark:text-neutral-300">When it cannot help</p>
+        {[
+          {
+            field: 'unresolved_dest',
+            label: 'It could not help',
+            hint: 'The agent talked and none of the options fitted',
+          },
+          {
+            field: 'fallback_dest',
+            label: 'It could not answer',
+            hint: 'No agent configured, or the provider is down — leave this on hang up and an outage is silent',
+          },
+        ].map(({ field, label, hint }) => (
+          <div key={field} className="grid items-end gap-2 sm:grid-cols-[190px_1fr_1fr]">
+            <Field label={label} hint={hint}>
+              <Select
+                value={form[field] ? 'route' : 'hangup'}
+                onChange={(e) =>
+                  set({ [field]: e.target.value === 'route' ? { dest_type: 'extension', dest_id: null } : null })
+                }
+              >
+                <option value="hangup">Hang up</option>
+                <option value="route">Send them somewhere</option>
+              </Select>
+            </Field>
+            {form[field] ? (
+              <DestinationPicker
+                value={form[field]}
+                onChange={fallback(field)}
+                targets={targets}
+                labelled={false}
+              />
+            ) : null}
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/** The "press N for ..." table, and where a caller goes when they press nothing. */
+function IvrOptions({ form, set, extensions, params }: { form: any; set: (p: any) => void; extensions: any[]; params: any }) {
+  const targets = useTargets(params, extensions);
 
   const update = (i: number, patchObj: any) =>
     set({ options: form.options.map((o: any, idx: number) => (idx === i ? { ...o, ...patchObj } : o)) });

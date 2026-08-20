@@ -2,16 +2,18 @@ import { db } from '../db/index.js';
 import { HttpError } from './http.js';
 
 /**
- * Extensions, ring groups, queues and IVRs all live in one dialable
- * numbering space per tenant -- Asterisk resolves a dialled number against a
- * single context, so 600 cannot be both a seat and a ring group. Every
- * creation path must go through here or the dialplan silently shadows one.
+ * Extensions, ring groups, queues, IVRs and AI receptionists all live in one
+ * dialable numbering space per tenant -- Asterisk resolves a dialled number
+ * against a single context, so 600 cannot be both a seat and a ring group.
+ * Every creation path must go through here or the dialplan silently shadows
+ * one.
  */
 const SPACES = [
   ['extensions', 'an extension'],
   ['ring_groups', 'a ring group'],
   ['queues', 'a queue'],
   ['ivrs', 'an IVR menu'],
+  ['ai_receptionists', 'an AI receptionist'],
 ];
 
 export function assertNumberFree(tenantId, number, { ignore } = {}) {

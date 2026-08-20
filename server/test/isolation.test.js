@@ -786,6 +786,162 @@ describe('business rules', () => {
     );
   });
 
+  test('a receptionist option is refused unless it reaches something real', async () => {
+    // Same rule as a menu option, and it matters more here: the agent offers
+    // these to callers out loud. An option that reaches nothing is a promise
+    // made to somebody on the phone that the switch cannot keep.
+    const made = await api('/routing/ai-receptionists', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { name: 'Front desk', number: '7310', options: [] },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    const bot = made.body.data;
+
+    const missing = await api(`/routing/ai-receptionists/${bot.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { options: [{ intent: 'billing', dest_type: 'queue', dest_id: 99999 }] },
+    });
+    assert.equal(missing.status, 422);
+    assert.match(missing.body.error, /not on this account/);
+  });
+
+  test('an option name that cannot be a transfer target is refused on save', async () => {
+    // Refused rather than saved and skipped at render time. Saved, it would be
+    // an option that exists on screen, is read out to callers by the agent,
+    // and is in no dialplan anywhere.
+    const made = await api('/routing/ai-receptionists', {
+      token: tokens.acme,
+      method: 'POST',
+      body: {
+        name: 'Bad names',
+        number: '7311',
+        options: [{ intent: '!!!', dest_type: 'hangup' }],
+      },
+    });
+    assert.equal(made.status, 422);
+    assert.match(made.body.error, /cannot be used as an option name/);
+  });
+
+  test('two options the agent could not tell apart are refused', async () => {
+    const made = await api('/routing/ai-receptionists', {
+      token: tokens.acme,
+      method: 'POST',
+      body: {
+        name: 'Ambiguous',
+        number: '7312',
+        options: [
+          { intent: 'New enquiries', dest_type: 'hangup' },
+          { intent: 'new-enquiries', dest_type: 'hangup' },
+        ],
+      },
+    });
+    assert.equal(made.status, 422);
+    assert.match(made.body.error, /could not tell them apart/);
+  });
+
+  test('a receptionist cannot take a number something else answers on', async () => {
+    const menu = (await api('/routing/ivrs', { token: tokens.acme })).body.data[0];
+    const res = await api('/routing/ai-receptionists', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { name: 'Clash', number: menu.number },
+    });
+    assert.equal(res.status, 409);
+    assert.match(res.body.error, /already used by/);
+  });
+
+  test('a receptionist option cannot reach another account', async () => {
+    const made = await api('/routing/ai-receptionists', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { name: 'Boundary', number: '7313' },
+    });
+    assert.equal(made.status, 201);
+    const otherTenant = (await api('/tenants', { token: tokens.super })).body.data.find(
+      (t) => t.name !== 'Acme Manufacturing',
+    );
+    const foreignExt = (await api(`/extensions?tenantId=${otherTenant.id}`, { token: tokens.super })).body.data[0];
+
+    const res = await api(`/routing/ai-receptionists/${made.body.data.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { options: [{ intent: 'billing', dest_type: 'extension', dest_id: foreignExt.id }] },
+    });
+    assert.equal(res.status, 422);
+  });
+
+  test('a number pointed at a receptionist reaches it', async () => {
+    // The end-to-end shape: a DID lands in the tenant context on the
+    // receptionist's number, which hands the caller into its own context.
+    const made = await api('/routing/ai-receptionists', {
+      token: tokens.acme,
+      method: 'POST',
+      body: {
+        name: 'Reachable',
+        number: '7314',
+        options: [{ intent: 'billing', digit: '2', dest_type: 'hangup' }],
+      },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    const bot = made.body.data;
+
+    // Its own number rather than one of the seed's spares: tests that run
+    // before this one take those, so competing for them makes this fail for a
+    // reason that has nothing to do with what it is checking.
+    const added = await api('/dids', {
+      token: tokens.super,
+      method: 'POST',
+      body: { e164: '+12165550731', label: 'Receptionist test', reseller_id: 1, tenant_id: 1 },
+    });
+    assert.equal(added.status, 201, JSON.stringify(added.body));
+    const spare = added.body.data;
+    const routed = await api(`/dids/${spare.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { destination_type: 'ai_receptionist', destination_id: bot.id },
+    });
+    assert.equal(routed.status, 200, JSON.stringify(routed.body));
+
+    const conf = await (
+      await fetch(`${BASE}/system/config/dialplan?tenantId=1`, {
+        headers: { authorization: `Bearer ${tokens.super}` },
+      })
+    ).text();
+    assert.match(conf, new RegExp(`exten => 7314,1,NoOp\\(AI receptionist`));
+    assert.match(conf, new RegExp(`Goto\\(ai-${bot.id},s,1\\)`));
+    // The DID reaches it by dialling its number, the same way it would reach
+    // a menu -- nothing about the number needs to know what answers.
+    // The leading + is a quantifier in a regular expression, so it is escaped
+    // rather than interpolated raw.
+    const e164 = spare.e164.replace(/[+]/g, '\\+');
+    assert.match(conf, new RegExp(`exten => ${e164},1[\\s\\S]*?Goto\\(tenant-1,7314,1\\)`));
+    // And the option is a transfer target rather than a dialable extension.
+    assert.match(conf, /exten => billing,1,NoOp/);
+    assert.match(conf, /exten => 2,1,Goto\(billing,1\)/);
+  });
+
+  test('deleting a receptionist releases the number that pointed at it', async () => {
+    const bots = (await api('/routing/ai-receptionists', { token: tokens.acme })).body.data;
+    const bot = bots.find((b) => b.number === '7314');
+    assert.ok(bot);
+    const res = await api(`/routing/ai-receptionists/${bot.id}`, { token: tokens.acme, method: 'DELETE' });
+    assert.equal(res.status, 200);
+    // The number is an asset the account pays for; what went is the thing
+    // that answered it.
+    assert.ok(res.body.numbers_released >= 1, 'the DID should have gone back to unassigned');
+  });
+
+  test('a plain user cannot create a receptionist', async () => {
+    const res = await api('/routing/ai-receptionists', {
+      token: tokens.acmeUser,
+      method: 'POST',
+      body: { name: 'Not mine', number: '7315' },
+    });
+    assert.equal(res.status, 403);
+  });
+
   test('a menu option cannot reach another tenant’s extension', async () => {
     const menu = (await api('/routing/ivrs', { token: tokens.acme })).body.data[0];
     const otherTenant = (await api('/tenants', { token: tokens.super })).body.data.find(

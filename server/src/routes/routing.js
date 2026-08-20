@@ -6,6 +6,7 @@ import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { assertNumberFree, releaseNumbers } from '../lib/numbering.js';
 import { checkDestination, destinationEnum, describeDestination } from '../lib/destinations.js';
+import { intentSlug } from '../services/ai-receptionist.js';
 
 export const router = Router();
 
@@ -77,6 +78,38 @@ const RESOURCES = {
       invalid_dest: destinationShape.nullable().optional(),
     }),
   },
+  'ai-receptionists': {
+    table: 'ai_receptionists',
+    label: 'AI receptionist',
+    jsonFields: ['options'],
+    objectFields: ['fallback_dest', 'unresolved_dest'],
+    schema: z.object({
+      name: z.string().min(1, 'Name is required'),
+      number: z.string().regex(/^\d{2,6}$/, 'Use 2-6 digits'),
+      greeting: z.string().max(500).optional(),
+      // The persona and the house rules. Long, because this is where "we are
+      // closed on Fridays" and "never quote a price" live, and a field too
+      // short to hold those makes the agent worse than a menu.
+      instructions: z.string().max(8000).optional(),
+      voice: z.string().max(60).optional(),
+      language: z.string().max(12).optional(),
+      assistant_id: z.string().max(120).optional(),
+      // Five minutes by default. An agent that stops responding must not hold
+      // a call open indefinitely -- somebody is waiting, a channel is held,
+      // and on a metered provider it is money.
+      max_seconds: z.coerce.number().min(30).max(1800).optional(),
+      options: z.array(destinationShape.extend({
+        intent: z.string().min(1, 'Give the option a name the agent can transfer to').max(60),
+        label: z.string().max(120).optional(),
+        // Optional, and the thing that stops a receptionist trapping people:
+        // a caller who has given up on talking presses a key instead.
+        digit: z.string().regex(/^[0-9*#]$/, 'Digit must be 0-9, * or #').or(z.literal('')).optional(),
+      })).optional(),
+      fallback_dest: destinationShape.nullable().optional(),
+      unresolved_dest: destinationShape.nullable().optional(),
+      status: z.enum(['active', 'disabled']).optional(),
+    }),
+  },
 };
 
 function resource(req) {
@@ -105,7 +138,7 @@ const hydrate = (def) => (row) => {
   // What each option points at, in words, resolved now rather than stored
   // beside the id -- a renamed ring group would otherwise leave every menu
   // still showing the name it had when somebody picked it.
-  if (def.table === 'ivrs' && Array.isArray(out.options)) {
+  if ((def.table === 'ivrs' || def.table === 'ai_receptionists') && Array.isArray(out.options)) {
     out.options = out.options.map((o) => ({
       ...o,
       dest_label: describeDestination(row.tenant_id, {
@@ -135,20 +168,60 @@ const hydrate = (def) => (row) => {
 function assertDestinations(tenantId, body) {
   const problems = [];
 
-  const seen = new Set();
+  // A menu option is named by its digit; a receptionist option by the word the
+  // agent transfers to. Same check either way -- what changes is only what to
+  // call the option in the message, and which collisions matter.
+  const digits = new Set();
+  const intents = new Set();
   for (const opt of body.options ?? []) {
-    if (seen.has(opt.digit)) problems.push(`Two options both use ${opt.digit}. A digit can only mean one thing.`);
-    seen.add(opt.digit);
+    const isIntent = opt.intent !== undefined;
+    let name = `Option ${opt.digit}`;
+
+    if (isIntent) {
+      // The intent becomes a dialplan extension and the target of a transfer
+      // the *agent* chooses, so what it can contain is checked here rather
+      // than trusted. A name that cannot be made into one is refused now --
+      // saved and skipped at render time would be an option that exists on
+      // screen, is offered to callers by the agent, and reaches nothing.
+      const slug = intentSlug(opt.intent);
+      if (!slug) {
+        problems.push(
+          `"${opt.intent}" cannot be used as an option name. Use letters, digits and hyphens, starting with a letter -- "billing" or "new-patients".`,
+        );
+        continue;
+      }
+      name = `Option "${slug}"`;
+      if (intents.has(slug)) {
+        problems.push(`Two options are both called "${slug}". The agent could not tell them apart.`);
+      }
+      intents.add(slug);
+      if (opt.digit) {
+        if (digits.has(opt.digit)) {
+          problems.push(`Two options both use ${opt.digit}. A key can only mean one thing.`);
+        }
+        digits.add(opt.digit);
+      }
+    } else {
+      if (digits.has(opt.digit)) {
+        problems.push(`Two options both use ${opt.digit}. A digit can only mean one thing.`);
+      }
+      digits.add(opt.digit);
+    }
 
     const why = checkDestination(tenantId, {
       type: opt.dest_type,
       id: opt.dest_id,
       value: opt.dest_value,
     });
-    if (why) problems.push(`Option ${opt.digit}: ${why}`);
+    if (why) problems.push(`${name}: ${why}`);
   }
 
-  for (const [field, what] of [['timeout_dest', 'no entry'], ['invalid_dest', 'invalid entry']]) {
+  for (const [field, what] of [
+    ['timeout_dest', 'no entry'],
+    ['invalid_dest', 'invalid entry'],
+    ['fallback_dest', 'the agent being unreachable'],
+    ['unresolved_dest', 'the agent not routing the call'],
+  ]) {
     const dest = body[field];
     if (!dest) continue;
     const why = checkDestination(tenantId, {
@@ -290,4 +363,5 @@ function load(req, def) {
 }
 
 const normalize = (v) => (typeof v === 'boolean' ? (v ? 1 : 0) : v);
-const singular = (table) => ({ ring_groups: 'ring_group', ivrs: 'ivr' })[table];
+const singular = (table) =>
+  ({ ring_groups: 'ring_group', ivrs: 'ivr', ai_receptionists: 'ai_receptionist' })[table];

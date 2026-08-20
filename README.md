@@ -1351,6 +1351,17 @@ never carries the password or a voicemail PIN, links to the portal only when
 the platform knows its own address, and records on the row whether it was sent,
 filed, skipped for want of a mail server, or refused -- so a resend can tell
 the difference),
+the AI receptionist (the caller is put in the receptionist's own context
+before the agent is dialled, which is what confines the agent to the options
+the account chose -- an extension number is not dialable from there, a target
+nobody configured reaches a warning and the unresolved destination, and an
+option name that could carry dialplan syntax is refused on save rather than
+skipped at render time; a keypad shortcut reaches the same place as the words;
+an agent that answered and ended is told apart from one that never answered,
+because the first is a conversation and the second is an outage; with no
+provider configured the call goes to the fallback and the file says why; and
+the briefing the agent is given is assembled from the same options the
+dialplan renders, so what it offers cannot drift from what can be routed),
 the password setup link (single-use by construction rather than by a table:
 setting a password moves the fingerprint the token is signed over, so the same
 link stops verifying, and so does the temporary password it replaced. An
@@ -1456,7 +1467,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Accounts | `GET/POST/PATCH/DELETE /tenants` |
 | Logins | `GET/POST/PATCH/DELETE /users`, `POST /users/:id/{reset-password,welcome}` |
 | Staff | `GET/POST/PATCH/DELETE /staff`, `POST /staff/:id/welcome` |
-| PBX | `/extensions`, `/devices`, `/dids`, `/routing/{ring-groups,ivrs}` |
+| PBX | `/extensions`, `/devices`, `/dids`, `/routing/{ring-groups,ivrs,ai-receptionists}` |
 | Queues | `GET/POST/PATCH/DELETE /queues`, `/queues/options`, `/queues/:id/{stats,calls}`, `/queues/:id/members{,/:extensionId,/:extensionId/pause}` |
 | Emergency | `GET/PUT/DELETE /e911/:deviceId`, `GET /e911`, `GET /e911/coverage` |
 | Resources | `GET /resources`, `/resources/{options,next-number}`, `POST /resources`, `PATCH/DELETE /resources/fax/:id` |

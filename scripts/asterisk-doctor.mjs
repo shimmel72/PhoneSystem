@@ -1611,6 +1611,96 @@ function isKnownWebProxy(address) {
   }
 }
 
+// AI receptionists: whether the thing that answers can actually answer.
+//
+// Three different ways one is broken, and only the first is obvious from the
+// portal. All three produce the same symptom on the phone -- a caller who
+// reaches nothing -- which is why they are told apart here.
+{
+  const { aiProvider, intentSlug } = await import('../server/src/services/ai-receptionist.js');
+  const { checkDestination } = await import('../server/src/lib/destinations.js');
+  const bots = db
+    .prepare("SELECT * FROM ai_receptionists WHERE status = 'active' ORDER BY tenant_id, number")
+    .all();
+  const named = new Map(tenants.map((t) => [t.id, t.name]));
+
+  if (bots.length) {
+    const ai = aiProvider();
+    if (!ai.configured) {
+      // The row is fine and the platform is not. Every call to one of these
+      // goes straight to its fallback, and on a receptionist with no fallback
+      // that means the caller is hung up on.
+      const exposed = bots.filter((b) => !b.fallback_dest).length;
+      bad('AI receptionist',
+        `${bots.length} receptionist(s) are configured and no speech agent is: ${ai.problem}` +
+          (exposed ? ` ${exposed} of them hang up on the caller rather than falling back to a person.` : ''),
+        'Set AI_PROVIDER and AI_SIP_HOST in server/.env, then re-sync. Until then, give each receptionist a fallback so callers reach somebody.');
+    } else {
+      ok('AI receptionist', `${bots.length} receptionist(s), agent at ${ai.host} (${ai.label})`);
+    }
+
+    // Options that lead nowhere. The same check the portal makes on save,
+    // applied to what is in the database now -- a destination can be deleted
+    // long after the option pointing at it was written.
+    const broken = [];
+    const silent = [];
+    for (const bot of bots) {
+      const who = `${named.get(bot.tenant_id) ?? bot.tenant_id} ${bot.number}`;
+      let options = [];
+      try {
+        options = JSON.parse(bot.options || '[]');
+      } catch {
+        broken.push(`${who}: its options are not readable`);
+        continue;
+      }
+      if (!Array.isArray(options) || !options.length) {
+        // It can hold a conversation and has nowhere to put anybody through
+        // to, which is a receptionist that can only ever say goodbye.
+        silent.push(`${who} has no options at all`);
+        continue;
+      }
+      for (const opt of options) {
+        const slug = intentSlug(opt.intent);
+        if (!slug) {
+          broken.push(`${who}: "${opt.intent}" is not a usable option name, so it is not in the dialplan`);
+          continue;
+        }
+        const why = checkDestination(bot.tenant_id, {
+          type: opt.dest_type,
+          id: opt.dest_id,
+          value: opt.dest_value,
+        });
+        if (why) broken.push(`${who} "${slug}": ${why}`);
+      }
+    }
+
+    if (broken.length) {
+      bad('AI receptionist options',
+        `${broken.length} option(s) reach nothing: ${broken.slice(0, 5).join('; ')}` +
+          (broken.length > 5 ? `, and ${broken.length - 5} more` : ''),
+        'Open the receptionist under Call routing and re-point them. The agent offers these to callers whether or not they work.');
+    } else {
+      ok('AI receptionist options', 'every option reaches something that exists');
+    }
+
+    if (silent.length) {
+      warn('AI receptionist options', silent.join('; '),
+        'Add what a caller can ask for -- without options the agent can talk and has nowhere to transfer anybody.');
+    }
+
+    // No way out. Worth its own line because it is invisible until the day it
+    // matters: the provider has an outage and every caller to the business
+    // hears the agent fail to answer and then nothing.
+    const noWayOut = bots.filter((b) => !b.fallback_dest && !b.unresolved_dest);
+    if (noWayOut.length) {
+      warn('AI receptionist fallback',
+        `${noWayOut.length} receptionist(s) hang up when the agent cannot help or cannot be reached: ` +
+          noWayOut.map((b) => `${named.get(b.tenant_id) ?? b.tenant_id} ${b.number}`).join(', '),
+        'Point them at a person, a queue or a mailbox. A provider outage otherwise means every caller gets silence.');
+    }
+  }
+}
+
 // Menu options that lead nowhere.
 //
 // Every option in the dialplan is generated from a row, and a row can outlive

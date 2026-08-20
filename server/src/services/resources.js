@@ -60,7 +60,7 @@ export const FAX_MODES = [
 /** Everything already answering on a number in this tenant's dialable space. */
 const numbersInUse = (tenantId) =>
   new Set(
-    ['extensions', 'ring_groups', 'queues', 'ivrs'].flatMap((table) =>
+    ['extensions', 'ring_groups', 'queues', 'ivrs', 'ai_receptionists'].flatMap((table) =>
       db.prepare(`SELECT number FROM ${table} WHERE tenant_id = ?`).all(Number(tenantId)).map((r) => r.number),
     ),
   );

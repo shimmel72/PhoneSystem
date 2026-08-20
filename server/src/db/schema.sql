@@ -856,6 +856,53 @@ CREATE TABLE IF NOT EXISTS ivrs (
   UNIQUE (tenant_id, number)
 );
 
+-- ------------------------------------------------------- AI receptionists
+--
+-- A receptionist a caller talks to, rather than a menu they press their way
+-- through. The row is not the agent: the speech happens at a provider, and
+-- what lives here is everything the platform has to know to hand a call over
+-- and to act on what comes back.
+--
+-- Deliberately the same shape as an IVR -- tenant, dialable number, a list of
+-- options, somewhere to send a caller when it does not work out -- because it
+-- is the same job. What changes is how the caller says which option they want.
+CREATE TABLE IF NOT EXISTS ai_receptionists (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id       INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name            TEXT    NOT NULL,
+  number          TEXT    NOT NULL,
+  -- What it says when it picks up. Text rather than a sound file: the agent
+  -- speaks it, so there is nothing to record.
+  greeting        TEXT    NOT NULL DEFAULT '',
+  -- Who it is and what it knows -- opening hours, how to describe the
+  -- company, what it must never promise. The part that decides whether this
+  -- sounds like the business or like a robot.
+  instructions    TEXT    NOT NULL DEFAULT '',
+  voice           TEXT    NOT NULL DEFAULT '',
+  language        TEXT    NOT NULL DEFAULT 'en',
+  -- The provider's own id for the agent, when the provider hosts it. Empty
+  -- means the platform default, which is what a single-agent deployment uses.
+  assistant_id    TEXT    NOT NULL DEFAULT '',
+  -- A hard ceiling on one conversation. An agent that stops responding must
+  -- not hold a call open indefinitely -- it is somebody waiting, a channel
+  -- held, and on a metered provider it is money.
+  max_seconds     INTEGER NOT NULL DEFAULT 300,
+  -- What a caller can ask for, and where each of those goes.
+  -- JSON [{intent, label, digit, dest_type, dest_id, dest_value}] -- `intent`
+  -- is the name the agent transfers to, `digit` an optional key that reaches
+  -- the same place without speaking.
+  options         TEXT    NOT NULL DEFAULT '[]',
+  -- The agent could not be reached at all: no credentials, provider down,
+  -- SIP refused. Empty means hang up, which is the worst possible answer to
+  -- an outage -- every caller gets silence and nobody is told.
+  fallback_dest   TEXT    NOT NULL DEFAULT '',
+  -- The agent answered, talked, and ended without choosing an option.
+  unresolved_dest TEXT    NOT NULL DEFAULT '',
+  status          TEXT    NOT NULL DEFAULT 'active',
+  created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, number)
+);
+
 -- --------------------------------------------------------------------- CDRs
 CREATE TABLE IF NOT EXISTS cdrs (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,

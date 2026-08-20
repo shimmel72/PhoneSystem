@@ -18,6 +18,10 @@ const DEST_TABLES = {
   ivr: 'ivrs',
   ring_group: 'ring_groups',
   queue: 'queues',
+  // A receptionist answers on a number in the tenant context like a menu, so
+  // a DID reaches one by dialling it -- nothing about the number needs to know
+  // that what answers is an agent rather than a recording.
+  ai_receptionist: 'ai_receptionists',
 };
 
 // A fax line is a destination too, but it is not in the dialable numbering
@@ -370,7 +374,18 @@ router.post(
 );
 
 const routeSchema = z.object({
-  destination_type: z.enum(['extension', 'ivr', 'ring_group', 'queue', 'voicemail', 'fax', 'unrouted']),
+  // Deliberately its own list rather than destinationEnum(): what a *number*
+  // can be pointed at is not the same set as what a menu option can reach. A
+  // DID can be left unrouted and can land on a fax line, and neither of those
+  // is somewhere a menu option goes; a menu option can hang up or dial an
+  // outside number, and neither of those is a thing to own a phone number for.
+  //
+  // Two lists is still two places to forget, which is exactly what happened
+  // when receptionists were added -- so anything appearing in one is worth a
+  // moment's thought about the other.
+  destination_type: z.enum([
+    'extension', 'ivr', 'ring_group', 'queue', 'ai_receptionist', 'voicemail', 'fax', 'unrouted',
+  ]),
   destination_id: optionalId(),
   label: z.string().optional(),
   e911_address: z.string().optional(),

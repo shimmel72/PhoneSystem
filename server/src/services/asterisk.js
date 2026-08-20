@@ -12,6 +12,7 @@ import { decide, resolveExtension, record, recordSimulated } from './recording-s
 import { presentableNumbers, presentedBy } from './caller-id.js';
 import { faxRoot, recordInbound } from './fax-store.js';
 import { externalDigits, destinationLabel } from '../lib/destinations.js';
+import { AI_ENDPOINT, aiProvider, intentSlug } from './ai-receptionist.js';
 
 /**
  * Asterisk integration.
@@ -1592,7 +1593,85 @@ export function renderTrunks() {
       '',
     );
   }
+
+  L.push(...renderAiEndpoint());
   return L.join('\n') + '\n';
+}
+
+/**
+ * The one endpoint every AI receptionist is dialled through.
+ *
+ * One for the platform rather than one per receptionist: they all reach the
+ * same provider at the same address, and which agent answers is the user part
+ * of the URI. A hundred accounts with a receptionist each would otherwise be a
+ * hundred identical endpoints.
+ *
+ * Written as a comment rather than omitted when no provider is configured.
+ * Silence in a generated file reads as "this feature does not exist"; a line
+ * saying which setting is missing reads as "somebody has not finished", which
+ * is the truth and is actionable at 2am.
+ */
+function renderAiEndpoint() {
+  const ai = aiProvider();
+  if (!ai.configured) {
+    return ['; ---- AI receptionist', `; not generated: ${ai.problem}`, ''];
+  }
+
+  const id = AI_ENDPOINT;
+  return [
+    '; ---- AI receptionist',
+    `; the speech agent at ${ai.host} (${ai.label}). Receptionists are dialled`,
+    '; through this one endpoint; which agent answers is the user part.',
+    `[${id}]`,
+    'type=endpoint',
+    // Deliberately a context of its own rather than from-pstn. Nothing should
+    // ever *arrive* from the agent unbidden -- it only ever answers calls the
+    // switch places to it -- so an INVITE from that address lands somewhere
+    // that does nothing rather than in a context that routes calls.
+    'context=ai-agent-inbound',
+    'disallow=all',
+    // No Opus: the leg is transcoded at the far end anyway, and a codec the
+    // provider has to convert is latency added to a conversation where
+    // latency is the whole experience.
+    'allow=ulaw,alaw',
+    `aors=${id}`,
+    ...(ai.username ? [`outbound_auth=${id}`] : []),
+    `from_domain=${ai.host}`,
+    'rtp_symmetric=yes',
+    'force_rport=yes',
+    'rewrite_contact=yes',
+    // The switch stays in the media path. It has to: the transfer that ends
+    // the conversation is a SIP event on this leg, and a call with direct
+    // media has moved the audio somewhere the switch cannot follow.
+    'direct_media=no',
+    // The agent ends the call by transferring it, so the endpoint has to be
+    // allowed to. This is the entire signalling mechanism.
+    'allow_transfer=yes',
+    '',
+    `[${id}]`,
+    'type=aor',
+    `contact=sip:${ai.host}`,
+    'qualify_frequency=60',
+    '',
+    ...(ai.username
+      ? [
+          `[${id}]`,
+          'type=auth',
+          'auth_type=userpass',
+          `username=${ai.username}`,
+          `password=${ai.password}`,
+          '',
+        ]
+      : ['; no AI_SIP_USERNAME set -- the provider authenticates this platform by address', '']),
+    `[${id}-identify]`,
+    'type=identify',
+    `endpoint=${id}`,
+    `match=${ai.host}`,
+    '',
+    // Where an unexpected INVITE from the agent lands: nowhere useful, on
+    // purpose. See context= above.
+    '',
+  ];
 }
 
 /**
@@ -2345,6 +2424,167 @@ function renderIvrs(tenant, ivrs, exts) {
   return L;
 }
 
+/**
+ * Each AI receptionist in a context of its own.
+ *
+ * The context is not tidiness -- it is the security boundary, and the whole
+ * reason this design is safe to point at a language model.
+ *
+ * The caller is placed in this context *before* the agent is dialled, so when
+ * the agent transfers to `sales` Asterisk resolves that here and nowhere else.
+ * The agent is never told an extension number, a mailbox or an outside number;
+ * it knows the words on the options list and nothing about what they reach. A
+ * caller who talks the model into transferring them "to the CEO's mobile" gets
+ * the not-in-service tone, because no such target is defined in this context
+ * and the model has no way to invent one. Emitting these options into the
+ * tenant context instead would have made every one of them a way to dial
+ * anything on the account by talking to a robot.
+ *
+ * Three ways out, and all three exist because the first draft of a feature
+ * like this hangs up on people:
+ *
+ *   - the agent could not be reached at all (no provider, provider down, SIP
+ *     refused). The commonest outage, and the one where silence is worst:
+ *     every caller to the business gets nothing and nobody is told.
+ *   - the agent talked and ended without choosing anything.
+ *   - the caller pressed a key instead of speaking, which is what a person
+ *     does the moment they decide the robot is not helping.
+ */
+function renderAiReceptionists(tenant, bots) {
+  if (!bots.length) return [];
+  const ai = aiProvider();
+  const L = [];
+
+  for (const bot of bots) {
+    const options = safeJson(bot.options);
+    const fallback = ivrDest(bot.fallback_dest);
+    const unresolved = ivrDest(bot.unresolved_dest);
+
+    L.push(
+      '',
+      `[ai-${bot.id}]`,
+      `; ${sanitize(bot.name)} -- reached from tenant-${tenant.id} on ${sanitize(bot.number)}`,
+      `; the agent transfers to one of the option names below; nothing else exists here`,
+      'exten => s,1,NoOp(AI receptionist ' + sanitize(bot.name) + ')',
+      ' same => n,Answer()',
+      // A moment before the agent starts speaking, for the same reason a menu
+      // waits before its greeting: the first syllable is otherwise clipped on
+      // a call that has only just been answered.
+      ' same => n,Wait(1)',
+    );
+
+    if (!ai.configured) {
+      // Not an error in the file -- the receptionist is configured and the
+      // platform is not, which is a deployment state and not a broken row.
+      // Callers go straight to the fallback, and the log says why rather than
+      // leaving somebody to work out that a perfectly good row does nothing.
+      L.push(
+        ` same => n,NoOp(WARNING no speech agent configured: ${sanitize(ai.problem)})`,
+        ...(fallback
+          ? destinationLines(tenant, fallback, `receptionist ${sanitize(bot.number)} fallback`)
+          : [
+              ' same => n,Playback(ss-noservice)',
+              ' same => n,Hangup()',
+            ]),
+        '',
+      );
+    } else {
+      L.push(
+        // Which receptionist this is, on the channel, so the agent leg and
+        // the CDR can both be traced back to a row.
+        ` same => n,Set(__AI_RECEPTIONIST=${bot.id})`,
+        // T, not tT: the *agent* may transfer, the caller may not. A caller
+        // able to transfer from inside a receptionist context could move
+        // themselves onto the account's trunk, which is toll fraud with extra
+        // steps.
+        ` same => n,Dial(PJSIP/${sanitize(bot.assistant_id || ai.assistant || 'assistant')}@${AI_ENDPOINT},${Number(bot.max_seconds || 300)},T)`,
+        // Reached only when the agent leg ended without transferring. Which
+        // of the two reasons it was decides where the caller goes, and they
+        // are genuinely different: an agent that answered and finished had a
+        // conversation, and anything else is an outage nobody has noticed.
+        //
+        // ANSWER alone, deliberately. BUSY, CONGESTION, CHANUNAVAIL and
+        // NOANSWER all mean the caller never spoke to anything, so they take
+        // the outage path -- treating BUSY as "the conversation ended" would
+        // send somebody who heard silence to wherever an unhelpful chat ends,
+        // which on most accounts is a mailbox rather than a person.
+        ' same => n,GotoIf($["${DIALSTATUS}"="ANSWER"]?unresolved,1)',
+        ` same => n,NoOp(agent unreachable -- DIALSTATUS=\${DIALSTATUS})`,
+        ' same => n,Goto(fallback,1)',
+        '',
+      );
+    }
+
+    for (const opt of options) {
+      const slug = intentSlug(opt.intent);
+      if (!slug) {
+        L.push(
+          `; option "${sanitize(String(opt.intent ?? ''))}" is not a usable transfer target and was skipped`,
+          '',
+        );
+        continue;
+      }
+      const where = `receptionist ${sanitize(bot.number)} option ${slug}`;
+      L.push(
+        `exten => ${slug},1,NoOp(${sanitize(opt.label || slug)})`,
+        ...destinationLines(tenant, opt, where),
+        '',
+      );
+      // The way out for somebody who has stopped talking to the robot. Same
+      // destination, reached by pressing a key -- which is what a person does
+      // the moment they decide it is not helping, and a receptionist with no
+      // keypad answer at all is the thing everybody hates about these.
+      if (/^[0-9*#]$/.test(String(opt.digit ?? ''))) {
+        L.push(`exten => ${opt.digit},1,Goto(${slug},1)`, '');
+      }
+    }
+
+    for (const [ext, what, dest] of [
+      ['unresolved', 'the agent finished without routing the call', unresolved],
+      ['fallback', 'the agent could not be reached', fallback],
+    ]) {
+      L.push(
+        `exten => ${ext},1,NoOp(${what})`,
+        ...(dest
+          ? destinationLines(tenant, dest, `receptionist ${sanitize(bot.number)} ${ext}`)
+          : [' same => n,Playback(vm-goodbye)', ' same => n,Hangup()']),
+        '',
+      );
+    }
+
+    // Anything else the agent might transfer to. Named explicitly rather than
+    // left to fall off the end of the context, because falling off the end
+    // hangs up on a caller who is still holding the phone -- and because a
+    // model that invented a target should produce a log line saying so.
+    //
+    // `_[a-z]!` rather than a class listing every character an intent can
+    // contain: a trailing `-` inside an Asterisk pattern class is ambiguous,
+    // and a pattern the parser rejects takes the whole context down -- every
+    // option on this receptionist with it. One lowercase letter followed by
+    // anything is unambiguous, and intentSlug guarantees every real target
+    // starts with one. Literal extensions still win over a pattern, so this
+    // catches only what is not an option.
+    L.push(
+      'exten => _[a-z]!,1,NoOp(WARNING the agent transferred to ${EXTEN}, which is not an option here)',
+      ' same => n,Goto(unresolved,1)',
+      '',
+    );
+  }
+
+  // Nothing should ever arrive *from* the agent unbidden -- it only answers
+  // calls the switch places to it -- so an INVITE from that address lands
+  // here, where there is nothing to reach.
+  L.push(
+    '',
+    '[ai-agent-inbound]',
+    '; the speech agent never originates calls; anything arriving here is unexpected',
+    'exten => _.,1,NoOp(WARNING unexpected inbound call from the AI agent to ${EXTEN})',
+    ' same => n,Hangup()',
+    '',
+  );
+  return L;
+}
+
 /** The timeout/invalid destination on an IVR row, which is a JSON object or nothing. */
 function ivrDest(text) {
   try {
@@ -2564,6 +2804,11 @@ const DESTINATION_TABLES = {
   ring_group: 'ring_groups',
   queue: 'queues',
   ivr: 'ivrs',
+  // A receptionist answers on a number in the tenant context like everything
+  // else here, so a DID, a menu option and a queue overflow all reach one the
+  // same way -- by dialling its number -- and none of them needs to know that
+  // what answers is an agent rather than a menu.
+  ai_receptionist: 'ai_receptionists',
 };
 
 function destinationNumber(tenantId, type, id) {
@@ -3391,6 +3636,9 @@ export function renderDialplan(tenantId) {
   const groups = db.prepare('SELECT * FROM ring_groups WHERE tenant_id=?').all(tenantId);
   const queues = db.prepare('SELECT * FROM queues WHERE tenant_id=?').all(tenantId);
   const ivrs = db.prepare('SELECT * FROM ivrs WHERE tenant_id=?').all(tenantId);
+  const bots = db
+    .prepare("SELECT * FROM ai_receptionists WHERE tenant_id=? AND status='active'")
+    .all(tenantId);
   const dids = db.prepare('SELECT * FROM dids WHERE tenant_id=?').all(tenantId);
 
   const L = [`[tenant-${tenant.id}]  ; ${tenant.name}`, `; generated ${new Date().toISOString()}`, ''];
@@ -3657,6 +3905,18 @@ export function renderDialplan(tenantId) {
     );
   }
 
+  // Same arrangement for a receptionist: the number here, the conversation in
+  // a context of its own. The Goto is what puts the caller in that context
+  // before the agent is dialled, which is what confines the agent's transfers
+  // to the options on it.
+  for (const bot of bots) {
+    L.push(
+      `exten => ${bot.number},1,NoOp(AI receptionist ${sanitize(bot.name)})`,
+      ` same => n,Goto(ai-${bot.id},s,1)`,
+      '',
+    );
+  }
+
   if (dids.length) {
     L.push(`; ---- inbound DID routing (from [from-pstn])`);
     for (const d of dids) {
@@ -3742,6 +4002,7 @@ export function renderDialplan(tenantId) {
   // The location, recording, menu and voicemail tables live in their own
   // contexts, after the tenant's own.
   L.push(...renderIvrs(tenant, ivrs, exts));
+  L.push(...renderAiReceptionists(tenant, bots));
   L.push(...renderEmergencyLocations(tenant));
   L.push(...renderCallerId(tenant));
   L.push(...renderRecording(tenant));

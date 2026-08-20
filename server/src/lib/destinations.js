@@ -32,6 +32,7 @@ const KINDS = {
   ring_group: { table: 'ring_groups', label: 'Ring group' },
   queue: { table: 'queues', label: 'Queue' },
   ivr: { table: 'ivrs', label: 'Menu' },
+  ai_receptionist: { table: 'ai_receptionists', label: 'AI receptionist' },
   voicemail: { table: 'voicemail_boxes', label: 'Voicemail' },
   directory: { label: 'Dial by name' },
   external: { value: true, label: 'Outside number' },
