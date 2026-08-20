@@ -2837,9 +2837,14 @@ function renderCallerId(tenant) {
     if (presented.e164) {
       L.push(` same => n,Set(CALLERID(num)=${presented.e164})`);
     } else {
-      // Nothing to present. The trunk provider substitutes its own default,
-      // which is normal and worth logging rather than papering over.
-      L.push(` same => n,NoOp(no caller id set for ${e.number} -- the trunk will substitute)`);
+      // Nothing to present, and nothing the account holds to fall back on --
+      // presentedBy() already tried that. The carrier is about to refuse this
+      // call, so the line says which call and why rather than leaving a bare
+      // 403 to be worked backwards from.
+      L.push(
+        ` same => n,NoOp(WARNING ${e.number} has no number to present and this account holds none)`,
+        ' same => n,NoOp(WARNING the carrier will reject this call -- assign the account a number)',
+      );
     }
     if (name) L.push(` same => n,Set(CALLERID(name)=${sanitize(name)})`);
     L.push(' same => n,Return()', '');

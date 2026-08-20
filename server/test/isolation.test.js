@@ -3760,19 +3760,50 @@ describe('caller ID and CNAM', () => {
     assert.doesNotMatch(emergency, /Gosub\(cid-1/, 'the caller id context must not touch 911');
   });
 
-  test('an account with no default still generates a usable dialplan', async () => {
+  test('an account with no default presents one of its own numbers', async () => {
+    // This test used to assert the opposite, and its comment said "the trunk
+    // substitutes its own number". That was a guess and it was wrong. With
+    // nothing set, Asterisk sends the channel's caller id -- the extension
+    // number -- as the origination number, and a carrier asked to originate
+    // from "100" refuses the call outright: Telnyx answers `403 Caller
+    // Origination Number is Invalid`. An account could not call out at all,
+    // and nothing in the portal said why.
     await api('/caller-id/default', { token: tokens.acme, method: 'PUT', body: { e164: '' } });
     const exts = (await api('/extensions', { token: tokens.acme })).body.data;
     for (const e of exts.slice(0, 3)) {
       await api(`/extensions/${e.id}`, { token: tokens.acme, method: 'PATCH', body: { outbound_cid: '' } });
     }
     const conf = await dialplan();
-    // Nothing to present is not a failure: the trunk substitutes its own
-    // number. What must not happen is a broken context or a silent gap.
     assert.match(conf, /\[cid-1\]/);
-    assert.match(conf, /no caller id set for \d+ -- the trunk will substitute/);
+
+    // A number is presented, and it is one the account holds -- presenting
+    // anything else would be unlawful as well as refused.
+    const cid = conf.slice(conf.indexOf('[cid-1]'));
+    const presented = [...cid.matchAll(/Set\(CALLERID\(num\)=(\+\d+)\)/g)].map((m) => m[1]);
+    assert.ok(presented.length >= 3, 'every line should still present something');
+
+    const theirs = new Set(
+      (await api('/dids', { token: tokens.acme })).body.data.map((d) => d.e164),
+    );
+    for (const number of presented) {
+      assert.ok(theirs.has(number), `${number} is not one of this account's numbers`);
+    }
+
+    // Still reported as unset, because nobody chose it. Working and
+    // deliberate are different states and the coverage report tracks the
+    // second one.
     const cov = await coverage();
     assert.ok(cov.unset >= 3, 'and the coverage report should say how many lines that is');
+  });
+
+  test('an account holding no number at all is told the carrier will refuse it', async () => {
+    // The one case where there is genuinely nothing lawful to present. It
+    // must not look like a working configuration.
+    const { presentedBy } = await import('../src/services/caller-id.js');
+    const empty = presentedBy(null, { id: 999999, default_outbound_cid: '' });
+    assert.equal(empty.e164, '');
+    assert.match(empty.warning, /holds no number/);
+    assert.match(empty.warning, /reject/);
   });
 });
 

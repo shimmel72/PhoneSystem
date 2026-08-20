@@ -1185,6 +1185,30 @@ function isKnownWebProxy(address) {
         : 'Set the credential on the trunk under SIP trunks, then: sudo systemctl start phonesystem-sync');
   }
 
+  // Accounts with no number to present.
+  //
+  // Not a cosmetic gap. With nothing set Asterisk sends the channel's caller
+  // id -- the extension number -- as the origination number, and a carrier
+  // asked to originate a call from "100" refuses it outright: Telnyx answers
+  // `403 Caller Origination Number is Invalid`. The account's phones
+  // register, internal calls work, inbound works, and every outside call is
+  // refused with a code that names nothing anybody would search for.
+  //
+  // presentedBy() now falls back to a number the account holds, so this is
+  // only the accounts holding none at all.
+  const { presentedBy } = await import('../server/src/services/caller-id.js');
+  const mute = tenants.filter((t) => {
+    const row = db.prepare('SELECT * FROM tenants WHERE id = ?').get(t.id);
+    return !presentedBy(null, row).e164;
+  });
+  if (mute.length) {
+    bad('Outbound caller ID',
+      `${mute.length} account(s) hold no number they can present, so the carrier refuses every ` +
+        `outbound call they place: ${mute.slice(0, 5).map((t) => t.name).join(', ')}` +
+        (mute.length > 5 ? `, and ${mute.length - 5} more` : ''),
+      'Assign each one a number under Phone numbers, then set it as their outbound caller ID.');
+  }
+
   // The carrier half that never got made at all.
   const failed = db
     .prepare(

@@ -114,13 +114,42 @@ export function presentedBy(extension, tenant) {
     };
   }
 
+  // Nothing chosen. Present one of the account's own numbers rather than
+  // nothing at all.
+  //
+  // This used to return empty, on the reasoning that the carrier substitutes
+  // its own default. It does not. Asterisk sends the channel's caller id --
+  // the *extension number* -- as the origination number, and a carrier asked
+  // to originate a call from "100" refuses it: Telnyx answers
+  // `403 Caller Origination Number is Invalid`, and the account cannot call
+  // out at all. The comment that said otherwise was a guess, and it cost a
+  // deployment its outbound service.
+  //
+  // The lowest-numbered active DID is arbitrary but it is *theirs*, which is
+  // the part that matters: an account may only present a number it holds, and
+  // any number it holds is lawful to present. Said out loud in the warning,
+  // because a number nobody chose showing on the far end is worth knowing
+  // about even though the call now works.
+  const [held] = presentableNumbers(tenant?.id);
+  if (held) {
+    return {
+      e164: held.e164,
+      source: 'account number',
+      warning:
+        `No caller ID is set for this line or the account, so its first number (${held.e164}) is ` +
+        'being presented. Set one under the account to choose deliberately.',
+    };
+  }
+
   return {
     e164: '',
     source: 'none',
-    // Not fatal either: the trunk provider substitutes something, usually the
-    // account's main number. Worth saying so, because "nothing is set" and
-    // "nothing goes out" are different, and only the first is true.
-    warning: 'No caller ID is set, so the carrier will substitute one of its own',
+    // Now genuinely fatal for outbound, and said as such. An account with no
+    // numbers has nothing lawful to present, and the carrier will reject
+    // every call it places.
+    warning:
+      'This account holds no number it can present, so the carrier will reject its outbound ' +
+      'calls. Assign it a number before it can call out.',
   };
 }
 
@@ -267,8 +296,17 @@ export function coverage(tenantId) {
     lines,
     numbers: listings,
     total_lines: lines.length,
-    // Presenting nothing, so the carrier substitutes.
-    unset: lines.filter((l) => l.source === 'none').length,
+    // Lines nobody chose a number for.
+    //
+    // Counts the fallback as well as the empty case, because "it works" and
+    // "somebody decided" are different states and only the second is what a
+    // coverage report is for. A line falling back presents the account's
+    // first number, which is lawful and connects -- and is also not
+    // necessarily the number the customer wants their calls to come from.
+    unset: lines.filter((l) => l.source === 'none' || l.source === 'account number').length,
+    // The subset that cannot call out at all: nothing set and nothing held to
+    // fall back on, so the carrier refuses every call.
+    unpresentable: lines.filter((l) => l.source === 'none').length,
     // Configured with a number the account does not hold any more.
     stale: lines.filter((l) => l.warning && l.configured).length,
     // Held numbers with a name typed in and never published.
