@@ -2448,7 +2448,11 @@ describe('on-demand recording', () => {
     assert.match(conf, /Set\(TOUCH_MIXMONITOR=/, 'the one-touch file has to be named');
     assert.match(conf, /Set\(TOUCH_MIXMONITOR_FORMAT=wav\)/);
     assert.match(conf, /Set\(REC_TOUCH_OPT=/, 'the Dial option has to be offered');
-    assert.match(conf, /Set\(DIALOPTS=tT\$\{REC_TOUCH_OPT\}/, 'and reach the Dial');
+    // The transfer options in front of it are conditional now -- an outside
+    // caller is not given the key that lets them transfer the call away -- so
+    // this checks the touch option reaches DIALOPTS rather than pinning the
+    // exact prefix.
+    assert.match(conf, /Set\(DIALOPTS=.*\$\{REC_TOUCH_OPT\}/, 'and reach the Dial');
   });
 
   test('the file it names is one the portal can find again', async () => {
@@ -3804,6 +3808,240 @@ describe('caller ID and CNAM', () => {
     assert.equal(empty.e164, '');
     assert.match(empty.warning, /holds no number/);
     assert.match(empty.warning, /reject/);
+  });
+});
+
+/**
+ * One customer reaching another's rows by id, resource by resource.
+ *
+ * The DID listing leaked this way and nothing caught it, because every test
+ * asked "does my own list look right" and none asked "what happens when I name
+ * somebody else's row". Those are different questions and only the second one
+ * finds a hole.
+ *
+ * So this walks the resources a customer can address by id, takes a real row
+ * belonging to a *different* account, and points every verb at it. Anything
+ * that comes back 200 is a leak; 403 and 404 are both fine, and the difference
+ * between them is deliberately not asserted -- 404 for somebody else's row is
+ * the better answer, because 403 confirms the id exists.
+ */
+describe('one account reaching another by id', () => {
+  // Resources a customer administrator can address, and how to find a row.
+  const RESOURCES = [
+    { name: 'extensions', list: '/extensions', path: (id) => `/extensions/${id}` },
+    { name: 'devices', list: '/devices', path: (id) => `/devices/${id}` },
+    { name: 'phone numbers', list: '/dids', path: (id) => `/dids/${id}` },
+    { name: 'ring groups', list: '/routing/ring-groups', path: (id) => `/routing/ring-groups/${id}` },
+    { name: 'IVR menus', list: '/routing/ivrs', path: (id) => `/routing/ivrs/${id}` },
+    { name: 'queues', list: '/queues', path: (id) => `/queues/${id}` },
+    { name: 'mailboxes', list: '/voicemail/boxes', path: (id) => `/voicemail/boxes/${id}` },
+    { name: 'users', list: '/users', path: (id) => `/users/${id}` },
+  ];
+
+  let victimIds;
+  let victim;
+
+  /**
+   * Whether a row is still there, asked of the list rather than of a row.
+   *
+   * Not GET /:id -- several of these resources have no such route, so a 404
+   * from one means "no route" rather than "no row", and a survival check built
+   * on it passes whether or not the row was destroyed. That is the check
+   * quietly not checking anything, which is the failure mode this whole
+   * describe block exists to catch.
+   */
+  const stillThere = async (r, id) => {
+    const sep = r.list.includes('?') ? '&' : '?';
+    const rows =
+      (await api(`${r.list}${sep}tenantId=${victim.id}`, { token: tokens.super })).body.data ?? [];
+    return rows.some((row) => row.id === id);
+  };
+
+  before(async () => {
+    // A tenant that is not Acme, reached as the platform operator so the ids
+    // are real rather than guessed.
+    const others = (await api('/tenants', { token: tokens.super })).body.data.filter(
+      (t) => t.name !== 'Acme Manufacturing',
+    );
+    victim = others[0];
+    victimIds = {};
+    for (const r of RESOURCES) {
+      const sep = r.list.includes('?') ? '&' : '?';
+      const rows = (await api(`${r.list}${sep}tenantId=${victim.id}`, { token: tokens.super })).body.data ?? [];
+      const mine = rows.filter((row) => !row.tenant_id || row.tenant_id === victim.id);
+      if (mine.length) victimIds[r.name] = mine[0].id;
+    }
+  });
+
+  for (const r of RESOURCES) {
+    test(`a customer cannot read another account's ${r.name}`, async () => {
+      const id = victimIds[r.name];
+      if (!id) return; // nothing of this kind on the other account to try
+      const res = await api(r.path(id), { token: tokens.acme });
+      assert.notEqual(res.status, 200, `GET ${r.path(id)} returned somebody else's row`);
+    });
+
+    test(`a customer cannot change another account's ${r.name}`, async () => {
+      const id = victimIds[r.name];
+      if (!id) return;
+      for (const method of ['PATCH', 'PUT']) {
+        const res = await api(r.path(id), { token: tokens.acme, method, body: { name: 'taken over' } });
+        // 404/403/405 are all refusals. 200 is not.
+        assert.notEqual(res.status, 200, `${method} ${r.path(id)} was accepted`);
+      }
+    });
+
+    test(`a customer cannot delete another account's ${r.name}`, async () => {
+      const id = victimIds[r.name];
+      if (!id) return;
+      assert.ok(await stillThere(r, id), `${r.name} ${id} was gone before the test started`);
+      const res = await api(r.path(id), { token: tokens.acme, method: 'DELETE' });
+      assert.notEqual(res.status, 200, `DELETE ${r.path(id)} was accepted`);
+
+      // And it survived. A route that refuses and deletes anyway would pass
+      // the status check above on its own.
+      assert.ok(await stillThere(r, id), `${r.name} ${id} was deleted despite the refusal`);
+    });
+  }
+
+  test('a plain user cannot reach another account at all', async () => {
+    // Not an administrator of anything, through the app's door rather than
+    // the portal's.
+    for (const r of RESOURCES) {
+      const id = victimIds[r.name];
+      if (!id) continue;
+      const res = await api(r.path(id), { token: tokens.acmeUser });
+      assert.notEqual(res.status, 200, `a plain user read ${r.name} ${id}`);
+    }
+  });
+
+  test('naming another tenant in a query does not widen a customer', async () => {
+    // The shape the DID leak took: a scoping parameter honoured for staff and
+    // ignored -- or worse, obeyed -- for a customer.
+    const others = (await api('/tenants', { token: tokens.super })).body.data.filter(
+      (t) => t.name !== 'Acme Manufacturing',
+    );
+    const acme = (await api('/tenants', { token: tokens.super })).body.data.find(
+      (t) => t.name === 'Acme Manufacturing',
+    );
+
+    for (const r of RESOURCES) {
+      const sep = r.list.includes('?') ? '&' : '?';
+      const res = await api(`${r.list}${sep}tenantId=${others[0].id}`, { token: tokens.acme });
+      if (res.status !== 200) continue; // refusing outright is fine too
+      for (const row of res.body.data ?? []) {
+        if (row.tenant_id === undefined || row.tenant_id === null) continue;
+        assert.equal(row.tenant_id, acme.id, `${r.list} leaked a row from another account`);
+      }
+    }
+  });
+});
+
+/**
+ * Getting more access than you were given.
+ *
+ * Creating a login with an elevated role is already refused. Editing one is
+ * the same attack a step later and was never tested: a customer administrator
+ * legitimately manages logins inside their own account, so the route is open
+ * to them, and the only thing standing between that and a super admin is the
+ * rank check inside it.
+ */
+describe('privilege escalation', () => {
+  // /auth/me answers { user }, not the { data } envelope the rest use.
+  const me = async (token) => (await api('/auth/me', { token })).body.user;
+
+  test('a customer administrator cannot promote anyone above themselves', async () => {
+    const mine = (await api('/users', { token: tokens.acme })).body.data;
+    const target = mine.find((u) => u.role === 'customer_user') ?? mine[0];
+
+    for (const role of ['super_admin', 'reseller_admin', 'reseller_tech']) {
+      const res = await api(`/users/${target.id}`, { token: tokens.acme, method: 'PATCH', body: { role } });
+      assert.equal(res.status, 403, `a customer admin granted ${role}`);
+    }
+
+    // ...and the row did not move.
+    const after = (await api('/users', { token: tokens.acme })).body.data.find((u) => u.id === target.id);
+    assert.equal(after.role, target.role);
+  });
+
+  test('a customer administrator cannot promote themselves', async () => {
+    const who = await me(tokens.acme);
+    const res = await api(`/users/${who.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { role: 'super_admin' },
+    });
+    assert.equal(res.status, 403);
+
+    // The token they already hold must not have gained anything either.
+    const platform = await api('/platform/rate-decks', { token: tokens.acme });
+    assert.notEqual(platform.status, 200, 'a customer reached a platform-only route');
+  });
+
+  test('a customer administrator cannot move a login to another account', async () => {
+    const mine = (await api('/users', { token: tokens.acme })).body.data;
+    const target = mine.find((u) => u.role === 'customer_user') ?? mine[0];
+    const other = (await api('/tenants', { token: tokens.super })).body.data.find(
+      (t) => t.name !== 'Acme Manufacturing',
+    );
+
+    await api(`/users/${target.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { tenant_id: other.id, reseller_id: other.reseller_id },
+    });
+
+    // Whether it refused or ignored the fields, the login must still be ours.
+    const still = (await api('/users', { token: tokens.acme })).body.data.find((u) => u.id === target.id);
+    assert.ok(still, 'the login left the account');
+  });
+
+  test('a customer cannot grant themselves pricing', async () => {
+    // can_price is a reseller capability. Rank alone does not stop a field
+    // being set on a route a customer administrator may legitimately call.
+    const who = await me(tokens.acme);
+    await api(`/users/${who.id}`, { token: tokens.acme, method: 'PATCH', body: { can_price: true } });
+    const quotes = await api('/quotes', { token: tokens.acme });
+    assert.notEqual(quotes.status, 200, 'a customer reached quoting by setting can_price');
+  });
+
+  test('a plain user cannot administer logins at all', async () => {
+    const mine = (await api('/users', { token: tokens.acme })).body.data;
+    const res = await api(`/users/${mine[0].id}`, {
+      token: tokens.acmeUser,
+      method: 'PATCH',
+      body: { role: 'customer_admin' },
+    });
+    assert.notEqual(res.status, 200);
+  });
+
+  test('a reseller cannot reach another reseller’s customers', async () => {
+    const theirs = (await api('/tenants', { token: tokens.beacon })).body.data;
+    const mine = (await api('/tenants', { token: tokens.northwind })).body.data;
+    const overlap = theirs.filter((t) => mine.some((m) => m.id === t.id));
+    assert.deepEqual(overlap, [], 'two resellers see the same customer');
+
+    if (theirs.length) {
+      const res = await api(`/tenants/${theirs[0].id}`, {
+        token: tokens.northwind,
+        method: 'PATCH',
+        body: { name: 'taken over' },
+      });
+      assert.notEqual(res.status, 200);
+    }
+  });
+
+  test('a customer cannot change the commercial terms of their own account', async () => {
+    const acme = (await api('/tenants', { token: tokens.super })).body.data.find(
+      (t) => t.name === 'Acme Manufacturing',
+    );
+    await api(`/tenants/${acme.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { max_channels: 9999, status: 'active', reseller_id: 1, billing_state: 'XX' },
+    });
+    const after = (await api('/tenants', { token: tokens.super })).body.data.find((t) => t.id === acme.id);
+    assert.notEqual(after.max_channels, 9999, 'a customer raised their own channel cap');
   });
 });
 

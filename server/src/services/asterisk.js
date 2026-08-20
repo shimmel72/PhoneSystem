@@ -3467,6 +3467,25 @@ export function renderDialplan(tenantId) {
       );
     }
     if (targets.length) {
+      // Who may transfer this call, decided per call rather than baked in.
+      //
+      //   t  the *called* party -- the person at this desk. Always: answering
+      //      and passing a caller on is the job.
+      //   T  the *calling* party. Only when the caller is one of us.
+      //
+      // This was `tT` for every call, and that is a toll-fraud hole rather
+      // than a permissive setting. Asterisk's built-in blindxfer (#) and
+      // atxfer (*2) are live whenever T is given, so an outside caller who
+      // reached any extension -- by dialling the company's published number --
+      // could press # and send the call anywhere: placed on the account's
+      // trunk, presented as the account, billed to the account. The same care
+      // was already taken with the one-touch recording key, whose comment says
+      // "an outside caller is never given it"; transfer was missed.
+      //
+      // Internal calls keep both. CALL_DIRECTION is empty on a staff-to-staff
+      // call and `inbound` on anything that arrived from a DID, a queue or a
+      // menu.
+      const xfer = '${IF($["${CALL_DIRECTION}"="inbound"]?t:tT)}';
       if (anyRecording) {
         // A() announces to the party being called, who has not heard the
         // notice played to the caller. Read from the variable rather than
@@ -3477,11 +3496,11 @@ export function renderDialplan(tenantId) {
         // empty on a call that is already being recorded or on a line that
         // may not. Both come out of the rec-<tenant> gosub above.
         L.push(
-          ' same => n,Set(DIALOPTS=tT${REC_TOUCH_OPT}${IF($["${REC_ANNOUNCE}"!=""]?A(${REC_ANNOUNCE}))})',
+          ` same => n,Set(DIALOPTS=${xfer}\${REC_TOUCH_OPT}\${IF($["\${REC_ANNOUNCE}"!=""]?A(\${REC_ANNOUNCE}))})`,
           ` same => n,Dial(${targets.join('&')},${ringTime(e)},\${DIALOPTS})`,
         );
       } else {
-        L.push(` same => n,Dial(${targets.join('&')},${ringTime(e)},tT)`);
+        L.push(` same => n,Dial(${targets.join('&')},${ringTime(e)},${xfer})`);
       }
     } else {
       // A line with no device cannot ring anywhere. Straight to voicemail is
