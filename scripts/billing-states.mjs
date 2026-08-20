@@ -34,7 +34,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
-import { requireDatabase } from './lib/require-db.mjs';
+import { requireDatabase, requireMigrated } from './lib/require-db.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const serverDir = path.join(here, '..', 'server');
@@ -49,6 +49,17 @@ if (fs.existsSync(envFile)) {
 requireDatabase({ serverDir, envFile, what: 'Setting billing states' });
 
 const { db } = await import(path.join(serverDir, 'src', 'db', 'index.js'));
+
+// The tax columns arrive with the portal that writes them, not with this file.
+requireMigrated({
+  db,
+  needs: [
+    ['tenants', 'tax_state'],
+    ['tenants', 'tax_pct'],
+    ['tenants', 'tax_set_at'],
+  ],
+  what: 'Setting billing states',
+});
 const { applyTenantTax, resolveBillingState } = await import(
   path.join(serverDir, 'src', 'services', 'tenant-tax.js')
 );

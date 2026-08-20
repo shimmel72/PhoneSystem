@@ -66,8 +66,22 @@ function probeSystemd() {
 
 process.chdir(path.join(import.meta.dirname, '..', 'server'));
 const { ENV_FILE, envFileProblems } = await import('../server/src/lib/env.js');
+const { requireMigrated } = await import('./lib/require-db.mjs');
 
 const { db } = await import('../server/src/db/index.js');
+
+// A doctor that dies in better-sqlite3 is the one tool that must not: it is
+// what somebody runs *because* something is wrong, and "no such column" with a
+// stack trace reads like a broken install rather than a pending restart.
+requireMigrated({
+  db,
+  needs: [
+    ['tenants', 'tax_state'],
+    ['ivrs', 'timeout_dest'],
+  ],
+  what: 'The doctor',
+});
+
 const { AmiClient } = await import('../server/src/services/ami.js');
 const { parseRegistrarHost } = await import('../server/src/lib/sip.js');
 const {

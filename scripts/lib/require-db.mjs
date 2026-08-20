@@ -28,6 +28,15 @@ export function requireDatabase({ serverDir, envFile, what = 'This' }) {
 
   if (fs.existsSync(resolved)) return resolved;
 
+  // The command the reader should actually run, with the arguments they just
+  // ran with still on it. Telling somebody to re-run "this script" leaves them
+  // to reconstruct both the path and their own flags, and `npm run x -- --flag`
+  // does not survive sudo intact anyway -- sudo replaces PATH, so the reliable
+  // form is node called by absolute path, which is what this prints.
+  const invocation = [process.argv[1], ...process.argv.slice(2)]
+    .map((arg) => (/[^\w./=-]/.test(arg) ? JSON.stringify(arg) : arg))
+    .join(' ');
+
   const lines = ['', `  ${what} needs the portal's database and there is none at:`, `    ${resolved}`, ''];
 
   if (!configured) {
@@ -45,17 +54,17 @@ export function requireDatabase({ serverDir, envFile, what = 'This' }) {
     if (!fs.existsSync(envFile)) {
       lines.push(`  There is no ${envFile}, so DB_PATH is unset and this fell back to the`,
         '  path above. Point it at the real database:', '',
-        '    DB_PATH=/opt/phonesystem/data/phonesystem.db node <this script>', '');
+        `    DB_PATH=/opt/phonesystem/data/phonesystem.db node ${invocation}`, '');
     } else if (!readable) {
       lines.push(`  ${envFile} exists and could not be read, so DB_PATH never loaded.`,
         '  It holds credentials, so it is not world-readable -- run this as the',
         '  account the service runs as, or with sudo:', '',
-        '    sudo node <this script>', '');
+        `    sudo node ${invocation}`, '');
     } else {
       lines.push(`  ${envFile} does not set DB_PATH, so this fell back to the path above.`,
         '  If the service gets it from somewhere else -- a systemd Environment= or',
         '  EnvironmentFile= line -- pass the same value here:', '',
-        '    DB_PATH=/opt/phonesystem/data/phonesystem.db node <this script>', '');
+        `    DB_PATH=/opt/phonesystem/data/phonesystem.db node ${invocation}`, '');
     }
   } else {
     lines.push('  DB_PATH is set and names a file that does not exist. Check it is the',
@@ -66,5 +75,48 @@ export function requireDatabase({ serverDir, envFile, what = 'This' }) {
   lines.push('  Nothing was created. A script that makes an empty database answers every',
     '  question confidently and wrongly.', '');
   console.error(lines.join('\n'));
+  process.exit(1);
+}
+
+/**
+ * Refuses to run against a database older than the feature being asked about.
+ *
+ * migrate() runs when the server boots, so a database is only as current as
+ * the last restart. A script pulled down with `git pull` and run before the
+ * service has been restarted is reading yesterday's schema, and what the
+ * reader gets is `SqliteError: no such column: tax_state` with a stack trace
+ * through better-sqlite3 -- which says nothing about restarting anything.
+ *
+ * Deliberately does not call migrate() to fix it. migrate() also drops columns
+ * the previous version still selects, so running it from a CLI while the old
+ * server is still up would take the portal down until somebody restarted it.
+ * The restart is the fix; this only has to name it.
+ *
+ * @param {object}   db     the opened database
+ * @param {string[][]} needs [table, column] pairs the caller is about to read
+ * @param {string}   what   what the caller was trying to do
+ */
+export function requireMigrated({ db, needs, what = 'This' }) {
+  const missing = needs.filter(([table, column]) => {
+    const cols = db.prepare(`SELECT count(*) AS n FROM pragma_table_info(?) WHERE name = ?`);
+    return cols.get(table, column).n === 0;
+  });
+  if (!missing.length) return;
+
+  console.error(
+    [
+      '',
+      `  ${what} needs schema this database does not have yet:`,
+      ...missing.map(([table, column]) => `    ${table}.${column}`),
+      '',
+      '  The columns are added when the portal boots, so this is a copy of the',
+      '  code that is newer than the last restart. Restart it and run this again:',
+      '',
+      '    sudo systemctl restart phonesystem',
+      '',
+      '  Nothing was changed.',
+      '',
+    ].join('\n'),
+  );
   process.exit(1);
 }
