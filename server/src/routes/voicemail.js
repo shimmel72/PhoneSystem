@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
+import { weakPin } from '../lib/pins.js';
 import { parseRange } from '../lib/media-token.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { settingsFor as recordingSettingsFor } from '../services/recording.js';
@@ -124,6 +125,15 @@ router.put(
     const box = loadBox(req, { write: true });
     const body = parse(boxSchema, req.body);
     const before = { ...box, pin: box.pin ? '****' : '' };
+
+    // Refused here rather than scored on a meter. A mailbox answers to anybody
+    // in the world and app_voicemail has no lockout, so the PIN is the only
+    // thing in the way -- and the PINs that get guessed are not random ones,
+    // they are this short list.
+    if (body.pin !== undefined) {
+      const why = weakPin(body.pin, { mailbox: box.mailbox });
+      if (why) throw new HttpError(422, why);
+    }
 
     if (!req.scope.isCustomer) {
       const attempted = ACCOUNT_ONLY_FIELDS.filter(

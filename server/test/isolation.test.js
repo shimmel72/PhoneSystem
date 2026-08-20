@@ -4079,6 +4079,82 @@ describe('sessions end when they should', () => {
  * That is an argument, and arguments rot. These fire the payloads at the real
  * API and check the database is still standing and still telling the truth.
  */
+/**
+ * What a file upload will actually accept.
+ *
+ * Both upload routes check the decoded size and answer helpfully -- "That
+ * document is too large to fax" at 12 MB, "That recording is too long" at
+ * 8 MB. Neither check could ever run: the general 1 MB body limit rejected
+ * the request first, so the real ceiling was 768 KB of document and the error
+ * was express's own "request entity too large", which names neither the size
+ * nor the fix. A three-page scanned PDF clears 768 KB comfortably.
+ */
+describe('upload limits are the ones that were stated', () => {
+  const b64 = (bytes) => Buffer.alloc(bytes, 0x41).toString('base64');
+
+  test('a fax the size of a real scanned document is accepted', async () => {
+    const line = (await api('/resources/fax-lines', { token: tokens.acme })).body.data?.[0];
+    if (!line) return; // no fax line on this account to send from
+
+    const res = await api('/resources/fax-messages', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { fax_line_id: line.id, to: '+12165550134', document: b64(2 * 1024 * 1024), filename: 'scan.pdf' },
+    });
+    // Accepted, or refused for a reason of its own -- but never for its size,
+    // and never by the body parser before the route saw it.
+    assert.notEqual(res.status, 413, '2 MB was refused as too large');
+    assert.doesNotMatch(JSON.stringify(res.body), /entity too large/i);
+  });
+
+  test('a document past the stated limit is refused by the route, in its own words', async () => {
+    const line = (await api('/resources/fax-lines', { token: tokens.acme })).body.data?.[0];
+    if (!line) return;
+
+    const res = await api('/resources/fax-messages', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { fax_line_id: line.id, to: '+12165550134', document: b64(13 * 1024 * 1024), filename: 'huge.pdf' },
+    });
+    assert.equal(res.status, 413);
+    assert.match(res.body.error ?? '', /too large to fax/i);
+  });
+
+  test('a greeting longer than a greeting is refused, and a real one is not', async () => {
+    const box = (await api('/voicemail/boxes', { token: tokens.acme })).body.data?.[0];
+    if (!box) return;
+
+    // Eight seconds of 8 kHz 16-bit mono is about 128 KB, and browsers send
+    // rather more than that before conversion. A megabyte is ordinary.
+    const ordinary = await api(`/voicemail/boxes/${box.id}/greetings/unavail`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: { audio: b64(1024 * 1024), filename: 'greeting.wav' },
+    });
+    assert.notEqual(ordinary.status, 413, 'a 1 MB greeting was refused as too large');
+    assert.doesNotMatch(JSON.stringify(ordinary.body), /entity too large/i);
+
+    const huge = await api(`/voicemail/boxes/${box.id}/greetings/unavail`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: { audio: b64(9 * 1024 * 1024), filename: 'greeting.wav' },
+    });
+    assert.equal(huge.status, 413);
+    assert.match(huge.body.error ?? '', /too long/i);
+  });
+
+  test('every other endpoint keeps the small limit', async () => {
+    // The large limits are for the two routes that carry a file. Anywhere else
+    // a megabyte of JSON is somebody probing, not somebody working.
+    const res = await api('/extensions', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { number: '7999', display_name: 'x'.repeat(2 * 1024 * 1024) },
+    });
+    assert.notEqual(res.status, 201, 'a 2 MB body was accepted on an ordinary route');
+  });
+});
+
 describe('injection', () => {
   const SQL_PAYLOADS = [
     "'; DROP TABLE extensions; --",

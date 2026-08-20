@@ -1071,7 +1071,10 @@ function isKnownWebProxy(address) {
   if (process.env.SECRET_KEY) {
     ok('Encryption key', 'SECRET_KEY is set' + (haveFile ? ` (${keyFile} exists and is ignored)` : ''));
   } else if (haveFile) {
-    warn('Encryption key', `generated at ${keyFile}, beside the database`,
+    warn('Encryption key',
+      `generated at ${keyFile}, beside the database -- every stored SIP password and voicemail PIN ` +
+        'is encrypted with it, so a backup of the .db file alone restores to credentials nobody can ' +
+        'read back',
       'Back it up, then put its contents in SECRET_KEY in server/.env so it is not in the same place as your backups.');
   } else if (encrypted) {
     bad('Encryption key', 'credentials are encrypted but no key was found -- they cannot be read back',
@@ -1369,6 +1372,23 @@ function isKnownWebProxy(address) {
         continue;
       }
       if (theirs.pin !== ours) disagree.push(`${b.mailbox} (${b.name || 'unnamed'})`);
+    }
+
+    // PINs anybody would try first.
+    //
+    // A mailbox answers from any phone in the world and app_voicemail has no
+    // lockout -- a caller can keep trying for as long as the switch answers,
+    // and nothing logs that they are. So a mailbox on 1234 is not weakly
+    // protected, it is open to whoever gets round to it.
+    const { weakPin } = await import('../server/src/lib/pins.js');
+    const guessable = boxes.filter((b) => weakPin(decrypt(b.pin), { mailbox: b.mailbox }));
+    if (guessable.length) {
+      bad('Voicemail PINs',
+        `${guessable.length} mailbox(es) use a PIN from the short list anybody tries first: ` +
+          guessable.slice(0, 6).map((b) => b.mailbox).join(', ') +
+          (guessable.length > 6 ? `, and ${guessable.length - 6} more` : ''),
+        'Change them under Voicemail. New mailboxes get a six-digit PIN; these predate that or were ' +
+          'set by hand.');
     }
 
     if (!boxes.length) {

@@ -353,7 +353,26 @@ async function unbanViaHelper(ip) {
   const res = path.join(SPOOL_DIR, `${token}.res`);
 
   try {
-    fs.mkdirSync(SPOOL_DIR, { recursive: true });
+    // 0700, stated rather than inherited.
+    //
+    // A file appearing in this directory makes a root process run
+    // `fail2ban-client set <jail> unbanip <address>`. What stops a local user
+    // asking for that is the directory being writable only by the portal --
+    // and with no mode given, mkdir takes 0777 minus whatever umask the
+    // service happens to run under. That is almost always 022 and gives 0755,
+    // which is fine; it is fine by accident, and a unit with `UMask=0` in it
+    // would hand every local account the ability to lift any ban.
+    //
+    // chmod as well as mkdir, because the mode argument only applies when the
+    // directory is created and this has been shipping without one.
+    fs.mkdirSync(SPOOL_DIR, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(SPOOL_DIR, 0o700);
+    } catch {
+      // Not ours to chmod -- somebody made it by hand as another user. The
+      // write below will fail if that also means we cannot use it, which is
+      // the honest outcome.
+    }
     fs.writeFileSync(`${req}.tmp`, `${ip}\n`, { mode: 0o600 });
     fs.renameSync(`${req}.tmp`, req);
   } catch {

@@ -88,6 +88,31 @@ app.use(cors({ origin: process.env.CORS_ORIGIN || true }));
 // definition, and the signature is what stands in for a session.
 app.use('/api/webhooks', express.raw({ type: '*/*', limit: '1mb' }), webhookRoutes);
 
+// The two routes that carry a file, before the general parser so their own
+// limit is the one that applies.
+//
+// Both check the decoded size and answer helpfully -- "That document is too
+// large to fax" at 12 MB, "That recording is too long" at 8 MB. Neither check
+// could ever run: the general 1 MB limit below rejected the request first, so
+// the real ceiling was 768 KB of document (base64 is a third bigger than what
+// it encodes) and the error was express's own "request entity too large".
+//
+// A three-page scanned PDF clears 768 KB comfortably, so faxing one failed
+// with a message that named neither the size nor the fix. The limits the
+// routes state are now the limits that apply, with enough headroom for the
+// base64 and the rest of the JSON around it.
+// Headroom over each route's own check rather than exactly on it. Base64 is a
+// third bigger than what it encodes, so a document one byte past the route's
+// 12 MB limit is 16 MB on the wire -- and if the parser stopped there, the
+// caller would get "request entity too large" instead of the sentence that
+// names the limit and the fix. The parser's job here is to bound the damage;
+// the route's job is to explain.
+app.use('/api/resources/fax-messages', express.json({ limit: '20mb' }));
+app.use('/api/voicemail/boxes/:id/greetings/:kind', express.json({ limit: '14mb' }));
+
+// Everything else. Deliberately small: no other endpoint has a reason to
+// accept a large body, and a limit is only useful where it is the smallest
+// one that still works.
 app.use(express.json({ limit: '1mb' }));
 
 /**
