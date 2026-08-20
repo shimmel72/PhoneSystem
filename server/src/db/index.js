@@ -460,6 +460,13 @@ const ADDED_COLUMNS = [
   ['users', 'welcome_status', "TEXT NOT NULL DEFAULT ''"],
   ['users', 'welcome_error', "TEXT NOT NULL DEFAULT ''"],
   ['users', 'welcome_at', 'TEXT'],
+  // The same three on staff, because a reseller's owner login is created in
+  // that table rather than users -- and a reseller admin who was never told
+  // their account exists is the one person on the platform most likely to
+  // have nobody else to ask.
+  ['staff', 'welcome_status', "TEXT NOT NULL DEFAULT ''"],
+  ['staff', 'welcome_error', "TEXT NOT NULL DEFAULT ''"],
+  ['staff', 'welcome_at', 'TEXT'],
 ];
 
 /**

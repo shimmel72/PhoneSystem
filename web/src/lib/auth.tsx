@@ -37,6 +37,8 @@ type AuthValue = {
   user: User | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
+  /** Take a session the server issued without a sign-in — see below. */
+  adopt: (token: string, user: User) => void;
   logout: () => void;
   /** Replace the signed-in user after they change something about themselves. */
   refreshUser: (user: User | null) => void;
@@ -93,6 +95,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         });
         setToken(res.token);
         arrive(res.user);
+      },
+      /**
+       * Take a session the server has just handed us, without a sign-in.
+       *
+       * For the set-password page, where the person has proved they hold the
+       * address the link was sent to and has just chosen a password. Making
+       * them type it again on a sign-in form is a step that only ever loses
+       * people, and there is nothing left to prove.
+       */
+      adopt(token: string, next: User) {
+        setToken(token);
+        arrive(next);
       },
       logout() {
         setToken(null);

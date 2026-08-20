@@ -6,6 +6,7 @@ import { signToken, authenticate, isPhoneAccount, asActor } from '../middleware/
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { throttle } from '../middleware/throttle.js';
+import { verifySetupToken } from '../lib/setup-token.js';
 
 export const router = Router();
 
@@ -107,6 +108,98 @@ router.post(
     audit(req, { action: 'auth.app_login', entity: 'user', entityId: user.id });
 
     res.json({ token: signToken(user, 'app'), user: publicUser(user) });
+  }),
+);
+
+/**
+ * Setting a password from a welcome link.
+ *
+ * Two routes, both public, because the person using them has no account they
+ * can sign in to yet -- that is the whole point. What stands in for a session
+ * is the token, which is an HMAC bound to the account and to its current
+ * password state, so it can only ever be used once and only to *set* a
+ * password. See lib/setup-token.js.
+ *
+ * Throttled by address on top of the limit the whole /api/auth prefix carries.
+ * There is nothing to guess here -- forging a token means forging an HMAC --
+ * but this is an unauthenticated route that does a bcrypt hash, which is a way
+ * to make the server work for free. Its own budget rather than the prefix's,
+ * because AUTH_RATE_LIMIT gets raised for a large office behind one address,
+ * and widening the sign-in door for that reason should not also widen this.
+ */
+const setupThrottle = throttle({ name: 'password-setup', limit: 20, windowMs: 60_000 });
+
+/**
+ * Whether a link is still good, and who it is for.
+ *
+ * Asked before the form is shown, so somebody arriving on a dead link is told
+ * why on the page rather than after typing a password twice. The name comes
+ * back so the page can address them -- no secret is spent doing that, since
+ * whoever holds the token had it emailed to them.
+ */
+router.get(
+  '/set-password/:token',
+  setupThrottle,
+  wrap(async (req, res) => {
+    const check = verifySetupToken(req.params.token);
+    if (!check.ok) {
+      return res.json({ data: { valid: false, reason: check.reason, expired: !!check.expired, used: !!check.used } });
+    }
+    res.json({ data: { valid: true, name: check.account.name, email: check.account.email } });
+  }),
+);
+
+const setPasswordSchema = z.object({
+  token: z.string().min(1),
+  password: z.string().min(8, 'Use at least 8 characters'),
+});
+
+router.post(
+  '/set-password',
+  setupThrottle,
+  wrap(async (req, res) => {
+    const body = parse(setPasswordSchema, req.body);
+    const check = verifySetupToken(body.token);
+    // 410 rather than 401: the link was real, and what is wrong with it is
+    // that it is finished. A 401 reads as "you are not allowed", which sends
+    // somebody looking for a permission problem that does not exist.
+    if (!check.ok) throw new HttpError(410, check.reason);
+
+    const table = check.kind === 'staff' ? 'staff' : 'users';
+    // Stamped in the same statement as the hash, exactly as change-password
+    // does: every session issued before this instant stops working, and the
+    // link itself stops verifying because its fingerprint has moved.
+    db.prepare(
+      `UPDATE ${table} SET password_hash = ?, password_changed_at = datetime('now') WHERE id = ?`,
+    ).run(bcrypt.hashSync(body.password, 10), check.id);
+
+    const fresh = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(check.id);
+    const actor = check.kind === 'staff' ? asActor(fresh) : fresh;
+    req.user = actor;
+    audit(req, {
+      action: 'auth.password_set',
+      entity: check.kind === 'staff' ? 'staff' : 'user',
+      entityId: check.id,
+      detail: { email: fresh.email },
+    });
+
+    // Signed in on the spot. Having just proved they hold the address the
+    // link was sent to and chosen a password, sending them to a login form to
+    // type it again is a step that only ever loses people.
+    //
+    // A phone account gets the app audience, because it cannot use the portal
+    // and a portal token would let it hold a session it can do nothing with.
+    const audience = !actor.is_staff && isPhoneAccount(actor) ? 'app' : 'portal';
+    res.json({
+      data: {
+        token: signToken(actor, audience),
+        user: publicUser(actor),
+        // Which door they are now behind. A phone account setting a password
+        // needs to be told to open the app, not sent to the portal that will
+        // refuse them.
+        portal: audience === 'portal',
+      },
+    });
   }),
 );
 

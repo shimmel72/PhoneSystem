@@ -218,6 +218,252 @@ describe('authentication', () => {
   });
 });
 
+describe('setting a password from a welcome link', () => {
+  // End to end over HTTP, because the properties that matter here are about
+  // routes a stranger can reach: no session, no password, just a URL.
+
+  /** A throwaway login, and the link that would have been emailed to it. */
+  const invite = async (over = {}) => {
+    const stamp = `${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+    const created = await api('/users', {
+      token: tokens.acme,
+      method: 'POST',
+      body: {
+        email: `setup-${stamp}@acme.example`,
+        name: 'Setup Tester',
+        password: 'a-temporary-one',
+        role: 'customer_admin',
+        ...over,
+      },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    return created.body.data;
+  };
+
+  /**
+   * The token out of the email the server actually sent.
+   *
+   * Read from the wire rather than minted here, and that is the point: the
+   * server under test runs in its own process with its own database and its
+   * own secret, so a token made in this process would verify against neither.
+   * Taking it from the message also means these tests fail if the link ever
+   * stops reaching the email -- which is the failure a person would actually
+   * hit, and the one a unit test of the token cannot see.
+   */
+  const linkFrom = (email) => {
+    const body = [...smtp.received].reverse().find((m) => m.includes(email));
+    assert.ok(body, `no message was sent to ${email}`);
+    // Decoded, not just unwrapped. A URL with a query string goes out
+    // quoted-printable: the '=' in "?token=" is itself encoded as "=3D", and
+    // an '=' at the end of a line is a soft wrap rather than a character. Read
+    // the raw body and the token comes back starting "3Duser." -- which looks
+    // like a token and verifies against nothing.
+    const decoded = body
+      .replace(/=\r?\n/g, '')
+      .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    const found = /https:\/\/portal\.test\.invalid\/set-password\?token=([^\s"'<>]+)/.exec(decoded);
+    assert.ok(found, `no setup link in the message to ${email}`);
+    return decodeURIComponent(found[1]);
+  };
+
+  test('a valid link says who it is for, without a session', async () => {
+    const user = await invite();
+    const token = linkFrom(user.email);
+    const res = await api(`/auth/set-password/${encodeURIComponent(token)}`);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.valid, true);
+    assert.equal(res.body.data.email, user.email);
+  });
+
+  test('it sets the password and signs them in', async () => {
+    const user = await invite();
+    const token = linkFrom(user.email);
+    const res = await api('/auth/set-password', {
+      method: 'POST',
+      body: { token, password: 'chosen-by-the-person' },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.ok(res.body.data.token, 'they should not have to sign in again');
+    assert.equal(res.body.data.portal, true);
+
+    // The session it hands back is real.
+    const me = await api('/auth/me', { token: res.body.data.token });
+    assert.equal(me.status, 200);
+    assert.equal(me.body.user.email, user.email);
+
+    // And the password works at the front door.
+    const login = await api('/auth/login', {
+      method: 'POST',
+      body: { email: user.email, password: 'chosen-by-the-person' },
+    });
+    assert.equal(login.status, 200);
+  });
+
+  test('the temporary password stops working once one is chosen', async () => {
+    // Otherwise the credential the administrator typed -- and may have sent
+    // over some other channel -- outlives the person choosing their own.
+    const user = await invite();
+    const token = linkFrom(user.email);
+    await api('/auth/set-password', { method: 'POST', body: { token, password: 'a-real-password' } });
+
+    const old = await api('/auth/login', {
+      method: 'POST',
+      body: { email: user.email, password: 'a-temporary-one' },
+    });
+    assert.equal(old.status, 401);
+  });
+
+  test('the link works exactly once', async () => {
+    const user = await invite();
+    const token = linkFrom(user.email);
+    const first = await api('/auth/set-password', { method: 'POST', body: { token, password: 'first-choice' } });
+    assert.equal(first.status, 200);
+
+    const second = await api('/auth/set-password', { method: 'POST', body: { token, password: 'second-choice' } });
+    // 410 rather than 401: the link was real and is finished. A 401 sends
+    // somebody looking for a permission problem that does not exist.
+    assert.equal(second.status, 410);
+
+    // And the second password never took.
+    const login = await api('/auth/login', {
+      method: 'POST',
+      body: { email: user.email, password: 'second-choice' },
+    });
+    assert.equal(login.status, 401);
+  });
+
+  test('a used link is reported as used rather than as broken', async () => {
+    const user = await invite();
+    const token = linkFrom(user.email);
+    await api('/auth/set-password', { method: 'POST', body: { token, password: 'first-choice' } });
+
+    const check = await api(`/auth/set-password/${encodeURIComponent(token)}`);
+    assert.equal(check.status, 200);
+    assert.equal(check.body.data.valid, false);
+    assert.equal(check.body.data.used, true);
+  });
+
+  test('a forged link is refused', async () => {
+    const res = await api('/auth/set-password', {
+      method: 'POST',
+      body: { token: 'user.bm90LWEtcmVhbC1wYXlsb2Fk.bm90LWEtc2ln', password: 'does-not-matter' },
+    });
+    assert.equal(res.status, 410);
+  });
+
+  test('a short password is refused before anything is written', async () => {
+    const user = await invite();
+    const token = linkFrom(user.email);
+    const res = await api('/auth/set-password', { method: 'POST', body: { token, password: 'short' } });
+    assert.equal(res.status, 422);
+
+    // The link survives a rejected attempt -- otherwise one typo burns it and
+    // the person has to go back to their administrator.
+    const check = await api(`/auth/set-password/${encodeURIComponent(token)}`);
+    assert.equal(check.body.data.valid, true);
+  });
+
+  test('setting a password ends sessions issued before it', async () => {
+    // The same rule change-password follows. Somebody who was handed a
+    // temporary password, signed in with it, and then set their own should
+    // not leave the first session alive behind them.
+    const user = await invite();
+    const before = await api('/auth/login', {
+      method: 'POST',
+      body: { email: user.email, password: 'a-temporary-one' },
+    });
+    assert.equal(before.status, 200);
+    assert.equal((await api('/auth/me', { token: before.body.token })).status, 200);
+
+    // A second of daylight, because password_changed_at has one-second
+    // resolution and a token issued in the same second is not "before" it.
+    await new Promise((r) => setTimeout(r, 1100));
+    const token = linkFrom(user.email);
+    await api('/auth/set-password', { method: 'POST', body: { token, password: 'chosen-later' } });
+
+    assert.equal((await api('/auth/me', { token: before.body.token })).status, 401);
+  });
+
+  test('a link for a disabled account is refused', async () => {
+    const user = await invite();
+    await api(`/users/${user.id}`, { token: tokens.acme, method: 'PATCH', body: { status: 'disabled' } });
+    const token = linkFrom(user.email);
+    const res = await api('/auth/set-password', { method: 'POST', body: { token, password: 'nice-try-though' } });
+    assert.equal(res.status, 410);
+  });
+
+  test('a reseller admin created alongside the reseller gets a link too', async () => {
+    // A different table (staff, not users) reached by a different route, and
+    // the person most likely to have nobody else to ask if they are never
+    // told their account exists.
+    const stamp = `${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+    const email = `owner-${stamp}@beacon.example`;
+    const made = await api('/resellers', {
+      token: tokens.super,
+      method: 'POST',
+      body: {
+        name: `Test Reseller ${stamp}`,
+        admin_email: email,
+        admin_name: 'Reseller Owner',
+        admin_password: 'a-temporary-one',
+      },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    assert.ok(made.body.data.welcome, 'the response should say what became of the email');
+
+    const token = linkFrom(email);
+    const check = await api(`/auth/set-password/${encodeURIComponent(token)}`);
+    assert.equal(check.body.data.valid, true, JSON.stringify(check.body.data));
+    assert.equal(check.body.data.email, email);
+
+    const set = await api('/auth/set-password', {
+      method: 'POST',
+      body: { token, password: 'chosen-by-the-owner' },
+    });
+    assert.equal(set.status, 200, JSON.stringify(set.body));
+
+    // And it is a staff login that works at the front door.
+    const login = await api('/auth/login', {
+      method: 'POST',
+      body: { email, password: 'chosen-by-the-owner' },
+    });
+    assert.equal(login.status, 200, JSON.stringify(login.body));
+    assert.equal(login.body.user.role, 'reseller_admin');
+  });
+
+  test('a staff login created on its own gets one as well', async () => {
+    const stamp = `${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+    const email = `tech-${stamp}@beacon.example`;
+    const made = await api('/staff', {
+      token: tokens.super,
+      method: 'POST',
+      body: {
+        email,
+        name: 'A Technician',
+        password: 'a-temporary-one',
+        role: 'reseller_tech',
+        reseller_id: 1,
+      },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    assert.ok(made.body.data.welcome);
+
+    const set = await api('/auth/set-password', {
+      method: 'POST',
+      body: { token: linkFrom(email), password: 'chosen-by-the-tech' },
+    });
+    assert.equal(set.status, 200, JSON.stringify(set.body));
+  });
+
+  test('creating a login reports what happened to the welcome email', async () => {
+    // "User invited" was said whether or not anybody was told anything, which
+    // was true right up until it mattered.
+    const user = await invite();
+    assert.ok(user.welcome, 'the response should say what became of the email');
+    assert.ok(['sent', 'filed', 'skipped', 'failed'].includes(user.welcome.status));
+  });
+});
+
 describe('portal logins and phone accounts are separate', () => {
   // They share a table -- a phone account is the seat, holds the plan and is
   // what billing counts -- and they do not share a door. Somebody with a

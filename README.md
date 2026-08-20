@@ -1351,6 +1351,15 @@ never carries the password or a voicemail PIN, links to the portal only when
 the platform knows its own address, and records on the row whether it was sent,
 filed, skipped for want of a mail server, or refused -- so a resend can tell
 the difference),
+the password setup link (single-use by construction rather than by a table:
+setting a password moves the fingerprint the token is signed over, so the same
+link stops verifying, and so does the temporary password it replaced. An
+administrator resetting the password in the meantime invalidates it too. A
+staff token cannot open a customer with the same id, a forged or tampered one
+is refused, an expired link says it expired and a used one says it was used,
+rubbish never throws, and the link is read out of the message the server
+actually sent rather than minted in the test -- so it fails if the link ever
+stops reaching the email),
 sending a fax (a line with no number cannot send, a send queues rather than
 claiming it arrived, only the carrier moves it off queued, a refused send is
 still in the log, nothing a fax machine cannot render is accepted, a plain
@@ -1441,11 +1450,12 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 
 | Area | Endpoints |
 |---|---|
-| Auth | `POST /auth/login`, `GET /auth/me`, `POST /auth/change-password` |
+| Auth | `POST /auth/login`, `GET /auth/me`, `POST /auth/change-password`, `GET /auth/set-password/:token` and `POST /auth/set-password` (no session — the link is the credential) |
 | Overview | `GET /dashboard` (returns the aggregate matching your role) |
 | Resellers | `GET/POST/PATCH/DELETE /resellers` |
 | Accounts | `GET/POST/PATCH/DELETE /tenants` |
 | Logins | `GET/POST/PATCH/DELETE /users`, `POST /users/:id/{reset-password,welcome}` |
+| Staff | `GET/POST/PATCH/DELETE /staff`, `POST /staff/:id/welcome` |
 | PBX | `/extensions`, `/devices`, `/dids`, `/routing/{ring-groups,ivrs}` |
 | Queues | `GET/POST/PATCH/DELETE /queues`, `/queues/options`, `/queues/:id/{stats,calls}`, `/queues/:id/members{,/:extensionId,/:extensionId/pause}` |
 | Emergency | `GET/PUT/DELETE /e911/:deviceId`, `GET /e911`, `GET /e911/coverage` |

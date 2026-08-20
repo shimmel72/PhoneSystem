@@ -6,6 +6,7 @@ import { LoadingBlock } from './components/ui';
 
 import { Login } from './pages/Login';
 import { PublicQuote } from './pages/PublicQuote';
+import { SetPassword } from './pages/SetPassword';
 import { Dashboard } from './pages/Dashboard';
 import { StaffHome } from './pages/StaffHome';
 import { Profile } from './pages/Profile';
@@ -54,6 +55,10 @@ export function App() {
         {/* A prospect has no account and must not be bounced to a sign-in
             page for a link that was sent to them. */}
         <Route path="/q/:token" element={<PublicQuote />} />
+        {/* Somebody following a welcome link has no password yet, which is
+            the entire point -- bouncing them to a sign-in form would be
+            bouncing them to the thing the link exists to avoid. */}
+        <Route path="/set-password" element={<SetPassword />} />
         <Route path="/login" element={<Login />} />
         <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
@@ -66,6 +71,10 @@ export function App() {
   return (
     <Routes>
       <Route path="/q/:token" element={<PublicQuote />} />
+      {/* Kept on the signed-in side too: somebody already holding a session
+          may still be following a link for a *different* account, and
+          redirecting them home would silently drop it. */}
+      <Route path="/set-password" element={<SetPassword />} />
       <Route path="/login" element={<Navigate to="/" replace />} />
       <Route element={<Layout />}>
         <Route index element={<Home />} />

@@ -1562,16 +1562,37 @@ function isKnownWebProxy(address) {
 
 // Whether the people with logins were ever told they have one.
 {
+  // Both tables. A reseller admin who was never told their account exists is
+  // the person on the platform most likely to have nobody else to ask.
   const never = db
     .prepare(
-      `SELECT welcome_status, count(*) AS n FROM users
-        WHERE last_login_at IS NULL AND welcome_status IN ('skipped', 'failed')
-        GROUP BY welcome_status`,
+      `SELECT welcome_status, sum(n) AS n FROM (
+         SELECT welcome_status, count(*) AS n FROM users
+          WHERE last_login_at IS NULL AND welcome_status IN ('skipped', 'failed')
+          GROUP BY welcome_status
+         UNION ALL
+         SELECT welcome_status, count(*) AS n FROM staff
+          WHERE last_login_at IS NULL AND welcome_status IN ('skipped', 'failed')
+          GROUP BY welcome_status
+       ) GROUP BY welcome_status`,
     )
     .all();
   const count = (status) => never.find((r) => r.welcome_status === status)?.n ?? 0;
   const skipped = count('skipped');
   const failed = count('failed');
+
+  // A platform that does not know its own address still sends the email --
+  // it just cannot put a link in it, so every new person is told to go and ask
+  // somebody for a password. Nothing anywhere says so, and the email looks
+  // complete to whoever sent it.
+  if (!process.env.PUBLIC_BASE_URL) {
+    warn('Welcome link',
+      'PUBLIC_BASE_URL is not set, so welcome emails carry no "set your password" link -- ' +
+        'every new login has to be given a password by hand',
+      'Set PUBLIC_BASE_URL in server/.env to the address people reach the portal on.');
+  } else {
+    ok('Welcome link', `new logins can set their own password at ${process.env.PUBLIC_BASE_URL.replace(/\/$/, '')}/set-password`);
+  }
 
   if (skipped || failed) {
     // Two different problems. One is the platform having no mail at all; the

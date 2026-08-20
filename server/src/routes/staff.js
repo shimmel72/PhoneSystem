@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
+import { sendWelcome } from '../services/user-welcome.js';
 
 /**
  * Platform and reseller logins.
@@ -122,16 +123,57 @@ router.post(
         body.status ?? 'active',
       );
 
+    // Told they have an account, with a link to set their own password.
+    // Awaited rather than left running, so the response says what actually
+    // happened: an administrator shown "created" has no way of knowing the
+    // mail server refused it, and the person it was for is the last to find
+    // out. It cannot fail the creation -- sendWelcome records its own errors.
+    const welcome = await sendWelcome(info.lastInsertRowid, {
+      kind: 'staff',
+      invitedBy: req.user.name || req.user.email,
+    });
+
     audit(req, {
       action: 'staff.created',
       entity: 'staff',
       entityId: info.lastInsertRowid,
-      detail: { email: body.email, role: body.role },
+      detail: { email: body.email, role: body.role, welcome: welcome.status },
     });
     const { password_hash, ...created } = db
       .prepare('SELECT * FROM staff WHERE id=?')
       .get(info.lastInsertRowid);
-    res.status(201).json({ data: created });
+    res.status(201).json({ data: { ...created, welcome } });
+  }),
+);
+
+/**
+ * Sends the welcome email again.
+ *
+ * For the batch created while the mail server was down, absent or
+ * misconfigured: the logins are all there, all marked never emailed, and
+ * after the fix somebody needs a way to actually tell those people. A fresh
+ * setup link goes with it -- the one in the original message may well have
+ * expired by the time anybody notices.
+ */
+router.post(
+  '/:id/welcome',
+  wrap(async (req, res) => {
+    requireStaff(req);
+    if (req.user.role === 'reseller_tech') {
+      throw new HttpError(403, 'A technician cannot send welcome emails');
+    }
+    const target = loadStaff(req);
+    const welcome = await sendWelcome(target.id, {
+      kind: 'staff',
+      invitedBy: req.user.name || req.user.email,
+    });
+    audit(req, {
+      action: 'staff.welcome_sent',
+      entity: 'staff',
+      entityId: target.id,
+      detail: { to: target.email, result: welcome.status, error: welcome.error },
+    });
+    res.json({ data: { ...welcome, email: target.email } });
   }),
 );
 

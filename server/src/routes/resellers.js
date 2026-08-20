@@ -6,6 +6,7 @@ import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { slugify } from '../lib/slug.js';
+import { sendWelcome } from '../services/user-welcome.js';
 import { resellerAgreement, resellerEarnings } from '../services/billing.js';
 
 export const router = Router();
@@ -95,6 +96,7 @@ router.post(
     }
 
     const create = db.transaction(() => {
+      let staffId = null;
       if (body.reseller_plan_id) assertAgreementExists(body.reseller_plan_id);
       const info = db
         .prepare(
@@ -124,7 +126,7 @@ router.post(
         if (db.prepare('SELECT 1 FROM staff WHERE lower(email) = lower(?)').get(body.admin_email)) {
           throw new HttpError(409, 'That email address already has a staff login');
         }
-        db.prepare(
+        staffId = Number(db.prepare(
           `INSERT INTO staff (email, name, password_hash, role, reseller_id)
            VALUES (?,?,?,'reseller_admin',?)`,
         ).run(
@@ -136,14 +138,30 @@ router.post(
           // field empty and never told to anybody.
           bcrypt.hashSync(body.admin_password, 10),
           id,
-        );
+        ).lastInsertRowid);
       }
-      return id;
+      return { id, staffId };
     });
 
-    const id = create();
-    audit(req, { action: 'reseller.created', entity: 'reseller', entityId: id, detail: { name: body.name } });
-    res.status(201).json({ data: db.prepare('SELECT * FROM resellers WHERE id=?').get(id) });
+    const { id, staffId } = create();
+
+    // Outside the transaction, because sending mail is I/O and a transaction
+    // held open across it is a write lock held for as long as a mail server
+    // takes to answer. The row is committed by now, which is also why
+    // sendWelcome can never fail the creation.
+    const welcome = staffId
+      ? await sendWelcome(staffId, { kind: 'staff', invitedBy: req.user.name || req.user.email })
+      : null;
+
+    audit(req, {
+      action: 'reseller.created',
+      entity: 'reseller',
+      entityId: id,
+      detail: { name: body.name, welcome: welcome?.status ?? 'no login' },
+    });
+    res.status(201).json({
+      data: { ...db.prepare('SELECT * FROM resellers WHERE id=?').get(id), ...(welcome ? { welcome } : {}) },
+    });
   }),
 );
 

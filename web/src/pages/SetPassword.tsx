@@ -1,0 +1,180 @@
+import { useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '../lib/api';
+import { useAuth, type User } from '../lib/auth';
+import { Button, Card, ErrorNote, Field, Input, LoadingBlock } from '../components/ui';
+
+type Check = { valid: boolean; name?: string; email?: string; reason?: string; expired?: boolean; used?: boolean };
+
+/**
+ * Where a welcome link lands.
+ *
+ * Public, because the whole point is that the person has no password yet and
+ * so cannot sign in to get one. What stands in for a session is the token in
+ * the URL: an HMAC bound to the account and to its current password state, so
+ * it can only be used once and only to set a password.
+ *
+ * The link is checked before the form is drawn rather than after the password
+ * is typed twice. A dead link is the common case here -- somebody clicks the
+ * welcome email a month later, or clicks it again after using it -- and
+ * finding out at submit is how a person concludes they typed something wrong.
+ */
+export function SetPassword() {
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const { adopt } = useAuth();
+  const token = params.get('token') ?? '';
+
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+
+  const { data: check, isLoading } = useQuery({
+    queryKey: ['set-password', token],
+    queryFn: () => api<Check>(`/auth/set-password/${encodeURIComponent(token)}`),
+    enabled: !!token,
+    retry: false,
+  });
+
+  // Checked here as well as on the server, so somebody is told before a round
+  // trip rather than after it.
+  const tooShort = password.length > 0 && password.length < 8;
+  const mismatch = confirm.length > 0 && confirm !== password;
+  const ready = password.length >= 8 && confirm === password;
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api<{ token: string; user: User; portal: boolean }>('/auth/set-password', {
+        method: 'POST',
+        body: { token, password },
+      });
+      if (res.portal) {
+        // Signed in on the spot. Having just proved they hold the address the
+        // link was sent to and chosen a password, sending them to a sign-in
+        // form to type it again is a step that only ever loses people.
+        adopt(res.token, res.user);
+        navigate('/');
+      } else {
+        // A phone account cannot use the portal, and a token it can do nothing
+        // with is worse than none: it would land them on a screen that refuses
+        // them with no explanation.
+        setDone(res.user.email);
+      }
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const [done, setDone] = useState<string | null>(null);
+
+  return (
+    <Shell>
+      {!token ? (
+        <Note
+          title="That link is incomplete"
+          body="It has no token on it. Copy the whole address out of the email — some mail clients break long links across lines."
+        />
+      ) : isLoading ? (
+        <LoadingBlock label="Checking your link" />
+      ) : done ? (
+        <Note
+          title="Password set"
+          body={`Open the desktop app and sign in as ${done}. This is a phone account, so it does not use the portal.`}
+        />
+      ) : !check?.valid ? (
+        <Note
+          title={check?.expired ? 'That link has expired' : check?.used ? 'That link has been used' : 'That link is no good'}
+          body={check?.reason ?? 'Ask your administrator to send another.'}
+          // Only where signing in is actually the next step. Telling somebody
+          // whose link merely expired to go and sign in sends them to a form
+          // they have no password for.
+          signIn={!!check?.used}
+        />
+      ) : (
+        <>
+          <h1 className="text-lg font-semibold text-slate-900 dark:text-neutral-50">
+            {check.name ? `Welcome, ${check.name.split(' ')[0]}` : 'Set your password'}
+          </h1>
+          <p className="mt-1 text-sm text-slate-500 dark:text-neutral-400">
+            Choose a password for <span className="font-medium text-slate-700 dark:text-neutral-200">{check.email}</span>.
+          </p>
+
+          <form onSubmit={submit} className="mt-6 space-y-4">
+            <ErrorNote error={error} />
+            <Field label="New password" error={tooShort ? 'Use at least 8 characters' : undefined}>
+              <Input
+                type="password"
+                autoComplete="new-password"
+                autoFocus
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+            </Field>
+            <Field label="Again, to be sure" error={mismatch ? 'The two do not match' : undefined}>
+              <Input
+                type="password"
+                autoComplete="new-password"
+                required
+                value={confirm}
+                onChange={(e) => setConfirm(e.target.value)}
+              />
+            </Field>
+            <Button type="submit" variant="primary" className="w-full" disabled={busy || !ready}>
+              {busy ? 'Setting...' : 'Set password and sign in'}
+            </Button>
+          </form>
+
+          <p className="mt-4 text-xs text-slate-400 dark:text-neutral-500">
+            This link works once. After you set a password it stops working, and so does any
+            temporary password you were given.
+          </p>
+        </>
+      )}
+    </Shell>
+  );
+}
+
+/** The same card the sign-in page uses, so this does not look like a different product. */
+function Shell({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-10 dark:bg-neutral-950">
+      <Card className="w-full max-w-md p-7">
+        <div className="mb-6 flex items-center gap-2.5">
+          <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">
+            P
+          </span>
+          <div>
+            <h1 className="text-base font-semibold text-slate-900 dark:text-neutral-50">PhoneSystem</h1>
+            <p className="text-xs text-slate-500 dark:text-neutral-400">Multi-tenant Asterisk portal</p>
+          </div>
+        </div>
+        {children}
+      </Card>
+    </div>
+  );
+}
+
+function Note({ title, body, signIn = false }: { title: string; body: string; signIn?: boolean }) {
+  return (
+    <div>
+      <h2 className="text-lg font-semibold text-slate-900 dark:text-neutral-50">{title}</h2>
+      <p className="mt-2 text-sm text-slate-600 dark:text-neutral-300">{body}</p>
+      {signIn && (
+        <a
+          className="mt-5 inline-block text-sm font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+          href="/login"
+        >
+          Go to sign in
+        </a>
+      )}
+    </div>
+  );
+}
