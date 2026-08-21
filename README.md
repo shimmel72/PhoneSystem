@@ -1351,6 +1351,14 @@ never carries the password or a voicemail PIN, links to the portal only when
 the platform knows its own address, and records on the row whether it was sent,
 filed, skipped for want of a mail server, or refused -- so a resend can tell
 the difference),
+a way back from every disabled state (disabling is a Friday decision reversed
+on a Monday, so a state with no way out of it turns a five-second toggle into
+a support ticket: a login, a line, a handset, a staff account and a
+receptionist can each be switched back on, the switch hears about it with
+nothing rebuilt, and a re-enabled staff member can sign in again -- staff
+logins had a complete API and no screen at all until now, which meant the
+person most likely to need reinstating was the one who could no longer sign
+in to ask),
 a disabled login means no service (their line stays defined in the dialplan --
 an undefined number could fall through to an outbound pattern -- but answers
 not-in-service instead of ringing, their handsets lose their PJSIP endpoints

@@ -601,6 +601,20 @@ function AiReceptionistFields({
       </div>
 
       <Field
+        label="Status"
+        hint={
+          form.status === 'active'
+            ? 'Disabling stops it answering, and it stops being offered as a destination'
+            : 'Disabled: callers sent here reach nothing until this is set back'
+        }
+      >
+        <Select value={form.status ?? 'active'} onChange={(e) => set({ status: e.target.value })}>
+          <option value="active">Active</option>
+          <option value="disabled">Disabled</option>
+        </Select>
+      </Field>
+
+      <Field
         label="Agent id"
         hint="Only if this account has its own agent at the provider. Blank uses the platform's."
       >

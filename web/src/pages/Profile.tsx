@@ -146,6 +146,7 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
     timezone: line.timezone ?? '',
     outbound_cid: line.outbound_cid ?? '',
     e911_location_id: line.e911_location_id ?? '',
+    status: line.status ?? 'active',
   });
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
 
@@ -209,6 +210,7 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
         timezone: form.timezone,
         outbound_cid: form.outbound_cid,
         e911_location_id: form.e911_location_id === '' ? null : Number(form.e911_location_id),
+        status: form.status,
       }),
     invalidate: [['person'], ['extensions'], ['users']],
     success: 'Saved',
@@ -228,6 +230,26 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
           </Field>
           <Field label="Extension" hint="The handset signs in as this and it cannot be changed here">
             <Input value={line.number} disabled />
+          </Field>
+          {/*
+            A line's status had no control anywhere in the portal, which was
+            survivable while a disabled line rang anyway. It does not ring any
+            more -- it answers not-in-service -- so the toggle that produces
+            that state has to be the same one that undoes it. Without this,
+            the only way back from a disabled line was a hand-written request.
+          */}
+          <Field
+            label="Line"
+            hint={
+              form.status === 'active'
+                ? 'Disabling stops it ringing — callers hear not-in-service — and its handsets stop registering'
+                : 'This line answers not-in-service and its handsets cannot register'
+            }
+          >
+            <Select value={form.status ?? 'active'} onChange={(e) => set({ status: e.target.value })} disabled={!canEdit}>
+              <option value="active">In service</option>
+              <option value="disabled">Out of service</option>
+            </Select>
           </Field>
           <Field label="Subscription">
             <Input

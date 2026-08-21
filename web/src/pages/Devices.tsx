@@ -241,8 +241,11 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
     queryFn: () => api<any[]>(`/endpoint-users${qs(params)}`),
     enabled: canEdit,
   });
+  // Both statuses: the membership can be active while the login behind it is
+  // disabled, and a disabled login has no service -- the server refuses the
+  // assignment either way, so offering the name only produces a refusal.
   const users = members
-    .filter((m: any) => m.status === 'active')
+    .filter((m: any) => m.status === 'active' && m.account_status === 'active')
     .map((m: any) => ({ id: m.user_id, name: m.display_name || m.name, tenant_id: m.tenant_id }));
   const { data: extensions = [] } = useQuery({
     queryKey: ['extensions', params],

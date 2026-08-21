@@ -831,6 +831,120 @@ describe('nothing is assigned to anything without service', () => {
     assert.match(agent.body.error, /login is disabled/);
   });
 
+  test('everything that can be disabled can be switched back on', async () => {
+    // The other half of the rule, and the half that is easy to ship without.
+    // Disabling is a decision people make on a Friday and reverse on a
+    // Monday; a state with no way out of it turns a five-second toggle into
+    // a support ticket, or a hand-written SQL statement.
+    //
+    // Every kind of thing that carries a status is exercised here, because
+    // "there is a route for it" and "the route accepts the value that undoes
+    // it" are different claims -- a status enum that omits the live value is
+    // exactly how a one-way door gets built.
+
+    // A person's login, and with it their line and their handsets.
+    const { user, ext, device } = await personWithService();
+    await api(`/users/${user.id}`, { token: tokens.acme, method: 'PATCH', body: { status: 'disabled' } });
+    const backOn = await api(`/users/${user.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { status: 'active' },
+    });
+    assert.equal(backOn.status, 200, JSON.stringify(backOn.body));
+    assert.equal(backOn.body.data.status, 'active');
+    // And the switch hears about it, without anything being rebuilt.
+    const plan = await dialplan();
+    const at = plan.indexOf(`exten => ${ext.number},1`);
+    assert.doesNotMatch(plan.slice(at, plan.indexOf('\n\n', at)), /out of service/);
+    assert.ok((await pjsip()).includes(`[${device.sip_username}]`));
+
+    // A line on its own, which had no control anywhere in the portal.
+    await api(`/extensions/${ext.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { status: 'disabled' },
+    });
+    const lineBack = await api(`/extensions/${ext.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { status: 'active' },
+    });
+    assert.equal(lineBack.status, 200, JSON.stringify(lineBack.body));
+    assert.equal(lineBack.body.data.status, 'active');
+
+    // A handset.
+    await api(`/devices/${device.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { label: device.label, status: 'disabled' },
+    });
+    const deviceBack = await api(`/devices/${device.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { label: device.label, status: 'active' },
+    });
+    assert.equal(deviceBack.status, 200, JSON.stringify(deviceBack.body));
+    assert.equal(deviceBack.body.data.status, 'active');
+
+    // A staff login -- the one with a complete API and, until now, no screen
+    // anywhere. The person most likely to need this done is the one who can
+    // no longer sign in to ask for it.
+    const stamp = Date.now().toString().slice(-7);
+    const member = await api('/staff', {
+      token: tokens.super,
+      method: 'POST',
+      body: {
+        email: `tech-back-${stamp}@beacon.example`,
+        name: 'Reinstated Tech',
+        password: 'long-enough-password',
+        role: 'reseller_tech',
+        reseller_id: 1,
+      },
+    });
+    assert.equal(member.status, 201, JSON.stringify(member.body));
+    await api(`/staff/${member.body.data.id}`, {
+      token: tokens.super,
+      method: 'PATCH',
+      body: { status: 'disabled' },
+    });
+    const staffBack = await api(`/staff/${member.body.data.id}`, {
+      token: tokens.super,
+      method: 'PATCH',
+      body: { status: 'active' },
+    });
+    assert.equal(staffBack.status, 200, JSON.stringify(staffBack.body));
+    assert.equal(staffBack.body.data.status, 'active');
+    // Really back: they can sign in again.
+    const signIn = await api('/auth/login', {
+      method: 'POST',
+      body: { email: `tech-back-${stamp}@beacon.example`, password: 'long-enough-password' },
+    });
+    assert.equal(signIn.status, 200, JSON.stringify(signIn.body));
+
+    // An AI receptionist, whose disabled state stops it answering *and* stops
+    // it being offered as a destination.
+    const bot = await api('/routing/ai-receptionists', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { name: 'Switchable', number: '7480' },
+    });
+    assert.equal(bot.status, 201, JSON.stringify(bot.body));
+    await api(`/routing/ai-receptionists/${bot.body.data.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { status: 'disabled' },
+    });
+    const botBack = await api(`/routing/ai-receptionists/${bot.body.data.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { status: 'active' },
+    });
+    assert.equal(botBack.status, 200, JSON.stringify(botBack.body));
+    assert.equal(botBack.body.data.status, 'active');
+    // And it answers again.
+    assert.match(await dialplan(), /exten => 7480,1,NoOp\(AI receptionist/);
+  });
+
   test('service cannot be switched on for a disabled login', async () => {
     const stamp = Date.now().toString().slice(-7);
     const made = await api('/users', {

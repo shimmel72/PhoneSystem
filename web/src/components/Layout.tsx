@@ -40,6 +40,10 @@ const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // One jail protects the whole switch, and the banned list is a running
       // account of who is attacking the platform. Neither is a reseller's.
       { to: '/security', label: 'Security', icon: 'lock', roles: ['super_admin'] },
+      // The operator's own people, and each reseller's. Here rather than
+      // under Customers because a staff login is not a customer's -- a
+      // reseller admin administers a book of them and belongs to none.
+      { to: '/staff', label: 'Staff logins', icon: 'users', roles: ['super_admin', 'reseller_admin'] },
     ],
   },
   {
