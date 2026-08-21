@@ -53,9 +53,18 @@ export async function telnyxRequest({ apiKey, method, path, body, what = 'Telnyx
     const detail =
       payload?.errors?.map((e) => e.detail || e.title).filter(Boolean).join('; ') ||
       `Telnyx returned ${res.status}`;
-    throw new HttpError(res.status === 422 ? 422 : 502, detail);
+    const err = new HttpError(res.status === 422 ? 422 : 502, detail);
+    // The status we *serve* is not the status Telnyx sent -- a 404 from them
+    // becomes our 502, because their not-found is not the caller's fault. But
+    // some callers act on the original: an assistant that is 404 was deleted
+    // in their console and should be recreated, not retried.
+    err.providerStatus = res.status;
+    throw err;
   }
-  return payload.data;
+  // Most of the v2 API wraps its answer in { data }; the AI endpoints follow
+  // OpenAI's shape and return the object bare. `?? payload` only fires when
+  // there is no data key, so every existing caller sees exactly what it did.
+  return payload.data ?? payload;
 }
 
 class TelnyxEmergency {

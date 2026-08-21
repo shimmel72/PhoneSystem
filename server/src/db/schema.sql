@@ -899,6 +899,23 @@ CREATE TABLE IF NOT EXISTS ai_receptionists (
   -- The agent answered, talked, and ended without choosing an option.
   unresolved_dest TEXT    NOT NULL DEFAULT '',
   status          TEXT    NOT NULL DEFAULT 'active',
+  -- The assistant the *portal* created at the provider for this receptionist.
+  -- Deliberately a different column from assistant_id: that one is the
+  -- customer's own agent, typed in by hand, and the portal must never write
+  -- to it -- it may be shared, and updating it here would rewrite an agent
+  -- that answers for somebody else. This one is ours: created on save,
+  -- updated on save, deleted with the row.
+  managed_assistant_id TEXT NOT NULL DEFAULT '',
+  -- Whether the agent at the provider matches this row.
+  --   ''       -- never pushed (or nothing to push to)
+  --   synced   -- the provider's agent was written from this row
+  --   external -- assistant_id is set, so the customer's own agent answers
+  --               and the portal keeps its hands off it
+  --   skipped  -- no provider/API key configured when this was saved
+  --   failed   -- the provider refused; agent_sync_error says why
+  agent_sync        TEXT NOT NULL DEFAULT '',
+  agent_sync_error  TEXT NOT NULL DEFAULT '',
+  agent_synced_at   TEXT,
   created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
   UNIQUE (tenant_id, number)
 );

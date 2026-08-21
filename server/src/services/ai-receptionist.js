@@ -1,4 +1,5 @@
 import { db } from '../db/index.js';
+import { telnyxRequest } from './telnyx.js';
 
 /**
  * The receptionist a caller talks to instead of pressing their way through a
@@ -223,4 +224,183 @@ export function agentBriefing(row) {
   ]
     .join('\n')
     .trim();
+}
+
+// ---------------------------------------------------- provisioning (telnyx) ---
+//
+// The portal writes the agent at Telnyx itself, from the row. This is not a
+// convenience -- it is the other half of the no-drift guarantee. The dialplan
+// half confines where the agent can *send* a caller; this half makes what the
+// agent *offers* come from the same rows, so an option added in the portal is
+// simultaneously a transfer target in the context and a line in the agent's
+// briefing, and one removed stops being both at once. An agent maintained by
+// hand in the provider's console drifts the week somebody edits one side.
+//
+// Telnyx's AI endpoints follow OpenAI's assistant shape: POST /ai/assistants
+// creates, POST /ai/assistants/{id} updates, DELETE removes. The transfer
+// tool is what turns a decision into telephony -- the agent picks a named
+// target and Telnyx REFERs the call, and Asterisk resolves the user part of
+// that URI in the receptionist's own context.
+
+/** The model the platform's agents run on. One knob, because taste varies. */
+const aiModel = () => process.env.AI_MODEL || 'meta-llama/Meta-Llama-3.1-70B-Instruct';
+
+/**
+ * What the agent at Telnyx should look like, given the row.
+ *
+ * Pure, and exported for its tests: the property that matters -- transfer
+ * targets are exactly the slugged intents and nothing a caller or a model
+ * typed -- should be provable without a network.
+ */
+export function assistantPayload(row, tenant) {
+  const r = row.options && typeof row.options !== 'string' ? row : hydrate(row);
+
+  // The REFER's user part is the whole address as far as Asterisk is
+  // concerned; the host only has to be well-formed. The tenant's own SIP
+  // domain keeps it legible in a packet capture.
+  const host = tenant?.sip_domain || 'pbx.invalid';
+  const targets = r.options
+    .map((o) => {
+      const slug = intentSlug(o.intent);
+      return slug ? { name: o.label || slug, to: `sip:${slug}@${host}` } : null;
+    })
+    .filter(Boolean);
+
+  return {
+    name: `${tenant?.name ?? 'PhoneSystem'} — ${r.name}`,
+    model: aiModel(),
+    instructions: agentBriefing(r),
+    greeting: r.greeting || '',
+    ...(r.voice ? { voice_settings: { voice: r.voice } } : {}),
+    tools: [
+      ...(targets.length
+        ? [{ type: 'transfer', transfer: { targets, from: '{{telnyx_end_user_target}}' } }]
+        : []),
+      // Ending the call is a tool too, or the agent talks until the dialplan's
+      // ceiling cuts it off. A hangup lands back in the context as a normal
+      // ANSWER-then-ended leg, which is the unresolved path -- exactly right.
+      {
+        type: 'hangup',
+        hangup: { description: 'End the call once the caller has been helped or clearly wants to go.' },
+      },
+    ],
+  };
+}
+
+/**
+ * Pushes one receptionist's agent to Telnyx, and records what happened.
+ *
+ * Never throws, and never fails the save that triggered it: the row also
+ * drives the dialplan, and being unable to reach Telnyx is no reason somebody
+ * cannot edit their routing. The outcome lands in agent_sync on the row --
+ * the same pattern as the welcome email, for the same reason: a courtesy that
+ * fails silently is indistinguishable from one that worked.
+ */
+export async function syncAssistant(id) {
+  const row = db.prepare('SELECT * FROM ai_receptionists WHERE id = ?').get(Number(id));
+  if (!row) return { status: 'failed', error: 'The receptionist no longer exists.' };
+
+  // The customer named their own agent, so theirs answers and the portal
+  // keeps its hands off it -- it may be shared, and rewriting it here would
+  // rewrite an agent that answers for somebody else.
+  if (row.assistant_id) {
+    return settleSync(row.id, { status: 'external', error: '' });
+  }
+
+  if (aiProviderName() !== 'telnyx') {
+    return settleSync(row.id, {
+      status: 'skipped',
+      error: 'AI_PROVIDER is not telnyx, so there is nowhere to push the agent.',
+    });
+  }
+  const apiKey = process.env.TELNYX_API_KEY;
+  if (!apiKey) {
+    return settleSync(row.id, {
+      status: 'skipped',
+      error: 'TELNYX_API_KEY is not set, so the agent could not be pushed.',
+    });
+  }
+
+  const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(row.tenant_id);
+  const body = assistantPayload(row, tenant);
+
+  try {
+    let assistant;
+    if (row.managed_assistant_id) {
+      try {
+        assistant = await telnyxRequest({
+          apiKey,
+          method: 'POST',
+          path: `/ai/assistants/${encodeURIComponent(row.managed_assistant_id)}`,
+          body,
+          what: 'the AI receptionist',
+        });
+      } catch (err) {
+        // Deleted in their console. Ours is gone, so a fresh one is the
+        // answer -- anything else here is a real failure worth reporting.
+        if (err.providerStatus !== 404) throw err;
+        assistant = null;
+      }
+    }
+    if (!assistant) {
+      assistant = await telnyxRequest({
+        apiKey,
+        method: 'POST',
+        path: '/ai/assistants',
+        body,
+        what: 'the AI receptionist',
+      });
+    }
+
+    const assistantId = assistant?.id || row.managed_assistant_id;
+    if (!assistantId) {
+      return settleSync(row.id, {
+        status: 'failed',
+        error: 'Telnyx accepted the agent but returned no id for it.',
+      });
+    }
+    db.prepare('UPDATE ai_receptionists SET managed_assistant_id = ? WHERE id = ?').run(
+      String(assistantId),
+      row.id,
+    );
+    return settleSync(row.id, { status: 'synced', error: '' });
+  } catch (err) {
+    return settleSync(row.id, {
+      status: 'failed',
+      error: String(err.message ?? err).slice(0, 300),
+    });
+  }
+}
+
+/**
+ * Deletes the agent the portal created, when the row goes.
+ *
+ * Only ever the managed one -- assistant_id is the customer's and outlives
+ * anything that happens here. Best-effort on purpose: a Telnyx outage must
+ * not stop somebody deleting their own routing, and an orphaned agent at the
+ * provider costs a listing, not calls.
+ */
+export async function retireAssistant(row) {
+  if (!row?.managed_assistant_id) return;
+  const apiKey = process.env.TELNYX_API_KEY;
+  if (!apiKey || aiProviderName() !== 'telnyx') return;
+  try {
+    await telnyxRequest({
+      apiKey,
+      method: 'DELETE',
+      path: `/ai/assistants/${encodeURIComponent(row.managed_assistant_id)}`,
+      what: 'the AI receptionist',
+    });
+  } catch {
+    // Gone already, or unreachable. Either way the row is going.
+  }
+}
+
+function settleSync(id, { status, error }) {
+  db.prepare(
+    `UPDATE ai_receptionists
+        SET agent_sync = ?, agent_sync_error = ?, agent_synced_at = datetime('now')
+      WHERE id = ?`,
+  ).run(status, error, id);
+  return { status, error };
 }

@@ -467,6 +467,14 @@ const ADDED_COLUMNS = [
   ['staff', 'welcome_status', "TEXT NOT NULL DEFAULT ''"],
   ['staff', 'welcome_error', "TEXT NOT NULL DEFAULT ''"],
   ['staff', 'welcome_at', 'TEXT'],
+  // The assistant the portal manages at the speech provider, and whether it
+  // matches the row. In ADDED_COLUMNS as well as the schema because the table
+  // itself shipped one commit earlier -- CREATE TABLE IF NOT EXISTS will not
+  // add columns to a table that already exists.
+  ['ai_receptionists', 'managed_assistant_id', "TEXT NOT NULL DEFAULT ''"],
+  ['ai_receptionists', 'agent_sync', "TEXT NOT NULL DEFAULT ''"],
+  ['ai_receptionists', 'agent_sync_error', "TEXT NOT NULL DEFAULT ''"],
+  ['ai_receptionists', 'agent_synced_at', 'TEXT'],
 ];
 
 /**

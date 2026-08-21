@@ -2497,7 +2497,10 @@ function renderAiReceptionists(tenant, bots) {
         // able to transfer from inside a receptionist context could move
         // themselves onto the account's trunk, which is toll fraud with extra
         // steps.
-        ` same => n,Dial(PJSIP/${sanitize(bot.assistant_id || ai.assistant || 'assistant')}@${AI_ENDPOINT},${Number(bot.max_seconds || 300)},T)`,
+        // Which agent answers: the customer's own if they named one, else the
+        // one the portal created for this receptionist, else the platform
+        // default from the environment.
+        ` same => n,Dial(PJSIP/${sanitize(bot.assistant_id || bot.managed_assistant_id || ai.assistant || 'assistant')}@${AI_ENDPOINT},${Number(bot.max_seconds || 300)},T)`,
         // Reached only when the agent leg ended without transferring. Which
         // of the two reasons it was decides where the caller goes, and they
         // are genuinely different: an agent that answered and finished had a

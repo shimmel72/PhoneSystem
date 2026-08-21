@@ -134,6 +134,28 @@ export function Routing() {
         ),
       },
       {
+        key: 'agent',
+        header: 'Agent',
+        // Whether the thing at Telnyx matches this row. Saved-but-not-pushed
+        // is the state worth surfacing: the routing works, the agent is stale
+        // or absent, and nothing on the call sounds wrong until an option is
+        // missing from what it offers.
+        render: (r: any) =>
+          r.assistant_id ? (
+            <Badge tone="neutral">yours</Badge>
+          ) : r.agent_sync === 'synced' ? (
+            <Badge tone="good">synced</Badge>
+          ) : r.agent_sync === 'failed' ? (
+            <span title={r.agent_sync_error}>
+              <Badge tone="critical">push failed</Badge>
+            </span>
+          ) : (
+            <span title={r.agent_sync_error || undefined}>
+              <Badge tone="neutral">not pushed</Badge>
+            </span>
+          ),
+      },
+      {
         key: 'out',
         header: 'If it cannot help',
         render: (r: any) => (
@@ -261,7 +283,16 @@ function RoutingForm({
     request: (body: any) =>
       row ? patch(`/routing/${tab}/${row.id}`, body) : post(`/routing/${tab}${qs(params)}`, body),
     invalidate: [invalidate, ['dashboard']],
-    success: row ? 'Saved' : 'Created',
+    // The save and the push to the provider are two different things that can
+    // end two different ways, and "Saved" in green over a failed push is the
+    // lie the agent_sync column exists to catch.
+    success: (d: any) =>
+      d?.agent_sync === 'failed'
+        ? `Saved — but the agent could not be pushed to Telnyx: ${d.agent_sync_error}`
+        : row
+          ? 'Saved'
+          : 'Created',
+    tone: (d: any) => (d?.agent_sync === 'failed' ? 'warning' : 'good'),
     onDone: onClose,
   });
 

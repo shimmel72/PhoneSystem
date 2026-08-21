@@ -1634,7 +1634,7 @@ function isKnownWebProxy(address) {
       bad('AI receptionist',
         `${bots.length} receptionist(s) are configured and no speech agent is: ${ai.problem}` +
           (exposed ? ` ${exposed} of them hang up on the caller rather than falling back to a person.` : ''),
-        'Set AI_PROVIDER and AI_SIP_HOST in server/.env, then re-sync. Until then, give each receptionist a fallback so callers reach somebody.');
+        'Set AI_PROVIDER in server/.env (for telnyx, TELNYX_API_KEY is the only other thing needed; AI_SIP_HOST only for an agent of your own), then re-sync. Until then, give each receptionist a fallback so callers reach somebody.');
     } else {
       ok('AI receptionist', `${bots.length} receptionist(s), agent at ${ai.host} (${ai.label})`);
     }
@@ -1686,6 +1686,32 @@ function isKnownWebProxy(address) {
     if (silent.length) {
       warn('AI receptionist options', silent.join('; '),
         'Add what a caller can ask for -- without options the agent can talk and has nowhere to transfer anybody.');
+    }
+
+    // Whether the agent at Telnyx matches the rows. The routing half of a
+    // receptionist works from the database alone; the *speech* half is an
+    // object at the provider, and one that failed to push or was never pushed
+    // answers with yesterday's options -- which sounds fine on the call right
+    // up until a caller asks for the option that is missing.
+    if (ai.configured && ai.provider === 'telnyx' && process.env.TELNYX_API_KEY) {
+      const managed = bots.filter((b) => !b.assistant_id);
+      const failed = managed.filter((b) => b.agent_sync === 'failed');
+      const unpushed = managed.filter((b) => b.agent_sync !== 'failed' && b.agent_sync !== 'synced');
+      if (failed.length) {
+        bad('AI receptionist agents',
+          `${failed.length} agent(s) could not be pushed to Telnyx: ` +
+            failed.map((b) => `${named.get(b.tenant_id) ?? b.tenant_id} ${b.number} (${b.agent_sync_error})`).join('; '),
+          'Fix what Telnyx is refusing, then save the receptionist again or POST /routing/ai-receptionists/:id/sync.');
+      }
+      if (unpushed.length) {
+        warn('AI receptionist agents',
+          `${unpushed.length} receptionist(s) were saved before the Telnyx key was set, so no agent exists for them yet: ` +
+            unpushed.map((b) => `${named.get(b.tenant_id) ?? b.tenant_id} ${b.number}`).join(', '),
+          'Save each one again (or POST /routing/ai-receptionists/:id/sync) to create its agent.');
+      }
+      if (!failed.length && !unpushed.length && managed.length) {
+        ok('AI receptionist agents', `all ${managed.length} portal-managed agent(s) match their rows`);
+      }
     }
 
     // No way out. Worth its own line because it is invisible until the day it

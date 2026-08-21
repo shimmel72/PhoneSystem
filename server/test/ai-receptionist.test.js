@@ -22,6 +22,9 @@ describe('the AI receptionist', () => {
   let renderDialplan;
   let intentSlug;
   let agentBriefing;
+  let assistantPayload;
+  let syncAssistant;
+  let retireAssistant;
   let tenantId;
 
   before(async () => {
@@ -31,7 +34,9 @@ describe('the AI receptionist', () => {
     mod.migrate();
     db = mod.db;
     ({ renderDialplan } = await import('../src/services/asterisk.js'));
-    ({ intentSlug, agentBriefing } = await import('../src/services/ai-receptionist.js'));
+    ({ intentSlug, agentBriefing, assistantPayload, syncAssistant, retireAssistant } = await import(
+      '../src/services/ai-receptionist.js'
+    ));
 
     db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
     db.prepare(
@@ -252,5 +257,183 @@ describe('the AI receptionist', () => {
   test('a briefing with no options says so rather than listing nothing', () => {
     const briefing = agentBriefing({ instructions: 'Be brief.', options: [], unresolved_dest: null });
     assert.match(briefing, /no options are configured/);
+  });
+
+  // -------------------------------------------- what is pushed to Telnyx ---
+
+  test('the agent at the provider can only transfer to the slugged options', () => {
+    // The other half of the no-drift guarantee. The dialplan half confines
+    // where a transfer lands; this half makes the transfer *tool* itself
+    // carry exactly the slugs and nothing a customer typed -- so a name with
+    // dialplan syntax in it never reaches the provider as a target either.
+    const payload = assistantPayload(
+      {
+        name: 'Front desk',
+        greeting: 'Hello.',
+        voice: 'alloy',
+        options: [
+          { intent: 'New Enquiries', label: 'Sales', dest_type: 'extension', dest_id: 10 },
+          { intent: 'billing, 1,Goto(outbound', dest_type: 'hangup' },
+          { intent: '!!!', dest_type: 'hangup' },
+        ],
+      },
+      { name: 'Acme', sip_domain: 'acme.sip.example' },
+    );
+
+    const transfer = payload.tools.find((t) => t.type === 'transfer');
+    assert.deepEqual(
+      transfer.transfer.targets.map((t) => t.to),
+      ['sip:new-enquiries@acme.sip.example', 'sip:billing-1-goto-outbound@acme.sip.example'],
+      'targets are the slugs, the unusable name is absent, and nothing raw leaked into a URI',
+    );
+    assert.ok(payload.tools.some((t) => t.type === 'hangup'), 'ending the call is a tool too');
+    assert.match(payload.instructions, /Transfer to nothing else/);
+    assert.equal(payload.greeting, 'Hello.');
+    assert.equal(payload.voice_settings.voice, 'alloy');
+    assert.match(payload.name, /Acme — Front desk/);
+  });
+
+  test('a receptionist with no options gets no transfer tool at all', () => {
+    const payload = assistantPayload({ name: 'Bare', options: [] }, { name: 'Acme', sip_domain: 'a.x' });
+    assert.ok(!payload.tools.some((t) => t.type === 'transfer'), 'a tool with no targets invites invention');
+    assert.ok(payload.tools.some((t) => t.type === 'hangup'));
+  });
+
+  // ------------------------------------------------------------- syncing ---
+
+  /** A Telnyx that answers from a script, and records what was asked of it. */
+  const stubTelnyx = (respond) => {
+    const calls = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = async (url, opts = {}) => {
+      const call = { url: String(url), method: opts.method || 'GET', body: opts.body ? JSON.parse(opts.body) : null };
+      calls.push(call);
+      const [status, payload] = respond(call);
+      return { ok: status < 400, status, json: async () => payload };
+    };
+    return { calls, restore: () => (globalThis.fetch = original) };
+  };
+
+  const telnyxEnv = () => {
+    process.env.AI_PROVIDER = 'telnyx';
+    process.env.TELNYX_API_KEY = 'test-key';
+  };
+
+  test('saving creates the agent at Telnyx and remembers its id', async () => {
+    telnyxEnv();
+    const id = add({ options: [{ intent: 'billing', dest_type: 'hangup' }] });
+    // The AI endpoints answer OpenAI-shaped -- bare, no { data } wrapper --
+    // which is exactly the case telnyxRequest used to flatten to undefined.
+    const telnyx = stubTelnyx(() => [200, { id: 'assistant-abc123' }]);
+    try {
+      const result = await syncAssistant(id);
+      assert.equal(result.status, 'synced', result.error);
+      assert.equal(telnyx.calls.length, 1);
+      assert.match(telnyx.calls[0].url, /\/ai\/assistants$/);
+      assert.equal(telnyx.calls[0].method, 'POST');
+
+      const row = db.prepare('SELECT * FROM ai_receptionists WHERE id=?').get(id);
+      assert.equal(row.managed_assistant_id, 'assistant-abc123');
+      assert.equal(row.agent_sync, 'synced');
+      // And the dialplan now dials the agent that was just created.
+      assert.match(contextFor(id), /Dial\(PJSIP\/assistant-abc123@ai-agent,/);
+    } finally {
+      telnyx.restore();
+      delete process.env.TELNYX_API_KEY;
+    }
+  });
+
+  test('saving again updates the same agent rather than minting another', async () => {
+    telnyxEnv();
+    const id = add({});
+    db.prepare("UPDATE ai_receptionists SET managed_assistant_id='assistant-abc123' WHERE id=?").run(id);
+    const telnyx = stubTelnyx(() => [200, { id: 'assistant-abc123' }]);
+    try {
+      await syncAssistant(id);
+      assert.equal(telnyx.calls.length, 1);
+      assert.match(telnyx.calls[0].url, /\/ai\/assistants\/assistant-abc123$/);
+    } finally {
+      telnyx.restore();
+      delete process.env.TELNYX_API_KEY;
+    }
+  });
+
+  test('an agent deleted in the Telnyx console is recreated, not retried', async () => {
+    telnyxEnv();
+    const id = add({});
+    db.prepare("UPDATE ai_receptionists SET managed_assistant_id='assistant-gone' WHERE id=?").run(id);
+    const telnyx = stubTelnyx((call) =>
+      call.url.endsWith('/assistant-gone')
+        ? [404, { errors: [{ detail: 'assistant not found' }] }]
+        : [200, { id: 'assistant-new' }],
+    );
+    try {
+      const result = await syncAssistant(id);
+      assert.equal(result.status, 'synced', result.error);
+      const row = db.prepare('SELECT managed_assistant_id FROM ai_receptionists WHERE id=?').get(id);
+      assert.equal(row.managed_assistant_id, 'assistant-new');
+    } finally {
+      telnyx.restore();
+      delete process.env.TELNYX_API_KEY;
+    }
+  });
+
+  test("a customer's own agent is never written to", async () => {
+    // assistant_id may be shared -- it may *be* the platform default -- and
+    // rewriting it from one account's row would rewrite the agent that
+    // answers for everybody else.
+    telnyxEnv();
+    const id = add({ assistant_id: 'their-own-agent' });
+    const telnyx = stubTelnyx(() => {
+      throw new Error('Telnyx must not be called for an agent the customer manages');
+    });
+    try {
+      const result = await syncAssistant(id);
+      assert.equal(result.status, 'external');
+      assert.equal(telnyx.calls.length, 0);
+    } finally {
+      telnyx.restore();
+      delete process.env.TELNYX_API_KEY;
+    }
+  });
+
+  test('a refused push is recorded on the row, in their words', async () => {
+    telnyxEnv();
+    const id = add({});
+    const telnyx = stubTelnyx(() => [422, { errors: [{ detail: 'model not available on this plan' }] }]);
+    try {
+      const result = await syncAssistant(id);
+      assert.equal(result.status, 'failed');
+      assert.match(result.error, /model not available/);
+      assert.equal(db.prepare('SELECT agent_sync FROM ai_receptionists WHERE id=?').get(id).agent_sync, 'failed');
+    } finally {
+      telnyx.restore();
+      delete process.env.TELNYX_API_KEY;
+    }
+  });
+
+  test('with no key the sync is skipped and says so, not failed', async () => {
+    process.env.AI_PROVIDER = 'telnyx';
+    const id = add({});
+    const result = await syncAssistant(id);
+    assert.equal(result.status, 'skipped');
+    assert.match(result.error, /TELNYX_API_KEY/);
+  });
+
+  test('deleting the row retires only the agent the portal made', async () => {
+    telnyxEnv();
+    const telnyx = stubTelnyx(() => [200, {}]);
+    try {
+      await retireAssistant({ managed_assistant_id: 'assistant-abc123', assistant_id: 'their-own-agent' });
+      assert.equal(telnyx.calls.length, 1);
+      assert.equal(telnyx.calls[0].method, 'DELETE');
+      assert.match(telnyx.calls[0].url, /assistant-abc123$/);
+      // And a row with only a customer agent triggers nothing at all.
+      await retireAssistant({ managed_assistant_id: '', assistant_id: 'their-own-agent' });
+      assert.equal(telnyx.calls.length, 1);
+    } finally {
+      telnyx.restore();
+      delete process.env.TELNYX_API_KEY;
+    }
   });
 });

@@ -797,6 +797,11 @@ describe('business rules', () => {
     });
     assert.equal(made.status, 201, JSON.stringify(made.body));
     const bot = made.body.data;
+    // The push to the provider ran and recorded itself. Skipped here, because
+    // the suite configures no AI provider -- what matters is that the state
+    // is on the row rather than the sync silently not happening.
+    assert.equal(bot.agent_sync, 'skipped');
+    assert.ok(bot.agent_sync_error, 'and it says why');
 
     const missing = await api(`/routing/ai-receptionists/${bot.id}`, {
       token: tokens.acme,

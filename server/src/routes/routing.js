@@ -6,7 +6,7 @@ import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { assertNumberFree, releaseNumbers } from '../lib/numbering.js';
 import { checkDestination, destinationEnum, describeDestination } from '../lib/destinations.js';
-import { intentSlug } from '../services/ai-receptionist.js';
+import { intentSlug, retireAssistant, syncAssistant } from '../services/ai-receptionist.js';
 
 export const router = Router();
 
@@ -83,6 +83,15 @@ const RESOURCES = {
     label: 'AI receptionist',
     jsonFields: ['options'],
     objectFields: ['fallback_dest', 'unresolved_dest'],
+    // The agent at the provider is written from the row on every save, so
+    // what it offers cannot drift from what the dialplan routes. It records
+    // its outcome on the row and never throws -- Telnyx being down is no
+    // reason somebody cannot edit their own routing.
+    afterSave: (row) => syncAssistant(row.id),
+    // Only the agent the portal created; a customer's own assistant_id is
+    // never touched. Best-effort: an orphan at the provider costs a listing,
+    // a delete refused because Telnyx is down costs somebody their afternoon.
+    beforeDelete: (row) => retireAssistant(row),
     schema: z.object({
       name: z.string().min(1, 'Name is required'),
       number: z.string().regex(/^\d{2,6}$/, 'Use 2-6 digits'),
@@ -271,6 +280,13 @@ router.post(
       )
       .run(tenant.id, ...columns.map((c) => normalize(values[c])));
 
+    // After the commit, so a provider outage cannot fail the save -- and
+    // awaited, so the response says what actually happened to the agent
+    // rather than promising a sync that already failed.
+    if (def.afterSave) {
+      await def.afterSave(db.prepare(`SELECT * FROM ${def.table} WHERE id=?`).get(info.lastInsertRowid));
+    }
+
     audit(req, {
       action: `${def.table}.created`,
       entity: def.table,
@@ -312,6 +328,10 @@ router.patch(
     params.push(row.id);
     db.prepare(`UPDATE ${def.table} SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 
+    if (def.afterSave) {
+      await def.afterSave(db.prepare(`SELECT * FROM ${def.table} WHERE id=?`).get(row.id));
+    }
+
     audit(req, {
       action: `${def.table}.updated`,
       entity: def.table,
@@ -320,6 +340,36 @@ router.patch(
       detail: body,
     });
     res.json({ data: hydrate(def)(db.prepare(`SELECT * FROM ${def.table} WHERE id=?`).get(row.id)) });
+  }),
+);
+
+/**
+ * Pushes one receptionist's agent to the provider again.
+ *
+ * For the rows saved while Telnyx was down or before the key was set: the
+ * routing is fine, the agent at the provider is stale or absent, and after
+ * the fix somebody needs a way to push without pretending to edit something.
+ */
+router.post(
+  '/ai-receptionists/:id/sync',
+  wrap(async (req, res) => {
+    const def = RESOURCES['ai-receptionists'];
+    const row = load(req, def);
+    requireCustomerAdmin(req);
+    const result = await syncAssistant(row.id);
+    audit(req, {
+      action: 'ai_receptionists.agent_synced',
+      entity: 'ai_receptionists',
+      entityId: row.id,
+      tenantId: row.tenant_id,
+      detail: { result: result.status, error: result.error },
+    });
+    res.json({
+      data: {
+        ...result,
+        row: hydrate(def)(db.prepare('SELECT * FROM ai_receptionists WHERE id=?').get(row.id)),
+      },
+    });
   }),
 );
 
@@ -341,6 +391,7 @@ router.delete(
     // would look for it.
     const freed = releaseNumbers(singular(def.table), row.id);
 
+    if (def.beforeDelete) await def.beforeDelete(row);
     db.prepare(`DELETE FROM ${def.table} WHERE id = ?`).run(row.id);
     audit(req, {
       action: `${def.table}.deleted`,

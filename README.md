@@ -1361,7 +1361,13 @@ an agent that answered and ended is told apart from one that never answered,
 because the first is a conversation and the second is an outage; with no
 provider configured the call goes to the fallback and the file says why; and
 the briefing the agent is given is assembled from the same options the
-dialplan renders, so what it offers cannot drift from what can be routed),
+dialplan renders, so what it offers cannot drift from what can be routed; on
+Telnyx the portal creates and maintains the agent itself -- the transfer tool
+carries exactly the slugged options and nothing a customer typed, saving
+updates the same agent rather than minting another, one deleted in their
+console is recreated rather than retried, a customer's own assistant_id is
+never written to, a refused push is recorded on the row in Telnyx's words,
+and deleting the row retires only the agent the portal made),
 the password setup link (single-use by construction rather than by a table:
 setting a password moves the fingerprint the token is signed over, so the same
 link stops verifying, and so does the temporary password it replaced. An
@@ -1467,7 +1473,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Accounts | `GET/POST/PATCH/DELETE /tenants` |
 | Logins | `GET/POST/PATCH/DELETE /users`, `POST /users/:id/{reset-password,welcome}` |
 | Staff | `GET/POST/PATCH/DELETE /staff`, `POST /staff/:id/welcome` |
-| PBX | `/extensions`, `/devices`, `/dids`, `/routing/{ring-groups,ivrs,ai-receptionists}` |
+| PBX | `/extensions`, `/devices`, `/dids`, `/routing/{ring-groups,ivrs,ai-receptionists}`, `POST /routing/ai-receptionists/:id/sync` |
 | Queues | `GET/POST/PATCH/DELETE /queues`, `/queues/options`, `/queues/:id/{stats,calls}`, `/queues/:id/members{,/:extensionId,/:extensionId/pause}` |
 | Emergency | `GET/PUT/DELETE /e911/:deviceId`, `GET /e911`, `GET /e911/coverage` |
 | Resources | `GET /resources`, `/resources/{options,next-number}`, `POST /resources`, `PATCH/DELETE /resources/fax/:id` |
