@@ -1351,6 +1351,16 @@ never carries the password or a voicemail PIN, links to the portal only when
 the platform knows its own address, and records on the row whether it was sent,
 filed, skipped for want of a mail server, or refused -- so a resend can tell
 the difference),
+service as a precondition for assignment (nothing is assigned to anything
+without service: a device cannot be given to somebody who is not an endpoint
+user, a number, menu option, queue overflow or receptionist option cannot
+point at a disabled line, mailbox or receptionist -- and the refusal says
+"disabled", which is safe because the row is the account's own -- ring group
+members must be real, active lines rather than the unvalidated JSON they were,
+a disabled line cannot be a queue agent, and a cancelled account -- the one
+status the dialplan itself treats as serviceless -- accepts no new lines,
+devices, resources, routing, numbers or logins, while reactivating it stays
+ungated so cancellation is not one-way),
 the AI receptionist (the caller is put in the receptionist's own context
 before the agent is dialled, which is what confines the agent to the options
 the account chose -- an extension number is not dialable from there, a target

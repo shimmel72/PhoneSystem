@@ -15,6 +15,7 @@ import {
 } from '../services/fax-store.js';
 import { mediaToken, verifyMediaToken } from '../lib/media-token.js';
 import { throttle } from '../middleware/throttle.js';
+import { assertTenantServed } from '../lib/service.js';
 
 export const router = Router();
 
@@ -156,6 +157,7 @@ router.post(
   '/',
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
+    assertTenantServed(tenant, 'add a resource');
     requireCustomerAdmin(req);
     const body = parse(createSchema, req.body);
 

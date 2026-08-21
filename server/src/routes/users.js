@@ -8,6 +8,7 @@ import { sendWelcome } from '../services/user-welcome.js';
 import { assertPlanUsable } from '../lib/plans.js';
 import { can } from '../middleware/auth.js';
 import { ensureEndpointUser } from '../lib/endpoint-users.js';
+import { assertTenantServed } from '../lib/service.js';
 
 export const router = Router();
 
@@ -147,6 +148,9 @@ router.post(
       tenant_id = s.isCustomer ? s.tenantId : tenant_id;
       if (!tenant_id) throw new HttpError(400, 'tenant_id is required for a customer user');
       const tenant = s.assertTenant(tenant_id);
+      // A login is assigned to the account it lives on, and an account with
+      // no service gets nothing new assigned to it.
+      assertTenantServed(tenant, 'add a login');
       reseller_id = tenant.reseller_id;
       // Falls back to the account's default plan, so adding a colleague
       // subscribes them the same way as everyone else without extra clicks.

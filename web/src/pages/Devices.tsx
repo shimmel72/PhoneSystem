@@ -232,11 +232,18 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
   );
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
 
-  const { data: users = [] } = useQuery({
-    queryKey: ['users', params],
-    queryFn: () => api<any[]>(`/users${qs(params)}`),
+  // The people offered here are the account's *endpoint users* -- the ones
+  // with phone service -- rather than everybody with a login. The server
+  // refuses a handset assigned to somebody without service either way; this
+  // keeps the picker from offering names that can only end in that refusal.
+  const { data: members = [] } = useQuery({
+    queryKey: ['endpoint-users', params],
+    queryFn: () => api<any[]>(`/endpoint-users${qs(params)}`),
     enabled: canEdit,
   });
+  const users = members
+    .filter((m: any) => m.status === 'active')
+    .map((m: any) => ({ id: m.user_id, name: m.display_name || m.name, tenant_id: m.tenant_id }));
   const { data: extensions = [] } = useQuery({
     queryKey: ['extensions', params],
     queryFn: () => api<any[]>(`/extensions${qs(params)}`),

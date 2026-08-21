@@ -28,12 +28,17 @@ import { db } from '../db/index.js';
  *   (none)  the type is the whole answer
  */
 const KINDS = {
-  extension: { table: 'extensions', label: 'Extension' },
+  // `status: true` marks the tables that carry one. A disabled row still
+  // exists, which is exactly the trap: pointing at it passed the existence
+  // check, saved cleanly, and sent callers to something that answers nothing.
+  // Ring groups, queues and menus have no disabled state -- they exist or
+  // they do not -- so only existence is asked of them.
+  extension: { table: 'extensions', label: 'Extension', status: true },
   ring_group: { table: 'ring_groups', label: 'Ring group' },
   queue: { table: 'queues', label: 'Queue' },
   ivr: { table: 'ivrs', label: 'Menu' },
-  ai_receptionist: { table: 'ai_receptionists', label: 'AI receptionist' },
-  voicemail: { table: 'voicemail_boxes', label: 'Voicemail' },
+  ai_receptionist: { table: 'ai_receptionists', label: 'AI receptionist', status: true },
+  voicemail: { table: 'voicemail_boxes', label: 'Voicemail', status: true },
   directory: { label: 'Dial by name' },
   external: { value: true, label: 'Outside number' },
   hangup: { label: 'Hang up' },
@@ -95,12 +100,21 @@ export function checkDestination(tenantId, { type, id, value } = {}) {
   if (!id) return `Choose which ${kind.label.toLowerCase()} this goes to.`;
 
   const row = db
-    .prepare(`SELECT id FROM ${kind.table} WHERE id = ? AND tenant_id = ?`)
+    .prepare(`SELECT id${kind.status ? ', status' : ''} FROM ${kind.table} WHERE id = ? AND tenant_id = ?`)
     .get(Number(id), Number(tenantId));
   // Same message whether the row is missing or belongs to somebody else: an
   // account must not be able to discover another's ids by watching which
   // error comes back.
-  return row ? null : `That ${kind.label.toLowerCase()} is not on this account.`;
+  if (!row) return `That ${kind.label.toLowerCase()} is not on this account.`;
+  // A disabled row is a different refusal from a missing one, and it is safe
+  // to say so: the row is on this account, so there is nothing to leak. What
+  // there is to prevent is a save that looks fine and sends callers to
+  // something that no longer answers -- a disabled thing has no service, and
+  // nothing gets assigned to something without service.
+  if (kind.status && row.status !== 'active') {
+    return `That ${kind.label.toLowerCase()} is disabled, so a caller sent there reaches nothing. Re-enable it or choose another destination.`;
+  }
+  return null;
 }
 
 /**
@@ -123,5 +137,9 @@ export function describeDestination(tenantId, { type, id, value } = {}) {
 
   const name = row.display_name || row.name || '';
   const number = row.number || row.mailbox || '';
-  return [name, number && `(${number})`].filter(Boolean).join(' ') || kind.label;
+  const label = [name, number && `(${number})`].filter(Boolean).join(' ') || kind.label;
+  // Said on every screen that shows the destination, because a route that was
+  // fine when it was saved can stop being fine when its target is disabled --
+  // and nothing else would surface that until a caller found it.
+  return kind.status && row.status !== 'active' ? `${label} — disabled` : label;
 }

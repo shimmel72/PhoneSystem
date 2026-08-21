@@ -464,6 +464,209 @@ describe('setting a password from a welcome link', () => {
   });
 });
 
+describe('nothing is assigned to anything without service', () => {
+  // One rule, enforced wherever an assignment happens: the target has to have
+  // service behind it. A person without phone service cannot be handed a
+  // device; a disabled line, mailbox or receptionist cannot be a destination,
+  // a group member or a queue agent; a cancelled account cannot be given
+  // anything new. Every one of these used to save cleanly and produce a thing
+  // that looked configured and could never carry a call.
+
+  test('a device cannot be assigned to somebody without service', async () => {
+    // A customer_admin gets a login, not a phone -- service is granted
+    // separately, and until it is there is nothing for a handset to ring as.
+    const stamp = Date.now().toString().slice(-7);
+    const made = await api('/users', {
+      token: tokens.acme,
+      method: 'POST',
+      body: {
+        email: `nosvc-${stamp}@acme.example`,
+        name: 'No Service Yet',
+        password: 'long-enough-password',
+        role: 'customer_admin',
+      },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+
+    const device = await api('/devices', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { label: 'Premature handset', kind: 'softphone', user_id: made.body.data.id },
+    });
+    assert.equal(device.status, 422);
+    // The message names the fix, not the rule -- the person reading it can
+    // resolve it in two clicks if they are told which two.
+    assert.match(device.body.error, /endpoint user/i);
+  });
+
+  /** A throwaway line, made through the same route a person would use. */
+  const disabledLine = async () => {
+    const made = await api('/resources', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { kind: 'virtual', number: 8770 + Math.floor(Math.random() * 200), name: 'Doomed line' },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    const off = await api(`/extensions/${made.body.data.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { status: 'disabled' },
+    });
+    assert.equal(off.status, 200, JSON.stringify(off.body));
+    return made.body.data;
+  };
+
+  test('a number cannot be pointed at a disabled line', async () => {
+    const line = await disabledLine();
+    const added = await api('/dids', {
+      token: tokens.super,
+      method: 'POST',
+      body: { e164: '+12165550761', label: 'Service test', reseller_id: 1, tenant_id: 1 },
+    });
+    assert.equal(added.status, 201, JSON.stringify(added.body));
+
+    const res = await api(`/dids/${added.body.data.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { destination_type: 'extension', destination_id: line.id },
+    });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /disabled/);
+  });
+
+  test('a menu option cannot reach a disabled destination', async () => {
+    const line = await disabledLine();
+    const menu = (await api('/routing/ivrs', { token: tokens.acme })).body.data[0];
+    const res = await api(`/routing/ivrs/${menu.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { options: [{ digit: '8', dest_type: 'extension', dest_id: line.id }] },
+    });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /disabled/);
+  });
+
+  test('a receptionist that is disabled cannot be a destination either', async () => {
+    const made = await api('/routing/ai-receptionists', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { name: 'Retired robot', number: '7460' },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    await api(`/routing/ai-receptionists/${made.body.data.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { status: 'disabled' },
+    });
+
+    const menu = (await api('/routing/ivrs', { token: tokens.acme })).body.data[0];
+    const res = await api(`/routing/ivrs/${menu.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { options: [{ digit: '8', dest_type: 'ai_receptionist', dest_id: made.body.data.id }] },
+    });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /disabled/);
+  });
+
+  test('ring group members have to be real, active lines', async () => {
+    // Members were never validated at all: a typo saved cleanly, rendered a
+    // Dial() to an endpoint that does not exist, and the group still rang
+    // everybody else -- so the missing member just quietly never got calls.
+    const group = (await api('/routing/ring-groups', { token: tokens.acme })).body.data[0];
+
+    const typo = await api(`/routing/ring-groups/${group.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { members: ['9994'] },
+    });
+    assert.equal(typo.status, 422);
+    assert.match(typo.body.error, /not an extension/);
+
+    const line = await disabledLine();
+    const dark = await api(`/routing/ring-groups/${group.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { members: [String(line.number)] },
+    });
+    assert.equal(dark.status, 422);
+    assert.match(dark.body.error, /disabled/);
+
+    // And the group is untouched rather than half-saved.
+    const after = (await api('/routing/ring-groups', { token: tokens.acme })).body.data.find(
+      (g) => g.id === group.id,
+    );
+    assert.deepEqual(after.members, group.members);
+  });
+
+  test('a disabled line cannot be a queue agent', async () => {
+    const line = await disabledLine();
+    const queue = (await api('/queues', { token: tokens.acme })).body.data[0];
+    const res = await api(`/queues/${queue.id}/members`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: { extension_id: line.id },
+    });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /disabled/);
+  });
+
+  test('a cancelled account cannot be given anything new', async () => {
+    // Cancelled is the platform's own definition of "no service": the
+    // dialplan renders contexts for every status but this one, so anything
+    // assigned here looks configured and can never carry a call.
+    const stamp = Date.now().toString().slice(-7);
+    const made = await api('/tenants', {
+      token: tokens.super,
+      method: 'POST',
+      body: { name: `Cancelled Co ${stamp}`, reseller_id: 1 },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    const dead = made.body.data;
+    // Written straight into the database, because no route produces this
+    // state: DELETE removes the row outright, and the PATCH schema does not
+    // accept 'cancelled'. It exists anyway -- in data from before the delete
+    // flow, and in databases people have edited by hand -- and every other
+    // layer (the dialplan, provisioning, rating) already treats it as "no
+    // service". This gate is the assignment layer catching up, so the test
+    // mints the state the same way the wild does.
+    const Database = (await import('better-sqlite3')).default;
+    const direct = new Database(DB_PATH);
+    direct.prepare("UPDATE tenants SET status='cancelled' WHERE id=?").run(dead.id);
+    direct.close();
+
+    for (const [what, path, body] of [
+      ['a ring group', `/routing/ring-groups?tenantId=${dead.id}`, { name: 'G', number: '650' }],
+      ['a device', `/devices?tenantId=${dead.id}`, { label: 'Dead phone', kind: 'desk_phone' }],
+      ['a resource', `/resources?tenantId=${dead.id}`, { kind: 'virtual', number: 8901, tenant_id: dead.id }],
+      [
+        'a login',
+        '/users',
+        {
+          email: `dead-${stamp}@x.example`,
+          name: 'Dead Login',
+          password: 'long-enough-password',
+          role: 'customer_admin',
+          tenant_id: dead.id,
+        },
+      ],
+    ]) {
+      const res = await api(path, { token: tokens.super, method: 'POST', body });
+      assert.equal(res.status, 422, `${what} should be refused on a cancelled account`);
+      assert.match(res.body.error, /cancelled/i, `${what} refusal should say why`);
+    }
+
+    // The escape hatch is not gated: reactivating is an edit to the account
+    // itself, and gating it would make cancellation one-way.
+    const back = await api(`/tenants/${dead.id}`, {
+      token: tokens.super,
+      method: 'PATCH',
+      body: { status: 'active' },
+    });
+    assert.equal(back.status, 200);
+  });
+});
+
 describe('portal logins and phone accounts are separate', () => {
   // They share a table -- a phone account is the seat, holds the plan and is
   // what billing counts -- and they do not share a door. Somebody with a
@@ -3303,7 +3506,9 @@ describe('voicemail', () => {
     // a mailbox the caller is invited to leave a message the switch has
     // nowhere to put -- a failure nothing surfaces.
     const exts = (await api('/extensions', { token: tokens.acme })).body.data.filter(
-      (e) => e.voicemail_enabled,
+      // Active lines only: a disabled line takes no calls, so there is no
+      // VoiceMail() step to land in a missing mailbox.
+      (e) => e.voicemail_enabled && e.status === 'active',
     );
     const boxes = (await api('/voicemail/boxes', { token: tokens.acme })).body.data;
     assert.ok(exts.length, 'the account should have lines with voicemail on');

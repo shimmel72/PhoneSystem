@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
+import { assertTenantServed } from '../lib/service.js';
 import { assertNumberFree, releaseNumbers } from '../lib/numbering.js';
 import { requireCustomerAdmin } from './extensions.js';
 import {
@@ -176,6 +177,7 @@ router.post(
   '/',
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
+    assertTenantServed(tenant, 'add a queue');
     requireCustomerAdmin(req);
     const body = parse(queueSchema, req.body);
     assertNumberFree(tenant.id, body.number);
@@ -268,6 +270,13 @@ router.post(
     // 404 across the boundary, as everywhere else: the id is not theirs to
     // confirm exists.
     if (!extension) throw new HttpError(404, 'Extension not found');
+    // A disabled line has no service, so it cannot be an agent. app_queue
+    // would count it as a member, offer it calls, and log every one as a
+    // missed ring -- which drags the queue's stats down for a phone that was
+    // switched off on purpose.
+    if (extension.status !== 'active') {
+      throw new HttpError(422, `Extension ${extension.number} is disabled, so it cannot take queue calls.`);
+    }
 
     const info = db
       .prepare(

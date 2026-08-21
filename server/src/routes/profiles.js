@@ -6,6 +6,7 @@ import { audit } from '../lib/audit.js';
 import { randomPin, sipSecret } from '../lib/slug.js';
 import { encrypt } from '../lib/secrets.js';
 import { mailer } from '../services/mailer.js';
+import { assertTenantServed } from '../lib/service.js';
 
 /**
  * Tells somebody how to use the phone they have just been given.
@@ -189,6 +190,13 @@ router.post(
   wrap(async (req, res) => {
     const user = loadPerson(req);
     if (req.user.role === 'customer_user') throw new HttpError(403, 'Only an administrator can do this');
+    // Service exists under an account, and an account with none has none to
+    // grant: switching a person on under a cancelled company would mint a
+    // line, a credential and a number that can never carry a call.
+    assertTenantServed(
+      db.prepare('SELECT * FROM tenants WHERE id = ?').get(user.tenant_id),
+      'give people service',
+    );
     const body = parse(serviceSchema, req.body);
 
     const existing = line(user.id);

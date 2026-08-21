@@ -7,6 +7,7 @@ import { requireCustomerAdmin } from './extensions.js';
 import { assertNumberFree, releaseNumbers } from '../lib/numbering.js';
 import { checkDestination, destinationEnum, describeDestination } from '../lib/destinations.js';
 import { intentSlug, retireAssistant, syncAssistant } from '../services/ai-receptionist.js';
+import { assertTenantServed } from '../lib/service.js';
 
 export const router = Router();
 
@@ -225,6 +226,30 @@ function assertDestinations(tenantId, body) {
     if (why) problems.push(`${name}: ${why}`);
   }
 
+  // Ring group members, which were never checked at all. They are extension
+  // *numbers* in a JSON list, so a typo -- or a member whose line has since
+  // been disabled -- saved cleanly and rendered a Dial() to an endpoint that
+  // does not exist. The group still rang everybody else, which is why nobody
+  // noticed from the outside; the missing member just never got calls.
+  if (Array.isArray(body.members)) {
+    for (const number of body.members) {
+      const ext = db
+        .prepare('SELECT status FROM extensions WHERE tenant_id = ? AND number = ?')
+        .get(Number(tenantId), String(number));
+      if (!ext) problems.push(`${number} is not an extension on this account, so it cannot be a member.`);
+      else if (ext.status !== 'active') {
+        problems.push(`Extension ${number} is disabled, so it cannot be a member -- it would never ring.`);
+      }
+    }
+  }
+
+  // The ring group's own fallback, which predates the shared vocabulary and
+  // carries its type in a different field -- so the loop below never saw it.
+  if (body.fallback_type && body.fallback_type !== 'hangup') {
+    const why = checkDestination(tenantId, { type: body.fallback_type, id: body.fallback_id });
+    if (why) problems.push(`Where an unanswered call goes: ${why}`);
+  }
+
   for (const [field, what] of [
     ['timeout_dest', 'no entry'],
     ['invalid_dest', 'invalid entry'],
@@ -261,6 +286,8 @@ router.post(
   wrap(async (req, res) => {
     const def = resource(req);
     const tenant = req.scope.resolveTenant(req);
+    // Nothing new is assigned to an account with no service behind it.
+    assertTenantServed(tenant, `add a ${def.label.toLowerCase()}`);
     requireCustomerAdmin(req);
     const body = parse(def.schema, req.body);
 

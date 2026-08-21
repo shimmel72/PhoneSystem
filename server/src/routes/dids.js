@@ -4,6 +4,7 @@ import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
+import { assertTenantServed } from '../lib/service.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { cnamState } from '../services/caller-id.js';
 import { numberProvider } from '../services/number-provider.js';
@@ -165,7 +166,7 @@ router.post(
     const resellerId = req.scope.isSuper ? (body.reseller_id ?? null) : req.scope.resellerId;
     if (!resellerId) throw new HttpError(400, 'reseller_id is required');
     req.scope.assertReseller(resellerId);
-    if (body.tenant_id) req.scope.assertTenant(body.tenant_id);
+    if (body.tenant_id) assertTenantServed(req.scope.assertTenant(body.tenant_id), 'give it this number');
 
     const e164 = body.e164.startsWith('+') ? body.e164 : `+${body.e164}`;
     if (db.prepare('SELECT 1 FROM dids WHERE e164 = ?').get(e164)) {
@@ -408,7 +409,10 @@ router.patch(
       if (movingTenant) throw new HttpError(403, 'Contact your provider to move this number');
       requireCustomerAdmin(req);
     } else if (movingTenant && body.tenant_id !== null) {
-      req.scope.assertTenant(body.tenant_id);
+      // Given to an account with service behind it, or not given at all. A
+      // number assigned to a cancelled account looks placed and rings nothing
+      // -- the dialplan renders no contexts for the account it now belongs to.
+      assertTenantServed(req.scope.assertTenant(body.tenant_id), 'give it this number');
     }
 
     // Which account the destination has to belong to.
@@ -423,10 +427,25 @@ router.patch(
 
     if (body.destination_type === FAX_DEST) {
       const line = db
-        .prepare('SELECT id FROM fax_lines WHERE id = ? AND tenant_id = ?')
+        .prepare('SELECT id, status FROM fax_lines WHERE id = ? AND tenant_id = ?')
         .get(body.destination_id, owner);
       if (!line) throw new HttpError(422, 'That fax line does not exist for this account');
-    } else if (body.destination_type && body.destination_type !== 'unrouted' && body.destination_type !== 'voicemail') {
+      if (line.status !== 'active') {
+        throw new HttpError(422, 'That fax line is disabled, so a number pointed at it would receive nothing.');
+      }
+    } else if (body.destination_type === 'voicemail') {
+      // Previously not validated at all: a number could be pointed at a
+      // mailbox id that never existed, and the first person to find out was
+      // a caller. Same rules as everything else -- it exists, it is on this
+      // account, and it has service.
+      const box = db
+        .prepare('SELECT id, status FROM voicemail_boxes WHERE id = ? AND tenant_id = ?')
+        .get(body.destination_id, owner);
+      if (!box) throw new HttpError(422, 'That mailbox does not exist for this account');
+      if (box.status !== 'active') {
+        throw new HttpError(422, 'That mailbox is disabled, so a number pointed at it would take no messages.');
+      }
+    } else if (body.destination_type && body.destination_type !== 'unrouted') {
       if (!owner) {
         throw new HttpError(
           422,
@@ -436,9 +455,19 @@ router.patch(
       }
       const table = DEST_TABLES[body.destination_type];
       const target = db
-        .prepare(`SELECT id FROM ${table} WHERE id = ? AND tenant_id = ?`)
+        .prepare(`SELECT * FROM ${table} WHERE id = ? AND tenant_id = ?`)
         .get(body.destination_id, owner);
       if (!target) throw new HttpError(422, 'That destination does not exist for this account');
+      // Only the tables that carry a status have one to fail: an extension or
+      // a receptionist can be disabled, a ring group merely exists. A row
+      // without the column reads undefined here and passes, which is right.
+      if (target.status && target.status !== 'active') {
+        throw new HttpError(
+          422,
+          'That destination is disabled, so a caller dialling this number would reach nothing. ' +
+            'Re-enable it or point the number somewhere else.',
+        );
+      }
     }
 
     // cnam_enabled is deliberately not here. Switching a listing on is not a

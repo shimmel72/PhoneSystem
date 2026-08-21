@@ -9,6 +9,7 @@ import { EXTENSION_MODES, settingsFor, policyFor } from '../services/recording.j
 import { holdsNumber, isE164, normalizeE164, presentedBy } from '../services/caller-id.js';
 import { assertEndpointUser } from '../lib/endpoint-users.js';
 import { syncDeviceLines } from '../lib/device-lines.js';
+import { assertTenantServed } from '../lib/service.js';
 import {
   ASSIGNMENT_TYPES,
   assignmentTargets,
@@ -162,6 +163,7 @@ router.post(
   '/',
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
+    assertTenantServed(tenant, 'add a line');
     requireCustomerAdmin(req);
     const body = parse(extensionSchema, req.body);
 

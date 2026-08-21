@@ -10,6 +10,8 @@ import { requireCustomerAdmin } from './extensions.js';
 import { sipSecret } from '../lib/slug.js';
 import { normalizeMac } from '../lib/mac.js';
 import { impliedExtensionFor } from '../lib/device-lines.js';
+import { assertEndpointUser } from '../lib/endpoint-users.js';
+import { assertTenantServed } from '../lib/service.js';
 
 export const router = Router();
 
@@ -153,10 +155,21 @@ router.post(
   '/',
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
+    assertTenantServed(tenant, 'add a device');
     requireCustomerAdmin(req);
     const body = parse(deviceSchema, req.body);
 
-    if (body.user_id) assertUserInTenant(body.user_id, tenant.id);
+    // In this order on purpose. The tenant check answers with the same 422
+    // whether the user exists elsewhere or not at all, so an account cannot
+    // probe another's ids; only once the user is known to be *here* does the
+    // service question -- and its helpful "add them under Endpoint users"
+    // hint -- get asked. A handset belongs to somebody with phone service,
+    // the same rule a line already follows: without it the phone registers,
+    // shows assigned on every screen, and rings nothing.
+    if (body.user_id) {
+      assertUserInTenant(body.user_id, tenant.id);
+      assertEndpointUser(body.user_id, tenant.id);
+    }
 
     const info = db
       .prepare(
@@ -207,7 +220,11 @@ router.patch(
     const moving = body.user_id !== undefined && (body.user_id ?? null) !== (device.user_id ?? null);
     if (moving) {
       requireCustomerAdmin(req);
-      if (body.user_id) assertUserInTenant(body.user_id, device.tenant_id);
+      if (body.user_id) {
+        assertUserInTenant(body.user_id, device.tenant_id);
+        // Same rule as creation: a handset goes to somebody with service.
+        assertEndpointUser(body.user_id, device.tenant_id);
+      }
     }
 
     // A plain user may rename their own handset and little else.
