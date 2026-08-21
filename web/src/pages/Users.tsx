@@ -698,7 +698,10 @@ function UserModal({
         */}
         <div className="grid gap-4 sm:grid-cols-2">
           {target && (
-            <Field label="Status">
+            <Field
+              label="Status"
+              hint="Disabled means no service, not just no sign-in: their line answers not-in-service and their phones cannot register. Re-enabling restores everything."
+            >
               <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>
                 <option value="active">Active</option>
                 <option value="disabled">Disabled</option>

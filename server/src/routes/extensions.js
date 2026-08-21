@@ -10,6 +10,7 @@ import { holdsNumber, isE164, normalizeE164, presentedBy } from '../services/cal
 import { assertEndpointUser } from '../lib/endpoint-users.js';
 import { syncDeviceLines } from '../lib/device-lines.js';
 import { assertTenantServed } from '../lib/service.js';
+import { ensureBoxForExtension } from '../services/voicemail.js';
 import {
   ASSIGNMENT_TYPES,
   assignmentTargets,
@@ -243,6 +244,12 @@ router.post(
       // before they had an extension, so it sat registered and ringing
       // nothing, and the field that used to fix that is no longer on the form.
       if (userId) syncDeviceLines(tenant.id, [userId]);
+      // The mailbox the line promises. ensureBoxForExtension existed for
+      // exactly this moment and nothing called it -- seed lines had boxes
+      // because the seed made them, and every line created through this route
+      // had voicemail enabled with nowhere to put a message until the next
+      // restart's sweep happened to run.
+      ensureBoxForExtension(db.prepare('SELECT * FROM extensions WHERE id = ?').get(id));
       return id;
     });
 
@@ -371,6 +378,14 @@ router.patch(
     // line that is no longer theirs -- which is the half that gets forgotten,
     // because the screen you are looking at is the new holder's.
     if (reassigning) syncDeviceLines(ext.tenant_id, [ext.user_id, nextUser]);
+
+    // Voicemail switched on is a mailbox promised: the dialplan will generate
+    // VoiceMail() for this line on the next sync, and a caller will be
+    // invited to leave a message, so the box has to exist now rather than
+    // after the next restart's sweep.
+    if (body.voicemail_enabled) {
+      ensureBoxForExtension(db.prepare('SELECT * FROM extensions WHERE id = ?').get(ext.id));
+    }
 
     audit(req, {
       action: 'extension.updated',

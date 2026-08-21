@@ -7,6 +7,7 @@ import { randomPin, sipSecret } from '../lib/slug.js';
 import { encrypt } from '../lib/secrets.js';
 import { mailer } from '../services/mailer.js';
 import { assertTenantServed } from '../lib/service.js';
+import { ensureBoxForExtension } from '../services/voicemail.js';
 
 /**
  * Tells somebody how to use the phone they have just been given.
@@ -190,6 +191,15 @@ router.post(
   wrap(async (req, res) => {
     const user = loadPerson(req);
     if (req.user.role === 'customer_user') throw new HttpError(403, 'Only an administrator can do this');
+    // A disabled login means no service, so there is nothing to grant: the
+    // line would be minted dark and the handset could not register. Enable
+    // the login first, then give them service.
+    if (user.status !== 'active') {
+      throw new HttpError(
+        422,
+        `${user.name}'s login is disabled, so service cannot be switched on for them. Re-enable the login first.`,
+      );
+    }
     // Service exists under an account, and an account with none has none to
     // grant: switching a person on under a cancelled company would mint a
     // line, a credential and a number that can never carry a call.
@@ -310,6 +320,10 @@ router.post(
         return id;
       })();
       ext = db.prepare('SELECT * FROM extensions WHERE id = ?').get(made);
+      // The mailbox the welcome email is about to describe. Without this the
+      // line promised voicemail it could not take until the next restart's
+      // sweep quietly created the box.
+      ensureBoxForExtension(ext);
     }
 
     if (did && ext) {

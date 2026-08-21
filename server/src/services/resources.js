@@ -6,6 +6,7 @@ import { assertNumberFree } from '../lib/numbering.js';
 import { sipSecret } from '../lib/slug.js';
 import { PIN_DIGITS } from '../lib/pins.js';
 import { normalizeMac } from '../lib/mac.js';
+import { ensureBoxForExtension } from './voicemail.js';
 
 /**
  * Resources: the things on an account that are not a person.
@@ -370,6 +371,15 @@ function createOne(tenant, kind, { number, label, deliverTo, faxMode, email, har
       .run(tenant.id, number, label, extensionKind, kind === 'virtual' ? 1 : 0)
       .lastInsertRowid,
   );
+
+  // A virtual line ships with voicemail on, so its mailbox exists from the
+  // first call rather than after the next restart's sweep. Until somebody
+  // points the line somewhere, taking a message is what it does -- strictly
+  // better than ringing out to nothing.
+  if (kind === 'virtual') {
+    ensureBoxForExtension(db.prepare('SELECT * FROM extensions WHERE id = ?').get(ext));
+    return { kind, id: ext, number, name: label };
+  }
 
   if (kind === 'fax_ata' || kind === 'paging') {
     const deviceKind = kind === 'fax_ata' ? 'fax_ata' : 'paging';

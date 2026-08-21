@@ -56,8 +56,20 @@ export function ensureEndpointUser(userId, tenantId, { display_name } = {}) {
  * could fix it in two clicks went looking for a bug instead.
  */
 export function assertEndpointUser(userId, tenantId) {
-  const user = db.prepare('SELECT id, name, email FROM users WHERE id = ?').get(Number(userId));
+  const user = db.prepare('SELECT id, name, email, status FROM users WHERE id = ?').get(Number(userId));
   if (!user) throw new HttpError(422, 'That account no longer exists');
+  // A disabled login means no service -- not just no sign-in. Their lines go
+  // dark and their handsets stop registering the moment the login is
+  // disabled (see the dialplan and pjsip renderers, which derive it), so
+  // assigning them anything new would mint a thing that cannot work until
+  // somebody flips a toggle on a different screen.
+  if (user.status !== 'active') {
+    throw new HttpError(
+      422,
+      `${user.name}'s login is disabled, so they have no service and nothing can be assigned to them. ` +
+        'Re-enable the login first.',
+    );
+  }
   const row = membership(userId, tenantId);
   if (!row) {
     throw new HttpError(

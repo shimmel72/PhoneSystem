@@ -1351,9 +1351,21 @@ never carries the password or a voicemail PIN, links to the portal only when
 the platform knows its own address, and records on the row whether it was sent,
 filed, skipped for want of a mail server, or refused -- so a resend can tell
 the difference),
+a disabled login means no service (their line stays defined in the dialplan --
+an undefined number could fall through to an outbound pattern -- but answers
+not-in-service instead of ringing, their handsets lose their PJSIP endpoints
+so they cannot even register, a handset of theirs on a shared line stops
+ringing while everybody else's keeps on, and re-enabling the login restores
+all of it instantly because service is derived at render time rather than
+cascaded onto the rows; a fresh virtual line ships with its mailbox already
+made, so it takes messages from the first call instead of ringing out to
+nothing; and every line created or switched on through the API gets the
+mailbox it promises at that moment rather than at the next restart's sweep),
 service as a precondition for assignment (nothing is assigned to anything
 without service: a device cannot be given to somebody who is not an endpoint
-user, a number, menu option, queue overflow or receptionist option cannot
+user or whose login is disabled, a disabled login cannot be granted service or
+hold a line, its line cannot be a destination, a group member or a queue agent
+-- and the refusal names the person and the toggle, a number, menu option, queue overflow or receptionist option cannot
 point at a disabled line, mailbox or receptionist -- and the refusal says
 "disabled", which is safe because the row is the account's own -- ring group
 members must be real, active lines rather than the unvalidated JSON they were,

@@ -33,7 +33,7 @@ const KINDS = {
   // check, saved cleanly, and sent callers to something that answers nothing.
   // Ring groups, queues and menus have no disabled state -- they exist or
   // they do not -- so only existence is asked of them.
-  extension: { table: 'extensions', label: 'Extension', status: true },
+  extension: { table: 'extensions', label: 'Extension', status: true, holder: true },
   ring_group: { table: 'ring_groups', label: 'Ring group' },
   queue: { table: 'queues', label: 'Queue' },
   ivr: { table: 'ivrs', label: 'Menu' },
@@ -100,7 +100,9 @@ export function checkDestination(tenantId, { type, id, value } = {}) {
   if (!id) return `Choose which ${kind.label.toLowerCase()} this goes to.`;
 
   const row = db
-    .prepare(`SELECT id${kind.status ? ', status' : ''} FROM ${kind.table} WHERE id = ? AND tenant_id = ?`)
+    .prepare(
+      `SELECT id${kind.status ? ', status' : ''}${kind.holder ? ', user_id' : ''} FROM ${kind.table} WHERE id = ? AND tenant_id = ?`,
+    )
     .get(Number(id), Number(tenantId));
   // Same message whether the row is missing or belongs to somebody else: an
   // account must not be able to discover another's ids by watching which
@@ -113,6 +115,15 @@ export function checkDestination(tenantId, { type, id, value } = {}) {
   // nothing gets assigned to something without service.
   if (kind.status && row.status !== 'active') {
     return `That ${kind.label.toLowerCase()} is disabled, so a caller sent there reaches nothing. Re-enable it or choose another destination.`;
+  }
+  // The line can be fine and its person switched off. A disabled login means
+  // no service, and the dialplan answers that line with the not-in-service
+  // prompt -- so a route pointed there is a route to a recording.
+  if (kind.holder && row.user_id) {
+    const holder = db.prepare('SELECT name, status FROM users WHERE id = ?').get(row.user_id);
+    if (holder && holder.status !== 'active') {
+      return `That ${kind.label.toLowerCase()} belongs to ${holder.name}, whose login is disabled -- the line has no service until the login is re-enabled.`;
+    }
   }
   return null;
 }
@@ -141,5 +152,10 @@ export function describeDestination(tenantId, { type, id, value } = {}) {
   // Said on every screen that shows the destination, because a route that was
   // fine when it was saved can stop being fine when its target is disabled --
   // and nothing else would surface that until a caller found it.
-  return kind.status && row.status !== 'active' ? `${label} — disabled` : label;
+  if (kind.status && row.status !== 'active') return `${label} — disabled`;
+  if (kind.holder && row.user_id) {
+    const holder = db.prepare('SELECT status FROM users WHERE id = ?').get(row.user_id);
+    if (holder && holder.status !== 'active') return `${label} — holder disabled`;
+  }
+  return label;
 }

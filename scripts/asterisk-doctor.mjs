@@ -1534,6 +1534,32 @@ function isKnownWebProxy(address) {
   }
 }
 
+// Lines dark because their holder's login is disabled.
+//
+// Deliberate state, said out loud. The line looks active on every screen that
+// shows lines -- the darkness is derived from a toggle on a *different*
+// screen -- so when the phone on that desk goes quiet, this line is what
+// tells whoever is holding the ticket that nothing is broken.
+{
+  const dark = db
+    .prepare(
+      `SELECT e.number, u.name AS holder, t.name AS tenant
+         FROM extensions e
+         JOIN users u ON u.id = e.user_id
+         JOIN tenants t ON t.id = e.tenant_id
+        WHERE e.status = 'active' AND u.status != 'active'
+        ORDER BY t.name, e.number`,
+    )
+    .all();
+  if (dark.length) {
+    ok('Out of service by login',
+      `${dark.length} line(s) answer not-in-service because their holder's login is disabled: ` +
+        dark.slice(0, 6).map((d) => `${d.holder} (${d.tenant} ${d.number})`).join(', ') +
+        (dark.length > 6 ? `, and ${dark.length - 6} more` : '') +
+        ' -- deliberate if you disabled those logins; re-enable a login to restore its service');
+  }
+}
+
 // Paging adapters that nothing can page.
 {
   const pagers = db

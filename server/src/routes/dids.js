@@ -468,6 +468,19 @@ router.patch(
             'Re-enable it or point the number somewhere else.',
         );
       }
+      // A line can be fine and its person switched off: a disabled login has
+      // no service, and the dialplan answers that line with the
+      // not-in-service prompt.
+      if (body.destination_type === 'extension' && target.user_id) {
+        const holder = db.prepare('SELECT name, status FROM users WHERE id = ?').get(target.user_id);
+        if (holder && holder.status !== 'active') {
+          throw new HttpError(
+            422,
+            `That extension belongs to ${holder.name}, whose login is disabled -- the line has no ` +
+              'service until the login is re-enabled.',
+          );
+        }
+      }
     }
 
     // cnam_enabled is deliberately not here. Switching a listing on is not a

@@ -234,11 +234,20 @@ function assertDestinations(tenantId, body) {
   if (Array.isArray(body.members)) {
     for (const number of body.members) {
       const ext = db
-        .prepare('SELECT status FROM extensions WHERE tenant_id = ? AND number = ?')
+        .prepare(
+          `SELECT e.status, u.status AS holder_status, u.name AS holder
+             FROM extensions e
+             LEFT JOIN users u ON u.id = e.user_id
+            WHERE e.tenant_id = ? AND e.number = ?`,
+        )
         .get(Number(tenantId), String(number));
       if (!ext) problems.push(`${number} is not an extension on this account, so it cannot be a member.`);
       else if (ext.status !== 'active') {
         problems.push(`Extension ${number} is disabled, so it cannot be a member -- it would never ring.`);
+      } else if (ext.holder_status && ext.holder_status !== 'active') {
+        // The line is fine and its person is switched off, which comes to the
+        // same thing: no service, so no ring.
+        problems.push(`Extension ${number} belongs to ${ext.holder}, whose login is disabled -- it would never ring.`);
       }
     }
   }

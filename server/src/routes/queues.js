@@ -277,6 +277,16 @@ router.post(
     if (extension.status !== 'active') {
       throw new HttpError(422, `Extension ${extension.number} is disabled, so it cannot take queue calls.`);
     }
+    if (extension.user_id) {
+      const holder = db.prepare('SELECT name, status FROM users WHERE id = ?').get(extension.user_id);
+      if (holder && holder.status !== 'active') {
+        throw new HttpError(
+          422,
+          `Extension ${extension.number} belongs to ${holder.name}, whose login is disabled -- ` +
+            'they have no service, so they cannot take queue calls.',
+        );
+      }
+    }
 
     const info = db
       .prepare(

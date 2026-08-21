@@ -1319,6 +1319,13 @@ export function renderPjsipConf(tenantId) {
          FROM devices d
          LEFT JOIN extensions e ON e.id = d.extension_id
         WHERE d.tenant_id = ?
+          -- No endpoint, no REGISTER: a device out of service cannot even
+          -- sign in to the switch, which is what "no service" has to mean at
+          -- this layer. Both halves were gaps before this -- a *disabled*
+          -- device still rendered and could register, and a device held by a
+          -- disabled login was indistinguishable from anybody else's.
+          AND d.status = 'active'
+          AND (d.user_id IS NULL OR (SELECT status FROM users u WHERE u.id = d.user_id) = 'active')
         ORDER BY e.number, d.id`,
     )
     .all(tenantId);
@@ -3635,7 +3642,19 @@ function didForms(e164) {
 export function renderDialplan(tenantId) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
   if (!tenant) return '';
-  const exts = db.prepare('SELECT * FROM extensions WHERE tenant_id=? ORDER BY number').all(tenantId);
+  // The holder's login status rides along, because service is derived, not
+  // stored: a line carries calls only while it is active *and* the person
+  // holding it is. Disabling a login is how somebody is switched off without
+  // touching their rows, and re-enabling it restores everything instantly --
+  // there is no cascade that could be half-applied or forgotten.
+  const exts = db
+    .prepare(
+      `SELECT e.*, u.status AS holder_status
+         FROM extensions e
+         LEFT JOIN users u ON u.id = e.user_id
+        WHERE e.tenant_id = ? ORDER BY e.number`,
+    )
+    .all(tenantId);
   const groups = db.prepare('SELECT * FROM ring_groups WHERE tenant_id=?').all(tenantId);
   const queues = db.prepare('SELECT * FROM queues WHERE tenant_id=?').all(tenantId);
   const ivrs = db.prepare('SELECT * FROM ivrs WHERE tenant_id=?').all(tenantId);
@@ -3652,8 +3671,14 @@ export function renderDialplan(tenantId) {
   // Every active device on the extension rings at once, so a desk phone and a
   // softphone behave as one person rather than two places to try.
   const devicesFor = db.prepare(
-    `SELECT sip_username FROM devices
-      WHERE extension_id = ? AND status = 'active' ORDER BY id`,
+    // The holder filter matters on a *shared* line: the line itself has no
+    // holder, but a handset on it assigned to a disabled login must not ring
+    // -- that handset's person has no service, wherever the phone sits.
+    `SELECT d.sip_username FROM devices d
+       LEFT JOIN users u ON u.id = d.user_id
+      WHERE d.extension_id = ? AND d.status = 'active'
+        AND (d.user_id IS NULL OR u.status = 'active')
+      ORDER BY d.id`,
   );
 
   const recordingSettings = settingsFor(tenant.id);
@@ -3689,6 +3714,31 @@ export function renderDialplan(tenantId) {
   for (const e of exts) {
     const targets = devicesFor.all(e.id).map((d) => `PJSIP/${d.sip_username}`);
     L.push(`exten => ${e.number},1,NoOp(${sanitize(e.display_name)})`);
+
+    // A line out of service -- disabled itself, or held by a disabled login.
+    // Rendered as an audible stub rather than left out, and that is not
+    // politeness: an internal caller dialling a number the context does not
+    // define can fall through to a pattern, and the patterns that live in a
+    // tenant context dial out through the account's trunk. The one thing a
+    // dark line must never become is a way to place calls.
+    //
+    // These lines used to render normally whatever their status said, which
+    // made "disabled" a fact the portal recorded and the switch ignored.
+    const dark =
+      e.status !== 'active'
+        ? 'the line is disabled'
+        : e.holder_status && e.holder_status !== 'active'
+          ? "its holder's login is disabled"
+          : null;
+    if (dark) {
+      L.push(
+        ` same => n,NoOp(out of service -- ${dark})`,
+        ' same => n,Playback(ss-noservice)',
+        ' same => n,Hangup()',
+        '',
+      );
+      continue;
+    }
 
     // An extension pointed at a group, a queue, a menu, a mailbox or an
     // outside number is finished here: none of what follows -- do-not-disturb,

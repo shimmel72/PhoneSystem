@@ -665,6 +665,199 @@ describe('nothing is assigned to anything without service', () => {
     });
     assert.equal(back.status, 200);
   });
+
+  // ---- a disabled login means no service, not just no sign-in -------------
+
+  /** A person with real service: a login, a line, a number and a handset. */
+  const personWithService = async () => {
+    const stamp = Date.now().toString().slice(-7);
+    const made = await api('/users', {
+      token: tokens.acme,
+      method: 'POST',
+      body: {
+        email: `switchoff-${stamp}@acme.example`,
+        name: `Switch Off ${stamp}`,
+        password: 'long-enough-password',
+        role: 'customer_user',
+      },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    const user = made.body.data;
+
+    const did = await api('/dids', {
+      token: tokens.super,
+      method: 'POST',
+      body: {
+        e164: `+1216555${String(3000 + Math.floor(Math.random() * 6000))}`,
+        reseller_id: 1,
+        tenant_id: 1,
+      },
+    });
+    assert.equal(did.status, 201, JSON.stringify(did.body));
+
+    const number = String(2400 + Math.floor(Math.random() * 400));
+    const svc = await api(`/people/${user.id}/service`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: { extension: number, did_id: did.body.data.id },
+    });
+    assert.ok([200, 201].includes(svc.status), JSON.stringify(svc.body));
+
+    const ext = (await api('/extensions', { token: tokens.acme })).body.data.find(
+      (e) => e.user_id === user.id,
+    );
+    assert.ok(ext, 'the grant should have made them a line');
+    const device = (await api('/devices', { token: tokens.acme })).body.data.find(
+      (d) => d.user_id === user.id,
+    );
+    assert.ok(device, 'and a handset to ring it');
+    return { user, ext, device };
+  };
+
+  const dialplan = async () =>
+    (await fetch(`${BASE}/system/config/dialplan?tenantId=1`, {
+      headers: { authorization: `Bearer ${tokens.super}` },
+    })).text();
+  const pjsip = async () =>
+    (await fetch(`${BASE}/system/config/pjsip?tenantId=1`, {
+      headers: { authorization: `Bearer ${tokens.super}` },
+    })).text();
+
+  test('disabling a login takes their line and handset out of service', async () => {
+    const { user, ext, device } = await personWithService();
+
+    // In service first, so the dark half of the test is proving a change
+    // rather than an accident of the fixture.
+    assert.match(await dialplan(), new RegExp(`exten => ${ext.number},1`));
+    assert.ok((await pjsip()).includes(`[${device.sip_username}]`), 'the handset should have an endpoint');
+
+    const off = await api(`/users/${user.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { status: 'disabled' },
+    });
+    assert.equal(off.status, 200, JSON.stringify(off.body));
+
+    // The line still exists in the dialplan -- an undefined number could fall
+    // through to an outbound pattern -- but it answers with not-in-service
+    // instead of ringing anything.
+    const plan = await dialplan();
+    const at = plan.indexOf(`exten => ${ext.number},1`);
+    assert.ok(at > -1, 'the number must stay defined');
+    const block = plan.slice(at, plan.indexOf('\n\n', at));
+    assert.match(block, /out of service -- its holder's login is disabled/);
+    assert.match(block, /ss-noservice/);
+    assert.doesNotMatch(block, /Dial\(/, 'nothing may ring');
+
+    // And the handset has no endpoint, so it cannot even register.
+    assert.ok(!(await pjsip()).includes(`[${device.sip_username}]`), 'no endpoint, no REGISTER');
+  });
+
+  test('re-enabling the login restores service with nothing to rebuild', async () => {
+    // Derived, not cascaded: nothing was written to the line or the device
+    // when the login went dark, so nothing has to be repaired when it comes
+    // back -- the renderers simply see an active holder again.
+    const { user, ext, device } = await personWithService();
+    await api(`/users/${user.id}`, { token: tokens.acme, method: 'PATCH', body: { status: 'disabled' } });
+    await api(`/users/${user.id}`, { token: tokens.acme, method: 'PATCH', body: { status: 'active' } });
+
+    const plan = await dialplan();
+    const at = plan.indexOf(`exten => ${ext.number},1`);
+    const block = plan.slice(at, plan.indexOf('\n\n', at));
+    assert.doesNotMatch(block, /out of service/);
+    assert.match(block, new RegExp(`Dial\\([^)]*${device.sip_username}`), 'their handset rings again');
+    assert.ok((await pjsip()).includes(`[${device.sip_username}]`));
+  });
+
+  test('nothing can be assigned to a disabled login', async () => {
+    const { user, ext } = await personWithService();
+    await api(`/users/${user.id}`, { token: tokens.acme, method: 'PATCH', body: { status: 'disabled' } });
+
+    // A handset.
+    const device = await api('/devices', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { label: 'Dark handset', kind: 'softphone', user_id: user.id },
+    });
+    assert.equal(device.status, 422);
+    assert.match(device.body.error, /login is disabled/);
+
+    // A number pointed at their line.
+    const did = await api('/dids', {
+      token: tokens.super,
+      method: 'POST',
+      body: {
+        e164: `+1216556${String(3000 + Math.floor(Math.random() * 6000))}`,
+        reseller_id: 1,
+        tenant_id: 1,
+      },
+    });
+    const routed = await api(`/dids/${did.body.data.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { destination_type: 'extension', destination_id: ext.id },
+    });
+    assert.equal(routed.status, 422);
+    assert.match(routed.body.error, /login is disabled/);
+
+    // A menu option.
+    const menu = (await api('/routing/ivrs', { token: tokens.acme })).body.data[0];
+    const option = await api(`/routing/ivrs/${menu.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { options: [{ digit: '8', dest_type: 'extension', dest_id: ext.id }] },
+    });
+    assert.equal(option.status, 422);
+    assert.match(option.body.error, /login is disabled/);
+
+    // A ring group membership.
+    const group = (await api('/routing/ring-groups', { token: tokens.acme })).body.data[0];
+    const member = await api(`/routing/ring-groups/${group.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { members: [String(ext.number)] },
+    });
+    assert.equal(member.status, 422);
+    assert.match(member.body.error, /login is disabled/);
+
+    // A seat in a queue.
+    const queue = (await api('/queues', { token: tokens.acme })).body.data[0];
+    const agent = await api(`/queues/${queue.id}/members`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: { extension_id: ext.id },
+    });
+    assert.equal(agent.status, 422);
+    assert.match(agent.body.error, /login is disabled/);
+  });
+
+  test('service cannot be switched on for a disabled login', async () => {
+    const stamp = Date.now().toString().slice(-7);
+    const made = await api('/users', {
+      token: tokens.acme,
+      method: 'POST',
+      body: {
+        email: `dark-${stamp}@acme.example`,
+        name: 'Born Dark',
+        password: 'long-enough-password',
+        role: 'customer_user',
+      },
+    });
+    assert.equal(made.status, 201);
+    await api(`/users/${made.body.data.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { status: 'disabled' },
+    });
+
+    const svc = await api(`/people/${made.body.data.id}/service`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: { extension: '2950' },
+    });
+    assert.equal(svc.status, 422);
+    assert.match(svc.body.error, /login is disabled/);
+  });
 });
 
 describe('portal logins and phone accounts are separate', () => {
@@ -1375,14 +1568,18 @@ describe('extension ownership', () => {
 
   test('an admin can assign and unassign a line', async () => {
     const ext = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => !e.user_id);
-    const me = (await api('/users', { token: tokens.acme })).body.data[0];
+    // An *active* user, deliberately: the seed keeps a disabled one, and a
+    // disabled login now has no service to assign anything to.
+    const me = (await api('/users', { token: tokens.acme })).body.data.find(
+      (u) => u.status === 'active' && u.tenant_id,
+    );
 
     const assigned = await api(`/extensions/${ext.id}`, {
       token: tokens.acme,
       method: 'PATCH',
       body: { user_id: me.id },
     });
-    assert.equal(assigned.status, 200);
+    assert.equal(assigned.status, 200, JSON.stringify(assigned.body));
     assert.equal(assigned.body.data.user_id, me.id);
 
     const cleared = await api(`/extensions/${ext.id}`, {
@@ -5223,11 +5420,22 @@ describe('resources', () => {
     assert.ok(data.incomplete >= faxes.length);
   });
 
-  test('a virtual line that reaches nothing is called out', async () => {
+  test('a fresh virtual line takes messages rather than reaching nothing', async () => {
+    // It ships with its mailbox already made, so until somebody points it
+    // somewhere, taking a message is what it does -- strictly better than the
+    // old default, where a freshly created line rang out to nothing and the
+    // Resources screen had to flag it as broken.
+    const made = await api('/resources', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { kind: 'virtual', number: 8461, name: 'Fresh virtual' },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+
     const data = await list(tokens.acme, '?kind=virtual');
-    const bare = data.resources.find((r) => !r.call_forward && !r.mailbox);
-    assert.ok(bare, 'a freshly created virtual line forwards nowhere yet');
-    assert.match(bare.gaps.join(' '), /calls reach nothing/);
+    const mine = data.resources.find((r) => r.id === made.body.data.id);
+    assert.ok(mine.mailbox, 'the mailbox should exist from the start');
+    assert.deepEqual(mine.gaps, [], 'so nothing is missing');
   });
 
   test('a paging adapter with hardware is not reported as broken', async () => {
