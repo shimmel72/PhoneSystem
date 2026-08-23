@@ -5,30 +5,16 @@ import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { assertTenantServed } from '../lib/service.js';
+import { checkDidDestination, didDestinationLabel } from '../lib/did-destination.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { cnamState } from '../services/caller-id.js';
 import { numberProvider } from '../services/number-provider.js';
 import { syncOwnedNumbers } from '../services/number-sync.js';
+import { idleNumbers } from '../services/idle-numbers.js';
 import { ensureConnection } from './tenants.js';
 import { throttle } from '../middleware/throttle.js';
 
 export const router = Router();
-
-const DEST_TABLES = {
-  extension: 'extensions',
-  ivr: 'ivrs',
-  ring_group: 'ring_groups',
-  queue: 'queues',
-  // A receptionist answers on a number in the tenant context like a menu, so
-  // a DID reaches one by dialling it -- nothing about the number needs to know
-  // that what answers is an agent rather than a recording.
-  ai_receptionist: 'ai_receptionists',
-};
-
-// A fax line is a destination too, but it is not in the dialable numbering
-// space -- most are reached only from outside -- so it resolves by name
-// rather than by number and is checked separately.
-const FAX_DEST = 'fax';
 
 /**
  * Phone numbers.
@@ -97,6 +83,34 @@ router.get(
     // a property of the number, and "CNAM" as a bare badge never said whether
     // anything had actually been published.
     res.json({ data: rows.map((d) => ({ ...withDestinationLabel(d), ...cnamState(d) })) });
+  }),
+);
+
+/**
+ * Numbers being paid for that carry nothing.
+ *
+ * Every row here is rented monthly whether or not a call ever arrives, and
+ * until now nothing said which ones were earning it. The ways a number goes
+ * quiet are all silent -- a close leaves behind whatever the carrier refused
+ * to release, a destination gets deleted, an account is cancelled -- and each
+ * one keeps invoicing.
+ *
+ * Scoped exactly like the list above, and for the same reason: a reseller who
+ * cannot see another's inventory there must not see it here either. Customers
+ * are not offered it at all. What a number costs and whether it is worth
+ * keeping is the reseller's question, and the answer for one account is
+ * meaningless without the stock beside it.
+ *
+ * A report, never a sweep. Every category has a legitimate version -- stock
+ * held for next month, a number parked during a migration -- so it lists them
+ * with what they cost and leaves the decision to a person.
+ */
+router.get(
+  '/idle',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const f = req.scope.resellerFilter('d.reseller_id');
+    res.json({ data: idleNumbers({ where: f.sql, params: f.params }) });
   }),
 );
 
@@ -425,63 +439,16 @@ router.patch(
     // stock and give it to a person, which is a claim and a route in one act.
     const owner = body.tenant_id !== undefined ? body.tenant_id : did.tenant_id;
 
-    if (body.destination_type === FAX_DEST) {
-      const line = db
-        .prepare('SELECT id, status FROM fax_lines WHERE id = ? AND tenant_id = ?')
-        .get(body.destination_id, owner);
-      if (!line) throw new HttpError(422, 'That fax line does not exist for this account');
-      if (line.status !== 'active') {
-        throw new HttpError(422, 'That fax line is disabled, so a number pointed at it would receive nothing.');
-      }
-    } else if (body.destination_type === 'voicemail') {
-      // Previously not validated at all: a number could be pointed at a
-      // mailbox id that never existed, and the first person to find out was
-      // a caller. Same rules as everything else -- it exists, it is on this
-      // account, and it has service.
-      const box = db
-        .prepare('SELECT id, status FROM voicemail_boxes WHERE id = ? AND tenant_id = ?')
-        .get(body.destination_id, owner);
-      if (!box) throw new HttpError(422, 'That mailbox does not exist for this account');
-      if (box.status !== 'active') {
-        throw new HttpError(422, 'That mailbox is disabled, so a number pointed at it would take no messages.');
-      }
-    } else if (body.destination_type && body.destination_type !== 'unrouted') {
-      if (!owner) {
-        throw new HttpError(
-          422,
-          'This number belongs to no account yet, so it cannot ring anything. Assign it to a customer ' +
-            'in the same request, or from the Phone numbers page.',
-        );
-      }
-      const table = DEST_TABLES[body.destination_type];
-      const target = db
-        .prepare(`SELECT * FROM ${table} WHERE id = ? AND tenant_id = ?`)
-        .get(body.destination_id, owner);
-      if (!target) throw new HttpError(422, 'That destination does not exist for this account');
-      // Only the tables that carry a status have one to fail: an extension or
-      // a receptionist can be disabled, a ring group merely exists. A row
-      // without the column reads undefined here and passes, which is right.
-      if (target.status && target.status !== 'active') {
-        throw new HttpError(
-          422,
-          'That destination is disabled, so a caller dialling this number would reach nothing. ' +
-            'Re-enable it or point the number somewhere else.',
-        );
-      }
-      // A line can be fine and its person switched off: a disabled login has
-      // no service, and the dialplan answers that line with the
-      // not-in-service prompt.
-      if (body.destination_type === 'extension' && target.user_id) {
-        const holder = db.prepare('SELECT name, status FROM users WHERE id = ?').get(target.user_id);
-        if (holder && holder.status !== 'active') {
-          throw new HttpError(
-            422,
-            `That extension belongs to ${holder.name}, whose login is disabled -- the line has no ` +
-              'service until the login is re-enabled.',
-          );
-        }
-      }
-    }
+    // The same check the idle-number report makes, in one place rather than
+    // two. It used to live here only, which meant the question "does this
+    // number still reach anything" could only be asked by trying to save it --
+    // and nothing re-asks after the save, which is exactly when destinations
+    // get deleted and disabled.
+    const problem = checkDidDestination(owner, {
+      type: body.destination_type,
+      id: body.destination_id,
+    });
+    if (problem) throw new HttpError(422, problem);
 
     // cnam_enabled is deliberately not here. Switching a listing on is not a
     // column edit: it has to reach a CNAM database before any caller sees a
@@ -561,25 +528,5 @@ function loadDid(req) {
 
 /** Resolves destination_id into something a UI can print. */
 function withDestinationLabel(did) {
-  if (!did) return did;
-  if (did.destination_type === FAX_DEST) {
-    const line = db.prepare('SELECT name, mode FROM fax_lines WHERE id = ?').get(did.destination_id);
-    return {
-      ...did,
-      destination_label: line
-        ? `${line.name} (${line.mode === 'ata' ? 'fax adapter' : 'web fax'})`
-        : 'Missing fax line',
-    };
-  }
-  const table = DEST_TABLES[did.destination_type];
-  if (!table || !did.destination_id) {
-    return { ...did, destination_label: did.destination_type === 'voicemail' ? 'Voicemail' : 'Not routed' };
-  }
-  const row = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(did.destination_id);
-  const label = row
-    ? did.destination_type === 'extension'
-      ? `${row.number} - ${row.display_name}`
-      : `${row.number} - ${row.name}`
-    : 'Missing destination';
-  return { ...did, destination_label: label };
+  return did ? { ...did, destination_label: didDestinationLabel(did) } : did;
 }

@@ -257,6 +257,11 @@ export function Numbers() {
         }
       />
 
+      {/* Only outside an account. What a number costs and whether it is worth
+          keeping is the operator's question, and the answer for one customer
+          is meaningless without the rest of the stock beside it. */}
+      {!isCustomer && !entered && <IdleNumbers />}
+
       <Card>
         {isLoading ? (
           <LoadingBlock />
@@ -279,6 +284,124 @@ export function Numbers() {
         <AssignSpareModal tenant={current} onClose={() => setAssigning(false)} invalidate={key} />
       )}
     </>
+  );
+}
+
+type IdleNumber = {
+  id: number;
+  e164: string;
+  reason: string;
+  label: string;
+  detail: string;
+  tenant_name: string | null;
+  monthly_price_cents: number;
+  destination: string | null;
+};
+
+type IdleReport = {
+  groups: { reason: string; label: string; count: number; monthly_cents: number; numbers: IdleNumber[] }[];
+  count: number;
+  monthly_cents: number;
+  total_numbers: number;
+  total_monthly_cents: number;
+};
+
+/**
+ * Numbers being paid for that carry nothing.
+ *
+ * Every row in the table below is rented monthly whether or not a call ever
+ * arrives on it, and nothing on this page has ever said which ones are earning
+ * that. The ways a number goes quiet are all silent: a close leaves behind
+ * whatever the carrier refused to release, a destination gets deleted, an
+ * account is cancelled. None of them raise anything anywhere. Each one keeps
+ * invoicing.
+ *
+ * Leads with the money rather than the count, because the count is a thing you
+ * skim and the monthly figure is the thing that gets acted on.
+ *
+ * Collapsed by default and absent entirely when there is nothing idle: a
+ * warning that is always on screen stops being read, and this one is right to
+ * ignore on any given day.
+ */
+function IdleNumbers() {
+  const [open, setOpen] = useState(false);
+  const { data, isLoading } = useQuery({
+    queryKey: ['dids', 'idle'],
+    queryFn: () => api<IdleReport>('/dids/idle'),
+  });
+
+  if (isLoading || !data || !data.count) return null;
+
+  return (
+    <Card className="mb-4 border-amber-200 bg-amber-50/60 px-5 py-4 dark:border-amber-900 dark:bg-amber-950/30">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="flex w-full items-center justify-between gap-4 text-left"
+      >
+        <div>
+          <p className="text-sm font-medium text-amber-900 dark:text-amber-200">
+            {money(data.monthly_cents)} a month on {data.count} number
+            {data.count === 1 ? '' : 's'} that carry nothing
+          </p>
+          <p className="mt-0.5 text-xs text-amber-800 dark:text-amber-300">
+            {data.count} of {data.total_numbers} in inventory, out of {money(data.total_monthly_cents)} a month
+            {' — '}
+            {data.groups.map((g) => `${g.count} ${g.label.toLowerCase()}`).join(', ')}
+          </p>
+        </div>
+        <span className="shrink-0 text-xs font-medium text-amber-800 dark:text-amber-300">
+          {open ? 'Hide' : 'Show'}
+        </span>
+      </button>
+
+      {open && (
+        <div className="mt-4 space-y-4">
+          {data.groups.map((g) => {
+            // "In stock" says the same sentence about every number in it; a
+            // dead end says something different about each. So the reason goes
+            // under the heading when the whole group shares one, and under the
+            // number when it does not -- twelve copies of one line is how a
+            // panel teaches people to skim past the part that matters.
+            const shared = g.numbers.every((n) => n.detail === g.numbers[0].detail);
+            return (
+              <div key={g.reason}>
+                <p className="text-xs font-medium uppercase tracking-wide text-amber-900 dark:text-amber-200">
+                  {g.label} — {g.count}, {money(g.monthly_cents)}/mo
+                </p>
+                {shared && (
+                  <p className="mt-0.5 text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+                    {g.numbers[0].detail}
+                  </p>
+                )}
+                <ul className={cx('space-y-1.5', shared ? 'mt-2' : 'mt-1.5')}>
+                  {g.numbers.map((n) => (
+                    <li key={n.id} className="text-sm text-amber-900 dark:text-amber-200">
+                      <span className="tnum font-medium">{phone(n.e164)}</span>
+                      <span className="ml-2 text-xs text-amber-800 dark:text-amber-300">
+                        {money(n.monthly_price_cents)}/mo
+                        {n.tenant_name ? ` · ${n.tenant_name}` : ''}
+                      </span>
+                      {/* The reason in full. "Not routed" and "points at a
+                          mailbox that was deleted" need different things done
+                          about them, and a badge cannot tell them apart. */}
+                      {!shared && (
+                        <p className="text-xs leading-relaxed text-amber-800 dark:text-amber-300">{n.detail}</p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
+          <p className="text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+            Nothing here is acted on automatically. Every one of these has a legitimate version — stock held
+            for next month, a number parked during a migration — so releasing one stays a decision you make
+            per number, and it cannot be undone.
+          </p>
+        </div>
+      )}
+    </Card>
   );
 }
 

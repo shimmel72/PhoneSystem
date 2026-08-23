@@ -13,6 +13,7 @@
     "provisioning-log": "node scripts/provisioning-log.mjs",
     "telnyx-profiles": "node scripts/telnyx-profiles.mjs",
     "billing-states": "node scripts/billing-states.mjs",
+    "idle-numbers": "node scripts/idle-numbers.mjs",
     "trace-outbound": "node scripts/trace-outbound.mjs",
     "setup": "npm install && npm run seed && npm run doctor",
     "init-db": "node scripts/init-db.mjs",
