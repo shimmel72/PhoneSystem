@@ -99,15 +99,56 @@ cloudflared --version
 ```bash
 # Opens a browser link; pick the cloudpathway.org zone.
 cloudflared tunnel login
+```
 
+That writes **`cert.pem`** into the home directory of whoever ran it —
+`~/.cloudflared/cert.pem`. Copy it somewhere both you and root can find it,
+before doing anything else:
+
+```bash
+sudo mkdir -p /etc/cloudflared
+sudo cp ~/.cloudflared/cert.pem /etc/cloudflared/
+sudo chmod 600 /etc/cloudflared/cert.pem
+```
+
+### Why that copy is not optional
+
+There are **two** credentials here and they are easy to confuse, because only
+one of them ever appears in the config file:
+
+| File | What it is | Used by |
+|---|---|---|
+| `cert.pem` | your Cloudflare **account**, and permission to change this zone | `tunnel create`, `route dns`, `tunnel delete` |
+| `<UUID>.json` | the **tunnel's own** credential | `cloudflared` at runtime, and the only one named in `config.yml` |
+
+`cloudflared` looks for `cert.pem` in `~/.cloudflared` and `/etc/cloudflared`,
+in that order — and under `sudo`, `~` is **root's** home, not yours. So
+`cloudflared tunnel login` as yourself followed by `sudo cloudflared tunnel
+create` sends the second command looking in `/root/.cloudflared`, where there
+is nothing, and it fails with:
+
+```
+Cannot determine default origin certificate path. No file cert.pem in
+[~/.cloudflared ~/.cloudflare-warp ~/cloudflare-warp /etc/cloudflared ...]
+Error locating origin cert: client didn't specify origincert path
+```
+
+Putting it in `/etc/cloudflared` means every later command finds it whether or
+not you reach for `sudo`, which is the only reliable answer — the alternative
+is remembering which subcommands need root (none of them do, for their own
+sake) and which need your login (all of the API ones).
+
+If you have already hit this: the copy above fixes it retroactively. Nothing
+needs redoing.
+
+```bash
 # Creates the tunnel and writes its credentials file.
-sudo cloudflared tunnel create phonesystem
+cloudflared tunnel create phonesystem
 ```
 
 That prints a UUID and the path to a credentials JSON. Note both.
 
 ```bash
-sudo mkdir -p /etc/cloudflared
 sudo cp ~/.cloudflared/<UUID>.json /etc/cloudflared/
 sudo chmod 600 /etc/cloudflared/<UUID>.json
 ```
@@ -140,8 +181,11 @@ tunnel.
 ## 6. Route the hostname
 
 ```bash
-sudo cloudflared tunnel route dns phonesystem portal.cloudpathway.org
+cloudflared tunnel route dns phonesystem portal.cloudpathway.org
 ```
+
+No `sudo`: this is an API call to Cloudflare, not a local change, and it needs
+your `cert.pem` rather than root. See §4 if it cannot find one.
 
 This creates the DNS record for you, as a **proxied** CNAME to
 `<UUID>.cfargotunnel.com`.
@@ -352,9 +396,19 @@ first answers for everything.
 **The DNS.**
 
 ```bash
-sudo cloudflared tunnel route dns phonesystem cloudpathway.org
-sudo cloudflared tunnel route dns phonesystem www.cloudpathway.org
+cloudflared tunnel route dns phonesystem cloudpathway.org
+cloudflared tunnel route dns phonesystem www.cloudpathway.org
 ```
+
+Again no `sudo` — see §4. If a record for the name already exists (an old A
+record for the website, say), add `--overwrite-dns`; it refuses rather than
+clobbering by default.
+
+If `cloudflared tunnel login` was never run on this host — a tunnel created in
+the dashboard and installed with a token has no `cert.pem` at all — there is
+nothing to fix locally. Add the records by hand instead: **DNS → Records → Add
+record → CNAME**, name `@` and `www`, target `<UUID>.cfargotunnel.com`, proxy
+**on**. That is precisely what `route dns` would have written.
 
 The apex is a CNAME, which is not normally legal at the root of a zone —
 Cloudflare flattens it, so this works where it would not at another registrar.
