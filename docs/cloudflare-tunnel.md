@@ -94,7 +94,48 @@ sudo dnf -y install https://github.com/cloudflare/cloudflared/releases/latest/do
 cloudflared --version
 ```
 
+## 3b. Locally managed or remotely managed?
+
+There are two kinds of tunnel, and **almost everything in §4–§6 applies to only
+one of them.** Sections 4, 5 and 6 below describe a *locally managed* tunnel:
+created from the CLI, configured by a YAML file on the host, routed with
+`cloudflared tunnel route dns`. A tunnel created in the Cloudflare dashboard and
+installed with the connector command it hands you is *remotely managed*: it
+keeps its ingress rules at Cloudflare, and **ignores config files completely.**
+
+Which one you have, on a host where `cloudflared` is already running:
+
+```bash
+systemctl cat cloudflared | grep -iE 'ExecStart|config'
+```
+
+| `ExecStart` contains | Kind | Where the routing lives |
+|---|---|---|
+| `--token` or `--token-file` | remotely managed | the dashboard, §3b below |
+| `--config <path>`, or neither | locally managed | that file, or `/etc/cloudflared/config.yml` |
+
+For a remotely managed tunnel, the whole of §4, §5 and §6 is inapplicable:
+there is no `cert.pem`, no `config.yml` to write, and `route dns` has nothing to
+authenticate with. Adding or changing a hostname is:
+
+> Zero Trust → Networks → Tunnels → your tunnel → **Configure** → **Public
+> Hostname** → *Add a public hostname*. Subdomain and domain on the left,
+> Type `HTTP` and URL `127.0.0.1:80` on the right. Saving it **also writes the
+> DNS record**, proxied, flattened at the apex if you left the subdomain blank.
+
+No restart: the connector picks up config changes live. Skip to §7.
+
+The trap this table exists to prevent: a remotely managed tunnel on a host that
+*also* has a leftover `~/.cloudflared/config.yml` from some earlier attempt.
+That file is inert — but every `cloudflared` subcommand still parses it before
+running, so a typo in a file that does nothing will break unrelated commands
+with a YAML error, sending you off to fix routing in the one place that cannot
+affect it. If the tunnel is token-run, delete the config file rather than repair
+it.
+
 ## 4. Authenticate and create the tunnel
+
+> Locally managed tunnels only — see §3b.
 
 ```bash
 # Opens a browser link; pick the cloudpathway.org zone.
@@ -155,6 +196,8 @@ sudo chmod 600 /etc/cloudflared/<UUID>.json
 
 ## 5. Configure it
 
+> Locally managed tunnels only. A token-run tunnel has no config file — §3b.
+
 > **There can be two of these, and they do not talk to each other.**
 > `cloudflared` looks for `config.yml` in `~/.cloudflared` first and
 > `/etc/cloudflared` second. Run as yourself it finds the one in your home; the
@@ -195,6 +238,9 @@ is per address, and without it every attempt would look like it came from the
 tunnel.
 
 ## 6. Route the hostname
+
+> Locally managed tunnels only. For a token-run tunnel, saving the public
+> hostname in the dashboard already did this — §3b.
 
 ```bash
 cloudflared tunnel route dns phonesystem portal.cloudpathway.org
