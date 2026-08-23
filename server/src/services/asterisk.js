@@ -2,6 +2,7 @@ import path from 'node:path';
 import { decrypt } from '../lib/secrets.js';
 import { db } from '../db/index.js';
 import { blockPatterns, describeBlock } from '../lib/call-blocks.js';
+import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spam.js';
 import { AmiClient } from './ami.js';
 import { rateCall, defaultDeckFor, taxPctFor } from './rating.js';
 import { locationFor, isDispatchable, formatAddress, callerName } from './e911.js';
@@ -1536,6 +1537,157 @@ export function renderPjsipConf(tenantId) {
  * matching extension is an error that drops the call, so an unblocked caller
  * -- which is nearly all of them -- depends on it existing.
  */
+/**
+ * Deciding whether a call is spam, and what to do about it.
+ *
+ * Ordered by how much each signal is worth, strongest first, because the first
+ * match wins and the levels mean different things:
+ *
+ *   fraud     STIR/SHAKEN validation *failed*. Somebody signed this call and
+ *             the signature did not check out, so the caller ID is provably
+ *             not theirs. The only thing here that is evidence rather than
+ *             opinion.
+ *   spam      on a known-bad list, or the carrier said so.
+ *   possible  nothing is provably wrong and nothing vouches for it either --
+ *             no attestation at all, or gateway attestation, which says only
+ *             that the call entered the network somewhere.
+ *
+ * The label is applied at every level and is not the action. The account
+ * chooses whether a call rings, goes to voicemail or is refused; it does not
+ * choose whether to be told. A filter that silently drops calls is one nobody
+ * trusts, and a business that loses a real customer to it switches the whole
+ * thing off.
+ */
+function renderSpam(tenant) {
+  const s = spamSettingsFor(tenant.id);
+  if (!s.enabled) return [];
+
+  const list = spamListFor(tenant.id);
+  const L = ['; ---- spam filter ----', `[spam-${tenant.id}]`];
+
+  L.push(
+    'exten => s,1,NoOp(spam check ${CALLERID(num)})',
+    ' same => n,Set(__SPAM=)',
+    ' same => n,Set(VERSTAT=)',
+  );
+
+  // Several headers, taking whichever answers. `verstat` on the
+  // P-Asserted-Identity is what the standard says and no two carriers agree
+  // on where else to put it, so a carrier not on the list is a config change
+  // rather than a code change.
+  for (const h of verstatHeaders()) {
+    L.push(
+      ` same => n,ExecIf($["\${VERSTAT}" = ""]?Set(VERSTAT=\${PJSIP_HEADER(read,${sanitize(h)})}))`,
+    );
+  }
+  // The parameter form, which is where it belongs and where Telnyx puts it.
+  L.push(
+    ' same => n,ExecIf($["${VERSTAT}" = ""]?Set(PAI=${PJSIP_HEADER(read,P-Asserted-Identity)}))',
+    ' same => n,ExecIf($["${VERSTAT}" = ""]?Set(VERSTAT=${CUT(PAI,;,2)}))',
+  );
+
+  L.push(
+    // Failed verification. Not "unverified" -- failed. The distinction is the
+    // whole reason this level exists.
+    ' same => n,GotoIf($["${VERSTAT}" : "*Validation-Failed*"]?fraud,1)',
+    ' same => n,GotoIf($["${VERSTAT}" : "*validation-failed*"]?fraud,1)',
+  );
+
+  // The carrier's own verdict, where one is sent. Read and never depended on:
+  // most carriers send nothing.
+  for (const h of spamHeaders()) {
+    L.push(
+      ` same => n,Set(CSPAM=\${PJSIP_HEADER(read,${sanitize(h)})})`,
+      ' same => n,GotoIf($["${CSPAM}" = "true"]?spam,1)',
+      ' same => n,GotoIf($["${CSPAM}" = "yes"]?spam,1)',
+    );
+  }
+
+  if (list.length) {
+    // The known-bad list, matched by Asterisk's own matcher in a context of
+    // its own -- same reason as call blocking, and the `_.` catch-all is just
+    // as load-bearing here.
+    L.push(
+      ' same => n,GotoIf($["${CALLERID(num)}" = ""]?unattested,1)',
+      ` same => n,Gosub(spamlist-${tenant.id},\${CALLERID(num)},1)`,
+      ' same => n,GotoIf($["${SPAM}" = "fraud"]?fraud,1)',
+      ' same => n,GotoIf($["${SPAM}" = "spam"]?spam,1)',
+    );
+  }
+
+  L.push(
+    'exten => s,n(unattested),NoOp(no verdict -- checking attestation)',
+    // Nothing vouches for the caller ID. Not evidence of anything, which is
+    // why this is the softest level and rings by default.
+    ' same => n,GotoIf($["${VERSTAT}" : "*No-TN-Validation*"]?possible,1)',
+    ' same => n,GotoIf($["${VERSTAT}" = ""]?clean,1)',
+    ' same => n,Goto(clean,1)',
+    '',
+    'exten => clean,1,Return()',
+    '',
+  );
+
+  for (const level of ['fraud', 'spam', 'possible']) {
+    const action = s[`${level}_action`] ?? 'ring';
+    const actionId = s[`${level}_action_id`] ?? null;
+    const label = s[`${level}_label`] || level.toUpperCase();
+
+    L.push(
+      `exten => ${level},1,NoOp(${level}: \${CALLERID(num)})`,
+      ` same => n,Set(__SPAM=${level})`,
+      // Recorded where the call history can read it. A CDR variable, because
+      // channel variables do not reach cdr_manager.
+      ` same => n,Set(CDR(userfield)=spam:${level})`,
+      // The label, on the handset. Always -- the account chooses the handling,
+      // not whether to be told.
+      ` same => n,Set(CALLERID(name)=${sanitize(label)} \${CALLERID(name)})`,
+    );
+
+    if (action === 'reject') {
+      // 607 Unwanted is the code the standard defines for exactly this, and
+      // an originating carrier that receives it is expected to act on it.
+      // Falling back to a plain hangup costs nothing if the trunk does not
+      // understand it.
+      L.push(
+        ' same => n,Set(HANGUPCAUSE=21)',
+        ' same => n,Hangup(21)',
+        '',
+      );
+    } else if (action === 'voicemail' && actionId) {
+      L.push(' same => n,Answer()', didVoicemail(tenant, actionId, `a ${level} call`), ' same => n,Hangup()', '');
+    } else {
+      // Rings anyway, labelled. The default for the softest level, and the
+      // only honest answer when the evidence is "nobody vouched for it".
+      L.push(' same => n,Return()', '');
+    }
+  }
+
+  if (list.length) {
+    L.push(`[spamlist-${tenant.id}]`);
+    for (const n of list) {
+      const d = String(n.e164).replace(/\D/g, '');
+      const bare = d.length === 11 && d.startsWith('1') ? d.slice(1) : d;
+      // Every form the carrier might present, exactly as call blocking does.
+      const forms = bare.length === 10 ? [bare, `1${bare}`, `+1${bare}`] : [d, `+${d}`];
+      for (const f of forms) {
+        L.push(`exten => _${f},1,Set(__SPAM=${n.level})`, ' same => n,Return()');
+      }
+    }
+    L.push(
+      '',
+      '; Not on the list. Required: a Gosub into a context with no matching',
+      '; extension drops the call, and that is nearly every caller.',
+      'exten => _.,1,Return()',
+      'exten => i,1,Return()',
+      '',
+    );
+  }
+
+  return L;
+}
+
+const spamActive = (tenant) => Boolean(spamSettingsFor(tenant.id).enabled);
+
 const hasBlocks = (tenant) =>
   db.prepare('SELECT count(*) AS n FROM call_blocks WHERE tenant_id = ?').get(tenant.id).n > 0;
 
@@ -4690,6 +4842,7 @@ export function renderDialplan(tenantId) {
   L.push(...renderParking(tenant));
   L.push(...renderHopGuard(tenant));
   L.push(...renderScreening(tenant));
+  L.push(...renderSpam(tenant));
   L.push(...renderHours(tenant));
   L.push(...renderAfterHours(tenant));
 
@@ -4806,6 +4959,11 @@ export function renderDialplan(tenantId) {
         // is still an answer, and answering tells a dialler the number is
         // live.
         ...(hasBlocks(tenant) ? [` same => n,Gosub(screen-${tenant.id},s,1)`] : []),
+        // Then whether it looks like spam. After blocking, because a caller
+        // the account named explicitly does not need a verdict -- and before
+        // the clock, because a rejected call should not reach the night
+        // greeting any more than a blocked one should.
+        ...(spamActive(tenant) ? [` same => n,Gosub(spam-${tenant.id},s,1)`] : []),
         // Is the office open? Asked before the number's own destination,
         // because after hours the answer replaces it rather than following
         // it. Only emitted when closed hours actually route somewhere -- see

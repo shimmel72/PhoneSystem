@@ -736,6 +736,77 @@ CREATE TABLE IF NOT EXISTS call_blocks (
 );
 CREATE INDEX IF NOT EXISTS idx_call_blocks_tenant ON call_blocks(tenant_id);
 
+-- ------------------------------------------------------------ spam filter
+-- What the account does about calls that look like spam.
+--
+-- Three levels, because they are three different claims and deserve three
+-- different answers:
+--
+--   fraud     the caller ID is provably not theirs. STIR/SHAKEN validation
+--             failed, which means somebody signed this call and the signature
+--             did not check out -- that is not a judgement call.
+--   spam      a number known to be a nuisance: on the platform's list, on the
+--             account's own, or the carrier said so.
+--   possible  nothing is provably wrong, but nothing vouches for it either --
+--             no attestation, or the weakest one (gateway attestation, which
+--             says only that the call entered the network somewhere).
+--
+-- The label is not optional and is not the action. Every call at every level
+-- is labelled on the handset and in the history; what the account chooses is
+-- whether it rings anyway, goes to voicemail, or is refused. A filter that
+-- silently drops calls is one nobody trusts, and a business that loses a real
+-- customer to it will switch the whole thing off.
+CREATE TABLE IF NOT EXISTS spam_settings (
+  tenant_id       INTEGER PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  enabled         INTEGER NOT NULL DEFAULT 0,
+  -- ring | voicemail | reject
+  fraud_action    TEXT    NOT NULL DEFAULT 'reject',
+  fraud_action_id INTEGER,
+  -- `ring` and not `voicemail`, though voicemail is what most accounts end up
+  -- choosing. A default that needs a second decision cannot be a default:
+  -- switching the filter on would be refused until somebody picked a mailbox
+  -- for a level they had not yet looked at. Choosing voicemail is one click
+  -- and is then deliberate.
+  spam_action     TEXT    NOT NULL DEFAULT 'ring',
+  spam_action_id  INTEGER,
+  possible_action TEXT    NOT NULL DEFAULT 'ring',
+  possible_action_id INTEGER,
+  -- What goes in front of the caller's name on the handset. Configurable
+  -- because the display is 16-20 characters on most phones and a long prefix
+  -- pushes the number off the screen.
+  fraud_label     TEXT    NOT NULL DEFAULT 'FRAUD',
+  spam_label      TEXT    NOT NULL DEFAULT 'SPAM',
+  possible_label  TEXT    NOT NULL DEFAULT 'MAYBE SPAM',
+  updated_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Numbers known to be a nuisance.
+--
+-- tenant_id NULL is the platform's own list, shared by every account -- one
+-- reseller's customers reporting a robocaller protects the rest. A row with a
+-- tenant is that account's own opinion, which beats the platform's: a debt
+-- collector is spam to most people and a supplier to one of them.
+CREATE TABLE IF NOT EXISTS spam_numbers (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
+  e164        TEXT    NOT NULL,
+  -- spam | fraud | clean. `clean` is how an account says "not for us" about a
+  -- number the platform lists -- the exception has to live somewhere, and
+  -- deleting the platform row for everybody is not it.
+  level       TEXT    NOT NULL DEFAULT 'spam',
+  reason      TEXT    NOT NULL DEFAULT '',
+  -- Who said so, as an email rather than an id, and with no foreign key.
+  -- Platform and reseller logins live in `staff` and customer logins in
+  -- `users`, so there is no one table to point at -- audit_log solves the same
+  -- problem the same way. An id here would fail outright for every report made
+  -- by the platform.
+  reported_by TEXT    NOT NULL DEFAULT '',
+  hits        INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, e164)
+);
+CREATE INDEX IF NOT EXISTS idx_spam_numbers_e164 ON spam_numbers(e164);
+
 -- ---------------------------------------------------------- business hours
 -- When the office is open, one row per weekday.
 --

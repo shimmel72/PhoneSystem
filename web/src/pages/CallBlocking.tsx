@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantParam } from '../lib/tenant';
-import { del, patch, post, useAction } from '../lib/hooks';
+import { del, patch, post, put, useAction } from '../lib/hooks';
 import { relative } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
@@ -186,6 +186,8 @@ export function CallBlocking() {
         </p>
       )}
 
+      <SpamFilter params={params} canEdit={canEdit} />
+
       {(creating || editing) && (
         <BlockModal
           row={editing}
@@ -353,6 +355,291 @@ function BlockModal({
           <p className="text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
             This applies to every number on the account. Emergency calls are never affected.
           </p>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+const LEVELS = [
+  {
+    id: 'fraud',
+    title: 'Failed verification',
+    blurb:
+      'Somebody signed this call and the signature did not check out, so the caller ID is provably not theirs. The only level here that is evidence rather than opinion.',
+  },
+  {
+    id: 'spam',
+    title: 'Known nuisance',
+    blurb: 'On the shared list, on yours, or the carrier said so.',
+  },
+  {
+    id: 'possible',
+    title: 'Nobody vouched for it',
+    blurb:
+      'Nothing is provably wrong and nothing vouches for it either — no attestation, or the weakest one, which says only that the call entered the network somewhere. Plenty of legitimate calls land here.',
+  },
+] as const;
+
+/**
+ * The spam filter.
+ *
+ * On the same page as blocking because they are the same job seen from two
+ * ends — who you named, and who the network thinks you would not want — but in
+ * their own card, because the answers are of a completely different kind. A
+ * block list is exact and yours. This is a judgement, mostly somebody else's,
+ * and it will be wrong sometimes.
+ *
+ * Which is why the label is not one of the choices. Every call at every level
+ * is labelled on the handset and in the history; what the account picks is
+ * whether it rings, takes a message, or is refused. A filter that silently
+ * drops calls is one nobody trusts, and a business that loses a real customer
+ * to it switches the whole thing off — so the honest default at the softest
+ * level is "ring anyway, labelled".
+ */
+export function SpamFilter({ params, canEdit }: { params: any; canEdit: boolean }) {
+  const key = ['spam', params];
+  const { data, isLoading } = useQuery({
+    queryKey: key,
+    queryFn: () => api<any>(`/spam${qs(params)}`),
+  });
+
+  const [form, setForm] = useState<any>(null);
+  const [marking, setMarking] = useState(false);
+
+  const { data: boxes = [] } = useQuery({
+    queryKey: ['vm-boxes', params],
+    queryFn: () => api<any[]>(`/voicemail/boxes${qs(params)}`),
+  });
+
+  const save = useAction({
+    request: (body: any) => put(`/spam/settings${qs(params)}`, body),
+    invalidate: [key],
+    success: 'Spam filter saved',
+  });
+
+  const unmark = useAction({
+    request: (n: any) => del(`/spam/numbers/${n.id}`),
+    invalidate: [key],
+    success: 'Removed',
+  });
+
+  if (isLoading || !data) return null;
+
+  const s = form ?? data.settings;
+  const set = (p: any) => setForm({ ...s, ...p });
+
+  return (
+    <>
+      <Card className="mt-4">
+        <CardHeader
+          title="Spam filter"
+          subtitle="What the network thinks of a caller, and what you want done about it"
+          action={
+            canEdit && (
+              <Button size="sm" onClick={() => setMarking(true)}>
+                Mark a number
+              </Button>
+            )
+          }
+        />
+        <div className="space-y-4 p-5">
+          <ErrorNote error={save.error} />
+
+          <label className="flex cursor-pointer items-start gap-2.5">
+            <input
+              type="checkbox"
+              checked={!!s.enabled}
+              disabled={!canEdit}
+              onChange={(e) => set({ enabled: e.target.checked })}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600"
+            />
+            <span>
+              <span className="text-sm font-medium text-slate-900 dark:text-neutral-100">
+                Check inbound calls for spam
+              </span>
+              <span className="mt-0.5 block text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+                Off, nothing is checked and no call is labelled. Emergency calls are never affected.
+              </span>
+            </span>
+          </label>
+
+          {!!s.enabled && (
+            <div className="space-y-4">
+              {LEVELS.map((lv) => (
+                <div
+                  key={lv.id}
+                  className="rounded-lg border border-slate-200 px-4 py-3 dark:border-neutral-800"
+                >
+                  <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">{lv.title}</p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+                    {lv.blurb}
+                  </p>
+                  <div className="mt-2.5 grid gap-3 sm:grid-cols-3">
+                    <Field label="The call">
+                      <Select
+                        value={s[`${lv.id}_action`]}
+                        disabled={!canEdit}
+                        onChange={(e) =>
+                          set({ [`${lv.id}_action`]: e.target.value, [`${lv.id}_action_id`]: null })
+                        }
+                      >
+                        <option value="ring">Rings anyway</option>
+                        <option value="voicemail">Goes to voicemail</option>
+                        <option value="reject">Is refused</option>
+                      </Select>
+                    </Field>
+                    {s[`${lv.id}_action`] === 'voicemail' && (
+                      <Field label="Mailbox">
+                        <Select
+                          value={s[`${lv.id}_action_id`] ?? ''}
+                          disabled={!canEdit}
+                          onChange={(e) =>
+                            set({ [`${lv.id}_action_id`]: e.target.value ? Number(e.target.value) : null })
+                          }
+                        >
+                          <option value="">Choose...</option>
+                          {boxes.map((b: any) => (
+                            <option key={b.id} value={b.id}>
+                              {b.mailbox} — {b.name}
+                            </option>
+                          ))}
+                        </Select>
+                      </Field>
+                    )}
+                    <Field
+                      label="Shown on the phone as"
+                      hint="Kept short — a handset shows about 16 characters"
+                    >
+                      <Input
+                        value={s[`${lv.id}_label`]}
+                        disabled={!canEdit}
+                        maxLength={12}
+                        onChange={(e) => set({ [`${lv.id}_label`]: e.target.value })}
+                      />
+                    </Field>
+                  </div>
+                </div>
+              ))}
+
+              <p className="text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+                Every call at every level is labelled on the handset and in your call history, whatever you
+                choose above. That is not optional: a filter that silently drops calls is one nobody trusts.
+              </p>
+            </div>
+          )}
+
+          {canEdit && (
+            <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(s)}>
+              {save.isPending ? 'Saving...' : 'Save spam settings'}
+            </Button>
+          )}
+        </div>
+      </Card>
+
+      {data.numbers.length > 0 && (
+        <Card className="mt-4">
+          <CardHeader
+            title="Numbers you have marked"
+            subtitle="Yours beats the shared list, in both directions — including marking something clean that everybody else treats as spam"
+          />
+          <ul className="divide-y divide-slate-100 dark:divide-neutral-800">
+            {data.numbers.map((n: any) => (
+              <li key={n.id} className="flex items-center justify-between gap-3 px-5 py-2.5 text-sm">
+                <div className="min-w-0">
+                  <span className="tnum font-medium text-slate-900 dark:text-neutral-100">{n.e164}</span>
+                  <Badge
+                    tone={n.level === 'clean' ? 'good' : n.level === 'fraud' ? 'critical' : 'warning'}
+                    className="ml-2"
+                  >
+                    {n.level}
+                  </Badge>
+                  {n.reason && (
+                    <span className="ml-2 text-xs text-slate-500 dark:text-neutral-400">{n.reason}</span>
+                  )}
+                </div>
+                {canEdit && (
+                  <Button size="sm" variant="ghost" onClick={() => unmark.mutate(n)}>
+                    Remove
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+
+      {marking && <MarkNumberModal params={params} invalidate={key} onClose={() => setMarking(false)} />}
+    </>
+  );
+}
+
+function MarkNumberModal({
+  params, invalidate, onClose,
+}: { params: any; invalidate: any[]; onClose: () => void }) {
+  const { isSuper } = useAuth();
+  const [form, setForm] = useState<any>({ e164: '', level: 'spam', reason: '', platform: false });
+  const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+
+  const save = useAction({
+    request: (body: any) => post(`/spam/numbers${qs(params)}`, body),
+    invalidate: [invalidate],
+    success: 'Marked',
+    onDone: onClose,
+  });
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Mark a number"
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
+            {save.isPending ? 'Saving...' : 'Save'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={save.error} />
+        <Field label="Number">
+          <Input value={form.e164} onChange={(e) => set({ e164: e.target.value })} placeholder="+13035551212" />
+        </Field>
+        <Field
+          label="Treat it as"
+          hint={
+            form.level === 'clean'
+              ? 'For a number the shared list calls spam that is a supplier of yours. Your opinion wins.'
+              : undefined
+          }
+        >
+          <Select value={form.level} onChange={(e) => set({ level: e.target.value })}>
+            <option value="spam">Spam</option>
+            <option value="fraud">Fraud</option>
+            <option value="clean">Not spam — never filter this one</option>
+          </Select>
+        </Field>
+        <Field label="Why" hint="For whoever reads this list later">
+          <Input value={form.reason} onChange={(e) => set({ reason: e.target.value })} />
+        </Field>
+        {isSuper && (
+          <label className="flex cursor-pointer items-start gap-2.5">
+            <input
+              type="checkbox"
+              checked={!!form.platform}
+              onChange={(e) => set({ platform: e.target.checked })}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600"
+            />
+            <span>
+              <span className="text-sm text-slate-900 dark:text-neutral-100">Add to the shared list</span>
+              <span className="mt-0.5 block text-xs text-slate-500 dark:text-neutral-400">
+                Every account on the platform, including other resellers' customers. Any of them can still
+                mark it clean for themselves.
+              </span>
+            </span>
+          </label>
         )}
       </div>
     </Modal>
