@@ -15,6 +15,7 @@ import {
 } from '../services/asterisk.js';
 import { settingsFor, onDemandAllowed, relativePathFor, storageRoot } from '../services/recording.js';
 import { extensionForChannel } from '../services/recording-store.js';
+import { qualityReport } from '../services/call-quality.js';
 
 export const router = Router();
 
@@ -534,5 +535,34 @@ router.post(
       throw new HttpError(404, `${ip} is not banned in any running jail`);
     }
     res.json({ data: result });
+  }),
+);
+
+/**
+ * What the audio has been like.
+ *
+ * On the system routes rather than under an account, because it answers a
+ * question about the network rather than about the phone system's
+ * configuration -- and because the platform's own view, across every account,
+ * is what tells a switch problem apart from one customer's broadband.
+ */
+router.get(
+  '/quality',
+  wrap(async (req, res) => {
+    const s = req.scope;
+    // A customer sees their own; a reseller or the platform sees whichever
+    // account they asked about, or everything when they asked about none.
+    const tenantId = s.isCustomer
+      ? s.tenantId
+      : req.query.tenantId
+        ? s.assertTenant(req.query.tenantId).id
+        : null;
+
+    if (tenantId === null && req.user.role !== 'super_admin') {
+      // A reseller's "everything" would include other resellers' customers.
+      throw new HttpError(400, 'Choose an account to see quality for');
+    }
+
+    res.json({ data: qualityReport({ tenantId, days: req.query.days }) });
   }),
 );

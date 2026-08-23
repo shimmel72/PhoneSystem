@@ -736,6 +736,52 @@ CREATE TABLE IF NOT EXISTS call_blocks (
 );
 CREATE INDEX IF NOT EXISTS idx_call_blocks_tenant ON call_blocks(tenant_id);
 
+-- ----------------------------------------------------------- call quality
+-- What the audio was actually like, per leg.
+--
+-- Asterisk knows this and never told anybody: res_rtp_asterisk keeps RTCP
+-- statistics for every stream and `CHANNEL(rtpqos,audio,all)` hands them over
+-- at hangup. Without something reading that, "the calls are choppy" is a
+-- support conversation with no evidence on either side -- and the answer is
+-- nearly always a network somebody can fix, if only they knew which one.
+--
+-- One row per *leg*, not per call, and that distinction is the useful part. A
+-- call has two ends and they are on different networks: the trunk to the
+-- carrier and the handset on somebody's desk or somebody's home broadband. A
+-- single per-call figure averages away the only thing worth knowing, which is
+-- which end was bad.
+CREATE TABLE IF NOT EXISTS call_quality (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
+  -- The channel's own id, so this can be joined to the CDR for the same call.
+  uniqueid    TEXT    NOT NULL DEFAULT '',
+  linkedid    TEXT    NOT NULL DEFAULT '',
+  channel     TEXT    NOT NULL DEFAULT '',
+  -- The PJSIP endpoint, which is what says *which phone* -- the whole point
+  -- of per-leg rows.
+  endpoint    TEXT    NOT NULL DEFAULT '',
+  direction   TEXT    NOT NULL DEFAULT '',
+  -- Jitter in milliseconds, loss as a count and as a fraction, round trip in
+  -- milliseconds. Received and transmitted kept apart: a phone with bad
+  -- upstream and fine downstream is a different fault from the reverse, and
+  -- the caller only hears one of them.
+  rx_jitter   REAL,
+  tx_jitter   REAL,
+  rx_lost     INTEGER,
+  tx_lost     INTEGER,
+  rx_count    INTEGER,
+  tx_count    INTEGER,
+  rtt         REAL,
+  -- 1.0 to 4.5. From the switch when it reports one, otherwise derived here
+  -- from loss, jitter and round trip -- `mos_derived` says which, because a
+  -- number somebody might quote at a carrier should not be silently ours.
+  mos         REAL,
+  mos_derived INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_call_quality_tenant ON call_quality(tenant_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_call_quality_endpoint ON call_quality(endpoint);
+
 -- -------------------------------------------------------- account contacts
 -- The people behind an account, as distinct from the logins on it.
 --

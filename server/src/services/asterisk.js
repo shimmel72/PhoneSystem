@@ -3,6 +3,7 @@ import { decrypt } from '../lib/secrets.js';
 import { db } from '../db/index.js';
 import { blockPatterns, describeBlock } from '../lib/call-blocks.js';
 import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spam.js';
+import { recordQuality } from './call-quality.js';
 import { AmiClient } from './ami.js';
 import { rateCall, defaultDeckFor, taxPctFor } from './rating.js';
 import { locationFor, isDispatchable, formatAddress, callerName } from './e911.js';
@@ -497,6 +498,11 @@ export class AmiDriver {
       case 'Cdr':
         this.#storeCdr(e);
         break;
+      // What the audio was like, raised by the hangup handler the generated
+      // dialplan pushes onto each leg.
+      case 'UserEvent':
+        if (e.UserEvent === 'CallQuality') this.#storeQuality(e);
+        break;
       // Registration. See #onContactStatus.
       case 'ContactStatus':
       case 'ContactStatusDetail':
@@ -607,6 +613,32 @@ export class AmiDriver {
         round_trip_us: Number(e.RoundtripUsec) || null,
         at: new Date().toISOString(),
       });
+  }
+
+  /**
+   * What the audio was like on one leg.
+   *
+   * Raised by the hangup handler the generated dialplan pushes onto each leg,
+   * and deliberately best-effort: a quality figure that fails to store is
+   * worth a log line and nothing more. Throwing here would take down the AMI
+   * event loop that also carries CDRs and registrations, so a malformed
+   * statistics string would cost the platform its billing.
+   */
+  #storeQuality(e) {
+    try {
+      const tenantId = Number(e.QTenant) || null;
+      recordQuality({
+        tenantId,
+        uniqueid: e.QId ?? '',
+        linkedid: e.QLinked ?? '',
+        channel: e.QChannel ?? '',
+        endpoint: e.QEndpoint ?? '',
+        direction: e.QDirection ?? '',
+        qos: e.QStats ?? '',
+      });
+    } catch (err) {
+      console.warn(`[ami] could not record call quality: ${err.message}`);
+    }
   }
 
   #storeCdr(e) {
@@ -1814,6 +1846,44 @@ function blockAction(tenant, rule) {
   // answered-then-hung-up call tells a dialler the number is live.
   L.push(' same => n,Hangup()');
   return L;
+}
+
+/**
+ * Reporting what the audio was like, once the call is over.
+ *
+ * A hangup handler rather than a line at the end of the dialplan, because
+ * there is no end of the dialplan: a call can finish in a menu, a mailbox, a
+ * bridge or a transfer, and only a handler runs on all of them. RTCP figures
+ * are only complete at hangup anyway -- read earlier they describe the first
+ * few seconds.
+ *
+ * Two contexts because the two legs of a call are on different networks and
+ * only one of them is a phone. `qos` pushes the handler onto the channel it
+ * runs on; `qospre` is gosubbed onto the *called* channel by Dial's b()
+ * option, which is the only way to reach the handset's own leg -- and the
+ * handset's leg is the one that answers "which phone is bad".
+ */
+function renderQos(tenant) {
+  return [
+    '; ---- call quality ----',
+    `[qos-${tenant.id}]`,
+    'exten => s,1,Set(QOS=${CHANNEL(rtpqos,audio,all)})',
+    // Nothing to report on a call that never carried audio -- unanswered, or
+    // bridged natively so the switch saw no RTP. Reporting zeros would drag
+    // every average down with calls that were never made.
+    ' same => n,ExecIf($["${QOS}" = ""]?Return())',
+    ` same => n,UserEvent(CallQuality,QTenant: ${tenant.id},QId: \${UNIQUEID},QLinked: \${LINKEDID},` +
+      'QChannel: ${CHANNEL(name)},QEndpoint: ${CHANNEL(endpoint)},' +
+      'QDirection: ${CALL_DIRECTION},QStats: ${QOS})',
+    ' same => n,Return()',
+    '',
+    `[qospre-${tenant.id}]`,
+    // Runs on the called channel before it is answered, and does nothing but
+    // arrange for the handler to run later on that same channel.
+    `exten => s,1,Set(CHANNEL(hangup_handler_push)=qos-${tenant.id},s,1)`,
+    ' same => n,Return()',
+    '',
+  ];
 }
 
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -4793,11 +4863,16 @@ export function renderDialplan(tenantId) {
         // empty on a call that is already being recorded or on a line that
         // may not. Both come out of the rec-<tenant> gosub above.
         L.push(
-          ` same => n,Set(DIALOPTS=${xfer}\${REC_TOUCH_OPT}\${IF($["\${REC_ANNOUNCE}"!=""]?A(\${REC_ANNOUNCE}))})`,
+          ` same => n,Set(DIALOPTS=${xfer}\${REC_TOUCH_OPT}b(qospre-${tenant.id}^s^1)\${IF($["\${REC_ANNOUNCE}"!=""]?A(\${REC_ANNOUNCE}))})`,
           ` same => n,Dial(${targets.join('&')},${ringTime(e)},\${DIALOPTS})`,
         );
       } else {
-        L.push(` same => n,Dial(${targets.join('&')},${ringTime(e)},${xfer})`);
+        // b() runs on the *called* channel before it is answered, which is
+        // the only hook that reaches the handset's own leg -- and that leg is
+        // the one that answers "which phone is bad".
+        L.push(
+          ` same => n,Dial(${targets.join('&')},${ringTime(e)},${xfer}b(qospre-${tenant.id}^s^1))`,
+        );
       }
     } else {
       // A line with no device cannot ring anywhere. Straight to voicemail is
@@ -4843,6 +4918,7 @@ export function renderDialplan(tenantId) {
   L.push(...renderHopGuard(tenant));
   L.push(...renderScreening(tenant));
   L.push(...renderSpam(tenant));
+  L.push(...renderQos(tenant));
   L.push(...renderHours(tenant));
   L.push(...renderAfterHours(tenant));
 
@@ -4954,6 +5030,10 @@ export function renderDialplan(tenantId) {
         // what the call history showed. The number they rang is the useful
         // answer and the only one anybody recognises.
         ` same => n,Set(CDR(did)=${d.e164})`,
+        // What the audio was like on the carrier's leg. A handler rather than
+        // a trailing line, because this call can end in a menu, a mailbox or
+        // a transfer and only a handler runs on all of them.
+        ` same => n,Set(CHANNEL(hangup_handler_push)=qos-${tenant.id},s,1)`,
         // Blocked callers first, before anything else looks at the call.
         // A blocked caller must not reach the night greeting either -- that
         // is still an answer, and answering tells a dialler the number is
