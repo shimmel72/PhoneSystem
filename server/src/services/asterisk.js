@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { decrypt } from '../lib/secrets.js';
 import { db } from '../db/index.js';
+import { blockPatterns, describeBlock } from '../lib/call-blocks.js';
 import { AmiClient } from './ami.js';
 import { rateCall, defaultDeckFor, taxPctFor } from './rating.js';
 import { locationFor, isDispatchable, formatAddress, callerName } from './e911.js';
@@ -1513,6 +1514,154 @@ export function renderPjsipConf(tenantId) {
     );
   }
   return out.filter((l) => l !== '').join('\n') + '\n';
+}
+
+/**
+ * Callers this account does not want to hear from.
+ *
+ * Two contexts, and the split is what makes it work rather than tidiness.
+ *
+ * `[screen-N]` is the entry point. It handles the one case a pattern cannot:
+ * a caller with no caller ID at all, where there is no string to match
+ * against. Gosub with an empty extension is not a valid call, so this has to
+ * be decided before any matching happens.
+ *
+ * `[screenmatch-N]` is the rules, as pattern extensions keyed on the calling
+ * number, and Asterisk's own matcher does the work. The alternative -- a chain
+ * of GotoIf, one per rule -- is linear in the number of rules on every single
+ * inbound call, and an account with two hundred blocked numbers would pay for
+ * all two hundred before its phone rang.
+ *
+ * The catch-all `_.` returning is load-bearing. Gosub into a context with no
+ * matching extension is an error that drops the call, so an unblocked caller
+ * -- which is nearly all of them -- depends on it existing.
+ */
+const hasBlocks = (tenant) =>
+  db.prepare('SELECT count(*) AS n FROM call_blocks WHERE tenant_id = ?').get(tenant.id).n > 0;
+
+function renderScreening(tenant) {
+  const rules = db.prepare('SELECT * FROM call_blocks WHERE tenant_id = ? ORDER BY id').all(tenant.id);
+  if (!rules.length) return [];
+
+  const anon = rules.find((r) => r.kind === 'anonymous');
+  const matched = rules.filter((r) => r.kind !== 'anonymous');
+
+  const L = ['; ---- call blocking ----', `[screen-${tenant.id}]`];
+  L.push(`exten => s,1,NoOp(screening \${CALLERID(num)})`);
+
+  if (anon) {
+    // Three spellings, because carriers disagree. An empty string is the
+    // common one; "anonymous" and "unavailable" are what some present in the
+    // From user when the caller withheld their number, and a rule that only
+    // caught the empty case would let those through while the screen says
+    // anonymous callers are blocked.
+    L.push(
+      ' same => n,GotoIf($["${CALLERID(num)}" = ""]?anon,1)',
+      ' same => n,GotoIf($["${CALLERID(num)}" = "anonymous"]?anon,1)',
+      ' same => n,GotoIf($["${CALLERID(num)}" = "unavailable"]?anon,1)',
+      ' same => n,GotoIf($["${CALLERID(num)}" = "Anonymous"]?anon,1)',
+    );
+  } else {
+    // No anonymous rule, but an empty caller ID still cannot be gosubbed with.
+    L.push(' same => n,GotoIf($["${CALLERID(num)}" = ""]?done,1)');
+  }
+
+  if (matched.length) {
+    L.push(` same => n,Gosub(screenmatch-${tenant.id},\${CALLERID(num)},1)`);
+  }
+  L.push(' same => n,Goto(done,1)', '', 'exten => done,1,Return()', '');
+
+  if (anon) {
+    L.push(`exten => anon,1,NoOp(blocked: no caller ID)`, ...blockAction(tenant, anon), '');
+  }
+
+  if (matched.length) {
+    L.push(`[screenmatch-${tenant.id}]`);
+    for (const rule of matched) {
+      let patterns;
+      try {
+        patterns = blockPatterns(rule);
+      } catch {
+        // A rule the pattern builder refuses cannot be matched, so emitting
+        // nothing for it is the honest outcome. It is left in the table and
+        // shown on the page rather than deleted -- silently dropping somebody's
+        // rule is worse than showing one that is not working.
+        L.push(`; rule ${rule.id} (${sanitize(rule.kind)} ${sanitize(rule.value)}) cannot be matched -- skipped`);
+        continue;
+      }
+      for (const p of patterns) {
+        L.push(
+          `${p === patterns[0] ? `; ${sanitize(describeBlock(rule))}${rule.note ? ` -- ${sanitize(rule.note)}` : ''}` : ''}`,
+          `exten => ${p},1,Goto(block-${rule.id},1)`,
+        );
+      }
+    }
+    L.push(
+      '',
+      '; Not on the list. This has to exist: a Gosub into a context with no',
+      '; matching extension is an error that drops the call, and that is every',
+      '; caller who is not blocked.',
+      'exten => _.,1,Return()',
+      'exten => i,1,Return()',
+      '',
+    );
+
+    for (const rule of matched) {
+      L.push(
+        `exten => block-${rule.id},1,NoOp(blocked: ${sanitize(describeBlock(rule))})`,
+        ...blockAction(tenant, rule),
+        '',
+      );
+    }
+  }
+
+  return L.filter((l) => l !== '' || true);
+}
+
+/**
+ * What a blocked caller gets.
+ *
+ * None of these Return. A blocked call ends here, and returning would carry on
+ * into the routing the rule exists to prevent.
+ *
+ * The CDR is tagged first, on every path. The account has to be able to see
+ * what its block list caught -- a list nobody can see the effect of grows
+ * until it is blocking customers, and the only way to find that out otherwise
+ * is somebody complaining they cannot get through.
+ */
+function blockAction(tenant, rule) {
+  const L = [` same => n,Set(CDR(userfield)=blocked:${rule.id})`];
+
+  if (rule.action === 'busy') {
+    // A dialler reads engaged as "try again later" and often does. Hangup is
+    // usually the better answer; this exists for the caller who should be
+    // told the line is in use rather than left listening to nothing.
+    L.push(' same => n,Busy(5)', ' same => n,Hangup()');
+    return L;
+  }
+
+  if (rule.action === 'message') {
+    L.push(
+      ' same => n,Answer()',
+      ' same => n,Wait(1)',
+      ` same => n,Playback(${sanitize(rule.prompt || 'ss-noservice')})`,
+      ' same => n,Hangup()',
+    );
+    return L;
+  }
+
+  if (rule.action === 'voicemail' && rule.action_id) {
+    // For the rule somebody is not sure about. A wrongly blocked customer
+    // leaves a message instead of vanishing, and the account finds out.
+    L.push(' same => n,Answer()', didVoicemail(tenant, rule.action_id, 'a blocked caller'), ' same => n,Hangup()');
+    return L;
+  }
+
+  // Dropped without answering. The caller hears ringing and then nothing,
+  // which is what a blocked call should look like from the outside -- an
+  // answered-then-hung-up call tells a dialler the number is live.
+  L.push(' same => n,Hangup()');
+  return L;
 }
 
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -4540,6 +4689,7 @@ export function renderDialplan(tenantId) {
   L.push(...renderPaging(tenant));
   L.push(...renderParking(tenant));
   L.push(...renderHopGuard(tenant));
+  L.push(...renderScreening(tenant));
   L.push(...renderHours(tenant));
   L.push(...renderAfterHours(tenant));
 
@@ -4651,6 +4801,11 @@ export function renderDialplan(tenantId) {
         // what the call history showed. The number they rang is the useful
         // answer and the only one anybody recognises.
         ` same => n,Set(CDR(did)=${d.e164})`,
+        // Blocked callers first, before anything else looks at the call.
+        // A blocked caller must not reach the night greeting either -- that
+        // is still an answer, and answering tells a dialler the number is
+        // live.
+        ...(hasBlocks(tenant) ? [` same => n,Gosub(screen-${tenant.id},s,1)`] : []),
         // Is the office open? Asked before the number's own destination,
         // because after hours the answer replaces it rather than following
         // it. Only emitted when closed hours actually route somewhere -- see

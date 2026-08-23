@@ -694,6 +694,48 @@ CREATE TABLE IF NOT EXISTS ring_groups (
   UNIQUE (tenant_id, number)
 );
 
+-- ------------------------------------------------------------ call blocks
+-- Callers this account does not want to hear from.
+--
+-- Five ways to say who, because "block this number" is only ever the first
+-- request. A business plagued by one robocaller blocks a number; a business
+-- plagued by a dialler blocks the block it dials from; one that never expects
+-- an overseas call blocks a country code; one that will not take a call from
+-- somebody hiding their number blocks anonymous.
+--
+--   number     one caller, exactly
+--   prefix     everything starting with these digits -- a country code, an
+--              area code, an exchange, a dialler's block
+--   area_code  the NPA, matched wherever the carrier puts the 1
+--   pattern    an Asterisk pattern, for the case the other four cannot say
+--   anonymous  no caller ID, or one that says withheld
+--
+-- The action is per rule rather than per account, because they are not the
+-- same decision: a known nuisance gets hung up on, a whole country goes to a
+-- recording saying to email instead, and a suspected mistake goes to voicemail
+-- so there is something to check.
+CREATE TABLE IF NOT EXISTS call_blocks (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  kind       TEXT    NOT NULL,               -- number|prefix|area_code|pattern|anonymous
+  value      TEXT    NOT NULL DEFAULT '',    -- empty for anonymous
+  -- hangup  drop it without answering -- the caller hears ringing then nothing
+  -- busy    engaged tone, which a dialler reads as "try later"
+  -- message play something and hang up
+  -- voicemail take a message, so a wrongly blocked caller is not lost
+  action     TEXT    NOT NULL DEFAULT 'hangup',
+  action_id  INTEGER,                        -- mailbox, for voicemail
+  prompt     TEXT    NOT NULL DEFAULT '',    -- sound file, for message
+  note       TEXT    NOT NULL DEFAULT '',
+  -- What it has actually caught. A block list nobody can see the effect of is
+  -- one that quietly grows until it is blocking customers.
+  hits       INTEGER NOT NULL DEFAULT 0,
+  last_hit_at TEXT,
+  created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, kind, value)
+);
+CREATE INDEX IF NOT EXISTS idx_call_blocks_tenant ON call_blocks(tenant_id);
+
 -- ---------------------------------------------------------- business hours
 -- When the office is open, one row per weekday.
 --

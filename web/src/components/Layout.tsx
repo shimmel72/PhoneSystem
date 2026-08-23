@@ -88,6 +88,9 @@ const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // in. /porting is still a route, so the link and any bookmark work.
       { to: '/numbers', label: 'Phone numbers', icon: 'hash' },
       { to: '/routing', label: 'Call routing', icon: 'shuffle' },
+      // Beside routing because it is the decision taken just before it, and
+      // separate because it is a list of exceptions rather than a flow.
+      { to: '/call-blocking', label: 'Call blocking', icon: 'ban' },
       { to: '/queues', label: 'Call queues', icon: 'queue' },
       { to: '/resources', label: 'Resources', icon: 'layers' },
       { to: '/emergency', label: 'Emergency (E911)', icon: 'shield' },
@@ -117,6 +120,7 @@ const ICONS: Record<string, ReactNode> = {
   hash: <path d="M4 9h16M4 15h16M10 3L8 21M16 3l-2 18" />,
   queue: <path d="M3 6h18M3 12h12M3 18h6M17 14l4 4-4 4" />,
   shuffle: <path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5" />,
+  ban: <path d="M12 21a9 9 0 100-18 9 9 0 000 18zM5.6 5.6l12.8 12.8" />,
   activity: <path d="M22 12h-4l-3 9L9 3l-3 9H2" />,
   clock: <path d="M12 22a10 10 0 100-20 10 10 0 000 20zM12 6v6l4 2" />,
   card: <path d="M2 5h20v14H2zM2 10h20" />,
