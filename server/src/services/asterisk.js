@@ -1484,6 +1484,81 @@ export function renderPjsipConf(tenantId) {
 }
 
 /**
+ * A cap on how many times one call may be handed on.
+ *
+ * Routing is a graph the customer draws, and nothing stops them drawing a
+ * cycle. A menu whose "press 2" is a ring group whose no-answer fallback is
+ * that menu: each hop is individually correct, so nothing refuses the save,
+ * and Asterisk has no hop count of its own. The caller hears greeting,
+ * ringing, greeting, ringing until they give up. The channel is held the whole
+ * time and on a metered trunk it is money, and no screen in the portal would
+ * ever mention it.
+ *
+ * A subroutine rather than a check at each site, because the count has to be
+ * one number for the whole call. `__HOPS` is inherited across Goto, the
+ * bridge and the transfer, which is exactly the scope a hop count needs --
+ * a plain HOPS would reset the moment the call entered another context, which
+ * is the same moment the loop closes.
+ *
+ * Every place a call is *handed on* gosubs here. Deliberately not the places a
+ * call is answered: a caller pressing 1 five times in one menu is not a loop,
+ * they are being indecisive, and cutting them off for it would be a bug that
+ * looks exactly like this feature working.
+ */
+function renderHopGuard(tenant) {
+  const cap = Number(tenant.max_hops ?? 0);
+  const L = ['; ---- loop protection ----'];
+
+  if (cap <= 0) {
+    // Off for this account. The subroutine still exists, because every hop in
+    // the generated dialplan calls it -- a missing context would fail each of
+    // those with a warning and drop the call, which is a far worse outcome
+    // than the loop it was meant to prevent.
+    L.push(
+      `[hops-${tenant.id}]`,
+      'exten => s,1,Return()',
+      '',
+    );
+    return L;
+  }
+
+  const target =
+    tenant.hop_limit_type && tenant.hop_limit_type !== 'hangup'
+      ? destinationNumber(tenant.id, tenant.hop_limit_type, tenant.hop_limit_id)
+      : null;
+
+  L.push(
+    `[hops-${tenant.id}]`,
+    'exten => s,1,Set(__HOPS=${IF($["${HOPS}" = ""]?1:$[${HOPS} + 1])})',
+    `exten => s,n,GotoIf($[\${HOPS} > ${cap}]?limit,1)`,
+    ' same => n,Return()',
+    '',
+    `exten => limit,1,NoOp(LOOP: call passed ${cap} hops on ${sanitize(tenant.name)} -- routing has a cycle)`,
+    // Logged at warning level, because this is the only trace anybody gets.
+    // A call cut off here is a routing bug and somebody has to be able to
+    // find out it happened.
+    ` same => n,Log(WARNING, hop limit ${cap} reached: \${CALLERID(num)} via \${CHANNEL(endpoint)})`,
+  );
+
+  if (target) {
+    L.push(` same => n,Goto(tenant-${tenant.id},${target},1)`, '');
+  } else {
+    // The honest default. A loop means the routing is wrong; dropping the
+    // caller into a mailbox nobody checks hides that from everybody.
+    L.push(
+      ' same => n,Answer()',
+      ' same => n,Playback(ss-noservice)',
+      ' same => n,Hangup()',
+      '',
+    );
+  }
+  return L;
+}
+
+/** One hop, counted. Emitted at every place a call is handed on. */
+const countHop = (tenant) => ` same => n,Gosub(hops-${tenant.id},s,1)`;
+
+/**
  * Answering somebody else's ringing phone.
  *
  * Two codes, because an office needs both and they answer different
@@ -4234,6 +4309,9 @@ export function renderDialplan(tenantId) {
       .join('&');
     L.push(
       `exten => ${g.number},1,NoOp(Ring group ${g.name})`,
+      // Counted here rather than in the fallback: reaching a group at all is
+      // the hop. A group that rings and is answered has not looped.
+      countHop(tenant),
       ` same => n,Dial(${members},${g.ring_time})`,
       ` same => n,Goto(fallback-${g.id},s,1)`,
       '',
@@ -4243,6 +4321,7 @@ export function renderDialplan(tenantId) {
   L.push(...renderPickup(tenant));
   L.push(...renderPaging(tenant));
   L.push(...renderParking(tenant));
+  L.push(...renderHopGuard(tenant));
 
   for (const q of queues) {
     if (q.status !== 'active') {
@@ -4250,6 +4329,7 @@ export function renderDialplan(tenantId) {
       // nothing at all. Straight to the overflow is the honest outcome.
       L.push(
         `exten => ${q.number},1,NoOp(Queue ${sanitize(q.name)} is disabled)`,
+        countHop(tenant),
         ' same => n,Answer()',
         ...queueOverflow(tenant, q),
         '',
@@ -4274,6 +4354,7 @@ export function renderDialplan(tenantId) {
     if (queueTouch) options.push('x');
     L.push(
       `exten => ${q.number},1,NoOp(Queue ${sanitize(q.name)})`,
+      countHop(tenant),
       ' same => n,Answer()',
       ' same => n,Set(__CALL_DIRECTION=inbound)',
       ' same => n,Set(CDR(direction)=inbound)',
@@ -4298,6 +4379,10 @@ export function renderDialplan(tenantId) {
   for (const ivr of ivrs) {
     L.push(
       `exten => ${ivr.number},1,NoOp(IVR ${sanitize(ivr.name)})`,
+      // Reaching a menu is a hop. Pressing a key inside one is not -- a
+      // caller going round a menu because they cannot decide is not looping,
+      // and cutting them off for it would look exactly like this working.
+      countHop(tenant),
       ' same => n,Answer()',
       // A moment before the greeting: the first syllable is otherwise clipped
       // on a call that has only just been answered.
@@ -4314,6 +4399,7 @@ export function renderDialplan(tenantId) {
   for (const bot of bots) {
     L.push(
       `exten => ${bot.number},1,NoOp(AI receptionist ${sanitize(bot.name)})`,
+      countHop(tenant),
       ` same => n,Goto(ai-${bot.id},s,1)`,
       '',
     );

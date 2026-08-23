@@ -10,6 +10,7 @@ import { slugify } from '../lib/slug.js';
 import { assertPlanUsable } from '../lib/plans.js';
 import { ensureTenantTrunk } from '../services/trunk-provider.js';
 import { applyTenantTax } from '../services/tenant-tax.js';
+import { checkDestination } from '../lib/destinations.js';
 
 export const router = Router();
 
@@ -191,6 +192,25 @@ const tenantSchema = z.object({
   // turns the escape off.
   operator_type: z.enum(['', 'extension', 'ring_group', 'queue', 'ivr']).optional(),
   operator_id: optionalId(),
+  // How many times one call may be handed on before it is cut off.
+  //
+  // Capped at 50 rather than left open: a number large enough to be
+  // meaningless is the same as no cap, and "0 disables it" already covers the
+  // account that wants none. The floor of 2 is because 1 would cut off a DID
+  // landing on a menu -- the first hop -- and produce a phone system where
+  // nothing works at all.
+  max_hops: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(50)
+    // 0 is off. 1 would cut off a DID landing on a menu -- the first hop --
+    // and produce a phone system where every inbound call fails, which is a
+    // far worse outcome than the loop this is meant to stop.
+    .refine((n) => n === 0 || n >= 2, 'Set 0 to switch the limit off, or 2 or more')
+    .optional(),
+  hop_limit_type: z.enum(['', 'hangup', 'extension', 'ring_group', 'queue', 'ivr', 'voicemail']).optional(),
+  hop_limit_id: optionalId(),
   max_channels: z.coerce.number().min(1).max(1000).optional(),
   // The Telnyx connection this account's numbers terminate on. Set by the
   // reseller or the platform; not by the customer, who does not administer
@@ -357,12 +377,15 @@ router.patch(
       // by an administrator rather than mailbox by mailbox -- so it sits with
       // the other things a customer may set about themselves.
       ? ['billing_email', 'phone', 'address', 'timezone', 'emergency_notify',
-         'voicemail_retention_days', 'operator_type', 'operator_id']
+         'voicemail_retention_days', 'operator_type', 'operator_id',
+         // Their own routing, so their own loop cap.
+         'max_hops', 'hop_limit_type', 'hop_limit_id']
       // billing_state is not in the customer's list. It decides what tax they
       // are charged, which is not a field the party being charged sets.
       : ['name', 'billing_email', 'phone', 'address', 'billing_state', 'timezone', 'status',
          'max_channels', 'plan_id', 'emergency_notify', 'telnyx_connection_id',
-         'voicemail_retention_days', 'operator_type', 'operator_id'];
+         'voicemail_retention_days', 'operator_type', 'operator_id',
+         'max_hops', 'hop_limit_type', 'hop_limit_id'];
     if (req.scope.isCustomer && req.user.role !== 'customer_admin') {
       throw new HttpError(403, 'Only account administrators can change company settings');
     }
@@ -371,6 +394,29 @@ router.patch(
     }
     if (body.telnyx_connection_id !== undefined && !req.scope.isCustomer) {
       assertConnectionFree(body.telnyx_connection_id, tenant.id);
+    }
+
+    // The two settings on this row that name somewhere a call goes.
+    //
+    // Neither was checked against the account, which is the same silent
+    // failure the routing screens exist to prevent: an id from another
+    // account -- or one whose row has since been deleted -- saves cleanly,
+    // and the first person to find out is a caller hearing the
+    // not-in-service prompt after pressing 0.
+    //
+    // Merged with the row because a patch that sets only the id has to be
+    // checked against the type it is keeping, and the other way round.
+    for (const [typeField, idField, what] of [
+      ['operator_type', 'operator_id', 'Pressing 0 for an operator'],
+      ['hop_limit_type', 'hop_limit_id', 'Where a call that hits the loop limit goes'],
+    ]) {
+      if (body[typeField] === undefined && body[idField] === undefined) continue;
+      const type = body[typeField] ?? tenant[typeField];
+      const id = body[idField] !== undefined ? body[idField] : tenant[idField];
+      // Empty and hangup name no row, so there is nothing to check.
+      if (!type || type === 'hangup') continue;
+      const why = checkDestination(tenant.id, { type, id });
+      if (why) throw new HttpError(422, `${what}: ${why}`);
     }
 
     const sets = [];

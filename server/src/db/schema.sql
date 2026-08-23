@@ -100,6 +100,12 @@ CREATE TABLE IF NOT EXISTS tenants (
   -- number that has since been moved to another customer must stop being
   -- presented rather than quietly keep going out.
   default_outbound_cid TEXT NOT NULL DEFAULT '',
+  -- Loop protection. See ADDED_COLUMNS in db/index.js for why this exists:
+  -- routing is a graph the customer draws, nothing stops them drawing a
+  -- cycle, and Asterisk has no hop count of its own. 0 disables the cap.
+  max_hops        INTEGER NOT NULL DEFAULT 15,
+  hop_limit_type  TEXT    NOT NULL DEFAULT '',
+  hop_limit_id    INTEGER,
   max_channels    INTEGER NOT NULL DEFAULT 20,
   balance_cents   INTEGER NOT NULL DEFAULT 0,         -- negative => owes money
   created_at      TEXT    NOT NULL DEFAULT (datetime('now'))

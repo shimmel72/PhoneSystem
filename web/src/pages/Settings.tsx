@@ -424,6 +424,9 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
     voicemail_retention_days: tenant.voicemail_retention_days ?? 90,
     operator_type: tenant.operator_type ?? '',
     operator_id: tenant.operator_id ?? null,
+    max_hops: tenant.max_hops ?? 15,
+    hop_limit_type: tenant.hop_limit_type ?? '',
+    hop_limit_id: tenant.hop_limit_id ?? null,
   });
 
   const save = useAction({
@@ -508,6 +511,8 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
 
         <OperatorField form={form} setForm={setForm} tenant={tenant} canEdit={canEdit} />
       </div>
+
+      <LoopProtection form={form} setForm={setForm} tenant={tenant} canEdit={canEdit} />
 
       <dl className="grid gap-3 border-t border-slate-200 pt-4 text-sm sm:grid-cols-3 dark:border-neutral-800">
         {[
@@ -608,6 +613,132 @@ function BrandingCard() {
  * existed. Not left as an accident: a caller who presses 0 and gets nothing
  * is worse than one who was never invited to.
  */
+/**
+ * A cap on how many times one call may be handed on.
+ *
+ * Routing is a graph the customer draws, and nothing stops them drawing a
+ * cycle: a menu whose "press 2" is a ring group whose no-answer fallback is
+ * that menu. Every hop in that is individually correct, so nothing refuses the
+ * save — and Asterisk has no hop count of its own. The caller hears greeting,
+ * ringing, greeting, ringing until they give up, holding a channel the whole
+ * time, and no screen anywhere would mention it.
+ *
+ * Kept out of the grid above and given its own block, because it is the one
+ * setting here somebody has to read a sentence about before the number means
+ * anything.
+ */
+function LoopProtection({
+  form, setForm, tenant, canEdit,
+}: { form: any; setForm: any; tenant: any; canEdit: boolean }) {
+  const { isCustomer } = useAuth();
+  const scoped = isCustomer ? {} : { tenantId: tenant.id };
+
+  const kind = form.hop_limit_type;
+  const source = {
+    extension: '/extensions',
+    ring_group: '/routing/ring-groups',
+    queue: '/queues',
+    ivr: '/routing/ivrs',
+    voicemail: '/voicemail/boxes',
+  }[kind as string];
+
+  const { data: options = [] } = useQuery({
+    queryKey: ['hop-limit-targets', kind, tenant.id],
+    queryFn: () => api<any[]>(`${source}${qs(scoped as any)}`),
+    enabled: !!source,
+  });
+
+  const off = Number(form.max_hops) === 0;
+
+  return (
+    <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-neutral-800">
+      <div>
+        <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">Loop protection</p>
+        <p className="mt-0.5 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+          A menu that sends a caller to a group whose no-answer goes back to that menu rings forever. Each
+          step is correct on its own, so nothing refuses to save it, and the switch has no limit of its own —
+          the caller hears the same greeting until they hang up, holding a channel the whole time.
+        </p>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field
+          label="Hand a call on at most"
+          hint={off ? 'No limit. A cycle in the routing will ring until the caller gives up.' : undefined}
+        >
+          <Select
+            value={String(form.max_hops)}
+            disabled={!canEdit}
+            onChange={(e) => setForm((f: any) => ({ ...f, max_hops: Number(e.target.value) }))}
+          >
+            <option value="5">5 times</option>
+            <option value="10">10 times</option>
+            <option value="15">15 times (recommended)</option>
+            <option value="25">25 times</option>
+            <option value="0">No limit</option>
+          </Select>
+        </Field>
+
+        {!off && (
+          <Field
+            label="Then send the caller to"
+            hint={
+              form.hop_limit_type
+                ? undefined
+                : // The honest default, and worth saying why: a loop means the
+                  // routing is wrong, and a mailbox nobody checks hides it.
+                  'Plays "not in service" and hangs up. A loop means the routing is wrong, and a mailbox nobody reads would hide that.'
+            }
+          >
+            <div className="grid gap-2 sm:grid-cols-2">
+              <Select
+                value={form.hop_limit_type}
+                disabled={!canEdit}
+                onChange={(e) =>
+                  setForm((f: any) => ({ ...f, hop_limit_type: e.target.value, hop_limit_id: null }))
+                }
+              >
+                <option value="">Say it and hang up</option>
+                <option value="extension">A person</option>
+                <option value="ring_group">A ring group</option>
+                <option value="queue">A queue</option>
+                <option value="ivr">A menu</option>
+                <option value="voicemail">A mailbox</option>
+              </Select>
+              {!!source && (
+                <Select
+                  value={form.hop_limit_id ?? ''}
+                  disabled={!canEdit}
+                  onChange={(e) =>
+                    setForm((f: any) => ({
+                      ...f,
+                      hop_limit_id: e.target.value ? Number(e.target.value) : null,
+                    }))
+                  }
+                >
+                  <option value="">Choose...</option>
+                  {options.map((o: any) => (
+                    <option key={o.id} value={o.id}>
+                      {o.number ?? o.mailbox} — {o.display_name ?? o.name}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </div>
+          </Field>
+        )}
+      </div>
+
+      {!off && (
+        <p className="text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+          Only hand-offs count — a menu, a group, a queue, a receptionist. A caller pressing keys in one menu
+          is being indecisive, not looping, and is never cut off for it.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function OperatorField({
   form, setForm, tenant, canEdit,
 }: { form: any; setForm: any; tenant: any; canEdit: boolean }) {

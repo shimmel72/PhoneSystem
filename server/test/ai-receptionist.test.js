@@ -116,7 +116,19 @@ describe('the AI receptionist', () => {
     configured();
     const id = add();
     const conf = renderDialplan(tenantId);
-    assert.match(conf, new RegExp(`exten => 7100,1,NoOp\\(AI receptionist[^\\n]*\\n same => n,Goto\\(ai-${id},s,1\\)`));
+
+    // The entry extension, up to the next one.
+    const entry = conf.split('exten => 7100,1,')[1]?.split('\nexten =>')[0] ?? '';
+    assert.ok(entry, 'the receptionist has no entry extension');
+
+    // What matters is the order: the caller is in the confined context before
+    // anything dials the agent. Deliberately not asserted as two adjacent
+    // lines -- that broke the moment a hop counter was added between them,
+    // and adjacency was never the property worth protecting.
+    const goto = entry.indexOf(`Goto(ai-${id},s,1)`);
+    assert.ok(goto >= 0, 'the entry does not put the caller in the receptionist context');
+    const dial = entry.search(/Dial\(/);
+    assert.ok(dial === -1 || dial > goto, 'the agent was dialled before the caller was confined');
   });
 
   test('an option becomes a transfer target and nothing else', () => {

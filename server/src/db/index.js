@@ -475,6 +475,25 @@ const ADDED_COLUMNS = [
   ['ai_receptionists', 'agent_sync', "TEXT NOT NULL DEFAULT ''"],
   ['ai_receptionists', 'agent_sync_error', "TEXT NOT NULL DEFAULT ''"],
   ['ai_receptionists', 'agent_synced_at', 'TEXT'],
+  // How many times one call may be handed on before it is cut off somewhere
+  // definite.
+  //
+  // Routing is a graph the customer draws and nothing stops them drawing a
+  // cycle: a menu whose "press 2" is a ring group whose no-answer fallback is
+  // that menu. Each hop is individually correct, so nothing refuses the save
+  // -- and there is no hop count in Asterisk to stop it either. The caller
+  // hears the greeting, the ringing, the greeting, the ringing, until they
+  // give up; the channel is held the whole time, and on a metered trunk it is
+  // money. Nothing in the portal would ever mention it.
+  //
+  // 0 disables the cap, for the account that has a legitimate deep tree and
+  // knows what it is doing.
+  ['tenants', 'max_hops', 'INTEGER NOT NULL DEFAULT 15'],
+  // Where a call that hits the cap goes. Empty means play a message and hang
+  // up, which is the honest default: a loop means the routing is wrong, and
+  // dropping the caller into a mailbox nobody checks hides it.
+  ['tenants', 'hop_limit_type', "TEXT NOT NULL DEFAULT ''"],
+  ['tenants', 'hop_limit_id', 'INTEGER'],
 ];
 
 /**
