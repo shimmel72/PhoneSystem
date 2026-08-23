@@ -304,6 +304,147 @@ disabled will skip the check entirely, which works but gives up the protection.
 
 ---
 
+## 9b. A second hostname on the same tunnel
+
+The website at `cloudpathway.org` and the portal at `portal.cloudpathway.org`
+share one tunnel. There is nothing to duplicate: **a tunnel carries hostnames,
+not sites.** One `cloudflared`, one connection, as many public hostnames as you
+like.
+
+What routes between them is the **Host header**. `cloudflared` passes it
+through untouched, so if the tunnel points at nginx on port 80, nginx picks the
+`server` block whose `server_name` matches — exactly as it would for two sites
+on a normal public IP. The tunnel is invisible to that decision.
+
+Three edits, in this order.
+
+**The ingress rules.** `/etc/cloudflared/config.yml`:
+
+```yaml
+tunnel: <UUID>
+credentials-file: /etc/cloudflared/<UUID>.json
+
+ingress:
+  - hostname: portal.cloudpathway.org
+    service: http://127.0.0.1:80
+  - hostname: cloudpathway.org
+    service: http://127.0.0.1:80
+  - hostname: www.cloudpathway.org
+    service: http://127.0.0.1:80
+  # Still last, still required.
+  - service: http_status:404
+```
+
+All three point at the same nginx. Rules are matched **top down, first match
+wins**, and the catch-all has to stay at the bottom — a rule after it is dead.
+
+Do **not** set `httpHostHeader` on any of these. It rewrites the Host on the
+way to the origin, which is the one field nginx is routing on: set it and both
+hostnames arrive looking identical, and whichever `server` block nginx picks
+first answers for everything.
+
+`sudo systemctl restart cloudflared` after editing.
+
+> Dashboard-managed tunnel instead of a config file? Same idea: Zero Trust →
+> Networks → Tunnels → your tunnel → **Public Hostnames** → *Add a public
+> hostname*, twice. That also writes the DNS, so skip the next step.
+
+**The DNS.**
+
+```bash
+sudo cloudflared tunnel route dns phonesystem cloudpathway.org
+sudo cloudflared tunnel route dns phonesystem www.cloudpathway.org
+```
+
+The apex is a CNAME, which is not normally legal at the root of a zone —
+Cloudflare flattens it, so this works where it would not at another registrar.
+Both records must be **orange-clouded**, for the same reason
+`portal.cloudpathway.org` is: a `cfargotunnel.com` target only means anything
+*through* the proxy.
+
+**The nginx blocks.**
+
+```nginx
+# Anything whose Host matches no block below. Without this, nginx falls back to
+# the first block in the file, and one of the two sites quietly starts
+# answering for hostnames nobody configured -- including scanners hitting the
+# server by IP.
+server {
+    listen 80 default_server;
+    server_name _;
+    return 444;
+}
+
+server {
+    listen 80;
+    server_name cloudpathway.org www.cloudpathway.org;
+
+    root /var/www/cloudpathway.org;
+    index index.html;
+    location / { try_files $uri $uri/ =404; }
+}
+
+server {
+    listen 80;
+    server_name portal.cloudpathway.org;
+
+    location / {
+        proxy_pass http://127.0.0.1:4000;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        # Not $scheme -- see the X-Forwarded-Proto note above. nginx's own hop
+        # is plain http, and reporting that loses HSTS and breaks provisioning.
+        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+        proxy_set_header CF-Visitor        $http_cf_visitor;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection "upgrade";
+    }
+}
+```
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+### No https redirect in nginx
+
+The usual `return 301 https://$host$request_uri;` block belongs to a server
+that terminates its own TLS. This one does not: `cloudflared` speaks **plain
+http to the origin, always**, so nginx would redirect a request that is
+*already* https at the edge, Cloudflare would follow it back down the tunnel as
+http again, and the browser would give up after twenty hops. Cloudflare is
+doing TLS; nginx should just answer.
+
+### Prove which half is wrong
+
+The single most useful command here, because it tests nginx's name routing with
+Cloudflare entirely out of the picture:
+
+```bash
+curl -sS -H 'Host: cloudpathway.org'        -o /dev/null -w 'site   %{http_code}\n' http://127.0.0.1/
+curl -sS -H 'Host: portal.cloudpathway.org' -o /dev/null -w 'portal %{http_code}\n' http://127.0.0.1/
+```
+
+Two different, sensible answers means nginx is right and anything still broken
+is DNS or ingress. Both the same means nginx is not distinguishing them — check
+`server_name`, and check nothing is setting `httpHostHeader`.
+
+Then from outside:
+
+```bash
+curl -sSI https://cloudpathway.org | head -1
+curl -sS -o /dev/null -w '%{http_code}\n' https://portal.cloudpathway.org/api/health
+```
+
+### `PUBLIC_BASE_URL` does not change
+
+It stays `https://portal.cloudpathway.org`. It is the address the *portal*
+builds links from — quote links, fax fetches, and the "set your password" link
+in a welcome email — and none of those belong on the marketing site. Pointing
+it at the apex would send every new user to a page that knows nothing about
+them.
+
 ## 10. Point Telnyx at it
 
 In the Telnyx portal, set the webhook URL for your connection and number
