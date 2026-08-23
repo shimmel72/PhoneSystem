@@ -422,6 +422,16 @@ through untouched, so if the tunnel points at nginx on port 80, nginx picks the
 `server` block whose `server_name` matches — exactly as it would for two sites
 on a normal public IP. The tunnel is invisible to that decision.
 
+> **Prefer a subdomain to the apex** unless something specifically requires the
+> bare domain. This section uses `cloudpathway.org` because that is the address
+> people type, but the root of a zone is the one name that usually already
+> carries records — MX for mail, an A record for whatever answers there today —
+> and a CNAME cannot legally coexist with them. Cloudflare's flattening papers
+> over that, but it is still the only edit here with a blast radius beyond the
+> hostname being added. `info.cloudpathway.org` costs nothing and cannot break
+> mail. Everything below applies unchanged: name the subdomain instead, and
+> ignore the apex paragraphs.
+
 Three edits, in this order.
 
 **The ingress rules.** `/etc/cloudflared/config.yml`:
