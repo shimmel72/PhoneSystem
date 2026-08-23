@@ -1463,12 +1463,17 @@ CREATE TABLE IF NOT EXISTS recordings (
   -- Proves the file is the one that was recorded. A recording offered as
   -- evidence is worth much less if nobody can say it was not edited.
   sha256        TEXT    NOT NULL DEFAULT '',
-  -- stored  -- the file is there
-  -- missing -- the row is there and the file is not, which is worth showing
-  --            rather than hiding behind a broken player
-  -- deleted -- retention or a person removed it; the row stays as the record
-  --            that a call was recorded and is now gone
+  -- stored   -- the file is there
+  -- archived -- past its retention date and moved to long-term storage
+  --             instead of being deleted. Still playable, still restorable,
+  --             and charged for -- see recording_settings.archive_enabled.
+  -- missing  -- the row is there and the file is not, which is worth showing
+  --             rather than hiding behind a broken player
+  -- deleted  -- retention or a person removed it; the row stays as the record
+  --             that a call was recorded and is now gone
   status        TEXT    NOT NULL DEFAULT 'stored',
+  archive_path  TEXT    NOT NULL DEFAULT '',
+  archived_at   TEXT,
   -- What the parties actually heard, recorded at the time: an announcement
   -- setting changed next year does not tell you what happened on this call.
   consent       TEXT    NOT NULL DEFAULT 'none', -- announced | beep | announced+beep | none

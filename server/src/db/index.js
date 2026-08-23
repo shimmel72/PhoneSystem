@@ -509,6 +509,25 @@ const ADDED_COLUMNS = [
   // changes nothing rather than silently swallowing calls.
   ['tenants', 'after_hours_type', "TEXT NOT NULL DEFAULT ''"],
   ['tenants', 'after_hours_id', 'INTEGER'],
+  // Long-term storage for recordings past their retention date.
+  //
+  // Off by default and deliberately so: it is a paid add-on, and switching it
+  // on for an existing account would start charging them for something they
+  // did not ask for. Off, retention behaves exactly as it always has.
+  ['recording_settings', 'archive_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  // How long an archived copy is kept. 0 is indefinitely, which is a real
+  // answer for an account keeping recordings for a regulator -- and an
+  // expensive one, which is why the page says what it costs.
+  ['recording_settings', 'archive_retention_days', 'INTEGER NOT NULL DEFAULT 0'],
+  // What the account pays, per gigabyte per month. Set by whoever sells to
+  // them; 0 means nobody has priced it yet, and the archive page says so
+  // rather than implying the storage is free.
+  ['recording_settings', 'archive_price_cents_per_gb', 'INTEGER NOT NULL DEFAULT 0'],
+  // Where the audio went, and when. Kept separate from `path` so a restore
+  // knows both ends of the move, and so a row can be read as "this is
+  // archived" rather than inferred from a status alone.
+  ['recordings', 'archive_path', "TEXT NOT NULL DEFAULT ''"],
+  ['recordings', 'archived_at', 'TEXT'],
 ];
 
 /**

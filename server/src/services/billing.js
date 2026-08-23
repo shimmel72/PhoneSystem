@@ -1,4 +1,5 @@
 import { db } from '../db/index.js';
+import { archiveInvoiceLine } from './recording-archive.js';
 import { HttpError } from '../lib/http.js';
 import { taxOn } from './tax.js';
 
@@ -162,6 +163,13 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
       quantity: p.seats,
       unit_cents: p.monthly_price_cents,
     }));
+
+  // Storage the account is paying for beyond its subscription. Added before
+  // the discount is worked out, because a negotiated percentage applies to the
+  // bill and not to the seats alone -- putting it after would quietly charge
+  // list price for the one line nobody checks.
+  const archive = archiveInvoiceLine(tenantId);
+  if (archive) items.push(archive);
 
   const listTotal = Math.round(items.reduce((t, i) => t + i.quantity * i.unit_cents, 0));
 

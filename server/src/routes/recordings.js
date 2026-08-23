@@ -10,6 +10,7 @@ import {
   verifyPlaybackToken, resolveFile, mimeFor, expiryFor, sweepExpired,
 } from '../services/recording.js';
 import { reconcile } from '../services/recording-store.js';
+import { archiveUsage, restoreOne } from '../services/recording-archive.js';
 import { parseRange } from '../lib/media-token.js';
 
 export const router = Router();
@@ -100,6 +101,7 @@ router.get(
                 coalesce(sum(CASE WHEN status='stored'  THEN 1 ELSE 0 END),0) AS stored,
                 coalesce(sum(CASE WHEN status='deleted' THEN 1 ELSE 0 END),0) AS deleted,
                 coalesce(sum(CASE WHEN status='missing' THEN 1 ELSE 0 END),0) AS missing,
+                coalesce(sum(CASE WHEN status='archived' THEN 1 ELSE 0 END),0) AS archived,
                 coalesce(sum(legal_hold),0)      AS on_hold,
                 coalesce(sum(bytes),0)           AS bytes,
                 coalesce(sum(duration),0)        AS seconds,
@@ -594,3 +596,95 @@ function load(req) {
   if (req.user.role === 'customer_user' && rec.user_id !== req.user.id) throw missing;
   return rec;
 }
+
+
+// ============================================================== archive ===
+//
+// Recordings past their retention date, kept instead of deleted. A paid
+// add-on, so what it costs is shown here rather than first appearing on an
+// invoice -- usage billing a customer cannot check is an argument waiting to
+// happen.
+
+router.get(
+  '/archive/usage',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    res.json({ data: archiveUsage(tenant.id) });
+  }),
+);
+
+const archiveSchema = z.object({
+  archive_enabled: z.coerce.boolean().optional(),
+  // 0 is indefinitely, which is a real answer for an account keeping
+  // recordings for a regulator -- and an expensive one, which is why the page
+  // says what it costs.
+  archive_retention_days: z.coerce.number().int().min(0).max(3650).optional(),
+  archive_price_cents_per_gb: z.coerce.number().int().min(0).max(100000).optional(),
+});
+
+router.put(
+  '/archive/settings',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    const body = parse(archiveSchema, req.body ?? {});
+
+    // The price is what the account is charged, so the account does not set
+    // it. Switching the archive on is theirs; what it costs is their
+    // provider's.
+    if (body.archive_price_cents_per_gb !== undefined && req.scope.isCustomer) {
+      throw new HttpError(403, 'Your provider sets the archive price');
+    }
+    requireCustomerAdmin(req);
+
+    const sets = [];
+    const params = [];
+    for (const key of ['archive_enabled', 'archive_retention_days', 'archive_price_cents_per_gb']) {
+      if (body[key] === undefined) continue;
+      sets.push(`${key} = ?`);
+      params.push(key === 'archive_enabled' ? (body[key] ? 1 : 0) : body[key]);
+    }
+    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+
+    // The settings row may not exist yet -- an account that has never opened
+    // the recording page has none, and an UPDATE would silently change
+    // nothing while reporting success.
+    db.prepare('INSERT OR IGNORE INTO recording_settings (tenant_id) VALUES (?)').run(tenant.id);
+    params.push(tenant.id);
+    db.prepare(`UPDATE recording_settings SET ${sets.join(', ')} WHERE tenant_id = ?`).run(...params);
+
+    audit(req, {
+      action: 'recording.archive_settings',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: body,
+    });
+    res.json({ data: archiveUsage(tenant.id) });
+  }),
+);
+
+/**
+ * Back to the live store.
+ *
+ * Its own act rather than something that happens on play, because moving a
+ * file back is work and a person pressing a button knows they asked for it.
+ */
+router.post(
+  '/:id/restore',
+  wrap(async (req, res) => {
+    const rec = db.prepare('SELECT * FROM recordings WHERE id = ?').get(Number(req.params.id));
+    if (!rec) throw new HttpError(404, 'Recording not found');
+    req.scope.assertTenant(rec.tenant_id);
+    requireCustomerAdmin(req);
+
+    const restored = restoreOne(rec.id);
+    audit(req, {
+      action: 'recording.restored',
+      entity: 'recording',
+      entityId: rec.id,
+      tenantId: rec.tenant_id,
+      detail: { path: rec.path },
+    });
+    res.json({ data: restored });
+  }),
+);

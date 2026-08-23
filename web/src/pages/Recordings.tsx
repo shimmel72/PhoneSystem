@@ -4,7 +4,7 @@ import { api, apiPage, getToken, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { del, post, put, useAction, usePaging } from '../lib/hooks';
-import { dateTime, duration, number, phone } from '../lib/format';
+import { dateTime, duration, money, number, phone } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, Column, cx, DataTable, ErrorNote, Field, Input, LoadingBlock,
@@ -355,6 +355,36 @@ export function Recordings() {
         </Card>
       )}
 
+      {/* Two views of the same table. The archive is not a different kind of
+          recording -- it is the same rows, older, and stored somewhere that
+          costs money -- so it is a filter with a price attached rather than a
+          separate page that would drift out of step with this one. */}
+      {!isPlainUser && (
+        <div className="mb-4 flex flex-wrap gap-1 rounded-lg border border-slate-200 bg-white p-1 dark:border-neutral-800 dark:bg-neutral-900">
+          {[
+            { id: '', label: 'All recordings' },
+            { id: 'archived', label: 'Archive' },
+          ].map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setFilters((f) => ({ ...f, status: t.id }))}
+              className={cx(
+                'rounded-md px-3 py-1.5 text-sm font-medium transition',
+                filters.status === t.id
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-400 dark:hover:bg-neutral-800',
+              )}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {filters.status === 'archived' && !isPlainUser && (
+        <ArchiveCard params={params} canEdit={canEdit} isCustomer={isCustomer} />
+      )}
+
       <Card className="mb-6">
         <div
           className={cx(
@@ -399,6 +429,7 @@ export function Recordings() {
             <Select value={filters.status} onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value }))}>
               <option value="">All</option>
               <option value="stored">Held</option>
+              <option value="archived">Archived</option>
               <option value="deleted">Deleted</option>
               <option value="missing">File missing</option>
             </Select>
@@ -815,5 +846,159 @@ function SettingsModal({ settings, onClose }: { settings: Settings; onClose: () 
         </div>
       </div>
     </Modal>
+  );
+}
+
+
+/**
+ * The archive: what is in it, what it costs, and how long it is kept.
+ *
+ * The cost is shown here rather than first appearing on an invoice. Usage
+ * billing a customer cannot check before the bill arrives is an argument
+ * waiting to happen, and the argument is always about a number they had no way
+ * to see.
+ */
+function ArchiveCard({
+  params, canEdit, isCustomer,
+}: { params: any; canEdit: boolean; isCustomer: boolean }) {
+  const key = ['archive-usage', params];
+  const { data, isLoading } = useQuery({
+    queryKey: key,
+    queryFn: () => api<any>(`/recordings/archive/usage${qs(params)}`),
+  });
+
+  const [form, setForm] = useState<any>(null);
+
+  const save = useAction({
+    request: (body: any) => put(`/recordings/archive/settings${qs(params)}`, body),
+    invalidate: [key, ['recordings'], ['recordings-summary']],
+    success: 'Archive settings saved',
+    onDone: () => setForm(null),
+  });
+
+  if (isLoading || !data) return null;
+  const f = form ?? data;
+  const set = (p: any) => setForm({ ...f, ...p });
+
+  return (
+    <Card className="mb-4">
+      <CardHeader
+        title="Recording archive"
+        subtitle="Recordings past their retention date, kept instead of deleted"
+      />
+      <div className="space-y-4 p-5">
+        <ErrorNote error={save.error} />
+
+        <div className="grid gap-4 sm:grid-cols-4">
+          {[
+            ['Recordings held', number(data.files)],
+            ['Storage used', `${data.gb.toFixed(2)} GB`],
+            [
+              'Monthly cost',
+              data.priced ? money(data.monthly_cents) : 'not priced',
+              data.priced ? undefined : 'Ask your provider what the archive costs before relying on it',
+            ],
+            [
+              'Kept for',
+              data.retention_days ? `${data.retention_days} days` : 'indefinitely',
+              data.retention_days ? undefined : 'Nothing is ever removed from the archive on a schedule',
+            ],
+          ].map(([label, value, note]: any) => (
+            <div key={label}>
+              <p className="text-xs text-slate-500 dark:text-neutral-400">{label}</p>
+              <p className="mt-0.5 text-lg font-semibold tabular-nums text-slate-900 dark:text-neutral-100">
+                {value}
+              </p>
+              {note && <p className="mt-0.5 text-xs text-amber-600 dark:text-amber-400">{note}</p>}
+            </div>
+          ))}
+        </div>
+
+        <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">
+          <label className="flex cursor-pointer items-start gap-2.5">
+            <input
+              type="checkbox"
+              checked={!!f.enabled}
+              disabled={!canEdit}
+              onChange={(e) => set({ archive_enabled: e.target.checked, enabled: e.target.checked })}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600"
+            />
+            <span>
+              <span className="text-sm font-medium text-slate-900 dark:text-neutral-100">
+                Keep recordings past their retention date
+              </span>
+              <span className="mt-0.5 block text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+                Off, a recording that reaches its retention date is deleted, as it is today. On, it moves to
+                long-term storage instead — still playable, still searchable, and charged monthly for what it
+                takes up.
+              </span>
+            </span>
+          </label>
+
+          {!!f.enabled && (
+            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              <Field
+                label="Remove from the archive after"
+                hint="0 keeps everything forever, which is a real answer for a regulator and an expensive one"
+              >
+                <Select
+                  value={String(f.retention_days ?? 0)}
+                  disabled={!canEdit}
+                  onChange={(e) =>
+                    set({ archive_retention_days: Number(e.target.value), retention_days: Number(e.target.value) })
+                  }
+                >
+                  <option value="0">Never</option>
+                  <option value="365">A year</option>
+                  <option value="730">Two years</option>
+                  <option value="1095">Three years</option>
+                  <option value="2555">Seven years</option>
+                </Select>
+              </Field>
+
+              {/* The price is what the account is charged, so the account does
+                  not set it. Switching the archive on is theirs; what it costs
+                  is their provider's. */}
+              {!isCustomer && (
+                <Field label="Price per GB per month" hint="What this account is charged. 0 means nobody has priced it.">
+                  <Input
+                    type="number"
+                    value={f.price_cents_per_gb ?? 0}
+                    onChange={(e) =>
+                      set({
+                        archive_price_cents_per_gb: Number(e.target.value),
+                        price_cents_per_gb: Number(e.target.value),
+                      })
+                    }
+                  />
+                </Field>
+              )}
+            </div>
+          )}
+
+          {canEdit && form && (
+            <Button
+              className="mt-3"
+              variant="primary"
+              disabled={save.isPending}
+              onClick={() =>
+                save.mutate({
+                  archive_enabled: f.enabled,
+                  archive_retention_days: f.retention_days,
+                  ...(isCustomer ? {} : { archive_price_cents_per_gb: f.price_cents_per_gb }),
+                })
+              }
+            >
+              {save.isPending ? 'Saving...' : 'Save archive settings'}
+            </Button>
+          )}
+        </div>
+
+        <p className="text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+          Archived audio plays from this page like anything else. Restoring one moves it back to the live
+          store and clears its retention date, so it will not be swept straight back.
+        </p>
+      </div>
+    </Card>
   );
 }

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db } from '../db/index.js';
+import { archiveOne, archiveSettings, sweepArchive } from './recording-archive.js';
 import { mediaToken, verifyMediaToken } from '../lib/media-token.js';
 
 /**
@@ -384,7 +385,27 @@ export function sweepExpired({ now = new Date().toISOString(), reason = 'retenti
 
   let removed = 0;
   let failed = 0;
+  let archived = 0;
   for (const rec of due) {
+    // An account paying for the archive keeps the audio instead of losing it.
+    // Checked per recording rather than once, because the sweep spans every
+    // account on the switch and only some of them have bought it.
+    if (archiveSettings(rec.tenant_id).enabled) {
+      try {
+        if (archiveOne(rec, { now })) {
+          archived++;
+          continue;
+        }
+      } catch (err) {
+        // A failed archive must not become a deletion. The recording stays
+        // where it is and the next sweep tries again -- losing audio an
+        // account is paying to keep is far worse than keeping it a day too
+        // long.
+        console.error(`[archive] could not archive ${rec.path}: ${err.message}`);
+        failed++;
+        continue;
+      }
+    }
     const full = resolveFile(rec.path);
     try {
       if (full && fs.existsSync(full)) fs.unlinkSync(full);
@@ -423,7 +444,7 @@ export function sweepExpired({ now = new Date().toISOString(), reason = 'retenti
   // on upgrade and take years of audio with it.
   const perLine = db
     .prepare(
-      `SELECT DISTINCT r.id, r.path FROM recordings r
+      `SELECT DISTINCT r.id, r.tenant_id, r.path FROM recordings r
          LEFT JOIN extensions e
                 ON e.id = r.extension_id
                 OR (r.extension_id IS NULL AND e.tenant_id = r.tenant_id
@@ -444,6 +465,20 @@ export function sweepExpired({ now = new Date().toISOString(), reason = 'retenti
     )
     .all(now, now);
   for (const rec of perLine) {
+    // Same rule for a line's own retention as for the account's: an account
+    // paying for the archive keeps the audio.
+    if (archiveSettings(rec.tenant_id).enabled) {
+      try {
+        if (archiveOne(rec, { now })) {
+          archived++;
+          continue;
+        }
+      } catch (err) {
+        console.error(`[archive] could not archive ${rec.path}: ${err.message}`);
+        failed++;
+        continue;
+      }
+    }
     const full = resolveFile(rec.path);
     try {
       if (full && fs.existsSync(full)) fs.unlinkSync(full);
@@ -466,7 +501,10 @@ export function sweepExpired({ now = new Date().toISOString(), reason = 'retenti
     )
     .get(now).n;
 
-  return { removed, failed, held };
+  // Archived audio past the archive's own, longer clock.
+  const aged = sweepArchive({ now });
+
+  return { removed: removed + aged.removed, failed: failed + aged.failed, held, archived };
 }
 
 // ----------------------------------------------------------------- access ---
