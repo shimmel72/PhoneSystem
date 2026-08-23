@@ -494,6 +494,21 @@ const ADDED_COLUMNS = [
   // dropping the caller into a mailbox nobody checks hides it.
   ['tenants', 'hop_limit_type', "TEXT NOT NULL DEFAULT ''"],
   ['tenants', 'hop_limit_id', 'INTEGER'],
+  // Night mode.
+  //
+  // `auto` follows the business_hours table. `open` and `closed` are a person
+  // overriding it -- closing early for a funeral, staying open for a deadline
+  // -- and that override is deliberately not rendered into the dialplan: it
+  // lives in Asterisk's own database, set over AMI, so pressing the button
+  // takes effect on the next call rather than on the next config sync.
+  // Somebody closing the office early cannot wait for a cron job.
+  ['tenants', 'night_mode', "TEXT NOT NULL DEFAULT 'auto'"],
+  // Where a call goes while the office is closed. Empty means carry on to
+  // wherever the number normally goes, which is what every account did before
+  // this existed -- so switching hours on without choosing a destination
+  // changes nothing rather than silently swallowing calls.
+  ['tenants', 'after_hours_type', "TEXT NOT NULL DEFAULT ''"],
+  ['tenants', 'after_hours_id', 'INTEGER'],
 ];
 
 /**

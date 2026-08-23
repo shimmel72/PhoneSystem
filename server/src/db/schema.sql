@@ -106,6 +106,12 @@ CREATE TABLE IF NOT EXISTS tenants (
   max_hops        INTEGER NOT NULL DEFAULT 15,
   hop_limit_type  TEXT    NOT NULL DEFAULT '',
   hop_limit_id    INTEGER,
+  -- Night mode. `auto` follows business_hours; open/closed is a person
+  -- overriding it, and that override lives in Asterisk's database rather than
+  -- the dialplan so it takes effect on the next call, not the next sync.
+  night_mode      TEXT    NOT NULL DEFAULT 'auto',
+  after_hours_type TEXT   NOT NULL DEFAULT '',
+  after_hours_id  INTEGER,
   max_channels    INTEGER NOT NULL DEFAULT 20,
   balance_cents   INTEGER NOT NULL DEFAULT 0,         -- negative => owes money
   created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
@@ -686,6 +692,58 @@ CREATE TABLE IF NOT EXISTS ring_groups (
   fallback_id  INTEGER,
   created_at   TEXT    NOT NULL DEFAULT (datetime('now')),
   UNIQUE (tenant_id, number)
+);
+
+-- ---------------------------------------------------------- business hours
+-- When the office is open, one row per weekday.
+--
+-- A missing row means closed all day, which is the right default for a table
+-- somebody has only half filled in: an account that has entered Monday to
+-- Friday and nothing else is closed at weekends, not open around the clock.
+--
+-- Times are local to the account's timezone and stored as they were typed.
+-- Asterisk's GotoIfTime takes a timezone of its own, so the conversion happens
+-- there rather than here -- storing UTC would be wrong twice a year, and the
+-- account that says "we open at nine" means nine where they are.
+CREATE TABLE IF NOT EXISTS business_hours (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  weekday    INTEGER NOT NULL,               -- 0 = Sunday .. 6 = Saturday
+  open_time  TEXT    NOT NULL DEFAULT '09:00',
+  close_time TEXT    NOT NULL DEFAULT '17:00',
+  -- Explicitly shut, as distinct from having no row at all. Both are closed;
+  -- this one says somebody decided it.
+  closed     INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (tenant_id, weekday)
+);
+
+-- ---------------------------------------------------------------- holidays
+-- Days the normal schedule does not apply.
+--
+-- `on_date` is YYYY-MM-DD for a one-off (Easter, a shutdown week) or MM-DD for
+-- one that recurs every year (Christmas). Recurring is stored without a year
+-- rather than as a repeat rule, because that is the only recurrence a holiday
+-- list actually needs and a rule engine here would be a way to get the
+-- fourth Thursday of November wrong.
+--
+-- The destination is optional and falls back to the account's after-hours
+-- one. Worth having, because "closed for Christmas, back on the 2nd" and
+-- "closed for the evening" want different greetings and a business that
+-- cannot say the first ends up saying neither.
+CREATE TABLE IF NOT EXISTS holidays (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name       TEXT    NOT NULL,
+  on_date    TEXT    NOT NULL,               -- YYYY-MM-DD or MM-DD
+  recurring  INTEGER NOT NULL DEFAULT 0,
+  -- Open late / close early rather than shut. A half day is a holiday too.
+  closed     INTEGER NOT NULL DEFAULT 1,
+  open_time  TEXT    NOT NULL DEFAULT '',
+  close_time TEXT    NOT NULL DEFAULT '',
+  dest_type  TEXT    NOT NULL DEFAULT '',
+  dest_id    INTEGER,
+  created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, on_date)
 );
 
 -- ----------------------------------------------------------- pickup groups

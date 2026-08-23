@@ -190,6 +190,10 @@ class MockDriver {
     return { success: true, message: 'module reload res_pjsip.so issued (simulated)' };
   }
 
+  async setNightMode(tenantId, mode) {
+    return { success: true, simulated: true, mode, message: `night mode ${mode} (simulated)` };
+  }
+
   async notifyEndpoint(endpoint, event = 'check-sync') {
     return {
       success: true,
@@ -1198,6 +1202,34 @@ export class AmiDriver {
     return { success: /success/i.test(res.Response || '') };
   }
 
+  /**
+   * The manual open/closed override, written where the dialplan reads it.
+   *
+   * Asterisk's own database rather than the generated config, and that is the
+   * whole point: somebody closing the office early presses a button and the
+   * next call is answered by the night greeting. Compiled into the dialplan it
+   * would wait for a config sync -- a minute on a cron, and forever after a
+   * sync that failed -- which is useless for the one thing this is for.
+   *
+   * `auto` deletes the key rather than storing the word. An absent key is what
+   * the dialplan already treats as "follow the schedule", so a switch that has
+   * never been written to behaves correctly, and clearing the override leaves
+   * nothing behind to go stale.
+   */
+  async setNightMode(tenantId, mode) {
+    const family = 'nightmode';
+    const key = `tenant-${tenantId}`;
+    const res =
+      mode === 'auto'
+        ? await this.client.action({ Action: 'DBDel', Family: family, Key: key })
+        : await this.client.action({ Action: 'DBPut', Family: family, Key: key, Val: mode });
+    const message = String(res.Message || res.Output || '').trim();
+    // DBDel answers "Database entry does not exist" when there was no
+    // override, which is the state being asked for -- not a failure.
+    const ok = /success/i.test(res.Response || '') || /does not exist/i.test(message);
+    return { success: ok, mode, message: message || 'night mode set' };
+  }
+
   async reload() {
     const res = await this.client.action({ Action: 'Command', Command: 'module reload res_pjsip.so' });
     const output = String(res.Output || res.Message || '').trim();
@@ -1481,6 +1513,192 @@ export function renderPjsipConf(tenantId) {
     );
   }
   return out.filter((l) => l !== '').join('\n') + '\n';
+}
+
+const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/**
+ * Whether the office is open, decided per call.
+ *
+ * Three things in order, and the order is the design:
+ *
+ *   1. the manual override, read from Asterisk's own database rather than
+ *      compiled in. Somebody closing early for a funeral presses a button and
+ *      the next call is answered by the night greeting -- compiled into the
+ *      dialplan it would wait for a config sync, which on a cron is up to a
+ *      minute and after a failed sync is forever. The portal writes the key
+ *      over AMI; a switch that has never been written to reads empty, which
+ *      falls through to the schedule, so the feature degrades to "follows the
+ *      hours" rather than breaking.
+ *
+ *   2. holidays, before the weekly hours, because a holiday that falls on a
+ *      Tuesday has to beat Tuesday.
+ *
+ *   3. the weekly schedule.
+ *
+ * GotoIfTime takes the timezone as its fifth field, so the account's own
+ * timezone decides and no conversion happens here. Storing UTC would be wrong
+ * twice a year, and an account that says "we open at nine" means nine where
+ * they are.
+ */
+function renderHours(tenant) {
+  const days = db
+    .prepare('SELECT * FROM business_hours WHERE tenant_id = ? ORDER BY weekday')
+    .all(tenant.id);
+  const holidays = db.prepare('SELECT * FROM holidays WHERE tenant_id = ? ORDER BY on_date').all(tenant.id);
+
+  // Nothing configured: the account has no hours, so it is never closed and
+  // the whole branch is a Return. Rendered rather than omitted for the same
+  // reason as the hop guard -- every DID gosubs into it.
+  const configured = days.some((d) => !d.closed) || holidays.length > 0;
+  const L = ['; ---- business hours ----', `[hours-${tenant.id}]`];
+
+  if (!configured) {
+    L.push(
+      'exten => s,1,Set(__NIGHT=0)',
+      ' same => n,Return()',
+      '',
+    );
+    return L;
+  }
+
+  const tz = tenant.timezone || 'America/New_York';
+  L.push(`exten => s,1,NoOp(business hours for ${sanitize(tenant.name)} -- ${tz})`);
+
+  // The override. Read live, so it is not in the generated file at all beyond
+  // the lookup itself.
+  L.push(
+    ` same => n,Set(OVERRIDE=\${DB(nightmode/tenant-${tenant.id})})`,
+    ' same => n,GotoIf($["${OVERRIDE}" = "open"]?open,1)',
+    ' same => n,GotoIf($["${OVERRIDE}" = "closed"]?closed,1)',
+  );
+
+  for (const h of holidays) {
+    const when = holidayWhen(h);
+    if (!when) continue;
+    // A half day is a holiday too: open between these hours, closed outside
+    // them. Two lines, and the open one has to come first or the closed one
+    // swallows it.
+    if (!h.closed && h.open_time && h.close_time) {
+      L.push(
+        `; ${sanitize(h.name)} -- open ${h.open_time}-${h.close_time}`,
+        ` same => n,GotoIfTime(${h.open_time}-${h.close_time},*,${when.mday},${when.month},${tz}?open,1)`,
+      );
+    }
+    L.push(
+      `; ${sanitize(h.name)}`,
+      ` same => n,GotoIfTime(*,*,${when.mday},${when.month},${tz}?holiday-${h.id},1)`,
+    );
+  }
+
+  for (const d of days) {
+    if (d.closed) continue;
+    L.push(
+      ` same => n,GotoIfTime(${d.open_time}-${d.close_time},${DAYS[d.weekday]},*,*,${tz}?open,1)`,
+    );
+  }
+
+  // Anything the schedule did not claim is out of hours. A day with no row at
+  // all lands here, which is why a half-filled table means closed at weekends
+  // rather than open around the clock.
+  L.push(' same => n,Goto(closed,1)', '');
+
+  L.push(
+    'exten => open,1,Set(__NIGHT=0)',
+    ' same => n,Set(__NIGHT_DEST=)',
+    ' same => n,Return()',
+    '',
+    'exten => closed,1,Set(__NIGHT=1)',
+    // Empty means "use the account's after-hours destination", resolved in
+    // the afterhours context rather than here.
+    ' same => n,Set(__NIGHT_DEST=)',
+    ' same => n,Return()',
+    '',
+  );
+
+  // A holiday with a destination of its own. "Closed for Christmas, back on
+  // the 2nd" and "closed for the evening" want different greetings, and a
+  // business that cannot say the first ends up saying neither.
+  for (const h of holidays) {
+    const target = h.dest_type ? destinationNumber(tenant.id, h.dest_type, h.dest_id) : null;
+    L.push(
+      `exten => holiday-${h.id},1,NoOp(${sanitize(h.name)})`,
+      ' same => n,Set(__NIGHT=1)',
+      ` same => n,Set(__NIGHT_DEST=${target ?? ''})`,
+      ' same => n,Return()',
+      '',
+    );
+  }
+
+  return L;
+}
+
+/** The mday/month pair GotoIfTime wants, from a stored holiday date. */
+function holidayWhen(h) {
+  const parts = String(h.on_date || '').split('-');
+  // MM-DD for one that recurs every year, YYYY-MM-DD for a one-off. Both end
+  // with month and day, so take from the end.
+  if (parts.length < 2) return null;
+  const day = Number(parts[parts.length - 1]);
+  const month = Number(parts[parts.length - 2]);
+  if (!Number.isInteger(day) || !Number.isInteger(month) || month < 1 || month > 12) return null;
+  return { mday: String(day), month: MONTHS[month - 1] };
+}
+
+/**
+ * Where a call goes while the office is closed.
+ *
+ * Empty is deliberately a no-op rather than a hang-up: an account that
+ * switches hours on without choosing a destination should see no change, not
+ * discover at 6pm that its calls have started disappearing.
+ */
+function renderAfterHours(tenant) {
+  if (!nightRoutingActive(tenant)) return [];
+
+  const target =
+    tenant.after_hours_type && !['hangup', 'voicemail'].includes(tenant.after_hours_type)
+      ? destinationNumber(tenant.id, tenant.after_hours_type, tenant.after_hours_id)
+      : null;
+
+  const L = ['; ---- after hours ----', `[afterhours-${tenant.id}]`];
+  L.push(
+    `exten => s,1,NoOp(closed -- \${NIGHT_DEST})`,
+    // A holiday's own destination beats the account default.
+    ` same => n,GotoIf($["\${NIGHT_DEST}" != ""]?tenant-${tenant.id},\${NIGHT_DEST},1)`,
+  );
+
+  if (tenant.after_hours_type === 'voicemail' && tenant.after_hours_id) {
+    L.push(' same => n,Answer()', didVoicemail(tenant, tenant.after_hours_id, 'after hours'), ' same => n,Hangup()');
+  } else if (target) {
+    L.push(` same => n,Goto(tenant-${tenant.id},${target},1)`);
+  } else if (tenant.after_hours_type === 'hangup') {
+    L.push(' same => n,Answer()', ' same => n,Playback(vm-goodbye)', ' same => n,Hangup()');
+  } else {
+    // Reachable only via a holiday's own destination, and that Goto already
+    // left this context. Anything arriving here has nowhere to be sent, so it
+    // is answered rather than dropped without a word.
+    L.push(' same => n,Answer()', ' same => n,Playback(vm-goodbye)', ' same => n,Hangup()');
+  }
+  L.push('');
+  return L;
+}
+
+/**
+ * Whether closed hours actually route anywhere.
+ *
+ * An account can have a schedule and no destination, and that combination is
+ * deliberately a no-op: switching hours on without choosing where calls go
+ * should change nothing, not make calls start disappearing at 6pm. So the
+ * branch is only emitted when there is somewhere for it to go -- either the
+ * account's own after-hours destination, or a holiday carrying one.
+ */
+function nightRoutingActive(tenant) {
+  if (tenant.after_hours_type) return true;
+  const withDest = db
+    .prepare("SELECT count(*) AS n FROM holidays WHERE tenant_id = ? AND dest_type != ''")
+    .get(tenant.id).n;
+  return withDest > 0;
 }
 
 /**
@@ -4322,6 +4540,8 @@ export function renderDialplan(tenantId) {
   L.push(...renderPaging(tenant));
   L.push(...renderParking(tenant));
   L.push(...renderHopGuard(tenant));
+  L.push(...renderHours(tenant));
+  L.push(...renderAfterHours(tenant));
 
   for (const q of queues) {
     if (q.status !== 'active') {
@@ -4431,6 +4651,16 @@ export function renderDialplan(tenantId) {
         // what the call history showed. The number they rang is the useful
         // answer and the only one anybody recognises.
         ` same => n,Set(CDR(did)=${d.e164})`,
+        // Is the office open? Asked before the number's own destination,
+        // because after hours the answer replaces it rather than following
+        // it. Only emitted when closed hours actually route somewhere -- see
+        // nightRoutingActive.
+        ...(nightRoutingActive(tenant)
+          ? [
+              ` same => n,Gosub(hours-${tenant.id},s,1)`,
+              ` same => n,GotoIf($["\${NIGHT}" = "1"]?afterhours-${tenant.id},s,1)`,
+            ]
+          : []),
         d.destination_type === 'unrouted'
           ? ' same => n,Playback(ss-noservice)'
           : d.destination_type === 'fax'

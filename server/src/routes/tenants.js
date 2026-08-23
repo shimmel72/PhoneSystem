@@ -10,7 +10,8 @@ import { slugify } from '../lib/slug.js';
 import { assertPlanUsable } from '../lib/plans.js';
 import { ensureTenantTrunk } from '../services/trunk-provider.js';
 import { applyTenantTax } from '../services/tenant-tax.js';
-import { checkDestination } from '../lib/destinations.js';
+import { checkDestination, describeDestination } from '../lib/destinations.js';
+import { asterisk } from '../services/asterisk.js';
 
 export const router = Router();
 
@@ -211,6 +212,19 @@ const tenantSchema = z.object({
     .optional(),
   hop_limit_type: z.enum(['', 'hangup', 'extension', 'ring_group', 'queue', 'ivr', 'voicemail']).optional(),
   hop_limit_id: optionalId(),
+  // Where calls go while the office is closed. Empty carries on to wherever
+  // the number normally goes, so switching hours on before choosing this
+  // changes nothing.
+  //
+  // night_mode is deliberately absent: the open/closed override has its own
+  // endpoint because it has to reach the switch over AMI to take effect on
+  // the next call. Allowing it here would let somebody set it in a way the
+  // switch never hears about, which is the exact failure that endpoint
+  // reports on.
+  after_hours_type: z
+    .enum(['', 'hangup', 'extension', 'ring_group', 'queue', 'ivr', 'voicemail', 'ai_receptionist'])
+    .optional(),
+  after_hours_id: optionalId(),
   max_channels: z.coerce.number().min(1).max(1000).optional(),
   // The Telnyx connection this account's numbers terminate on. Set by the
   // reseller or the platform; not by the customer, who does not administer
@@ -379,13 +393,15 @@ router.patch(
       ? ['billing_email', 'phone', 'address', 'timezone', 'emergency_notify',
          'voicemail_retention_days', 'operator_type', 'operator_id',
          // Their own routing, so their own loop cap.
-         'max_hops', 'hop_limit_type', 'hop_limit_id']
+         'max_hops', 'hop_limit_type', 'hop_limit_id',
+         'after_hours_type', 'after_hours_id']
       // billing_state is not in the customer's list. It decides what tax they
       // are charged, which is not a field the party being charged sets.
       : ['name', 'billing_email', 'phone', 'address', 'billing_state', 'timezone', 'status',
          'max_channels', 'plan_id', 'emergency_notify', 'telnyx_connection_id',
          'voicemail_retention_days', 'operator_type', 'operator_id',
-         'max_hops', 'hop_limit_type', 'hop_limit_id'];
+         'max_hops', 'hop_limit_type', 'hop_limit_id',
+         'after_hours_type', 'after_hours_id'];
     if (req.scope.isCustomer && req.user.role !== 'customer_admin') {
       throw new HttpError(403, 'Only account administrators can change company settings');
     }
@@ -409,6 +425,7 @@ router.patch(
     for (const [typeField, idField, what] of [
       ['operator_type', 'operator_id', 'Pressing 0 for an operator'],
       ['hop_limit_type', 'hop_limit_id', 'Where a call that hits the loop limit goes'],
+      ['after_hours_type', 'after_hours_id', 'Where calls go after hours'],
     ]) {
       if (body[typeField] === undefined && body[idField] === undefined) continue;
       const type = body[typeField] ?? tenant[typeField];
@@ -829,3 +846,245 @@ router.delete(
     });
   }),
 );
+
+// ============================================================ night mode ===
+//
+// When the office is open, where calls go when it is not, and the button that
+// overrides both.
+//
+// Split from the account PATCH above rather than folded into it because the
+// three are edited at completely different moments: the schedule once when the
+// account is set up, the holidays each December, and the override at 4pm on a
+// Friday by somebody who is already putting their coat on.
+
+const hoursSchema = z.object({
+  days: z
+    .array(
+      z.object({
+        weekday: z.coerce.number().int().min(0).max(6),
+        // Stored as typed, in the account's own timezone -- the conversion
+        // happens in Asterisk, which takes a timezone of its own. Storing UTC
+        // would be wrong twice a year.
+        open_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM'),
+        close_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM'),
+        closed: z.coerce.boolean().optional(),
+      }),
+    )
+    .max(7),
+});
+
+const holidaySchema = z.object({
+  name: z.string().min(1, 'Name it, so the person editing this next year knows what it is').max(60),
+  // YYYY-MM-DD for a one-off, MM-DD for one that recurs every year.
+  on_date: z.string().regex(/^(\d{4}-)?(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, 'Use MM-DD or YYYY-MM-DD'),
+  recurring: z.coerce.boolean().optional(),
+  closed: z.coerce.boolean().optional(),
+  open_time: z.string().regex(/^(([01]\d|2[0-3]):[0-5]\d)?$/, 'Use HH:MM').optional(),
+  close_time: z.string().regex(/^(([01]\d|2[0-3]):[0-5]\d)?$/, 'Use HH:MM').optional(),
+  dest_type: z.enum(['', 'extension', 'ring_group', 'queue', 'ivr', 'voicemail', 'ai_receptionist']).optional(),
+  dest_id: optionalId(),
+});
+
+router.get(
+  '/:id/hours',
+  wrap(async (req, res) => {
+    const tenant = req.scope.assertTenant(req.params.id);
+    res.json({
+      data: {
+        night_mode: tenant.night_mode ?? 'auto',
+        after_hours_type: tenant.after_hours_type ?? '',
+        after_hours_id: tenant.after_hours_id ?? null,
+        timezone: tenant.timezone,
+        days: db
+          .prepare('SELECT * FROM business_hours WHERE tenant_id = ? ORDER BY weekday')
+          .all(tenant.id),
+        holidays: db
+          .prepare('SELECT * FROM holidays WHERE tenant_id = ? ORDER BY on_date')
+          .all(tenant.id)
+          .map((h) => ({
+            ...h,
+            dest_label: h.dest_type
+              ? describeDestination(tenant.id, { type: h.dest_type, id: h.dest_id })
+              : null,
+          })),
+      },
+    });
+  }),
+);
+
+/**
+ * The weekly schedule, replaced whole.
+ *
+ * Whole rather than row by row because a week is one thing somebody edits on
+ * one screen, and a partial save is a schedule that is half old and half new
+ * with nothing saying which half. A day the caller leaves out is a day with no
+ * row, which reads as closed -- so an account that submits Monday to Friday is
+ * closed at weekends, which is what leaving them out means.
+ */
+router.put(
+  '/:id/hours',
+  wrap(async (req, res) => {
+    const tenant = req.scope.assertTenant(req.params.id);
+    requireHoursAdmin(req);
+    const { days } = parse(hoursSchema, req.body ?? {});
+
+    for (const d of days) {
+      if (d.closed) continue;
+      if (d.open_time >= d.close_time) {
+        throw new HttpError(
+          422,
+          `${DAY_NAMES[d.weekday]}: closing at ${d.close_time} is not after opening at ${d.open_time}. ` +
+            'An overnight shift needs two accounts of the day, which this does not model -- ' +
+            'set the day closed and route those hours with a number of its own.',
+        );
+      }
+    }
+
+    db.transaction(() => {
+      db.prepare('DELETE FROM business_hours WHERE tenant_id = ?').run(tenant.id);
+      const add = db.prepare(
+        `INSERT INTO business_hours (tenant_id, weekday, open_time, close_time, closed)
+         VALUES (?,?,?,?,?)`,
+      );
+      for (const d of days) add.run(tenant.id, d.weekday, d.open_time, d.close_time, d.closed ? 1 : 0);
+    })();
+
+    audit(req, {
+      action: 'tenant.hours_set',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: { days: days.length },
+    });
+    res.json({ data: db.prepare('SELECT * FROM business_hours WHERE tenant_id = ? ORDER BY weekday').all(tenant.id) });
+  }),
+);
+
+router.post(
+  '/:id/holidays',
+  wrap(async (req, res) => {
+    const tenant = req.scope.assertTenant(req.params.id);
+    requireHoursAdmin(req);
+    const body = parse(holidaySchema, req.body);
+    assertHolidayShape(tenant.id, body);
+
+    const info = db
+      .prepare(
+        `INSERT INTO holidays (tenant_id, name, on_date, recurring, closed, open_time, close_time,
+                               dest_type, dest_id)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        tenant.id,
+        body.name,
+        body.on_date,
+        body.recurring ? 1 : 0,
+        body.closed === false ? 0 : 1,
+        body.open_time ?? '',
+        body.close_time ?? '',
+        body.dest_type ?? '',
+        body.dest_id ?? null,
+      );
+
+    audit(req, {
+      action: 'tenant.holiday_added',
+      entity: 'holiday',
+      entityId: info.lastInsertRowid,
+      tenantId: tenant.id,
+      detail: { name: body.name, on_date: body.on_date },
+    });
+    res.status(201).json({ data: db.prepare('SELECT * FROM holidays WHERE id = ?').get(info.lastInsertRowid) });
+  }),
+);
+
+router.delete(
+  '/:id/holidays/:holidayId',
+  wrap(async (req, res) => {
+    const tenant = req.scope.assertTenant(req.params.id);
+    requireHoursAdmin(req);
+    const row = db
+      .prepare('SELECT * FROM holidays WHERE id = ? AND tenant_id = ?')
+      .get(Number(req.params.holidayId), tenant.id);
+    if (!row) throw new HttpError(404, 'Holiday not found');
+
+    db.prepare('DELETE FROM holidays WHERE id = ?').run(row.id);
+    audit(req, {
+      action: 'tenant.holiday_removed',
+      entity: 'holiday',
+      entityId: row.id,
+      tenantId: tenant.id,
+      detail: { name: row.name, on_date: row.on_date },
+    });
+    res.json({ ok: true });
+  }),
+);
+
+/**
+ * Open or close the office now, whatever the schedule says.
+ *
+ * Written to Asterisk's database over AMI rather than into the generated
+ * config, so it takes effect on the next call. The row is updated too, because
+ * the portal has to be able to show which state the account is in -- but the
+ * row is the record and the switch is the authority, which is why a failure to
+ * reach the switch is reported rather than swallowed. An override the portal
+ * shows and the switch never heard about is the worst of both.
+ */
+router.post(
+  '/:id/night-mode',
+  wrap(async (req, res) => {
+    const tenant = req.scope.assertTenant(req.params.id);
+    requireHoursAdmin(req);
+    const { mode } = parse(z.object({ mode: z.enum(['auto', 'open', 'closed']) }), req.body ?? {});
+
+    let pushed = { success: false, message: '' };
+    try {
+      pushed = await asterisk().setNightMode(tenant.id, mode);
+    } catch (err) {
+      pushed = { success: false, message: String(err.message ?? err).slice(0, 200) };
+    }
+
+    db.prepare('UPDATE tenants SET night_mode = ? WHERE id = ?').run(mode, tenant.id);
+    audit(req, {
+      action: 'tenant.night_mode',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: { mode, pushed: pushed.success, message: pushed.message },
+    });
+
+    res.json({
+      data: { night_mode: mode },
+      // Said rather than assumed. The button has done its job only if the
+      // switch heard it; otherwise the schedule is still in charge and
+      // somebody needs to know that before they walk out.
+      pushed: pushed.success,
+      push_error: pushed.success ? null : pushed.message || 'the switch could not be reached',
+    });
+  }),
+);
+
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** Editing the hours is an administrator's job, like every other routing change. */
+function requireHoursAdmin(req) {
+  if (req.scope.isCustomer && req.user.role !== 'customer_admin') {
+    throw new HttpError(403, 'Only account administrators can change opening hours');
+  }
+}
+
+function assertHolidayShape(tenantId, body) {
+  // A half day needs both ends of it. One without the other is a holiday that
+  // opens at nine and never closes, or closes at five having never opened.
+  if (body.closed === false) {
+    if (!body.open_time || !body.close_time) {
+      throw new HttpError(422, 'A holiday that is not a full closure needs both an opening and a closing time');
+    }
+    if (body.open_time >= body.close_time) {
+      throw new HttpError(422, `Closing at ${body.close_time} is not after opening at ${body.open_time}`);
+    }
+  }
+  if (body.dest_type) {
+    const why = checkDestination(tenantId, { type: body.dest_type, id: body.dest_id });
+    if (why) throw new HttpError(422, `Where callers go on ${body.name}: ${why}`);
+  }
+}

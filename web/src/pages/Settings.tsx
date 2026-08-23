@@ -3,9 +3,9 @@ import { useQuery } from '@tanstack/react-query';
 import { api, getToken, setToken, qs } from '../lib/api';
 import { useAuth, ROLE_LABEL } from '../lib/auth';
 import { useTenant, useTenantParam } from '../lib/tenant';
-import { patch, post, put, useAction } from '../lib/hooks';
+import { del, patch, post, put, useAction } from '../lib/hooks';
 import {
-  Badge, Button, Card, CardHeader, ErrorNote, Field, Input, LoadingBlock, PageHeader, Select,
+  Badge, Button, Card, CardHeader, ErrorNote, Field, Input, LoadingBlock, Modal, PageHeader, Select,
   StatusDot, useToast,
 } from '../components/ui';
 import { currentZone, duration } from '../lib/format';
@@ -53,6 +53,16 @@ export function Settings() {
               }
             />
             <AccountForm tenant={tenant} canEdit={canEdit} />
+          </Card>
+        )}
+
+        {tenant && user?.role !== 'customer_user' && (
+          <Card className="lg:col-span-2">
+            <CardHeader
+              title="Opening hours and night mode"
+              subtitle="When the office is open, where calls go when it is not, and the switch to close early"
+            />
+            <HoursCard tenant={tenant} canEdit={canEdit} />
           </Card>
         )}
 
@@ -810,5 +820,462 @@ function OperatorField({
         )}
       </div>
     </Field>
+  );
+}
+
+const WEEKDAYS = [
+  { id: 1, label: 'Monday' },
+  { id: 2, label: 'Tuesday' },
+  { id: 3, label: 'Wednesday' },
+  { id: 4, label: 'Thursday' },
+  { id: 5, label: 'Friday' },
+  { id: 6, label: 'Saturday' },
+  { id: 0, label: 'Sunday' },
+];
+
+/**
+ * Opening hours, holidays, and the button that overrides both.
+ *
+ * Three things edited at completely different moments — the schedule once when
+ * the account is set up, the holidays each December, and the override at 4pm on
+ * a Friday by somebody already putting their coat on — so the override is a
+ * button at the top rather than a field in a form somebody has to remember to
+ * save.
+ *
+ * The override is written to the switch over AMI, not into the generated
+ * config, so it takes effect on the next call. If the switch cannot be reached
+ * that is said out loud: an override the portal shows and the switch never
+ * heard about is the worst of both.
+ */
+function HoursCard({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
+  const toast = useToast();
+  const key = ['tenant-hours', tenant.id];
+  const { data, isLoading } = useQuery({
+    queryKey: key,
+    queryFn: () => api<any>(`/tenants/${tenant.id}/hours`),
+  });
+
+  const [days, setDays] = useState<Record<number, any> | null>(null);
+  const [adding, setAdding] = useState(false);
+
+  // Seeded from the server once, then owned by the form. A day with no row is
+  // closed, which is what leaving it out means.
+  const rows: Record<number, any> =
+    days ??
+    Object.fromEntries(
+      WEEKDAYS.map((d) => {
+        const saved = (data?.days ?? []).find((x: any) => x.weekday === d.id);
+        return [
+          d.id,
+          saved
+            ? { open_time: saved.open_time, close_time: saved.close_time, closed: !!saved.closed, on: !saved.closed }
+            : { open_time: '09:00', close_time: '17:00', closed: false, on: false },
+        ];
+      }),
+    );
+
+  const setDay = (id: number, p: any) => setDays({ ...rows, [id]: { ...rows[id], ...p } });
+
+  const saveHours = useAction({
+    request: () =>
+      put(`/tenants/${tenant.id}/hours`, {
+        // Only the days that are on. A day left off has no row, which reads as
+        // closed — the same thing, said by omission.
+        days: WEEKDAYS.filter((d) => rows[d.id].on).map((d) => ({
+          weekday: d.id,
+          open_time: rows[d.id].open_time,
+          close_time: rows[d.id].close_time,
+        })),
+      }),
+    invalidate: [key],
+    success: 'Opening hours saved',
+  });
+
+  const override = useAction({
+    request: (mode: string) => post(`/tenants/${tenant.id}/night-mode`, { mode }),
+    invalidate: [key],
+    // A 200 does not mean the switch heard it. Saying so is the whole reason
+    // this endpoint reports separately from the row it wrote.
+    success: (d: any) =>
+      d?.pushed === false
+        ? `Saved, but the switch was not reached: ${d.push_error}. The schedule is still in charge.`
+        : 'Night mode set — it applies to the next call',
+    tone: (d: any) => (d?.pushed === false ? 'warning' : 'good'),
+  });
+
+  const removeHoliday = useAction({
+    request: (h: any) => del(`/tenants/${tenant.id}/holidays/${h.id}`),
+    invalidate: [key],
+    success: 'Holiday removed',
+  });
+
+  if (isLoading || !data) return <LoadingBlock />;
+
+  const mode = data.night_mode ?? 'auto';
+
+  return (
+    <div className="space-y-5 p-5">
+      {/* The override first, because it is the thing somebody opens this page
+          in a hurry to press. */}
+      <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 dark:border-neutral-800 dark:bg-neutral-900">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">Right now</p>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">
+              {mode === 'auto'
+                ? 'Following the schedule below.'
+                : mode === 'open'
+                  ? 'Held open, whatever the schedule says.'
+                  : 'Held closed, whatever the schedule says.'}
+            </p>
+          </div>
+          <div className="flex gap-1.5">
+            {[
+              ['auto', 'Follow schedule'],
+              ['open', 'Open now'],
+              ['closed', 'Close now'],
+            ].map(([value, label]) => (
+              <Button
+                key={value}
+                size="sm"
+                variant={mode === value ? 'primary' : undefined}
+                disabled={!canEdit || override.isPending}
+                onClick={() => override.mutate(value)}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">
+          Open hours <span className="font-normal text-slate-500 dark:text-neutral-400">({data.timezone})</span>
+        </p>
+        <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">
+          Times are local to the account. A day switched off is closed all day.
+        </p>
+        <div className="mt-2 space-y-1.5">
+          {WEEKDAYS.map((d) => (
+            <div key={d.id} className="flex flex-wrap items-center gap-3">
+              <label className="flex w-32 shrink-0 cursor-pointer items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={rows[d.id].on}
+                  disabled={!canEdit}
+                  onChange={(e) => setDay(d.id, { on: e.target.checked })}
+                  className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                />
+                {d.label}
+              </label>
+              {rows[d.id].on ? (
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="time"
+                    className="w-32"
+                    value={rows[d.id].open_time}
+                    disabled={!canEdit}
+                    onChange={(e) => setDay(d.id, { open_time: e.target.value })}
+                  />
+                  <span className="text-xs text-slate-400">to</span>
+                  <Input
+                    type="time"
+                    className="w-32"
+                    value={rows[d.id].close_time}
+                    disabled={!canEdit}
+                    onChange={(e) => setDay(d.id, { close_time: e.target.value })}
+                  />
+                </div>
+              ) : (
+                <span className="text-xs text-slate-400 dark:text-neutral-500">Closed</span>
+              )}
+            </div>
+          ))}
+        </div>
+        <ErrorNote error={saveHours.error} />
+        {canEdit && (
+          <Button
+            className="mt-3"
+            variant="primary"
+            disabled={saveHours.isPending}
+            onClick={() => saveHours.mutate(undefined)}
+          >
+            {saveHours.isPending ? 'Saving...' : 'Save hours'}
+          </Button>
+        )}
+      </div>
+
+      <AfterHoursField tenant={tenant} canEdit={canEdit} data={data} />
+
+      <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">Holidays</p>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">
+              These beat the weekly schedule, so a holiday falling on a Tuesday closes the office.
+            </p>
+          </div>
+          {canEdit && <Button size="sm" onClick={() => setAdding(true)}>Add a holiday</Button>}
+        </div>
+
+        {data.holidays.length ? (
+          <ul className="mt-2 space-y-1">
+            {data.holidays.map((h: any) => (
+              <li
+                key={h.id}
+                className="flex items-center justify-between gap-3 rounded-md px-2 py-1.5 text-sm hover:bg-slate-50 dark:hover:bg-neutral-800"
+              >
+                <div className="min-w-0">
+                  <span className="font-medium text-slate-900 dark:text-neutral-100">{h.name}</span>
+                  <span className="ml-2 tnum text-xs text-slate-500 dark:text-neutral-400">
+                    {h.on_date}
+                    {h.recurring ? ' · every year' : ''}
+                  </span>
+                  <span className="ml-2 text-xs text-slate-500 dark:text-neutral-400">
+                    {h.closed ? 'closed all day' : `open ${h.open_time}–${h.close_time}`}
+                    {h.dest_label ? ` · goes to ${h.dest_label}` : ''}
+                  </span>
+                </div>
+                {canEdit && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => confirm(`Remove ${h.name}?`) && removeHoliday.mutate(h)}
+                  >
+                    Remove
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">None yet.</p>
+        )}
+      </div>
+
+      {adding && (
+        <HolidayModal tenant={tenant} invalidate={key} onClose={() => setAdding(false)} toast={toast} />
+      )}
+    </div>
+  );
+}
+
+/** Where calls go while the office is closed. Empty means nothing changes. */
+function AfterHoursField({ tenant, canEdit, data }: { tenant: any; canEdit: boolean; data: any }) {
+  const [form, setForm] = useState({
+    after_hours_type: data.after_hours_type ?? '',
+    after_hours_id: data.after_hours_id ?? null,
+  });
+
+  const source = {
+    extension: '/extensions',
+    ring_group: '/routing/ring-groups',
+    queue: '/queues',
+    ivr: '/routing/ivrs',
+    voicemail: '/voicemail/boxes',
+    ai_receptionist: '/routing/ai-receptionists',
+  }[form.after_hours_type as string];
+
+  const { data: options = [] } = useQuery({
+    queryKey: ['after-hours-targets', form.after_hours_type, tenant.id],
+    queryFn: () => api<any[]>(`${source}${qs({ tenantId: tenant.id } as any)}`),
+    enabled: !!source,
+  });
+
+  const save = useAction({
+    request: () => patch(`/tenants/${tenant.id}`, form),
+    invalidate: [['tenant-hours', tenant.id], ['tenant', tenant.id]],
+    success: 'After-hours routing saved',
+  });
+
+  return (
+    <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">
+      <Field
+        label="While closed, send callers to"
+        hint={
+          form.after_hours_type
+            ? undefined
+            : // Deliberately a no-op rather than a hang-up: an account that
+              // sets hours and has not chosen this should see no change, not
+              // discover at 6pm that its calls have started disappearing.
+              'Nothing chosen, so calls carry on to wherever each number normally goes — setting hours alone changes nothing.'
+        }
+      >
+        <div className="grid gap-2 sm:grid-cols-2">
+          <Select
+            value={form.after_hours_type}
+            disabled={!canEdit}
+            onChange={(e) => setForm({ after_hours_type: e.target.value, after_hours_id: null })}
+          >
+            <option value="">Nothing — route as normal</option>
+            <option value="voicemail">A mailbox</option>
+            <option value="ivr">A menu</option>
+            <option value="extension">A person</option>
+            <option value="ring_group">A ring group</option>
+            <option value="queue">A queue</option>
+            <option value="ai_receptionist">An AI receptionist</option>
+            <option value="hangup">Say goodbye and hang up</option>
+          </Select>
+          {!!source && (
+            <Select
+              value={form.after_hours_id ?? ''}
+              disabled={!canEdit}
+              onChange={(e) =>
+                setForm((f) => ({ ...f, after_hours_id: e.target.value ? Number(e.target.value) : null }))
+              }
+            >
+              <option value="">Choose...</option>
+              {options.map((o: any) => (
+                <option key={o.id} value={o.id}>
+                  {o.number ?? o.mailbox} — {o.display_name ?? o.name}
+                </option>
+              ))}
+            </Select>
+          )}
+        </div>
+      </Field>
+      <ErrorNote error={save.error} />
+      {canEdit && (
+        <Button className="mt-3" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
+          {save.isPending ? 'Saving...' : 'Save after-hours routing'}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function HolidayModal({
+  tenant, invalidate, onClose, toast,
+}: { tenant: any; invalidate: any[]; onClose: () => void; toast: any }) {
+  const [form, setForm] = useState<any>({
+    name: '',
+    on_date: '',
+    recurring: true,
+    closed: true,
+    open_time: '09:00',
+    close_time: '13:00',
+    dest_type: '',
+    dest_id: null,
+  });
+  const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+
+  const source = {
+    extension: '/extensions',
+    ring_group: '/routing/ring-groups',
+    queue: '/queues',
+    ivr: '/routing/ivrs',
+    voicemail: '/voicemail/boxes',
+    ai_receptionist: '/routing/ai-receptionists',
+  }[form.dest_type as string];
+
+  const { data: options = [] } = useQuery({
+    queryKey: ['holiday-targets', form.dest_type, tenant.id],
+    queryFn: () => api<any[]>(`${source}${qs({ tenantId: tenant.id } as any)}`),
+    enabled: !!source,
+  });
+
+  const save = useAction({
+    request: () =>
+      post(`/tenants/${tenant.id}/holidays`, {
+        ...form,
+        // MM-DD for one that comes round every year, the full date for a
+        // one-off. Sent in the shape the API stores, so the row says which it
+        // is without a second flag to disagree with.
+        on_date: form.recurring ? String(form.on_date).slice(5) : form.on_date,
+      }),
+    invalidate: [invalidate],
+    success: 'Holiday added',
+    onDone: onClose,
+  });
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Add a holiday"
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant="primary"
+            disabled={save.isPending}
+            onClick={() => (form.name && form.on_date ? save.mutate(undefined) : toast('Name it and give it a date', 'critical'))}
+          >
+            {save.isPending ? 'Saving...' : 'Add'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={save.error} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Name" hint="So whoever edits this next year knows what it is">
+            <Input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Christmas Day" />
+          </Field>
+          <Field label="Date">
+            <Input type="date" value={form.on_date} onChange={(e) => set({ on_date: e.target.value })} />
+          </Field>
+        </div>
+
+        <label className="flex cursor-pointer items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={form.recurring}
+            onChange={(e) => set({ recurring: e.target.checked })}
+            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+          />
+          Every year on this date
+        </label>
+
+        <Field label="On the day">
+          <Select value={form.closed ? '1' : '0'} onChange={(e) => set({ closed: e.target.value === '1' })}>
+            <option value="1">Closed all day</option>
+            <option value="0">Open for part of the day</option>
+          </Select>
+        </Field>
+
+        {!form.closed && (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Open at">
+              <Input type="time" value={form.open_time} onChange={(e) => set({ open_time: e.target.value })} />
+            </Field>
+            <Field label="Close at">
+              <Input type="time" value={form.close_time} onChange={(e) => set({ close_time: e.target.value })} />
+            </Field>
+          </div>
+        )}
+
+        <Field
+          label="Callers hear"
+          hint="Leave as the account default unless this day needs its own greeting — “closed for Christmas, back on the 2nd” is not the same message as “closed for the evening”."
+        >
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Select value={form.dest_type} onChange={(e) => set({ dest_type: e.target.value, dest_id: null })}>
+              <option value="">The account's after-hours routing</option>
+              <option value="voicemail">A mailbox</option>
+              <option value="ivr">A menu</option>
+              <option value="extension">A person</option>
+              <option value="ring_group">A ring group</option>
+              <option value="queue">A queue</option>
+              <option value="ai_receptionist">An AI receptionist</option>
+            </Select>
+            {!!source && (
+              <Select
+                value={form.dest_id ?? ''}
+                onChange={(e) => set({ dest_id: e.target.value ? Number(e.target.value) : null })}
+              >
+                <option value="">Choose...</option>
+                {options.map((o: any) => (
+                  <option key={o.id} value={o.id}>
+                    {o.number ?? o.mailbox} — {o.display_name ?? o.name}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </div>
+        </Field>
+      </div>
+    </Modal>
   );
 }
