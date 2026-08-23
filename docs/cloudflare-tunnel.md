@@ -155,6 +155,22 @@ sudo chmod 600 /etc/cloudflared/<UUID>.json
 
 ## 5. Configure it
 
+> **There can be two of these, and they do not talk to each other.**
+> `cloudflared` looks for `config.yml` in `~/.cloudflared` first and
+> `/etc/cloudflared` second. Run as yourself it finds the one in your home; the
+> systemd service runs as root with `--config /etc/cloudflared/config.yml`. So
+> a host with both has a config you edit and a config that runs, and editing
+> the wrong one produces the worst possible symptom: the file plainly says what
+> you want, `systemctl restart cloudflared` reports success, and nothing
+> changes. Keep one. If `~/.cloudflared/config.yml` exists, delete it once
+> `/etc/cloudflared/config.yml` is right.
+>
+> Which one is live:
+>
+> ```bash
+> systemctl cat cloudflared | grep -iE 'ExecStart|config'
+> ```
+
 `/etc/cloudflared/config.yml`:
 
 ```yaml
@@ -403,6 +419,23 @@ cloudflared tunnel route dns phonesystem www.cloudpathway.org
 Again no `sudo` — see §4. If a record for the name already exists (an old A
 record for the website, say), add `--overwrite-dns`; it refuses rather than
 clobbering by default.
+
+`route dns` needs only `cert.pem` and the tunnel name — it never reads the
+ingress rules. But `cloudflared` parses its config file before running *any*
+subcommand, so a YAML error blocks even the commands that do not care:
+
+```
+error parsing YAML in config file at ...: yaml: line 6: mapping values are
+not allowed in this context
+```
+
+To create the records while the config is still broken, hand it an empty one:
+
+```bash
+cloudflared --config /dev/null tunnel route dns phonesystem cloudpathway.org
+```
+
+The tunnel itself still needs the file fixed — this only unblocks DNS.
 
 If `cloudflared tunnel login` was never run on this host — a tunnel created in
 the dashboard and installed with a token has no `cert.pem` at all — there is
