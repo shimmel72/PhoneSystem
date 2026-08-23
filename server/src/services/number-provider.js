@@ -29,6 +29,17 @@ import { telnyxRequest } from './telnyx.js';
  * not arrive.
  */
 
+/**
+ * Telnyx has a delete endpoint per connection kind and no generic one, so a
+ * connection cannot be removed without first knowing which it is. The keys are
+ * the `record_type` values `GET /connections/{id}` reports.
+ */
+const CONNECTION_PATHS = {
+  credential_connection: 'credential_connections',
+  fqdn_connection: 'fqdn_connections',
+  ip_connection: 'ip_connections',
+};
+
 class TelnyxNumbers {
   get name() {
     return 'telnyx';
@@ -162,6 +173,14 @@ class TelnyxNumbers {
    * number was bought elsewhere and no retry will attach it.
    */
   async attach({ e164, connectionId }) {
+    // An unassigned number is a detach, and detaching is its own operation
+    // rather than an attach to nothing -- see below for why the two cannot
+    // share a request body.
+    if (!connectionId) {
+      await this.detach({ e164 });
+      return { e164, connection_id: '' };
+    }
+
     const rows = await this.#call(
       'GET',
       `/phone_numbers?filter[phone_number]=${encodeURIComponent(e164)}`,
@@ -170,10 +189,44 @@ class TelnyxNumbers {
     if (!found?.id) {
       throw new HttpError(422, `${e164} is not on the Telnyx account, so it cannot be attached to a connection`);
     }
-    // An empty connection id detaches, which is what an unassigned number
-    // should be: owned, paid for, and deliberately routing nowhere.
-    await this.#call('PATCH', `/phone_numbers/${found.id}`, { connection_id: connectionId || null });
-    return { e164, connection_id: connectionId || '' };
+    await this.#call('PATCH', `/phone_numbers/${found.id}`, { connection_id: connectionId });
+    return { e164, connection_id: connectionId };
+  }
+
+  /**
+   * Takes a number off whatever connection it is on, leaving it owned.
+   *
+   * Distinct from `release`, and the distinction is the point. Releasing gives
+   * the number back to Telnyx and stops the bill; detaching keeps it and stops
+   * only the routing. Closing an account wants the first for every number it
+   * can, and the second for every number it cannot -- because a number still
+   * sitting on a connection is what stops that connection being deleted.
+   *
+   * Takes the carrier's id when the caller has one. `numbersOnConnection`
+   * returns it, and using it skips a lookup that can fail for its own reasons
+   * -- a number mid-port answers the id filter and not always the number one.
+   *
+   * The empty string, not null. Telnyx types `connection_id` as a string and
+   * rejects a null with a 422 naming a field the caller never set; `""` is
+   * what their API documents for disassociating. This mattered more than it
+   * looks: the detach path had been writing null since it was first added, so
+   * "unassign this number" had never once worked against a real account.
+   */
+  async detach({ e164, id } = {}) {
+    let numberId = id;
+    if (!numberId) {
+      const rows = await this.#call(
+        'GET',
+        `/phone_numbers?filter[phone_number]=${encodeURIComponent(e164)}`,
+      );
+      const found = Array.isArray(rows) ? rows[0] : rows;
+      // Not on the account is the state we were asking for. A close must not
+      // stall over a number the carrier has already let go of.
+      if (!found?.id) return { e164, detached: false, reason: 'not on the account' };
+      numberId = found.id;
+    }
+    await this.#call('PATCH', `/phone_numbers/${numberId}`, { connection_id: '' });
+    return { e164, detached: true };
   }
 
   /**
@@ -276,13 +329,48 @@ class TelnyxNumbers {
    * Removes a connection.
    *
    * Telnyx refuses this while numbers are still attached, which is a useful
-   * guard rather than an obstacle: it means the ordering below cannot be got
-   * wrong quietly. Numbers first, then the connection.
+   * guard rather than an obstacle: it means the ordering cannot be got wrong
+   * quietly. Numbers off first, then the connection.
+   *
+   * The kind has to be resolved before it can be deleted, and getting that
+   * wrong is why closing an account used to leave the connection behind. There
+   * is a delete endpoint per kind and no generic one, and this used to assume
+   * every connection was an FQDN connection -- but the id an account actually
+   * carries is normally a *credential* connection, adopted from the trunk that
+   * was created with the account. `DELETE /fqdn_connections/<credential id>`
+   * is a 404, reported as "the connection could not be removed" and no clue
+   * that it was asked about the wrong kind of object.
+   *
+   * `GET /connections/{id}` answers for all three kinds and names which one it
+   * is, so it is asked first. If it cannot answer, each endpoint is tried in
+   * turn -- a 404 means "not this kind" and is the only error worth continuing
+   * past. Anything else, notably the 422 for numbers still attached, stops
+   * here and is reported.
    */
   async deleteConnection(connectionId) {
     if (!connectionId) return { deleted: false };
-    await this.#call('DELETE', `/fqdn_connections/${connectionId}`);
-    return { deleted: true, id: String(connectionId) };
+
+    const known = await this.#connectionPath(connectionId);
+    for (const path of known ? [known] : Object.values(CONNECTION_PATHS)) {
+      try {
+        await this.#call('DELETE', `/${path}/${connectionId}`);
+        return { deleted: true, id: String(connectionId), kind: path };
+      } catch (err) {
+        if (err.providerStatus !== 404) throw err;
+      }
+    }
+
+    // Every kind says it is not there. Nothing is left at the carrier, which
+    // is the outcome the caller wanted -- distinguished from a deletion this
+    // performed so the audit does not claim to have removed something that
+    // somebody had already removed in the console.
+    return { deleted: false, absent: true, id: String(connectionId), reason: 'not at the carrier' };
+  }
+
+  /** Which endpoint owns this connection, or null if Telnyx will not say. */
+  async #connectionPath(connectionId) {
+    const found = await this.#call('GET', `/connections/${connectionId}`).catch(() => null);
+    return CONNECTION_PATHS[found?.record_type] ?? null;
   }
 
   /**
@@ -317,6 +405,14 @@ function money(value) {
  * fiction -- nobody can dial one, and a simulated number that later escaped
  * into a real dialplan would fail loudly rather than ring a stranger.
  */
+/**
+ * Numbers the simulated carrier no longer has on a connection -- released or
+ * detached. In memory and per process, which is all it needs to be: it exists
+ * so one close can observe its own earlier steps, and a restart with nothing
+ * in it is indistinguishable from a carrier that never held them.
+ */
+const simOff = new Set();
+
 class SimulatedNumbers {
   get name() {
     return 'simulated';
@@ -407,15 +503,62 @@ class SimulatedNumbers {
           WHERE t.telnyx_connection_id = ?`,
       )
       .all(String(connectionId))
+      // Anything already released or detached is off the connection, even
+      // though its row survives until the close commits. Without this the
+      // simulated carrier reports numbers it has just given up, and the
+      // emptiness check below could never pass.
+      .filter((r) => !simOff.has(r.e164))
       .map((r) => ({ id: r.e164, e164: r.e164 }));
   }
 
+  /**
+   * Releases, and can be told to refuse.
+   *
+   * NUMBER_SIMULATED_UNRELEASABLE is a comma-separated list of numbers or
+   * endings the simulated carrier will not give back -- the counterpart of
+   * NUMBER_SIMULATED_UNAVAILABLE, and there for the same reason. A real
+   * carrier refuses to release a number that is mid-port or inside a bundle,
+   * and that refusal is what leaves a number attached to a connection somebody
+   * is trying to delete. Without a way to provoke it the whole detach path is
+   * only reachable at a real carrier on a bad day.
+   */
   async release({ e164 }) {
+    const refuse = (process.env.NUMBER_SIMULATED_UNRELEASABLE || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (refuse.some((r) => e164 === r || e164.endsWith(r))) {
+      throw new HttpError(422, `${e164} cannot be released while it is mid-port`);
+    }
+    simOff.add(e164);
     return { e164, released: true, simulated: true };
   }
 
+  async detach({ e164 }) {
+    // Detaching always works. It is the carrier forgetting a routing
+    // association, not giving up an asset, and there is nothing for it to
+    // refuse -- which is exactly why it is the fallback when release fails.
+    simOff.add(e164);
+    return { e164, detached: true, simulated: true };
+  }
+
+  /**
+   * Refuses while numbers are still on it, as Telnyx does.
+   *
+   * Simulating the refusal rather than always succeeding is the point: the
+   * ordering this whole path exists to get right -- numbers off, then the
+   * connection -- is only worth testing against a carrier that enforces it.
+   */
   async deleteConnection(connectionId) {
-    return { deleted: Boolean(connectionId), id: String(connectionId ?? ''), simulated: true };
+    if (!connectionId) return { deleted: false };
+    const left = await this.numbersOnConnection(connectionId);
+    if (left.length) {
+      throw new HttpError(
+        422,
+        `The connection still has ${left.length} number(s) attached: ${left.map((n) => n.e164).join(', ')}`,
+      );
+    }
+    return { deleted: true, id: String(connectionId), simulated: true };
   }
 
   async owned() {

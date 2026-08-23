@@ -246,10 +246,31 @@ function CloseAccountModal({ tenant, onClose }: { tenant: Tenant; onClose: () =>
     queryFn: () => api<any>(`/tenants/${tenant.id}/deletion`),
   });
 
+  /**
+   * A 200 here does not mean all of it happened.
+   *
+   * The carrier can refuse to release a number -- mid-port, or inside a bundle
+   * -- and refuse to remove a connection that still has one on it. Both leave
+   * something real behind: a number still being invoiced every month, or a
+   * live route into a switch that no longer has a context to answer with. The
+   * account is gone from this list either way, so this toast is the last place
+   * anybody will be told.
+   */
+  const leftovers = (res: any) =>
+    [
+      res?.numbers_kept?.length && `${res.numbers_kept.length} number(s) still billed at the carrier`,
+      res?.numbers_stuck?.length && `${res.numbers_stuck.length} number(s) stuck on a connection`,
+      res?.connections_kept?.length && `${res.connections_kept.length} carrier connection(s) left behind`,
+    ].filter(Boolean) as string[];
+
   const close = useAction({
     request: () => del(`/tenants/${tenant.id}`, { confirm: typed }),
     invalidate: [['tenants'], ['dids'], ['dashboard']],
-    success: `${tenant.name} closed`,
+    success: (res: any) => {
+      const left = leftovers(res);
+      return left.length ? `${tenant.name} closed — ${left.join(', ')}` : `${tenant.name} closed`;
+    },
+    tone: (res: any) => (leftovers(res).length ? 'warning' : 'good'),
     onDone: onClose,
   });
 
@@ -326,7 +347,9 @@ function CloseAccountModal({ tenant, onClose }: { tenant: Tenant; onClose: () =>
           {data.connection_id && (
             <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
               Their SIP connection ({data.connection_id}) is removed once its numbers are off it. Any number
-              attached to it that this portal does not know about goes with them.
+              attached to it that this portal does not know about goes with them. A number the carrier will
+              not release — one mid-port, say — is taken off the connection instead and kept in stock, so it
+              stays on your bill until you deal with it.
             </p>
           )}
 

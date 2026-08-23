@@ -579,10 +579,25 @@ router.delete(
      * gets it back. Hence the typed confirmation above, and hence the dialog
      * listing the numbers by hand before asking.
      *
-     * Order is fixed and the carrier enforces it: numbers first, then the
+     * Order is fixed and the carrier enforces it: numbers off first, then the
      * connection. Telnyx refuses to delete a connection while numbers are
      * still attached, which turns a wrong order into an error rather than a
      * connection deleted out from under a live number.
+     *
+     * "Off" is two different operations and the difference is the whole of
+     * this. *Released* gives the number back and stops the bill. *Detached*
+     * keeps it and stops only the routing. Every number here wants releasing
+     * -- but a carrier will refuse to release one that is mid-port or inside a
+     * bundle, and that refusal used to end the close with the connection left
+     * behind forever, because a refused number is still attached and Telnyx
+     * will not remove a connection under it.
+     *
+     * So anything that survives the release pass is detached instead. The
+     * number stays owned and stays on the bill -- it has to, the carrier will
+     * not let go of it -- but it stops holding the connection hostage, and the
+     * account's route into the switch closes on time. What is left is one
+     * number somebody has to deal with rather than a live connection nobody
+     * knows about.
      *
      * The list comes from the carrier, not from our rows. A number bought in
      * the Telnyx console and attached by hand is on that connection and in no
@@ -590,14 +605,49 @@ router.delete(
      * when the connection goes.
      */
     const provider = numberProvider();
-    const connectionId = tenant.telnyx_connection_id || '';
     const ours = db.prepare('SELECT id, e164 FROM dids WHERE tenant_id = ?').all(tenant.id);
 
-    let onConnection = [];
-    if (connectionId) {
-      onConnection = await provider.numbersOnConnection(connectionId).catch(() => []);
+    // Every connection this account owns, not just the one on the account row.
+    //
+    // The trunk creates a connection and the account adopts its id -- normally
+    // the same one, so this is a single entry. They differ when adoption was
+    // refused, and then the trunk's is a second live connection that the close
+    // used to walk straight past: numbers gone, account gone, and a working
+    // route into the switch still standing at the carrier.
+    //
+    // An id another account holds is skipped rather than deleted. That is the
+    // disagreement adoption refused over, and deleting it would take out a
+    // connection somebody else's calls are arriving on.
+    const connectionIds = [];
+    const considered = [
+      tenant.telnyx_connection_id || '',
+      ...db
+        .prepare(
+          `SELECT provider_connection_id AS id FROM trunks
+            WHERE owner_type='tenant' AND owner_id=? AND provider_connection_id != ''
+              AND provider_state IN ('created','adopted')`,
+        )
+        .all(tenant.id)
+        .map((r) => r.id),
+    ];
+    const heldElsewhere = [];
+    for (const id of considered) {
+      if (!id || connectionIds.includes(id)) continue;
+      const held = db
+        .prepare('SELECT name FROM tenants WHERE telnyx_connection_id = ? AND id != ?')
+        .get(id, tenant.id);
+      if (held) heldElsewhere.push({ connection_id: id, account: held.name });
+      else connectionIds.push(id);
     }
-    // Ours plus anything else the carrier says is on that connection, by
+    // Kept for the audit and the response: the account row's own connection is
+    // the one every existing reader means by "the connection".
+    const connectionId = tenant.telnyx_connection_id || '';
+
+    const onConnection = [];
+    for (const id of connectionIds) {
+      onConnection.push(...(await provider.numbersOnConnection(id).catch(() => [])));
+    }
+    // Ours plus anything else the carrier says is on those connections, by
     // number so the two views cannot double up.
     const toRelease = new Map();
     for (const n of ours) toRelease.set(n.e164, { e164: n.e164 });
@@ -612,24 +662,62 @@ router.delete(
       } catch (err) {
         // Recorded, not fatal. Stopping here would leave the account half
         // closed -- some numbers gone at the carrier, the portal untouched --
-        // which is the worst of both and impossible to resume from. The
-        // connection is left alone when any number is still on it, because
-        // Telnyx would refuse to remove it anyway.
+        // which is the worst of both and impossible to resume from.
         failed.push({ e164: n.e164, error: String(err.message ?? err).slice(0, 200) });
+      }
+    }
+
+    // Whatever the carrier still shows on a connection, taken off it. Asked
+    // again rather than assumed from the failures above: a release can report
+    // success and leave the number attached, and it is the carrier's answer
+    // that decides whether the delete will be refused.
+    const detached = [];
+    const stuck = [];
+    for (const id of connectionIds) {
+      const remaining = await provider.numbersOnConnection(id).catch(() => []);
+      for (const n of remaining) {
+        try {
+          await provider.detach({ e164: n.e164, id: n.id });
+          detached.push(n.e164);
+        } catch (err) {
+          stuck.push({ e164: n.e164, error: String(err.message ?? err).slice(0, 200) });
+        }
       }
     }
 
     let connectionDeleted = false;
     let connectionError = null;
-    if (connectionId && !failed.length) {
-      try {
-        await provider.deleteConnection(connectionId);
-        connectionDeleted = true;
-      } catch (err) {
-        connectionError = String(err.message ?? err).slice(0, 200);
+    const connectionsRemoved = [];
+    const connectionsKept = [];
+    for (const id of connectionIds) {
+      // Null means the carrier could not be asked, which is not the same as
+      // empty -- try the delete and let it refuse rather than declining to
+      // attempt it on a guess.
+      const left = await provider.numbersOnConnection(id).catch(() => null);
+      if (left?.length) {
+        connectionsKept.push({
+          connection_id: id,
+          error: `${left.length} number(s) are still attached at the carrier: ${left
+            .map((n) => n.e164)
+            .join(', ')}`,
+        });
+        continue;
       }
-    } else if (connectionId) {
-      connectionError = 'left in place because some numbers could not be released';
+      try {
+        const gone = await provider.deleteConnection(id);
+        // Already absent counts. Somebody removing it in the console first is
+        // the outcome this wanted, not a failure to report.
+        if (gone?.deleted || gone?.absent) connectionsRemoved.push(id);
+        else connectionsKept.push({ connection_id: id, error: 'the carrier did not confirm the deletion' });
+      } catch (err) {
+        connectionsKept.push({ connection_id: id, error: String(err.message ?? err).slice(0, 200) });
+      }
+    }
+    if (connectionId) {
+      connectionDeleted = connectionsRemoved.includes(connectionId);
+      connectionError = connectionDeleted
+        ? null
+        : (connectionsKept.find((c) => c.connection_id === connectionId)?.error ?? null);
     }
 
     db.transaction(() => {
@@ -659,8 +747,13 @@ router.delete(
         trunks_removed: trunks.map((t) => t.name),
         numbers_released: released,
         numbers_kept: failed,
+        numbers_detached: detached,
+        numbers_stuck: stuck,
         connection_id: connectionId || null,
         connection_deleted: connectionDeleted,
+        connections_removed: connectionsRemoved,
+        connections_kept: connectionsKept,
+        connections_held_elsewhere: heldElsewhere,
         provider: provider.name,
       },
     });
@@ -670,14 +763,23 @@ router.delete(
       numbers_released: released,
       // Anything it refused, with the reason. These are still in inventory.
       numbers_kept: failed,
+      // Kept by the carrier but taken off the connection, so the connection
+      // could still go. Owned, still billed, routing nowhere -- someone has to
+      // decide what happens to these.
+      numbers_detached: detached,
+      // Would not even come off the connection. Each one is a connection that
+      // could not be deleted.
+      numbers_stuck: stuck,
       connection_deleted: connectionDeleted,
       connection_error: connectionError,
-      // The connection at the carrier is left alone on purpose: deleting one
-      // cannot be undone, numbers may still be attached to it, and that is a
-      // decision with a bill attached. Say it rather than do it.
-      carrier: trunks
-        .filter((t) => t.provider_connection_id)
-        .map((t) => ({ provider: t.provider, connection_id: t.provider_connection_id })),
+      // Every connection this account owned, and what became of each. The
+      // account row's id is usually the only one; a second appears when the
+      // trunk's connection was never adopted onto the account.
+      connections_removed: connectionsRemoved,
+      connections_kept: connectionsKept,
+      // Recorded against a different account, so deliberately not touched --
+      // deleting one would take out somebody else's inbound calls.
+      connections_held_elsewhere: heldElsewhere,
     });
   }),
 );

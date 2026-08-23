@@ -265,11 +265,21 @@ describe('provisioning a trunk at the carrier', () => {
     // trunks.owner_id is polymorphic, so no foreign key does this. Left
     // behind, the row still renders with context=tenant-<id> for a context
     // that no longer exists -- an inbound call arriving nowhere.
+    // Its own connection id. The stub answers 'made-1' by default and earlier
+    // tests here have already taken that one, so an account created with it
+    // would be refused adoption as held by somebody else -- which is a real
+    // case, and a different one from this.
+    fs.writeFileSync(stub, JSON.stringify({ mode: 'create', id: 'conn-ephemeral' }));
     const made = await api('/tenants', {
       method: 'POST',
       body: { name: 'Ephemeral Co', reseller_id: 9 },
     });
     const tenantId = made.body.data.id;
+
+    const preview = await api(`/tenants/${tenantId}/deletion`);
+    const connectionId = preview.body.data.connection_id;
+    assert.ok(connectionId, 'the account should have taken its trunk connection as its own');
+
     // The name, typed. Closing an account destroys its call records and
     // invoices as well as its phone system, so the route will not act on a
     // bare DELETE.
@@ -285,9 +295,17 @@ describe('provisioning a trunk at the carrier', () => {
       0,
       'the deleted customer left its trunk behind',
     );
-    // The connection at the carrier is reported, never deleted: that cannot
-    // be undone and numbers may still be attached to it.
-    assert.ok(Array.isArray(gone.body.carrier));
+
+    // The connection goes with it. Leaving it was the old behaviour and it was
+    // wrong in the way that does not announce itself: a credential connection
+    // still registered and still able to accept a call, for an account whose
+    // dialplan context no longer exists.
+    assert.deepEqual(
+      gone.body.connections_removed,
+      [connectionId],
+      "the account's carrier connection was left standing",
+    );
+    assert.deepEqual(gone.body.connections_kept, [], 'a connection was left behind unexpectedly');
   });
 
   test('an account made before this can be given one, and only once', async () => {
