@@ -5,12 +5,37 @@ import { useAuth, ROLE_LABEL } from '../lib/auth';
 import { useTenant, useTenantParam } from '../lib/tenant';
 import { del, patch, post, put, useAction } from '../lib/hooks';
 import {
-  Badge, Button, Card, CardHeader, ErrorNote, Field, Input, LoadingBlock, Modal, PageHeader, Select,
-  StatusDot, useToast,
+  Badge, Button, Card, CardHeader, cx, ErrorNote, Field, Input, LoadingBlock, Modal, PageHeader,
+  Select, StatusDot, useToast,
 } from '../components/ui';
 import { currentZone, duration } from '../lib/format';
 import { zoneLabel, zonesFor } from '../lib/timezones';
 
+/**
+ * Settings, in tabs.
+ *
+ * One column of cards had grown to nine, and the page had stopped being a
+ * place you go to change something -- it was a place you scroll through
+ * looking for it. Worse, the order was arbitrary: your own password sat above
+ * the company's opening hours, which sat above the switch's Asterisk version,
+ * and nothing said which of those was yours to change.
+ *
+ * The tabs are drawn along the line of *whose setting is this*, because that
+ * is the question somebody actually has:
+ *
+ *   You        your profile, your timezone, your password. Everybody has
+ *              these and nobody else's are here.
+ *   Account    the company record and the people we deal with.
+ *   Calls      how calls behave for the whole account -- opening hours, and
+ *              the cap on how many times one may be handed on.
+ *   Branding   what a reseller's customers see. Only a reseller has one.
+ *   System     mail delivery, the switch, the generated config, the API.
+ *              Read-mostly, and none of it is a customer's business.
+ *
+ * Which tabs exist depends on the role, so nobody is shown a tab that would be
+ * empty -- an empty tab is worse than a missing one, because it reads as
+ * something being broken.
+ */
 export function Settings() {
   const { user, isCustomer, isReseller, isSuper, canEdit } = useAuth();
   const { current, switchable } = useTenant();
@@ -19,6 +44,7 @@ export function Settings() {
   const [configKind, setConfigKind] = useState<'pjsip' | 'dialplan'>('dialplan');
 
   const tenantId = isCustomer ? user?.tenant_id : current?.id;
+  const isPlainUser = user?.role === 'customer_user';
 
   const { data: tenant } = useQuery({
     queryKey: ['tenant', tenantId],
@@ -26,98 +52,162 @@ export function Settings() {
     enabled: !!tenantId,
   });
 
+  const tabs = [
+    { id: 'you', label: 'You', show: true },
+    { id: 'account', label: 'Account', show: !!tenant },
+    { id: 'calls', label: 'Calls', show: !!tenant && !isPlainUser },
+    { id: 'branding', label: 'Branding', show: isReseller },
+    { id: 'system', label: 'System', show: !isPlainUser },
+  ].filter((t) => t.show);
+
+  const [tab, setTab] = useState('you');
+  // The account tabs disappear when a reseller steps out of a customer. Left
+  // on one of them the page would render nothing at all, which reads as a
+  // broken screen rather than as a tab that no longer applies.
+  const active = tabs.some((t) => t.id === tab) ? tab : 'you';
+
   const { data: config, isLoading: configLoading } = useQuery({
     queryKey: ['config', configKind, params],
     queryFn: () => api<string>(`/system/config/${configKind}${qs(params)}`, { raw: true }),
-    enabled: !!tenantId && user?.role !== 'customer_user',
+    enabled: !!tenantId && !isPlainUser && active === 'system',
   });
 
   return (
     <>
-      <PageHeader title="Settings" subtitle="Your profile, account details and generated Asterisk configuration" />
+      <PageHeader
+        title="Settings"
+        subtitle={
+          switchable && current
+            ? `Your profile, and how ${current.name} is set up`
+            : 'Your profile, your account, and how the switch is configured'
+        }
+      />
+
+      <div className="mb-4 flex flex-wrap gap-1 rounded-lg border border-slate-200 bg-white p-1 dark:border-neutral-800 dark:bg-neutral-900">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setTab(t.id)}
+            className={cx(
+              'rounded-md px-3 py-1.5 text-sm font-medium transition',
+              active === t.id
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-400 dark:hover:bg-neutral-800',
+            )}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <ProfileCard />
-        <TimeZoneCard />
-        <PasswordCard />
-        {canEdit && <MailCard />}
-
-        {tenant && (
-          <Card className="lg:col-span-2">
-            <CardHeader
-              title="Account details"
-              subtitle={
-                isCustomer
-                  ? 'Contact information we use for billing and support'
-                  : `Company record for ${tenant.name}`
-              }
-            />
-            <AccountForm tenant={tenant} canEdit={canEdit} />
-          </Card>
+        {active === 'you' && (
+          <>
+            <ProfileCard />
+            <TimeZoneCard />
+            <PasswordCard />
+          </>
         )}
 
-        {tenant && user?.role !== 'customer_user' && (
-          <Card className="lg:col-span-2">
-            <CardHeader
-              title="Opening hours and night mode"
-              subtitle="When the office is open, where calls go when it is not, and the switch to close early"
-            />
-            <HoursCard tenant={tenant} canEdit={canEdit} />
-          </Card>
+        {active === 'account' && tenant && (
+          <>
+            <Card className="lg:col-span-2">
+              <CardHeader
+                title="Account details"
+                subtitle={
+                  isCustomer
+                    ? 'Contact information we use for billing and support'
+                    : `Company record for ${tenant.name}`
+                }
+              />
+              <AccountForm tenant={tenant} canEdit={canEdit} />
+            </Card>
+            <ContactsCard tenant={tenant} canEdit={canEdit} />
+          </>
         )}
 
-        {tenant && <ContactsCard tenant={tenant} canEdit={canEdit} />}
+        {active === 'calls' && tenant && (
+          <>
+            <Card className="lg:col-span-2">
+              <CardHeader
+                title="Opening hours and night mode"
+                subtitle="When the office is open, where calls go when it is not, and the switch to close early"
+              />
+              <HoursCard tenant={tenant} canEdit={canEdit} />
+            </Card>
+            <Card className="lg:col-span-2">
+              <CardHeader
+                title="Loop protection"
+                subtitle="A cap on how many times one call may be handed between menus, groups and queues"
+              />
+              <LoopProtectionCard tenant={tenant} canEdit={canEdit} />
+            </Card>
+          </>
+        )}
 
-        {isReseller && <BrandingCard />}
+        {active === 'branding' && <BrandingCard />}
 
-        {tenantId && user?.role !== 'customer_user' && (
-          <Card className="lg:col-span-2">
-            <CardHeader
-              title="Generated Asterisk configuration"
-              subtitle="What your settings produce on the switch -- read-only"
-              action={
-                <div className="flex gap-2">
-                  <Select value={configKind} onChange={(e) => setConfigKind(e.target.value as any)} className="py-1.5 text-xs">
-                    <option value="dialplan">extensions.conf</option>
-                    <option value="pjsip">pjsip.conf</option>
-                  </Select>
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(config ?? '');
-                      toast('Configuration copied to clipboard', 'info');
-                    }}
-                  >
-                    Copy
-                  </Button>
-                </div>
-              }
-            />
-            {configLoading ? (
-              <LoadingBlock />
-            ) : (
-              <pre className="max-h-96 overflow-auto bg-slate-50 p-4 font-mono text-[11px] leading-relaxed text-slate-700 dark:bg-neutral-950 dark:text-neutral-300">
-                {config}
-              </pre>
+        {active === 'system' && (
+          <>
+            {canEdit && <MailCard />}
+            {isSuper && <SwitchCard />}
+
+            {tenantId && (
+              <Card className="lg:col-span-2">
+                <CardHeader
+                  title="Generated Asterisk configuration"
+                  subtitle="What your settings produce on the switch -- read-only"
+                  action={
+                    <div className="flex gap-2">
+                      <Select
+                        value={configKind}
+                        onChange={(e) => setConfigKind(e.target.value as any)}
+                        className="py-1.5 text-xs"
+                      >
+                        <option value="dialplan">extensions.conf</option>
+                        <option value="pjsip">pjsip.conf</option>
+                      </Select>
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(config ?? '');
+                          toast('Configuration copied to clipboard', 'info');
+                        }}
+                      >
+                        Copy
+                      </Button>
+                    </div>
+                  }
+                />
+                {configLoading ? (
+                  <LoadingBlock />
+                ) : (
+                  <pre className="max-h-96 overflow-auto bg-slate-50 p-4 font-mono text-[11px] leading-relaxed text-slate-700 dark:bg-neutral-950 dark:text-neutral-300">
+                    {config}
+                  </pre>
+                )}
+              </Card>
             )}
-          </Card>
-        )}
 
-        {isSuper && <SwitchCard />}
-
-        <Card className="lg:col-span-2">
-          <CardHeader title="API access" subtitle="The portal talks to the same REST API you can automate against" />
-          <div className="space-y-3 p-5 text-sm text-slate-600 dark:text-neutral-400">
-            <p>
-              Every screen here is a client of <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs dark:bg-neutral-800">/api</code>,
-              authenticated with a bearer token and scoped by your role ({ROLE_LABEL[user!.role]}).
-            </p>
-            <pre className="overflow-x-auto rounded-lg bg-slate-900 p-4 font-mono text-[11px] text-slate-100">
+            <Card className="lg:col-span-2">
+              <CardHeader
+                title="API access"
+                subtitle="The portal talks to the same REST API you can automate against"
+              />
+              <div className="space-y-3 p-5 text-sm text-slate-600 dark:text-neutral-400">
+                <p>
+                  Every screen here is a client of{' '}
+                  <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs dark:bg-neutral-800">/api</code>,
+                  authenticated with a bearer token and scoped by your role ({ROLE_LABEL[user!.role]}).
+                </p>
+                <pre className="overflow-x-auto rounded-lg bg-slate-900 p-4 font-mono text-[11px] text-slate-100">
 {`curl ${location.origin}/api/dashboard \\
   -H "Authorization: Bearer ${(getToken() ?? '').slice(0, 24)}..."`}
-            </pre>
-          </div>
-        </Card>
+                </pre>
+              </div>
+            </Card>
+          </>
+        )}
       </div>
     </>
   );
@@ -436,9 +526,6 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
     voicemail_retention_days: tenant.voicemail_retention_days ?? 90,
     operator_type: tenant.operator_type ?? '',
     operator_id: tenant.operator_id ?? null,
-    max_hops: tenant.max_hops ?? 15,
-    hop_limit_type: tenant.hop_limit_type ?? '',
-    hop_limit_id: tenant.hop_limit_id ?? null,
   });
 
   const save = useAction({
@@ -524,7 +611,6 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
         <OperatorField form={form} setForm={setForm} tenant={tenant} canEdit={canEdit} />
       </div>
 
-      <LoopProtection form={form} setForm={setForm} tenant={tenant} canEdit={canEdit} />
 
       <dl className="grid gap-3 border-t border-slate-200 pt-4 text-sm sm:grid-cols-3 dark:border-neutral-800">
         {[
@@ -639,6 +725,39 @@ function BrandingCard() {
  * setting here somebody has to read a sentence about before the number means
  * anything.
  */
+/**
+ * Its own card on the Calls tab, with its own save.
+ *
+ * It used to ride along inside the account form, which put a routing decision
+ * under a heading about billing addresses -- and meant changing the cap
+ * re-sent every contact field with it.
+ */
+function LoopProtectionCard({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
+  const [form, setForm] = useState({
+    max_hops: tenant.max_hops ?? 15,
+    hop_limit_type: tenant.hop_limit_type ?? '',
+    hop_limit_id: tenant.hop_limit_id ?? null,
+  });
+
+  const save = useAction({
+    request: () => patch(`/tenants/${tenant.id}`, form),
+    invalidate: [['tenant', tenant.id]],
+    success: 'Loop protection saved',
+  });
+
+  return (
+    <div className="space-y-4 p-5">
+      <ErrorNote error={save.error} />
+      <LoopProtection form={form} setForm={setForm} tenant={tenant} canEdit={canEdit} />
+      {canEdit && (
+        <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
+          {save.isPending ? 'Saving...' : 'Save loop protection'}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function LoopProtection({
   form, setForm, tenant, canEdit,
 }: { form: any; setForm: any; tenant: any; canEdit: boolean }) {
@@ -663,9 +782,8 @@ function LoopProtection({
   const off = Number(form.max_hops) === 0;
 
   return (
-    <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-neutral-800">
+    <div className="space-y-3">
       <div>
-        <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">Loop protection</p>
         <p className="mt-0.5 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
           A menu that sends a caller to a group whose no-answer goes back to that menu rings forever. Each
           step is correct on its own, so nothing refuses to save it, and the switch has no limit of its own —
