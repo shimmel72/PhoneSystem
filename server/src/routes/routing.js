@@ -4,7 +4,7 @@ import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
-import { assertNumberFree, releaseNumbers } from '../lib/numbering.js';
+import { assertNumberFree, assertParkRangeFree, releaseNumbers } from '../lib/numbering.js';
 import { checkDestination, destinationEnum, describeDestination } from '../lib/destinations.js';
 import { intentSlug, retireAssistant, syncAssistant } from '../services/ai-receptionist.js';
 import { assertTenantServed } from '../lib/service.js';
@@ -118,6 +118,72 @@ const RESOURCES = {
       fallback_dest: destinationShape.nullable().optional(),
       unresolved_dest: destinationShape.nullable().optional(),
       status: z.enum(['active', 'disabled']).optional(),
+    }),
+  },
+
+  /**
+   * Answering somebody else's ringing phone.
+   *
+   * No number, which is why `orderBy` exists: a pickup group is not somewhere
+   * you dial, it is who may answer whom. Members get each other's calls via
+   * *8, and any line can be picked up directly with **<extension>.
+   */
+  'pickup-groups': {
+    table: 'pickup_groups',
+    label: 'Pickup group',
+    jsonFields: ['members'],
+    orderBy: 'name',
+    numberless: true,
+    schema: z.object({
+      name: z.string().min(1, 'Name is required').max(60),
+      members: z.array(z.string()).optional(),
+    }),
+  },
+
+  /**
+   * Somewhere to put a call down and collect it elsewhere.
+   *
+   * The slot range is derived rather than asked for twice: start and count,
+   * so it cannot be saved with an end before its beginning.
+   */
+  'park-groups': {
+    table: 'park_groups',
+    label: 'Park group',
+    jsonFields: [],
+    orderBy: 'name',
+    numberless: true,
+    schema: z.object({
+      name: z.string().min(1, 'Name is required').max(60),
+      park_ext: z.string().regex(/^\d{2,6}$/, 'Use 2-6 digits'),
+      start_slot: z.coerce.number().min(10).max(999999),
+      slots: z.coerce.number().min(1).max(100).optional(),
+      // Under 30s and a call comes back before anybody has walked to the
+      // phone; over an hour and a forgotten caller is holding a channel all
+      // afternoon.
+      timeout: z.coerce.number().min(30).max(3600).optional(),
+      return_type: z.enum(['origin', 'extension', 'ring_group', 'queue', 'ivr', 'voicemail', 'hangup']).optional(),
+      return_id: optionalId(),
+      music_class: z.string().max(60).optional(),
+    }),
+  },
+
+  /**
+   * One-way announcement to a set of desk phones.
+   *
+   * Distinct from the paging *adapter* under Resources, which is one overhead
+   * speaker on an ATA. Both auto-answer the same way.
+   */
+  'paging-groups': {
+    table: 'paging_groups',
+    label: 'Paging group',
+    jsonFields: ['members'],
+    schema: z.object({
+      name: z.string().min(1, 'Name is required').max(60),
+      number: z.string().regex(/^\d{2,6}$/, 'Use 2-6 digits'),
+      members: z.array(z.string()).optional(),
+      duplex: z.coerce.boolean().optional(),
+      skip_busy: z.coerce.boolean().optional(),
+      announce: z.coerce.boolean().optional(),
     }),
   },
 };
@@ -259,6 +325,13 @@ function assertDestinations(tenantId, body) {
     if (why) problems.push(`Where an unanswered call goes: ${why}`);
   }
 
+  // A park group's timed-out call. `origin` needs no target -- it goes back
+  // to whoever parked it, which is a channel and not a row.
+  if (body.return_type && !['origin', 'hangup'].includes(body.return_type)) {
+    const why = checkDestination(tenantId, { type: body.return_type, id: body.return_id });
+    if (why) problems.push(`Where a call left parked too long goes: ${why}`);
+  }
+
   for (const [field, what] of [
     ['timeout_dest', 'no entry'],
     ['invalid_dest', 'invalid entry'],
@@ -284,7 +357,7 @@ router.get(
     const def = resource(req);
     const tenant = req.scope.resolveTenant(req);
     const rows = db
-      .prepare(`SELECT * FROM ${def.table} WHERE tenant_id = ? ORDER BY number`)
+      .prepare(`SELECT * FROM ${def.table} WHERE tenant_id = ? ORDER BY ${def.orderBy ?? 'number'}`)
       .all(tenant.id);
     res.json({ data: rows.map(hydrate(def)) });
   }),
@@ -301,6 +374,8 @@ router.post(
     const body = parse(def.schema, req.body);
 
     assertNumberFree(tenant.id, body.number);
+    // A lot takes a block, not a number -- see assertParkRangeFree.
+    if (def.table === 'park_groups') assertParkRangeFree(tenant.id, body);
     assertDestinations(tenant.id, body);
 
     const values = { ...body };
@@ -345,6 +420,15 @@ router.patch(
     const body = parse(def.schema.partial(), req.body);
     if (body.number && body.number !== row.number) {
       assertNumberFree(row.tenant_id, body.number, { ignore: { table: def.table, id: row.id } });
+    }
+    if (def.table === 'park_groups') {
+      // Merged with the row, because a patch that moves only the start slot
+      // still has to be checked against the park extension it is keeping.
+      assertParkRangeFree(
+        row.tenant_id,
+        { ...row, ...body },
+        { ignore: { table: def.table, id: row.id } },
+      );
     }
     assertDestinations(row.tenant_id, body);
 
@@ -425,7 +509,11 @@ router.delete(
     // may have advertised for years; what went is the thing that answered it,
     // so it goes back to Phone numbers as unassigned, which is where somebody
     // would look for it.
-    const freed = releaseNumbers(singular(def.table), row.id);
+    // Only the types a DID can point at. A pickup or park group is not a
+    // destination, and asking to release numbers pointing at one would bind
+    // an undefined type into the statement.
+    const type = singular(def.table);
+    const freed = type ? releaseNumbers(type, row.id) : 0;
 
     if (def.beforeDelete) await def.beforeDelete(row);
     db.prepare(`DELETE FROM ${def.table} WHERE id = ?`).run(row.id);

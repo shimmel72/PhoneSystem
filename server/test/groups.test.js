@@ -1,0 +1,297 @@
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+
+/**
+ * Pickup, park and paging groups.
+ *
+ * Three things an office asks for by name, and each fails differently when it
+ * is wrong:
+ *
+ *   pickup  -- *8 does nothing, and there is no way to tell from the handset
+ *              whether the group is missing, the member list is wrong, or the
+ *              endpoint is only half in the group.
+ *   park    -- a call is transferred into a slot and nobody can get it back,
+ *              or worse, an extension shadows the slot and somebody's desk
+ *              phone answers instead.
+ *   paging  -- the phones ring instead of answering, which looks like a
+ *              handset problem and is usually the header.
+ *
+ * So the assertions here are about the generated configuration rather than the
+ * rows: what Asterisk is actually told is the only thing that decides any of
+ * the above.
+ */
+
+const ROOT = path.join(import.meta.dirname, '..');
+let dir;
+let proc;
+let BASE;
+let token;
+
+const api = async (p, { method = 'GET', body } = {}) => {
+  const res = await fetch(`${BASE}${p}`, {
+    method,
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  return { status: res.status, body: await res.json().catch(() => ({})) };
+};
+
+const text = async (p) => {
+  const res = await fetch(`${BASE}${p}`, { headers: { authorization: `Bearer ${token}` } });
+  return { status: res.status, body: await res.text() };
+};
+
+describe('pickup, park and paging groups', () => {
+  before(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'groups-'));
+    const dbPath = path.join(dir, 'test.db');
+
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         const bcrypt = (await import('bcryptjs')).default;
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+         db.prepare(\`INSERT INTO users (email,name,password_hash,role)
+                     VALUES ('s@x.com','S',?,'super_admin')\`)
+           .run(bcrypt.hashSync('test-password-1234', 4));
+         db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain)
+                     VALUES (1,1,'Acme','acme','acme.example.com')\`).run();
+
+         for (const [id, number, name] of [[11,'1001','Reception'],[12,'1002','Sales'],[13,'1003','Warehouse']]) {
+           db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (?,1,?,?)")
+             .run(id, number, name);
+           db.prepare(\`INSERT INTO devices (tenant_id,extension_id,sip_username,sip_password,label,kind,
+                                            codecs,transport,max_contacts,status)
+                       VALUES (1,?,?,'x','desk','sip','ulaw','transport-udp',1,'active')\`)
+             .run(id, 'acme-' + number);
+         }`,
+      ],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
+    );
+
+    const port = await new Promise((resolve) => {
+      const s = net.createServer();
+      s.listen(0, () => {
+        const { port: p } = s.address();
+        s.close(() => resolve(p));
+      });
+    });
+    BASE = `http://127.0.0.1:${port}/api`;
+    proc = spawn(process.execPath, ['src/index.js'], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath,
+        PORT: String(port),
+        JWT_SECRET: 'a'.repeat(48),
+        DEMO_MODE: 'false',
+        SKIP_WEB_BUILD: '1',
+      },
+      stdio: 'ignore',
+    });
+
+    for (let i = 0; i < 60; i++) {
+      try {
+        await fetch(`${BASE}/health`);
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+    token = (
+      await api('/auth/login', { method: 'POST', body: { email: 's@x.com', password: 'test-password-1234' } })
+    ).body.token;
+  });
+
+  after(() => {
+    proc?.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // ------------------------------------------------------------- pickup ---
+
+  test('a pickup group puts its members in both halves of the group', async () => {
+    const made = await api('/routing/pickup-groups?tenantId=1', {
+      method: 'POST',
+      body: { name: 'Front office', members: ['1001', '1002'] },
+    });
+    assert.equal(made.status, 201);
+
+    const conf = await text('/system/config/pjsip?tenantId=1');
+    assert.equal(conf.status, 200);
+
+    // Both halves, on both members. Call group is who may answer this phone,
+    // pickup group is what it may answer -- setting one without the other
+    // gives a group that reads as configured and does nothing.
+    const group = `t1-pickup-${made.body.data.id}`;
+    for (const number of ['1001', '1002']) {
+      const block = conf.body.split(`[acme-${number}]`)[1] ?? '';
+      assert.match(block, new RegExp(`named_call_group=${group}`), `${number} is missing its call group`);
+      assert.match(block, new RegExp(`named_pickup_group=${group}`), `${number} is missing its pickup group`);
+    }
+
+    // And not on the one that is not a member.
+    const outsider = conf.body.split('[acme-1003]')[1] ?? '';
+    assert.doesNotMatch(outsider, /named_pickup_group/, 'a non-member was put in the pickup group');
+  });
+
+  test('the group name carries the tenant', async () => {
+    // Named groups are a switch-wide namespace in PJSIP. Two accounts that
+    // both called a group "sales" would be answering each other's ringing
+    // phones -- a stranger hears a live call and nothing records that it
+    // happened.
+    const conf = await text('/system/config/pjsip?tenantId=1');
+    assert.match(conf.body, /named_pickup_group=t1-pickup-\d+/);
+  });
+
+  test('*8 and directed pickup are both in the dialplan', async () => {
+    const plan = await text('/system/config/dialplan?tenantId=1');
+    assert.match(plan.body, /exten => \*8,1/, 'group pickup was not rendered');
+    assert.match(plan.body, /same => n,Pickup\(\)/);
+
+    // Directed pickup keys on the endpoint, not the extension: Pickup()
+    // matches the *dialled* number, so a call arriving on a DID that lands on
+    // a line is invisible to it -- and that is how most calls arrive.
+    assert.match(plan.body, /exten => \*\*1001,1/, 'directed pickup was not rendered');
+    assert.match(plan.body, /PickupChan\(PJSIP\/acme-1001,p\)/, 'directed pickup must match on channel prefix');
+  });
+
+  // --------------------------------------------------------------- park ---
+
+  test('a park group takes its whole block out of the numbering space', async () => {
+    const made = await api('/routing/park-groups?tenantId=1', {
+      method: 'POST',
+      body: { name: 'Main lot', park_ext: '70', start_slot: 71, slots: 5, timeout: 90 },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+
+    // A slot is not a number anybody else may have. An extension created on
+    // one saves cleanly against every other check and then shadows it: a call
+    // parked in 73 is collected by whoever dials 73, which is now a desk.
+    const clash = await api('/extensions?tenantId=1', {
+      method: 'POST',
+      body: { number: '73', display_name: 'Someone' },
+    });
+    assert.equal(clash.status, 409);
+    assert.match(clash.body.error ?? '', /parking slot/i);
+
+    // And the park extension itself.
+    const onPark = await api('/extensions?tenantId=1', {
+      method: 'POST',
+      body: { number: '70', display_name: 'Someone else' },
+    });
+    assert.equal(onPark.status, 409);
+  });
+
+  test('a lot cannot park inside its own slots', async () => {
+    // The park extension and a slot being the same number leaves the lot one
+    // slot short, silently, and which of the two answers is undefined.
+    const bad = await api('/routing/park-groups?tenantId=1', {
+      method: 'POST',
+      body: { name: 'Overlapping', park_ext: '82', start_slot: 80, slots: 5 },
+    });
+    assert.equal(bad.status, 409);
+    assert.match(bad.body.error ?? '', /inside this lot/i);
+  });
+
+  test('the lot is written to res_parking with the tenant in its name', async () => {
+    const conf = await text('/system/config/parking');
+    assert.equal(conf.status, 200);
+    assert.match(conf.body, /\[t1-park-\d+\]/);
+    assert.match(conf.body, /type=parking_lot/);
+    assert.match(conf.body, /parkext=70/);
+    assert.match(conf.body, /parkpos=71-75/);
+    assert.match(conf.body, /parkingtime=90/);
+    // Back to whoever parked it, which is the default and what an office
+    // expects.
+    assert.match(conf.body, /comebacktoorigin=yes/);
+  });
+
+  test('parking and collecting are both dialable', async () => {
+    const plan = await text('/system/config/dialplan?tenantId=1');
+    assert.match(plan.body, /exten => 70,1,NoOp\(Park a call/);
+    assert.match(plan.body, /Set\(PARKINGLOT=t1-park-\d+\)/, 'the lot has to be named on the channel');
+    assert.match(plan.body, /same => n,Park\(\)/);
+    // Without this, a call is parked and dialling the slot reaches nothing --
+    // res_parking adds the slots to its own context, not the tenant's.
+    assert.match(plan.body, /ParkedCall\(t1-park-\d+,\$\{EXTEN\}\)/);
+  });
+
+  // ------------------------------------------------------------- paging ---
+
+  test('a paging group auto-answers and stays one-way by default', async () => {
+    const made = await api('/routing/paging-groups?tenantId=1', {
+      method: 'POST',
+      body: { name: 'All phones', number: '600', members: ['1001', '1002'] },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+
+    const plan = await text('/system/config/dialplan?tenantId=1');
+    assert.match(plan.body, /exten => 600,1,NoOp\(Paging All phones\)/);
+
+    // Both headers. Handsets disagree about which one they read, and a page
+    // that works on the phones somebody tested is not a working page.
+    assert.match(plan.body, /SIPAddHeader\(Alert-Info: Ring Answer\)/);
+    assert.match(plan.body, /SIPAddHeader\(Call-Info: .*answer-after=0\)/);
+
+    // Skip-busy on, duplex off: the paged phones are muted, so an open
+    // microphone in somebody's office is not broadcast to the building.
+    const line = plan.body.split('\n').find((l) => l.includes('Page(')) ?? '';
+    assert.match(line, /Page\(PJSIP\/acme-1001&PJSIP\/acme-1002,s\)/, `unexpected Page options: ${line}`);
+  });
+
+  test('a paging group takes a number nothing else can have', async () => {
+    const clash = await api('/extensions?tenantId=1', {
+      method: 'POST',
+      body: { number: '600', display_name: 'Clash' },
+    });
+    assert.equal(clash.status, 409);
+    assert.match(clash.body.error ?? '', /paging group/i);
+  });
+
+  test('an empty paging group says so rather than answering silently', async () => {
+    const made = await api('/routing/paging-groups?tenantId=1', {
+      method: 'POST',
+      body: { name: 'Nobody', number: '601', members: [] },
+    });
+    assert.equal(made.status, 201);
+
+    const plan = await text('/system/config/dialplan?tenantId=1');
+    const block = plan.body.split('exten => 601,1')[1]?.split('exten =>')[0] ?? '';
+    assert.match(block, /has no members/);
+    assert.doesNotMatch(block, /Page\(/, 'an empty group must not render a Page with no targets');
+  });
+
+  // --------------------------------------------------------- validation ---
+
+  test('a member who is not an extension is refused', async () => {
+    const bad = await api('/routing/pickup-groups?tenantId=1', {
+      method: 'POST',
+      body: { name: 'Typo', members: ['1001', '9999'] },
+    });
+    assert.equal(bad.status, 422);
+    assert.match(bad.body.error ?? '', /9999 is not an extension/);
+  });
+
+  test('deleting a numberless group does not try to release numbers', async () => {
+    // releaseNumbers is keyed by destination type, and a pickup group is not
+    // one -- asking would bind an undefined into the statement and fail the
+    // delete with a database error.
+    const made = await api('/routing/pickup-groups?tenantId=1', {
+      method: 'POST',
+      body: { name: 'Temporary', members: ['1003'] },
+    });
+    const gone = await api(`/routing/pickup-groups/${made.body.data.id}`, { method: 'DELETE' });
+    assert.equal(gone.status, 200);
+    assert.equal(gone.body.numbers_released, 0);
+  });
+});

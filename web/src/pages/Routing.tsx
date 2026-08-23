@@ -9,7 +9,17 @@ import {
   PageHeader, Select, cx,
 } from '../components/ui';
 
-type Tab = 'ring-groups' | 'queues' | 'ivrs' | 'ai-receptionists';
+type Tab =
+  | 'ring-groups'
+  | 'pickup-groups'
+  | 'park-groups'
+  | 'paging-groups'
+  | 'queues'
+  | 'ivrs'
+  | 'ai-receptionists';
+
+/** Tabs whose resource has no dial number of its own. */
+const NUMBERLESS: Tab[] = ['pickup-groups', 'park-groups'];
 
 // `one` is spelled out rather than derived by trimming the plural and
 // lowercasing it, which produced "New ivr menu" and "New ai receptionist" --
@@ -17,6 +27,24 @@ type Tab = 'ring-groups' | 'queues' | 'ivrs' | 'ai-receptionists';
 // create is a poor place to discover that.
 const TABS: { id: Tab; label: string; one: string; blurb: string }[] = [
   { id: 'ring-groups', label: 'Ring groups', one: 'ring group', blurb: 'Ring several phones at once for a department' },
+  {
+    id: 'pickup-groups',
+    label: 'Pickup groups',
+    one: 'pickup group',
+    blurb: 'Answer a colleague’s ringing phone with *8 — or **their extension for one in particular',
+  },
+  {
+    id: 'park-groups',
+    label: 'Park groups',
+    one: 'park group',
+    blurb: 'Put a call down on one phone and collect it from another',
+  },
+  {
+    id: 'paging-groups',
+    label: 'Paging groups',
+    one: 'paging group',
+    blurb: 'Announce to a set of desk phones, which answer themselves',
+  },
   { id: 'queues', label: 'Call queues', one: 'call queue', blurb: 'Hold callers in line and distribute to agents' },
   { id: 'ivrs', label: 'IVR menus', one: 'IVR menu', blurb: '"Press 1 for sales" auto-attendant menus' },
   {
@@ -65,6 +93,69 @@ export function Routing() {
         render: (r: any) => <span className="text-xs">{r.members.join(', ') || 'none'}</span>,
       },
       { key: 'ring', header: 'Rings for', align: 'right' as const, render: (r: any) => `${r.ring_time}s` },
+    ],
+    'pickup-groups': [
+      { key: 'name', header: 'Group', render: (r: any) => r.name },
+      {
+        key: 'members',
+        header: 'Members',
+        render: (r: any) => <span className="text-xs">{r.members.join(', ') || 'none'}</span>,
+      },
+      {
+        key: 'how',
+        header: 'Answered with',
+        // Said on the row because it is the thing people forget. A group
+        // exists and nobody knows the code, so it never gets used.
+        render: () => <code className="text-xs">*8</code>,
+      },
+    ],
+    'park-groups': [
+      { key: 'name', header: 'Lot', render: (r: any) => r.name },
+      {
+        key: 'park',
+        header: 'Park on',
+        render: (r: any) => <span className="tnum font-medium">{r.park_ext}</span>,
+      },
+      {
+        key: 'slots',
+        header: 'Collected from',
+        render: (r: any) => (
+          <span className="tnum text-xs">
+            {r.start_slot}–{r.start_slot + r.slots - 1}
+          </span>
+        ),
+      },
+      {
+        key: 'timeout',
+        header: 'Comes back after',
+        align: 'right' as const,
+        render: (r: any) => `${r.timeout}s`,
+      },
+      {
+        key: 'back',
+        header: 'Back to',
+        render: (r: any) =>
+          r.return_type === 'origin' ? (
+            <span className="text-xs text-slate-600 dark:text-neutral-300">whoever parked it</span>
+          ) : (
+            <Badge tone="info">{r.return_type}</Badge>
+          ),
+      },
+    ],
+    'paging-groups': [
+      { key: 'num', header: 'Dial', render: (r: any) => <span className="tnum font-medium">{r.number}</span> },
+      { key: 'name', header: 'Group', render: (r: any) => r.name },
+      {
+        key: 'members',
+        header: 'Phones',
+        render: (r: any) => <span className="text-xs">{r.members.join(', ') || 'none'}</span>,
+      },
+      {
+        key: 'mode',
+        header: 'Mode',
+        render: (r: any) =>
+          r.duplex ? <Badge tone="info">two-way</Badge> : <Badge>announce only</Badge>,
+      },
     ],
     queues: [
       { key: 'num', header: 'Dial', render: (r: any) => <span className="tnum font-medium">{r.number}</span> },
@@ -263,7 +354,25 @@ function RoutingForm({
   const defaults =
     tab === 'ring-groups'
       ? { name: '', number: '', strategy: 'ringall', ring_time: 20, members: [] }
-      : tab === 'queues'
+      : tab === 'pickup-groups'
+        ? { name: '', members: [] }
+        : tab === 'park-groups'
+          ? {
+              name: '',
+              // 70 to park and 71-80 to collect is the arrangement almost
+              // every phone system ships with, so a lot made without thinking
+              // about it behaves the way somebody expects.
+              park_ext: '70',
+              start_slot: 71,
+              slots: 10,
+              timeout: 120,
+              return_type: 'origin',
+              return_id: null,
+              music_class: 'default',
+            }
+          : tab === 'paging-groups'
+            ? { name: '', number: '', members: [], duplex: false, skip_busy: true, announce: true }
+            : tab === 'queues'
         ? { name: '', number: '', strategy: 'leastrecent', timeout: 30, max_wait: 300, members: [] }
         : tab === 'ivrs'
           ? {
@@ -278,6 +387,9 @@ function RoutingForm({
 
   const [form, setForm] = useState<any>(row ?? defaults);
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+  // Where a park group's timed-out call can come back to. Loaded here rather
+  // than inside the branch, because a hook cannot be called conditionally.
+  const targets = useTargets(params, extensions);
 
   const save = useAction({
     request: (body: any) =>
@@ -324,9 +436,14 @@ function RoutingForm({
           <Field label="Name">
             <Input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Sales Team" />
           </Field>
-          <Field label="Dial number" hint="Internal number staff and IVRs use to reach it">
-            <Input value={form.number} onChange={(e) => set({ number: e.target.value })} placeholder="600" />
-          </Field>
+          {/* A pickup group is not somewhere you dial, and a park group's
+              numbers are a block rather than one number -- both asked for
+              below, in the shape they actually take. */}
+          {!NUMBERLESS.includes(tab) && (
+            <Field label="Dial number" hint="Internal number staff and IVRs use to reach it">
+              <Input value={form.number} onChange={(e) => set({ number: e.target.value })} placeholder="600" />
+            </Field>
+          )}
         </div>
 
         {tab === 'ring-groups' && (
@@ -341,6 +458,128 @@ function RoutingForm({
             <Field label="Ring time (seconds)">
               <Input type="number" value={form.ring_time} onChange={(e) => set({ ring_time: Number(e.target.value) })} />
             </Field>
+          </div>
+        )}
+
+        {tab === 'pickup-groups' && (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400">
+            Members answer each other's ringing phones by dialling <code>*8</code>. Anyone on the account can
+            answer one particular line with <code>**</code> and its extension, whether or not they share a
+            group — that one needs no group at all.
+          </div>
+        )}
+
+        {tab === 'park-groups' && (
+          <>
+            <div className="grid gap-4 sm:grid-cols-3">
+              <Field label="Park on" hint="Transfer a call here to park it">
+                <Input value={form.park_ext} onChange={(e) => set({ park_ext: e.target.value })} placeholder="70" />
+              </Field>
+              <Field label="First slot" hint="Asterisk announces the slot to whoever parked it">
+                <Input
+                  type="number"
+                  value={form.start_slot}
+                  onChange={(e) => set({ start_slot: Number(e.target.value) })}
+                />
+              </Field>
+              <Field label="How many slots" hint="Calls that can be parked at once">
+                <Input type="number" value={form.slots} onChange={(e) => set({ slots: Number(e.target.value) })} />
+              </Field>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400">
+              This lot takes <code>{form.park_ext}</code> and{' '}
+              <code>
+                {form.start_slot}–{Number(form.start_slot) + Number(form.slots) - 1}
+              </code>{' '}
+              out of the dial plan. Nothing else on the account can use those numbers — an extension on a
+              parking slot would answer instead of the parked call.
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field
+                label="Comes back after (seconds)"
+                hint="A parked call nobody collects. Left too long, the caller is holding in silence."
+              >
+                <Input
+                  type="number"
+                  value={form.timeout}
+                  onChange={(e) => set({ timeout: Number(e.target.value) })}
+                />
+              </Field>
+              <Field label="Music while parked">
+                <Input
+                  value={form.music_class}
+                  onChange={(e) => set({ music_class: e.target.value })}
+                  placeholder="default"
+                />
+              </Field>
+            </div>
+            <Field
+              label="Where it comes back to"
+              hint="Whoever parked it is what an office expects — unless they have gone home, in which case the caller comes back to a dead phone."
+            >
+              <Select
+                value={form.return_type}
+                onChange={(e) => set({ return_type: e.target.value, return_id: null })}
+              >
+                <option value="origin">Back to whoever parked it</option>
+                <option value="extension">An extension</option>
+                <option value="ring_group">A ring group</option>
+                <option value="queue">A queue</option>
+                <option value="ivr">An IVR menu</option>
+                <option value="voicemail">Voicemail</option>
+                <option value="hangup">Hang up</option>
+              </Select>
+            </Field>
+            {/* The type is already chosen above, so this asks only which one
+                -- a second type dropdown would be two controls for one fact. */}
+            {!['origin', 'hangup'].includes(form.return_type) && (
+              <Field label="Which one">
+                <Select
+                  value={form.return_id ?? ''}
+                  onChange={(e) => set({ return_id: e.target.value ? Number(e.target.value) : null })}
+                >
+                  <option value="">Choose one</option>
+                  {targets(form.return_type).map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            )}
+          </>
+        )}
+
+        {tab === 'paging-groups' && (
+          <div className="space-y-3">
+            <div className="grid gap-4 sm:grid-cols-3">
+              <Field label="Two-way" hint="Off is a page: the phones are muted and only you are heard.">
+                <Select value={form.duplex ? '1' : '0'} onChange={(e) => set({ duplex: e.target.value === '1' })}>
+                  <option value="0">Announce only</option>
+                  <option value="1">Two-way intercom</option>
+                </Select>
+              </Field>
+              <Field label="Phones already on a call">
+                <Select
+                  value={form.skip_busy ? '1' : '0'}
+                  onChange={(e) => set({ skip_busy: e.target.value === '1' })}
+                >
+                  <option value="1">Skip them</option>
+                  <option value="0">Interrupt</option>
+                </Select>
+              </Field>
+              <Field label="Tone before you speak" hint="So you know the phones have answered">
+                <Select value={form.announce ? '1' : '0'} onChange={(e) => set({ announce: e.target.value === '1' })}>
+                  <option value="1">Play a tone</option>
+                  <option value="0">Straight through</option>
+                </Select>
+              </Field>
+            </div>
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
+              The phones have to be set to auto-answer for a page to work. A handset that has not been told to
+              obey the auto-answer header simply rings — which is nearly always why a page reaches nobody, and
+              nothing here can detect it.
+            </div>
           </div>
         )}
 
@@ -373,8 +612,17 @@ function RoutingForm({
         {/* A ring group and a queue ring a list of people. A menu and a
             receptionist route to one, which is a different question and is
             asked above. */}
-        {(tab === 'ring-groups' || tab === 'queues') && (
-          <Field label={tab === 'queues' ? 'Agents' : 'Members'} hint="Extensions that ring when this is called">
+        {(tab === 'ring-groups' || tab === 'queues' || tab === 'pickup-groups' || tab === 'paging-groups') && (
+          <Field
+            label={tab === 'queues' ? 'Agents' : tab === 'paging-groups' ? 'Phones' : 'Members'}
+            hint={
+              tab === 'pickup-groups'
+                ? 'Lines whose calls these members may answer, and whose calls they may have answered — membership works both ways'
+                : tab === 'paging-groups'
+                  ? 'Phones that answer themselves when this group is paged'
+                  : 'Extensions that ring when this is called'
+            }
+          >
             <div className="mt-1 grid max-h-56 gap-1 overflow-y-auto rounded-lg border border-slate-200 p-2 sm:grid-cols-2 dark:border-neutral-800">
               {extensions.map((e) => (
                 <label

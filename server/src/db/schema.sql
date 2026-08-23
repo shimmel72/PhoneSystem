@@ -682,6 +682,91 @@ CREATE TABLE IF NOT EXISTS ring_groups (
   UNIQUE (tenant_id, number)
 );
 
+-- ----------------------------------------------------------- pickup groups
+-- Answering somebody else's ringing phone.
+--
+-- Two ways, and an office wants both. *8 answers whatever is ringing in your
+-- own group -- you hear a phone, you pick it up, you do not need to know
+-- whose it is. **<extension> answers that one line specifically, for when you
+-- do. Both are PJSIP `named_call_group` / `named_pickup_group` underneath: a
+-- line's *call* group is who may answer it, its *pickup* group is what it may
+-- answer, and a member of one group here gets both, which is what makes the
+-- feature reciprocal the way people expect.
+--
+-- No number of its own. A pickup group is not somewhere you dial.
+CREATE TABLE IF NOT EXISTS pickup_groups (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name       TEXT    NOT NULL,
+  members    TEXT    NOT NULL DEFAULT '[]',   -- JSON array of extension numbers
+  created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, name)
+);
+
+-- ------------------------------------------------------------- park groups
+-- A parking lot: somewhere to put a call down and pick it up elsewhere.
+--
+-- One res_parking.conf section per row. `parkext` is what you transfer a call
+-- to; Asterisk answers with the slot it landed in, and anybody dials that
+-- slot to collect it. `slots` is how many calls can be parked at once, so the
+-- range is start_slot .. start_slot + slots - 1.
+--
+-- `timeout` is the part that matters and the part every system gets asked
+-- about: a call left parked is a caller sitting in silence, and after this
+-- many seconds it goes back to `return_type` -- normally the extension that
+-- parked it, which is what `comebacktoorigin` does. Pointing it somewhere
+-- definite instead is for the office where the person who parked it has gone
+-- home.
+CREATE TABLE IF NOT EXISTS park_groups (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id    INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name         TEXT    NOT NULL,
+  -- What you transfer a call to in order to park it.
+  park_ext     TEXT    NOT NULL DEFAULT '70',
+  -- The slots calls land in, and are collected from.
+  start_slot   INTEGER NOT NULL DEFAULT 71,
+  slots        INTEGER NOT NULL DEFAULT 10,
+  -- Seconds a call may sit parked before it comes back.
+  timeout      INTEGER NOT NULL DEFAULT 120,
+  -- origin = back to whoever parked it. Anything else names a destination.
+  return_type  TEXT    NOT NULL DEFAULT 'origin',
+  return_id    INTEGER,
+  music_class  TEXT    NOT NULL DEFAULT 'default',
+  created_at   TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, name),
+  UNIQUE (tenant_id, park_ext)
+);
+
+-- ----------------------------------------------------------- paging groups
+-- One-way announcement to a set of phones, which answer without being picked
+-- up.
+--
+-- Distinct from the paging *adapter* under Resources: that is one overhead
+-- speaker on an ATA, this is a group of desk phones. Both auto-answer by the
+-- same mechanism -- an Alert-Info header the handset is configured to obey --
+-- and a phone that has not been told to obey it simply rings, which is the
+-- usual reason a page reaches nobody.
+--
+-- duplex turns it into an intercom: off, the paged phones are muted and only
+-- the pager is heard, which is what "paging" means. On, everybody can talk,
+-- which is a conference and is almost never what somebody wants from a page.
+CREATE TABLE IF NOT EXISTS paging_groups (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id    INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name         TEXT    NOT NULL,
+  number       TEXT    NOT NULL,
+  members      TEXT    NOT NULL DEFAULT '[]',   -- JSON array of extension numbers
+  duplex       INTEGER NOT NULL DEFAULT 0,
+  -- Skip a phone that is already on a call rather than interrupting it.
+  skip_busy    INTEGER NOT NULL DEFAULT 1,
+  -- Play a tone to the pager before the announcement opens, so they know the
+  -- phones have answered and their first word will not be clipped.
+  announce     INTEGER NOT NULL DEFAULT 1,
+  created_at   TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, number),
+  UNIQUE (tenant_id, name)
+);
+
 -- ------------------------------------------------------------------- queues
 -- A call queue, with the option surface app_queue actually has.
 --

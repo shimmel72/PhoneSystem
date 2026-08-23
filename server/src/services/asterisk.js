@@ -1308,6 +1308,16 @@ const tenantIdFromAccount = (code) => {
  * needs its own credential and AOR. Two devices on one extension is how a
  * desk phone and a softphone ring as one person.
  */
+/**
+ * A pickup group's name as PJSIP sees it.
+ *
+ * Carries the tenant, because named groups are a switch-wide namespace: two
+ * accounts that both call a group "sales" would be answering each other's
+ * ringing phones, which is the worst possible tenancy leak -- a stranger
+ * hears a live call and nothing anywhere records that it happened.
+ */
+const pickupGroupName = (g) => `t${g.tenant_id}-pickup-${g.id}`;
+
 export function renderPjsipConf(tenantId) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
   if (!tenant) return '';
@@ -1335,9 +1345,32 @@ export function renderPjsipConf(tenantId) {
     `; ${new Date().toISOString()}`,
     '',
   ];
+
+  // Which pickup groups each extension is in.
+  //
+  // A member gets the group as both its *call* group and its *pickup* group,
+  // and that pairing is the whole feature: call group is who may answer this
+  // phone, pickup group is what this phone may answer. Setting only one gives
+  // a group whose members can be picked up but cannot pick up -- which reads
+  // as "*8 does nothing" and is impossible to diagnose from the handset.
+  const pickupByExtension = new Map();
+  for (const g of db.prepare('SELECT * FROM pickup_groups WHERE tenant_id = ?').all(tenantId)) {
+    let members = [];
+    try {
+      members = JSON.parse(g.members || '[]');
+    } catch {
+      members = [];
+    }
+    for (const number of members) {
+      if (!pickupByExtension.has(String(number))) pickupByExtension.set(String(number), []);
+      pickupByExtension.get(String(number)).push(pickupGroupName(g));
+    }
+  }
+
   for (const d of devices) {
     const id = d.sip_username;
     const recording = d.call_recording ?? 'off';
+    const pickup = pickupByExtension.get(String(d.number)) ?? [];
     out.push(
       `; ${d.label || d.kind}${d.number ? ` -- extension ${d.number}` : ' -- no extension assigned'}`,
       `[${id}]`,
@@ -1421,6 +1454,13 @@ export function renderPjsipConf(tenantId) {
       // double-count -- two new messages shown for one.
       d.mailbox ? 'mwi_subscribe_replaces_unsolicited=yes' : '',
       recording !== 'off' ? `set_var=RECORD=${recording}` : '',
+      // Named rather than numeric: PJSIP's `call_group`/`pickup_group` are a
+      // 0-63 bitmask shared by the whole switch, which cannot work on a
+      // multi-tenant box -- two accounts would be picking up each other's
+      // calls. The named form is arbitrary strings and the names here carry
+      // the tenant, so they cannot collide across accounts.
+      pickup.length ? `named_call_group=${pickup.join(',')}` : '',
+      pickup.length ? `named_pickup_group=${pickup.join(',')}` : '',
       '',
       `[${id}]`,
       'type=auth',
@@ -1441,6 +1481,311 @@ export function renderPjsipConf(tenantId) {
     );
   }
   return out.filter((l) => l !== '').join('\n') + '\n';
+}
+
+/**
+ * Answering somebody else's ringing phone.
+ *
+ * Two codes, because an office needs both and they answer different
+ * questions:
+ *
+ *   *8          the phone I can hear. Picks up anything ringing in a group I
+ *               am a member of, and I do not need to know whose it is.
+ *   **<ext>     that phone specifically, for when I do.
+ *
+ * *8 needs nothing but the endpoint's named groups, set in pjsip.conf. The
+ * directed form is a dialplan pattern, and it deliberately uses PickupChan on
+ * the endpoint rather than Pickup on the extension: Pickup() matches on the
+ * *dialled* extension, so a call arriving on a DID that lands on a line is
+ * invisible to it -- and a DID landing on a line is how most calls arrive.
+ *
+ * Rendered even for an account with no pickup groups. Directed pickup does
+ * not need one, and **1001 doing nothing on an account that has not made a
+ * group is a support call nobody can answer from the portal.
+ */
+function renderPickup(tenant) {
+  const groups = db.prepare('SELECT * FROM pickup_groups WHERE tenant_id = ?').all(tenant.id);
+  const L = ['; ---- call pickup ----'];
+
+  if (groups.length) {
+    L.push(
+      `exten => *8,1,NoOp(group pickup by \${CHANNEL(endpoint)})`,
+      // PickupChan with no argument is not a thing; Pickup with no argument
+      // is the group form, and it is the one that reads the named groups.
+      ' same => n,Pickup()',
+      ' same => n,Hangup()',
+      '',
+    );
+  } else {
+    L.push(
+      'exten => *8,1,NoOp(no pickup groups on this account)',
+      ' same => n,Playback(pbx-invalid)',
+      ' same => n,Hangup()',
+      '',
+    );
+  }
+
+  // Directed pickup, keyed on the endpoint rather than the extension.
+  //
+  // Every device on that line, because a person with a desk phone and a
+  // softphone is one line ringing in two places, and picking up "their" call
+  // has to reach whichever one is ringing. PickupChan takes a list.
+  const exts = db
+    .prepare(
+      `SELECT e.number,
+              (SELECT group_concat('PJSIP/' || d.sip_username, '&')
+                 FROM devices d
+                WHERE d.extension_id = e.id AND d.status = 'active') AS chans
+         FROM extensions e
+        WHERE e.tenant_id = ? AND e.status = 'active'
+        ORDER BY e.number`,
+    )
+    .all(tenant.id);
+
+  for (const e of exts) {
+    if (!e.chans) continue;
+    L.push(
+      `exten => **${e.number},1,NoOp(directed pickup of ${e.number})`,
+      // `p` makes the argument a list of channel *prefixes*, which is what a
+      // PJSIP channel name is before Asterisk appends its unique suffix.
+      // Without it nothing ever matches and directed pickup silently fails.
+      ` same => n,PickupChan(${e.chans},p)`,
+      ' same => n,Hangup()',
+    );
+  }
+  L.push('');
+  return L;
+}
+
+/**
+ * One-way announcement to a set of desk phones.
+ *
+ * Page() rings them all and bridges whoever answers into one conference. What
+ * makes it a page rather than a conference call is two things:
+ *
+ *   the Alert-Info header, which tells the handset to answer itself rather
+ *   than ring. A phone that has not been configured to obey it just rings,
+ *   which is the usual reason "paging does not work" -- the dialplan is fine
+ *   and the phone was never told.
+ *
+ *   the `d` option's absence. Without duplex the paged phones are muted, so
+ *   an open microphone in somebody's office is not broadcast to the building.
+ */
+function renderPaging(tenant) {
+  const groups = db.prepare('SELECT * FROM paging_groups WHERE tenant_id = ?').all(tenant.id);
+  if (!groups.length) return [];
+
+  const L = ['; ---- paging groups ----'];
+  for (const g of groups) {
+    let members = [];
+    try {
+      members = JSON.parse(g.members || '[]');
+    } catch {
+      members = [];
+    }
+    const targets = members.map((m) => `PJSIP/${endpointId(tenant.slug, m)}`).join('&');
+
+    L.push(`exten => ${g.number},1,NoOp(Paging ${sanitize(g.name)})`);
+    if (!targets) {
+      // An empty group is a number that answers and does nothing. Say so.
+      L.push(
+        ` same => n,NoOp(paging group ${sanitize(g.name)} has no members)`,
+        ' same => n,Playback(pbx-invalid)',
+        ' same => n,Hangup()',
+        '',
+      );
+      continue;
+    }
+
+    // Options: s skips a phone already on a call, d makes it two-way, q
+    // suppresses the tone Page plays to the pager.
+    const options = [
+      g.skip_busy ? 's' : '',
+      g.duplex ? 'd' : '',
+      g.announce ? '' : 'q',
+    ].join('');
+
+    L.push(
+      ' same => n,Answer()',
+      // Both headers, because handsets disagree about which one they read.
+      // Yealink and Grandstream take Alert-Info; Polycom and Cisco want
+      // Call-Info with answer-after. Sending both costs nothing and is the
+      // difference between a page that works on the whole estate and one that
+      // works on the phones somebody happened to test.
+      ' same => n,SIPAddHeader(Alert-Info: Ring Answer)',
+      ' same => n,SIPAddHeader(Call-Info: <sip:broadworks.net>;answer-after=0)',
+      ` same => n,Page(${targets},${options})`,
+      ' same => n,Hangup()',
+      '',
+    );
+  }
+  return L;
+}
+
+/**
+ * Putting a call down somewhere and collecting it elsewhere.
+ *
+ * The lot itself is res_parking.conf -- see renderParkingConf. What belongs
+ * in the dialplan is the two halves a person uses:
+ *
+ *   the park extension, which they blind-transfer a call to. Asterisk answers
+ *   with the slot number, and that announcement is the whole point: the
+ *   person parking it has to be able to tell a colleague where it went.
+ *
+ *   the slots, so anybody can dial one to collect. res_parking adds these to
+ *   its own context, so the tenant context needs them forwarded -- without
+ *   this, dialling 71 from a desk phone reaches nothing and the call sits
+ *   parked until it times out.
+ */
+function renderParking(tenant) {
+  const lots = db.prepare('SELECT * FROM park_groups WHERE tenant_id = ?').all(tenant.id);
+  if (!lots.length) return [];
+
+  const L = ['; ---- call parking ----'];
+  for (const lot of lots) {
+    const name = parkingLotName(lot);
+    const last = lot.start_slot + lot.slots - 1;
+    L.push(
+      `exten => ${lot.park_ext},1,NoOp(Park a call in ${sanitize(lot.name)})`,
+      // The lot is named on the channel rather than passed to Park(), because
+      // a blind transfer to this extension arrives without arguments and
+      // PARKINGLOT is what res_parking reads.
+      ` same => n,Set(PARKINGLOT=${name})`,
+      ' same => n,Park()',
+      '',
+      `; slots ${lot.start_slot}-${last}, collected by dialling one`,
+      `exten => _${slotPattern(lot.start_slot, last)},1,NoOp(Collecting a parked call from \${EXTEN})`,
+      ` same => n,ParkedCall(${name},\${EXTEN})`,
+      ' same => n,Hangup()',
+      '',
+    );
+
+    // Where a call left parked too long goes, when it is not going back to
+    // whoever parked it.
+    //
+    // res_parking sends a timed-out call to an extension *named after the
+    // lot* in comebackcontext. Without this entry that call reaches nothing:
+    // the caller has held for two minutes of music and is then hung up on in
+    // silence, which is the worst outcome of the three.
+    if (lot.return_type !== 'origin') {
+      const target =
+        lot.return_type === 'hangup' || lot.return_type === 'voicemail'
+          ? null
+          : destinationNumber(tenant.id, lot.return_type, lot.return_id);
+      L.push(`exten => ${name},1,NoOp(Parked call timed out in ${sanitize(lot.name)})`);
+      if (lot.return_type === 'voicemail') {
+        L.push(
+          ' same => n,Answer()',
+          didVoicemail(tenant, lot.return_id, `parked call in ${lot.name}`),
+          ' same => n,Hangup()',
+          '',
+        );
+      } else if (target) {
+        L.push(` same => n,Goto(tenant-${tenant.id},${target},1)`, '');
+      } else if (lot.return_type === 'hangup') {
+        L.push(' same => n,Playback(vm-goodbye)', ' same => n,Hangup()', '');
+      } else {
+        L.push(
+          ` same => n,NoOp(WARNING ${sanitize(lot.name)} returns to a ${sanitize(lot.return_type)} that is not on this account)`,
+          ' same => n,Playback(ss-noservice)',
+          ' same => n,Hangup()',
+          '',
+        );
+      }
+    }
+  }
+  return L;
+}
+
+/**
+ * A dialplan pattern covering a slot range.
+ *
+ * Asterisk patterns cannot express "71 to 80" directly, so this widens to the
+ * digit ranges that cover it and lets ParkedCall refuse anything outside --
+ * which it does, with the caller hearing the failure rather than being
+ * silently dropped. Deliberately not a per-slot exten: a hundred-slot lot
+ * would be a hundred dialplan entries, re-rendered on every save.
+ */
+function slotPattern(first, last) {
+  const a = String(first);
+  const b = String(last);
+  if (a.length !== b.length) {
+    // Range spans a digit-count boundary (95-105). Fall back to the widest
+    // pattern of the shorter length and let ParkedCall sort it out.
+    return `${'X'.repeat(a.length)}`;
+  }
+  let out = '';
+  for (let i = 0; i < a.length; i++) {
+    out += a[i] === b[i] ? a[i] : `[${a[i]}-${b[i]}]`;
+  }
+  return out;
+}
+
+/** The res_parking section name for a lot. Tenant-scoped, like every other. */
+const parkingLotName = (lot) => `t${lot.tenant_id}-park-${lot.id}`;
+
+/**
+ * res_parking.conf, for every lot on the switch.
+ *
+ * One file rather than per tenant, because res_parking has no #include and
+ * the lot names carry the tenant -- so one account cannot collect another's
+ * parked call by dialling a slot number they happen to share.
+ */
+export function renderParkingConf() {
+  const lots = db
+    .prepare(
+      `SELECT p.*, t.name AS tenant_name, t.slug
+         FROM park_groups p JOIN tenants t ON t.id = p.tenant_id
+        WHERE t.status != 'cancelled'
+        ORDER BY p.tenant_id, p.name`,
+    )
+    .all();
+
+  const L = [
+    '; ---- generated by PhoneSystem portal -- do not edit by hand',
+    `; ${new Date().toISOString()}`,
+    '',
+    '[general]',
+    // The default lot is deliberately left as Asterisk ships it. Deleting it
+    // breaks any hand-written dialplan on the box that parks without naming a
+    // lot, and this file is not the place to make that decision.
+    '',
+  ];
+
+  for (const lot of lots) {
+    const last = lot.start_slot + lot.slots - 1;
+    L.push(
+      `; ${lot.tenant_name} (${lot.slug}) -- ${lot.name}`,
+      `[${parkingLotName(lot)}]`,
+      'type=parking_lot',
+      `parkext=${lot.park_ext}`,
+      `parkpos=${lot.start_slot}-${last}`,
+      `context=tenant-${lot.tenant_id}`,
+      `parkingtime=${lot.timeout}`,
+      `parkedmusicclass=${lot.music_class || 'default'}`,
+      // What happens when nobody collects it. `comebacktoorigin` sends it
+      // back to the phone that parked it, which is what an office expects and
+      // what every other system does. Off, it goes to the named destination
+      // in the tenant context instead -- for the lot whose parker has gone
+      // home, where returning it to their dead phone loses the caller.
+      `comebacktoorigin=${lot.return_type === 'origin' ? 'yes' : 'no'}`,
+      ...(lot.return_type === 'origin'
+        ? []
+        : [
+            `comebackcontext=tenant-${lot.tenant_id}`,
+            `comebackdialtime=${Math.max(10, Math.min(120, lot.timeout))}`,
+          ]),
+      // The parker hears the slot number. Without this they are transferred
+      // into silence and have no idea where the call went, which makes the
+      // whole feature unusable.
+      'parkext_exclusive=no',
+      'findslot=first',
+      '',
+    );
+  }
+
+  if (!lots.length) L.push('; No parking lots are configured on this platform.', '');
+  return L.join('\n') + '\n';
 }
 
 /** The PJSIP object name for a trunk. Stable, and derived from the row. */
@@ -3894,6 +4239,10 @@ export function renderDialplan(tenantId) {
       '',
     );
   }
+
+  L.push(...renderPickup(tenant));
+  L.push(...renderPaging(tenant));
+  L.push(...renderParking(tenant));
 
   for (const q of queues) {
     if (q.status !== 'active') {

@@ -11,7 +11,7 @@ import { audit } from '../lib/audit.js';
 import { throttle } from '../middleware/throttle.js';
 import {
   asterisk, renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderOutbound,
-  renderVoicemailConf,
+  renderVoicemailConf, renderParkingConf,
 } from '../services/asterisk.js';
 import { settingsFor, onDemandAllowed, relativePathFor, storageRoot } from '../services/recording.js';
 import { extensionForChannel } from '../services/recording-store.js';
@@ -319,6 +319,16 @@ router.get(
       return res.type('text/plain').send(renderVoicemailConf());
     }
 
+    // Switch-wide as well: res_parking has no #include, so one file carries
+    // every account's lots. It names each account's slot ranges, so only the
+    // platform may read it.
+    if (req.params.kind === 'parking') {
+      if (req.user.role !== 'super_admin') {
+        throw new HttpError(403, 'The parking file carries every account on the platform');
+      }
+      return res.type('text/plain').send(renderParkingConf());
+    }
+
     const tenant = req.scope.resolveTenant(req);
     if (req.params.kind === 'pjsip') {
       // SIP secrets live in this output, so admins only.
@@ -328,7 +338,7 @@ router.get(
     if (req.params.kind === 'dialplan') return res.type('text/plain').send(renderDialplan(tenant.id));
     throw new HttpError(
       404,
-      'Unknown config type -- try pjsip, dialplan, voicemail, features, from-pstn or outbound',
+      'Unknown config type -- try pjsip, dialplan, voicemail, parking, features, from-pstn or outbound',
     );
   }),
 );

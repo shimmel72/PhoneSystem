@@ -14,9 +14,15 @@ const SPACES = [
   ['queues', 'a queue'],
   ['ivrs', 'an IVR menu'],
   ['ai_receptionists', 'an AI receptionist'],
+  ['paging_groups', 'a paging group'],
 ];
 
 export function assertNumberFree(tenantId, number, { ignore } = {}) {
+  // Not every routing resource has a number -- a pickup group is not
+  // somewhere you dial -- and asking whether `undefined` is free would refuse
+  // every save of one.
+  if (number === undefined || number === null || number === '') return;
+
   for (const [table, description] of SPACES) {
     const row = db
       .prepare(`SELECT id FROM ${table} WHERE tenant_id = ? AND number = ?`)
@@ -25,6 +31,69 @@ export function assertNumberFree(tenantId, number, { ignore } = {}) {
     // Allow a row to keep its own number when being edited.
     if (ignore && ignore.table === table && ignore.id === row.id) continue;
     throw new HttpError(409, `${number} is already used by ${description}`);
+  }
+
+  assertNotParked(tenantId, number, ignore);
+}
+
+/**
+ * A parking lot takes a whole block of the numbering space, not one number.
+ *
+ * `park_ext` is what you transfer a call to, and the slots it lands in are a
+ * contiguous range beside it -- so a lot parking at 70 with ten slots quietly
+ * owns 70 and 71-80. An extension created at 73 does not collide with any row
+ * in SPACES, saves cleanly, and then shadows the slot: a call parked in 73 is
+ * collected by whoever dials 73, which is now somebody's desk phone.
+ *
+ * Checked here rather than in the park group's own save so it applies to
+ * everything -- the collision is just as bad discovered from the extension
+ * side, and that is the side somebody is usually on.
+ */
+function assertNotParked(tenantId, number, ignore) {
+  const n = Number(number);
+  if (!Number.isInteger(n)) return;
+
+  for (const lot of db.prepare('SELECT * FROM park_groups WHERE tenant_id = ?').all(tenantId)) {
+    if (ignore && ignore.table === 'park_groups' && ignore.id === lot.id) continue;
+    if (String(lot.park_ext) === String(number)) {
+      throw new HttpError(409, `${number} is where calls are parked in "${lot.name}"`);
+    }
+    const last = lot.start_slot + lot.slots - 1;
+    if (n >= lot.start_slot && n <= last) {
+      throw new HttpError(
+        409,
+        `${number} is a parking slot in "${lot.name}" (${lot.start_slot}-${last}), so a call parked there would be collected by dialling it`,
+      );
+    }
+  }
+}
+
+/**
+ * The other direction: a new lot's whole block, checked before it is saved.
+ *
+ * Without this a lot can be created straight on top of existing extensions --
+ * every collision the function above prevents, arrived at from the side it
+ * does not cover.
+ */
+export function assertParkRangeFree(tenantId, { park_ext, start_slot, slots }, { ignore } = {}) {
+  const first = Number(start_slot);
+  const count = Number(slots ?? 10);
+  if (!Number.isInteger(first) || !Number.isInteger(count)) return;
+
+  const last = first + count - 1;
+
+  // The park extension must sit outside the lot's own slots. Inside, the slot
+  // and the park extension are the same number, Asterisk answers one of them,
+  // and the lot is silently one slot short.
+  if (Number(park_ext) >= first && Number(park_ext) <= last) {
+    throw new HttpError(
+      409,
+      `The park extension ${park_ext} is inside this lot's own slot range (${first}-${last}). Move it outside, or start the slots after it.`,
+    );
+  }
+
+  for (const number of [String(park_ext), ...Array.from({ length: count }, (_, i) => String(first + i))]) {
+    assertNumberFree(tenantId, number, ignore);
   }
 }
 

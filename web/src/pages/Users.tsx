@@ -568,7 +568,6 @@ function UserModal({
       // administrator by a mis-click.
       role: 'customer_user',
       can_price: 0,
-      plan_id: '',
       status: 'active',
       // Optional, and the reason this screen is worth having: a person with
       // no line is not on the phone system, and filling these in here is the
@@ -579,7 +578,12 @@ function UserModal({
   );
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
 
-  const { data: plans = [] } = useQuery({ queryKey: ['plans'], queryFn: () => api<Plan[]>('/billing/plans') });
+  // Only the edit form offers a plan, so an invite no longer fetches them.
+  const { data: plans = [] } = useQuery({
+    queryKey: ['plans'],
+    queryFn: () => api<Plan[]>('/billing/plans'),
+    enabled: Boolean(target) && user!.role !== 'customer_user',
+  });
 
   // Numbers this account holds that are not already pointed somewhere. Only
   // offered while creating, because moving an existing person's number is a
@@ -629,7 +633,9 @@ function UserModal({
             // this is can answer differently, and then the person exists on
             // an account nobody was looking at.
             tenant_id: body.role.startsWith('customer') ? (scoped?.id ?? undefined) : undefined,
-            plan_id: body.plan_id === '' ? undefined : Number(body.plan_id),
+            // No plan on create. The account's default applies until service
+            // is activated and somebody chooses one deliberately -- see the
+            // Subscription field, which only appears on edit.
             extension: undefined,
             did_id: undefined,
           });
@@ -743,16 +749,22 @@ function UserModal({
               </p>
             </div>
           )}
-          {canSubscribe && form.role.startsWith('customer') && (
+          {/* Only when editing somebody who already exists.
+              Inviting a person and subscribing them are different decisions
+              made at different moments: an invite is "this person should
+              exist", and the plan follows from giving them service, which is
+              its own act on the list. Asking here put a billing choice in
+              front of somebody filling in a name and an email, before there
+              was a line to bill for -- and a plan picked at that moment is a
+              plan nobody revisits when service is finally switched on. */}
+          {canSubscribe && target && form.role.startsWith('customer') && (
             <Field
               label="Subscription"
               className="sm:col-span-2"
-              hint="Billed monthly to the account. Every plan includes unlimited calling."
+              hint="Billed monthly to the account. Every plan includes unlimited calling. Set when service is activated; changing it here re-bills from the next invoice."
             >
               <Select value={form.plan_id ?? ''} onChange={(e) => set({ plan_id: e.target.value })}>
-                <option value="">
-                  {target ? 'No plan — not billed' : 'Use the account’s default plan'}
-                </option>
+                <option value="">No plan — not billed</option>
                 {plans.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name} — {money(p.monthly_price_cents)}/mo, up to {p.max_extensions} lines

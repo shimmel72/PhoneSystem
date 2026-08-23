@@ -46,6 +46,7 @@ const { db } = await import('../server/src/db/index.js');
 const {
   renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderOutbound, renderTrunks,
   renderVoicemailConf,
+  renderParkingConf,
 } = await import('../server/src/services/asterisk.js');
 const { reconcilePins } = await import('../server/src/services/voicemail.js');
 
@@ -72,7 +73,7 @@ const PJSIP_D = path.join(ETC, 'pjsip.d');
 const EXTEN_D = path.join(ETC, 'extensions.d');
 
 const log = (...a) => { if (!quiet) console.log(...a); };
-const changed = { pjsip: false, dialplan: false, features: false, voicemail: false };
+const changed = { pjsip: false, dialplan: false, features: false, voicemail: false, parking: false };
 let wrote = 0;
 let removed = 0;
 
@@ -169,6 +170,7 @@ if (!dryRun) {
   }
   adoptOwnership(path.join(ETC, 'features.conf'), ETC);
   adoptOwnership(path.join(ETC, 'voicemail.conf'), ETC);
+  adoptOwnership(path.join(ETC, 'res_parking.conf'), ETC);
 }
 
 // Cancelled accounts are deliberately included in neither: their endpoints
@@ -212,6 +214,10 @@ writeIfChanged(path.join(ETC, 'features.conf'), renderFeatures(), 'features');
   if (pins.pushed) log(`  wrote        ${pins.pushed} voicemail PIN(s) set in the portal`);
 }
 writeIfChanged(path.join(ETC, 'voicemail.conf'), renderVoicemailConf(), 'voicemail');
+// The parking lots. Switch-wide for the same reason as voicemail.conf:
+// res_parking has no #include, so one file carries every account's lots and
+// the separation is the tenant-scoped lot name inside it.
+writeIfChanged(path.join(ETC, 'res_parking.conf'), renderParkingConf(), 'parking');
 
 // ----------------------------------------------------------------- prune ---
 
@@ -258,6 +264,11 @@ if (changed.features || forceReload) reloads.push('module reload features');
 // mailbox list it loaded at boot -- so a new extension's voicemail does not
 // exist until somebody restarts Asterisk.
 if (changed.voicemail || forceReload) reloads.push('module reload app_voicemail.so');
+// Same trap as voicemail: there is no `parking reload`. The module is
+// res_parking.so, and reloading anything else leaves the switch running the
+// lots it loaded at boot -- so a newly created parking lot does not exist
+// until somebody restarts Asterisk.
+if (changed.parking || forceReload) reloads.push('module reload res_parking.so');
 
 // SELinux, on the hosts that have it. A file created fresh in /etc/asterisk
 // normally inherits the directory's label, so this is belt and braces -- but
