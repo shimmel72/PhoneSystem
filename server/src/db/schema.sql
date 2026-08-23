@@ -736,6 +736,55 @@ CREATE TABLE IF NOT EXISTS call_blocks (
 );
 CREATE INDEX IF NOT EXISTS idx_call_blocks_tenant ON call_blocks(tenant_id);
 
+-- -------------------------------------------------------- account contacts
+-- The people behind an account, as distinct from the logins on it.
+--
+-- A login is somebody who uses the phone system. A contact is somebody the
+-- provider deals with, and the two overlap much less than a portal usually
+-- assumes: the person who pays the bill has never signed in, the IT company
+-- that manages the handsets is not an employee, and the after-hours number for
+-- a burst pipe belongs to a facilities manager who does not have an extension.
+-- Modelling those as logins means either giving them access they do not need
+-- or losing them entirely -- and what actually happens is they get written on
+-- a sticky note.
+--
+-- `authority` is the field that earns this table its keep. When somebody rings
+-- support asking to port a number away, cancel the account, or reset an
+-- administrator's password, the question is not "are they in the system" but
+-- "are they allowed to ask for this". Written down in advance, by the account,
+-- it is answerable. Not written down, it is answered by whoever picks up.
+CREATE TABLE IF NOT EXISTS account_contacts (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name       TEXT    NOT NULL,
+  title      TEXT    NOT NULL DEFAULT '',
+  email      TEXT    NOT NULL DEFAULT '',
+  phone      TEXT    NOT NULL DEFAULT '',
+  -- What they are for. JSON array: billing, technical, emergency, legal.
+  -- Several, because one person is usually more than one of them and forcing
+  -- a choice means the same name entered three times.
+  roles      TEXT    NOT NULL DEFAULT '[]',
+  -- What support may do on their say-so, in increasing order:
+  --   none      recognised, and authorises nothing. For a name on file.
+  --   info      may be told how the account is set up and what it costs.
+  --   changes   may ask for configuration changes -- add a user, move a
+  --             number, change routing.
+  --   contract  may ask for anything, including cancelling the account and
+  --             porting numbers away. The irreversible ones.
+  authority  TEXT    NOT NULL DEFAULT 'info',
+  -- The account's own login for this person, when they have one. Optional and
+  -- deliberately not the other way round: most contacts have no login, and a
+  -- login is not evidence of authority.
+  user_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  -- Where support should start. One per account, enforced in the route rather
+  -- than by a constraint, because "who is primary" changes by editing somebody
+  -- else and a unique index would refuse the first half of that.
+  is_primary INTEGER NOT NULL DEFAULT 0,
+  notes      TEXT    NOT NULL DEFAULT '',
+  created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_account_contacts_tenant ON account_contacts(tenant_id);
+
 -- ------------------------------------------------------------ spam filter
 -- What the account does about calls that look like spam.
 --

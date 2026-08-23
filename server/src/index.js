@@ -41,6 +41,7 @@ import { router as routingRoutes } from './routes/routing.js';
 import { router as queueRoutes } from './routes/queues.js';
 import { router as callBlockRoutes } from './routes/call-blocks.js';
 import { router as spamRoutes } from './routes/spam.js';
+import { router as contactRoutes } from './routes/contacts.js';
 import { router as cdrRoutes } from './routes/cdrs.js';
 import { router as billingRoutes } from './routes/billing.js';
 import { router as quoteRoutes, publicRouter as quotePublicRouter } from './routes/quotes.js';
@@ -249,6 +250,7 @@ secured.use('/routing', routingRoutes);
 secured.use('/queues', queueRoutes);
 secured.use('/call-blocks', callBlockRoutes);
 secured.use('/spam', spamRoutes);
+secured.use('/contacts', contactRoutes);
 secured.use('/cdrs', cdrRoutes);
 secured.use('/billing', billingRoutes);
 // Quoting is the commercial half of a reseller's work, and the capability

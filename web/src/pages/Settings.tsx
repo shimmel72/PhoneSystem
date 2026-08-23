@@ -66,6 +66,8 @@ export function Settings() {
           </Card>
         )}
 
+        {tenant && <ContactsCard tenant={tenant} canEdit={canEdit} />}
+
         {isReseller && <BrandingCard />}
 
         {tenantId && user?.role !== 'customer_user' && (
@@ -1274,6 +1276,281 @@ function HolidayModal({
               </Select>
             )}
           </div>
+        </Field>
+      </div>
+    </Modal>
+  );
+}
+
+const CONTACT_ROLES = [
+  { id: 'billing', label: 'Billing' },
+  { id: 'technical', label: 'Technical' },
+  { id: 'emergency', label: 'After hours' },
+  { id: 'legal', label: 'Legal' },
+];
+
+const AUTHORITY = [
+  { id: 'none', label: 'Nothing', hint: 'A name on file. Authorises nothing.' },
+  { id: 'info', label: 'May be told', hint: 'How the account is set up, and what it costs.' },
+  { id: 'changes', label: 'May ask for changes', hint: 'Add a user, move a number, change routing.' },
+  {
+    id: 'contract',
+    label: 'May ask for anything',
+    hint: 'Including cancelling the account and porting numbers away. The irreversible ones.',
+  },
+];
+
+const AUTHORITY_TONE: Record<string, any> = {
+  none: 'neutral',
+  info: 'neutral',
+  changes: 'info',
+  contract: 'warning',
+};
+
+/**
+ * The people behind the account, as distinct from the logins on it.
+ *
+ * A login is somebody who uses the phone system. A contact is somebody the
+ * provider deals with, and the two overlap much less than a portal usually
+ * assumes — the person who pays has never signed in, the IT company managing
+ * the handsets is not an employee, and the after-hours number belongs to a
+ * facilities manager with no extension. Modelled as logins they would either
+ * get access they do not need or be lost entirely, and what actually happens
+ * is they end up on a sticky note.
+ *
+ * The authority column is what earns this its keep. When somebody rings
+ * support asking to port a number away, the question is not whether they are
+ * in the system but whether they are allowed to ask — and that is only
+ * answerable if the account wrote it down in advance.
+ */
+function ContactsCard({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
+  const { isCustomer } = useAuth();
+  const scoped = isCustomer ? {} : { tenantId: tenant.id };
+  const key = ['contacts', tenant.id];
+
+  const { data: rows = [], isLoading } = useQuery({
+    queryKey: key,
+    queryFn: () => api<any[]>(`/contacts${qs(scoped as any)}`),
+  });
+
+  const [editing, setEditing] = useState<any | null>(null);
+  const [adding, setAdding] = useState(false);
+
+  const remove = useAction({
+    request: (c: any) => del(`/contacts/${c.id}`),
+    invalidate: [key],
+    success: 'Contact removed',
+  });
+
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader
+        title="Account contacts"
+        subtitle="Who we deal with, and what each of them may authorise"
+        action={canEdit && <Button size="sm" onClick={() => setAdding(true)}>Add a contact</Button>}
+      />
+      {isLoading ? (
+        <LoadingBlock />
+      ) : rows.length === 0 ? (
+        <div className="p-5">
+          <p className="text-sm text-slate-500 dark:text-neutral-400">Nobody listed yet.</p>
+          <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+            Worth filling in before it matters. When somebody rings asking to cancel the account or move a
+            number away, this is what says whether they were allowed to.
+          </p>
+        </div>
+      ) : (
+        <ul className="divide-y divide-slate-100 dark:divide-neutral-800">
+          {rows.map((c: any) => (
+            <li key={c.id} className="flex flex-wrap items-start justify-between gap-3 px-5 py-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">
+                  {c.name}
+                  {c.is_primary && (
+                    <Badge tone="good" className="ml-2">
+                      primary
+                    </Badge>
+                  )}
+                </p>
+                {c.title && <p className="text-xs text-slate-500 dark:text-neutral-400">{c.title}</p>}
+                <p className="mt-0.5 text-xs text-slate-600 dark:text-neutral-300">
+                  {[c.email, c.phone].filter(Boolean).join(' · ') || (
+                    <span className="text-amber-600 dark:text-amber-400">no way to reach them</span>
+                  )}
+                </p>
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {c.roles.map((r: string) => (
+                    <Badge key={r}>{CONTACT_ROLES.find((x) => x.id === r)?.label ?? r}</Badge>
+                  ))}
+                  <Badge tone={AUTHORITY_TONE[c.authority]}>
+                    {AUTHORITY.find((a) => a.id === c.authority)?.label ?? c.authority}
+                  </Badge>
+                  {c.login_email && <Badge tone="neutral">signs in as {c.login_email}</Badge>}
+                </div>
+                {c.notes && (
+                  <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">{c.notes}</p>
+                )}
+              </div>
+              {canEdit && (
+                <div className="flex gap-1.5">
+                  <Button size="sm" onClick={() => setEditing(c)}>
+                    Edit
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => confirm(`Remove ${c.name}?`) && remove.mutate(c)}
+                  >
+                    Remove
+                  </Button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {(adding || editing) && (
+        <ContactModal
+          row={editing}
+          tenant={tenant}
+          scoped={scoped}
+          invalidate={key}
+          onClose={() => {
+            setAdding(false);
+            setEditing(null);
+          }}
+        />
+      )}
+    </Card>
+  );
+}
+
+function ContactModal({
+  row, tenant, scoped, invalidate, onClose,
+}: { row: any | null; tenant: any; scoped: any; invalidate: any[]; onClose: () => void }) {
+  const [form, setForm] = useState<any>(
+    row ?? {
+      name: '',
+      title: '',
+      email: '',
+      phone: '',
+      roles: [],
+      authority: 'info',
+      user_id: null,
+      is_primary: false,
+      notes: '',
+    },
+  );
+  const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+
+  const { data: logins = [] } = useQuery({
+    queryKey: ['users', tenant.id],
+    queryFn: () => api<any[]>(`/users${qs(scoped as any)}`),
+  });
+
+  const save = useAction({
+    request: (body: any) => (row ? patch(`/contacts/${row.id}`, body) : post(`/contacts${qs(scoped)}`, body)),
+    invalidate: [invalidate],
+    success: row ? 'Contact saved' : 'Contact added',
+    onDone: onClose,
+  });
+
+  const toggleRole = (id: string) =>
+    set({ roles: form.roles.includes(id) ? form.roles.filter((r: string) => r !== id) : [...form.roles, id] });
+
+  const authority = AUTHORITY.find((a) => a.id === form.authority)!;
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      wide
+      title={row ? `Edit ${row.name}` : 'Add a contact'}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
+            {save.isPending ? 'Saving...' : 'Save'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={save.error} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Name">
+            <Input value={form.name} onChange={(e) => set({ name: e.target.value })} />
+          </Field>
+          <Field label="Job title" hint="Optional, and useful two years from now">
+            <Input value={form.title} onChange={(e) => set({ title: e.target.value })} placeholder="Office manager" />
+          </Field>
+          <Field label="Email">
+            <Input value={form.email} onChange={(e) => set({ email: e.target.value })} />
+          </Field>
+          <Field label="Phone">
+            <Input value={form.phone} onChange={(e) => set({ phone: e.target.value })} />
+          </Field>
+        </div>
+
+        <Field label="What they are for" hint="More than one is normal — most people are">
+          <div className="mt-1 flex flex-wrap gap-2">
+            {CONTACT_ROLES.map((r) => (
+              <label
+                key={r.id}
+                className="flex cursor-pointer items-center gap-2 rounded-md border border-slate-200 px-2.5 py-1.5 text-sm dark:border-neutral-800"
+              >
+                <input
+                  type="checkbox"
+                  checked={form.roles.includes(r.id)}
+                  onChange={() => toggleRole(r.id)}
+                  className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                />
+                {r.label}
+              </label>
+            ))}
+          </div>
+        </Field>
+
+        <Field label="What support may do on their say-so" hint={authority.hint}>
+          <Select value={form.authority} onChange={(e) => set({ authority: e.target.value })}>
+            {AUTHORITY.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.label}
+              </option>
+            ))}
+          </Select>
+        </Field>
+
+        <Field
+          label="Their login, if they have one"
+          hint="Most contacts do not. Having one is not the same as being allowed to authorise things, which is why they are separate."
+        >
+          <Select
+            value={form.user_id ?? ''}
+            onChange={(e) => set({ user_id: e.target.value ? Number(e.target.value) : null })}
+          >
+            <option value="">No login</option>
+            {logins.map((u: any) => (
+              <option key={u.id} value={u.id}>
+                {u.name} — {u.email}
+              </option>
+            ))}
+          </Select>
+        </Field>
+
+        <label className="flex cursor-pointer items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={!!form.is_primary}
+            onChange={(e) => set({ is_primary: e.target.checked })}
+            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+          />
+          Where support should start
+        </label>
+
+        <Field label="Notes">
+          <Input value={form.notes} onChange={(e) => set({ notes: e.target.value })} />
         </Field>
       </div>
     </Modal>
