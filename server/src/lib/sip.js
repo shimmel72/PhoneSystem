@@ -15,6 +15,9 @@
  */
 const TRANSPORTS = ['transport-udp', 'transport-tcp', 'transport-tls', 'transport-wss'];
 
+/** True when this transport is SIP over a secure WebSocket -- i.e. a WebRTC client. */
+export const isWebSocket = (transport) => transport === 'transport-wss';
+
 export function defaultTransport() {
   const wanted = String(process.env.SIP_DEFAULT_TRANSPORT || 'transport-udp').trim();
   return TRANSPORTS.includes(wanted) ? wanted : 'transport-udp';
@@ -32,7 +35,27 @@ export function defaultTransport() {
 export function sipPort(transport = defaultTransport()) {
   const tls = Number(process.env.SIP_PORT_TLS || 5061);
   const plain = Number(process.env.SIP_PORT_UDP || 5060);
-  return transport === 'transport-tls' || transport === 'transport-wss' ? tls : plain;
+  // A WebSocket is not served by a pjsip bind at all -- it is an HTTP upgrade
+  // on Asterisk's own HTTP server, which listens on 8089 (http.conf's
+  // tlsbindaddr). Handing a softphone 5061 here points it at the TLS transport
+  // instead, where nothing speaks WebSocket, and the app gets a connection that
+  // opens and then closes with nothing in the switch's log.
+  if (isWebSocket(transport)) return Number(process.env.SIP_PORT_WSS || 8089);
+  return transport === 'transport-tls' ? tls : plain;
+}
+
+/**
+ * The URI a WebRTC softphone opens, e.g. wss://sip.example.com:8089/ws.
+ *
+ * `/ws` is res_http_websocket's fixed path -- it is not configurable, and a
+ * client pointed anywhere else gets a 404 from the HTTP server rather than a
+ * SIP error. Empty when no registrar is configured, so a caller can tell the
+ * difference between "not set up" and a wrong address.
+ */
+export function websocketUri() {
+  const { host } = registrarHost();
+  if (!host) return '';
+  return `wss://${host}:${sipPort('transport-wss')}/ws`;
 }
 
 /** True when handsets are being given an encrypted transport. */

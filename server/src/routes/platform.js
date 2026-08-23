@@ -119,7 +119,9 @@ const trunkSchema = z.object({
   port: z.coerce.number().min(1).max(65535).optional(),
   username: z.string().optional(),
   password: z.string().optional(),
-  transport: z.enum(['transport-udp', 'transport-tcp', 'transport-tls']).optional(),
+  transport: z
+    .enum(['transport-udp', 'transport-tcp', 'transport-tls', 'transport-wss'])
+    .optional(),
   max_channels: z.coerce.number().min(1).optional(),
   registration: z.coerce.boolean().optional(),
   status: z.enum(['registered', 'offline', 'disabled']).optional(),

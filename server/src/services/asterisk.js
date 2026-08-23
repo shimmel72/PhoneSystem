@@ -1502,12 +1502,35 @@ export function renderPjsipConf(tenantId) {
       // do SRTP into a phone with no audio, and this ships to estates already
       // in service. Set SRTP_REQUIRED=true once the fleet is known good --
       // asterisk-doctor reports which side each device ended up on.
-      ...(String(d.transport ?? '').includes('tls')
+      ...(String(d.transport ?? '') === 'transport-wss'
         ? [
-            'media_encryption=sdes',
-            `media_encryption_optimistic=${srtpRequired() ? 'no' : 'yes'}`,
+            // A softphone over WebSocket is a WebRTC client, and WebRTC does
+            // not negotiate media the way a desk phone does. `webrtc=yes` is
+            // Asterisk's shorthand for the whole set it requires: AVPF,
+            // DTLS-SRTP instead of SDES, ICE, and rtcp-mux.
+            //
+            // Spelling those out individually is a well-known way to get this
+            // subtly wrong -- miss rtcp_mux and calls set up and carry no
+            // audio, miss ice_support and they fail only for clients behind
+            // NAT, which is every mobile. The shorthand tracks what the
+            // running version of Asterisk actually needs.
+            //
+            // None of it is optional the way SDES is on a handset: a browser
+            // or React Native WebRTC stack refuses a call without DTLS, so
+            // SRTP_REQUIRED does not apply here.
+            'webrtc=yes',
+            // Asterisk needs a certificate to be the DTLS endpoint. Generating
+            // one per endpoint keeps this working without a second set of key
+            // files to install and renew -- the fingerprint is exchanged in
+            // the SDP, so it does not have to be one a CA has signed.
+            'dtls_auto_generate_cert=yes',
           ]
-        : []),
+        : String(d.transport ?? '').includes('tls')
+          ? [
+              'media_encryption=sdes',
+              `media_encryption_optimistic=${srtpRequired() ? 'no' : 'yes'}`,
+            ]
+          : []),
       // The message-waiting lamp. Without this line the handset subscribes for
       // MWI -- the shipped Yealink template sets subscribe_mwi=1 -- and
       // Asterisk answers that it knows of no such mailbox, so the lamp never
