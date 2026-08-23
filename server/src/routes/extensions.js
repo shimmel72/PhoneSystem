@@ -405,6 +405,21 @@ router.delete(
     requireCustomerAdmin(req);
     // The number outlives what answered it: released, not deleted.
     releaseNumbers('extension', ext.id);
+
+    // And the same for its mailbox, before the row goes.
+    //
+    // voicemail_boxes.extension_id is ON DELETE CASCADE, so deleting a line
+    // takes its mailbox with it -- silently, and without this delete ever
+    // mentioning mailboxes. A number pointed straight at that mailbox (a
+    // department box, an out-of-hours number) was left pointing at an id that
+    // no longer existed: the caller heard the not-in-service prompt and the
+    // Phone numbers page still showed it routed and healthy.
+    //
+    // Read first because after the DELETE there is nothing left to read.
+    for (const box of db.prepare('SELECT id FROM voicemail_boxes WHERE extension_id = ?').all(ext.id)) {
+      releaseNumbers('voicemail', box.id);
+    }
+
     db.prepare('DELETE FROM extensions WHERE id = ?').run(ext.id);
     // The foreign key sets extension_id to NULL on every device that rang
     // this line. If its holder has another, they should ring that instead of

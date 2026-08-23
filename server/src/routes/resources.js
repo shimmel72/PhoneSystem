@@ -16,6 +16,7 @@ import {
 import { mediaToken, verifyMediaToken } from '../lib/media-token.js';
 import { throttle } from '../middleware/throttle.js';
 import { assertTenantServed } from '../lib/service.js';
+import { releaseNumbers } from '../lib/numbering.js';
 
 export const router = Router();
 
@@ -269,8 +270,23 @@ router.delete(
     // line nothing points at is a credential nobody is watching.
     if (line.extension_id) {
       db.prepare('DELETE FROM devices WHERE extension_id = ?').run(line.extension_id);
+      // This deletes an extension without going through the extensions route,
+      // so it has to do what that route does: hand back the numbers pointing
+      // at the line, and at the mailbox the cascade is about to take with it.
+      releaseNumbers('extension', line.extension_id);
+      for (const box of db
+        .prepare('SELECT id FROM voicemail_boxes WHERE extension_id = ?')
+        .all(line.extension_id)) {
+        releaseNumbers('voicemail', box.id);
+      }
       db.prepare('DELETE FROM extensions WHERE id = ?').run(line.extension_id);
     }
+    // Every number that rang this line, not only the one the line recorded as
+    // its own. A second number pointed at the same fax line -- an old one kept
+    // in service, a number moved here from another line -- was not in
+    // `did_id`, so it survived the delete pointing at a fax line that no
+    // longer existed.
+    releaseNumbers('fax', line.id);
     if (line.did_id) {
       db.prepare(`UPDATE dids SET destination_type = 'unrouted', destination_id = NULL WHERE id = ?`)
         .run(line.did_id);

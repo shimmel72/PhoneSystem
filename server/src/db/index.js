@@ -745,14 +745,53 @@ function migrateLegacyAssignments() {
  * duplication it would save.
  */
 function releaseOrphanedNumbers() {
-  const TABLES = { extension: 'extensions', ring_group: 'ring_groups', queue: 'queues', ivr: 'ivrs' };
+  // Every type a DID can carry, not the four this started with. The three
+  // added later were each a way for a number to strand itself quietly:
+  //
+  //   voicemail        -- voicemail_boxes.extension_id is ON DELETE CASCADE,
+  //                       so deleting a line takes its mailbox with it. A
+  //                       number pointed at that mailbox was left dangling by
+  //                       a delete that never mentioned mailboxes at all.
+  //   fax              -- deleting a fax line unrouted the one number the line
+  //                       recorded as its own, and missed any other pointed at
+  //                       the same line.
+  //   ai_receptionist  -- its own delete path releases numbers correctly. It
+  //                       belongs here because this is the net under that, and
+  //                       a net with a hole in it is the thing being fixed.
+  //
+  // Keep this in step with the destination_type enum in routes/dids.js. A type
+  // missing here does not fail anywhere -- it just stops being swept, which is
+  // exactly how the three above went unnoticed.
+  const TABLES = {
+    extension: 'extensions',
+    ring_group: 'ring_groups',
+    queue: 'queues',
+    ivr: 'ivrs',
+    voicemail: 'voicemail_boxes',
+    fax: 'fax_lines',
+    ai_receptionist: 'ai_receptionists',
+  };
+
   let freed = 0;
   for (const [type, table] of Object.entries(TABLES)) {
     freed += db
       .prepare(
+        // Scoped to the number's own account, which the id test alone was not.
+        // A number pointing at another tenant's row passed this check and
+        // still rang nothing: the dialplan resolves destinations within the
+        // tenant, so it renders the not-in-service prompt either way. Matching
+        // that here is what stops the portal showing such a number as routed
+        // and healthy.
+        //
+        // A number belonging to no account cannot ring anything by definition,
+        // and the NULL comparison sweeps it -- which is what should happen to
+        // a destination left on a number that has gone back to stock.
         `UPDATE dids SET destination_type = 'unrouted', destination_id = NULL
           WHERE destination_type = ? AND destination_id IS NOT NULL
-            AND NOT EXISTS (SELECT 1 FROM ${table} t WHERE t.id = dids.destination_id)`,
+            AND NOT EXISTS (
+              SELECT 1 FROM ${table} t
+               WHERE t.id = dids.destination_id AND t.tenant_id = dids.tenant_id
+            )`,
       )
       .run(type).changes;
   }
