@@ -60,10 +60,16 @@ export function CallBlocking() {
   const [editing, setEditing] = useState<Block | null>(null);
   const [creating, setCreating] = useState(false);
 
+  // Not until an account is chosen. The page already refuses to render
+  // without one; firing the query anyway just puts a 400 in everybody's
+  // console and a red line in the server log for a screen nobody is looking
+  // at yet.
+  const scoped = !switchable || !!current;
   const key = ['call-blocks', params];
   const { data: rows = [], isLoading } = useQuery({
     queryKey: key,
     queryFn: () => api<Block[]>(`/call-blocks${qs(params)}`),
+    enabled: scoped,
   });
 
   const remove = useAction({
@@ -403,6 +409,7 @@ export function SpamFilter({ params, canEdit }: { params: any; canEdit: boolean 
     queryKey: key,
     queryFn: () => api<any>(`/spam${qs(params)}`),
   });
+
 
   const [form, setForm] = useState<any>(null);
   const [marking, setMarking] = useState(false);
