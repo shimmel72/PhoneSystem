@@ -635,3 +635,43 @@ that looks sent and never arrives.
 that — but check `sip.cloudpathway.org` is still a grey-cloud A record to the
 switch's real address. It is the one record on the zone that must not be
 proxied.
+
+**A new hostname shows a Cloudflare login screen, or a terminal.** The public
+hostname's **Type** is `SSH`, not `HTTP`. This is what happens when you take an
+existing SSH entry and rename it rather than adding a new one — it keeps its
+service and answers under the new name.
+
+Changing the Type back to HTTP is only half of it. Browser SSH requires a Zero
+Trust **Access application**, and an Access application is bound to the
+*hostname*, not to the service behind it — so it keeps intercepting after the
+Type changes, and your public website sits behind a login. Check **Access →
+Applications** for one covering the name, and delete it or repoint it at the
+hostname you actually want gated. While you are there, note that renaming the
+SSH entry also removed your SSH route; add it back as its own hostname.
+
+**`nginx: [warn] conflicting server name "..." on 0.0.0.0:80, ignored`.** Two
+server blocks claim the same name on the same port. nginx keeps the first it
+loads and silently discards the other — so which site answers is decided by
+filename order in `conf.d/`, which is not a decision anybody made. `nginx -t`
+still passes and the reload still succeeds; this is a warning that behaves like
+an error. Find both and delete one:
+
+```bash
+grep -rn 'cloudpathway' /etc/nginx/nginx.conf /etc/nginx/conf.d/
+```
+
+Usually it is a block left inside `nginx.conf` from an earlier attempt,
+duplicating one in `conf.d/`. Keep the `conf.d/` copy: `nginx.conf` is replaced
+by package upgrades and `conf.d/` files are not.
+
+**A site block exists, looks right, and the tunnel gets the other site.**
+Check what it listens on. A block carried over from a directly-served setup
+often has only `listen 443 ssl;` — and `cloudflared` delivers plain http to
+port **80**, so that block is never consulted through the tunnel. The request
+falls through to whatever is default on 80. Add `listen 80;`; the tunnel needs
+nothing on 443.
+
+**One name works and another 404s.** Three places have to agree on a hostname —
+the Cloudflare public hostname, the DNS record it wrote, and `server_name` in
+nginx — and they are edited in two different systems. A 404 from the catch-all
+block means DNS and ingress agree but nginx was never told that name.
