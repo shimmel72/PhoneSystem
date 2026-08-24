@@ -52,6 +52,7 @@ const MEANING = {
   matched: 'in the portal, on the right account',
   stock: 'in the portal as spare stock -- invisible while the page is scoped to a customer',
   mismatched: 'the portal and the carrier disagree about whose it is',
+  adoptable: 'unassigned here, and its trunk names an account -- across resellers, so it needs a person',
   importable: 'not here yet; the reconcile will file it within a few minutes',
   unassignable: 'on a trunk that names no account, so nothing can decide whose it is',
   unknown_connection: 'on a trunk this portal did not create',

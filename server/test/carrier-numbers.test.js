@@ -46,7 +46,7 @@ const OWNED = [
   '+15125550001@conn-acme', //  on an account's own trunk, not yet imported
   '+15125550002@conn-by-hand', // a trunk made in the carrier's console
   '+15125550003', //             attached to nothing
-  '+15125550004@conn-acme', //   already here, as spare stock
+  '+15125550004@conn-acme', //   already here, unassigned, on Acme's own trunk
   '+15125550005@conn-acme', //   already here, filed against another account
   '+15125550006@conn-acme', //   already here and correct
   '+15125550007@conn-platform', // on a trunk made on the Trunks page
@@ -173,7 +173,10 @@ describe('reconciling against the carrier', () => {
     assert.equal(stateOf(report, '+15125550001'), 'importable');
     assert.equal(stateOf(report, '+15125550002'), 'unknown_connection');
     assert.equal(stateOf(report, '+15125550003'), 'unattached');
-    assert.equal(stateOf(report, '+15125550004'), 'stock');
+    // On Acme's own connection and unassigned here, which is `adoptable`
+    // rather than plain stock: the portal has every fact it needs. A reconcile
+    // pass files it; this fixture inserts the row directly and never runs one.
+    assert.equal(stateOf(report, '+15125550004'), 'adoptable');
     assert.equal(stateOf(report, '+15125550005'), 'mismatched');
     // And the one that is fine is reported as fine rather than left out, so
     // the totals on the screen add up to what the carrier actually holds.
@@ -490,5 +493,156 @@ describe('a portal that is not talking to a carrier at all', () => {
     assert.match(stderr, /never reconciled against a carrier/);
     // And it names the likely mistake rather than only the rule.
     assert.match(stderr, /did you mean NUMBER_PROVIDER=telnyx/);
+  });
+});
+
+describe('a number already here, on a trunk that names an account', () => {
+  /**
+   * The reported bug, reproduced from a real deployment's own output.
+   *
+   * Both numbers were already in `dids`, filed as a reseller's spare stock with
+   * no account -- and one of them sat on a connection the portal knew belonged
+   * to a customer. The portal held the number, knew the connection, knew whose
+   * account that connection was, and still showed the number as nobody's.
+   *
+   * Because the reconcile consulted the connection only when *inserting*. A
+   * number imported before its connection was recognised stayed unassigned for
+   * ever, and no screen or sweep ever revisited it.
+   *
+   * Which is not cosmetic: an inbound call on that connection already lands in
+   * that account's context on the switch. The portal was saying "spare
+   * inventory" about a number that was, to every caller, already theirs.
+   */
+  let d4;
+  let db4;
+
+  const run = (env = {}) => {
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db } = await import('./src/db/index.js');
+         const { syncOwnedNumbers, carrierInventory } = await import('./src/services/number-sync.js');
+         const result = await syncOwnedNumbers({ resellerId: 1 });
+         const rows = db.prepare('SELECT e164, tenant_id FROM dids ORDER BY e164').all();
+         const states = (await carrierInventory()).numbers.map((n) => [n.e164, n.state]);
+         process.stdout.write('@@' + JSON.stringify({ result, rows, states }));`,
+      ],
+      {
+        cwd: ROOT,
+        env: {
+          ...process.env,
+          DB_PATH: db4,
+          NUMBER_PROVIDER: 'simulated',
+          NUMBER_SIMULATED_OWNED: '+17409264713@conn-cust,+17402185776@conn-public',
+          NUMBER_SIMULATED_CONNECTIONS: 'conn-cust=test customer (cloud),conn-public=Public',
+          ...env,
+        },
+        stdio: 'pipe',
+        encoding: 'utf8',
+      },
+    );
+    return JSON.parse(out.slice(out.indexOf('@@') + 2));
+  };
+
+  before(() => {
+    d4 = fs.mkdtempSync(path.join(os.tmpdir(), 'adopt-'));
+    db4 = path.join(d4, 'test.db');
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'test','test')").run();
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (2,'other','other')").run();
+         db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain,telnyx_connection_id)
+                     VALUES (1,1,'test customer','tc','t.x','conn-cust')\`).run();
+         // Both already in the inventory as stock, which is the state the
+         // deployment was actually in.
+         db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164) VALUES (1,NULL,'+17409264713')").run();
+         db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164) VALUES (1,NULL,'+17402185776')").run();`,
+      ],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: db4 }, stdio: 'pipe' },
+    );
+  });
+
+  after(() => fs.rmSync(d4, { recursive: true, force: true }));
+
+  test('the reconcile assigns it to that account', () => {
+    const { result, rows, states } = run();
+    assert.equal(result.adopted, 1);
+    assert.equal(rows.find((r) => r.e164 === '+17409264713').tenant_id, 1);
+    assert.deepEqual(
+      states.find(([e]) => e === '+17409264713'),
+      ['+17409264713', 'matched'],
+    );
+  });
+
+  test('and the one on a trunk nobody knows is left alone', () => {
+    // "Public" is a connection made outside the portal. Nothing can say whose
+    // that number is, so it stays stock and waits for a person.
+    const { rows, states } = run();
+    assert.equal(rows.find((r) => r.e164 === '+17402185776').tenant_id, null);
+    assert.deepEqual(
+      states.find(([e]) => e === '+17402185776'),
+      ['+17402185776', 'stock'],
+    );
+  });
+
+  test('running it again adopts nothing further', () => {
+    // Idempotent, which is the property that matters more than the adoption:
+    // this runs every five minutes.
+    assert.equal(run().result.adopted, 0);
+  });
+
+  test('a number already given to somebody is never re-pointed', () => {
+    // That is `mismatched` -- a report, not an action. Moving a number between
+    // accounts moves who is billed for it.
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db } = await import('./src/db/index.js');
+         db.prepare("INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (9,1,'Elsewhere','el','e.x')").run();
+         db.prepare("UPDATE dids SET tenant_id = 9 WHERE e164 = '+17409264713'").run();`,
+      ],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: db4 }, stdio: 'pipe' },
+    );
+    const { result, rows, states } = run();
+    assert.equal(result.adopted, 0);
+    assert.equal(rows.find((r) => r.e164 === '+17409264713').tenant_id, 9);
+    assert.deepEqual(
+      states.find(([e]) => e === '+17409264713'),
+      ['+17409264713', 'mismatched'],
+    );
+  });
+
+  test('and it will not move a number across resellers on its own', () => {
+    // The connection names an account belonging to another reseller. Adopting
+    // would move the monthly charge from one book to another, which is a
+    // commercial decision a sweep must not make.
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db } = await import('./src/db/index.js');
+         db.prepare("UPDATE dids SET tenant_id = NULL, reseller_id = 2 WHERE e164 = '+17409264713'").run();`,
+      ],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: db4 }, stdio: 'pipe' },
+    );
+    const { result, rows, states } = run();
+    assert.equal(result.adopted, 0);
+    assert.equal(rows.find((r) => r.e164 === '+17409264713').tenant_id, null);
+    // Reported rather than left looking like ordinary stock, because the portal
+    // has every fact it needs here and is deliberately not using them.
+    assert.deepEqual(
+      states.find(([e]) => e === '+17409264713'),
+      ['+17409264713', 'adoptable'],
+    );
   });
 });

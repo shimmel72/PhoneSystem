@@ -59,7 +59,16 @@ export async function syncOwnedNumbers({ resellerId = null } = {}) {
     `INSERT INTO dids (reseller_id, tenant_id, e164, label, status, destination_type)
      VALUES (?, ?, ?, '', 'active', 'unrouted')`,
   );
+  // Adopting an existing row onto the account its connection names. Only ever
+  // from *unassigned*: a number already given to somebody is never re-pointed
+  // here, however loudly the carrier disagrees -- that is `mismatched`, and it
+  // is a report rather than an action because moving a number between accounts
+  // moves who is billed for it.
+  const adopt = db.prepare(
+    `UPDATE dids SET tenant_id = ? WHERE e164 = ? AND tenant_id IS NULL AND reseller_id = ?`,
+  );
   let imported = 0;
+  let adopted = 0;
   let alreadyKnown = 0;
   let unattributed = 0;
   db.transaction(() => {
@@ -67,6 +76,32 @@ export async function syncOwnedNumbers({ resellerId = null } = {}) {
       if (!n.e164) continue;
       if (known.has(n.e164)) {
         alreadyKnown++;
+        // Already here, and that used to be the end of it -- the connection was
+        // consulted only when inserting, so a number imported before its
+        // connection was recognised stayed unassigned for ever. The portal
+        // could hold the number, know the connection, know whose account that
+        // connection is, and still show the number as nobody's stock.
+        //
+        // Which is not a cosmetic disagreement: an inbound call on that
+        // connection already lands in that account's context on the switch. So
+        // the portal was saying "spare inventory" about a number that was, in
+        // every way that matters to a caller, already the customer's.
+        //
+        // Same judgement as the insert below, applied to a row that is already
+        // here: the connection is not the carrier's opinion about ownership,
+        // it is a fact the portal recorded when it created it.
+        const owner = n.connection_id ? byConnection.get(String(n.connection_id)) : undefined;
+        if (owner?.tenantId && owner.resellerId) {
+          // Guarded on the reseller matching, so this can never move a number
+          // -- and its monthly charge -- from one reseller's book to another's.
+          // That crosses a commercial boundary and needs a person; it shows up
+          // in the reconciliation instead.
+          const moved = adopt.run(owner.tenantId, n.e164, owner.resellerId).changes;
+          if (moved) {
+            adopted++;
+            console.log(`[numbers] ${n.e164} belongs to the account its trunk names -- assigned`);
+          }
+        }
         continue;
       }
       const owner = n.connection_id ? byConnection.get(String(n.connection_id)) : undefined;
@@ -87,7 +122,7 @@ export async function syncOwnedNumbers({ resellerId = null } = {}) {
     }
   })();
 
-  return { carrier: owned.length, imported, already_known: alreadyKnown, unattributed };
+  return { carrier: owned.length, imported, adopted, already_known: alreadyKnown, unattributed };
 }
 
 /**
@@ -368,11 +403,24 @@ export async function carrierInventory() {
  * these at once and the one worth showing is the one somebody has to act on.
  */
 function numberState({ mine, owner, cid }) {
-  // In the portal under one account, on a connection belonging to another. The
-  // switch follows the connection; every screen follows the portal. Worst
-  // first, because it is the one where both look healthy.
-  if (mine && owner?.tenantId && mine.tenant_id && owner.tenantId !== mine.tenant_id) {
-    return 'mismatched';
+  // In the portal, on a connection that names an account. Three ways that
+  // goes, and they used to collapse into two because the mismatch test
+  // required the row to already have an account -- so a number the portal held
+  // as nobody's stock, on a trunk it knew belonged to a customer, came out as
+  // plain `stock`. That is the one case where the portal has every fact it
+  // needs and is not using them, and it read as the one where it has none.
+  if (mine && owner?.tenantId) {
+    if (mine.tenant_id === owner.tenantId) return 'matched';
+    // Under a different account than the connection says. The switch follows
+    // the connection and every screen follows the portal, so both look
+    // healthy. Worst case, and a report rather than an action: moving a number
+    // between accounts moves who is billed for it.
+    if (mine.tenant_id) return 'mismatched';
+    // Unassigned, and the connection says whose it is. The reconcile adopts
+    // these, so seeing one means the account belongs to a different reseller
+    // than the number is filed under -- a commercial boundary a sweep must not
+    // cross on its own.
+    return 'adoptable';
   }
   // Not in the portal at all. Rented, ringing nothing here, on no page.
   //

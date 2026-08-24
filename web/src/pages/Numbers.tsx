@@ -335,6 +335,15 @@ const CARRIER_STATES: Record<string, { label: string; detail: string; tone: 'war
       'A call on it lands in the trunk’s account on the switch, while every screen here says otherwise. ' +
       'Move it at the carrier, or reassign it here, so the two agree.',
   },
+  adoptable: {
+    label: 'Unassigned here, and its trunk says whose it is',
+    tone: 'critical',
+    detail:
+      'The portal holds this as spare stock while the trunk it is on at the carrier belongs to an ' +
+      'account — and an inbound call on it already lands in that account on the switch. The reconcile ' +
+      'assigns these by itself; seeing one here means the account belongs to a different reseller ' +
+      'than the number is filed under, which moves who is billed and needs a person.',
+  },
   unassignable: {
     label: 'On a trunk that belongs to nobody in particular',
     tone: 'warning',
