@@ -7,6 +7,7 @@ import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { throttle } from '../middleware/throttle.js';
 import { verifySetupToken } from '../lib/setup-token.js';
+import { assertCanUseApp, deviceForInstall, appConfig } from '../lib/mobile.js';
 
 export const router = Router();
 
@@ -29,9 +30,19 @@ const loginSchema = z.object({
  * mistyping their own password reaches and far below what makes a stuffing
  * run worthwhile.
  */
+/**
+ * Configurable, with the same default it has always had.
+ *
+ * Ten a minute is far above what a person mistyping their own password
+ * reaches and far below what makes a stuffing run worthwhile, so it is right
+ * for a real deployment and should be left alone. What it is not right for is
+ * a test rig, which signs the same account in dozens of times in seconds --
+ * and a limiter that cannot be raised there is one that gets worked around
+ * instead, usually by making the tests sign in less and cover less.
+ */
 const perAccount = throttle({
   name: 'login-account',
-  limit: 10,
+  limit: Number(process.env.LOGIN_ACCOUNT_RATE_LIMIT || 10),
   windowMs: 60_000,
   keyBy: (req) => String(req.body?.email ?? '').trim().toLowerCase() || req.ip,
 });
@@ -108,6 +119,85 @@ router.post(
     audit(req, { action: 'auth.app_login', entity: 'user', entityId: user.id });
 
     res.json({ token: signToken(user, 'app'), user: publicUser(user) });
+  }),
+);
+
+const mobileLoginSchema = loginSchema.extend({
+  // An identifier the app generates once and keeps, so signing in again on
+  // the same handset returns the credential that handset already has. Optional
+  // because an app that has not implemented one should still work -- see
+  // deviceForInstall(), which falls back to one install per person.
+  install_id: z.string().max(64).optional(),
+  // What to call this install on the Devices page: "Dana's iPhone". An
+  // administrator deciding which of three installs to revoke needs something
+  // to tell them apart by.
+  label: z.string().max(60).optional(),
+  platform: z.enum(['ios', 'android']).optional(),
+});
+
+/**
+ * The mobile softphone's sign-in.
+ *
+ * Its own door, for the same reasons /app/login has one: the app gets its own
+ * rate limit, its own token audience and its own line in the audit trail, and
+ * none of that has to be reconstructed later from what a session happens to
+ * look like.
+ *
+ * Who may come through it is *not* the portal's rule, and not /app/login's
+ * either. The portal refuses phone accounts; /app/login accepts only phone
+ * accounts. A softphone wants both -- an administrator with a desk phone has
+ * every reason to carry the app, and the people most in need of one are the
+ * plain users who have no portal to sign in to. What is actually required is a
+ * line to ring, which is what assertCanUseApp() checks.
+ *
+ * The response is the whole configuration, not just a token. An app that has
+ * to make a second call to become usable can be signed in and unregistered,
+ * and that state looks exactly like a phone that is broken.
+ */
+router.post(
+  '/mobile/login',
+  perAccount,
+  wrap(async (req, res) => {
+    const body = parse(mobileLoginSchema, req.body);
+    // Staff live in their own table and are refused below, but the lookup has
+    // to find them: answering "no such address" for a reseller admin typing
+    // their own password would send them looking for a broken account.
+    const staff = asActor(
+      db.prepare('SELECT * FROM staff WHERE lower(email) = lower(?)').get(body.email),
+    );
+    const user =
+      staff ?? db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(body.email);
+    if (!user || !bcrypt.compareSync(body.password, user.password_hash)) {
+      throw new HttpError(401, 'Email or password is incorrect');
+    }
+    if (user.status !== 'active') throw new HttpError(403, 'This account is disabled');
+
+    // Everything past here is about whether this login has a phone, and says
+    // so plainly. These are not credential failures and must not be reported
+    // as one: the password was right, and somebody told "incorrect password"
+    // will type it again all afternoon.
+    assertCanUseApp(user);
+
+    const { device, created } = deviceForInstall(user, body);
+    db.prepare(`UPDATE users SET last_login_at = datetime('now') WHERE id = ?`).run(user.id);
+
+    req.user = user;
+    audit(req, {
+      action: created ? 'auth.mobile_enrolled' : 'auth.mobile_login',
+      entity: 'device',
+      entityId: device.id,
+      tenantId: device.tenant_id,
+      // No credential and no install identifier in the trail. What is useful
+      // here is which install, and that is the device id.
+      detail: { label: device.label, sip_username: device.sip_username },
+    });
+
+    res.json({
+      token: signToken(user, 'mobile'),
+      user: publicUser(user),
+      // Everything needed to register, in the same response. See appConfig().
+      config: appConfig(user, device),
+    });
   }),
 );
 

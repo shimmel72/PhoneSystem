@@ -19,6 +19,7 @@ import { externalDigits, destinationLabel } from '../lib/destinations.js';
 // offers a handset and what the handset is provisioned to answer with have to
 // match, and when they drift the call connects unencrypted in silence.
 import { sdesTransport, srtpRequired } from '../lib/sip.js';
+import { pushStatus, wakeInstalls } from './push-provider.js';
 import { AI_ENDPOINT, aiProvider, intentSlug } from './ai-receptionist.js';
 
 /**
@@ -506,6 +507,10 @@ export class AmiDriver {
       // dialplan pushes onto each leg.
       case 'UserEvent':
         if (e.UserEvent === 'CallQuality') this.#storeQuality(e);
+        // A call about to be dialled at a line that has a mobile app on it.
+        // The dialplan is holding the caller for a moment while this happens;
+        // see renderMobileWake().
+        else if (e.UserEvent === 'PushWake') this.#pushWake(e);
         break;
       // Registration. See #onContactStatus.
       case 'ContactStatus':
@@ -617,6 +622,30 @@ export class AmiDriver {
         round_trip_us: Number(e.RoundtripUsec) || null,
         at: new Date().toISOString(),
       });
+  }
+
+  /**
+   * A call arriving for somebody whose phone may be asleep.
+   *
+   * The dialplan raised this and is now holding the caller for up to a few
+   * seconds, re-checking whether the app has registered. So the one thing this
+   * must not do is block: it is fired and forgotten, and the dialplan's own
+   * wait is what gives it time to land.
+   *
+   * Best-effort for the same reason #storeQuality is. This runs on the AMI
+   * event loop that also carries CDRs and registrations, and a push that fails
+   * -- a dead token, an expired Apple key, no network -- is worth a log line
+   * and nothing more. Throwing here would cost the platform its billing over
+   * an undelivered notification.
+   */
+  #pushWake(e) {
+    const extensionId = Number(e.PExtId) || null;
+    if (!extensionId) return;
+    wakeInstalls({
+      extensionId,
+      tenantId: Number(e.PTenant) || null,
+      caller: { number: e.PCaller ?? '', name: e.PName ?? '', extension: e.PExten ?? '' },
+    }).catch((err) => console.error(`[push] could not wake ${e.PExten}: ${err.message}`));
   }
 
   /**
@@ -2150,6 +2179,118 @@ function renderHopGuard(tenant) {
 
 /** One hop, counted. Emitted at every place a call is handed on. */
 const countHop = (tenant) => ` same => n,Gosub(hops-${tenant.id},s,1)`;
+
+/**
+ * How long to wait for a woken app to register, in seconds. 0 turns the whole
+ * mechanism off, for a deployment that would rather have the missed calls than
+ * the delay.
+ */
+const wakeSeconds = () => Math.max(0, Number(process.env.MOBILE_WAKE_SECONDS ?? 3));
+
+/** How often the wait re-checks. Short, so a fast app is not made to wait. */
+const WAKE_TICK = 0.25;
+
+/**
+ * Whether this deployment wakes apps at all.
+ *
+ * One answer, read by both halves, because they must not disagree. The context
+ * is generated from it and the Gosub into that context is emitted from it -- so
+ * a deployment with push switched off produced a line that jumped into a
+ * context that was never written, and a Gosub to a context that does not exist
+ * fails the call. Turning push *off* would have made every line with an app on
+ * it uncallable.
+ */
+const wakingApps = () => wakeSeconds() > 0 && pushStatus().configured;
+
+/**
+ * Waking a mobile app before the call is dialled at it.
+ *
+ * The thing that makes a mobile softphone different from a desk phone is that
+ * the operating system suspends it, which closes the socket its registration
+ * lived on. `Dial(PJSIP/their-app)` against an endpoint with no contact fails
+ * at once -- so without this the caller hears the phone ring out while the
+ * handset in somebody's pocket never lights up, and nothing in that sequence
+ * is an error anywhere.
+ *
+ * So: raise a UserEvent, which the portal is listening for on AMI, and it asks
+ * Apple or Google to wake the app. Then wait -- but only until the endpoint
+ * actually appears, which for a warm app is well under a second. The full
+ * timeout is only spent when nothing is coming, and that is the case where the
+ * call was going to fail regardless.
+ *
+ * A UserEvent rather than CURL() or System(): the portal already holds an AMI
+ * connection and already reads UserEvents (see CallQuality), so this needs no
+ * new credential on the switch, no HTTP client in the dialplan, and no shell
+ * command running as the Asterisk user for every inbound call.
+ *
+ * Rendered only when push is actually configured. Without it there is nothing
+ * to wake the app *with*, and every call to a line with an app on it would
+ * spend the timeout achieving nothing.
+ */
+function renderMobileWake(tenant) {
+  if (!wakingApps()) return [];
+
+  const lines = db
+    .prepare(
+      `SELECT e.id, e.number, group_concat(d.sip_username) AS endpoints
+         FROM extensions e
+         JOIN devices d ON d.extension_id = e.id AND d.kind = 'mobile' AND d.status = 'active'
+        WHERE e.tenant_id = ? AND e.status = 'active'
+        GROUP BY e.id`,
+    )
+    .all(tenant.id);
+  if (!lines.length) return [];
+
+  const ticks = Math.max(1, Math.round(wakeSeconds() / WAKE_TICK));
+  const L = ['; ---- waking mobile apps ----', `[mobwake-${tenant.id}]`];
+
+  for (const line of lines) {
+    const endpoints = String(line.endpoints || '').split(',').filter(Boolean);
+    L.push(
+      `exten => ${line.number},1,NoOp(waking ${endpoints.length} app install(s) on ${line.number})`,
+      // Everything the portal needs to know which line to wake and what to
+      // put on the handset's screen before the INVITE arrives. The extension
+      // *id* rather than the number: the number is unique per account and the
+      // id is unique full stop, so the handler needs no second lookup to know
+      // whose line this is.
+      ` same => n,UserEvent(PushWake,PTenant: ${tenant.id},PExtId: ${line.id},` +
+        `PExten: ${line.number},PCaller: \${CALLERID(num)},PName: \${CALLERID(name)})`,
+      ' same => n,Set(PWTRY=0)',
+      // The label has to sit on an application. A bare `same => n(poll)` is
+      // not a priority Asterisk will load -- it rejects the extension, and a
+      // rejected extension is a line nobody can call.
+      ' same => n(poll),NoOp(waiting for the app to register: try ${PWTRY})',
+    );
+    // Any one of them registering is enough to stop waiting -- the Dial below
+    // rings all of them, and holding the caller while a second handset wakes
+    // would mean the slowest device on the line sets the delay for every call.
+    for (const ep of endpoints) {
+      L.push(` same => n,GotoIf($["\${DEVICE_STATE(PJSIP/${ep})}"!="UNAVAILABLE"]?ready)`);
+    }
+    L.push(
+      ' same => n,Set(PWTRY=$[${PWTRY} + 1])',
+      ` same => n,GotoIf($[\${PWTRY} >= ${ticks}]?ready)`,
+      ` same => n,Wait(${WAKE_TICK})`,
+      ' same => n,Goto(poll)',
+      ' same => n(ready),Return()',
+      '',
+    );
+  }
+
+  // A line that has since lost its app, on a dialplan written before it did.
+  // Gosub into an extension that does not exist fails the call with a warning
+  // -- so a stale generated file would turn "this person no longer has the
+  // app" into "nobody can call this person".
+  L.push(
+    'exten => _.,1,NoOp(no app installs on ${EXTEN} -- nothing to wake)',
+    ' same => n,Return()',
+    '',
+  );
+  return L;
+}
+
+/** The wake, called from the line that has apps on it. */
+const wakeMobile = (tenant) => ` same => n,Gosub(mobwake-${tenant.id},\${EXTEN},1)`;
 
 /**
  * Answering somebody else's ringing phone.
@@ -4678,7 +4819,7 @@ export function renderDialplan(tenantId) {
     // The holder filter matters on a *shared* line: the line itself has no
     // holder, but a handset on it assigned to a disabled login must not ring
     // -- that handset's person has no service, wherever the phone sits.
-    `SELECT d.sip_username FROM devices d
+    `SELECT d.sip_username, d.kind FROM devices d
        LEFT JOIN users u ON u.id = d.user_id
       WHERE d.extension_id = ? AND d.status = 'active'
         AND (d.user_id IS NULL OR u.status = 'active')
@@ -4716,7 +4857,12 @@ export function renderDialplan(tenantId) {
   L.push(...renderVoicemailAccess(tenant));
 
   for (const e of exts) {
-    const targets = devicesFor.all(e.id).map((d) => `PJSIP/${d.sip_username}`);
+    const onLine = devicesFor.all(e.id);
+    const targets = onLine.map((d) => `PJSIP/${d.sip_username}`);
+    // Whether anything on this line is an app that may be asleep. See
+    // renderMobileWake: a suspended app has no registration to send an INVITE
+    // to, so it has to be woken before the call is dialled at it.
+    const hasApp = onLine.some((d) => d.kind === 'mobile');
     L.push(`exten => ${e.number},1,NoOp(${sanitize(e.display_name)})`);
 
     // A line out of service -- disabled itself, or held by a disabled login.
@@ -4828,6 +4974,12 @@ export function renderDialplan(tenantId) {
         ...startRecording(recordingSettings),
       );
     }
+    // Wake any app on this line before dialling at it, and only here: after
+    // do-not-disturb and after a forward that answered, both of which end the
+    // call without ever reaching a handset. Waking a phone for a call that is
+    // not going to ring it is a notification somebody has to dismiss for
+    // nothing.
+    if (hasApp && targets.length && wakingApps()) L.push(wakeMobile(tenant));
     if (targets.length) {
       // Who may transfer this call, decided per call rather than baked in.
       //
@@ -4907,6 +5059,7 @@ export function renderDialplan(tenantId) {
     );
   }
 
+  L.push(...renderMobileWake(tenant));
   L.push(...renderPickup(tenant));
   L.push(...renderPaging(tenant));
   L.push(...renderParking(tenant));

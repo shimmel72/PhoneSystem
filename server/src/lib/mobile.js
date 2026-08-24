@@ -1,0 +1,356 @@
+import crypto from 'node:crypto';
+import { db } from '../db/index.js';
+import { HttpError } from './http.js';
+import { encrypt, decrypt } from './secrets.js';
+import { sipSecret, randomText } from './slug.js';
+import { defaultTransport, sipPort, registrarHost, isEncrypted } from './sip.js';
+import { impliedExtensionFor } from './device-lines.js';
+import { membership } from './endpoint-users.js';
+// The one place that knows whether a push can be sent. Asked rather than
+// re-derived from environment variables here, so the app's settings screen and
+// the doctor cannot disagree about it.
+import { pushStatus } from '../services/push-provider.js';
+
+/**
+ * The mobile app, as the switch sees it.
+ *
+ * Somebody signs in to the app with the same address and password that is on
+ * their row under Users, and the phone in their hand then rings when their
+ * desk phone rings. That last part is not a special case: a device is a thing
+ * that registers, an extension is a number that rings every device on it, and
+ * an app is one more device on the person's own line. Nothing in the dialplan
+ * has to know a mobile from a desk phone -- renderTenantDialplan already dials
+ * every device on the line at once.
+ *
+ * What is different is everything around it.
+ *
+ * *A credential per installation, not per person.* Two installs of the app --
+ * a phone and a tablet -- are two things that register, and PJSIP needs one
+ * endpoint and one AOR for each. Sharing one credential means the second
+ * registration evicts the first, so the tablet signing in silently stops the
+ * phone from ringing, and nothing anywhere reports it.
+ *
+ * *The install has to be recognised.* The app generates an identifier once and
+ * keeps it, so signing in again returns the credential that handset already
+ * has. Without it every sign-in mints another endpoint, they all ring forever,
+ * and nobody can tell which of the eleven `mobile` rows is the phone somebody
+ * just lost.
+ *
+ * *An app is revoked, not un-provisioned.* Deleting the device row cuts the
+ * credential and takes the push token with it, which is the whole of "wipe my
+ * stolen phone" and has to be one action an administrator can find.
+ */
+
+/** How many installs one person may have signed in at once. */
+const MAX_INSTALLS = Math.max(1, Number(process.env.MOBILE_MAX_INSTALLS || 5));
+
+/** A stable fingerprint of a push token, for finding it without decrypting. */
+export const tokenFingerprint = (token) =>
+  crypto.createHash('sha256').update(String(token ?? '')).digest('hex');
+
+/**
+ * Whether this account may sign in to the app at all.
+ *
+ * Deliberately not the portal's rule. The portal refuses a phone account --
+ * `customer_user`, whose whole purpose is to hold a line -- and admitting only
+ * portal accounts here would be exactly backwards: the people most likely to
+ * want a softphone are the ones who have nothing else.
+ *
+ * What is required is a *company*, and membership of its phone system. Staff
+ * are refused whatever their rank: a platform or reseller administrator
+ * belongs to no company's dialplan and has no line to ring, so an app signed
+ * in as one would register and then sit there, unable to be called, with a
+ * screen full of somebody else's account.
+ */
+export function assertCanUseApp(user) {
+  if (user.is_staff) {
+    throw new HttpError(
+      403,
+      'That is a staff login, which has no phone line. The app signs in with a login from ' +
+        'the Users tab of a customer account.',
+    );
+  }
+  if (!user.tenant_id) {
+    throw new HttpError(403, 'That login is not on a customer account, so it has no line to ring.');
+  }
+  const listed = membership(user.id, user.tenant_id);
+  // A phone account is inherently an endpoint user of its own company -- see
+  // isInherent() -- so only a portal account has to actually be listed.
+  const inherent = (user.account_kind ?? 'portal') === 'phone';
+  if (!inherent && (!listed || listed.status !== 'active')) {
+    throw new HttpError(
+      403,
+      'That login is not on this account’s phone system, so it has no line to ring. ' +
+        'An administrator can add it under People > Endpoint users.',
+    );
+  }
+  return true;
+}
+
+/** A SIP username for an app install. Never collides with a handset's. */
+function nextSipUsername(slug) {
+  for (let i = 0; i < 20; i++) {
+    const candidate = `${slug}-app-${randomText(8).toLowerCase()}`;
+    if (!db.prepare('SELECT 1 FROM devices WHERE sip_username = ?').get(candidate)) return candidate;
+  }
+  throw new HttpError(500, 'Could not allocate a SIP username for this app');
+}
+
+/**
+ * Which transport an app is issued.
+ *
+ * The platform default, same as a desk phone, because a switch only listens on
+ * the transports it has been configured with -- handing the app TLS on a
+ * deployment with no TLS transport gives an app that cannot register, and the
+ * symptom is silence rather than an error.
+ *
+ * That it is *usually the wrong answer for a mobile* is said out loud instead,
+ * in `warning` below. A desk phone is on the office LAN; the app is on hotel
+ * wifi and a mobile network, which is precisely where unencrypted SIP is worth
+ * worrying about.
+ */
+const appTransport = () => process.env.MOBILE_TRANSPORT || defaultTransport();
+
+/**
+ * The install's device row, made if this is the first time.
+ *
+ * `install_id` is what makes this idempotent. Signing in twice on one handset
+ * returns one credential; signing in on a second handset makes a second.
+ */
+export function deviceForInstall(user, { install_id, label, platform } = {}) {
+  const tenantId = user.tenant_id;
+  const installId = String(install_id ?? '').trim().slice(0, 64);
+
+  const existing = installId
+    ? db
+        .prepare('SELECT * FROM devices WHERE tenant_id = ? AND install_id = ?')
+        .get(tenantId, installId)
+    : // No identifier: fall back to this person's single app install, so an
+      // app that has not implemented one still works rather than minting a
+      // device per sign-in. Documented as the lesser path -- with two
+      // handsets and no identifier, they share one credential and evict each
+      // other's registration.
+      db
+        .prepare(
+          `SELECT * FROM devices WHERE tenant_id = ? AND user_id = ? AND kind = 'mobile'
+             AND install_id = '' ORDER BY id LIMIT 1`,
+        )
+        .get(tenantId, user.id);
+
+  if (existing) {
+    // An install belonging to somebody else at the same company is not this
+    // person's to take over. Only reachable by guessing another install's
+    // identifier, and the answer is a refusal rather than a re-assignment.
+    if (existing.user_id && existing.user_id !== user.id) {
+      throw new HttpError(409, 'That installation is already signed in as somebody else.');
+    }
+    // The line follows the person, and their line may have changed since the
+    // last sign-in -- they were given an extension, or handed a different one.
+    const line = impliedExtensionFor(user.id, tenantId);
+    db.prepare(
+      `UPDATE devices SET extension_id = ?, status = 'active', app_seen_at = datetime('now')
+        WHERE id = ?`,
+    ).run(line, existing.id);
+    return { device: db.prepare('SELECT * FROM devices WHERE id = ?').get(existing.id), created: false };
+  }
+
+  const tenant = db.prepare('SELECT slug FROM tenants WHERE id = ?').get(tenantId);
+  evictOldestInstalls(user, tenantId);
+
+  const info = db
+    .prepare(
+      `INSERT INTO devices (tenant_id, user_id, extension_id, label, kind, vendor, model,
+                            sip_username, sip_password, transport, codecs, max_contacts,
+                            status, install_id, app_seen_at)
+       VALUES (?,?,?,?,'mobile',?,?,?,?,?,?,1,'active',?,datetime('now'))`,
+    )
+    .run(
+      tenantId,
+      user.id,
+      impliedExtensionFor(user.id, tenantId),
+      String(label ?? '').trim().slice(0, 60) || `${user.name}'s mobile app`,
+      // Free text describing the hardware, same as a desk phone's. Useful on
+      // the Devices page when somebody is deciding which install to revoke.
+      platform === 'ios' ? 'Apple' : platform === 'android' ? 'Android' : '',
+      '',
+      nextSipUsername(tenant.slug),
+      // Encrypted on the way in. A SIP credential handed to an app on a
+      // handset is exactly the kind that should not also be sitting in clear
+      // in a database backup.
+      encrypt(sipSecret()),
+      appTransport(),
+      // opus first, deliberately: it is the codec that survives a mobile
+      // network, and a phone offering it last will be answered in G.711 by a
+      // switch that reads preference in order.
+      process.env.MOBILE_CODECS || 'opus,ulaw,alaw',
+      installId,
+    );
+
+  return { device: db.prepare('SELECT * FROM devices WHERE id = ?').get(info.lastInsertRowid), created: true };
+}
+
+/**
+ * Keeps one person's app installs to a sane number.
+ *
+ * The identifier comes from the app, so a reinstall that forgets it makes a
+ * new one, and nothing stops that happening repeatedly. Left alone, one person
+ * accumulates endpoints that all ring -- every call ringing a dozen dead
+ * installs and their pushes -- and the estate slowly fills with credentials
+ * nobody can account for.
+ *
+ * The oldest by *last use* goes, not by creation: the install somebody signs
+ * in to every day is the one to keep, however long ago they set it up.
+ * Refusing instead would be the wrong way round -- it would lock somebody out
+ * of their own phone because of installs they cannot see, which is a support
+ * call rather than a decision.
+ */
+function evictOldestInstalls(user, tenantId) {
+  const mine = db
+    .prepare(
+      `SELECT id, label FROM devices
+        WHERE tenant_id = ? AND user_id = ? AND kind = 'mobile'
+        ORDER BY coalesce(app_seen_at, last_seen_at, created_at) DESC, id DESC`,
+    )
+    .all(tenantId, user.id);
+  // -1 because the one about to be created takes a slot.
+  const surplus = mine.slice(Math.max(0, MAX_INSTALLS - 1));
+  for (const d of surplus) {
+    db.prepare('DELETE FROM devices WHERE id = ?').run(d.id);
+    console.log(`[mobile] retired app install ${d.id} (${d.label}) for user ${user.id}: over the limit`);
+  }
+  return surplus.length;
+}
+
+/**
+ * Everything the app needs to register and to know what it is.
+ *
+ * One payload rather than four calls. An app fetching credentials from one
+ * endpoint, the server address from another and the extension from a third can
+ * be half-configured, and half-configured looks like a phone that registers
+ * and never rings.
+ */
+export function appConfig(user, device) {
+  const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(device.tenant_id);
+  const ext = device.extension_id
+    ? db.prepare('SELECT number, display_name FROM extensions WHERE id = ?').get(device.extension_id)
+    : null;
+  const registrar = registrarHost();
+  const server = registrar.host || tenant.sip_domain || '';
+  const push = db
+    .prepare('SELECT platform, status, updated_at FROM push_tokens WHERE device_id = ?')
+    .get(device.id);
+
+  return {
+    // Who the app is signed in as, so it can show it without a second call.
+    user: { id: user.id, name: user.name, email: user.email },
+    account: { id: tenant.id, name: tenant.name, timezone: tenant.timezone || 'America/New_York' },
+    install: {
+      device_id: device.id,
+      install_id: device.install_id,
+      label: device.label,
+      created_at: device.created_at,
+    },
+    sip: {
+      username: device.sip_username,
+      password: decrypt(device.sip_password),
+      // Both, and they are not the same thing. `server` is the machine to
+      // send packets to; `domain` is the account's SIP identity and belongs
+      // in the URI. A client given the domain as its server tries to resolve
+      // a name nothing creates DNS for, and reports only that it cannot build
+      // a proxy address.
+      server,
+      domain: tenant.sip_domain,
+      port: sipPort(device.transport),
+      transport: device.transport.replace('transport-', ''),
+      codecs: device.codecs.split(',').filter(Boolean),
+      // What people dial to reach this person. Not a credential, and every
+      // client has a field that invites you to put one of them in the other.
+      extension: ext?.number ?? '',
+      display_name: ext?.display_name || user.name,
+      // Registering more often than the switch expects is the commonest cause
+      // of a mobile client that drops off between calls.
+      register_seconds: Number(process.env.MOBILE_REGISTER_SECONDS || 600),
+    },
+    features: {
+      voicemail: process.env.VOICEMAIL_FEATURE_CODE || '*97',
+      // Whether the switch can wake this app for a call at all. An app that
+      // knows the answer is no can say so on its own settings screen instead
+      // of leaving somebody to discover it by missing calls.
+      push_supported: pushConfigured(),
+      push_registered: push?.status === 'active',
+      push_platform: push?.platform ?? null,
+    },
+    // Said rather than left to be discovered. Both of these produce a phone
+    // that behaves oddly in ways whose cause is nowhere on the screen.
+    warnings: [
+      registrar.problem,
+      !registrar.host && server
+        ? `SIP_REGISTRAR_HOST is not set, so this is ${tenant.name}'s own SIP domain -- a name the ` +
+          'portal invented and nothing creates DNS for. The app cannot reach the switch with it.'
+        : null,
+      !server ? 'No registrar address is configured, so there is nothing for the app to register to.' : null,
+      !ext ? 'This login holds no line, so the app can place calls and nothing will ring it.' : null,
+      isEncrypted(device.transport)
+        ? null
+        : 'This app is registering over an unencrypted transport. A mobile handset is on networks ' +
+          'nobody controls; set SIP_DEFAULT_TRANSPORT=transport-tls (or MOBILE_TRANSPORT) once the ' +
+          'switch has a TLS transport configured.',
+      pushConfigured()
+        ? null
+        : 'Push is not configured on this platform, so the app will only ring while it is open and ' +
+          'in the foreground.',
+    ].filter(Boolean),
+  };
+}
+
+/** Whether anything can actually send a push. One answer, from the provider. */
+const pushConfigured = () => pushStatus().configured;
+
+/** Every app install on a line, for the dialplan and for the portal. */
+export function installsForExtension(extensionId) {
+  return db
+    .prepare(
+      `SELECT d.*, p.id AS push_id, p.platform, p.status AS push_status
+         FROM devices d
+         LEFT JOIN push_tokens p ON p.device_id = d.id
+        WHERE d.extension_id = ? AND d.kind = 'mobile' AND d.status = 'active'
+        ORDER BY d.id`,
+    )
+    .all(extensionId);
+}
+
+/** Records the token this install wants to be woken at. */
+export function savePushToken(device, { token, platform, bundle_id, voip, app_version }) {
+  const hash = tokenFingerprint(token);
+  const write = db.transaction(() => {
+    // The same token arriving for a different install means the operating
+    // system moved it, which it only does when the old install is gone.
+    // Leaving both would push twice at one handset and ring a device that
+    // cannot answer.
+    db.prepare('DELETE FROM push_tokens WHERE token_hash = ? AND device_id != ?').run(hash, device.id);
+    db.prepare(
+      `INSERT INTO push_tokens (tenant_id, user_id, device_id, platform, token, token_hash,
+                                bundle_id, voip, app_version, status, last_error, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,'active','',datetime('now'))
+       ON CONFLICT(device_id) DO UPDATE SET
+         platform = excluded.platform, token = excluded.token, token_hash = excluded.token_hash,
+         bundle_id = excluded.bundle_id, voip = excluded.voip, app_version = excluded.app_version,
+         -- Back to active on a new token. A rejection belonged to the token
+         -- that was replaced, and carrying it forward would leave an app that
+         -- has just told us where to find it marked as unreachable.
+         status = 'active', last_error = '', updated_at = datetime('now')`,
+    ).run(
+      device.tenant_id,
+      device.user_id,
+      device.id,
+      platform,
+      encrypt(token),
+      hash,
+      String(bundle_id ?? '').slice(0, 120),
+      voip === false ? 0 : 1,
+      String(app_version ?? '').slice(0, 40),
+    );
+  });
+  write();
+  return db.prepare('SELECT * FROM push_tokens WHERE device_id = ?').get(device.id);
+}

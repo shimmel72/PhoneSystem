@@ -1,0 +1,350 @@
+# The mobile softphone
+
+The API a mobile app is built against, so somebody can carry their desk phone
+in their pocket. They sign in with the same address and password that is on
+their row under **Users**, and their handset then rings when their desk phone
+rings.
+
+This document is the contract. The app is written elsewhere; everything it
+needs from this platform is below.
+
+---
+
+## The shape of it
+
+A **device** is a thing that registers. An **extension** is a number that rings
+every device on it. So the app is one more device on the person's own line, and
+nothing in the dialplan has to know a mobile from a desk phone — the line
+already dials all of them at once.
+
+That is the whole of "as if it were the desk phone", and it is why there is no
+`ring_my_mobile_too` setting anywhere: both phones ring because both phones are
+on the line.
+
+What *is* different is everything around it.
+
+### A credential per installation, not per person
+
+Two installs of the app — a phone and a tablet — are two things that register,
+and PJSIP needs one endpoint and one AOR for each. Share one credential and the
+second registration evicts the first: the tablet signing in silently stops the
+phone from ringing, and nothing anywhere reports it.
+
+So the app generates an **`install_id`** once, keeps it, and sends it on every
+call. Signing in again with the same one returns the credential that handset
+already has. A new one gets a new credential.
+
+> **Send it.** It is optional so an app that has not implemented one still
+> works, but without it a person gets one shared install and two handsets will
+> knock each other off the switch.
+
+Each person may have **5** installs at once (`MOBILE_MAX_INSTALLS`). Beyond
+that the least recently used is retired to make room — not refused, because
+refusing would lock somebody out of their own phone over installs they cannot
+see.
+
+### The app has to be woken before it can be called
+
+This is the part that makes a mobile softphone hard, and it is not a SIP
+problem. The operating system suspends the app when it is not in front of
+somebody, which closes the socket the registration lived on. By the time a call
+arrives the endpoint has no contact, `Dial()` fails instantly, the caller hears
+it ring out, and the phone in somebody's pocket never lit up.
+
+Nothing in that sequence is an error anywhere. It is why "works on wifi with
+the app open" is the normal first result of building one.
+
+So the call is announced out of band:
+
+1. The dialplan raises a `PushWake` event before dialling the line.
+2. The portal, listening on AMI, asks Apple or Google to wake the app.
+3. The app wakes, registers, and reports the call to CallKit / its Android
+   equivalent.
+4. The dialplan — which has been re-checking every 250 ms — sees the endpoint
+   appear and dials it.
+
+The wait ends the moment the endpoint registers, so a warm app costs a fraction
+of a second. The full timeout (`MOBILE_WAKE_SECONDS`, default 3) is only spent
+when nothing is coming, which is the case where the call was going to fail
+anyway.
+
+**On iOS this must be a VoIP push (PushKit).** Only a VoIP push is delivered to
+a suspended app with the priority to register in time. Apple requires an app
+that receives one to report the call to CallKit immediately — an app that takes
+them and does not is terminated and stops receiving them at all. That failure
+looks like a server problem: pushes reported delivered, and a phone that stops
+ringing after a few days. It is not.
+
+---
+
+## Signing in
+
+```http
+POST /api/auth/mobile/login
+Content-Type: application/json
+
+{
+  "email": "dana@acme.com",
+  "password": "…",
+  "install_id": "8f1c…",          // generated once by the app, then kept
+  "label": "Dana's iPhone",       // shown to admins on the Devices page
+  "platform": "ios"               // ios | android
+}
+```
+
+```json
+{
+  "token": "eyJ…",
+  "user": { … },
+  "config": { … }
+}
+```
+
+The whole configuration comes back with the token. An app that has to make a
+second call to become usable can be signed in and unregistered, and that state
+looks exactly like a phone that is broken.
+
+`token` is a bearer token for every other call. Send it as
+`Authorization: Bearer …`.
+
+### Who may sign in
+
+Anyone on a customer account who has a line to ring. That is **both**
+populations on the Users tab: plain phone users, and administrators who also
+have a desk phone.
+
+| Who | What happens |
+|---|---|
+| A phone user with a line | Signs in |
+| An administrator listed under *People → Endpoint users* | Signs in |
+| An administrator **not** listed there | `403`, naming the fix |
+| A platform or reseller staff login | `403` — no company, no line |
+| Wrong password | `401 Email or password is incorrect` |
+| Disabled login | `403 This account is disabled` |
+
+The `403`s say what is wrong in words a person can act on. They are **not**
+credential failures and the app must not present them as one — somebody told
+"incorrect password" will type it again all afternoon.
+
+---
+
+## The configuration payload
+
+Returned by sign-in, and again from `GET /api/mobile/config?install_id=…`.
+Fetch it on every launch: it is how the app picks up a line it has been given,
+a rotated credential, or a revocation, without making somebody sign in again.
+
+```json
+{
+  "user":    { "id": 10, "name": "Dana Reyes", "email": "dana@acme.com" },
+  "account": { "id": 1, "name": "Acme", "timezone": "America/Chicago" },
+  "install": { "device_id": 7, "install_id": "8f1c…", "label": "Dana's iPhone",
+               "created_at": "…" },
+  "sip": {
+    "username": "acme-app-pkmbu3pz",
+    "password": "…",
+    "server":   "pbx.example.com",
+    "domain":   "acme.example.com",
+    "port":     5060,
+    "transport": "udp",
+    "codecs":   ["opus", "ulaw", "alaw"],
+    "extension": "1001",
+    "display_name": "Dana Reyes",
+    "register_seconds": 600
+  },
+  "features": {
+    "voicemail": "*97",
+    "push_supported": true,
+    "push_registered": false,
+    "push_platform": null
+  },
+  "warnings": []
+}
+```
+
+Three things worth being careful with:
+
+**`server` and `domain` are not the same.** `server` is the machine to send
+packets to; `domain` is the account's SIP identity and belongs in the URI. A
+client given the domain as its server tries to resolve a name nothing creates
+DNS for, and reports only that it cannot build a proxy address.
+
+**`username` goes in both username fields.** Every SIP client has two — an
+authentication name and a user/from name — and both want this value. The
+`extension` is what people dial and is **not** a credential.
+
+**`warnings` is for the person, not the log.** Each entry is a sentence about
+something that will make the phone behave oddly in a way whose cause is nowhere
+on the screen: no line assigned, an unencrypted transport, no registrar
+configured, no push. Show them on the app's settings screen.
+
+`codecs` lists opus first deliberately: it is the codec that survives a mobile
+network, and a client offering it last will be answered in G.711 by a switch
+that reads preference in order.
+
+---
+
+## Push
+
+```http
+POST /api/mobile/push-token
+{
+  "token": "…",                     // from APNs / FCM
+  "platform": "ios",
+  "install_id": "8f1c…",
+  "bundle_id": "com.example.phone", // APNs will not deliver without it
+  "voip": true,                     // default; see above
+  "app_version": "1.4.0"
+}
+```
+
+```json
+{ "platform": "ios", "voip": true, "deliverable": true,
+  "provider": "Apple push (production, com.example.phone)", "updated_at": "…" }
+```
+
+`deliverable: false` means the token was stored and nothing will come of it —
+the platform has no push service configured for that OS. Say so on the settings
+screen rather than leaving somebody to discover it by missing calls.
+
+**Send the token on every launch,** not once at install time. The operating
+system reissues it without warning, and an app that registers it once and never
+again stops ringing weeks later for no visible reason.
+
+| Route | What it does |
+|---|---|
+| `POST /api/mobile/push-token` | Register or replace this install's token |
+| `DELETE /api/mobile/push-token?install_id=…` | Stop being woken, stay signed in |
+| `POST /api/mobile/push-test` | Send this handset a push right now |
+
+`push-test` is the settings-screen button that answers "will this phone
+actually ring" without asking somebody to call you. It exercises the token, the
+credential Apple or Google wants, and the app's own handling of a wake — and it
+reports the far end's own words on failure. `BadDeviceToken` tells somebody the
+app registered a token from a different build; "push failed" sends them to the
+wrong place.
+
+### The wake payload
+
+```json
+{
+  "type": "incoming_call",
+  "call_id": "…",          // random per wake; match it to the INVITE, and
+                           // ignore a second push for a call already showing
+  "account_id": "1",
+  "from": "+15125551234",
+  "from_name": "Jamie Chen",
+  "to": "1001",
+  "sent_at": "2026-08-24T00:47:09.000Z"
+}
+```
+
+No credential, and nothing more detailed than it needs to be — this travels
+through Apple's and Google's infrastructure. `sent_at` lets the app discard a
+push that arrives after the caller gave up, rather than ringing about nothing.
+
+---
+
+## The rest of the routes
+
+| Route | What it does |
+|---|---|
+| `GET /api/mobile/config` | The payload above. Call on launch. |
+| `POST /api/mobile/enroll` | Re-enrol without signing in again — for an install that was revoked, or whose `install_id` changed under it after an OS restore. |
+| `POST /api/mobile/logout` | Sign out. **Revokes the install**: the credential stops working and the push token goes with it. |
+| `POST /api/mobile/push-test` | See above. |
+
+Every one of these resolves the device from the **session**, never from an id
+in the path. An app is a phone in somebody's pocket, and the one thing it must
+not be able to do is name a device that is not its own.
+
+`410 Gone` from any of them means the install was revoked — by an administrator,
+or by signing out elsewhere. The session token is still valid, so **do not
+treat it as a sign-out loop**: offer to enrol again.
+
+### Everything else is the ordinary API
+
+Call history, voicemail, the company directory and contacts are the same
+endpoints the portal uses, scoped to whoever is signed in. There are no
+parallel mobile copies of them, because two implementations of one thing drift
+apart.
+
+- `GET /api/cdrs` — call history
+- `GET /api/voicemail/messages` — the inbox, with audio
+- `GET /api/contacts` — the account's contacts
+
+---
+
+## Configuring the server
+
+Nothing below is required to sign in and register. All of it is required for a
+phone that rings when it is in somebody's pocket.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `APNS_KEY` | — | The `.p8` contents, or a path to the file |
+| `APNS_KEY_ID` | — | From the Apple developer console |
+| `APNS_TEAM_ID` | — | Your team |
+| `APNS_BUNDLE_ID` | — | Fallback when the app does not send one |
+| `APNS_ENV` | `production` | `sandbox` for a debug build |
+| `FCM_SERVICE_ACCOUNT` | — | Service-account JSON, or a path to it |
+| `PUSH_PROVIDER` | — | `simulated` logs instead of sending, for a test rig |
+| `MOBILE_WAKE_SECONDS` | `3` | How long the dialplan waits. `0` disables the whole mechanism |
+| `MOBILE_MAX_INSTALLS` | `5` | Installs per person before the oldest is retired |
+| `MOBILE_TRANSPORT` | `SIP_DEFAULT_TRANSPORT` | The transport apps are issued |
+| `MOBILE_CODECS` | `opus,ulaw,alaw` | What an app is offered |
+| `MOBILE_REGISTER_SECONDS` | `600` | Registration interval given to the app |
+
+FCM uses the v1 API, so it needs a service account rather than a legacy server
+key — Google turned those off.
+
+**Changing any of the push settings needs a dialplan resync.** The wake context
+is only generated when push is configured; without it, every call to a line
+with an app on it would spend the timeout achieving nothing. Run
+`node scripts/sync-asterisk.mjs` after turning push on.
+
+### Give the app TLS
+
+The default transport is whatever handsets get, which on most deployments is
+UDP — a desk phone is on the office LAN. The app is on hotel wifi and a mobile
+network, which is exactly where unencrypted SIP is worth worrying about.
+
+Once the switch has a TLS transport configured, set
+`SIP_DEFAULT_TRANSPORT=transport-tls` (or `MOBILE_TRANSPORT` for apps alone).
+Until then the config payload says so in `warnings`, and the portal says so at
+boot.
+
+---
+
+## What an administrator sees
+
+App installs appear on **Devices** like any other device, as *Mobile app*, with
+the person they belong to and the line they ring. Two things are specific to
+them:
+
+- **when it last signed in**, beside the kind. Distinct from *Last seen*, which
+  is the SIP registration — an app can be signed in and not registered, and
+  that difference is the whole of "why is my phone not ringing".
+- **whether it can be woken.** *can be woken* / *rings only when open* / *push
+  rejected*. An install with no push token rings only while somebody is looking
+  at it, and every other column on the row says healthy, because it is.
+
+**Revoke** cuts the credential, deletes the push token, and stops the endpoint
+being dialled. That is the whole of "wipe my stolen phone", and it takes effect
+on the next dialplan sync.
+
+---
+
+## Security notes
+
+- The SIP password and the push token are both **encrypted at rest**
+  (`lib/secrets.js`, AES-256-GCM, key outside the database). Neither can be
+  hashed: the switch has to present one and Apple has to be given the other.
+- The push token never appears in the audit log or in a log line — whoever
+  holds it can make that handset ring. The simulated driver truncates it.
+- Sign-in is rate limited twice: per address on `/api/auth`, and per account
+  inside the route, so a stolen password list cannot be worked through against
+  one known address from a thousand hosts.
+- Tokens carry the `mobile` audience, which is recorded rather than inferred.
+- Changing a password invalidates every session issued before it, the app's
+  included.

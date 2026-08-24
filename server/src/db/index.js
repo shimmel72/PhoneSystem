@@ -528,6 +528,22 @@ const ADDED_COLUMNS = [
   // archived" rather than inferred from a status alone.
   ['recordings', 'archive_path', "TEXT NOT NULL DEFAULT ''"],
   ['recordings', 'archived_at', 'TEXT'],
+  // Which installation of the mobile app registers as this device.
+  //
+  // An identifier the app generates once and keeps, so signing in again on
+  // the same handset returns the credential that handset already has rather
+  // than minting another. Without it every sign-in would leave a new
+  // endpoint behind, all of them ringing, none of them revocable by anybody
+  // who could tell which was which.
+  //
+  // Empty for every device that is not a mobile app install, which is why it
+  // is not unique on its own -- see the partial index in migrate().
+  ['devices', 'install_id', "TEXT NOT NULL DEFAULT ''"],
+  // When the app last asked for its configuration. Distinct from
+  // last_seen_at, which is the SIP registration: an app can be signed in and
+  // not registered, and that difference is the whole of "why is my phone not
+  // ringing".
+  ['devices', 'app_seen_at', 'TEXT'],
 ];
 
 /**
@@ -1061,6 +1077,10 @@ function encryptStoredSecrets() {
     // The API secret for a vendor's redirection service. Presented to the
     // vendor to sign a request, never verified here, so encrypted not hashed.
     ['redirect_accounts', 'access_key'],
+    // Where to knock to wake a mobile app. Presented to Apple or Google on
+    // every call, never verified here, so encrypted rather than hashed --
+    // and worth encrypting: anyone holding it can make that handset ring.
+    ['push_tokens', 'token'],
     ['voicemail_boxes', 'pin'],
     ['extensions', 'voicemail_pin'],
     ['trunks', 'password'],
@@ -1355,6 +1375,18 @@ export function migrate() {
   );
   // And the request names a MAC, which is how the device is found.
   db.exec("CREATE INDEX IF NOT EXISTS idx_devices_mac ON devices(mac_address) WHERE mac_address != ''");
+  // One app install, one device. Partial, because every device that is not an
+  // app install has the empty default here and they must not collide with
+  // each other -- an ordinary unique index would allow exactly one desk phone
+  // on the whole platform.
+  //
+  // Scoped by tenant as well: the identifier comes from the app, so it is a
+  // value a stranger chooses, and a global key would let one account's app
+  // claim a name and deny it to another's.
+  db.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_install
+       ON devices(tenant_id, install_id) WHERE install_id != ''`,
+  );
   // Tax rates, loaded once. A table with no rows in it means every quote
   // shows no tax and says the state is unknown -- correct, but useless out of
   // the box, so the starting estimates go in on first migrate.

@@ -1,0 +1,528 @@
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import crypto from 'node:crypto';
+
+/**
+ * Carrying the desk phone in your pocket.
+ *
+ * The app is one more device on the person's own line, so most of "it rings
+ * when my desk phone rings" is free. What is not free is everything around it,
+ * and every way of getting those wrong is silent:
+ *
+ *   a credential per *installation*. Share one between a phone and a tablet
+ *   and the second registration evicts the first -- so signing in on the
+ *   tablet stops the phone ringing, and nothing reports it.
+ *
+ *   the same install gets the same credential back. Otherwise every sign-in
+ *   leaves another endpoint behind, they all ring forever, and nobody can tell
+ *   which of them is the handset somebody just lost.
+ *
+ *   refusals that name the problem. A login with no line is not a wrong
+ *   password, and somebody told "incorrect password" will type it again all
+ *   afternoon.
+ *
+ *   revoking means revoked. A signed-out or wiped install must stop working
+ *   as a credential, not merely stop being shown.
+ *
+ *   the app is woken before the call is dialled at it. A suspended app has no
+ *   registration, Dial() fails at once, and the caller hears it ring out while
+ *   the handset stays dark.
+ *
+ *   the push token is encrypted at rest. Whoever holds it can ring that
+ *   handset.
+ */
+
+const ROOT = path.join(import.meta.dirname, '..');
+let dir;
+let proc;
+let BASE;
+let dbPath;
+
+const PASSWORD = 'test-password-1234';
+
+const api = async (p, { method = 'GET', body, token } = {}) => {
+  const res = await fetch(`${BASE}${p}`, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  return { status: res.status, body: await res.json().catch(() => ({})) };
+};
+
+const login = (extra = {}) =>
+  api('/auth/mobile/login', {
+    method: 'POST',
+    body: { email: 'dana@acme.com', password: PASSWORD, ...extra },
+  });
+
+/** Reads the test database directly, for the things no route exposes. */
+const query = (source) => {
+  const out = execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `const { db } = await import('./src/db/index.js');
+       process.stdout.write('@@' + JSON.stringify((() => { ${source} })()));`,
+    ],
+    { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe', encoding: 'utf8' },
+  );
+  return JSON.parse(out.slice(out.indexOf('@@') + 2));
+};
+
+describe('the mobile softphone', () => {
+  before(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mobile-'));
+    dbPath = path.join(dir, 'test.db');
+
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         const bcrypt = (await import('bcryptjs')).default;
+         const h = bcrypt.hashSync('${PASSWORD}', 4);
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+         db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain,timezone)
+                     VALUES (1,1,'Acme','acme','acme.example.com','America/Chicago')\`).run();
+         db.prepare(\`INSERT INTO plans (id,reseller_id,name,monthly_price_cents,max_extensions)
+                     VALUES (1,1,'Std',2500,25)\`).run();
+
+         // A plain phone user with a line -- the commonest app user, and the
+         // one the portal refuses to let sign in at all.
+         db.prepare(\`INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id,
+                                        plan_id,account_kind)
+                     VALUES (10,'dana@acme.com','Dana Reyes',?,'customer_user',1,1,1,'phone')\`).run(h);
+         // An administrator who is not on the phone system: has a login, has
+         // no line.
+         db.prepare(\`INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id,
+                                        plan_id,account_kind)
+                     VALUES (11,'boss@acme.com','Sam Boss',?,'customer_admin',1,1,1,'portal')\`).run(h);
+         db.prepare("INSERT INTO staff (id,email,name,password_hash,role) VALUES (1,'super@x.com','Alex',?,'super_admin')")
+           .run(h);
+         db.prepare('INSERT INTO endpoint_users (tenant_id,user_id) VALUES (1,10)').run();
+         db.prepare(\`INSERT INTO extensions (id,tenant_id,user_id,number,display_name)
+                     VALUES (1,1,10,'1001','Dana Reyes')\`).run();
+         // The desk phone, so "rings with the desk phone" is a real claim
+         // about a line that has one.
+         db.prepare(\`INSERT INTO devices (id,tenant_id,user_id,extension_id,label,kind,
+                                          sip_username,sip_password,transport,codecs)
+                     VALUES (1,1,10,1,'Dana desk','desk_phone','acme-1001','x','transport-udp','ulaw')\`)
+           .run();`,
+      ],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
+    );
+
+    const port = await new Promise((resolve) => {
+      const s = net.createServer();
+      s.listen(0, () => {
+        const { port: p } = s.address();
+        s.close(() => resolve(p));
+      });
+    });
+    BASE = `http://127.0.0.1:${port}/api`;
+    proc = spawn(process.execPath, ['src/index.js'], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath,
+        PORT: String(port),
+        JWT_SECRET: 'a'.repeat(48),
+        DEMO_MODE: 'false',
+        SKIP_WEB_BUILD: '1',
+        SIP_REGISTRAR_HOST: 'pbx.example.com',
+        // Nothing is sent; the point is that the chain runs end to end.
+        PUSH_PROVIDER: 'simulated',
+        // These tests sign the same account in dozens of times in seconds.
+        // Both limiters exist to stop a stranger doing exactly that -- one
+        // counts per address, the other per account -- so both have to be
+        // lifted here rather than the tests covering less.
+        LOGIN_ACCOUNT_RATE_LIMIT: '500',
+        AUTH_RATE_LIMIT: '500',
+      },
+      stdio: 'ignore',
+    });
+
+    for (let i = 0; i < 60; i++) {
+      try {
+        await fetch(`${BASE}/health`);
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+  });
+
+  after(() => {
+    proc?.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a phone user signs in with the password on their Users row', async () => {
+    const res = await login({ install_id: 'iphone-1', label: "Dana's iPhone", platform: 'ios' });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.ok(res.body.token);
+    const sip = res.body.config.sip;
+    // Everything needed to register, in the sign-in response. An app that has
+    // to make a second call to become usable can be signed in and
+    // unregistered, and that looks exactly like a phone that is broken.
+    assert.ok(sip.username && sip.password);
+    assert.equal(sip.server, 'pbx.example.com');
+    assert.equal(sip.extension, '1001');
+    assert.equal(sip.display_name, 'Dana Reyes');
+  });
+
+  test('the same installation gets the same credential back', async () => {
+    // Otherwise every sign-in leaves another endpoint behind, all of them
+    // ringing, and nobody can tell which is the handset that was lost.
+    const first = await login({ install_id: 'iphone-1' });
+    const again = await login({ install_id: 'iphone-1' });
+    assert.equal(again.body.config.sip.username, first.body.config.sip.username);
+    assert.equal(again.body.config.sip.password, first.body.config.sip.password);
+  });
+
+  test('a second handset gets its own', async () => {
+    // Two things that register need two endpoints. Sharing one means the
+    // second registration evicts the first, so signing in on the tablet
+    // silently stops the phone ringing.
+    const phone = await login({ install_id: 'iphone-1' });
+    const tablet = await login({ install_id: 'ipad-1', label: "Dana's iPad", platform: 'ios' });
+    assert.notEqual(tablet.body.config.sip.username, phone.body.config.sip.username);
+    assert.notEqual(tablet.body.config.sip.password, phone.body.config.sip.password);
+  });
+
+  test('the app rings the same line as the desk phone', async () => {
+    const res = await login({ install_id: 'iphone-1' });
+    const rows = query(`return db.prepare(
+      "SELECT kind, extension_id FROM devices WHERE tenant_id = 1 AND user_id = 10").all();`);
+    // Every device this person holds is on line 1. That is the whole of "as
+    // if it were the desk phone" -- not a setting, a consequence.
+    assert.ok(rows.length >= 2);
+    assert.ok(rows.every((r) => r.extension_id === 1));
+    assert.equal(res.body.config.sip.extension, '1001');
+  });
+
+  test('the credential is encrypted at rest', async () => {
+    await login({ install_id: 'iphone-1' });
+    const stored = query(`return db.prepare(
+      "SELECT sip_password FROM devices WHERE install_id = 'iphone-1'").get().sip_password;`);
+    assert.ok(stored.startsWith('enc:v1:'), 'the SIP password is in clear in the database');
+  });
+
+  test('a staff login is refused, and told it has no phone', async () => {
+    // Not a credential failure. The password was right, and a reseller
+    // administrator told "incorrect password" will type it again all
+    // afternoon.
+    const res = await api('/auth/mobile/login', {
+      method: 'POST',
+      body: { email: 'super@x.com', password: PASSWORD },
+    });
+    assert.equal(res.status, 403);
+    assert.match(res.body.error, /staff login/i);
+  });
+
+  test('an administrator with no line is refused, and told the fix', async () => {
+    const res = await api('/auth/mobile/login', {
+      method: 'POST',
+      body: { email: 'boss@acme.com', password: PASSWORD },
+    });
+    assert.equal(res.status, 403);
+    // The message names the two clicks that fix it rather than the rule that
+    // was broken.
+    assert.match(res.body.error, /Endpoint users/);
+  });
+
+  test('a wrong password is still a wrong password', async () => {
+    const res = await api('/auth/mobile/login', {
+      method: 'POST',
+      body: { email: 'dana@acme.com', password: 'not-the-password' },
+    });
+    assert.equal(res.status, 401);
+    // And says nothing about whether the address exists.
+    assert.match(res.body.error, /Email or password is incorrect/);
+  });
+
+  test('the push token is stored encrypted and never echoed back', async () => {
+    const { body } = await login({ install_id: 'iphone-1' });
+    const res = await api('/mobile/push-token', {
+      method: 'POST',
+      token: body.token,
+      body: {
+        token: 'b'.repeat(64),
+        platform: 'ios',
+        install_id: 'iphone-1',
+        bundle_id: 'com.example.phone',
+      },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.data.deliverable, true);
+    // Whoever holds a push token can make that handset ring, so it is not in
+    // the response and not in clear in the database.
+    assert.ok(!JSON.stringify(res.body).includes('b'.repeat(64)), 'the token was echoed back');
+    const stored = query(`return db.prepare(
+      "SELECT token FROM push_tokens ORDER BY id DESC LIMIT 1").get().token;`);
+    assert.ok(stored.startsWith('enc:v1:'), 'the push token is in clear in the database');
+  });
+
+  test('a token that moves to another install leaves the first', async () => {
+    // An operating system reissues a token to exactly one install, so the
+    // same one arriving twice means the first install is gone. Two rows would
+    // push twice at one handset and ring a device that cannot answer.
+    const phone = await login({ install_id: 'iphone-1' });
+    const tablet = await login({ install_id: 'ipad-1' });
+    const shared = 'c'.repeat(64);
+    await api('/mobile/push-token', {
+      method: 'POST',
+      token: phone.body.token,
+      body: { token: shared, platform: 'ios', install_id: 'iphone-1' },
+    });
+    await api('/mobile/push-token', {
+      method: 'POST',
+      token: tablet.body.token,
+      body: { token: shared, platform: 'ios', install_id: 'ipad-1' },
+    });
+    const n = query(`return db.prepare("SELECT count(*) AS n FROM push_tokens").get().n;`);
+    assert.equal(n, 1, 'the same token is registered against two installs');
+  });
+
+  test('a push test reports what actually happened', async () => {
+    const { body } = await login({ install_id: 'iphone-1' });
+    await api('/mobile/push-token', {
+      method: 'POST',
+      token: body.token,
+      body: { token: 'd'.repeat(64), platform: 'ios', install_id: 'iphone-1' },
+    });
+    const res = await api('/mobile/push-test', {
+      method: 'POST',
+      token: body.token,
+      body: { install_id: 'iphone-1' },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    // A test that always passes is worse than none.
+    assert.equal(res.body.data.woken, 1);
+    assert.equal(res.body.data.failed, 0);
+  });
+
+  test('signing out revokes the install, and its push token with it', async () => {
+    const { body } = await login({ install_id: 'iphone-1' });
+    await api('/mobile/push-token', {
+      method: 'POST',
+      token: body.token,
+      body: { token: 'e'.repeat(64), platform: 'ios', install_id: 'iphone-1' },
+    });
+
+    const out = await api('/mobile/logout', {
+      method: 'POST',
+      token: body.token,
+      body: { install_id: 'iphone-1' },
+    });
+    assert.equal(out.status, 200);
+
+    const hash = crypto.createHash('sha256').update('e'.repeat(64)).digest('hex');
+    const left = query(`return {
+      devices: db.prepare("SELECT count(*) AS n FROM devices WHERE install_id = 'iphone-1'").get().n,
+      tokens: db.prepare("SELECT count(*) AS n FROM push_tokens WHERE token_hash = '${hash}'").get().n,
+    };`);
+    assert.equal(left.devices, 0, 'the credential outlived the sign-out');
+    // A token that outlived its credential would keep ringing a handset that
+    // can no longer answer. Checked for *this* install's token rather than for
+    // an empty table: the tablet is signed in too, and it should be untouched.
+    assert.equal(left.tokens, 0, 'the push token outlived the install');
+  });
+
+  test('a revoked install is told to enrol, not sent round a sign-in loop', async () => {
+    // The session token is still valid -- it is a signed JWT -- so a 401 here
+    // would send the app to a sign-in screen that succeeds and lands it back
+    // in the same state.
+    const { body } = await login({ install_id: 'iphone-2' });
+    query(`db.prepare("DELETE FROM devices WHERE install_id = 'iphone-2'").run(); return 1;`);
+    const res = await api('/mobile/config?install_id=iphone-2', { token: body.token });
+    assert.equal(res.status, 410);
+
+    const back = await api('/mobile/enroll', {
+      method: 'POST',
+      token: body.token,
+      body: { install_id: 'iphone-2', label: 'Dana again', platform: 'ios' },
+    });
+    assert.equal(back.status, 201, JSON.stringify(back.body));
+    assert.ok(back.body.data.sip.username);
+  });
+
+  test('an app cannot claim an installation that is not its own', async () => {
+    // Only reachable by guessing another install's identifier. The answer is
+    // a refusal rather than a re-assignment.
+    const other = query(`
+      db.prepare(\`INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id,account_kind)
+                  VALUES (12,'kim@acme.com','Kim',' ','customer_user',1,1,'phone')\`).run();
+      db.prepare('INSERT INTO endpoint_users (tenant_id,user_id) VALUES (1,12)').run();
+      db.prepare(\`INSERT INTO devices (tenant_id,user_id,label,kind,sip_username,sip_password,install_id)
+                  VALUES (1,12,'Kim phone','mobile','acme-app-kim','x','kim-install')\`).run();
+      return 'kim-install';`);
+
+    const res = await login({ install_id: other });
+    assert.equal(res.status, 409);
+  });
+
+  test('installs are capped, and the least recently used is the one retired', async () => {
+    // The identifier comes from the app, so a reinstall that forgets it makes
+    // a new one -- repeatedly, if it keeps forgetting. Refusing would lock
+    // somebody out of their own phone over installs they cannot see.
+    query(`db.prepare("DELETE FROM devices WHERE kind = 'mobile' AND user_id = 10").run(); return 1;`);
+    for (let i = 0; i < 8; i++) {
+      const res = await login({ install_id: `burner-${i}` });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+    }
+    const kept = query(`return db.prepare(
+      "SELECT install_id FROM devices WHERE kind = 'mobile' AND user_id = 10 ORDER BY install_id").all()
+      .map((r) => r.install_id);`);
+    assert.equal(kept.length, 5, `expected 5 installs, got ${kept.join(', ')}`);
+    // The most recent five, not the first five.
+    assert.ok(kept.includes('burner-7'), 'the newest install was retired');
+    assert.ok(!kept.includes('burner-0'), 'the oldest install survived the cap');
+  });
+});
+
+describe('waking an app before the call is dialled at it', () => {
+  let dir2;
+  let db2;
+
+  /** Renders the dialplan for the seeded account, under a given environment. */
+  const dialplan = (env = {}) => {
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { renderDialplan } = await import('./src/services/asterisk.js');
+         process.stdout.write('@@' + JSON.stringify(renderDialplan(1)));`,
+      ],
+      {
+        cwd: ROOT,
+        env: { ...process.env, DB_PATH: db2, SIP_REGISTRAR_HOST: 'pbx.example.com', ...env },
+        stdio: 'pipe',
+        encoding: 'utf8',
+      },
+    );
+    return JSON.parse(out.slice(out.indexOf('@@') + 2));
+  };
+
+  before(() => {
+    dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'mobwake-'));
+    db2 = path.join(dir2, 'test.db');
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+         db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain)
+                     VALUES (1,1,'Acme','acme','acme.example.com')\`).run();
+         db.prepare(\`INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id,account_kind)
+                     VALUES (10,'dana@acme.com','Dana',' ','customer_user',1,1,'phone')\`).run();
+         db.prepare(\`INSERT INTO extensions (id,tenant_id,user_id,number,display_name)
+                     VALUES (1,1,10,'1001','Dana')\`).run();
+         db.prepare(\`INSERT INTO extensions (id,tenant_id,number,display_name)
+                     VALUES (2,1,'1002','Reception')\`).run();
+         db.prepare(\`INSERT INTO devices (id,tenant_id,user_id,extension_id,label,kind,
+                                          sip_username,sip_password,transport,codecs)
+                     VALUES (1,1,10,1,'desk','desk_phone','acme-1001','x','transport-udp','ulaw')\`).run();
+         db.prepare(\`INSERT INTO devices (id,tenant_id,user_id,extension_id,label,kind,
+                                          sip_username,sip_password,transport,codecs,install_id)
+                     VALUES (2,1,10,1,'app','mobile','acme-app-one','x','transport-udp','opus','i-1')\`).run();
+         // A line with no app on it at all, to check it is left alone.
+         db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,kind,
+                                          sip_username,sip_password,transport,codecs)
+                     VALUES (3,1,2,'lobby','desk_phone','acme-1002','x','transport-udp','ulaw')\`).run();`,
+      ],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: db2 }, stdio: 'pipe' },
+    );
+  });
+
+  after(() => fs.rmSync(dir2, { recursive: true, force: true }));
+
+  test('the line with an app on it is woken before it is dialled', () => {
+    const dp = dialplan({ PUSH_PROVIDER: 'simulated' });
+    const line = dp.slice(dp.indexOf('exten => 1001,1,'));
+    const wake = line.indexOf('Gosub(mobwake-1,${EXTEN},1)');
+    const dial = line.indexOf('Dial(');
+    assert.ok(wake > -1, 'the app is never woken');
+    // Order is the whole of it. Dialling an endpoint with no contact fails at
+    // once, so waking after the Dial would achieve nothing at all.
+    assert.ok(wake < dial, 'the call is dialled before the app is woken');
+  });
+
+  test('the wait ends the moment the app registers', () => {
+    // Not a fixed sleep. A warm app costs a fraction of a second; the full
+    // timeout is only spent when nothing is coming.
+    const dp = dialplan({ PUSH_PROVIDER: 'simulated' });
+    const ctx = dp.slice(dp.indexOf('[mobwake-1]'));
+    assert.match(ctx, /DEVICE_STATE\(PJSIP\/acme-app-one\)/);
+    assert.match(ctx, /!="UNAVAILABLE"\]\?ready/);
+  });
+
+  test('the event carries what the handset needs to show a caller', () => {
+    const dp = dialplan({ PUSH_PROVIDER: 'simulated' });
+    const ctx = dp.slice(dp.indexOf('[mobwake-1]'));
+    assert.match(ctx, /UserEvent\(PushWake,/);
+    // The extension id, not just the number: unique across the platform, so
+    // the handler needs no second lookup to know whose line this is.
+    assert.match(ctx, /PExtId: 1/);
+    assert.match(ctx, /PCaller: \$\{CALLERID\(num\)\}/);
+  });
+
+  test('every generated priority carries an application', () => {
+    // A bare `same => n(label)` is not a priority Asterisk will load. It
+    // rejects the whole extension, and a rejected extension is a line nobody
+    // can call -- so this is worth checking on the generated file rather than
+    // by eye.
+    const dp = dialplan({ PUSH_PROVIDER: 'simulated' });
+    const empty = dp.split('\n').filter((l) => /^\s*same => n(\([^)]*\))?\s*$/.test(l));
+    assert.deepEqual(empty, []);
+  });
+
+  test('a line with no app is not made to wait', () => {
+    const dp = dialplan({ PUSH_PROVIDER: 'simulated' });
+    const line = dp.slice(dp.indexOf('exten => 1002,1,'), dp.indexOf('; ----', dp.indexOf('exten => 1002,1,')));
+    assert.ok(!line.includes('mobwake'), 'a line with no app was sent through the wake');
+  });
+
+  test('a stale generated file cannot make a line uncallable', () => {
+    // A Gosub into an extension that does not exist fails the call. Without
+    // the catch-all, an account that removed its last app between one sync
+    // and the next would turn "nobody has the app" into "nobody can be
+    // called".
+    const dp = dialplan({ PUSH_PROVIDER: 'simulated' });
+    const ctx = dp.slice(dp.indexOf('[mobwake-1]'));
+    assert.match(ctx, /exten => _\.,1,/);
+  });
+
+  test('with no push configured, nothing is made to wait at all', () => {
+    // There would be nothing to wake the app *with*, so every call to that
+    // line would spend the timeout achieving nothing.
+    const dp = dialplan({
+      PUSH_PROVIDER: '',
+      APNS_KEY: '',
+      APNS_KEY_ID: '',
+      APNS_TEAM_ID: '',
+      FCM_SERVICE_ACCOUNT: '',
+    });
+    assert.ok(!dp.includes('mobwake-1'), 'the wake was generated with nothing able to send a push');
+  });
+
+  test('the mechanism can be switched off outright', () => {
+    const dp = dialplan({ PUSH_PROVIDER: 'simulated', MOBILE_WAKE_SECONDS: '0' });
+    assert.ok(!dp.includes('mobwake-1'));
+  });
+});

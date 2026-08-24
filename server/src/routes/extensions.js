@@ -4,6 +4,7 @@ import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { randomPin, sipSecret } from '../lib/slug.js';
+import { encrypt } from '../lib/secrets.js';
 import { assertNumberFree, releaseNumbers } from '../lib/numbering.js';
 import { EXTENSION_MODES, settingsFor, policyFor } from '../services/recording.js';
 import { holdsNumber, isE164, normalizeE164, presentedBy } from '../services/caller-id.js';
@@ -236,7 +237,11 @@ router.post(
           id,
           `${body.display_name} desk phone`,
           `${tenant.slug}-${body.number}`,
-          sipSecret(),
+          // Encrypted here rather than by the next restart's sweep. See the
+          // same change in routes/devices.js: the sweep is a net for rows
+          // written before encryption existed, not the thing that protects a
+          // credential minted a moment ago.
+          encrypt(sipSecret()),
         );
       }
       // Any handset this person already holds now rings this line. The case

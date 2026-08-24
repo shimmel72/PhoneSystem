@@ -32,8 +32,16 @@ type Device = {
   user_email: string | null;
   extension_number: string | null;
   extension_name: string | null;
+  install_id: string;
+  app_seen_at: string | null;
+  push_platform: string | null;
+  push_status: string | null;
+  push_error: string | null;
   is_mine: boolean;
 };
+
+/** A device the mobile app signed itself in as, rather than one somebody added. */
+const isAppInstall = (d: Device) => d.kind === 'mobile' && !!d.install_id;
 
 const KINDS: Record<string, string> = {
   desk_phone: 'Desk phone',
@@ -93,6 +101,7 @@ export function Devices() {
           <p className="text-xs text-slate-500 dark:text-neutral-400">
             {KINDS[d.kind] ?? d.kind}
             {d.phone_model_name ? ` · ${d.phone_model_name}` : d.vendor ? ` · ${d.vendor} ${d.model}` : ''}
+            {isAppInstall(d) && d.app_seen_at ? ` · signed in ${relative(d.app_seen_at)}` : ''}
           </p>
         </div>
       ),
@@ -129,10 +138,28 @@ export function Devices() {
       key: 'status',
       header: 'Status',
       render: (d) => (
-        <Badge tone={statusTone(d.status)}>
-          <StatusDot tone={statusTone(d.status)} />
-          {d.status}
-        </Badge>
+        <div className="flex flex-col items-start gap-1">
+          <Badge tone={statusTone(d.status)}>
+            <StatusDot tone={statusTone(d.status)} />
+            {d.status}
+          </Badge>
+          {/*
+            Whether this app can be woken for a call. An install with no push
+            token rings only while somebody is looking at it -- the phone is
+            registered, the line is right, everything on every other screen
+            says healthy, and the calls are missed anyway.
+          */}
+          {isAppInstall(d) &&
+            (d.push_status === 'active' ? (
+              <Badge tone="good">can be woken</Badge>
+            ) : d.push_status === 'rejected' ? (
+              <Badge tone="critical" title={d.push_error ?? ''}>
+                push rejected
+              </Badge>
+            ) : (
+              <Badge tone="warning">rings only when open</Badge>
+            ))}
+        </div>
       ),
     },
     { key: 'seen', header: 'Last seen', render: (d) => <span className="text-xs">{relative(d.last_seen_at)}</span> },
@@ -150,8 +177,19 @@ export function Devices() {
               Edit
             </Button>
             {canEdit && (
-              <Button size="sm" variant="ghost" onClick={() => confirm(`Remove ${d.label}?`) && remove.mutate(d)}>
-                Delete
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() =>
+                  confirm(
+                    isAppInstall(d)
+                      ? `Sign ${d.label} out? The app stops ringing and its credential stops working ` +
+                          'immediately. Signing in again on that handset sets up a new one.'
+                      : `Remove ${d.label}?`,
+                  ) && remove.mutate(d)
+                }
+              >
+                {isAppInstall(d) ? 'Revoke' : 'Delete'}
               </Button>
             )}
           </div>

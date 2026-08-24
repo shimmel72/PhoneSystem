@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { decrypt } from '../lib/secrets.js';
+import { decrypt, encrypt } from '../lib/secrets.js';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { randomText } from '../lib/slug.js';
@@ -36,13 +36,21 @@ router.get(
         `SELECT d.id, d.tenant_id, d.user_id, d.extension_id, d.label, d.kind, d.vendor,
                 d.model, d.mac_address, d.transport, d.codecs, d.max_contacts, d.status,
                 d.last_seen_at, d.created_at, d.sip_username, d.phone_model_id,
+                d.install_id, d.app_seen_at,
                 u.name AS user_name, u.email AS user_email,
                 e.number AS extension_number, e.display_name AS extension_name,
-                pm.vendor || ' ' || pm.model AS phone_model_name
+                pm.vendor || ' ' || pm.model AS phone_model_name,
+                -- Whether this install can be woken for a call. An app that
+                -- has signed in and never registered a push token rings only
+                -- while somebody is looking at it, and that is invisible from
+                -- everything else on this row.
+                p.platform AS push_platform, p.status AS push_status,
+                p.last_error AS push_error
            FROM devices d
            LEFT JOIN users u      ON u.id = d.user_id
            LEFT JOIN extensions e ON e.id = d.extension_id
            LEFT JOIN phone_models pm ON pm.id = d.phone_model_id
+           LEFT JOIN push_tokens p   ON p.device_id = d.id
           WHERE d.tenant_id = ?
           ORDER BY u.name, d.label`,
       )
@@ -189,7 +197,12 @@ router.post(
         assertModelUsable(body.phone_model_id, tenant.id),
         normalizeMac(body.mac_address),
         nextSipUsername(tenant.slug),
-        sipSecret(),
+        // Encrypted on the way in, not on the next restart. migrate() sweeps
+        // plaintext credentials into ciphertext, which meant a device created
+        // through this route sat in the database in clear until the service
+        // was next restarted -- days, on a box nobody reboots. The sweep is a
+        // net for old rows, not the place a new one gets protected.
+        encrypt(sipSecret()),
         body.transport ?? defaultTransport(),
         body.codecs ?? 'ulaw,alaw,opus',
         body.max_contacts ?? 1,
@@ -276,7 +289,11 @@ router.post(
     const device = loadDevice(req);
     requireCustomerAdmin(req);
     const secret = sipSecret();
-    db.prepare('UPDATE devices SET sip_password = ? WHERE id = ?').run(secret, device.id);
+    // Stored encrypted, returned in clear: the caller is the administrator
+    // who asked for it and has to type it into a handset. Same reasoning as
+    // the create route above -- the at-rest sweep is not what protects a
+    // credential minted a second ago.
+    db.prepare('UPDATE devices SET sip_password = ? WHERE id = ?').run(encrypt(secret), device.id);
     audit(req, {
       action: 'device.secret_rotated',
       entity: 'device',

@@ -1,0 +1,434 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import jwt from 'jsonwebtoken';
+import { db } from '../db/index.js';
+import { decrypt } from '../lib/secrets.js';
+
+/**
+ * Waking a mobile app so it can take a call.
+ *
+ * The problem this exists for is not SIP's. A phone in somebody's pocket has
+ * its app suspended by the operating system, which closes the socket the app
+ * was registered on. From the switch's side the endpoint simply has no
+ * contact: `Dial(PJSIP/their-app)` fails immediately, the caller hears the
+ * call ring out, and the handset never lit up. Nothing in that sequence is an
+ * error anywhere, which is why a softphone that "works on wifi with the app
+ * open" is the normal first result of building one.
+ *
+ * So the call is announced out of band. The switch asks Apple or Google to
+ * wake the app, the app registers, and the dialplan waits the moment that
+ * takes before dialling -- see renderMobileWake() in services/asterisk.js.
+ *
+ * Two platforms, and they are not interchangeable, so this is a registry
+ * keyed by platform rather than one configured provider. An estate has iOS and
+ * Android handsets on the same line and both have to ring.
+ *
+ * iOS needs a *VoIP* push (PushKit), not an ordinary notification. Only a VoIP
+ * push is delivered to a suspended app with the priority to register and
+ * answer in time, and Apple requires an app receiving one to report the call
+ * to CallKit immediately -- an app that takes them and does not is terminated
+ * and stops receiving them at all. That is the app's side of the contract, and
+ * it is written down here because the failure it causes looks like a server
+ * problem: pushes reported as delivered, and a phone that stops ringing after
+ * a few days.
+ */
+
+const APNS_HOST = {
+  production: 'https://api.push.apple.com',
+  sandbox: 'https://api.sandbox.push.apple.com',
+};
+
+/** Never send, just say what would have been sent. */
+class SimulatedPush {
+  get name() {
+    return 'simulated';
+  }
+  get configured() {
+    return true;
+  }
+  get describe() {
+    return 'written to the log, nothing is sent';
+  }
+
+  async send({ platform, token, payload }) {
+    // Truncated on purpose. A push token is a credential -- whoever holds it
+    // can make that handset ring -- and a log file is not where credentials
+    // belong, even in a simulated driver whose whole output is a log line.
+    const short = `${String(token).slice(0, 8)}...${String(token).slice(-4)}`;
+    console.log(`[push] (simulated) ${platform} ${short}: ${JSON.stringify(payload)}`);
+    return { id: `sim-${Date.now()}`, detail: 'simulated' };
+  }
+}
+
+/**
+ * Apple, over HTTP/2 with a signed token.
+ *
+ * The ES256 key is the modern way in: one key for every app in the team, no
+ * annual certificate to forget to renew. The signed token is valid for an hour
+ * and Apple refuses one refreshed more than once every twenty minutes, so it
+ * is cached rather than minted per call -- a busy switch would otherwise be
+ * rate-limited into failing pushes at exactly the moment calls are arriving.
+ */
+class ApnsPush {
+  get name() {
+    return 'apns';
+  }
+
+  constructor({ keyId, teamId, key, bundleId, environment } = {}) {
+    this.keyId = keyId;
+    this.teamId = teamId;
+    // Accept the key itself or a path to it. A .p8 is a small file operators
+    // usually have on disk, and pasting a PEM with newlines into an
+    // environment variable is where this goes wrong -- so \n is un-escaped.
+    this.key = key && !key.includes('BEGIN') && fs.existsSync(key)
+      ? fs.readFileSync(key, 'utf8')
+      : String(key ?? '').replace(/\\n/g, '\n');
+    this.bundleId = bundleId;
+    this.environment = environment === 'sandbox' ? 'sandbox' : 'production';
+    this.cached = null;
+  }
+
+  get configured() {
+    return Boolean(this.keyId && this.teamId && this.key);
+  }
+  get describe() {
+    return `Apple push (${this.environment}${this.bundleId ? `, ${this.bundleId}` : ''})`;
+  }
+
+  #authToken() {
+    // Apple rejects a token refreshed more often than every 20 minutes and
+    // expires one after 60. Fifty minutes sits inside both.
+    if (this.cached && Date.now() - this.cached.at < 50 * 60_000) return this.cached.token;
+    const token = jwt.sign({ iss: this.teamId, iat: Math.floor(Date.now() / 1000) }, this.key, {
+      algorithm: 'ES256',
+      header: { alg: 'ES256', kid: this.keyId },
+    });
+    this.cached = { token, at: Date.now() };
+    return token;
+  }
+
+  async send({ token, payload, bundleId, voip = true }) {
+    const topic = bundleId || this.bundleId;
+    if (!topic) {
+      throw new PushError(
+        'No bundle id for this app, so Apple has nothing to deliver to. Set APNS_BUNDLE_ID, or ' +
+          'have the app send bundle_id when it registers its token.',
+        { permanent: true },
+      );
+    }
+    const res = await fetch(`${APNS_HOST[this.environment]}/3/device/${token}`, {
+      method: 'POST',
+      headers: {
+        authorization: `bearer ${this.#authToken()}`,
+        // A VoIP push goes to <bundle>.voip and is a different topic from the
+        // app's own. Getting this wrong is a 400 BadTopic, not a silent drop.
+        'apns-topic': voip ? `${topic}.voip` : topic,
+        'apns-push-type': voip ? 'voip' : 'alert',
+        // 10 is "now". A VoIP push must be immediate; anything else may be
+        // held by the OS until it feels like delivering it, which for a
+        // ringing phone is the same as not delivering it.
+        'apns-priority': '10',
+        // How long Apple keeps trying. A call that has stopped ringing does
+        // not want to be announced two minutes later.
+        'apns-expiration': String(Math.floor(Date.now() / 1000) + 30),
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    if (res.ok) return { id: res.headers.get('apns-id') ?? '', detail: 'apns' };
+
+    const body = await res.json().catch(() => ({}));
+    const reason = body.reason || `HTTP ${res.status}`;
+    // Apple names the two that mean "stop pushing here". Anything else is
+    // worth retrying at the next call; these are not, and a platform that
+    // keeps trying is pushing at handsets that no longer exist.
+    const gone = res.status === 410 || reason === 'BadDeviceToken' || reason === 'Unregistered';
+    throw new PushError(`Apple refused the push: ${reason}`, { permanent: gone });
+  }
+}
+
+/**
+ * Google, over FCM v1.
+ *
+ * v1 rather than the legacy server key, which Google turned off. It costs an
+ * OAuth2 exchange: a JWT signed with the service account's key, traded for an
+ * access token that lasts an hour. Cached for the same reason Apple's is.
+ *
+ * Android does not have PushKit's equivalent, so this is a high-priority data
+ * message and the app is expected to have a foreground service or to use
+ * `setForegroundServiceBehavior`. What it must not do is rely on a
+ * notification: the app has to be woken to register before the INVITE can be
+ * sent to it.
+ */
+class FcmPush {
+  get name() {
+    return 'fcm';
+  }
+
+  constructor({ serviceAccount } = {}) {
+    let parsed = null;
+    try {
+      const raw =
+        serviceAccount && serviceAccount.trim().startsWith('{')
+          ? serviceAccount
+          : serviceAccount && fs.existsSync(serviceAccount)
+            ? fs.readFileSync(serviceAccount, 'utf8')
+            : null;
+      parsed = raw ? JSON.parse(raw) : null;
+    } catch (err) {
+      console.error(`[push] FCM_SERVICE_ACCOUNT could not be read: ${err.message}`);
+    }
+    this.account = parsed;
+    this.cached = null;
+  }
+
+  get configured() {
+    return Boolean(this.account?.client_email && this.account?.private_key && this.account?.project_id);
+  }
+  get describe() {
+    return `Google FCM (${this.account?.project_id ?? 'no project'})`;
+  }
+
+  async #accessToken() {
+    if (this.cached && Date.now() < this.cached.until) return this.cached.token;
+    const now = Math.floor(Date.now() / 1000);
+    const assertion = jwt.sign(
+      {
+        iss: this.account.client_email,
+        scope: 'https://www.googleapis.com/auth/firebase.messaging',
+        aud: 'https://oauth2.googleapis.com/token',
+        iat: now,
+        exp: now + 3600,
+      },
+      this.account.private_key,
+      { algorithm: 'RS256' },
+    );
+    const res = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion,
+      }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new PushError(
+        `Google would not issue an access token: ${body.error_description || body.error || res.status}`,
+      );
+    }
+    // A minute of margin, so a token does not expire between being fetched
+    // and being used on a slow call.
+    this.cached = { token: body.access_token, until: Date.now() + (body.expires_in - 60) * 1000 };
+    return this.cached.token;
+  }
+
+  async send({ token, payload }) {
+    const res = await fetch(
+      `https://fcm.googleapis.com/v1/projects/${this.account.project_id}/messages:send`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${await this.#accessToken()}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          message: {
+            token,
+            // Data only, no `notification`. A notification block makes the
+            // system tray own the message when the app is backgrounded, and
+            // the app is never woken -- which is the entire point here.
+            data: Object.fromEntries(
+              Object.entries(payload).map(([k, v]) => [k, String(v ?? '')]),
+            ),
+            android: {
+              priority: 'HIGH',
+              // Matches the APNs expiration above: a call that has stopped
+              // ringing should not be announced late.
+              ttl: '30s',
+            },
+          },
+        }),
+      },
+    );
+    if (res.ok) {
+      const body = await res.json().catch(() => ({}));
+      return { id: body.name ?? '', detail: 'fcm' };
+    }
+    const body = await res.json().catch(() => ({}));
+    const status = body.error?.status || `HTTP ${res.status}`;
+    // UNREGISTERED is Google's "this token is dead". INVALID_ARGUMENT on a
+    // token is the same thing wearing a worse name.
+    const gone = status === 'UNREGISTERED' || status === 'NOT_FOUND' || res.status === 404;
+    throw new PushError(`Google refused the push: ${body.error?.message || status}`, {
+      permanent: gone,
+    });
+  }
+}
+
+/** A push that failed, and whether it is worth trying that token again. */
+export class PushError extends Error {
+  constructor(message, { permanent = false } = {}) {
+    super(message);
+    this.permanent = permanent;
+  }
+}
+
+let registry = null;
+
+/**
+ * The driver for each platform.
+ *
+ * Built once and cached, because both drivers hold a cached credential and
+ * rebuilding them per call would mint a new one every time -- which Apple
+ * rate-limits and Google charges for.
+ */
+export function pushDrivers() {
+  if (registry) return registry;
+
+  const forced = String(process.env.PUSH_PROVIDER || '').toLowerCase();
+  if (forced === 'simulated') {
+    const sim = new SimulatedPush();
+    registry = { ios: sim, android: sim };
+    return registry;
+  }
+
+  const apns = new ApnsPush({
+    keyId: process.env.APNS_KEY_ID,
+    teamId: process.env.APNS_TEAM_ID,
+    key: process.env.APNS_KEY,
+    bundleId: process.env.APNS_BUNDLE_ID,
+    environment: process.env.APNS_ENV,
+  });
+  const fcm = new FcmPush({ serviceAccount: process.env.FCM_SERVICE_ACCOUNT });
+
+  registry = {
+    ios: apns.configured ? apns : null,
+    android: fcm.configured ? fcm : null,
+  };
+  return registry;
+}
+
+/** Forgets the cached drivers. For tests, and for a config reload. */
+export function resetPushDrivers() {
+  registry = null;
+}
+
+/** What is configured, for the doctor and for the app's own settings screen. */
+export function pushStatus() {
+  const drivers = pushDrivers();
+  return {
+    ios: drivers.ios ? drivers.ios.describe : null,
+    android: drivers.android ? drivers.android.describe : null,
+    configured: Boolean(drivers.ios || drivers.android),
+  };
+}
+
+/**
+ * Wakes every app install on a line.
+ *
+ * Returns a summary rather than throwing, because the caller is a call in
+ * progress: one dead token must not stop the other handset being woken, and
+ * nothing here is worth failing a call over. What it does do is *record* the
+ * failure, so a token that has stopped working is visible as something other
+ * than a phone that mysteriously does not ring.
+ */
+export async function wakeInstalls({ extensionId, caller = {}, tenantId, deviceId } = {}) {
+  // A call wakes every install on the line, because every one of them is about
+  // to be dialled. `deviceId` narrows it to one, which is what the settings
+  // screen's test button wants: pressing "does my phone ring" on a handset
+  // should not also buzz the tablet in somebody's bag.
+  const rows = deviceId
+    ? db
+        .prepare(
+          `SELECT p.*, d.sip_username, d.label
+             FROM push_tokens p
+             JOIN devices d ON d.id = p.device_id
+            WHERE d.id = ? AND d.status = 'active' AND p.status = 'active'`,
+        )
+        .all(deviceId)
+    : db
+        .prepare(
+          `SELECT p.*, d.sip_username, d.label
+             FROM push_tokens p
+             JOIN devices d ON d.id = p.device_id
+            WHERE d.extension_id = ? AND d.status = 'active' AND p.status = 'active'`,
+        )
+        .all(extensionId);
+
+  if (!rows.length) return { woken: 0, failed: 0, tokens: 0 };
+
+  const drivers = pushDrivers();
+  let woken = 0;
+  let failed = 0;
+
+  await Promise.all(
+    rows.map(async (row) => {
+      const driver = drivers[row.platform];
+      if (!driver) {
+        failed++;
+        markToken(row.id, `no push driver configured for ${row.platform}`, false);
+        return;
+      }
+      try {
+        await driver.send({
+          platform: row.platform,
+          token: decrypt(row.token),
+          bundleId: row.bundle_id,
+          voip: !!row.voip,
+          payload: payloadFor({ row, caller, tenantId }),
+        });
+        db.prepare(
+          `UPDATE push_tokens SET last_push_at = datetime('now'), last_error = '' WHERE id = ?`,
+        ).run(row.id);
+        woken++;
+      } catch (err) {
+        failed++;
+        markToken(row.id, err.message, err instanceof PushError && err.permanent);
+      }
+    }),
+  );
+
+  return { woken, failed, tokens: rows.length };
+}
+
+/**
+ * What the handset is told.
+ *
+ * Enough for the app to show a ringing screen before it has registered, which
+ * is what makes the wait feel like a phone ringing rather than a lag. No
+ * credential, and nothing that would be worth intercepting: this travels
+ * through Apple's and Google's infrastructure, and a call notification is a
+ * fact about somebody's day that does not need to be more detailed than it is.
+ *
+ * The identifier lets the app match the push to the INVITE that follows, and
+ * ignore a second push for a call it is already showing.
+ */
+function payloadFor({ row, caller, tenantId }) {
+  return {
+    type: 'incoming_call',
+    // Random per wake, so nothing about the call is derivable from it.
+    call_id: crypto.randomUUID(),
+    account_id: String(tenantId ?? row.tenant_id),
+    // What a person needs to decide whether to answer.
+    from: String(caller.number ?? ''),
+    from_name: String(caller.name ?? ''),
+    to: String(caller.extension ?? ''),
+    // So a push that arrives late -- after the caller gave up -- can be
+    // discarded rather than ringing a phone about nothing.
+    sent_at: new Date().toISOString(),
+  };
+}
+
+/** Records why a push failed, and retires a token the far end says is dead. */
+function markToken(id, message, permanent) {
+  db.prepare(
+    `UPDATE push_tokens SET last_error = ?, status = ?, updated_at = datetime('now') WHERE id = ?`,
+  ).run(String(message).slice(0, 300), permanent ? 'rejected' : 'active', id);
+  if (permanent) {
+    console.log(`[push] token ${id} retired: ${message}`);
+  } else {
+    console.error(`[push] token ${id} failed: ${message}`);
+  }
+}
