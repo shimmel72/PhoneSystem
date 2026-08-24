@@ -34,7 +34,32 @@ set -eu
 SIP_HOST="${SIP_HOST:-sip.example.com}"
 
 DEST=/etc/asterisk/keys
-LINEAGE="${RENEWED_LINEAGE:-/etc/letsencrypt/live/$SIP_HOST}"
+
+# certbot sets RENEWED_LINEAGE when it runs this. Run by hand it is unset, and
+# guessing /etc/letsencrypt/live/$SIP_HOST is wrong more often than not: the
+# lineage directory is named for whichever domain was first on the certbot
+# command line, usually the apex, and a wildcard covers the SIP host without
+# being named for it at all.
+#
+# So find the certificate rather than make somebody look up a name. The glob's
+# trailing slash skips /etc/letsencrypt/live/README, which is a file.
+LINEAGE="${RENEWED_LINEAGE:-}"
+if [ -z "$LINEAGE" ]; then
+  for candidate in /etc/letsencrypt/live/*/; do
+    [ -r "$candidate/fullchain.pem" ] || continue
+    if openssl x509 -in "$candidate/fullchain.pem" -noout -checkhost "$SIP_HOST" 2>/dev/null \
+       | grep -q 'does match'; then
+      LINEAGE="${candidate%/}"
+      break
+    fi
+  done
+fi
+
+if [ -z "$LINEAGE" ]; then
+  echo "asterisk-keys: no certificate under /etc/letsencrypt/live covers $SIP_HOST" >&2
+  echo "asterisk-keys: certbot --expand -d <your other domains> -d $SIP_HOST" >&2
+  exit 1
+fi
 
 if [ ! -r "$LINEAGE/fullchain.pem" ]; then
   echo "asterisk-keys: no certificate at $LINEAGE" >&2
