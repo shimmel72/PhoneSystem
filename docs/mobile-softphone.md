@@ -145,8 +145,9 @@ a rotated credential, or a revocation, without making somebody sign in again.
     "password": "…",
     "server":   "pbx.example.com",
     "domain":   "acme.example.com",
-    "port":     5060,
-    "transport": "udp",
+    "port":     5061,
+    "transport": "tls",
+    "srtp":     "preferred",
     "codecs":   ["opus", "ulaw", "alaw"],
     "extension": "1001",
     "display_name": "Dana Reyes",
@@ -162,7 +163,7 @@ a rotated credential, or a revocation, without making somebody sign in again.
 }
 ```
 
-Three things worth being careful with:
+Four things worth being careful with:
 
 **`server` and `domain` are not the same.** `server` is the machine to send
 packets to; `domain` is the account's SIP identity and belongs in the URI. A
@@ -172,6 +173,10 @@ DNS for, and reports only that it cannot build a proxy address.
 **`username` goes in both username fields.** Every SIP client has two — an
 authentication name and a user/from name — and both want this value. The
 `extension` is what people dial and is **not** a credential.
+
+**`srtp` is about the audio, and is not the same question as `transport`.** See
+*The audio, not just the signalling* below — getting this wrong gives a call
+that connects and is not encrypted.
 
 **`warnings` is for the person, not the log.** Each entry is a sentence about
 something that will make the phone behave oddly in a way whose cause is nowhere
@@ -291,7 +296,7 @@ phone that rings when it is in somebody's pocket.
 | `PUSH_PROVIDER` | — | `simulated` logs instead of sending, for a test rig |
 | `MOBILE_WAKE_SECONDS` | `3` | How long the dialplan waits. `0` disables the whole mechanism |
 | `MOBILE_MAX_INSTALLS` | `5` | Installs per person before the oldest is retired |
-| `MOBILE_TRANSPORT` | `SIP_DEFAULT_TRANSPORT` | The transport apps are issued |
+| `MOBILE_TRANSPORT` | `transport-tls` | The transport apps are issued. Not `SIP_DEFAULT_TRANSPORT` — see below |
 | `MOBILE_CODECS` | `opus,ulaw,alaw` | What an app is offered |
 | `MOBILE_REGISTER_SECONDS` | `600` | Registration interval given to the app |
 
@@ -303,16 +308,55 @@ is only generated when push is configured; without it, every call to a line
 with an app on it would spend the timeout achieving nothing. Run
 `node scripts/sync-asterisk.mjs` after turning push on.
 
-### Give the app TLS
+### Apps get TLS, and that has a prerequisite
 
-The default transport is whatever handsets get, which on most deployments is
-UDP — a desk phone is on the office LAN. The app is on hotel wifi and a mobile
-network, which is exactly where unencrypted SIP is worth worrying about.
+**Apps are issued `transport-tls`, regardless of `SIP_DEFAULT_TRANSPORT`.**
+Those are two different questions. A desk phone sits on the office LAN, which
+is why the handset default can reasonably be UDP; the app is on hotel wifi, a
+conference network and a mobile carrier, and on any of those plain SIP puts the
+digest exchange, the numbers dialled and the caller id in front of everybody on
+the path.
 
-Once the switch has a TLS transport configured, set
-`SIP_DEFAULT_TRANSPORT=transport-tls` (or `MOBILE_TRANSPORT` for apps alone).
-Until then the config payload says so in `warnings`, and the portal says so at
-boot.
+An app's transport is not a per-device decision. Unlike a handset — provisioned
+once and left — the app re-fetches its configuration on every launch, so **an
+existing install moves onto the current setting when it next signs in or
+launches.** Change `MOBILE_TRANSPORT` and the phones already in people's
+pockets follow; there is nothing to reconfigure by hand and nothing left behind
+in clear.
+
+**The prerequisite:** a switch listens only on the transports it is configured
+with. Hand an app TLS on a switch with no TLS transport and it does not get an
+error — it retries into a void, with nothing in Asterisk's log, because the
+packets never reach a port anybody is bound to.
+
+So the portal checks. At boot it reads the transports under `ASTERISK_ETC`
+(default `/etc/asterisk`, `pjsip.d` included) and says so if there is no
+`protocol = tls`; the same warning reaches the app in the config payload's
+`warnings`. If the files cannot be read at all — a split deployment, a
+container, a laptop — it says nothing rather than crying wolf.
+
+To satisfy it: copy `deploy/asterisk/pjsip-transports.conf` to
+`/etc/asterisk/pjsip.d/00-transports.conf` and give it a certificate. Or set
+`MOBILE_TRANSPORT=transport-udp` until you have one.
+
+### The audio, not just the signalling
+
+TLS encrypts who called whom and the digest exchange. The audio travels beside
+it as plain RTP unless the client offers SRTP — and under the switch's default
+optimistic setting a client that does not offer it **still connects**. The call
+is up, the app shows a padlock for its TLS registration, and the conversation is
+in clear.
+
+So the config payload carries `sip.srtp`:
+
+| Value | Meaning |
+|---|---|
+| `required` | The switch will not carry the call without it (`SRTP_REQUIRED=true`) |
+| `preferred` | Offer it; the switch takes it if you do |
+| `off` | Not offered on this transport — the key would travel in clear beside the audio it protects |
+
+**Honour it.** `preferred` means offer SDES; anything else is a call that
+connects and is not encrypted, with nothing anywhere saying so.
 
 ---
 

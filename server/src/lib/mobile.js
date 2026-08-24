@@ -3,7 +3,9 @@ import { db } from '../db/index.js';
 import { HttpError } from './http.js';
 import { encrypt, decrypt } from './secrets.js';
 import { sipSecret, randomText } from './slug.js';
-import { defaultTransport, sipPort, registrarHost, isEncrypted } from './sip.js';
+import {
+  sipPort, registrarHost, isEncrypted, sdesTransport, srtpRequired, switchHasTls,
+} from './sip.js';
 import { impliedExtensionFor } from './device-lines.js';
 import { membership } from './endpoint-users.js';
 // The one place that knows whether a push can be sent. Asked rather than
@@ -97,19 +99,26 @@ function nextSipUsername(slug) {
 }
 
 /**
- * Which transport an app is issued.
+ * Which transport an app is issued. TLS, unless somebody says otherwise.
  *
- * The platform default, same as a desk phone, because a switch only listens on
- * the transports it has been configured with -- handing the app TLS on a
- * deployment with no TLS transport gives an app that cannot register, and the
- * symptom is silence rather than an error.
+ * Deliberately *not* SIP_DEFAULT_TRANSPORT. A desk phone sits on the office
+ * LAN, which is why the handset default can reasonably be UDP; the app is on
+ * hotel wifi, a conference network and a mobile carrier, and on any of those
+ * plain SIP puts the digest exchange, the numbers dialled and the caller id in
+ * front of everybody on the path. Those are two different questions and
+ * answering both with one setting got the mobile one wrong.
  *
- * That it is *usually the wrong answer for a mobile* is said out loud instead,
- * in `warning` below. A desk phone is on the office LAN; the app is on hotel
- * wifi and a mobile network, which is precisely where unencrypted SIP is worth
- * worrying about.
+ * The cost of this default is real and worth being plain about: a switch
+ * listens only on the transports it has been configured with, so on a
+ * deployment with no TLS transport the app is handed something it cannot
+ * register on -- and the symptom is silence rather than an error. Which is why
+ * preflight reads the deployed transports and says so at boot, and why
+ * appConfig() puts it in `warnings`, where the app can show it on its own
+ * settings screen instead of somebody discovering it by missing calls.
+ *
+ * MOBILE_TRANSPORT overrides it, for a deployment that cannot do TLS yet.
  */
-const appTransport = () => process.env.MOBILE_TRANSPORT || defaultTransport();
+export const appTransport = () => process.env.MOBILE_TRANSPORT || 'transport-tls';
 
 /**
  * The install's device row, made if this is the first time.
@@ -147,10 +156,18 @@ export function deviceForInstall(user, { install_id, label, platform } = {}) {
     // The line follows the person, and their line may have changed since the
     // last sign-in -- they were given an extension, or handed a different one.
     const line = impliedExtensionFor(user.id, tenantId);
+    // And so does the transport. Unlike a handset, an app is not provisioned
+    // once and left: it re-fetches its configuration on every launch, so the
+    // platform's answer is the one that should apply rather than the one that
+    // happened to be current when somebody first signed in. Without this,
+    // moving apps to TLS would move only the installs made after the change,
+    // and the ones already in people's pockets would stay in clear forever
+    // with nothing on any screen saying so.
     db.prepare(
-      `UPDATE devices SET extension_id = ?, status = 'active', app_seen_at = datetime('now')
+      `UPDATE devices SET extension_id = ?, transport = ?, status = 'active',
+              app_seen_at = datetime('now')
         WHERE id = ?`,
-    ).run(line, existing.id);
+    ).run(line, appTransport(), existing.id);
     return { device: db.prepare('SELECT * FROM devices WHERE id = ?').get(existing.id), created: false };
   }
 
@@ -263,6 +280,26 @@ export function appConfig(user, device) {
       port: sipPort(device.transport),
       transport: device.transport.replace('transport-', ''),
       codecs: device.codecs.split(',').filter(Boolean),
+      // What to do about the *media*, which is a separate decision from the
+      // signalling and the one that is quietly got wrong. TLS encrypts who
+      // called whom and the digest exchange; the audio travels beside it as
+      // plain RTP unless the client offers SRTP. Under the switch's default
+      // optimistic setting a client that does not offer it still connects --
+      // so the call is up, the app shows a padlock for its TLS registration,
+      // and the conversation is in clear.
+      //
+      // Read from the same pair the dialplan generator and the Yealink
+      // template read, so all three cannot disagree.
+      //
+      //   required   the switch will not carry the call without it
+      //   preferred  offer it; the switch takes it if you do
+      //   off        the switch will not offer it on this transport, because
+      //              the key would travel in clear beside the audio
+      srtp: sdesTransport(device.transport)
+        ? srtpRequired()
+          ? 'required'
+          : 'preferred'
+        : 'off',
       // What people dial to reach this person. Not a credential, and every
       // client has a field that invites you to put one of them in the other.
       extension: ext?.number ?? '',
@@ -292,9 +329,17 @@ export function appConfig(user, device) {
       !ext ? 'This login holds no line, so the app can place calls and nothing will ring it.' : null,
       isEncrypted(device.transport)
         ? null
-        : 'This app is registering over an unencrypted transport. A mobile handset is on networks ' +
-          'nobody controls; set SIP_DEFAULT_TRANSPORT=transport-tls (or MOBILE_TRANSPORT) once the ' +
-          'switch has a TLS transport configured.',
+        : 'This app is registering over an unencrypted transport, so the numbers dialled and the ' +
+          'caller id travel in clear on whatever network the handset is on. Apps are issued TLS by ' +
+          'default; something has set MOBILE_TRANSPORT to override that.',
+      // The other half of the same worry, and the more likely one now that TLS
+      // is the default: an app handed a transport the switch does not listen
+      // on cannot register at all, and reports nothing anybody can act on.
+      isEncrypted(device.transport) && switchHasTls() === false
+        ? 'This app is registering over TLS and the switch does not appear to have a TLS transport ' +
+          'configured, so the registration will fail with nothing in its log to say why. See ' +
+          'deploy/asterisk/pjsip-transports.conf.'
+        : null,
       pushConfigured()
         ? null
         : 'Push is not configured on this platform, so the app will only ring while it is open and ' +

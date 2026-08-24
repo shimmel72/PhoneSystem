@@ -1,8 +1,9 @@
 import { mailer } from '../services/mailer.js';
 import { driverKind } from '../services/asterisk.js';
 import { pushStatus } from '../services/push-provider.js';
+import { appTransport } from './mobile.js';
 import { db } from '../db/index.js';
-import { parseRegistrarHost } from './sip.js';
+import { parseRegistrarHost, isEncrypted, switchHasTls } from './sip.js';
 import { ENV_FILE, envFileProblems } from './env.js';
 
 /**
@@ -179,6 +180,21 @@ export function preflight(env = process.env) {
     } catch {
       // Before the first migrate. Nothing to warn about yet.
     }
+    // Apps are issued TLS by default, and a client handed a transport the
+    // switch is not listening on does not get an error -- it retries into a
+    // void, with nothing in Asterisk's log, because the packets never reach a
+    // port anybody is bound to. Only said when the files could actually be
+    // read: `null` is "this machine is not the switch", and a warning that
+    // fires on every developer's laptop is one nobody believes.
+    if (isEncrypted(appTransport()) && switchHasTls() === false) {
+      incomplete.push(
+        `Mobile apps are issued ${appTransport()} and no TLS transport is configured in ` +
+          `${process.env.ASTERISK_ETC || '/etc/asterisk'}. Every app registration will fail with ` +
+          'nothing in the switch log to say why. Copy deploy/asterisk/pjsip-transports.conf into ' +
+          'pjsip.d and give it a certificate, or set MOBILE_TRANSPORT=transport-udp until you have one.',
+      );
+    }
+
     if (installs && !pushStatus().configured) {
       incomplete.push(
         `${installs} mobile app install(s) are signed in and no push service is configured, so the ` +

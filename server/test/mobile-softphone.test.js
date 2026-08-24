@@ -212,6 +212,46 @@ describe('the mobile softphone', () => {
     assert.equal(res.body.config.sip.extension, '1001');
   });
 
+  test('an app is issued TLS, not whatever handsets get', async () => {
+    // Two different questions. A desk phone is on the office LAN, which is why
+    // SIP_DEFAULT_TRANSPORT can reasonably be UDP; the app is on hotel wifi and
+    // a mobile carrier, where plain SIP puts the digest exchange, the numbers
+    // dialled and the caller id in front of everybody on the path. The server
+    // under test has no SIP_DEFAULT_TRANSPORT set, so the handset default is
+    // UDP -- and the app must not follow it.
+    const res = await login({ install_id: 'iphone-1' });
+    assert.equal(res.body.config.sip.transport, 'tls');
+    assert.equal(res.body.config.sip.port, 5061);
+  });
+
+  test('an install already issued something else moves onto it', async () => {
+    // Unlike a handset -- provisioned once and left -- the app re-fetches its
+    // configuration on every launch, so the platform's current answer is the
+    // one that should apply. Without this, moving apps to TLS would move only
+    // the installs made after the change and leave the phones already in
+    // people's pockets in clear, with nothing on any screen saying so.
+    query(`db.prepare("UPDATE devices SET transport = 'transport-udp' WHERE install_id = 'iphone-1'").run();
+           return 1;`);
+    const res = await login({ install_id: 'iphone-1' });
+    assert.equal(res.body.config.sip.transport, 'tls');
+    const stored = query(`return db.prepare(
+      "SELECT transport FROM devices WHERE install_id = 'iphone-1'").get().transport;`);
+    // The stored column too, not just the payload: pjsip.conf is generated
+    // from the row, so a payload that said TLS over a row that said UDP would
+    // be an app configured for a transport its own endpoint does not use.
+    assert.equal(stored, 'transport-tls');
+  });
+
+  test('the app is told to encrypt the audio as well', async () => {
+    // TLS covers who called whom and the digest exchange. The audio travels
+    // beside it as plain RTP unless the client offers SRTP -- and under the
+    // switch's optimistic default a client that does not offer it still
+    // connects. The call is up, the app shows a padlock for its registration,
+    // and the conversation is in clear.
+    const res = await login({ install_id: 'iphone-1' });
+    assert.equal(res.body.config.sip.srtp, 'preferred');
+  });
+
   test('the credential is encrypted at rest', async () => {
     await login({ install_id: 'iphone-1' });
     const stored = query(`return db.prepare(
@@ -524,5 +564,63 @@ describe('waking an app before the call is dialled at it', () => {
   test('the mechanism can be switched off outright', () => {
     const dp = dialplan({ PUSH_PROVIDER: 'simulated', MOBILE_WAKE_SECONDS: '0' });
     assert.ok(!dp.includes('mobwake-1'));
+  });
+});
+
+describe('the TLS transport an app is given has to exist on the switch', () => {
+  /**
+   * A client handed a transport nothing is listening on does not get an error.
+   * It retries into a void, and nothing appears in Asterisk's log because the
+   * packets never reach a port anybody is bound to. So the portal reads the
+   * transports on disk and says so -- and, just as importantly, keeps quiet
+   * when it cannot tell.
+   */
+  let etc;
+
+  const check = (dir) => {
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { switchHasTls } = await import('./src/lib/sip.js');
+         process.stdout.write('@@' + JSON.stringify(switchHasTls()));`,
+      ],
+      { cwd: ROOT, env: { ...process.env, ASTERISK_ETC: dir }, stdio: 'pipe', encoding: 'utf8' },
+    );
+    return JSON.parse(out.slice(out.indexOf('@@') + 2));
+  };
+
+  before(() => {
+    etc = fs.mkdtempSync(path.join(os.tmpdir(), 'ast-etc-'));
+    fs.mkdirSync(path.join(etc, 'pjsip.d'));
+  });
+
+  after(() => fs.rmSync(etc, { recursive: true, force: true }));
+
+  test('the transports file this project ships counts as configured', () => {
+    fs.copyFileSync(
+      path.join(ROOT, '..', 'deploy', 'asterisk', 'pjsip-transports.conf'),
+      path.join(etc, 'pjsip.d', '00-transports.conf'),
+    );
+    assert.equal(check(etc), true);
+  });
+
+  test('a commented-out transport does not count', () => {
+    // The shipped file has a live [transport-tls] and a commented
+    // [transport-tcp] beside it, so a naive search would find either -- and
+    // reporting a transport that is switched off is worse than finding none.
+    fs.writeFileSync(
+      path.join(etc, 'pjsip.d', '00-transports.conf'),
+      '[transport-tls]\ntype = transport\n;protocol = tls\nbind = 0.0.0.0:5061\n',
+    );
+    assert.equal(check(etc), false);
+  });
+
+  test('a directory that cannot be read is unknown, not a missing transport', () => {
+    // A split deployment, a container, a laptop. Reporting "no TLS transport"
+    // on a machine that is simply not the switch is a warning that fires on
+    // every boot, and a warning nobody believes is worse than none.
+    assert.equal(check(path.join(etc, 'does-not-exist')), null);
   });
 });
