@@ -298,6 +298,51 @@ Two details that matter:
 - Cross-tenant reads return **404, not 403**, so the API never confirms which
   tenant ids exist.
 
+### Numbers at the carrier that are not on the page
+
+**First, check the portal is talking to a carrier at all.**
+`NUMBER_PROVIDER` defaults to `simulated`, so pasting a `TELNYX_API_KEY` into
+`server/.env` and reading no further gives a deployment where every symptom is
+an absence: the five-minute reconcile does nothing, numbers assigned in the
+carrier's console never appear, and numbers ordered through the portal are
+invented. The portal now says so at boot and on the page, and:
+
+```
+sudo node scripts/carrier-numbers.mjs
+```
+
+prints which carrier answered, what it holds, what the portal holds, the state
+of every number and the trunk it is on, and every connection the portal knows.
+`--csv` for a spreadsheet. Read-only — it imports nothing.
+
+
+**Phone numbers** shows what the portal holds. That is not always what the
+carrier holds, and every way the two drift apart is silent — the number keeps
+being rented and nothing anywhere accounts for it.
+
+So a platform administrator gets **"N numbers at the carrier are not on this
+page"**, which names the trunk each one is on and why it is missing:
+
+| State | What happened |
+|---|---|
+| **On another account's trunk** | The portal has it under one account, the carrier has it on another's trunk. A call lands in the trunk's account on the switch while every screen here says otherwise — both look healthy |
+| **On a trunk this portal did not create** | Made by hand in the carrier's console. An imported number is attributed by the connection it is on, and the portal only knows the ones it created, so this cannot be filed automatically |
+| **On no trunk at all** | Bought at the carrier, never attached. Rented, and no call on it can reach the switch |
+| **Not imported yet** | On a known trunk; the reconcile has not run since it appeared. Arrives within a few minutes |
+| **Held as spare stock** | In the inventory under a reseller and given to no account — which is why it does not show while this page is scoped to a customer |
+
+**Claim** files one number under an owner you name. One number and one explicit
+owner, deliberately: the reconcile leaves these alone precisely because it
+cannot tell whose they are, and an "import everything" button would be the same
+guess with a nicer surface — on a platform with several resellers, that is one
+of them silently receiving another's numbers and their monthly charge. Claimed
+numbers arrive **unrouted**, because whose a number is and what it rings are two
+separate decisions.
+
+Platform only. There is one carrier account and it is the platform's; a reseller
+reading its raw inventory would be looking at numbers about to be attributed to
+somebody else.
+
 ### Number porting
 
 Reached from **Phone numbers**, as two buttons that each open their own tab —

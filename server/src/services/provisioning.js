@@ -1,6 +1,6 @@
 import { db } from '../db/index.js';
 import { decrypt } from '../lib/secrets.js';
-import { registrarHost, sipPort } from '../lib/sip.js';
+import { registrarHost, sipPort, sdesTransport, srtpRequired } from '../lib/sip.js';
 
 /**
  * Auto-provisioning: turning a handset's settings into the file it asks for.
@@ -62,6 +62,11 @@ export const VARIABLES = [
   ['port', 'The SIP port for this device’s transport'],
   ['transport', 'udp, tcp, tls or wss'],
   ['transport_yealink', 'Yealink’s numbering for the transport: 0 UDP, 1 TCP, 2 TLS'],
+  [
+    'srtp_yealink',
+    'Yealink’s numbering for media encryption, matched to this device’s transport: ' +
+      '0 off, 1 optional, 2 compulsory',
+  ],
   ['domain', 'The account’s SIP domain'],
   ['codecs', 'Allowed codecs, comma separated'],
   ['tenant_name', 'The customer account this phone belongs to'],
@@ -184,6 +189,19 @@ export function deviceVariables(deviceId) {
       // which is UDP -- so a TLS deployment quietly provisions itself
       // unencrypted.
       transport_yealink: transport === 'tls' ? '2' : transport === 'tcp' ? '1' : '0',
+      // The same decision the endpoint makes, so the two sides of one call
+      // agree. renderPjsipConf() sets media_encryption=sdes only on a TLS
+      // endpoint -- SDES carries the media key inside the SDP, so on an
+      // unencrypted transport the key travels in clear beside the audio it
+      // protects, which is theatre -- and makes it compulsory only when
+      // SRTP_REQUIRED says so.
+      //
+      // A template with a fixed number here is wrong on one side of that:
+      // hardcode 0 and a TLS deployment provisions its handsets to answer an
+      // encrypted offer with plain RTP, which under optimistic encryption
+      // succeeds and downgrades the call in silence. Hardcode 2 and every UDP
+      // phone on the platform stops being able to make a call at all.
+      srtp_yealink: sdesTransport(device.transport) ? (srtpRequired() ? '2' : '1') : '0',
       domain: device.sip_domain,
       codecs: device.codecs,
       tenant_name: device.tenant_name,

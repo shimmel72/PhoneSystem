@@ -257,7 +257,16 @@ describe('provisioning a phone', () => {
     await api('/devices/2', { method: 'PATCH', token: customerToken, body: { vendor: 'Yealink', model: 'T54W' } });
     const res = await api('/provisioning/devices/2', { token: customerToken });
     assert.equal(res.status, 422);
-    assert.match(res.body.error, /Yealink T4x \/ T5x series is probably the one/);
+    // The templates for that make, named -- up to three of them, because a
+    // vendor with several families is exactly the case where "set a model"
+    // is the sentence somebody cannot act on. Pinned as "names the one that
+    // applies" rather than as the whole string: the platform ships two
+    // Yealink templates now and will ship more, and an assertion on the
+    // exact wording would fail every time one is added while the behaviour
+    // it is checking stayed right.
+    assert.match(res.body.error, /Recorded as a Yealink T54W/);
+    assert.match(res.body.error, /Yealink T4x \/ T5x series/);
+    assert.match(res.body.error, /is probably the one\.$/);
   });
 
   test('the file is built from the template, with this phone’s own credentials', async () => {

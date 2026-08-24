@@ -1,6 +1,9 @@
 import { mailer } from '../services/mailer.js';
 import { driverKind } from '../services/asterisk.js';
-import { parseRegistrarHost } from './sip.js';
+import { pushStatus } from '../services/push-provider.js';
+import { appTransport } from './mobile.js';
+import { db } from '../db/index.js';
+import { parseRegistrarHost, isEncrypted, switchHasTls } from './sip.js';
 import { ENV_FILE, envFileProblems } from './env.js';
 
 /**
@@ -118,6 +121,23 @@ export function preflight(env = process.env) {
     );
   }
 
+  // A carrier key set, and the portal not using it.
+  //
+  // NUMBER_PROVIDER defaults to `simulated`, so this combination is what you
+  // get by pasting a key into .env and not reading further -- and every
+  // symptom of it is an absence. The five-minute reconcile returns "no carrier
+  // configured", numbers bought or assigned in the carrier's console never
+  // appear, and ordering through the portal hands out invented numbers. None
+  // of that raises anything anywhere.
+  if (env.TELNYX_API_KEY && (env.NUMBER_PROVIDER || 'simulated').toLowerCase() !== 'telnyx') {
+    incomplete.push(
+      `TELNYX_API_KEY is set and NUMBER_PROVIDER is "${env.NUMBER_PROVIDER || 'simulated'}", so the ` +
+        'portal is not talking to Telnyx. Numbers assigned at the carrier will never appear here, ' +
+        'the reconcile is doing nothing every five minutes, and numbers ordered through the portal ' +
+        'are invented. Set NUMBER_PROVIDER=telnyx.',
+    );
+  }
+
   // A Telnyx platform with no outbound voice profile: every connection the
   // portal creates will register, receive calls perfectly, and reject every
   // call a customer places. Worth saying at boot, because the symptom arrives
@@ -158,6 +178,48 @@ export function preflight(env = process.env) {
         'can only be sent for an account that has its own number marked for messaging; every other ' +
         'account\'s voicemail notifications will fail.',
     );
+  }
+
+  // Mobile apps signed in with nothing able to wake them.
+  //
+  // Said only when there is something to say: an install exists and no push
+  // driver does. On its own that reads as a phone that rings sometimes -- when
+  // the app happens to be open and registered -- and misses calls the rest of
+  // the time, with every screen in the portal reporting the device healthy,
+  // because it is. The switch has nowhere to send the INVITE and no error to
+  // raise about it.
+  {
+    let installs = 0;
+    try {
+      installs = db
+        .prepare("SELECT count(*) AS n FROM devices WHERE kind = 'mobile' AND status = 'active'")
+        .get().n;
+    } catch {
+      // Before the first migrate. Nothing to warn about yet.
+    }
+    // Apps are issued TLS by default, and a client handed a transport the
+    // switch is not listening on does not get an error -- it retries into a
+    // void, with nothing in Asterisk's log, because the packets never reach a
+    // port anybody is bound to. Only said when the files could actually be
+    // read: `null` is "this machine is not the switch", and a warning that
+    // fires on every developer's laptop is one nobody believes.
+    if (isEncrypted(appTransport()) && switchHasTls() === false) {
+      incomplete.push(
+        `Mobile apps are issued ${appTransport()} and no TLS transport is configured in ` +
+          `${process.env.ASTERISK_ETC || '/etc/asterisk'}. Every app registration will fail with ` +
+          'nothing in the switch log to say why. Copy deploy/asterisk/pjsip-transports.conf into ' +
+          'pjsip.d and give it a certificate, or set MOBILE_TRANSPORT=transport-udp until you have one.',
+      );
+    }
+
+    if (installs && !pushStatus().configured) {
+      incomplete.push(
+        `${installs} mobile app install(s) are signed in and no push service is configured, so the ` +
+          'switch cannot wake them. They will ring only while the app is open and in the foreground, ' +
+          'and miss every other call. Set APNS_KEY / APNS_KEY_ID / APNS_TEAM_ID for iOS, ' +
+          'FCM_SERVICE_ACCOUNT for Android -- see docs/mobile-softphone.md.',
+      );
+    }
   }
 
   if (!mailer().configured) {

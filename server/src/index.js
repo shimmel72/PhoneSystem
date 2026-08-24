@@ -50,6 +50,7 @@ import { router as callerIdRoutes } from './routes/caller-id.js';
 import { router as resourceRoutes, documentRouter as faxDocumentRouter } from './routes/resources.js';
 import { router as portingRoutes } from './routes/porting.js';
 import { router as deviceRoutes } from './routes/devices.js';
+import { router as mobileRoutes } from './routes/mobile.js';
 import { router as provisioningRoutes } from './routes/provisioning.js';
 import { router as provisioningPublicRoutes } from './routes/provisioning-public.js';
 import { router as recordingRoutes, audioRouter as recordingAudioRouter } from './routes/recordings.js';
@@ -263,6 +264,11 @@ secured.use('/caller-id', callerIdRoutes);
 secured.use('/resources', resourceRoutes);
 secured.use('/porting', portingRoutes);
 secured.use('/devices', deviceRoutes);
+// What the mobile softphone talks to. Only what is peculiar to being an app --
+// which credential this installation registers with, and where to knock to
+// wake it. Call history, voicemail and the directory are the same APIs the
+// portal uses, scoped to whoever is signed in.
+secured.use('/mobile', mobileRoutes);
 secured.use('/provisioning', provisioningRoutes);
 secured.use('/recordings', recordingRoutes);
 secured.use('/voicemail', voicemailRoutes);

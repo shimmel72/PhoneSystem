@@ -9,7 +9,7 @@ import { checkDidDestination, didDestinationLabel } from '../lib/did-destination
 import { requireCustomerAdmin } from './extensions.js';
 import { cnamState } from '../services/caller-id.js';
 import { numberProvider } from '../services/number-provider.js';
-import { syncOwnedNumbers } from '../services/number-sync.js';
+import { syncOwnedNumbers, carrierInventory, claimCarrierNumber } from '../services/number-sync.js';
 import { idleNumbers } from '../services/idle-numbers.js';
 import { ensureConnection } from './tenants.js';
 import { throttle } from '../middleware/throttle.js';
@@ -169,6 +169,76 @@ router.post(
       detail: result,
     });
     res.json({ data: result });
+  }),
+);
+
+/**
+ * What the carrier holds, beside what the portal thinks.
+ *
+ * The screen that answers "the number is on a trunk in Telnyx and it is not on
+ * this page -- why not?". Every way that happens is silent; see
+ * carrierInventory() for the list of them.
+ *
+ * Platform only, and that is the tenancy answer rather than a caution. There
+ * is one carrier account and it is the platform's -- a reseller looking at its
+ * raw inventory would be reading numbers that are about to be attributed to
+ * somebody else, which is the exact confusion this is here to end. What a
+ * reseller sees is their own inventory, on the list above.
+ */
+router.get(
+  '/carrier',
+  requireRole('super_admin'),
+  wrap(async (_req, res) => {
+    res.json({ data: await carrierInventory() });
+  }),
+);
+
+const claimSchema = z.object({
+  e164: z.string().regex(/^\+?\d{7,15}$/, 'Enter a number in E.164 form'),
+  reseller_id: z.coerce.number(),
+  tenant_id: optionalId(),
+});
+
+/**
+ * Takes one number the carrier holds into the inventory.
+ *
+ * One number, one named owner. The sweep leaves these alone precisely because
+ * it cannot tell whose they are, and an "import everything" button would be
+ * the same guess with a nicer surface -- on a multi-reseller platform that is
+ * one reseller silently receiving another's numbers and their monthly charge.
+ */
+router.post(
+  '/carrier/claim',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const body = parse(claimSchema, req.body);
+    const e164 = body.e164.startsWith('+') ? body.e164 : `+${body.e164}`;
+    req.scope.assertReseller(body.reseller_id);
+    if (body.tenant_id) {
+      const tenant = req.scope.assertTenant(body.tenant_id);
+      assertTenantServed(tenant, 'give it this number');
+      // A number filed under one reseller and given to another's customer
+      // would be billed to one and ring for the other.
+      if (tenant.reseller_id !== body.reseller_id) {
+        throw new HttpError(422, 'That account does not belong to the reseller this number is filed under');
+      }
+    }
+
+    const result = claimCarrierNumber({
+      e164,
+      resellerId: body.reseller_id,
+      tenantId: body.tenant_id ?? null,
+    });
+    if (!result.claimed) throw new HttpError(409, `${e164} is ${result.reason}`);
+
+    audit(req, {
+      action: 'did.claimed_from_carrier',
+      entity: 'did',
+      entityId: e164,
+      tenantId: body.tenant_id ?? null,
+      detail: { reseller_id: body.reseller_id },
+    });
+    res.status(201).json({ data: { e164, claimed: true } });
   }),
 );
 

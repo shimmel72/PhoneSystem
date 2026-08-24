@@ -351,6 +351,67 @@ CREATE INDEX IF NOT EXISTS idx_devices_tenant ON devices(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_devices_user   ON devices(user_id);
 CREATE INDEX IF NOT EXISTS idx_devices_ext    ON devices(extension_id);
 
+-- ---------------------------------------------------------------- push tokens
+-- Where to knock so a sleeping phone wakes up and takes the call.
+--
+-- A mobile softphone is not a desk phone with a smaller screen. The operating
+-- system suspends it when it is not in front of somebody, which closes the
+-- socket it was registered on -- so by the time a call arrives there is no
+-- registration to send an INVITE to, and the caller hears it ring out while
+-- the phone in somebody's pocket stays dark. The fix is out of band: the
+-- switch asks Apple or Google to wake the app, the app registers, and only
+-- then is the call dialled.
+--
+-- One row per app install, keyed to the device row that install registers as.
+-- Not per person: somebody with a phone and a tablet has two installs, two
+-- credentials and two things to wake, exactly as a desk phone and a softphone
+-- on the same line are two devices.
+--
+-- The token is encrypted (see lib/secrets.js). It is a credential in the only
+-- sense that matters here -- anyone holding it can make that handset ring, and
+-- push payloads are how a call is announced -- so it is not left in clear in a
+-- database dump. It cannot be hashed, because it has to be presented to Apple
+-- or Google on every call.
+CREATE TABLE IF NOT EXISTS push_tokens (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id    INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id      INTEGER NOT NULL REFERENCES users(id)   ON DELETE CASCADE,
+  -- The install this token belongs to. CASCADE, because revoking a lost phone
+  -- deletes the device, and a token that outlived its credential would keep
+  -- ringing a handset that can no longer answer.
+  device_id    INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  platform     TEXT    NOT NULL,                    -- ios | android
+  token        TEXT    NOT NULL,                    -- encrypted at rest
+  -- A fingerprint of the token, so "is this token already registered
+  -- somewhere else" can be answered without decrypting every row. The
+  -- encryption is randomised per write, so two rows holding the same token
+  -- have entirely different ciphertext and cannot be compared directly.
+  token_hash   TEXT    NOT NULL,
+  -- Which app Apple is being asked to deliver to. APNs requires it on every
+  -- request and rejects a mismatch outright.
+  bundle_id    TEXT    NOT NULL DEFAULT '',
+  -- A VoIP push (PushKit on iOS) rather than an ordinary notification. The
+  -- difference matters: only a VoIP push is delivered to a suspended app with
+  -- enough priority to register and answer in time.
+  voip         INTEGER NOT NULL DEFAULT 1,
+  app_version  TEXT    NOT NULL DEFAULT '',
+  -- active until the far end tells us otherwise. Apple and Google both report
+  -- a token that has been uninstalled or rotated, and a platform that ignores
+  -- that keeps paying to push at handsets that are gone.
+  status       TEXT    NOT NULL DEFAULT 'active',   -- active | rejected
+  last_error   TEXT    NOT NULL DEFAULT '',
+  last_push_at TEXT,
+  created_at   TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at   TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+-- One token per install. The app hands over a new one when the OS rotates it,
+-- and that replaces the old rather than accumulating.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_push_token_device ON push_tokens(device_id);
+-- And one install per token: an OS reissues a token to exactly one install, so
+-- the same token turning up twice means the first install is gone.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_push_token_hash ON push_tokens(token_hash);
+CREATE INDEX IF NOT EXISTS idx_push_token_user ON push_tokens(user_id);
+
 -- -------------------------------------------------------------- phone models
 -- A make and model of handset, and the config file it expects.
 --
@@ -394,6 +455,25 @@ CREATE TABLE IF NOT EXISTS phone_models (
 -- platform-wide duplicates of the same handset.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_phone_model_unique
   ON phone_models(COALESCE(reseller_id, 0), vendor, model);
+
+-- Which starter templates this install has ever been offered.
+--
+-- The starters used to be loaded only into a database that had none at all,
+-- which got the two rules that matter half right. Deleting one is a decision
+-- and an upgrade must not put it back -- that part worked. But it also meant a
+-- starter added in a later release reached nobody: every install that had ever
+-- run had templates, so the load was skipped forever, and a new handset's
+-- template shipped in the source and existed on no running system.
+--
+-- One row per starter, written the first time it is offered whether or not the
+-- row is actually inserted. So a template arrives exactly once, and what
+-- happens to it afterwards -- edited, disabled, deleted -- is the operator's.
+CREATE TABLE IF NOT EXISTS phone_model_starters (
+  -- 'Yealink|T58W / T58W Pro'. Vendor and model, which is what identifies a
+  -- starter; the phone_models id would not survive a delete and re-add.
+  key        TEXT PRIMARY KEY,
+  offered_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 
 -- ------------------------------------------------------- redirect accounts
 -- The credentials for a vendor's redirection service, which is the only way

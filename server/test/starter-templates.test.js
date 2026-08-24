@@ -1,0 +1,276 @@
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+/**
+ * The provisioning templates the platform ships with, and how they arrive.
+ *
+ * Two rules pull against each other, and getting either one wrong is invisible
+ * from the portal -- a template is either mysteriously back after somebody
+ * deleted it, or mysteriously absent after an upgrade that shipped it.
+ *
+ *   Deleting a starter is a decision. A platform that removed the Polycom
+ *   template removed it on purpose, and an upgrade that puts it back is an
+ *   upgrade that undoes decisions.
+ *
+ *   A starter added in a later release still has to arrive. This was the
+ *   broken half: the load ran only on a database with no templates at all, so
+ *   every install that had ever started skipped it forever, and a new
+ *   handset's template shipped in the source and existed on no running system.
+ *
+ * The awkward case is an install from before any of this was recorded, which
+ * has templates and no ledger. Absence there could mean either thing, and the
+ * tests below pin which way it is read.
+ *
+ * Also here: the T58W renders with the right media-encryption setting for the
+ * transport its device was issued, because a fixed number in that field is a
+ * call that connects unencrypted with nothing anywhere saying so.
+ */
+
+const ROOT = path.join(import.meta.dirname, '..');
+let dir;
+let dbPath;
+
+/** Runs a snippet against the test database, in its own process. */
+const run = (source, env = {}) =>
+  execFileSync(process.execPath, ['--input-type=module', '-e', source], {
+    cwd: ROOT,
+    env: { ...process.env, DB_PATH: dbPath, ...env },
+    stdio: 'pipe',
+    encoding: 'utf8',
+  });
+
+/**
+ * Vendor and model of every platform-owned template, after a fresh migrate.
+ *
+ * Marked with @@ rather than being the whole of stdout, because migrate()
+ * narrates what it does and every line of that lands there too.
+ */
+const listModels = () => {
+  const out = execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `const { db, migrate } = await import('./src/db/index.js');
+       migrate();
+       process.stdout.write('@@' + JSON.stringify(db.prepare(
+         "SELECT vendor || ' ' || model AS m FROM phone_models WHERE reseller_id IS NULL ORDER BY m"
+       ).all().map((r) => r.m)));`,
+    ],
+    { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe', encoding: 'utf8' },
+  );
+  return JSON.parse(out.slice(out.indexOf('@@') + 2));
+};
+
+describe('the starter provisioning templates', () => {
+  before(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'starters-'));
+    dbPath = path.join(dir, 'test.db');
+  });
+
+  after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  test('a fresh platform gets every one of them, T58W included', () => {
+    // A provisioning tab with nothing in it is a feature somebody has to
+    // research a vendor's documentation to start using.
+    const list = listModels();
+    assert.ok(list.includes('Yealink T58W / T58W Pro'), JSON.stringify(list));
+    assert.ok(list.includes('Yealink T4x / T5x series'));
+    assert.ok(list.includes('Polycom VVX series'));
+    assert.ok(list.includes('Grandstream GRP26xx / GXP21xx'));
+  });
+
+  test('an install from before the ledger keeps its deletions', () => {
+    // Templates present, nothing recorded about them: the state every install
+    // that predates this upgrade wakes up in. A starter missing there is one
+    // somebody deleted, and it stays deleted -- while one added since is new,
+    // and arrives.
+    run(`const { db } = await import('./src/db/index.js');
+         db.prepare("DELETE FROM phone_models WHERE vendor = 'Polycom'").run();
+         db.prepare("DELETE FROM phone_models WHERE model LIKE 'T58W%'").run();
+         db.prepare('DELETE FROM phone_model_starters').run();`);
+
+    const list = listModels();
+    assert.ok(!list.some((m) => m.startsWith('Polycom')), `Polycom came back: ${list}`);
+    assert.ok(list.includes('Yealink T58W / T58W Pro'), `the T58W did not arrive: ${list}`);
+  });
+
+  test('deleting one that has been offered keeps it gone', () => {
+    // The rule that was already right, and the new machinery must not lose
+    // it. Offered once means offered once, whatever became of the row.
+    run(`const { db } = await import('./src/db/index.js');
+         db.prepare("DELETE FROM phone_models WHERE model LIKE 'T58W%'").run();`);
+    assert.ok(!listModels().includes('Yealink T58W / T58W Pro'));
+    // And still gone on the run after that, rather than alternating.
+    assert.ok(!listModels().includes('Yealink T58W / T58W Pro'));
+  });
+
+  test('an edited starter is left alone', () => {
+    // A row somebody rewrote is theirs. Only a byte-identical match of
+    // something this project shipped is ever replaced.
+    const mine = '#!version:1.0.0.1\n## mine\n';
+    run(`const { db } = await import('./src/db/index.js');
+         db.prepare("UPDATE phone_models SET template = ? WHERE model = 'T4x / T5x series'")
+           .run(${JSON.stringify(mine)});`);
+    listModels();
+    const after = run(
+      `const { db } = await import('./src/db/index.js');
+       process.stdout.write('@@' + db.prepare(
+         "SELECT template FROM phone_models WHERE model = 'T4x / T5x series'").get().template);`,
+    );
+    assert.equal(after.slice(after.indexOf('@@') + 2), mine);
+  });
+});
+
+describe('the T58W template', () => {
+  let dir2;
+  let db2;
+
+  const render = (transport) => {
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         const { encrypt } = await import('./src/lib/secrets.js');
+         db.prepare("INSERT OR IGNORE INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+         db.prepare(\`INSERT OR IGNORE INTO tenants (id,reseller_id,name,slug,sip_domain,timezone)
+                     VALUES (1,1,'Acme','acme','acme.example.com','America/Chicago')\`).run();
+         db.prepare(\`INSERT OR IGNORE INTO extensions (id,tenant_id,number,display_name)
+                     VALUES (1,1,'1001','Dana Reyes')\`).run();
+         const m = db.prepare("SELECT id FROM phone_models WHERE model LIKE 'T58W%'").get();
+         db.prepare('DELETE FROM devices').run();
+         db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,kind,vendor,model,
+                       phone_model_id,mac_address,sip_username,sip_password,transport,codecs)
+                     VALUES (1,1,1,'Reception','desk_phone','Yealink','T58W',?,'805ec0112233',
+                             'ac_one',?,?,'ulaw,alaw,opus,g722')\`)
+           .run(m.id, encrypt('a-real-password'), ${JSON.stringify(transport)});
+         const { renderForDevice } = await import('./src/services/provisioning.js');
+         const r = renderForDevice(1);
+         process.stdout.write('@@' + JSON.stringify({
+           filename: r.filename, unknown: r.unknown, problems: r.problems, body: r.body,
+         }));`,
+      ],
+      {
+        cwd: ROOT,
+        env: {
+          ...process.env,
+          DB_PATH: db2,
+          SIP_REGISTRAR_HOST: 'pbx.example.com',
+          // Deliberately not set: the default is optimistic encryption, and
+          // the compulsory case gets its own test below.
+          SRTP_REQUIRED: '',
+        },
+        stdio: 'pipe',
+        encoding: 'utf8',
+      },
+    );
+    return JSON.parse(out.slice(out.indexOf('@@') + 2));
+  };
+
+  before(() => {
+    dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 't58w-'));
+    db2 = path.join(dir2, 'test.db');
+  });
+
+  after(() => fs.rmSync(dir2, { recursive: true, force: true }));
+
+  test('every placeholder in it resolves', () => {
+    // A placeholder naming nothing renders as those literal characters, and
+    // the phone stores them -- as its password, if that is the line it was on.
+    const r = render('transport-udp');
+    assert.deepEqual(r.unknown, []);
+    assert.deepEqual(r.problems, []);
+    assert.ok(!/\{\{/.test(r.body), 'something was left unsubstituted');
+  });
+
+  test('the file is the one a T58W will ask for', () => {
+    // Named after its own MAC, lower case, no separators. A file under any
+    // other name is a file no phone ever requests.
+    assert.equal(render('transport-udp').filename, '805ec0112233.cfg');
+  });
+
+  test('the first line is the version marker Yealink requires', () => {
+    // A Yealink discards a config file whose first line is not exactly this,
+    // and reports nothing -- indistinguishable from provisioning never run.
+    assert.ok(render('transport-udp').body.startsWith('#!version:1.0.0.1\n'));
+  });
+
+  test('the credential goes in both username fields, and the extension in neither', () => {
+    // The failure this prevents: a phone given the extension as its username
+    // asks the switch for an endpoint that does not exist, and is refused
+    // with credentials that are entirely correct. The log names the extension,
+    // so it reads as a wrong username when the username is right.
+    const body = render('transport-udp').body;
+    assert.match(body, /^account\.1\.auth_name = ac_one$/m);
+    assert.match(body, /^account\.1\.user_name = ac_one$/m);
+    assert.match(body, /^account\.1\.label = 1001$/m);
+    assert.match(body, /^account\.1\.password = a-real-password$/m);
+  });
+
+  test('a TLS phone is provisioned to encrypt the audio, not just the signalling', () => {
+    // 1 is Yealink's "optional", which matches the switch: renderPjsipConf
+    // offers SDES to a TLS endpoint and, by default, does not insist. Leave
+    // this at 0 and the phone answers an encrypted offer with plain RTP --
+    // which under optimistic encryption connects, and quietly is not
+    // encrypted, with nothing on the handset or in the log to say so.
+    const body = render('transport-tls').body;
+    assert.match(body, /^account\.1\.srtp_encryption = 1$/m);
+    // And on the port and transport number TLS actually uses.
+    assert.match(body, /^account\.1\.sip_server\.1\.port = 5061$/m);
+    assert.match(body, /^account\.1\.sip_server\.1\.transport_type = 2$/m);
+  });
+
+  test('a UDP phone is not, because the key would travel in clear beside the audio', () => {
+    // SDES carries the media key inside the SDP. Offering it on an
+    // unencrypted transport is theatre, so the switch does not -- and a phone
+    // set to compulsory against a switch that will not offer it cannot place
+    // a call at all.
+    const body = render('transport-udp').body;
+    assert.match(body, /^account\.1\.srtp_encryption = 0$/m);
+    assert.match(body, /^account\.1\.sip_server\.1\.port = 5060$/m);
+    assert.match(body, /^account\.1\.sip_server\.1\.transport_type = 0$/m);
+  });
+
+  test('what the switch insists on, the phone is told to insist on', () => {
+    // SRTP_REQUIRED turns media_encryption_optimistic off on the endpoint.
+    // A handset still set to "optional" then negotiates plain RTP against a
+    // switch that refuses it, which is a phone that registers and cannot
+    // complete a call -- the two sides have to be read from one decision.
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         db.prepare("UPDATE devices SET transport = 'transport-tls' WHERE id = 1").run();
+         const { renderForDevice } = await import('./src/services/provisioning.js');
+         const { renderPjsipConf } = await import('./src/services/asterisk.js');
+         process.stdout.write('@@' + JSON.stringify({
+           cfg: renderForDevice(1).body, pjsip: renderPjsipConf(1),
+         }));`,
+      ],
+      {
+        cwd: ROOT,
+        env: {
+          ...process.env,
+          DB_PATH: db2,
+          SIP_REGISTRAR_HOST: 'pbx.example.com',
+          SRTP_REQUIRED: 'true',
+        },
+        stdio: 'pipe',
+        encoding: 'utf8',
+      },
+    );
+    const { cfg, pjsip } = JSON.parse(out.slice(out.indexOf('@@') + 2));
+    assert.match(cfg, /^account\.1\.srtp_encryption = 2$/m);
+    assert.match(pjsip, /^media_encryption_optimistic=no$/m);
+  });
+});

@@ -4,7 +4,7 @@ import { db } from '../db/index.js';
 import { audit } from '../lib/audit.js';
 import { HttpError, wrap } from '../lib/http.js';
 import { decrypt } from '../lib/secrets.js';
-import { registrarHost, websocketUri } from '../lib/sip.js';
+import { registrarHost, websocketUri, iceServers } from '../lib/sip.js';
 import { isPhoneAccount } from '../middleware/auth.js';
 
 export const router = Router();
@@ -37,34 +37,6 @@ function requireAppSession(req, _res, next) {
     return next(new HttpError(403, 'This session was not issued to the app.'));
   }
   next();
-}
-
-/**
- * ICE servers for the app's WebRTC stack.
- *
- * STUN alone is not enough and the omission is worth being loud about: mobile
- * networks sit behind carrier-grade NAT, so without a TURN relay a meaningful
- * share of calls connect and then carry no audio in one or both directions.
- * That reads as a codec or firewall fault and is neither.
- *
- * TURN_URL / TURN_USERNAME / TURN_PASSWORD configure it. Long-term credentials
- * are what coturn's `lt-cred-mech` expects.
- */
-function iceServers() {
-  const { host } = registrarHost();
-  const servers = [];
-
-  const stun = process.env.STUN_URL || (host ? `stun:${host}:3478` : '');
-  if (stun) servers.push({ urls: stun });
-
-  if (process.env.TURN_URL) {
-    servers.push({
-      urls: process.env.TURN_URL,
-      username: process.env.TURN_USERNAME || '',
-      credential: process.env.TURN_PASSWORD || '',
-    });
-  }
-  return servers;
 }
 
 /**

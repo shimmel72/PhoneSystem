@@ -1,3 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+/** Where Asterisk's configuration lives. Same variable the sync script uses. */
+const ASTERISK_ETC = process.env.ASTERISK_ETC || '/etc/asterisk';
+
 /**
  * How handsets reach this switch.
  *
@@ -61,6 +67,27 @@ export function websocketUri() {
 /** True when handsets are being given an encrypted transport. */
 export const isEncrypted = (transport) =>
   transport === 'transport-tls' || transport === 'transport-wss';
+
+/**
+ * Whether the switch offers SDES media encryption to a device on this
+ * transport, and whether it insists.
+ *
+ * Two generators have to agree about this: pjsip.conf decides what the switch
+ * offers, and a provisioning template decides what the handset is configured
+ * to answer with. Both used to work it out for themselves, which is a
+ * disagreement waiting to happen -- and the disagreement is silent in the
+ * direction that matters. A phone provisioned for plain RTP, answering an
+ * optimistic SDES offer, gets a call that connects and is not encrypted;
+ * nothing logs it and nothing on the handset says so.
+ *
+ * SDES only on TLS, deliberately: the media key travels inside the SDP, so on
+ * an unencrypted transport it would be sent in clear beside the audio it is
+ * meant to protect.
+ */
+export const sdesTransport = (transport) => String(transport ?? '').includes('tls');
+
+/** SRTP compulsory rather than optimistic. Set once the fleet is known good. */
+export const srtpRequired = () => String(process.env.SRTP_REQUIRED || '').toLowerCase() === 'true';
 
 /**
  * The address a handset registers to, reduced to something a phone can parse.
@@ -173,3 +200,90 @@ export function parseRegistrarHost(raw) {
 
 /** The configured registrar, normalised. Empty host when it is not set. */
 export const registrarHost = () => parseRegistrarHost(process.env.SIP_REGISTRAR_HOST);
+
+/**
+ * Whether this switch appears to have a TLS transport configured.
+ *
+ * Read from the files on disk rather than asked of Asterisk, because the
+ * question is asked at boot and by a portal that may not have an AMI
+ * connection yet -- and because the answer is wanted precisely on the
+ * deployments where nothing is working.
+ *
+ * The check exists because of one specific silent failure. Apps are issued
+ * TLS, a switch listens only on the transports it has been configured with,
+ * and a client handed a transport nothing is listening on does not get an
+ * error: it retries into a void. Nothing appears in Asterisk's log, because
+ * the packets never reach a port anybody is bound to.
+ *
+ * Three outcomes, not two. `null` means the files could not be read at all --
+ * a split deployment, a container, a developer's laptop -- and that is *not*
+ * the same as "no TLS transport". Reporting a missing transport on a machine
+ * that simply is not the switch would be a warning that cries wolf on every
+ * boot, and a warning nobody believes is worse than none.
+ */
+export function switchHasTls() {
+  const dirs = [
+    path.join(ASTERISK_ETC, 'pjsip.d'),
+    ASTERISK_ETC,
+  ];
+  let sawAnything = false;
+  for (const dir of dirs) {
+    let names;
+    try {
+      names = fs.readdirSync(dir).filter((n) => n.endsWith('.conf'));
+    } catch {
+      continue;
+    }
+    sawAnything = true;
+    for (const name of names) {
+      let text;
+      try {
+        text = fs.readFileSync(path.join(dir, name), 'utf8');
+      } catch {
+        continue;
+      }
+      // A transport section whose protocol is tls, ignoring commented lines --
+      // the shipped file has both a live [transport-tls] and a commented
+      // [transport-tcp], and a naive search would find either.
+      const live = text
+        .split('\n')
+        .filter((l) => !/^\s*[;#]/.test(l))
+        .join('\n');
+      if (/^\s*protocol\s*=\s*tls\s*$/im.test(live)) return true;
+    }
+  }
+  return sawAnything ? false : null;
+}
+
+/**
+ * ICE servers for a WebRTC client.
+ *
+ * STUN alone is not enough, and the omission is worth being loud about: mobile
+ * networks sit behind carrier-grade NAT, so without a TURN relay a meaningful
+ * share of calls connect and then carry no audio in one or both directions.
+ * That reads as a codec or firewall fault and is neither.
+ *
+ * TURN_URL / TURN_USERNAME / TURN_PASSWORD configure it; long-term credentials
+ * are what coturn's `lt-cred-mech` expects.
+ *
+ * Here rather than in a route because two endpoints now hand a softphone its
+ * settings -- /api/app/sip-credentials and /api/mobile/config -- and two copies
+ * of "where do you relay media" is one of them silently pointing half a fleet
+ * at a relay that does not exist.
+ */
+export function iceServers() {
+  const { host } = registrarHost();
+  const servers = [];
+
+  const stun = process.env.STUN_URL || (host ? `stun:${host}:3478` : '');
+  if (stun) servers.push({ urls: stun });
+
+  if (process.env.TURN_URL) {
+    servers.push({
+      urls: process.env.TURN_URL,
+      username: process.env.TURN_USERNAME || '',
+      credential: process.env.TURN_PASSWORD || '',
+    });
+  }
+  return servers;
+}
