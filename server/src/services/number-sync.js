@@ -201,8 +201,32 @@ function carrierConfigured() {
  * Failures are logged and swallowed. A sweep that throws takes the timer down
  * with it, and then nothing self-corrects at all.
  */
+let saidNoCarrier = false;
+
 export async function sweepOwnedNumbers() {
   if (!carrierConfigured()) {
+    // Said once, at the point it starts mattering, rather than never.
+    //
+    // NUMBER_PROVIDER defaults to `simulated`, so a deployment that set
+    // TELNYX_API_KEY and not this one has been running a reconcile every five
+    // minutes that returns here and does nothing -- with no log line, no
+    // screen and no error. From the outside that is indistinguishable from a
+    // reconcile that ran and found nothing, which is exactly the wrong
+    // conclusion to draw when numbers are not appearing.
+    //
+    // Once rather than every pass: a line every five minutes forever is a line
+    // people filter out.
+    if (!saidNoCarrier) {
+      saidNoCarrier = true;
+      console.warn(
+        `[numbers] NUMBER_PROVIDER is "${process.env.NUMBER_PROVIDER || 'simulated'}", so numbers are ` +
+          'never reconciled against a carrier and nothing bought or assigned outside this portal ' +
+          'will ever appear.' +
+          (process.env.TELNYX_API_KEY
+            ? ' A TELNYX_API_KEY is set -- did you mean NUMBER_PROVIDER=telnyx?'
+            : ''),
+      );
+    }
     return { skipped: 'no carrier configured' };
   }
   const resellers = db.prepare("SELECT id FROM resellers WHERE status = 'active'").all();
@@ -323,7 +347,18 @@ export async function carrierInventory() {
   });
 
   const counts = rows.reduce((acc, r) => ({ ...acc, [r.state]: (acc[r.state] ?? 0) + 1 }), {});
-  return { carrier: rows.length, counts, numbers: rows };
+  return {
+    carrier: rows.length,
+    counts,
+    numbers: rows,
+    // Who actually answered. NUMBER_PROVIDER defaults to `simulated`, so a
+    // deployment with a carrier key and that variable unset gets a stub that
+    // owns one invented number -- and a screen headed "at the carrier" showing
+    // it is worse than a screen showing nothing, because it looks like an
+    // answer. The panel says so instead.
+    provider: numberProvider().name,
+    live: numberProvider().name !== 'simulated',
+  };
 }
 
 /**

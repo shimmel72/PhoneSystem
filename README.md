@@ -300,6 +300,22 @@ Two details that matter:
 
 ### Numbers at the carrier that are not on the page
 
+**First, check the portal is talking to a carrier at all.**
+`NUMBER_PROVIDER` defaults to `simulated`, so pasting a `TELNYX_API_KEY` into
+`server/.env` and reading no further gives a deployment where every symptom is
+an absence: the five-minute reconcile does nothing, numbers assigned in the
+carrier's console never appear, and numbers ordered through the portal are
+invented. The portal now says so at boot and on the page, and:
+
+```
+sudo node scripts/carrier-numbers.mjs
+```
+
+prints which carrier answered, what it holds, what the portal holds, the state
+of every number and the trunk it is on, and every connection the portal knows.
+`--csv` for a spreadsheet. Read-only — it imports nothing.
+
+
 **Phone numbers** shows what the portal holds. That is not always what the
 carrier holds, and every way the two drift apart is silent — the number keeps
 being rented and nothing anywhere accounts for it.

@@ -1,6 +1,6 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -374,5 +374,121 @@ describe('the timed sweep, on an install with several resellers', () => {
     const res = sync(1);
     assert.equal(res.imported, 2);
     assert.equal(res.unattributed, 0);
+  });
+});
+
+describe('a portal that is not talking to a carrier at all', () => {
+  // Its own database. The suite above deletes its temp directory in after(),
+  // and borrowing dbPath from it meant these ran against a file that was no
+  // longer there.
+  let d3;
+  let db3;
+
+  before(() => {
+    d3 = fs.mkdtempSync(path.join(os.tmpdir(), 'nocarrier-'));
+    db3 = path.join(d3, 'test.db');
+    execFileSync(
+      process.execPath,
+      ['--input-type=module', '-e', `const { migrate } = await import('./src/db/index.js'); migrate();`],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: db3 }, stdio: 'pipe' },
+    );
+  });
+
+  after(() => fs.rmSync(d3, { recursive: true, force: true }));
+
+  /**
+   * NUMBER_PROVIDER defaults to `simulated`, so pasting a key into .env and
+   * reading no further leaves a deployment where every symptom is an absence:
+   * the five-minute reconcile returns "no carrier configured" and logs nothing,
+   * numbers assigned in the carrier's console never appear, and numbers ordered
+   * through the portal are invented.
+   *
+   * Nothing raised that anywhere. These pin the three places that now do.
+   */
+  test('preflight names the combination that causes it', async () => {
+    const { preflight } = await import('../src/lib/preflight.js');
+    const said = preflight({
+      JWT_SECRET: 'x'.repeat(40),
+      TELNYX_API_KEY: 'KEY123',
+    }).incomplete.join('\n');
+    assert.match(said, /not talking to Telnyx/);
+    assert.match(said, /NUMBER_PROVIDER=telnyx/);
+  });
+
+  test('and says nothing once it is set correctly', async () => {
+    const { preflight } = await import('../src/lib/preflight.js');
+    const said = preflight({
+      JWT_SECRET: 'x'.repeat(40),
+      TELNYX_API_KEY: 'KEY123',
+      NUMBER_PROVIDER: 'telnyx',
+      TELNYX_OUTBOUND_VOICE_PROFILE_ID: 'p1',
+    }).incomplete.join('\n');
+    assert.ok(!/not talking to Telnyx/.test(said));
+  });
+
+  test('the reconciliation says who answered rather than passing off a stub', () => {
+    // A screen headed "at the carrier" listing a stub's invented number looks
+    // like an answer, which is worse than showing nothing -- it is the reason
+    // three rounds of this went to the wrong place.
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { carrierInventory } = await import('./src/services/number-sync.js');
+         const r = await carrierInventory();
+         process.stdout.write('@@' + JSON.stringify({ provider: r.provider, live: r.live }));`,
+      ],
+      {
+        cwd: ROOT,
+        env: { ...process.env, DB_PATH: db3, NUMBER_PROVIDER: 'simulated' },
+        stdio: 'pipe',
+        encoding: 'utf8',
+      },
+    );
+    const got = JSON.parse(out.slice(out.indexOf('@@') + 2));
+    assert.equal(got.provider, 'simulated');
+    assert.equal(got.live, false);
+  });
+
+  test('the timed sweep no longer skips in silence', () => {
+    // It returned { skipped } and nothing wrote that down, so a reconcile that
+    // never ran was indistinguishable from one that ran and found nothing.
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { sweepOwnedNumbers } = await import('./src/services/number-sync.js');
+         const r = await sweepOwnedNumbers();
+         process.stdout.write('@@' + JSON.stringify(r));`,
+      ],
+      {
+        cwd: ROOT,
+        env: { ...process.env, DB_PATH: db3, NUMBER_PROVIDER: '', TELNYX_API_KEY: 'KEY123' },
+        stdio: 'pipe',
+        encoding: 'utf8',
+      },
+    );
+    // spawnSync, because execFileSync returns *stdout* and the warning goes to
+    // stderr -- which is the whole point of it being a warning.
+    const { stderr } = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { sweepOwnedNumbers } = await import('./src/services/number-sync.js');
+         await sweepOwnedNumbers();`,
+      ],
+      {
+        cwd: ROOT,
+        env: { ...process.env, DB_PATH: db3, NUMBER_PROVIDER: '', TELNYX_API_KEY: 'KEY123' },
+        encoding: 'utf8',
+      },
+    );
+    assert.equal(JSON.parse(out.slice(out.indexOf('@@') + 2)).skipped, 'no carrier configured');
+    assert.match(stderr, /never reconciled against a carrier/);
+    // And it names the likely mistake rather than only the rule.
+    assert.match(stderr, /did you mean NUMBER_PROVIDER=telnyx/);
   });
 });

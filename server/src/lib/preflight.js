@@ -121,6 +121,23 @@ export function preflight(env = process.env) {
     );
   }
 
+  // A carrier key set, and the portal not using it.
+  //
+  // NUMBER_PROVIDER defaults to `simulated`, so this combination is what you
+  // get by pasting a key into .env and not reading further -- and every
+  // symptom of it is an absence. The five-minute reconcile returns "no carrier
+  // configured", numbers bought or assigned in the carrier's console never
+  // appear, and ordering through the portal hands out invented numbers. None
+  // of that raises anything anywhere.
+  if (env.TELNYX_API_KEY && (env.NUMBER_PROVIDER || 'simulated').toLowerCase() !== 'telnyx') {
+    incomplete.push(
+      `TELNYX_API_KEY is set and NUMBER_PROVIDER is "${env.NUMBER_PROVIDER || 'simulated'}", so the ` +
+        'portal is not talking to Telnyx. Numbers assigned at the carrier will never appear here, ' +
+        'the reconcile is doing nothing every five minutes, and numbers ordered through the portal ' +
+        'are invented. Set NUMBER_PROVIDER=telnyx.',
+    );
+  }
+
   // A Telnyx platform with no outbound voice profile: every connection the
   // portal creates will register, receive calls perfectly, and reject every
   // call a customer places. Worth saying at boot, because the symptom arrives

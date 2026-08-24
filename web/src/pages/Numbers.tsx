@@ -316,6 +316,8 @@ type CarrierReport = {
   carrier: number;
   counts: Record<string, number>;
   numbers: CarrierNumber[];
+  provider: string;
+  live: boolean;
 };
 
 /**
@@ -401,9 +403,29 @@ function AtTheCarrier() {
     retry: false,
   });
 
-  // Silent when there is no carrier to ask. On a simulated install this would
-  // otherwise be a permanent red box about an integration nobody configured.
   if (isLoading || error || !data) return null;
+
+  // Not talking to a carrier at all. Said rather than hidden, and said instead
+  // of the numbers: NUMBER_PROVIDER defaults to "simulated", so a deployment
+  // with a Telnyx key and that variable unset gets a stub owning one invented
+  // number -- and a panel headed "at the carrier" listing it looks like an
+  // answer. Meanwhile the five-minute reconcile has been doing nothing.
+  if (!data.live) {
+    return (
+      <Card className="mb-4 border-amber-200 bg-amber-50/60 px-5 py-4 dark:border-amber-900 dark:bg-amber-950/30">
+        <p className="text-sm font-medium text-amber-900 dark:text-amber-200">
+          This portal is not talking to a carrier, so numbers will never import
+        </p>
+        <p className="mt-1 text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+          NUMBER_PROVIDER is <span className="font-mono">{data.provider}</span>. Nothing bought or
+          assigned in the carrier’s own console will ever appear here, and the reconcile that runs
+          every five minutes is doing nothing at all. Set{' '}
+          <span className="font-mono">NUMBER_PROVIDER=telnyx</span> in <span className="font-mono">server/.env</span>{' '}
+          and restart the portal.
+        </p>
+      </Card>
+    );
+  }
 
   const unaccounted = data.numbers.filter((n) => CARRIER_STATES[n.state]);
   if (!unaccounted.length) return null;
