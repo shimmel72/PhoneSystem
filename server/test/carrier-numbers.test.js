@@ -49,9 +49,12 @@ const OWNED = [
   '+15125550004@conn-acme', //   already here, as spare stock
   '+15125550005@conn-acme', //   already here, filed against another account
   '+15125550006@conn-acme', //   already here and correct
+  '+15125550007@conn-platform', // on a trunk made on the Trunks page
+  '+15125550008@conn-nw', //     on a reseller's own trunk
 ].join(',');
 
-const CONNECTIONS = 'conn-acme=Acme trunk,conn-by-hand=David test trunk';
+const CONNECTIONS =
+  'conn-acme=Acme trunk,conn-by-hand=David test trunk,conn-platform=Platform main,conn-nw=Northwind direct';
 
 const api = async (p, { method = 'GET', body, token } = {}) => {
   const res = await fetch(`${BASE}${p}`, {
@@ -92,6 +95,15 @@ describe('reconciling against the carrier', () => {
            .run(h);
          db.prepare(\`INSERT INTO staff (email,name,password_hash,role,reseller_id)
                      VALUES ('rs@x.com','Robin',?,'reseller_admin',1)\`).run(h);
+
+         // A trunk created on the Trunks page. Platform-owned, which is the
+         // default there -- and the case that used to be indistinguishable
+         // from a stranger's trunk.
+         const trunk = db.prepare(\`INSERT INTO trunks (owner_type,owner_id,name,provider,host,port,
+                                     username,password,provider_connection_id,provider_state)
+                                   VALUES (?,?,?,'Telnyx','sip.telnyx.example',5060,'u','p',?,'created')\`);
+         trunk.run('platform', null, 'Platform main', 'conn-platform');
+         trunk.run('reseller', 1, 'Northwind direct', 'conn-nw');
 
          db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164) VALUES (1,NULL,'+15125550004')").run();
          db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164) VALUES (1,2,'+15125550005')").run();
@@ -166,7 +178,9 @@ describe('reconciling against the carrier', () => {
     // And the one that is fine is reported as fine rather than left out, so
     // the totals on the screen add up to what the carrier actually holds.
     assert.equal(stateOf(report, '+15125550006'), 'matched');
-    assert.equal(report.carrier, 6);
+    assert.equal(stateOf(report, '+15125550007'), 'unassignable');
+    assert.equal(stateOf(report, '+15125550008'), 'importable');
+    assert.equal(report.carrier, 8);
   });
 
   test('a number on another account’s trunk is the worst case, and is called out', async () => {
@@ -184,6 +198,31 @@ describe('reconciling against the carrier', () => {
     // different fix.
     const row = rowFor((await api('/dids/carrier', { token: superToken })).body.data, '+15125550002');
     assert.ok(row.connection.id, 'the id is still reported');
+  });
+
+  test('a number on a trunk made in the portal is not called a stranger’s', async () => {
+    // The bug. A trunk created on the Trunks page is platform-owned, and the
+    // owner map knew only reseller- and tenant-owned ones -- so a number
+    // attached to it at the carrier looked exactly like one on a trunk
+    // somebody made by hand in the console. It could not be attributed, so on
+    // an install with more than one reseller the sweep dropped it: rented
+    // monthly, on no page, with the trunk that owns it sitting right there in
+    // the portal that created it.
+    const row = rowFor((await api('/dids/carrier', { token: superToken })).body.data, '+15125550007');
+    assert.equal(row.connection.known_to_portal, true, 'the portal did not recognise its own trunk');
+    assert.equal(row.connection.owner_kind, 'platform');
+    assert.equal(row.connection.trunk_name, 'Platform main');
+    // And it is its own state, not "arrives in a few minutes" -- a platform
+    // trunk names no reseller and no account, so nothing will file it.
+    assert.equal(row.state, 'unassignable');
+  });
+
+  test('a number on a reseller’s own trunk does arrive on its own', async () => {
+    // The difference that matters: this connection names somebody, so the
+    // reconcile has somewhere to put it.
+    const row = rowFor((await api('/dids/carrier', { token: superToken })).body.data, '+15125550008');
+    assert.equal(row.connection.owner_kind, 'reseller');
+    assert.equal(row.state, 'importable');
   });
 
   test('a reseller cannot read the carrier’s raw inventory', async () => {

@@ -91,35 +91,70 @@ export async function syncOwnedNumbers({ resellerId = null } = {}) {
 }
 
 /**
- * Carrier connection id -> who is behind it, as `{ resellerId, tenantId }`.
+ * Carrier connection id -> who is behind it.
  *
- * Two sources, because a connection is created at either level: one per
- * customer account, and one per trunk, which a reseller can own directly. A
- * reseller-owned trunk names no customer, so its numbers land in that
- * reseller's inventory unassigned -- which is correct rather than a gap.
+ * A trunk is owned at one of three levels, and every one of them can carry a
+ * connection the portal created and recorded. *Platform* was missing here,
+ * which is the bug this comment exists to stop coming back: a trunk made on
+ * the Trunks page is platform-owned by default, so its connection was absent
+ * from this map -- and a number attached to it at the carrier then looked
+ * exactly like one on a trunk somebody made by hand in the console. It could
+ * not be attributed, so on an install with more than one reseller the sweep
+ * dropped it: rented monthly, on no page, with the trunk that owns it sitting
+ * in the portal that created it.
  *
- * Tenants are read second so that if the same id somehow appears in both, the
- * account wins -- it is the more specific claim.
+ * What each level can answer differs, and that difference is the whole of what
+ * the caller does next:
+ *
+ *   tenant    names an account. A number on it is filed against that account,
+ *             which is not a guess -- the portal created the connection for
+ *             them, and an inbound call on it already lands in their context
+ *             on the switch.
+ *   reseller  names a reseller and no account. Lands in their stock.
+ *   platform  names neither. Nothing can decide whose the number is, so it
+ *             waits for a person to say -- see `unassignable` above.
+ *
+ * Tenants are read last so that if the same id somehow appears twice, the
+ * account wins: it is the most specific claim.
  */
 function connectionOwners() {
   const map = new Map();
   for (const t of db.prepare(
-    `SELECT provider_connection_id AS cid, owner_type, owner_id FROM trunks
+    `SELECT provider_connection_id AS cid, owner_type, owner_id, name FROM trunks
       WHERE provider_connection_id != ''`,
   ).all()) {
+    if (t.owner_type === 'platform') {
+      // Known, and deliberately naming nobody. A null resellerId is what makes
+      // syncOwnedNumbers fall through to whoever asked rather than invent an
+      // owner -- but being *in* this map at all is what stops the number being
+      // reported as sitting on a stranger's trunk.
+      map.set(String(t.cid), { resellerId: null, tenantId: null, kind: 'platform', label: t.name });
+    }
     if (t.owner_type === 'reseller') {
-      map.set(String(t.cid), { resellerId: t.owner_id, tenantId: null });
+      map.set(String(t.cid), { resellerId: t.owner_id, tenantId: null, kind: 'reseller', label: t.name });
     }
     if (t.owner_type === 'tenant') {
       const tenant = db.prepare('SELECT reseller_id FROM tenants WHERE id = ?').get(t.owner_id);
-      if (tenant) map.set(String(t.cid), { resellerId: tenant.reseller_id, tenantId: t.owner_id });
+      if (tenant) {
+        map.set(String(t.cid), {
+          resellerId: tenant.reseller_id,
+          tenantId: t.owner_id,
+          kind: 'tenant',
+          label: t.name,
+        });
+      }
     }
   }
   for (const t of db.prepare(
-    `SELECT telnyx_connection_id AS cid, id, reseller_id FROM tenants
+    `SELECT telnyx_connection_id AS cid, id, reseller_id, name FROM tenants
       WHERE telnyx_connection_id != ''`,
   ).all()) {
-    map.set(String(t.cid), { resellerId: t.reseller_id, tenantId: t.id });
+    map.set(String(t.cid), {
+      resellerId: t.reseller_id,
+      tenantId: t.id,
+      kind: 'tenant',
+      label: t.name,
+    });
   }
   return map;
 }
@@ -160,8 +195,8 @@ function carrierConfigured() {
  * therefore nothing to get wrong. A number the carrier owns that is attached
  * to nothing is genuinely ambiguous on an install with several resellers, and
  * silently handing it to one of them is what this is fixing -- so it is
- * counted and logged, and the sync button on the Phone numbers page is how a
- * person says which account should hold it.
+ * counted and logged, and "At the carrier" on the Phone numbers page is where
+ * a person says which account should hold it.
  *
  * Failures are logged and swallowed. A sweep that throws takes the timer down
  * with it, and then nothing self-corrects at all.
@@ -258,11 +293,15 @@ export async function carrierInventory() {
     const connection = cid
       ? {
           id: cid,
-          // Null when the carrier has no record of it: numbers can outlive the
-          // connection they were attached to, and that is worth seeing rather
-          // than rendering as a blank name.
-          name: described.get(cid)?.name ?? null,
+          // The carrier's name for it, or the portal's when the carrier has no
+          // record -- numbers outlive the connection they were attached to, and
+          // that is worth seeing rather than rendering as a blank name.
+          name: described.get(cid)?.name ?? owner?.label ?? null,
           known_to_portal: !!owner,
+          // Which trunk in *this* portal it is, so the panel can say "your
+          // platform trunk" rather than leaving somebody to match ids by eye.
+          owner_kind: owner?.kind ?? null,
+          trunk_name: owner?.label ?? null,
         }
       : null;
 
@@ -301,7 +340,18 @@ function numberState({ mine, owner, cid }) {
     return 'mismatched';
   }
   // Not in the portal at all. Rented, ringing nothing here, on no page.
-  if (!mine) return cid ? (owner ? 'importable' : 'unknown_connection') : 'unattached';
+  //
+  // Which of three, and the distinction is whether anything will file it
+  // without being asked. A connection naming an account or a reseller gives
+  // the reconcile somewhere to put the number; a *platform* trunk names
+  // neither, so nothing can decide whose it is and it waits for a person --
+  // which is the case that used to be indistinguishable from a trunk the
+  // portal had never heard of.
+  if (!mine) {
+    if (!cid) return 'unattached';
+    if (!owner) return 'unknown_connection';
+    return owner.resellerId ? 'importable' : 'unassignable';
+  }
   // Held by a reseller, given to nobody. Legitimate -- stock for next month --
   // but invisible from inside an account, which is where people look.
   if (!mine.tenant_id) return 'stock';

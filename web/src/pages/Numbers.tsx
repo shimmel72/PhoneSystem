@@ -295,7 +295,13 @@ export function Numbers() {
 type CarrierNumber = {
   e164: string;
   status: string;
-  connection: { id: string; name: string | null; known_to_portal: boolean } | null;
+  connection: {
+    id: string;
+    name: string | null;
+    known_to_portal: boolean;
+    owner_kind: 'platform' | 'reseller' | 'tenant' | null;
+    trunk_name: string | null;
+  } | null;
   in_portal: boolean;
   reseller_id: number | null;
   reseller_name: string | null;
@@ -327,6 +333,14 @@ const CARRIER_STATES: Record<string, { label: string; detail: string; tone: 'war
       'A call on it lands in the trunk’s account on the switch, while every screen here says otherwise. ' +
       'Move it at the carrier, or reassign it here, so the two agree.',
   },
+  unassignable: {
+    label: 'On a trunk that belongs to nobody in particular',
+    tone: 'warning',
+    detail:
+      'On one of your own trunks — the portal created it and knows it — but a platform trunk names no ' +
+      'reseller and no account, so nothing here can decide whose the number is. It will not arrive on ' +
+      'its own. Claim it to say who is billed for it.',
+  },
   unknown_connection: {
     label: 'On a trunk this portal did not create',
     tone: 'warning',
@@ -346,8 +360,9 @@ const CARRIER_STATES: Record<string, { label: string; detail: string; tone: 'war
     label: 'Not imported yet',
     tone: 'warning',
     detail:
-      'On a trunk this portal created, so the account is known — the reconcile just has not run since it ' +
-      'appeared. It arrives within a few minutes, or claim it now.',
+      'On a trunk this portal created that names an account or a reseller, so there is somewhere to put ' +
+      'it — the reconcile has just not run since it appeared. It arrives within a few minutes on its ' +
+      'own, or claim it now.',
   },
   stock: {
     label: 'Held as spare stock',
@@ -377,7 +392,7 @@ const CARRIER_STATES: Record<string, { label: string; detail: string; tone: 'war
 function AtTheCarrier() {
   const [open, setOpen] = useState(false);
   const [claiming, setClaiming] = useState<CarrierNumber | null>(null);
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, error, refetch, isFetching } = useQuery({
     queryKey: ['dids', 'carrier'],
     queryFn: () => api<CarrierReport>('/dids/carrier'),
     // One walk of the carrier's whole inventory, plus a lookup per trunk. Not
@@ -428,6 +443,17 @@ function AtTheCarrier() {
         </span>
       </button>
 
+      {/* Asking the carrier again. The list is a minute stale at worst, and
+          somebody who has just attached a number in the console wants to see
+          it now rather than work out how long to wait. */}
+      {open && (
+        <div className="mt-3">
+          <Button size="sm" disabled={isFetching} onClick={() => refetch()}>
+            {isFetching ? 'Asking the carrier…' : 'Check again'}
+          </Button>
+        </div>
+      )}
+
       {open && (
         <div className="mt-4 space-y-4">
           {byState.map((g) => {
@@ -453,7 +479,13 @@ function AtTheCarrier() {
                             An id is not something anybody can act on. */}
                         {n.connection
                           ? n.connection.name
-                            ? `on ${n.connection.name}`
+                            ? `on ${n.connection.name}${
+                                n.connection.owner_kind === 'platform'
+                                  ? ' (a platform trunk)'
+                                  : n.connection.owner_kind === 'reseller'
+                                    ? ' (a reseller trunk)'
+                                    : ''
+                              }`
                             : `on a trunk the carrier no longer has (${n.connection.id})`
                           : 'on no trunk'}
                         {n.in_portal && n.reseller_name ? ` · here under ${n.tenant_name ?? n.reseller_name}` : ''}
