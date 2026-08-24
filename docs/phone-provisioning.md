@@ -18,9 +18,9 @@ screen; the per-phone half only appears when there is a customer to show it for.
 
 ## The short version
 
-1. **Phone provisioning → Add a phone model**, or use one of the three that
-   ship with the platform (Yealink T4x/T5x, Grandstream GRP26xx/GXP21xx,
-   Polycom VVX).
+1. **Phone provisioning → Add a phone model**, or use one of the four that
+   ship with the platform (Yealink T4x/T5x, Yealink T58W, Grandstream
+   GRP26xx/GXP21xx, Polycom VVX).
 2. On each handset under **Devices**, set **Provisioning template** and the
    **MAC address**.
 3. **Turn it on** under *Provisioning URL*. Copy the address.
@@ -167,6 +167,7 @@ use are:
 | `{{extension}}` | What people dial. **Not** a credential |
 | `{{display_name}}` | What shows on the called party's screen |
 | `{{mac}}`, `{{mac_upper}}`, `{{mac_colons}}` | The handset's MAC, three ways |
+| `{{srtp_yealink}}` | Media encryption in Yealink's numbering, matched to this device's transport |
 
 The file name is a *single*-brace pattern, because that is how every vendor's
 own documentation writes it: `{mac}.cfg`, `cfg{mac}.xml`, `{mac}-phone.cfg`.
@@ -197,13 +198,17 @@ Customers pick from what they are offered and write nothing.
 
 ### The starter templates
 
-Three ship with the platform, loaded once on a database that has none. They are
-a head start, not an authority — each says so at the top of the file it
-generates. Check one against the vendor's own provisioning guide for your
-firmware before rolling it out to a fleet, particularly:
+Four ship with the platform. They are a head start, not an authority — each
+says so at the top of the file it generates. Check one against the vendor's own
+provisioning guide for your firmware before rolling it out to a fleet,
+particularly:
 
-- **Yealink** moved the transport setting between firmware families. The
-  template uses the V84 name.
+- **Yealink T4x / T5x** covers both firmware families. Yealink moved the server
+  settings between V80 and V81 and each family silently ignores the other's
+  names, so the template carries both.
+- **Yealink T58W / T58W Pro** is separate because the Android T5 series never
+  ran firmware old enough to need the V80 names, and because three things on it
+  are configured nowhere else. See below.
 - **Grandstream** configures by numbered `P` value and the numbers are not the
   same across every family. Check them against the XML configuration template
   Grandstream publishes for your exact model.
@@ -212,7 +217,50 @@ firmware before rolling it out to a fleet, particularly:
   substituting a value the phone would silently reject. A VVX also wants a
   master `000000000000.cfg` on the server listing which files to read.
 
-Deleting a starter template is a decision, and an upgrade will not put it back.
+#### What the T58W template leaves to the phone
+
+Three things, each because nothing in the portal holds the answer and a guessed
+one fails silently:
+
+- **The DECT base.** A T58W has one built in and the Pro ships with a cordless
+  handset. Pair it at the phone and set its line there — the parameters that
+  bind a handset to a line differ by firmware.
+- **The Wi-Fi radio.** SSID and passphrase are per site. Set them on the phone,
+  or add `static.wifi.*` lines to a copy of the template for one customer.
+- **Accounts 2 to 16.** The phone takes sixteen; the portal issues one
+  credential per *device*, so a second line on the same handset is a second
+  device with its own credential, added to a copy of the template as
+  `account.2.*`.
+
+What it does set, and the T4x/T5x template does not, is `account.1.srtp_encryption`
+— from `{{srtp_yealink}}`, so it matches the transport the device was issued.
+This is the same decision `pjsip.conf` makes, read from one place, and it is
+worth understanding why it is not a fixed number: the switch offers SDES only
+to a TLS endpoint, so a phone hardcoded to 0 on a TLS deployment answers an
+encrypted offer with plain RTP, the call connects under optimistic encryption,
+and **nothing on the handset or in the log says the audio was not encrypted**.
+Hardcode 2 instead and every UDP phone on the platform stops being able to
+place a call.
+
+#### How they arrive
+
+Each starter is offered **once**, recorded in `phone_model_starters`. After
+that it is yours: edit it, disable it, delete it, and an upgrade will not
+interfere. Deleting one is a decision and it stays made.
+
+The flip side matters as much. A starter added in a later release *does* reach
+an install that already has templates — before this was recorded, the load ran
+only against a database with none at all, so every running system skipped it
+forever and a newly shipped template existed nowhere.
+
+An install upgrading from before the ledger is read the conservative way: the
+three templates that shipped back then count as already offered, so anything
+missing was deleted on purpose and stays deleted.
+
+An unedited starter is also brought forward when the platform ships a
+correction to it — but **only** when it is byte-identical to something this
+project released. One character of your own and the row is yours, and is left
+alone.
 
 ---
 

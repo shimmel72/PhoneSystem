@@ -395,6 +395,25 @@ CREATE TABLE IF NOT EXISTS phone_models (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_phone_model_unique
   ON phone_models(COALESCE(reseller_id, 0), vendor, model);
 
+-- Which starter templates this install has ever been offered.
+--
+-- The starters used to be loaded only into a database that had none at all,
+-- which got the two rules that matter half right. Deleting one is a decision
+-- and an upgrade must not put it back -- that part worked. But it also meant a
+-- starter added in a later release reached nobody: every install that had ever
+-- run had templates, so the load was skipped forever, and a new handset's
+-- template shipped in the source and existed on no running system.
+--
+-- One row per starter, written the first time it is offered whether or not the
+-- row is actually inserted. So a template arrives exactly once, and what
+-- happens to it afterwards -- edited, disabled, deleted -- is the operator's.
+CREATE TABLE IF NOT EXISTS phone_model_starters (
+  -- 'Yealink|T58W / T58W Pro'. Vendor and model, which is what identifies a
+  -- starter; the phone_models id would not survive a delete and re-add.
+  key        TEXT PRIMARY KEY,
+  offered_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- ------------------------------------------------------- redirect accounts
 -- The credentials for a vendor's redirection service, which is the only way
 -- to provision a phone you will never physically touch, at a site whose

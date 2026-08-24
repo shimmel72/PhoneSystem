@@ -15,6 +15,10 @@ import { decide, resolveExtension, record, recordSimulated } from './recording-s
 import { presentableNumbers, presentedBy } from './caller-id.js';
 import { faxRoot, recordInbound } from './fax-store.js';
 import { externalDigits, destinationLabel } from '../lib/destinations.js';
+// One decision, shared with the provisioning templates: what the switch
+// offers a handset and what the handset is provisioned to answer with have to
+// match, and when they drift the call connects unencrypted in silence.
+import { sdesTransport, srtpRequired } from '../lib/sip.js';
 import { AI_ENDPOINT, aiProvider, intentSlug } from './ai-receptionist.js';
 
 /**
@@ -1502,7 +1506,7 @@ export function renderPjsipConf(tenantId) {
       // do SRTP into a phone with no audio, and this ships to estates already
       // in service. Set SRTP_REQUIRED=true once the fleet is known good --
       // asterisk-doctor reports which side each device ended up on.
-      ...(String(d.transport ?? '').includes('tls')
+      ...(sdesTransport(d.transport)
         ? [
             'media_encryption=sdes',
             `media_encryption_optimistic=${srtpRequired() ? 'no' : 'yes'}`,
@@ -3177,15 +3181,6 @@ const ensureDir = (dir) => [
  * Parentheses go too: an unbalanced one in a display name closes the
  * application's argument list early, with the same result.
  */
-/**
- * Whether a TLS handset must use SRTP or merely prefers it.
- *
- * Off by default: forcing encryption on a phone that cannot do it leaves the
- * call connected and silent, which is worse than plain audio and harder to
- * diagnose. Turned on once an estate is known to be capable.
- */
-const srtpRequired = () => String(process.env.SRTP_REQUIRED || '').toLowerCase() === 'true';
-
 function sanitize(value) {
   return String(value ?? '')
     .replace(/["\r\n]/g, ' ')

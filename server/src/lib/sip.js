@@ -40,6 +40,27 @@ export const isEncrypted = (transport) =>
   transport === 'transport-tls' || transport === 'transport-wss';
 
 /**
+ * Whether the switch offers SDES media encryption to a device on this
+ * transport, and whether it insists.
+ *
+ * Two generators have to agree about this: pjsip.conf decides what the switch
+ * offers, and a provisioning template decides what the handset is configured
+ * to answer with. Both used to work it out for themselves, which is a
+ * disagreement waiting to happen -- and the disagreement is silent in the
+ * direction that matters. A phone provisioned for plain RTP, answering an
+ * optimistic SDES offer, gets a call that connects and is not encrypted;
+ * nothing logs it and nothing on the handset says so.
+ *
+ * SDES only on TLS, deliberately: the media key travels inside the SDP, so on
+ * an unencrypted transport it would be sent in clear beside the audio it is
+ * meant to protect.
+ */
+export const sdesTransport = (transport) => String(transport ?? '').includes('tls');
+
+/** SRTP compulsory rather than optimistic. Set once the fleet is known good. */
+export const srtpRequired = () => String(process.env.SRTP_REQUIRED || '').toLowerCase() === 'true';
+
+/**
  * The address a handset registers to, reduced to something a phone can parse.
  *
  * A SIP client wants a *host* in this field, and it builds the URI itself. Give

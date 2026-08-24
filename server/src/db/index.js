@@ -853,27 +853,79 @@ function releaseOrphanedNumbers() {
 }
 
 /**
- * The provisioning templates a fresh platform starts with.
+ * The starter templates that shipped before there was a record of them.
  *
- * Only when there are none at all. Not "insert any that are missing": a
- * platform that deleted the Polycom template deleted it on purpose, and an
- * upgrade that quietly puts it back is an upgrade that undoes decisions.
+ * An install from before `phone_model_starters` has templates and no ledger,
+ * and the two things that could mean are indistinguishable from the rows: a
+ * starter that is absent may be one the operator deleted, or one added in a
+ * release they have not run yet. This list settles it. Everything named here
+ * was on offer before the ledger existed, so its absence is a deletion and
+ * stays a deletion; anything not named here is genuinely new and is offered.
+ *
+ * Nothing is ever removed from this list. It is a record of what shipped, not
+ * a list of what currently ships.
+ */
+const STARTERS_BEFORE_THE_LEDGER = [
+  'Yealink|T4x / T5x series',
+  'Grandstream|GRP26xx / GXP21xx',
+  'Polycom|VVX series',
+];
+
+/**
+ * Offers each starter provisioning template once.
+ *
+ * Two rules, and the old "only load into an empty table" got one of them.
+ *
+ * *Deleting a starter is a decision.* A platform that deleted the Polycom
+ * template deleted it on purpose, and an upgrade that quietly puts it back is
+ * an upgrade that undoes decisions. So a starter already offered is never
+ * offered again, whatever became of the row.
+ *
+ * *A starter added later has to reach installs that already have templates.*
+ * This is what the old rule got wrong. Every install that had ever run had
+ * rows, so the load was skipped forever -- a template for a new handset
+ * shipped in the source and existed on no running system, which looks from
+ * the portal exactly like a release that did not include it.
  *
  * Platform-owned, so every reseller inherits them and none can edit them --
  * copying one is a button, and a copy is theirs to change.
  */
-function phoneModelSeed() {
-  if (db.prepare('SELECT count(*) AS n FROM phone_models').get().n) return;
+function offerStarterPhoneModels() {
+  const key = (m) => `${m.vendor}|${m.model}`;
+  const offered = new Set(db.prepare('SELECT key FROM phone_model_starters').all().map((r) => r.key));
+
+  // No ledger but templates present: an install from before this existed.
+  // What shipped back then counts as already offered, so its deletions hold.
+  // An empty database is not that case -- it has never been offered anything.
+  if (!offered.size && db.prepare('SELECT count(*) AS n FROM phone_models').get().n) {
+    for (const k of STARTERS_BEFORE_THE_LEDGER) offered.add(k);
+  }
+
   const insert = db.prepare(
-    `INSERT INTO phone_models (reseller_id, vendor, model, file_pattern, format, template, notes)
+    // OR IGNORE for the operator who added this make and model by hand before
+    // the platform shipped one: theirs stands, and the offer is spent.
+    `INSERT OR IGNORE INTO phone_models (reseller_id, vendor, model, file_pattern, format, template, notes)
      VALUES (NULL,?,?,?,?,?,?)`,
   );
+  const record = db.prepare('INSERT OR IGNORE INTO phone_model_starters (key) VALUES (?)');
+
+  const added = [];
   db.transaction(() => {
     for (const m of STARTER_PHONE_MODELS) {
-      insert.run(m.vendor, m.model, m.file_pattern, m.format, m.template, m.notes);
+      const k = key(m);
+      // Recorded either way, including for the pre-ledger names above, so the
+      // reasoning above runs once rather than on every start.
+      record.run(k);
+      if (offered.has(k)) continue;
+      if (insert.run(m.vendor, m.model, m.file_pattern, m.format, m.template, m.notes).changes) {
+        added.push(`${m.vendor} ${m.model}`);
+      }
     }
   })();
-  console.log(`[db] loaded ${STARTER_PHONE_MODELS.length} starter phone provisioning template(s)`);
+
+  if (added.length) {
+    console.log(`[db] loaded ${added.length} starter phone provisioning template(s): ${added.join(', ')}`);
+  }
 }
 
 /**
@@ -1331,7 +1383,7 @@ export function migrate() {
 
   taxSeed();
   agreementSeed();
-  phoneModelSeed();
+  offerStarterPhoneModels();
   refreshStarterPhoneModels();
 
   // What the delivery sweep asks for: pending, and due.
