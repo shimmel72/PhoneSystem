@@ -374,6 +374,30 @@ class TelnyxNumbers {
   }
 
   /**
+   * What a connection is called at the carrier.
+   *
+   * For reconciliation, where the useful fact about a number the portal does
+   * not recognise is which trunk somebody put it on. A bare connection id is
+   * not something anybody can act on; "David test trunk" is the thing they
+   * named it in the console ten minutes ago.
+   *
+   * Never throws. This runs while listing an inventory, and one connection
+   * that has since been deleted -- leaving numbers still pointing at its id --
+   * must not take the whole listing down. That state is exactly what a
+   * reconciliation exists to show.
+   */
+  async describeConnection(connectionId) {
+    if (!connectionId) return null;
+    const found = await this.#call('GET', `/connections/${connectionId}`).catch(() => null);
+    if (!found) return null;
+    return {
+      id: String(found.id ?? connectionId),
+      name: found.connection_name ?? '',
+      kind: found.record_type ?? '',
+    };
+  }
+
+  /**
    * Numbers already on the account.
    *
    * For an account that bought numbers before this portal existed, or through
@@ -422,9 +446,60 @@ class SimulatedNumbers {
    * The simulated carrier owns whatever the portal has already recorded, plus
    * one number it does not -- so a sync has something to find and the feature
    * can be exercised without a carrier account.
+   *
+   * NUMBER_SIMULATED_OWNED replaces that with an inventory of your choosing,
+   * as `+1555…@connection-id` entries separated by commas; the connection is
+   * optional and empty means attached to nothing.
+   *
+   * It exists because *which connection a number is on* is the whole of how
+   * an imported number is attributed, and with a fixed one-number inventory
+   * every interesting case was unreachable without a carrier account: a
+   * number on an account's own connection, one on a trunk somebody made by
+   * hand in the carrier's console, one attached to nothing at all. Those
+   * three land in three different places, and an unreachable path is an
+   * untested one.
    */
   async listOwned() {
-    return [{ e164: '+12125550000', provider_id: 'sim-owned-1', status: 'active', connection_id: '' }];
+    const configured = String(process.env.NUMBER_SIMULATED_OWNED || '').trim();
+    if (!configured) {
+      return [{ e164: '+12125550000', provider_id: 'sim-owned-1', status: 'active', connection_id: '' }];
+    }
+    return configured
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+      .map((entry, i) => {
+        const at = entry.indexOf('@');
+        const e164 = at >= 0 ? entry.slice(0, at) : entry;
+        return {
+          e164,
+          provider_id: `sim-owned-${i + 1}`,
+          status: 'active',
+          connection_id: at >= 0 ? entry.slice(at + 1) : '',
+        };
+      });
+  }
+
+  /**
+   * Names a simulated connection after itself, so a reconciliation listing has
+   * something to show. NUMBER_SIMULATED_CONNECTIONS gives real names, as
+   * `id=Name` pairs separated by commas; an id not listed is one the carrier
+   * has no record of, which is its own state worth being able to reach.
+   */
+  async describeConnection(connectionId) {
+    if (!connectionId) return null;
+    const named = String(process.env.NUMBER_SIMULATED_CONNECTIONS || '')
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map((p) => p.split('='));
+    const hit = named.find(([id]) => id === String(connectionId));
+    if (named.length && !hit) return null;
+    return {
+      id: String(connectionId),
+      name: hit ? hit[1] : `Simulated ${connectionId}`,
+      kind: 'credential_connection',
+    };
   }
 
   async search({ areaCode = '212', contains, limit = 20 }) {

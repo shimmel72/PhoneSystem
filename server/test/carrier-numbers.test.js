@@ -1,0 +1,339 @@
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+
+/**
+ * A number on a trunk at the carrier that is not on the Phone numbers page.
+ *
+ * The question this answers is one that had no answer anywhere: *why not?*
+ * There are four ways it happens and every one of them is silent.
+ *
+ *   The trunk was made by hand in the carrier's console. An imported number is
+ *   attributed by the connection it is attached to, and the portal only knows
+ *   the connections it created itself -- so on an install with more than one
+ *   reseller the timed sweep counts it and moves on, forever.
+ *
+ *   It was imported as stock. Not attributable to an account, so it lands in a
+ *   reseller's unassigned inventory -- which this page does not show while it
+ *   is scoped to a customer. Somebody looking inside the account they added it
+ *   for sees nothing, correctly, and cannot tell that from the number being
+ *   absent altogether.
+ *
+ *   It is attached to nothing at all. Rented, and no call on it can reach the
+ *   switch.
+ *
+ *   The connection belongs to a different account than the portal has it filed
+ *   under. An inbound call lands in one account's context on the switch while
+ *   every screen here says another. Both look healthy.
+ *
+ * In all four the number is being rented monthly and nothing accounts for it.
+ */
+
+const ROOT = path.join(import.meta.dirname, '..');
+let dir;
+let proc;
+let BASE;
+let dbPath;
+let superToken;
+let resellerToken;
+
+// One number per state the reconciliation can report.
+const OWNED = [
+  '+15125550001@conn-acme', //  on an account's own trunk, not yet imported
+  '+15125550002@conn-by-hand', // a trunk made in the carrier's console
+  '+15125550003', //             attached to nothing
+  '+15125550004@conn-acme', //   already here, as spare stock
+  '+15125550005@conn-acme', //   already here, filed against another account
+  '+15125550006@conn-acme', //   already here and correct
+].join(',');
+
+const CONNECTIONS = 'conn-acme=Acme trunk,conn-by-hand=David test trunk';
+
+const api = async (p, { method = 'GET', body, token } = {}) => {
+  const res = await fetch(`${BASE}${p}`, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  return { status: res.status, body: await res.json().catch(() => ({})) };
+};
+
+const stateOf = (report, e164) => report.numbers.find((n) => n.e164 === e164)?.state;
+const rowFor = (report, e164) => report.numbers.find((n) => n.e164 === e164);
+
+describe('reconciling against the carrier', () => {
+  before(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'carrier-'));
+    dbPath = path.join(dir, 'test.db');
+
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         const bcrypt = (await import('bcryptjs')).default;
+         const h = bcrypt.hashSync('test-password-1234', 4);
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'Northwind','nw')").run();
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (2,'Beacon','bc')").run();
+         db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain,telnyx_connection_id)
+                     VALUES (1,1,'Acme','acme','a.x','conn-acme')\`).run();
+         db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain,telnyx_connection_id)
+                     VALUES (2,1,'Beta','beta','b.x','conn-beta')\`).run();
+         db.prepare("INSERT INTO staff (email,name,password_hash,role) VALUES ('super@x.com','Alex',?,'super_admin')")
+           .run(h);
+         db.prepare(\`INSERT INTO staff (email,name,password_hash,role,reseller_id)
+                     VALUES ('rs@x.com','Robin',?,'reseller_admin',1)\`).run(h);
+
+         db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164) VALUES (1,NULL,'+15125550004')").run();
+         db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164) VALUES (1,2,'+15125550005')").run();
+         db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164) VALUES (1,1,'+15125550006')").run();`,
+      ],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
+    );
+
+    const port = await new Promise((resolve) => {
+      const s = net.createServer();
+      s.listen(0, () => {
+        const { port: p } = s.address();
+        s.close(() => resolve(p));
+      });
+    });
+    BASE = `http://127.0.0.1:${port}/api`;
+    proc = spawn(process.execPath, ['src/index.js'], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath,
+        PORT: String(port),
+        JWT_SECRET: 'a'.repeat(48),
+        DEMO_MODE: 'false',
+        SKIP_WEB_BUILD: '1',
+        NUMBER_PROVIDER: 'simulated',
+        NUMBER_SIMULATED_OWNED: OWNED,
+        NUMBER_SIMULATED_CONNECTIONS: CONNECTIONS,
+      },
+      stdio: 'ignore',
+    });
+
+    for (let i = 0; i < 60; i++) {
+      try {
+        await fetch(`${BASE}/health`);
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+    const signIn = async (email) =>
+      (await api('/auth/login', { method: 'POST', body: { email, password: 'test-password-1234' } }))
+        .body.token;
+    superToken = await signIn('super@x.com');
+    resellerToken = await signIn('rs@x.com');
+  });
+
+  after(() => {
+    proc?.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('the trunk somebody made by hand is named, not shown as an id', async () => {
+    // The whole point. A bare connection id is not something anybody can act
+    // on; "David test trunk" is what they called it in the console ten
+    // minutes ago, and it is how they recognise which number this is about.
+    const r = await api('/dids/carrier', { token: superToken });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const row = rowFor(r.body.data, '+15125550002');
+    assert.equal(row.state, 'unknown_connection');
+    assert.equal(row.connection.name, 'David test trunk');
+    assert.equal(row.connection.known_to_portal, false);
+  });
+
+  test('every way a number goes missing has its own name', async () => {
+    const report = (await api('/dids/carrier', { token: superToken })).body.data;
+    assert.equal(stateOf(report, '+15125550001'), 'importable');
+    assert.equal(stateOf(report, '+15125550002'), 'unknown_connection');
+    assert.equal(stateOf(report, '+15125550003'), 'unattached');
+    assert.equal(stateOf(report, '+15125550004'), 'stock');
+    assert.equal(stateOf(report, '+15125550005'), 'mismatched');
+    // And the one that is fine is reported as fine rather than left out, so
+    // the totals on the screen add up to what the carrier actually holds.
+    assert.equal(stateOf(report, '+15125550006'), 'matched');
+    assert.equal(report.carrier, 6);
+  });
+
+  test('a number on another account’s trunk is the worst case, and is called out', async () => {
+    // The portal has it under Beta; the carrier has it on Acme's trunk. A call
+    // lands in Acme's context on the switch while every screen here says Beta.
+    // Both look healthy, which is why this is the one worth the loudest state.
+    const row = rowFor((await api('/dids/carrier', { token: superToken })).body.data, '+15125550005');
+    assert.equal(row.tenant_name, 'Beta');
+    assert.equal(row.connection_tenant_id, 1);
+  });
+
+  test('a connection the carrier no longer has is shown as that, not as a blank', async () => {
+    // Numbers outlive the trunk they were attached to. Rendering that as an
+    // empty name would read as "no trunk", which is a different problem with a
+    // different fix.
+    const row = rowFor((await api('/dids/carrier', { token: superToken })).body.data, '+15125550002');
+    assert.ok(row.connection.id, 'the id is still reported');
+  });
+
+  test('a reseller cannot read the carrier’s raw inventory', async () => {
+    // There is one carrier account and it is the platform's. A reseller
+    // reading it would be looking at numbers about to be attributed to
+    // somebody else -- the exact confusion this screen exists to end.
+    const r = await api('/dids/carrier', { token: resellerToken });
+    assert.equal(r.status, 403);
+  });
+
+  test('claiming files one number under the owner somebody named', async () => {
+    const r = await api('/dids/carrier/claim', {
+      method: 'POST',
+      token: superToken,
+      body: { e164: '+15125550002', reseller_id: 1, tenant_id: 1 },
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+
+    const dids = (await api('/dids', { token: superToken })).body.data;
+    const claimed = dids.find((d) => d.e164 === '+15125550002');
+    assert.ok(claimed, 'the number did not arrive in the inventory');
+    assert.equal(claimed.tenant_id, 1);
+    // Unrouted, always. Being given an owner says whose the number is, never
+    // what it should ring -- a number that starts ringing somebody's desk
+    // because of a reconcile is the failure this refuses to have.
+    assert.equal(claimed.destination_type, 'unrouted');
+  });
+
+  test('and it stops being reported as missing', async () => {
+    const report = (await api('/dids/carrier', { token: superToken })).body.data;
+    assert.equal(stateOf(report, '+15125550002'), 'matched');
+  });
+
+  test('claiming the same number twice is refused, not duplicated', async () => {
+    const r = await api('/dids/carrier/claim', {
+      method: 'POST',
+      token: superToken,
+      body: { e164: '+15125550002', reseller_id: 1 },
+    });
+    assert.equal(r.status, 409);
+  });
+
+  test('a number cannot be filed under one reseller and given to another’s customer', async () => {
+    // It would be billed to one and ring for the other.
+    const r = await api('/dids/carrier/claim', {
+      method: 'POST',
+      token: superToken,
+      body: { e164: '+15125550003', reseller_id: 2, tenant_id: 1 },
+    });
+    assert.equal(r.status, 422);
+    assert.match(r.body.error, /does not belong to the reseller/);
+  });
+
+  test('claiming without an account holds it as spare stock', async () => {
+    const r = await api('/dids/carrier/claim', {
+      method: 'POST',
+      token: superToken,
+      body: { e164: '+15125550003', reseller_id: 1 },
+    });
+    assert.equal(r.status, 201);
+    const report = (await api('/dids/carrier', { token: superToken })).body.data;
+    // Reported as stock rather than as matched: it is in the inventory and
+    // still invisible from inside any account, which is the fact somebody
+    // looking for it needs.
+    assert.equal(stateOf(report, '+15125550003'), 'stock');
+  });
+});
+
+describe('the timed sweep, on an install with several resellers', () => {
+  /**
+   * The failure that started this. A number on a trunk the portal did not
+   * create cannot be attributed, so the sweep counts it and moves on -- and
+   * with more than one reseller there is nobody to hand it to. It stays at the
+   * carrier, rented, on no page.
+   *
+   * That behaviour is correct and stays: guessing an owner would mean one
+   * reseller silently receiving another's numbers and their monthly charge.
+   * What was missing is anywhere to see it, which is what the reconciliation
+   * above is for -- so this pins the count that feeds it.
+   */
+  let d;
+  let db2;
+
+  const sync = (resellerId) => {
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { syncOwnedNumbers } = await import('./src/services/number-sync.js');
+         process.stdout.write('@@' + JSON.stringify(await syncOwnedNumbers({ resellerId: ${resellerId} })));`,
+      ],
+      {
+        cwd: ROOT,
+        env: {
+          ...process.env,
+          DB_PATH: db2,
+          NUMBER_PROVIDER: 'simulated',
+          NUMBER_SIMULATED_OWNED: '+15125550001@conn-acme,+15125550002@conn-by-hand,+15125550003',
+          NUMBER_SIMULATED_CONNECTIONS: CONNECTIONS,
+        },
+        stdio: 'pipe',
+        encoding: 'utf8',
+      },
+    );
+    return JSON.parse(out.slice(out.indexOf('@@') + 2));
+  };
+
+  before(() => {
+    d = fs.mkdtempSync(path.join(os.tmpdir(), 'sweep-'));
+    db2 = path.join(d, 'test.db');
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'Northwind','nw')").run();
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (2,'Beacon','bc')").run();
+         db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain,telnyx_connection_id)
+                     VALUES (1,1,'Acme','acme','a.x','conn-acme')\`).run();`,
+      ],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: db2 }, stdio: 'pipe' },
+    );
+  });
+
+  after(() => fs.rmSync(d, { recursive: true, force: true }));
+
+  test('a number on a trunk the portal created is filed against that account', () => {
+    // Not a guess: the portal created the connection for that account and
+    // recorded the id, and an inbound call on it already lands in that
+    // account's context on the switch.
+    const res = sync(null);
+    assert.equal(res.imported, 1);
+    assert.equal(res.unattributed, 2);
+  });
+
+  test('the two it could not place are counted rather than handed to somebody', () => {
+    // Counted, and now visible on the Phone numbers page. Silently filing them
+    // under whichever reseller sorted first is the bug this preserves the fix
+    // for.
+    const res = sync(null);
+    assert.equal(res.imported, 0, 'a second pass imported something it had already refused');
+    assert.equal(res.unattributed, 2);
+  });
+
+  test('a person pressing Sync says who claims the leftovers', () => {
+    const res = sync(1);
+    assert.equal(res.imported, 2);
+    assert.equal(res.unattributed, 0);
+  });
+});

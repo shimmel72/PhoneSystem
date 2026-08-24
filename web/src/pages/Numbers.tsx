@@ -49,7 +49,7 @@ const DEST_LABELS: Record<string, string> = {
 };
 
 export function Numbers() {
-  const { isCustomer, canEdit } = useAuth();
+  const { isCustomer, canEdit, isSuper } = useAuth();
   const { current, switchable, entered } = useTenant();
   const params = useTenantParam();
   const [routing, setRouting] = useState<Did | null>(null);
@@ -261,6 +261,11 @@ export function Numbers() {
           keeping is the operator's question, and the answer for one customer
           is meaningless without the rest of the stock beside it. */}
       {!isCustomer && !entered && <IdleNumbers />}
+      {/* Numbers the carrier holds that this page cannot account for. Platform
+          only, and outside an account: there is one carrier account and it is
+          the platform's, and a reconciliation of it is meaningless scoped to
+          one customer. */}
+      {isSuper && !entered && <AtTheCarrier />}
 
       <Card>
         {isLoading ? (
@@ -284,6 +289,265 @@ export function Numbers() {
         <AssignSpareModal tenant={current} onClose={() => setAssigning(false)} invalidate={key} />
       )}
     </>
+  );
+}
+
+type CarrierNumber = {
+  e164: string;
+  status: string;
+  connection: { id: string; name: string | null; known_to_portal: boolean } | null;
+  in_portal: boolean;
+  reseller_id: number | null;
+  reseller_name: string | null;
+  tenant_id: number | null;
+  tenant_name: string | null;
+  routed: boolean;
+  connection_tenant_id: number | null;
+  state: string;
+};
+
+type CarrierReport = {
+  carrier: number;
+  counts: Record<string, number>;
+  numbers: CarrierNumber[];
+};
+
+/**
+ * What each state means, in the words somebody needs to act on it.
+ *
+ * `matched` is absent on purpose: a number that is where it should be is not
+ * something to put on a screen headed "cannot be accounted for".
+ */
+const CARRIER_STATES: Record<string, { label: string; detail: string; tone: 'warning' | 'critical' }> = {
+  mismatched: {
+    label: 'On another account’s trunk',
+    tone: 'critical',
+    detail:
+      'The portal has this number under one account and the carrier has it on another account’s trunk. ' +
+      'A call on it lands in the trunk’s account on the switch, while every screen here says otherwise. ' +
+      'Move it at the carrier, or reassign it here, so the two agree.',
+  },
+  unknown_connection: {
+    label: 'On a trunk this portal did not create',
+    tone: 'warning',
+    detail:
+      'A trunk made by hand in the carrier’s console. The portal attributes an imported number by the ' +
+      'connection it is on and only knows the ones it created, so this number cannot be filed ' +
+      'automatically. Claim it below to say whose it is.',
+  },
+  unattached: {
+    label: 'On no trunk at all',
+    tone: 'warning',
+    detail:
+      'Bought at the carrier and never attached to anything. It is being rented and no call on it can ' +
+      'reach this switch. Attach it to a trunk at the carrier, then claim it here.',
+  },
+  importable: {
+    label: 'Not imported yet',
+    tone: 'warning',
+    detail:
+      'On a trunk this portal created, so the account is known — the reconcile just has not run since it ' +
+      'appeared. It arrives within a few minutes, or claim it now.',
+  },
+  stock: {
+    label: 'Held as spare stock',
+    tone: 'warning',
+    detail:
+      'In the inventory under a reseller and given to no account. That is a real state — stock for next ' +
+      'month — but it is why the number does not appear on this page while it is scoped to a customer. ' +
+      'Use “Assign a spare” inside the account to hand it over.',
+  },
+};
+
+/**
+ * Numbers the carrier holds that this page cannot otherwise account for.
+ *
+ * This exists because of a question with no answer anywhere else: *the number
+ * is on a trunk in Telnyx and it is not on this page — why not?* Every way that
+ * happens is silent, and there are four of them; each is named above in the
+ * words needed to act on it.
+ *
+ * The trunk’s own name is what makes it usable. A bare connection id is not
+ * something anybody can act on, and “David test trunk” is what they called it
+ * in the console ten minutes ago.
+ *
+ * Absent entirely when everything reconciles, and collapsed when it does not.
+ * A panel that is always on screen stops being read.
+ */
+function AtTheCarrier() {
+  const [open, setOpen] = useState(false);
+  const [claiming, setClaiming] = useState<CarrierNumber | null>(null);
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['dids', 'carrier'],
+    queryFn: () => api<CarrierReport>('/dids/carrier'),
+    // One walk of the carrier's whole inventory, plus a lookup per trunk. Not
+    // something to repeat every time the tab regains focus.
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  // Silent when there is no carrier to ask. On a simulated install this would
+  // otherwise be a permanent red box about an integration nobody configured.
+  if (isLoading || error || !data) return null;
+
+  const unaccounted = data.numbers.filter((n) => CARRIER_STATES[n.state]);
+  if (!unaccounted.length) return null;
+
+  const worst = unaccounted.some((n) => n.state === 'mismatched');
+  const byState = Object.keys(CARRIER_STATES)
+    .map((state) => ({ state, rows: unaccounted.filter((n) => n.state === state) }))
+    .filter((g) => g.rows.length);
+
+  return (
+    <Card
+      className={cx(
+        'mb-4 px-5 py-4',
+        worst
+          ? 'border-red-200 bg-red-50/60 dark:border-red-900 dark:bg-red-950/30'
+          : 'border-amber-200 bg-amber-50/60 dark:border-amber-900 dark:bg-amber-950/30',
+      )}
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="flex w-full items-center justify-between gap-4 text-left"
+      >
+        <div>
+          <p className={cx('text-sm font-medium', worst ? 'text-red-900 dark:text-red-200' : 'text-amber-900 dark:text-amber-200')}>
+            {unaccounted.length} number{unaccounted.length === 1 ? '' : 's'} at the carrier
+            {unaccounted.length === 1 ? ' is' : ' are'} not on this page
+          </p>
+          <p className={cx('mt-0.5 text-xs', worst ? 'text-red-800 dark:text-red-300' : 'text-amber-800 dark:text-amber-300')}>
+            {byState.map((g) => `${g.rows.length} ${CARRIER_STATES[g.state].label.toLowerCase()}`).join(', ')}
+            {' — of '}
+            {data.carrier} the carrier holds
+          </p>
+        </div>
+        <span className={cx('shrink-0 text-xs font-medium', worst ? 'text-red-800 dark:text-red-300' : 'text-amber-800 dark:text-amber-300')}>
+          {open ? 'Hide' : 'Show'}
+        </span>
+      </button>
+
+      {open && (
+        <div className="mt-4 space-y-4">
+          {byState.map((g) => {
+            const meta = CARRIER_STATES[g.state];
+            const tone = meta.tone === 'critical'
+              ? 'text-red-900 dark:text-red-200'
+              : 'text-amber-900 dark:text-amber-200';
+            const sub = meta.tone === 'critical'
+              ? 'text-red-800 dark:text-red-300'
+              : 'text-amber-800 dark:text-amber-300';
+            return (
+              <div key={g.state}>
+                <p className={cx('text-xs font-medium uppercase tracking-wide', tone)}>
+                  {meta.label} — {g.rows.length}
+                </p>
+                <p className={cx('mt-0.5 text-xs leading-relaxed', sub)}>{meta.detail}</p>
+                <ul className="mt-2 space-y-1.5">
+                  {g.rows.map((n) => (
+                    <li key={n.e164} className={cx('flex flex-wrap items-baseline gap-x-2 text-sm', tone)}>
+                      <span className="tnum font-medium">{phone(n.e164)}</span>
+                      <span className={cx('text-xs', sub)}>
+                        {/* The trunk it is on, by the name somebody gave it.
+                            An id is not something anybody can act on. */}
+                        {n.connection
+                          ? n.connection.name
+                            ? `on ${n.connection.name}`
+                            : `on a trunk the carrier no longer has (${n.connection.id})`
+                          : 'on no trunk'}
+                        {n.in_portal && n.reseller_name ? ` · here under ${n.tenant_name ?? n.reseller_name}` : ''}
+                      </span>
+                      {!n.in_portal && (
+                        <Button size="sm" variant="ghost" onClick={() => setClaiming(n)}>
+                          Claim
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {claiming && <ClaimNumberModal number={claiming} onClose={() => setClaiming(null)} />}
+    </Card>
+  );
+}
+
+/**
+ * Files one carrier number under an owner a person names.
+ *
+ * One number, one explicit owner, deliberately. The reconcile leaves these
+ * alone precisely because it cannot tell whose they are, and an "import
+ * everything" button would be the same guess with a nicer surface — on a
+ * platform with several resellers that is one of them silently receiving
+ * another's numbers and their monthly charge.
+ */
+function ClaimNumberModal({ number, onClose }: { number: CarrierNumber; onClose: () => void }) {
+  const { data: resellers = [] } = useQuery({
+    queryKey: ['resellers'],
+    queryFn: () => api<{ id: number; name: string }[]>('/resellers'),
+  });
+  const { data: tenants = [] } = useQuery({
+    queryKey: ['tenants'],
+    queryFn: () => api<{ id: number; name: string; reseller_id: number }[]>('/tenants'),
+  });
+  const [resellerId, setResellerId] = useState('');
+  const [tenantId, setTenantId] = useState('');
+
+  const claim = useAction({
+    request: () =>
+      post('/dids/carrier/claim', {
+        e164: number.e164,
+        reseller_id: Number(resellerId),
+        tenant_id: tenantId ? Number(tenantId) : undefined,
+      }),
+    invalidate: [['dids'], ['dids', 'carrier']],
+    success: `${number.e164} is now in the inventory`,
+    onDone: onClose,
+  });
+
+  const mine = tenants.filter((t) => String(t.reseller_id) === resellerId);
+
+  return (
+    <Modal
+      open
+      title={`Claim ${phone(number.e164)}`}
+      description="Brings the number into the inventory. It arrives unrouted — whose it is and what it rings are two separate decisions."
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={!resellerId || claim.isPending} onClick={() => claim.mutate(undefined)}>
+            {claim.isPending ? 'Claiming…' : 'Claim'}
+          </Button>
+        </>
+      }
+    >
+      <ErrorNote error={claim.error} />
+      <Field label="Reseller" hint="Who is billed for this number">
+        <Select value={resellerId} onChange={(e) => { setResellerId(e.target.value); setTenantId(''); }}>
+          <option value="">Choose…</option>
+          {resellers.map((r) => (
+            <option key={r.id} value={r.id}>{r.name}</option>
+          ))}
+        </Select>
+      </Field>
+      <Field
+        label="Account"
+        hint="Leave blank to hold it as spare stock. Giving it to an account says whose it is, not what it rings."
+      >
+        <Select value={tenantId} onChange={(e) => setTenantId(e.target.value)} disabled={!resellerId}>
+          <option value="">Spare stock</option>
+          {mine.map((t) => (
+            <option key={t.id} value={t.id}>{t.name}</option>
+          ))}
+        </Select>
+      </Field>
+    </Modal>
   );
 }
 

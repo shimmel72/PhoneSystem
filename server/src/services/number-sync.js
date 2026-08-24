@@ -185,7 +185,7 @@ export async function sweepOwnedNumbers() {
       // shows up before somebody reads a bill.
       console.warn(
         `[numbers] ${res.unattributed} number(s) at the carrier are on no known connection -- ` +
-          'use Sync on the Phone numbers page to file them under a reseller',
+          'see "At the carrier" on the Phone numbers page, which names the trunk each one is on',
       );
     }
     return { resellers: resellers.length, imported: res.imported, unattributed: res.unattributed };
@@ -193,6 +193,139 @@ export async function sweepOwnedNumbers() {
     console.error(`[numbers] could not reconcile with the carrier: ${err.message}`);
     return { resellers: resellers.length, imported: 0, unattributed: 0, error: err.message };
   }
+}
+
+/**
+ * Every number the carrier says we own, beside what the portal thinks.
+ *
+ * This exists because of a question with no answer anywhere: *a number is on
+ * a trunk at the carrier and it is not on the Phone numbers page -- why not?*
+ * Every way that happens is silent, and there are several:
+ *
+ *   The trunk was made by hand in the carrier's console. The portal attributes
+ *   an imported number by the connection it is attached to, and it only knows
+ *   the connections it created itself. A number on any other connection cannot
+ *   be attributed at all -- so on an install with more than one reseller the
+ *   timed sweep counts it and moves on, and it never appears anywhere.
+ *
+ *   It was imported as *stock*. Not attributable to an account, so it lands in
+ *   a reseller's unassigned inventory -- which the Phone numbers page does not
+ *   show while it is scoped to a customer. Somebody looking inside the account
+ *   they just added the number for sees nothing, correctly, and has no way to
+ *   tell that from the number being absent entirely.
+ *
+ *   The connection it is on belongs to a *different* account than the portal
+ *   has the number filed under. An inbound call lands in one account's context
+ *   on the switch while the portal shows it against another.
+ *
+ * In all three the number is being rented monthly and nothing on any screen
+ * accounts for it. So: ask the carrier, join it against what we hold, and name
+ * the state. Read-only -- deciding whose a number is stays a person's job, and
+ * `claimCarrierNumber` below is how they say so.
+ *
+ * The connection is described rather than printed as an id, because the useful
+ * fact about an unrecognised number is which trunk somebody put it on, and
+ * "David test trunk" is what they called it in the console ten minutes ago.
+ * Looked up once per distinct connection, not once per number.
+ */
+export async function carrierInventory() {
+  const owned = await numberProvider().listOwned();
+  const byConnection = connectionOwners();
+  const held = new Map(
+    db
+      .prepare(
+        `SELECT d.e164, d.reseller_id, d.tenant_id, d.destination_type,
+                t.name AS tenant_name, r.name AS reseller_name
+           FROM dids d
+           LEFT JOIN tenants t   ON t.id = d.tenant_id
+           LEFT JOIN resellers r ON r.id = d.reseller_id`,
+      )
+      .all()
+      .map((d) => [d.e164, d]),
+  );
+
+  // One lookup per distinct connection. A hundred numbers on one trunk is one
+  // call, not a hundred.
+  const described = new Map();
+  for (const id of new Set(owned.map((n) => String(n.connection_id || '')).filter(Boolean))) {
+    described.set(id, await numberProvider().describeConnection(id).catch(() => null));
+  }
+
+  const rows = owned.map((n) => {
+    const cid = String(n.connection_id || '');
+    const owner = cid ? byConnection.get(cid) : undefined;
+    const mine = held.get(n.e164);
+    const connection = cid
+      ? {
+          id: cid,
+          // Null when the carrier has no record of it: numbers can outlive the
+          // connection they were attached to, and that is worth seeing rather
+          // than rendering as a blank name.
+          name: described.get(cid)?.name ?? null,
+          known_to_portal: !!owner,
+        }
+      : null;
+
+    return {
+      e164: n.e164,
+      status: n.status ?? '',
+      connection,
+      in_portal: !!mine,
+      reseller_id: mine?.reseller_id ?? null,
+      reseller_name: mine?.reseller_name ?? null,
+      tenant_id: mine?.tenant_id ?? null,
+      tenant_name: mine?.tenant_name ?? null,
+      routed: !!mine && mine.destination_type !== 'unrouted',
+      // Who the connection says it belongs to, which is what the switch will
+      // actually do with a call on it.
+      connection_tenant_id: owner?.tenantId ?? null,
+      state: numberState({ mine, owner, cid }),
+    };
+  });
+
+  const counts = rows.reduce((acc, r) => ({ ...acc, [r.state]: (acc[r.state] ?? 0) + 1 }), {});
+  return { carrier: rows.length, counts, numbers: rows };
+}
+
+/**
+ * What is true about one number, in one word.
+ *
+ * Ordered from worst to most ordinary, because a number can be several of
+ * these at once and the one worth showing is the one somebody has to act on.
+ */
+function numberState({ mine, owner, cid }) {
+  // In the portal under one account, on a connection belonging to another. The
+  // switch follows the connection; every screen follows the portal. Worst
+  // first, because it is the one where both look healthy.
+  if (mine && owner?.tenantId && mine.tenant_id && owner.tenantId !== mine.tenant_id) {
+    return 'mismatched';
+  }
+  // Not in the portal at all. Rented, ringing nothing here, on no page.
+  if (!mine) return cid ? (owner ? 'importable' : 'unknown_connection') : 'unattached';
+  // Held by a reseller, given to nobody. Legitimate -- stock for next month --
+  // but invisible from inside an account, which is where people look.
+  if (!mine.tenant_id) return 'stock';
+  return 'matched';
+}
+
+/**
+ * Takes one carrier number into the inventory, under an owner a person named.
+ *
+ * Deliberately one number and one explicit owner. The whole reason the sweep
+ * leaves these alone is that it cannot tell whose they are, and a bulk "import
+ * everything" would be the same guess wearing a button.
+ *
+ * Unrouted, like every other import: being given an owner says whose the
+ * number is, never what it should ring.
+ */
+export function claimCarrierNumber({ e164, resellerId, tenantId = null }) {
+  const existing = db.prepare('SELECT id FROM dids WHERE e164 = ?').get(e164);
+  if (existing) return { claimed: false, reason: 'already in the inventory' };
+  db.prepare(
+    `INSERT INTO dids (reseller_id, tenant_id, e164, label, status, destination_type)
+     VALUES (?, ?, ?, '', 'active', 'unrouted')`,
+  ).run(resellerId, tenantId, e164);
+  return { claimed: true };
 }
 
 /**
