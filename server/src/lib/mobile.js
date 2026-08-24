@@ -5,6 +5,7 @@ import { encrypt, decrypt } from './secrets.js';
 import { sipSecret, randomText } from './slug.js';
 import {
   sipPort, registrarHost, isEncrypted, sdesTransport, srtpRequired, switchHasTls,
+  isWebSocket, websocketUri, iceServers,
 } from './sip.js';
 import { impliedExtensionFor } from './device-lines.js';
 import { membership } from './endpoint-users.js';
@@ -295,11 +296,23 @@ export function appConfig(user, device) {
       //   preferred  offer it; the switch takes it if you do
       //   off        the switch will not offer it on this transport, because
       //              the key would travel in clear beside the audio
-      srtp: sdesTransport(device.transport)
-        ? srtpRequired()
-          ? 'required'
-          : 'preferred'
-        : 'off',
+      // WebRTC first, because it is not a preference the client may override:
+      // the endpoint is generated with webrtc=yes, and a browser or React
+      // Native stack refuses a call without DTLS-SRTP either way.
+      srtp: isWebSocket(device.transport)
+        ? 'required'
+        : sdesTransport(device.transport)
+          ? srtpRequired()
+            ? 'required'
+            : 'preferred'
+          : 'off',
+      // Only for a WebSocket client, and both are useless to any other kind.
+      // A WebRTC softphone opens this URI rather than sending SIP to a port,
+      // and without a relay a share of its calls answer and carry no audio --
+      // which reads as a codec fault and is neither.
+      ...(isWebSocket(device.transport)
+        ? { ws_uri: websocketUri(), ice_servers: iceServers() }
+        : {}),
       // What people dial to reach this person. Not a credential, and every
       // client has a field that invites you to put one of them in the other.
       extension: ext?.number ?? '',
@@ -335,10 +348,18 @@ export function appConfig(user, device) {
       // The other half of the same worry, and the more likely one now that TLS
       // is the default: an app handed a transport the switch does not listen
       // on cannot register at all, and reports nothing anybody can act on.
-      isEncrypted(device.transport) && switchHasTls() === false
+      isEncrypted(device.transport) && !isWebSocket(device.transport) && switchHasTls() === false
         ? 'This app is registering over TLS and the switch does not appear to have a TLS transport ' +
           'configured, so the registration will fail with nothing in its log to say why. See ' +
           'deploy/asterisk/pjsip-transports.conf.'
+        : null,
+      // A WebRTC client that gets no relay is the loudest silent failure here:
+      // it registers, calls connect, and a share of them carry no audio one
+      // way. Said where somebody will read it rather than left to be blamed
+      // on a codec.
+      isWebSocket(device.transport) && !process.env.TURN_URL
+        ? 'No TURN relay is configured (TURN_URL). Mobile networks sit behind carrier-grade NAT, so ' +
+          'without one a share of calls will connect and carry no audio in one or both directions.'
         : null,
       pushConfigured()
         ? null

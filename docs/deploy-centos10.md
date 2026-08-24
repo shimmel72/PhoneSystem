@@ -524,6 +524,21 @@ sudo firewall-cmd --permanent --add-port=10000-20000/udp
 sudo firewall-cmd --reload
 ```
 
+**And two more if you issue the mobile app.** 8089 is where the app speaks SIP,
+over a WebSocket rather than over 5061, and 3478 is TURN. Neither is in the
+list above because a deployment of desk phones needs neither.
+
+```bash
+sudo firewall-cmd --permanent --add-port=8089/tcp                  # SIP over WSS
+sudo firewall-cmd --permanent --add-port=3478/udp --add-port=3478/tcp   # TURN
+sudo firewall-cmd --reload
+```
+
+Leaving 8089 closed is a connection refused in the app and complete silence in
+the pjsip log, because no SIP packet was ever formed — it looks like a broken
+account and is a shut port. Section 5 of `asterisk-integration.md` has the rest
+of what the app needs.
+
 ### Spool permissions
 
 The portal reads what the switch writes: voicemail, recordings, received

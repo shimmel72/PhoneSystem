@@ -397,7 +397,72 @@ catalogue.
 
 ---
 
-## 5. Checklist for going live
+## 5. Softphones over WebRTC
+
+A desk phone and the mobile app reach this switch by different roads, and the
+app's is the one that has to be built deliberately.
+
+A SIP client in a browser or a React Native app has exactly one transport
+available to it: SIP inside a secure WebSocket. It cannot open a TLS socket to
+5061, so the transport handsets use is not merely inconvenient for it — it is
+unreachable. And a WebSocket begins life as an HTTP request, which is why this
+takes two files rather than one.
+
+**On the switch**
+
+1. `deploy/asterisk/http.conf` → `/etc/asterisk/http.conf`. This is the
+   listener: TLS on 8089, using the same certificate the TLS transport uses.
+   Asterisk must be able to read both files, and a self-signed certificate does
+   not work — the app is an ordinary TLS client and will refuse it.
+2. `[transport-wss]` in `pjsip-transports.conf` (already there). It has no bind
+   address of its own; the socket is http.conf's.
+
+Check both are live before blaming anything else:
+
+```
+asterisk -rx 'http show status'          ; expect a TLS listener on 8089
+asterisk -rx 'pjsip show transports'     ; expect transport-wss
+```
+
+**On the portal**
+
+Give the person a device of kind `mobile` on `transport-wss`. The endpoint
+generator emits `webrtc=yes` for that transport, which is Asterisk's shorthand
+for the whole set WebRTC requires — AVPF, DTLS-SRTP rather than SDES, ICE, and
+rtcp-mux. Setting those individually is a well-known way to get it subtly
+wrong: miss `rtcp_mux` and calls set up carrying no audio, miss `ice_support`
+and they fail only for clients behind NAT, which is every mobile.
+
+The app then signs in at `POST /api/auth/app/login` and fetches
+`GET /api/app/sip-credentials`, which returns the SIP username, the decrypted
+password, `wss://<registrar>:8089/ws` and the ICE servers. That endpoint is the
+app's equivalent of the provisioning file a desk phone fetches by MAC address.
+
+**TURN is not optional**
+
+`STUN_URL`, and then `TURN_URL` / `TURN_USERNAME` / `TURN_PASSWORD`. STUN alone
+does not traverse carrier-grade NAT, which is what every mobile network puts a
+handset behind, so without a relay a real share of calls connect and then carry
+no audio in one or both directions. It reads as a codec fault or a firewall
+problem and is neither.
+
+Test on cellular, not on the office wifi. Wifi hides exactly this.
+
+**Ports**
+
+| Transport | Port | Set by |
+|---|---|---|
+| Desk phones (TLS) | 5061 | `SIP_PORT_TLS` |
+| Carrier (UDP) | 5060 | `SIP_PORT_UDP` |
+| App (WSS) | 8089 | `SIP_PORT_WSS`, and http.conf's `tlsbindaddr` |
+
+The path is `/ws` and is not configurable — it is res_http_websocket's, and a
+client pointed anywhere else gets a 404 from the HTTP server rather than a SIP
+error.
+
+---
+
+## 6. Checklist for going live
 
 - [ ] `JWT_SECRET` set to a real random value, `DEMO_MODE=false`
 - [ ] AMI user restricted to localhost, with a strong secret
@@ -416,3 +481,6 @@ catalogue.
       (as root, or the flags and `DB_PATH` never reach it)
 - [ ] `npm run doctor` green on the target host — in particular that
       `better-sqlite3` loads on the Node the service actually runs under
+- [ ] If you issue the mobile app: `http.conf` installed, `http show status`
+      showing 8089, and a TURN server reachable from a cellular connection —
+      not merely from the office network, which hides the failure this catches

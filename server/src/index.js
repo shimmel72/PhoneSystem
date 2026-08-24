@@ -58,6 +58,7 @@ import { router as voicemailRoutes, audioRouter as voicemailAudioRouter } from '
 import { router as webhookRoutes } from './routes/webhooks.js';
 import { router as platformRoutes } from './routes/platform.js';
 import { router as systemRoutes } from './routes/system.js';
+import { router as appRoutes } from './routes/app.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4000);
@@ -273,6 +274,9 @@ secured.use('/recordings', recordingRoutes);
 secured.use('/voicemail', voicemailRoutes);
 secured.use('/platform', platformRoutes);
 secured.use('/system', systemRoutes);
+// The mobile softphone's own slice. Guarded inside the router by both the
+// account kind and the token audience, so a portal session cannot reach it.
+secured.use('/app', appRoutes);
 app.use('/api', secured);
 
 // Serve the built SPA when it exists, so one process can host everything.

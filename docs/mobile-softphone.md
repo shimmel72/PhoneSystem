@@ -8,6 +8,15 @@ rings.
 This document is the contract. The app is written elsewhere; everything it
 needs from this platform is below.
 
+> **There are two app APIs.** This document describes `/api/mobile/*`, which
+> is the one to build against: it issues a credential per installation, wakes a
+> suspended app for a call, and can be revoked. `GET /api/app/sip-credentials`
+> is an earlier, narrower door — it signs in through `/auth/app/login`, serves
+> only phone accounts, only WebSocket transport, and requires an administrator
+> to have created the device by hand first. It still works and is not going
+> away without notice. Both read the same registrar, ICE and transport
+> settings, so they cannot disagree about where to register or relay.
+
 ---
 
 ## The shape of it
@@ -296,7 +305,10 @@ phone that rings when it is in somebody's pocket.
 | `PUSH_PROVIDER` | — | `simulated` logs instead of sending, for a test rig |
 | `MOBILE_WAKE_SECONDS` | `3` | How long the dialplan waits. `0` disables the whole mechanism |
 | `MOBILE_MAX_INSTALLS` | `5` | Installs per person before the oldest is retired |
-| `MOBILE_TRANSPORT` | `transport-tls` | The transport apps are issued. Not `SIP_DEFAULT_TRANSPORT` — see below |
+| `MOBILE_TRANSPORT` | `transport-tls` | The transport apps are issued. Not `SIP_DEFAULT_TRANSPORT` — see below. `transport-wss` for a WebRTC client |
+| `SIP_PORT_WSS` | `8089` | Where the WebSocket listener is, on Asterisk's HTTP server |
+| `STUN_URL` | `stun:<registrar>:3478` | Reflection, for a WebRTC client |
+| `TURN_URL`, `TURN_USERNAME`, `TURN_PASSWORD` | — | The relay. Not optional off wifi |
 | `MOBILE_CODECS` | `opus,ulaw,alaw` | What an app is offered |
 | `MOBILE_REGISTER_SECONDS` | `600` | Registration interval given to the app |
 
@@ -307,6 +319,43 @@ key — Google turned those off.
 is only generated when push is configured; without it, every call to a line
 with an app on it would spend the timeout achieving nothing. Run
 `node scripts/sync-asterisk.mjs` after turning push on.
+
+### WebRTC, if that is what the app speaks
+
+A browser softphone — and a React Native app built on a JS SIP stack — cannot
+speak SIP over TLS at all. Its only transport is SIP inside a secure WebSocket.
+Set `MOBILE_TRANSPORT=transport-wss` and the whole payload follows:
+
+```json
+"sip": {
+  "transport": "wss",
+  "port": 8089,
+  "srtp": "required",
+  "ws_uri": "wss://pbx.example.com:8089/ws",
+  "ice_servers": [
+    { "urls": "stun:pbx.example.com:3478" },
+    { "urls": "turn:turn.example.com:3478", "username": "…", "credential": "…" }
+  ]
+}
+```
+
+Three things that are only true here:
+
+- **`ws_uri` is what you open**, not a host and port. `/ws` is
+  `res_http_websocket`'s fixed path; anywhere else gets a 404 from the HTTP
+  server rather than a SIP error.
+- **The listener is Asterisk's HTTP server, not pjsip.** Install
+  `deploy/asterisk/http.conf` as well as the transports file, and open 8089.
+  Without it the app gets connection refused and **nothing at all appears in
+  the pjsip log**, because no SIP packet was ever formed.
+- **`srtp` is `required` and not negotiable.** The endpoint is generated with
+  `webrtc=yes`, which is DTLS-SRTP; a WebRTC stack refuses a call without it.
+
+**TURN is not optional once anyone uses the app off wifi.** Mobile networks sit
+behind carrier-grade NAT, so with STUN alone a real share of calls set up, ring,
+answer — and carry no audio in one or both directions. That reads as a codec
+fault and is neither. `TURN_URL` / `TURN_USERNAME` / `TURN_PASSWORD`; the
+config payload warns when it is unset.
 
 ### Apps get TLS, and that has a prerequisite
 

@@ -18,7 +18,7 @@ import { externalDigits, destinationLabel } from '../lib/destinations.js';
 // One decision, shared with the provisioning templates: what the switch
 // offers a handset and what the handset is provisioned to answer with have to
 // match, and when they drift the call connects unencrypted in silence.
-import { sdesTransport, srtpRequired } from '../lib/sip.js';
+import { sdesTransport, srtpRequired, isWebSocket } from '../lib/sip.js';
 import { pushStatus, wakeInstalls } from './push-provider.js';
 import { AI_ENDPOINT, aiProvider, intentSlug } from './ai-receptionist.js';
 
@@ -1521,6 +1521,11 @@ export function renderPjsipConf(tenantId) {
       'rtp_symmetric=yes',
       // Encrypt the conversation, not just the signalling.
       //
+      // Two ways, because the two kinds of client negotiate media differently
+      // and each refuses the other's: a WebSocket softphone is a WebRTC client
+      // and requires DTLS-SRTP, while a desk phone on TLS does SDES. Sending
+      // one the other's offer is a call that fails to set up.
+      //
       // TLS on 5061 protects the credential and who called whom, and leaves
       // the audio as plain RTP on the wire beside it -- so anybody on the path
       // can record the call itself, which is the part people assume is covered
@@ -1535,12 +1540,35 @@ export function renderPjsipConf(tenantId) {
       // do SRTP into a phone with no audio, and this ships to estates already
       // in service. Set SRTP_REQUIRED=true once the fleet is known good --
       // asterisk-doctor reports which side each device ended up on.
-      ...(sdesTransport(d.transport)
+      ...(isWebSocket(d.transport)
         ? [
-            'media_encryption=sdes',
-            `media_encryption_optimistic=${srtpRequired() ? 'no' : 'yes'}`,
+            // A softphone over WebSocket is a WebRTC client, and WebRTC does
+            // not negotiate media the way a desk phone does. `webrtc=yes` is
+            // Asterisk's shorthand for the whole set it requires: AVPF,
+            // DTLS-SRTP instead of SDES, ICE, and rtcp-mux.
+            //
+            // Spelling those out individually is a well-known way to get this
+            // subtly wrong -- miss rtcp_mux and calls set up and carry no
+            // audio, miss ice_support and they fail only for clients behind
+            // NAT, which is every mobile. The shorthand tracks what the
+            // running version of Asterisk actually needs.
+            //
+            // None of it is optional the way SDES is on a handset: a browser
+            // or React Native WebRTC stack refuses a call without DTLS, so
+            // SRTP_REQUIRED does not apply here.
+            'webrtc=yes',
+            // Asterisk needs a certificate to be the DTLS endpoint. Generating
+            // one per endpoint keeps this working without a second set of key
+            // files to install and renew -- the fingerprint is exchanged in
+            // the SDP, so it does not have to be one a CA has signed.
+            'dtls_auto_generate_cert=yes',
           ]
-        : []),
+        : sdesTransport(d.transport)
+          ? [
+              'media_encryption=sdes',
+              `media_encryption_optimistic=${srtpRequired() ? 'no' : 'yes'}`,
+            ]
+          : []),
       // The message-waiting lamp. Without this line the handset subscribes for
       // MWI -- the shipped Yealink template sets subscribe_mwi=1 -- and
       // Asterisk answers that it knows of no such mailbox, so the lamp never
