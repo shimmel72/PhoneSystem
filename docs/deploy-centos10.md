@@ -586,6 +586,17 @@ afterwards.
 *Voicemail spool writes*, and works out the unix side against the portal
 user's own identity rather than root's.
 
+There is a third stage past the file, and it catches people out: **app_voicemail
+reads `secret.conf` once**, while it is loading `voicemail.conf`, and holds the
+PIN in memory from then on. A file written after that moment is a PIN on disk
+that the phone still refuses. The portal asks the switch to re-read after every
+PIN change, and the sync does too — but if the AMI user has no `command`
+privilege, neither can, and the answer is `module reload app_voicemail.so`.
+
+`sudo node scripts/voicemail-pin.mjs` follows one PIN through all four stages —
+database, `voicemail.conf`, `secret.conf`, and whether the module has re-read
+it — and prints what each holds. `--fix` writes and reloads.
+
 Nothing else in the spool needs write access, which is why the read-only
 mount above stays and one directory is carved out of it.
 

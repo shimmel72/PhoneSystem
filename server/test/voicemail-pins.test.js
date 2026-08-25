@@ -256,6 +256,60 @@ describe('the portal PIN and the switch PIN', () => {
     }
   });
 
+  // ------------------------------------ telling the switch to read it back ---
+
+  test('the switch is told to re-read the file it only reads once', async () => {
+    // The step that makes all the others matter, and the one nothing shows.
+    // app_voicemail reads secret.conf in append_mailbox(), while it is
+    // loading voicemail.conf, and keeps the PIN in memory from then on --
+    // every login is compared against that copy. So a secret.conf written
+    // perfectly, owned correctly and readable by Asterisk still changes
+    // nothing until the module re-reads it: the file says one number, the
+    // switch holds another, and the caller is told the password is incorrect.
+    //
+    // A PIN changed from a handset does not need it -- app_voicemail writes
+    // the file and updates its own copy -- which is exactly why this went
+    // unnoticed for so long.
+    const { asterisk } = await import('../src/services/asterisk.js');
+    const driver = asterisk();
+    const asked = [];
+    const real = driver.reloadModule.bind(driver);
+    driver.reloadModule = async (name) => {
+      asked.push(name);
+      return real(name);
+    };
+    try {
+      const out = await vm.applyMailboxPin(box(), '283746');
+      assert.equal(out.warning, null);
+      assert.deepEqual(asked, ['app_voicemail.so'], 'the module was never asked to re-read the PIN');
+      assert.equal(vm.spoolPin(box()).pin, '283746');
+    } finally {
+      driver.reloadModule = real;
+    }
+  });
+
+  test('a switch that refuses the reload says so rather than reporting success', async () => {
+    // "No such command" is what Asterisk answers a CLI command it does not
+    // have, and this portal has reported success on top of that answer before.
+    // Here the consequence is exact: the PIN is on disk and the phone still
+    // wants the old one, which is worth a sentence rather than a green tick.
+    const { asterisk } = await import('../src/services/asterisk.js');
+    const driver = asterisk();
+    const real = driver.reloadModule.bind(driver);
+    driver.reloadModule = async () => ({ success: false, message: "No such command 'module reload'" });
+    try {
+      const out = await vm.applyMailboxPin(box(), '918273');
+      assert.match(out.warning, /No such command/);
+      assert.match(out.warning, /module reload app_voicemail\.so/);
+      // Saved and written even so: the sync reloads it, so this is a delay
+      // rather than a PIN that never lands.
+      assert.equal(portalPin(), '918273');
+      assert.equal(vm.spoolPin(box()).pin, '918273');
+    } finally {
+      driver.reloadModule = real;
+    }
+  });
+
   // ------------------------------------------------- one store, not two ---
 
   test('setting a PIN moves the line and the spool with the mailbox', () => {

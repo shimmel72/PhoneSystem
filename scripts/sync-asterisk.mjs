@@ -216,8 +216,10 @@ writeIfChanged(path.join(ETC, 'features.conf'), renderFeatures(), 'features');
 // handset has it stored beside their mailbox, and rendering without looking
 // would write the portal's older PIN back out -- reverting a change that had
 // been working since the last time this ran.
+let pinsPushed = 0;
 {
   const pins = dryRun ? { adopted: 0, pushed: 0 } : reconcilePins();
+  pinsPushed = pins.pushed;
   if (pins.adopted) log(`  read back    ${pins.adopted} voicemail PIN(s) changed from a handset`);
   if (pins.pushed) log(`  wrote        ${pins.pushed} voicemail PIN(s) set in the portal`);
   // This sync runs as root, so a spool it cannot write is a real problem and
@@ -278,7 +280,11 @@ if (changed.features || forceReload) reloads.push('module reload features');
 // the file is written, the sync reports success, and the switch keeps the
 // mailbox list it loaded at boot -- so a new extension's voicemail does not
 // exist until somebody restarts Asterisk.
-if (changed.voicemail || forceReload) reloads.push('module reload app_voicemail.so');
+// Also when a PIN was pushed into the spool with the file otherwise unchanged.
+// app_voicemail reads secret.conf once, while it loads voicemail.conf, and
+// keeps the PIN in memory from then on -- so a file written and not re-read is
+// a PIN that exists on disk and is refused on the phone.
+if (changed.voicemail || pinsPushed || forceReload) reloads.push('module reload app_voicemail.so');
 // Same trap as voicemail: there is no `parking reload`. The module is
 // res_parking.so, and reloading anything else leaves the switch running the
 // lots it loaded at boot -- so a newly created parking lot does not exist

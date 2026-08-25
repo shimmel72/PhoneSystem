@@ -12,7 +12,7 @@ import { holdsNumber, isE164, normalizeE164, presentedBy } from '../services/cal
 import { assertEndpointUser } from '../lib/endpoint-users.js';
 import { syncDeviceLines } from '../lib/device-lines.js';
 import { assertTenantServed } from '../lib/service.js';
-import { boxForExtension, ensureBoxForExtension, setMailboxPin } from '../services/voicemail.js';
+import { applyMailboxPin, boxForExtension, ensureBoxForExtension } from '../services/voicemail.js';
 import {
   ASSIGNMENT_TYPES,
   assignmentTargets,
@@ -427,7 +427,7 @@ router.patch(
     if (body.voicemail_pin !== undefined) {
       const box = boxForExtension(ext.id);
       if (box) {
-        ({ warning: pinWarning } = setMailboxPin(box, body.voicemail_pin));
+        ({ warning: pinWarning } = await applyMailboxPin(box, body.voicemail_pin));
       } else {
         // No mailbox to carry it. Kept as the seed the mailbox will be built
         // from, encrypted like every other credential -- and said out loud,

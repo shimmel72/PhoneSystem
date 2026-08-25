@@ -212,6 +212,10 @@ class MockDriver {
     return { success: true, message: 'module reload res_pjsip.so issued (simulated)' };
   }
 
+  async reloadModule(name) {
+    return { success: true, message: `module reload ${name} issued (simulated)` };
+  }
+
   async setNightMode(tenantId, mode) {
     return { success: true, simulated: true, mode, message: `night mode ${mode} (simulated)` };
   }
@@ -1355,6 +1359,23 @@ export class AmiDriver {
     // override, which is the state being asked for -- not a failure.
     const ok = /success/i.test(res.Response || '') || /does not exist/i.test(message);
     return { success: ok, mode, message: message || 'night mode set' };
+  }
+
+  /**
+   * Reload one module, and read Asterisk's prose rather than assume.
+   *
+   * Its own method because the modules that matter are not interchangeable
+   * and the names are the part people get wrong: there is no `voicemail
+   * reload` or `parking reload`, and asking for one is answered "No such
+   * command" while the portal reports success on top of it.
+   */
+  async reloadModule(name) {
+    const res = await this.client
+      .action({ Action: 'Command', Command: `module reload ${name}` })
+      .catch((err) => ({ Output: `could not be asked: ${err.message}` }));
+    const output = String(res.Output || res.Message || '').trim();
+    const failed = /No such command|Command .* not found|Unable to|could not be asked/i.test(output);
+    return { success: !failed, message: output || 'reload issued' };
   }
 
   async reload() {

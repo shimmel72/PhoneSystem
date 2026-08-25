@@ -301,6 +301,22 @@ its extension, ring group, queue or IVR.
   `voicemail.conf` as a fallback for when that file does not exist. From the
   first time anybody uses the retrieval menu, the conf file's copy is never
   consulted again.
+- **Writing `secret.conf` is not enough on its own.** app_voicemail reads it
+  exactly once, in `append_mailbox()` while it is loading `voicemail.conf`,
+  and keeps the PIN in memory from then on — every login is compared against
+  that copy. So a file written perfectly, owned correctly and readable by
+  Asterisk still changes nothing until `module reload app_voicemail.so`. The
+  portal issues that itself after a PIN change (`applyMailboxPin`), and the
+  sync issues it whenever it pushed a PIN or the conf changed. A PIN changed
+  from a *handset* needs none of this, because app_voicemail writes the file
+  and updates its own copy — which is exactly why the missing reload went
+  unnoticed.
+- The portal must be able to **write** the voicemail tree — greetings and
+  `secret.conf` both live there. On a systemd deployment that means
+  `ReadWritePaths=/var/spool/asterisk/voicemail`, and in the filesystem it
+  means group membership; `EROFS` is the first, `EACCES` the second, and the
+  portal names which. `sudo node scripts/voicemail-pin.mjs` follows one PIN
+  through all four stages and prints what each holds.
 - `reconcilePins()` settles the two sides when they differ, newest change
   winning — a PIN changed from a handset beats an older portal one, and a PIN
   changed in the portal beats an older handset one. `pin_changed_at` is its

@@ -12,7 +12,7 @@ import {
   boxFor, counts, holderOf, messageFilter, playbackDenial, playbackToken, verifyPlaybackToken,
   resolveFile, mimeFor, sweepExpired, syncBoxes,
   GREETINGS, greetingPath, greetingsFor, saveGreeting, clearGreeting, expireTempGreetings,
-  greetingToken, verifyGreetingToken, setMailboxPin,
+  greetingToken, verifyGreetingToken, applyMailboxPin,
 } from '../services/voicemail.js';
 import { AudioError, hasFfmpeg, secondsOf, toAsteriskWav } from '../services/audio.js';
 import { assertTranscriptionConfigured, transcriptionAvailable } from '../services/transcription.js';
@@ -137,14 +137,14 @@ router.put(
       }
     }
 
-    // The PIN goes through setMailboxPin and nowhere else: it is refused if it
-    // is one of the guessable ones, stored encrypted, stamped so the spool
+    // The PIN goes through applyMailboxPin and nowhere else. It is refused if
+    // it is one of the guessable ones, stored encrypted, stamped so the spool
     // reconciliation knows how recent it is, written to secret.conf where
-    // app_voicemail actually reads it, and mirrored onto the extension so the
-    // two cannot drift apart. Doing any three of those is a PIN that does not
-    // reach the phone.
+    // app_voicemail actually reads it, mirrored onto the extension so the two
+    // cannot drift apart -- and then the module is told to re-read it, which
+    // is the step that decides whether any of the others mattered.
     let pinWarning = null;
-    if (body.pin !== undefined) ({ warning: pinWarning } = setMailboxPin(box, body.pin));
+    if (body.pin !== undefined) ({ warning: pinWarning } = await applyMailboxPin(box, body.pin));
 
     const sets = [];
     const params = [];

@@ -386,6 +386,48 @@ export function setMailboxPin(box, pin) {
 }
 
 /**
+ * Sets a PIN and makes the switch read it, which are two different things.
+ *
+ * This is the step that was missing, and it is invisible from every side.
+ * app_voicemail reads secret.conf exactly once -- in `append_mailbox()`,
+ * while it is loading voicemail.conf -- and keeps the PIN in memory from then
+ * on. Every login is compared against that copy. So a secret.conf written
+ * perfectly, owned correctly and readable by Asterisk still does nothing at
+ * all until the module re-reads it: the file on disk says one number, the
+ * switch is holding another, and the caller is told the password is
+ * incorrect.
+ *
+ * A PIN changed from a handset does not need this, which is why it went
+ * unnoticed: app_voicemail writes the file *and* updates its own copy.
+ *
+ * Reloading is best-effort. It goes through the AMI driver, which a
+ * deployment may not have configured, may not have Command privilege on, and
+ * which is simulated in development -- so the answer is carried into the
+ * warning rather than thrown. The sync reloads it too, so the worst case is
+ * a delay and not a PIN that never lands.
+ */
+export async function applyMailboxPin(box, pin) {
+  const saved = setMailboxPin(box, pin);
+  if (saved.warning) return saved;
+
+  // Imported here rather than at the top: services/asterisk.js imports this
+  // module, and a static import back would be a cycle.
+  const { asterisk } = await import('./asterisk.js');
+  const reloaded = await asterisk()
+    .reloadModule('app_voicemail.so')
+    .catch((err) => ({ success: false, message: err.message }));
+
+  if (reloaded.success) return { warning: null };
+  return {
+    warning:
+      'The PIN is saved and written, and the switch has not re-read it yet, so the phone still ' +
+      `wants the old one: ${reloaded.message}. app_voicemail keeps mailbox PINs in memory from ` +
+      'when it loaded, so it has to be told. The next `sudo systemctl start phonesystem-sync` ' +
+      'does it, or: sudo asterisk -rx "module reload app_voicemail.so"',
+  };
+}
+
+/**
  * Makes the portal's PIN and the switch's agree, newest change winning.
  *
  * This used to copy one way only -- spool to portal -- on the reasoning that

@@ -16,6 +16,7 @@
     "idle-numbers": "node scripts/idle-numbers.mjs",
     "carrier-numbers": "node scripts/carrier-numbers.mjs",
     "yealink-rps": "node scripts/yealink-rps.mjs",
+    "voicemail-pin": "node scripts/voicemail-pin.mjs",
     "trace-outbound": "node scripts/trace-outbound.mjs",
     "setup": "npm install && npm run seed && npm run doctor",
     "init-db": "node scripts/init-db.mjs",
