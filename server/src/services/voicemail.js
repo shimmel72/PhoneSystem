@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import { decrypt, encrypt } from '../lib/secrets.js';
 import { randomPin } from '../lib/slug.js';
-import { PIN_DIGITS } from '../lib/pins.js';
+import { PIN_DIGITS, weakPin } from '../lib/pins.js';
+import { HttpError } from '../lib/http.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -222,6 +223,63 @@ export function writeSpoolPin(box, pin) {
   } catch {
     return false;
   }
+}
+
+/**
+ * The one way a voicemail PIN changes.
+ *
+ * There were two places a PIN lived and only one of them was real. The
+ * mailbox row is what voicemail.conf renders and what secret.conf is written
+ * from; `extensions.voicemail_pin` is a seed, read once when the mailbox is
+ * created and never again. The profile page wrote the seed and read the
+ * mailbox back, so a PIN set there was accepted, stored, displayed as
+ * something else, and never reached the phone -- which from a desk looks
+ * exactly like a PIN that will not stick.
+ *
+ * So every caller comes through here, and here does all four things that have
+ * to happen together:
+ *
+ *   refuse the PINs that get guessed. A mailbox answers from any phone in the
+ *   world and app_voicemail has no lockout, so this is the whole control.
+ *
+ *   store it encrypted, with `pin_changed_at` stamped. That column decides
+ *   which side wins when the spool and the portal disagree, and a PIN saved
+ *   without it loses to a handset change made months earlier.
+ *
+ *   write secret.conf, now. voicemail.conf only supplies a PIN when that file
+ *   does not exist, so from the first time anybody uses the retrieval menu it
+ *   is the only thing app_voicemail reads.
+ *
+ *   carry the seed on the extension along with it, so the two cannot drift
+ *   apart again and a mailbox rebuilt later starts from the number in use.
+ *
+ * Returns a warning rather than throwing when the spool cannot be written:
+ * the PIN is saved and the portal is right about it, but the phone may still
+ * want the old one, and that is worth saying on the screen where it happened.
+ */
+export function setMailboxPin(box, pin) {
+  const digits = String(pin ?? '').replace(/\D/g, '');
+  const why = weakPin(digits, { mailbox: box.mailbox });
+  if (why) throw new HttpError(422, why);
+
+  const stored = encrypt(digits);
+  db.transaction(() => {
+    db.prepare(
+      `UPDATE voicemail_boxes
+          SET pin = ?, pin_changed_at = datetime('now'), updated_at = datetime('now')
+        WHERE id = ?`,
+    ).run(stored, box.id);
+    if (box.extension_id) {
+      db.prepare('UPDATE extensions SET voicemail_pin = ? WHERE id = ?').run(stored, box.extension_id);
+    }
+  })();
+
+  if (writeSpoolPin(box, digits)) return { warning: null };
+  return {
+    warning:
+      'The new PIN was saved but could not be written to the voicemail spool, so the phone may ' +
+      'still want the old one. Check the spool is writable, then run: sudo systemctl start phonesystem-sync',
+  };
 }
 
 /**

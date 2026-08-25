@@ -1,11 +1,10 @@
 import { Router } from 'express';
-import { decrypt, encrypt } from '../lib/secrets.js';
+import { decrypt } from '../lib/secrets.js';
 import fs from 'node:fs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
-import { weakPin } from '../lib/pins.js';
 import { parseRange } from '../lib/media-token.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { settingsFor as recordingSettingsFor } from '../services/recording.js';
@@ -13,7 +12,7 @@ import {
   boxFor, counts, holderOf, messageFilter, playbackDenial, playbackToken, verifyPlaybackToken,
   resolveFile, mimeFor, sweepExpired, syncBoxes,
   GREETINGS, greetingPath, greetingsFor, saveGreeting, clearGreeting, expireTempGreetings,
-  greetingToken, verifyGreetingToken, writeSpoolPin,
+  greetingToken, verifyGreetingToken, setMailboxPin,
 } from '../services/voicemail.js';
 import { AudioError, hasFfmpeg, secondsOf, toAsteriskWav } from '../services/audio.js';
 import { assertTranscriptionConfigured, transcriptionAvailable } from '../services/transcription.js';
@@ -126,15 +125,6 @@ router.put(
     const body = parse(boxSchema, req.body);
     const before = { ...box, pin: box.pin ? '****' : '' };
 
-    // Refused here rather than scored on a meter. A mailbox answers to anybody
-    // in the world and app_voicemail has no lockout, so the PIN is the only
-    // thing in the way -- and the PINs that get guessed are not random ones,
-    // they are this short list.
-    if (body.pin !== undefined) {
-      const why = weakPin(body.pin, { mailbox: box.mailbox });
-      if (why) throw new HttpError(422, why);
-    }
-
     if (!req.scope.isCustomer) {
       const attempted = ACCOUNT_ONLY_FIELDS.filter(
         (f) => body[f] !== undefined && String(Number(body[f]) || body[f]) !== String(box[f]),
@@ -147,36 +137,28 @@ router.put(
       }
     }
 
+    // The PIN goes through setMailboxPin and nowhere else: it is refused if it
+    // is one of the guessable ones, stored encrypted, stamped so the spool
+    // reconciliation knows how recent it is, written to secret.conf where
+    // app_voicemail actually reads it, and mirrored onto the extension so the
+    // two cannot drift apart. Doing any three of those is a PIN that does not
+    // reach the phone.
+    let pinWarning = null;
+    if (body.pin !== undefined) ({ warning: pinWarning } = setMailboxPin(box, body.pin));
+
     const sets = [];
     const params = [];
     for (const [key, value] of Object.entries(body)) {
+      if (key === 'pin') continue; // handled above
       sets.push(`${key} = ?`);
-      // The PIN is a credential, so it never goes in as typed.
-      params.push(
-        key === 'pin' ? encrypt(String(value)) : typeof value === 'boolean' ? (value ? 1 : 0) : value,
-      );
+      params.push(typeof value === 'boolean' ? (value ? 1 : 0) : value);
     }
-    if (!sets.length) throw new HttpError(400, 'Nothing to change');
-    // Stamped only when the PIN itself moves, so an edit to the mailbox name
-    // cannot outrank a PIN somebody set from a handset.
-    if (body.pin !== undefined) sets.push(`pin_changed_at = datetime('now')`);
-    params.push(box.id);
-    db.prepare(
-      `UPDATE voicemail_boxes SET ${sets.join(', ')}, updated_at=datetime('now') WHERE id = ?`,
-    ).run(...params);
-
-    // Written to the switch now rather than at the next sync.
-    //
-    // app_voicemail reads the PIN from secret.conf beside the mailbox --
-    // voicemail.conf only supplies it when that file does not exist -- so
-    // without this the new PIN reaches the portal's screens and never reaches
-    // the phone. Somebody reads out the number the portal shows and it is
-    // refused, which is indistinguishable from mistyping it.
-    let pinWarning = null;
-    if (body.pin !== undefined && !writeSpoolPin(box, String(body.pin))) {
-      pinWarning =
-        'The new PIN was saved but could not be written to the voicemail spool, so the phone may ' +
-        'still want the old one. Check the spool is writable, then run: sudo systemctl start phonesystem-sync';
+    if (!sets.length && body.pin === undefined) throw new HttpError(400, 'Nothing to change');
+    if (sets.length) {
+      params.push(box.id);
+      db.prepare(
+        `UPDATE voicemail_boxes SET ${sets.join(', ')}, updated_at=datetime('now') WHERE id = ?`,
+      ).run(...params);
     }
 
     audit(req, {

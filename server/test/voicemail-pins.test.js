@@ -165,4 +165,66 @@ describe('the portal PIN and the switch PIN', () => {
     assert.equal(vm.writeSpoolPin(box(), 'letters'), false);
     assert.equal(fs.readFileSync(secret('1001'), 'utf8'), before);
   });
+
+  // ------------------------------------------------- one store, not two ---
+
+  test('setting a PIN moves the line and the spool with the mailbox', () => {
+    // The seed on the extension is read once, when a mailbox is created, and
+    // ignored ever after. Left behind here it becomes a second answer to
+    // "what is this person's PIN" -- which is what the profile page was
+    // reading back, and why a PIN set there appeared not to stick.
+    const extId = db
+      .prepare(
+        `INSERT INTO extensions (tenant_id,number,display_name,voicemail_enabled,voicemail_pin)
+         VALUES (1,'1500','Desk',1,?)`,
+      )
+      .run(secrets.encrypt('111213')).lastInsertRowid;
+    const id = db
+      .prepare('INSERT INTO voicemail_boxes (tenant_id,extension_id,mailbox,name,pin) VALUES (1,?,?,?,?)')
+      .run(extId, '1500', 'Desk', secrets.encrypt('111213')).lastInsertRowid;
+
+    const out = vm.setMailboxPin(vm.boxFor(id), '640288');
+    assert.equal(out.warning, null);
+    assert.equal(secrets.decrypt(vm.boxFor(id).pin), '640288');
+    assert.equal(
+      secrets.decrypt(db.prepare('SELECT voicemail_pin AS p FROM extensions WHERE id = ?').get(extId).p),
+      '640288',
+      'the seed on the line was left on the old number',
+    );
+    assert.equal(vm.spoolPin(vm.boxFor(id)).pin, '640288');
+    // And it counts as a change, so the reconciliation knows how recent it is.
+    assert.ok(vm.boxFor(id).pin_changed_at, 'pin_changed_at was not stamped');
+  });
+
+  test('a guessable PIN is refused by the one function that sets them', () => {
+    const b = box();
+    assert.throws(() => vm.setMailboxPin(b, '1234'), /anybody tries/i);
+    assert.throws(() => vm.setMailboxPin(b, '1001'), /extension number/i);
+    assert.throws(() => vm.setMailboxPin(b, '12'), /4 to 10 digits/i);
+  });
+
+  test('migrate() settles a line and mailbox that already disagree', async () => {
+    // What an existing install looks like: a PIN somebody set on the profile
+    // page months ago, sitting on the extension, that the phone has never
+    // heard of. The mailbox is the one in use, so it is the one that wins --
+    // copying it onto the line changes no PIN anybody can dial and leaves the
+    // two agreeing about what was already happening.
+    const extId = db
+      .prepare(
+        `INSERT INTO extensions (tenant_id,number,display_name,voicemail_enabled,voicemail_pin)
+         VALUES (1,'1600','Drifted',1,?)`,
+      )
+      .run(secrets.encrypt('999888')).lastInsertRowid;
+    db.prepare('INSERT INTO voicemail_boxes (tenant_id,extension_id,mailbox,name,pin) VALUES (1,?,?,?,?)')
+      .run(extId, '1600', 'Drifted', secrets.encrypt('313373'));
+
+    const { migrate } = await import('../src/db/index.js');
+    migrate();
+
+    assert.equal(
+      secrets.decrypt(db.prepare('SELECT voicemail_pin AS p FROM extensions WHERE id = ?').get(extId).p),
+      '313373',
+      'the line should have been brought onto the PIN the phone actually wants',
+    );
+  });
 });

@@ -596,6 +596,43 @@ function seedVoicemailBoxes() {
 }
 
 /**
+ * Ends the argument between the two places a voicemail PIN was kept.
+ *
+ * `extensions.voicemail_pin` seeds a mailbox when one is created and is read
+ * by nothing afterwards -- voicemail.conf renders the mailbox row, and
+ * app_voicemail prefers secret.conf in the spool to either. But the profile
+ * page wrote the seed and read the mailbox back, so a PIN set there was
+ * stored, reported as saved, displayed as a different number, and never
+ * reached the phone.
+ *
+ * The mailbox is the one that is true, so the seed is set to match it. That
+ * changes no PIN anybody can use: the number in the column was already being
+ * ignored by every part of this system, and copying the live one over it only
+ * makes the two agree about what is already happening. From here the column
+ * is a mirror, written by setMailboxPin along with the mailbox, and a PIN
+ * that disagrees with its mailbox is a bug rather than a Tuesday.
+ *
+ * A count is printed because it is also the answer to "why did my PIN never
+ * work" -- those lines are the ones somebody set from the profile page.
+ */
+function mirrorExtensionPins() {
+  const { changes } = db
+    .prepare(
+      `UPDATE extensions
+          SET voicemail_pin = (SELECT b.pin FROM voicemail_boxes b WHERE b.extension_id = extensions.id)
+        WHERE EXISTS (SELECT 1 FROM voicemail_boxes b WHERE b.extension_id = extensions.id)
+          AND voicemail_pin IS NOT (SELECT b.pin FROM voicemail_boxes b WHERE b.extension_id = extensions.id)`,
+    )
+    .run();
+  if (changes) {
+    console.log(
+      `[db] ${changes} line(s) held a voicemail PIN that differed from their mailbox's -- the mailbox's ` +
+        'is the one the phone uses, and both now say so',
+    );
+  }
+}
+
+/**
  * Who may hold a line at each company.
  *
  * Two populations, and both are reconciled on every start rather than once
@@ -1411,6 +1448,10 @@ export function migrate() {
   migrateLegacyAssignments();
   releaseOrphanedNumbers();
   encryptStoredSecrets();
+  // After the encryption sweep, deliberately. Both copies of a PIN have to be
+  // in the same form before comparing them, or a plaintext line and its
+  // encrypted mailbox read as a disagreement on every start.
+  mirrorExtensionPins();
   seedEndpointUsers();
 
   taxSeed();

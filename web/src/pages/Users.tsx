@@ -643,10 +643,21 @@ function UserModal({
       // Giving them a phone is its own act, on the list, once they exist.
       // Mailbox changes go after the user, so a failure here does not leave
       // the person half-created.
+      let pinWarning = null;
       for (const [id, changes] of Object.entries(vm)) {
-        if (Object.keys(changes).length) await put(`/voicemail/boxes/${id}`, changes);
+        if (!Object.keys(changes).length) continue;
+        // The envelope, not the row: a PIN saved into a spool the portal
+        // cannot write is saved and not in effect, and `warning` is the only
+        // thing that says so. Unwrapping drops it, and the screen then
+        // reports a clean save of a PIN the phone will refuse.
+        const box = await api<any>(`/voicemail/boxes/${id}`, {
+          method: 'PUT',
+          envelope: true,
+          body: changes,
+        });
+        if (box?.warning) pinWarning = box.warning;
       }
-      return saved;
+      return { ...(saved ?? {}), pin_warning: pinWarning };
     },
     invalidate: [['users'], ['voicemail-boxes'], ['voicemail'], ['extensions'], ['dids-free'], ['endpoint-users']],
     // "User invited" was said whether or not anybody was told anything, which
@@ -654,10 +665,10 @@ function UserModal({
     // what changes is whether the person knows, and that is the part the
     // administrator needs to hear now rather than from them next week.
     success: (d: any) =>
-      target
-        ? 'User updated'
-        : WELCOME_NOTE[d?.welcome?.status] ?? `${d?.name ?? 'User'} created`,
-    tone: (d: any) => (target || SENT.has(d?.welcome?.status) ? 'good' : 'warning'),
+      d?.pin_warning ??
+      (target ? 'User updated' : WELCOME_NOTE[d?.welcome?.status] ?? `${d?.name ?? 'User'} created`),
+    tone: (d: any) =>
+      d?.pin_warning ? 'warning' : target || SENT.has(d?.welcome?.status) ? 'good' : 'warning',
     onDone: onClose,
   });
 

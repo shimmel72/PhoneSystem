@@ -4,6 +4,7 @@ import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { randomPin, sipSecret } from '../lib/slug.js';
+import { PIN_DIGITS } from '../lib/pins.js';
 import { encrypt } from '../lib/secrets.js';
 import { mailer } from '../services/mailer.js';
 import { assertTenantServed } from '../lib/service.js';
@@ -283,11 +284,14 @@ router.post(
     // Their voicemail PIN. Generated rather than defaulted -- every mailbox
     // used to start on 1234, which is a credential that opens a mailbox from
     // any phone in the world and was the same on every account on the
-    // platform. Six digits, crypto-random, stored encrypted, and sent to the
-    // address the account was created with, because a PIN nobody is told is a
-    // PIN somebody has to reset. Four digits: entered from memory on a
-    // keypad, and a longer one gets written down beside the phone.
-    const pin = randomPin(4);
+    // platform. Crypto-random, stored encrypted, and sent to the address the
+    // account was created with, because a PIN nobody is told is a PIN
+    // somebody has to reset.
+    //
+    // PIN_DIGITS rather than a number written here: this said six in prose
+    // and generated four, so a mailbox made through this door was a hundred
+    // times easier to guess than one made anywhere else, and nothing said so.
+    const pin = randomPin(PIN_DIGITS);
 
     let ext = existing;
     if (!ext && body.extension) {

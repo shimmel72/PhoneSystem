@@ -284,6 +284,27 @@ its extension, ring group, queue or IVR.
   numbers are also isolated per account. Two customers can both have a
   mailbox 1001 — the context is what keeps them apart, which is why the
   dialplan always names one.
+- **A voicemail PIN lives in one place: the mailbox row.** `voicemail.conf` is
+  rendered from it and `secret.conf` in the spool is written from it, and
+  every route that changes one goes through `setMailboxPin()`, which does all
+  four things that have to happen together — refuse the guessable PINs, store
+  it encrypted, stamp `pin_changed_at`, and write the spool file now rather
+  than at the next sync.
+- `extensions.voicemail_pin` is a **seed**, read once when a mailbox is created
+  for that line and by nothing afterwards. It used to be separately writable,
+  and the profile page wrote it and read the mailbox back — so a PIN set there
+  saved cleanly, displayed as the mailbox's different number, and never
+  reached the phone. It is now a mirror, written alongside the mailbox, and
+  `migrate()` copies the mailbox's PIN onto any line that disagrees.
+- `passwordlocation=spooldir` is why the spool write matters: app_voicemail
+  reads `secret.conf` beside the mailbox and treats the PIN in
+  `voicemail.conf` as a fallback for when that file does not exist. From the
+  first time anybody uses the retrieval menu, the conf file's copy is never
+  consulted again.
+- `reconcilePins()` settles the two sides when they differ, newest change
+  winning — a PIN changed from a handset beats an older portal one, and a PIN
+  changed in the portal beats an older handset one. `pin_changed_at` is its
+  own column so that editing a mailbox name cannot outrank a real change.
 - `voicemail.conf` is **generated**, by `renderVoicemailConf()`, and installed
   by `scripts/sync-asterisk.mjs`. There is no realtime `voicemail` family:
   PINs are encrypted at rest, so an ODBC lookup handed app_voicemail

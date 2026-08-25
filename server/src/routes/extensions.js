@@ -5,13 +5,14 @@ import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { randomPin, sipSecret } from '../lib/slug.js';
 import { encrypt } from '../lib/secrets.js';
+import { weakPin, PIN_DIGITS } from '../lib/pins.js';
 import { assertNumberFree, releaseNumbers } from '../lib/numbering.js';
 import { EXTENSION_MODES, settingsFor, policyFor } from '../services/recording.js';
 import { holdsNumber, isE164, normalizeE164, presentedBy } from '../services/caller-id.js';
 import { assertEndpointUser } from '../lib/endpoint-users.js';
 import { syncDeviceLines } from '../lib/device-lines.js';
 import { assertTenantServed } from '../lib/service.js';
-import { ensureBoxForExtension } from '../services/voicemail.js';
+import { boxForExtension, ensureBoxForExtension, setMailboxPin } from '../services/voicemail.js';
 import {
   ASSIGNMENT_TYPES,
   assignmentTargets,
@@ -117,7 +118,10 @@ const extensionSchema = z.object({
   email: z.string().email().or(z.literal('')).optional(),
   outbound_cid: z.string().optional(),
   voicemail_enabled: z.coerce.boolean().optional(),
-  voicemail_pin: z.string().regex(/^\d{4,8}$/, 'PIN must be 4-8 digits').optional(),
+  // 4 to 10, the same range weakPin accepts. They disagreed, so a ten-digit
+  // PIN was refused here with a message about eight and accepted everywhere
+  // else.
+  voicemail_pin: z.string().regex(/^\d{4,10}$/, 'PIN must be 4-10 digits').optional(),
   vm_to_email: z.coerce.boolean().optional(),
   call_forward: z.string().optional(),
   dnd: z.coerce.boolean().optional(),
@@ -191,6 +195,14 @@ router.post(
       assertLineCapacity(userId);
     }
 
+    // The same refusal the mailbox and profile paths make. A line created with
+    // 1234 is a mailbox anybody opens, and creation was the one door with no
+    // check on it.
+    if (body.voicemail_pin !== undefined) {
+      const why = weakPin(body.voicemail_pin, { mailbox: body.number });
+      if (why) throw new HttpError(422, why);
+    }
+
     const create = db.transaction(() => {
       const id = db
         .prepare(
@@ -208,7 +220,11 @@ router.post(
           emailFor(userId, body.email),
           body.outbound_cid ?? '',
           body.voicemail_enabled === false ? 0 : 1,
-          body.voicemail_pin ?? randomPin(),
+          // Encrypted on the way in, like every other credential. It used to
+          // go in as typed and stay in clear until the next migration swept
+          // the table -- a window that lasted until somebody restarted the
+          // portal, on a column that opens a mailbox from any phone.
+          encrypt(body.voicemail_pin ?? randomPin(PIN_DIGITS)),
           body.vm_to_email === false ? 0 : 1,
           body.call_forward ?? '',
           body.dnd ? 1 : 0,
@@ -335,8 +351,10 @@ router.patch(
     // way it includes their call forwarding. The constraint that matters is
     // that it has to be a number the account holds, and that is enforced
     // above for everybody.
+    // `voicemail_pin` is deliberately not in either list. It is not a column
+    // to be set here -- see below.
     const selfService = [
-      'call_forward', 'dnd', 'voicemail_enabled', 'vm_to_email', 'voicemail_pin', 'outbound_cid',
+      'call_forward', 'dnd', 'voicemail_enabled', 'vm_to_email', 'outbound_cid',
     ];
     const allowed =
       req.user.role === 'customer_user'
@@ -346,7 +364,7 @@ router.patch(
             // holds the line, below, and listing it as well would put the
             // column in the SET clause twice.
             'display_name', 'outbound_cid', 'voicemail_enabled',
-            'voicemail_pin', 'vm_to_email', 'call_forward', 'dnd', 'call_recording',
+            'vm_to_email', 'call_forward', 'dnd', 'call_recording',
             'ring_timeout', 'timezone', 'e911_location_id',
             'recording_retention_days', 'recording_notify_email', 'recording_notify_sms',
             'status', 'user_id', 'assigned_type', 'assigned_id', 'assigned_value',
@@ -374,9 +392,13 @@ router.patch(
       params.push(emailFor(holder, body.email ?? ext.email));
     }
 
-    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
-    params.push(ext.id);
-    db.prepare(`UPDATE extensions SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    if (!sets.length && body.voicemail_pin === undefined) {
+      throw new HttpError(400, 'No updatable fields were provided');
+    }
+    if (sets.length) {
+      params.push(ext.id);
+      db.prepare(`UPDATE extensions SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    }
 
     // Both people, not just the new one. Somebody whose only line was taken
     // away still has the handset in their hand, and it has to stop ringing a
@@ -392,14 +414,49 @@ router.patch(
       ensureBoxForExtension(db.prepare('SELECT * FROM extensions WHERE id = ?').get(ext.id));
     }
 
+    // The PIN belongs to the mailbox, and only to the mailbox.
+    //
+    // This route used to write it to `extensions.voicemail_pin` and stop
+    // there. Nothing renders that column: voicemail.conf is built from the
+    // mailbox row, and app_voicemail reads secret.conf beside the mailbox in
+    // preference to either. The column is a *seed*, seen once when a mailbox
+    // is created and ignored ever after -- so a PIN set here was stored,
+    // reported as saved, shown back as the mailbox's different number, and
+    // never reached the phone. From a desk that is a PIN that will not stick.
+    let pinWarning = null;
+    if (body.voicemail_pin !== undefined) {
+      const box = boxForExtension(ext.id);
+      if (box) {
+        ({ warning: pinWarning } = setMailboxPin(box, body.voicemail_pin));
+      } else {
+        // No mailbox to carry it. Kept as the seed the mailbox will be built
+        // from, encrypted like every other credential -- and said out loud,
+        // because a PIN on a line that takes no messages does nothing until
+        // voicemail is switched on.
+        const why = weakPin(body.voicemail_pin, { mailbox: ext.number });
+        if (why) throw new HttpError(422, why);
+        db.prepare('UPDATE extensions SET voicemail_pin = ? WHERE id = ?')
+          .run(encrypt(String(body.voicemail_pin)), ext.id);
+        pinWarning =
+          `${ext.number} has no mailbox, so this PIN is held for the one that gets created when ` +
+          'voicemail is switched on.';
+      }
+    }
+
     audit(req, {
       action: 'extension.updated',
       entity: 'extension',
       entityId: ext.id,
       tenantId: ext.tenant_id,
-      detail: body,
+      // The PIN never itself, only that it moved. An audit log people can
+      // read is not a place to keep a credential that opens a mailbox from
+      // any phone in the world.
+      detail: { ...body, ...(body.voicemail_pin === undefined ? {} : { voicemail_pin: '(changed)' }) },
     });
-    res.json({ data: db.prepare('SELECT * FROM extensions WHERE id=?').get(ext.id) });
+    res.json({
+      data: db.prepare('SELECT * FROM extensions WHERE id=?').get(ext.id),
+      warning: pinWarning,
+    });
   }),
 );
 

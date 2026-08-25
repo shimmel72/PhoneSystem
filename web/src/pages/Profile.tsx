@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { patch, put, useAction } from '../lib/hooks';
+import { patch, useAction } from '../lib/hooks';
 import { money, phone, relative } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, cx, ErrorNote, Field, Input, LoadingBlock, PageHeader,
@@ -406,22 +406,44 @@ function Voicemail({ person, canEdit }: { person: any; canEdit: boolean }) {
 
   const save = useAction({
     request: async () => {
-      await patch(`/extensions/${line.id}`, {
-        voicemail_enabled: form.enabled,
-        ...(form.pin ? { voicemail_pin: form.pin } : {}),
-      });
-      if (box) {
-        await put(`/voicemail/boxes/${box.id}`, {
+      // Voicemail on or off is the line's. Everything else here, the PIN
+      // included, is the mailbox's.
+      //
+      // The PIN used to go to the extension, and this page then read it back
+      // from the mailbox -- two different stores. What the extension holds is
+      // a seed, used once when a mailbox is created and ignored ever after,
+      // so a PIN set here saved cleanly, showed as somebody else's number,
+      // and never reached the phone. The mailbox is what voicemail.conf and
+      // the spool are built from, so the mailbox is where it goes.
+      await patch(`/extensions/${line.id}`, { voicemail_enabled: form.enabled });
+      if (!box) return null;
+      // The envelope, not the row: a PIN that saved but could not be written
+      // to the spool comes back as `warning`, and unwrapping to `data` throws
+      // away the one sentence that explains why the phone still wants the old
+      // number.
+      return api<any>(`/voicemail/boxes/${box.id}`, {
+        method: 'PUT',
+        envelope: true,
+        body: {
+          ...(form.pin ? { pin: form.pin } : {}),
           email: form.email,
           attach_audio: form.attach_audio,
           retention_days: Number(form.retention_days),
           transcribe: form.transcribe,
           sms_notify: form.sms_notify,
-        });
-      }
+        },
+      });
     },
     invalidate: [['person'], ['voicemail-boxes'], ['extensions']],
-    success: 'Saved',
+    // A PIN saved into a spool the portal cannot write is saved and not in
+    // effect, and this is the screen where somebody would find that out.
+    success: (d: any) => d?.warning ?? 'Saved',
+    onDone: () => {
+      // Emptied once it is in. Left filled, the box reads as an unsaved
+      // change and invites somebody to press Save again.
+      set({ pin: '' });
+      setShown(null);
+    },
   });
 
   return (
@@ -440,7 +462,7 @@ function Voicemail({ person, canEdit }: { person: any; canEdit: boolean }) {
             hint={
               form.pin
                 ? 'Saving replaces the current PIN. Tell them -- it is not emailed again.'
-                : 'Leave blank to keep the current one. 4-8 digits.'
+                : 'Leave blank to keep the current one. 4-10 digits, and not one anybody guesses first.'
             }
           >
             <div className="flex gap-1.5">

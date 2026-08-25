@@ -1411,6 +1411,29 @@ function isKnownWebProxy(address) {
           'set by hand.');
     }
 
+    // The other place a PIN was kept.
+    //
+    // `extensions.voicemail_pin` seeds a mailbox when one is made and is read
+    // by nothing afterwards -- but the profile page used to write it and read
+    // the mailbox back, so a PIN set there was stored, shown as a different
+    // number, and never reached the phone. Both are written together now;
+    // a disagreement means something is still writing the column directly.
+    const drifted = db
+      .prepare(
+        `SELECT e.number, t.name AS tenant FROM extensions e
+           JOIN voicemail_boxes b ON b.extension_id = e.id
+           JOIN tenants t ON t.id = e.tenant_id
+          WHERE t.status != 'cancelled' AND e.voicemail_pin IS NOT b.pin`,
+      )
+      .all();
+    if (drifted.length) {
+      warn('Voicemail PINs',
+        `${drifted.length} line(s) hold a PIN that differs from their mailbox's: ` +
+          drifted.slice(0, 6).map((d) => `${d.number} (${d.tenant})`).join(', '),
+        'The mailbox is the one the phone uses. Restart the portal -- migrate() copies the ' +
+          'mailbox PIN onto the line so both say the same thing.');
+    }
+
     if (!boxes.length) {
       // Covered by the mailbox check above.
     } else if (disagree.length) {

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { weakPin } from './pins.js';
 
 export function slugify(value) {
   return String(value)
@@ -50,7 +51,19 @@ export function sipSecret() {
  * protection is the lockout on the far side, not the number. What this does
  * guarantee is that knowing one mailbox's PIN tells you nothing about the
  * next, which a predictable generator does not.
+ *
+ * And it never hands back one of the PINs that gets guessed. A uniform draw
+ * produces 1234 as readily as anything else, and a mailbox seeded with it is
+ * open to the first person who tries -- the portal would then refuse the same
+ * number if a human typed it, which is a strange place to be strict. Re-drawn
+ * rather than adjusted, so the result stays uniform over what is left.
  */
 export function randomPin(digits = 4) {
+  for (let i = 0; i < 20; i++) {
+    const pin = randomText(digits, '0123456789');
+    if (!weakPin(pin)) return pin;
+  }
+  // Twenty consecutive weak draws is not something that happens; if it did,
+  // a PIN is still better than none.
   return randomText(digits, '0123456789');
 }
