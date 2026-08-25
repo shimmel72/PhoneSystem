@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { assertPlanUsable } from '../lib/plans.js';
+import { createDefaultOrbit } from '../lib/parking.js';
 import { earningsOn, resellerAgreement } from './billing.js';
 import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
 import { taxOn } from './tax.js';
@@ -1065,6 +1066,11 @@ export function convertQuote(id, { by = '' } = {}) {
       `UPDATE quotes SET converted_tenant_id = ?, converted_at = datetime('now'), updated_at = datetime('now')
         WHERE id = ?`,
     ).run(tenantId, quote.id);
+
+    // The same orbit an account created by hand gets. An account that arrives
+    // through a signed quote is not a lesser one, and the two paths drifting
+    // apart is how half a platform ends up without a feature.
+    createDefaultOrbit(tenantId);
 
     return tenantId;
   });

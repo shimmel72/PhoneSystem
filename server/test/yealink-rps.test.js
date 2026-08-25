@@ -1,0 +1,193 @@
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { YealinkRedirect } from '../src/services/redirect-provider.js';
+
+/**
+ * What actually goes on the wire to Yealink.
+ *
+ * The signer has its own tests; this is the layer above it, and it is the one
+ * that was wrong. The paths were written as `/api/open/v2/...` from inference
+ * and Yealink's published API is v1 throughout, and `server/list` was asked
+ * for with GET when their own Postman collection posts to it.
+ *
+ * Neither mistake produces anything that names itself. A v2 path answers 404,
+ * which arrives here as "returned a non-JSON response"; a GET to server/list
+ * returns something that is not the list, so `#ensureServer` finds no match
+ * and quietly creates a *second* server entry on every registration -- an
+ * account slowly filling with duplicates, each phone pointed at whichever one
+ * was made that day.
+ *
+ * So the contract is pinned against a stub that answers only what Yealink
+ * documents, and refuses anything else the way a real gateway would.
+ */
+
+let server;
+let base;
+let seen;
+
+/** Stands in for Yealink: knows v1, and 404s anything else. */
+const handler = (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  let body = '';
+  req.on('data', (c) => (body += c));
+  req.on('end', () => {
+    seen.push({
+      method: req.method,
+      path: url.pathname,
+      query: Object.fromEntries(url.searchParams),
+      headers: req.headers,
+      body,
+    });
+    const reply = (obj) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(obj));
+    };
+
+    if (url.pathname === '/api/open/v1/server/list' && req.method === 'POST') {
+      return reply({ ret: 0, data: seen.serverExists ? [{ id: 77, url: 'https://portal.example/prov/tok/' }] : [] });
+    }
+    if (url.pathname === '/api/open/v1/server/add' && req.method === 'POST') {
+      seen.serverExists = true;
+      return reply({ ret: 0, data: { id: 99 } });
+    }
+    if (url.pathname === '/api/open/v1/device/add' && req.method === 'POST') {
+      return reply({ ret: 0, data: {} });
+    }
+    if (url.pathname === '/api/open/v1/device/delete' && req.method === 'POST') {
+      return reply({ ret: 0, data: {} });
+    }
+    if (url.pathname === '/api/open/v1/device/checkMac' && req.method === 'GET') {
+      return reply({ ret: 0, data: { exist: url.searchParams.get('mac') === '805ec0112233' } });
+    }
+    if (url.pathname === '/api/open/v1/refuse') {
+      // Yealink's own words on a refusal, in the envelope it actually uses.
+      return reply({ ret: 3401, error: 'AccessKey is invalid' });
+    }
+    res.writeHead(404, { 'content-type': 'text/html' });
+    res.end('<html>404</html>');
+  });
+};
+
+const driver = (extra = {}) =>
+  new YealinkRedirect({ keyId: 'AK-test', secret: 'sh-secret', baseUrl: base, ...extra });
+
+describe('what goes on the wire to Yealink', () => {
+  before(async () => {
+    seen = [];
+    server = http.createServer(handler);
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    base = `http://127.0.0.1:${server.address().port}`;
+  });
+
+  after(() => server.close());
+
+  test('the key is used on v1 paths, not v2', async () => {
+    seen.length = 0;
+    seen.serverExists = false;
+    const res = await driver().test();
+    assert.ok(res.ok);
+    assert.equal(seen[0].path, '/api/open/v1/server/list');
+  });
+
+  test('server/list is asked for with POST', async () => {
+    // Their Postman collection posts to it. Asking with GET returns something
+    // that is not the list, and the "no server matched" path then creates a
+    // duplicate entry on every single registration.
+    seen.length = 0;
+    await driver().test();
+    assert.equal(seen[0].method, 'POST');
+  });
+
+  test('every request is signed, and the secret is never on the wire', async () => {
+    seen.length = 0;
+    await driver().test();
+    const h = seen[0].headers;
+    assert.ok(h['x-ca-key']);
+    assert.ok(h['x-ca-signature']);
+    assert.ok(h['x-ca-nonce']);
+    assert.ok(h['x-ca-timestamp']);
+    assert.ok(h['x-ca-signature-headers'].includes('x-ca-key'));
+    // The whole point of a signature: the thing that proves the request is
+    // ours does not travel on it.
+    assert.ok(!JSON.stringify(seen[0]).includes('sh-secret'));
+  });
+
+  test('a body is carried by Content-MD5', async () => {
+    seen.length = 0;
+    await driver().test();
+    assert.ok(seen[0].headers['content-md5'], 'a POST body was sent unsigned');
+  });
+
+  test('registering reuses a server entry rather than making a second', async () => {
+    // The duplicate-server failure, pinned. An account that accumulates one
+    // server per registration points each phone at whichever entry was
+    // current that day, and they drift apart silently.
+    seen.length = 0;
+    seen.serverExists = true;
+    const res = await driver().register({
+      mac: '805ec0112233',
+      url: 'https://portal.example/prov/tok/',
+      user: 'u',
+      password: 'p',
+      model: 'T58W',
+    });
+    assert.equal(res.server_id, '77');
+    assert.ok(!seen.some((r) => r.path.endsWith('/server/add')), 'it created a second server entry');
+    assert.ok(seen.some((r) => r.path.endsWith('/device/add')));
+  });
+
+  test('and creates one when the account has none', async () => {
+    seen.length = 0;
+    seen.serverExists = false;
+    const res = await driver().register({
+      mac: '805ec0112233',
+      url: 'https://portal.example/prov/tok/',
+      user: 'u',
+      password: 'p',
+    });
+    assert.equal(res.server_id, '99');
+    assert.ok(seen.some((r) => r.path.endsWith('/server/add')));
+  });
+
+  test('the MAC check is a GET carrying the MAC in the query', async () => {
+    seen.length = 0;
+    const known = await driver().checkMac('805ec0112233');
+    assert.equal(seen[0].method, 'GET');
+    assert.equal(seen[0].path, '/api/open/v1/device/checkMac');
+    assert.equal(seen[0].query.mac, '805ec0112233');
+    assert.equal(known.known, true);
+
+    const stranger = await driver().checkMac('aabbccddeeff');
+    assert.equal(stranger.known, false);
+  });
+
+  test('a refusal carries Yealink’s own words, not ours', async () => {
+    // "Yealink refused the request" sends somebody to the wrong place.
+    // "AccessKey is invalid" is the sentence that gets the key re-issued.
+    const refusing = driver();
+    refusing.paths.deviceCheck = '/api/open/v1/refuse';
+    await assert.rejects(() => refusing.checkMac('805ec0112233'), /AccessKey is invalid/);
+  });
+
+  test('a path the gateway does not know is reported with its status', async () => {
+    // What a v2 path produces. The old default answered 404 with HTML, and
+    // "non-JSON response (404)" is at least a thread to pull -- an empty
+    // success would not have been.
+    const wrong = driver();
+    wrong.paths.serverList = '/api/open/v2/server/list';
+    await assert.rejects(() => wrong.test(), /non-JSON response \(404\)/);
+  });
+
+  test('an unreachable host is told apart from a refused one', async () => {
+    // Different remedies: one is the base URL, the other is the key. The
+    // portal records a refusal against the account and leaves a network blip
+    // alone, so they must not arrive as the same error.
+    const nowhere = new YealinkRedirect({
+      keyId: 'AK-test',
+      secret: 'sh-secret',
+      baseUrl: 'http://127.0.0.1:1',
+    });
+    await assert.rejects(() => nowhere.test(), /Could not reach Yealink/);
+  });
+});

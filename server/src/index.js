@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { db, migrate, isEmpty, DB_PATH } from './db/index.js';
+import { offerDefaultOrbits } from './lib/parking.js';
 import { authenticate, requireCapability } from './middleware/auth.js';
 import { attachScope } from './middleware/scope.js';
 import { errorHandler, HttpError } from './lib/http.js';
@@ -64,6 +65,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4000);
 
 migrate();
+// After the schema, and not inside it: this reads the numbering space to
+// decide whether an account has room for an orbit, and the checks that answer
+// that live in a module the migration deliberately does not import.
+offerDefaultOrbits();
 if (isEmpty()) {
   console.log('[db] no users found -- run `npm run seed` to load demo data');
 }

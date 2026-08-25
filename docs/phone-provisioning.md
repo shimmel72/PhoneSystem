@@ -109,6 +109,25 @@ finds its way here on its own.
    in exactly the same way as a wrong key, and this is where you find that out,
    rather than at a customer site with a dead phone.
 
+**If the base URL is the thing that is wrong,** the message will say the host
+could not be reached rather than anything about your key. Yealink publishes
+this API at `https://api-dm.yealink.com:8443` — **the port matters**, and their
+own sample collection uses `https://dm.yealink.com` with no port, so there is
+more than one right answer depending on the account and region. Rather than
+guess:
+
+```
+sudo node scripts/yealink-rps.mjs --probe
+```
+
+tries each published host with *your* key and reports which one answers. Put
+that in the base URL field. `sudo node scripts/yealink-rps.mjs` on its own
+tests the key, lists the servers Yealink holds for you, and shows where phones
+would be sent; `--mac 805ec0112233` asks whether Yealink knows a handset at
+all, which is the question behind "Register failed" below. It is read-only —
+registering a phone stays a button in the portal, so it lands in the audit
+trail.
+
 > Only a reseller or the platform operator sets this up — it is your account
 > with the hardware vendor. Customers never see it.
 
@@ -147,7 +166,12 @@ switch for this; a registered phone is servable on its own, by its password.
   console points at your URL, and that the phone has internet and its clock is
   set (TLS fails on a phone whose date is wrong).
 - **Test connection fails.** The key, the region, or the base URL. The message
-  is Yealink's own.
+  is Yealink's own, and the three read differently:
+  - *"Could not reach"* — the host or the port. Run `--probe`.
+  - *a signature complaint* — the secret is wrong, or **this machine's clock is
+    off**: every request is signed with a timestamp Yealink checks, so a server
+    a few minutes adrift is refused as though the key were bad.
+  - *a key complaint* — the key belongs to another region, or was revoked.
 
 ---
 
@@ -168,6 +192,15 @@ use are:
 | `{{display_name}}` | What shows on the called party's screen |
 | `{{mac}}`, `{{mac_upper}}`, `{{mac_colons}}` | The handset's MAC, three ways |
 | `{{srtp_yealink}}` | Media encryption in Yealink's numbering, matched to this device's transport |
+| `{{park_ext}}` | What this account transfers a call to in order to park it |
+| `{{park_slots}}` | The orbit's slot numbers — `71,72,73…` |
+| `{{park_keys_yealink}}` | A BLF line key per park slot, in Yealink's syntax |
+| `{{park_keys_polycom}}` | An attendant entry per park slot, in Polycom's |
+
+The two `park_keys_` variables are the exception to escaping: their value *is*
+several lines of configuration, so they are substituted exactly as generated.
+Every character in them comes from the orbit's own numbers, never from
+anything anybody typed. See **Park keys** below.
 
 The file name is a *single*-brace pattern, because that is how every vendor's
 own documentation writes it: `{mac}.cfg`, `cfg{mac}.xml`, `{mac}-phone.cfg`.
@@ -261,6 +294,93 @@ An unedited starter is also brought forward when the platform ships a
 correction to it — but **only** when it is byte-identical to something this
 project released. One character of your own and the row is yours, and is left
 alone.
+
+---
+
+## Park keys
+
+Parking is two features under one name, and a system that has the first
+without the second is the one people complain about.
+
+The first half is putting a call down: transfer it to `70` and Asterisk
+announces the slot it landed in. The half that decides whether anybody
+actually uses the feature is everybody else seeing that slot is busy —
+otherwise parking a call means shouting a number across an office and hoping.
+
+Every account is created with an orbit: park on **70**, slots **71 to 78**,
+back to whoever parked it after three minutes. Change it, or add another,
+under *Routing → Park groups*. An account that had those numbers taken already
+was skipped and told so in the log, and one you delete stays deleted.
+
+### On the phones
+
+The starter templates carry the keys. Each slot becomes one BLF key, so a
+parked call is a lit button on every desk:
+
+- **Yealink** — `linekey.N.type = 16`, starting at line key **2**. Type 16 is
+  BLF, not type 10 (Call Park): type 10 parks a call and never lights, so
+  there is no way to see anything is waiting. Line key 1 is left alone because
+  it is the phone's own account. Set `PARK_KEY_START` in `server/.env` to move
+  the whole block along if something else already sits on key 2.
+- **Polycom** — `attendant.resourceList.N` with `type="automata"`. That type
+  is the one nobody sets and the one that matters: it tells the phone the
+  thing it is watching is a park orbit, so pressing the key during a call
+  parks *that* call, and pressing a lit key collects one. Without it the key
+  still lights and the one-touch park does not happen.
+- **Grandstream** — no keys are generated, deliberately. A virtual
+  multi-purpose key is configured by numbered `P` value, the numbers differ
+  between the GRP and GXP families, and a guessed one is not rejected: the
+  phone stores it against whatever setting that number happens to be on its
+  firmware. Take the VPK section of Grandstream's own template for your exact
+  model and point one key per slot in `{{park_slots}}` at BLF mode.
+
+A handset has eight to sixteen keys. An orbit with more slots than that still
+works — the extra slots are dialable — but nobody can see them, which is why
+the default is eight.
+
+### On the switch
+
+Everything about parking is `res_parking.conf`, and this is worth knowing
+before you hand-edit anything. Loading that file registers the park extension,
+each slot **and a hint per slot** directly into the account's dialplan
+context. The generated `extensions.conf` deliberately carries none of them.
+
+That is not tidiness. res_parking refuses to build a lot whose extensions
+another registrar already owns — and anything in `extensions.conf` is owned by
+`pbx_config` — and it builds every lot on the switch in a single pass that it
+abandons on the first refusal, removing the lots it had already built. So one
+account's park extension written into the dialplan does not duplicate that
+account's parking. It disables parking for **every account on the platform**,
+with one line in the log at load time as the only trace.
+
+Two settings carry the lamp:
+
+| | |
+|---|---|
+| `parkinghints=yes` | res_parking defaults this to **no**. With it off no slot publishes any state, a phone subscribing to 71 is told there is no such extension, and every park key stays dark for ever while parking itself works perfectly |
+| `parkext_exclusive=yes` | The lot owns its own park extension, so a call parked on one account cannot land in another account's slots |
+
+There is no `parking reload`. The module is `res_parking.so`, and
+`scripts/sync-asterisk.mjs` issues `module reload res_parking.so` whenever the
+file changes. To check the state of it:
+
+```
+sudo asterisk -rx "parking show"          # the lots the switch actually built
+sudo asterisk -rx "core show hints" | grep park:   # what a phone can watch
+sudo node scripts/asterisk-doctor.mjs     # both of the above, explained
+```
+
+The doctor reports three things separately, because they fail separately: the
+orbits configured here, the orbits the switch is running, and whether any slot
+is watchable at all.
+
+### In the portal
+
+*Live calls* draws every slot of every orbit, occupied or not, with who is
+waiting and how long they have left. A list of parked calls could not answer
+"does this account even have an orbit", and an empty list could not be told
+from a switch that did not answer — so the slots come from the database and
+only the occupancy comes from the switch.
 
 ---
 

@@ -94,6 +94,39 @@ export function assertParkRangeFree(tenantId, { park_ext, start_slot, slots }, {
 
   for (const number of [String(park_ext), ...Array.from({ length: count }, (_, i) => String(first + i))]) {
     assertNumberFree(tenantId, number, ignore);
+    assertNoPatternShadow(number);
+  }
+}
+
+/**
+ * A park number no dialplan pattern may match.
+ *
+ * Everything else in the numbering space only has to be unique, because an
+ * explicit extension always beats a pattern -- 0115 as a seat is dialled and
+ * reached, whatever `_011.` would have done with it.
+ *
+ * Parking is the exception, and the reason is res_parking rather than the
+ * dialplan. Before it registers a lot it asks the running dialplan whether
+ * anything already answers the park extension or a slot, and that question is
+ * asked the way a call is routed -- so a *pattern* that would match counts as
+ * something already answering. The lot is refused, and because the lots are
+ * built in one pass, the refusal takes the extensions of every lot already
+ * built on the switch with it.
+ *
+ * The only tenant-context pattern a two-to-six digit number can reach is
+ * `_011.`, the international prefix. So a lot parking at 0115 is refused
+ * here, with a sentence, rather than on the switch at three in the morning
+ * with none.
+ */
+function assertNoPatternShadow(number) {
+  if (/^011\d/.test(String(number))) {
+    throw new HttpError(
+      409,
+      `${number} starts with 011, which is the international dialling pattern in every account's ` +
+        'dialplan. Asterisk refuses to build a parking lot whose numbers a pattern already ' +
+        'matches, and that refusal disables parking for every account on the switch. Pick a ' +
+        'range that does not begin 011.',
+    );
   }
 }
 

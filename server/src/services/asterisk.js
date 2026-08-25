@@ -146,6 +146,20 @@ class MockDriver {
     });
   }
 
+  /**
+   * Nothing is parked on a switch that cannot park.
+   *
+   * Deliberately empty rather than invented, unlike the registrations above.
+   * A made-up registration shows a demo what a working estate looks like; a
+   * made-up parked call shows somebody a caller waiting in slot 71 who cannot
+   * be collected, because there is no call. The orbit and its slots come from
+   * the database either way, so the page still draws the whole lot -- all of
+   * it free, which is the truth here.
+   */
+  async listParkedCalls() {
+    return [];
+  }
+
   async originate({ tenantId, from, to }) {
     const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
     const id = `mock-${Date.now().toString(36)}`;
@@ -1081,6 +1095,52 @@ export class AmiDriver {
       // asks the channel itself before doing anything.
       recording: this.live.get(r.Uniqueid)?.recording ?? null,
     }));
+    if (!tenantIds) return rows;
+    const set = new Set(tenantIds);
+    return rows.filter((r) => set.has(r.tenant_id));
+  }
+
+  /**
+   * Who is sitting in a parking slot right now.
+   *
+   * A parked call is on no channel anybody is talking to, so it does not
+   * appear in CoreShowChannels the way a live call does -- which is why the
+   * Live calls page could show an empty switch while three callers waited in
+   * an orbit. This is the other half of that page.
+   *
+   * The account comes from the lot name rather than from the channel: the
+   * parkee's context is whatever context it was parked from, but the lot is
+   * `t<tenant>-park-<id>` by construction, so it is the one field that
+   * cannot be ambiguous about whose call this is.
+   */
+  async listParkedCalls(tenantIds = null) {
+    const res = await this.client.action({ Action: 'ParkedCalls' }).catch(() => ({ rows: [] }));
+    const rows = (res.rows || [])
+      .filter((r) => r.Event === 'ParkedCall')
+      .map((r) => {
+        // Asterisk spells this header `Parkinglot`, with a small L, in the
+        // event -- and `ParkingLot` in the action that asks for it. Reading
+        // the wrong one gets undefined, and undefined here means every parked
+        // call is attributed to nobody and shown to no one.
+        const lot = String(r.Parkinglot ?? r.ParkingLot ?? '');
+        const owner = /^t(\d+)-park-\d+$/.exec(lot);
+        return {
+          lot,
+          tenant_id: owner ? Number(owner[1]) : null,
+          slot: String(r.ParkingSpace ?? ''),
+          channel: r.ParkeeChannel ?? '',
+          uniqueid: r.ParkeeUniqueid ?? '',
+          caller: r.ParkeeCallerIDNum ?? '',
+          caller_name: r.ParkeeCallerIDName ?? '',
+          // Who put it there, so a call that times out and comes back to a
+          // phone nobody is at can be explained.
+          parked_by: r.ParkerDialString ?? '',
+          // Both, because one without the other says nothing: 40 seconds in
+          // is only alarming if it comes back at 45.
+          duration: Number(r.ParkingDuration ?? 0),
+          timeout: Number(r.ParkingTimeout ?? 0),
+        };
+      });
     if (!tenantIds) return rows;
     const set = new Set(tenantIds);
     return rows.filter((r) => set.has(r.tenant_id));
@@ -2480,17 +2540,27 @@ function renderPaging(tenant) {
 /**
  * Putting a call down somewhere and collecting it elsewhere.
  *
- * The lot itself is res_parking.conf -- see renderParkingConf. What belongs
- * in the dialplan is the two halves a person uses:
+ * Almost none of this is dialplan, and that is the correction. The park
+ * extension and every slot are registered by res_parking itself, into the
+ * context named by the lot -- which is this tenant's -- the moment
+ * res_parking.conf is loaded. See renderParkingConf.
  *
- *   the park extension, which they blind-transfer a call to. Asterisk answers
- *   with the slot number, and that announcement is the whole point: the
- *   person parking it has to be able to tell a colleague where it went.
+ * This file used to write them too, and the result was worse than a
+ * duplicate. res_parking refuses to build a lot whose extensions are already
+ * owned by somebody else: the park extension is checked against the running
+ * dialplan, and an extension registered by pbx_config -- which is what an
+ * entry in extensions.conf is -- fails that check with "already owned by
+ * pbx_config". A slot is stricter still, and its failure is not even logged.
  *
- *   the slots, so anybody can dial one to collect. res_parking adds these to
- *   its own context, so the tenant context needs them forwarded -- without
- *   this, dialling 71 from a desk phone reaches nothing and the call sits
- *   parked until it times out.
+ * And the failure is not confined to the lot that caused it. res_parking
+ * builds its lots in one pass, and one refusal aborts the pass and removes
+ * the extensions of every lot it had already built -- "Previously configured
+ * lot extensions were removed and can not be safely restored". One account's
+ * parking taking down parking for every account on the switch is the sort of
+ * thing that gets diagnosed as "parking has never worked here".
+ *
+ * So res_parking owns parking, and what is left for the dialplan is the one
+ * thing it does not create: where a call goes when nobody collects it.
  */
 function renderParking(tenant) {
   const lots = db.prepare('SELECT * FROM park_groups WHERE tenant_id = ?').all(tenant.id);
@@ -2500,18 +2570,15 @@ function renderParking(tenant) {
   for (const lot of lots) {
     const name = parkingLotName(lot);
     const last = lot.start_slot + lot.slots - 1;
+    // Written down because the numbers are invisible otherwise: nothing in
+    // this file defines them, and somebody reading the dialplan to find out
+    // what 71 does has to be told where to look.
     L.push(
-      `exten => ${lot.park_ext},1,NoOp(Park a call in ${sanitize(lot.name)})`,
-      // The lot is named on the channel rather than passed to Park(), because
-      // a blind transfer to this extension arrives without arguments and
-      // PARKINGLOT is what res_parking reads.
-      ` same => n,Set(PARKINGLOT=${name})`,
-      ' same => n,Park()',
-      '',
-      `; slots ${lot.start_slot}-${last}, collected by dialling one`,
-      `exten => _${slotPattern(lot.start_slot, last)},1,NoOp(Collecting a parked call from \${EXTEN})`,
-      ` same => n,ParkedCall(${name},\${EXTEN})`,
-      ' same => n,Hangup()',
+      `; ${sanitize(lot.name)}: dial ${lot.park_ext} to park, ${lot.start_slot}-${last} to collect.`,
+      `; Both are registered by res_parking as lot ${name} -- see res_parking.conf.`,
+      `; Deliberately not written here: an extension owned by this file makes`,
+      '; res_parking refuse the lot, and that refusal takes every other',
+      '; account\'s parking with it. `core show hints` lists the slots.',
       '',
     );
 
@@ -2552,32 +2619,30 @@ function renderParking(tenant) {
   return L;
 }
 
-/**
- * A dialplan pattern covering a slot range.
- *
- * Asterisk patterns cannot express "71 to 80" directly, so this widens to the
- * digit ranges that cover it and lets ParkedCall refuse anything outside --
- * which it does, with the caller hearing the failure rather than being
- * silently dropped. Deliberately not a per-slot exten: a hundred-slot lot
- * would be a hundred dialplan entries, re-rendered on every save.
- */
-function slotPattern(first, last) {
-  const a = String(first);
-  const b = String(last);
-  if (a.length !== b.length) {
-    // Range spans a digit-count boundary (95-105). Fall back to the widest
-    // pattern of the shorter length and let ParkedCall sort it out.
-    return `${'X'.repeat(a.length)}`;
-  }
-  let out = '';
-  for (let i = 0; i < a.length; i++) {
-    out += a[i] === b[i] ? a[i] : `[${a[i]}-${b[i]}]`;
-  }
-  return out;
-}
-
 /** The res_parking section name for a lot. Tenant-scoped, like every other. */
-const parkingLotName = (lot) => `t${lot.tenant_id}-park-${lot.id}`;
+export const parkingLotName = (lot) => `t${lot.tenant_id}-park-${lot.id}`;
+
+/**
+ * The slot numbers of a lot, in order.
+ *
+ * One definition, because three things have to agree on it and they are in
+ * three files: res_parking.conf writes the range, the numbering checks refuse
+ * to hand a slot number to anything else, and a handset is provisioned a
+ * button per slot. A phone watching 71-78 on a lot that stops at 76 has two
+ * keys that are dark forever and nothing anywhere says why.
+ */
+export const parkSlots = (lot) =>
+  Array.from({ length: lot.slots }, (_, i) => String(lot.start_slot + i));
+
+/**
+ * What a phone subscribes to in order to watch a slot.
+ *
+ * res_parking registers this as the hint for each slot, and the string is not
+ * arbitrary: the device state provider parses it as <space>@<the lot's own
+ * context>, which is this tenant's context. A hint naming the *lot* rather
+ * than the context resolves to nothing and the key stays dark.
+ */
+export const parkSlotDevice = (lot, slot) => `park:${slot}@tenant-${lot.tenant_id}`;
 
 /**
  * res_parking.conf, for every lot on the switch.
@@ -2585,6 +2650,14 @@ const parkingLotName = (lot) => `t${lot.tenant_id}-park-${lot.id}`;
  * One file rather than per tenant, because res_parking has no #include and
  * the lot names carry the tenant -- so one account cannot collect another's
  * parked call by dialling a slot number they happen to share.
+ *
+ * This file is the whole of parking. Loading it registers the park extension,
+ * every slot and a hint per slot directly into the account's own dialplan
+ * context, which is why the generated extensions.conf carries none of them --
+ * see renderParking. The module is res_parking.so and there is no
+ * `parking reload`: a lot added here does not exist on the switch until
+ * `module reload res_parking.so`, which scripts/sync-asterisk.mjs issues
+ * whenever this output changes.
  */
 export function renderParkingConf() {
   const lots = db
@@ -2618,6 +2691,21 @@ export function renderParkingConf() {
       `context=tenant-${lot.tenant_id}`,
       `parkingtime=${lot.timeout}`,
       `parkedmusicclass=${lot.music_class || 'default'}`,
+      // What makes a slot watchable. res_parking defaults this to *no*, and
+      // with it off there is no hint for a slot at all -- a phone subscribing
+      // to 71 is answered "no such extension", the key stays dark whatever is
+      // parked in it, and nothing on either side reports a fault. Everything
+      // else about parking works, which is what makes it hard to find.
+      //
+      // On, res_parking registers `park:<slot>@tenant-N` as the hint for each
+      // slot, which is what a BLF key on a desk phone watches.
+      'parkinghints=yes',
+      // The lot owns its park extension outright, and res_parking registers
+      // it as Park(<this lot>). Without this the extension is shared and
+      // parks into whichever lot the channel happens to name, which on a
+      // platform where every account has its own lot is the wrong one --
+      // one customer's call landing in another customer's slots.
+      'parkext_exclusive=yes',
       // What happens when nobody collects it. `comebacktoorigin` sends it
       // back to the phone that parked it, which is what an office expects and
       // what every other system does. Off, it goes to the named destination
@@ -2630,10 +2718,9 @@ export function renderParkingConf() {
             `comebackcontext=tenant-${lot.tenant_id}`,
             `comebackdialtime=${Math.max(10, Math.min(120, lot.timeout))}`,
           ]),
-      // The parker hears the slot number. Without this they are transferred
-      // into silence and have no idea where the call went, which makes the
-      // whole feature unusable.
-      'parkext_exclusive=no',
+      // Lowest free slot rather than the next one along, so a lot in daily
+      // use keeps putting calls in 71 and the person parking one can say
+      // "it's in 71" without reading it off the screen.
       'findslot=first',
       '',
     );

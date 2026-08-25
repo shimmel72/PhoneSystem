@@ -11,6 +11,7 @@ import { assertPlanUsable } from '../lib/plans.js';
 import { ensureTenantTrunk } from '../services/trunk-provider.js';
 import { applyTenantTax } from '../services/tenant-tax.js';
 import { checkDestination, describeDestination } from '../lib/destinations.js';
+import { createDefaultOrbit } from '../lib/parking.js';
 import { asterisk } from '../services/asterisk.js';
 
 export const router = Router();
@@ -289,6 +290,10 @@ router.post(
           body.plan_id ?? null,
         );
       }
+      // Somewhere to put a call down, from the first day. A brand new account
+      // has no extensions, so the range is always free here -- the check
+      // inside is for the accounts that came before this did.
+      createDefaultOrbit(id);
       return id;
     });
 

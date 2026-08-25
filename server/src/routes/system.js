@@ -16,6 +16,7 @@ import {
 import { settingsFor, onDemandAllowed, relativePathFor, storageRoot } from '../services/recording.js';
 import { extensionForChannel } from '../services/recording-store.js';
 import { qualityReport } from '../services/call-quality.js';
+import { orbitView } from '../lib/parking.js';
 
 export const router = Router();
 
@@ -41,6 +42,37 @@ router.get(
         scoped_channels: channels.length,
       },
     });
+  }),
+);
+
+/**
+ * The park orbits, and who is sitting in them.
+ *
+ * Its own endpoint rather than part of /channels, because a parked call is
+ * not a channel anybody is on: it holds no conversation, appears in no
+ * channel list, and the Live calls page could truthfully report an idle
+ * switch while three callers waited in an orbit.
+ *
+ * The grid is the database's and the occupancy is the switch's, so a switch
+ * that cannot be reached shows the orbit standing empty rather than showing
+ * no orbit at all -- "nothing is parked" and "we cannot ask" look identical
+ * otherwise, and only one of them means somebody is being kept waiting.
+ */
+router.get(
+  '/parked',
+  wrap(async (req, res) => {
+    const ids = req.scope.isSuper && !req.query.tenantId ? null : req.scope.tenantIds();
+    if (req.query.tenantId) req.scope.assertTenant(req.query.tenantId);
+    const scope = req.query.tenantId ? [Number(req.query.tenantId)] : ids;
+
+    let reachable = true;
+    const parked = await asterisk()
+      .listParkedCalls(scope)
+      .catch(() => {
+        reachable = false;
+        return [];
+      });
+    res.json({ data: orbitView(scope, parked), switch_answered: reachable });
   }),
 );
 

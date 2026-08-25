@@ -89,12 +89,28 @@ export class YealinkRedirect {
     this.secret = secret;
     // The default is the global cloud. An account in another region overrides
     // it -- a key issued in one is refused in another as though it were wrong.
-    this.baseUrl = (baseUrl || process.env.YEALINK_RPS_BASE_URL || 'https://api-dm.yealink.com').replace(/\/+$/, '');
+    // Yealink publishes this as api-dm.yealink.com **on 8443**, not on 443.
+    // The port is the whole difference between a request that is refused at
+    // the socket and one that is answered, and it is easy to drop because no
+    // other API in this codebase carries one.
+    //
+    // Their own Postman demo uses dm.yealink.com with no port, and there are
+    // regional clouds besides -- so this is a default, not a fact, and
+    // `npm run yealink-rps -- --probe` tries the known candidates and says
+    // which one this account actually answers on.
+    this.baseUrl = (baseUrl || process.env.YEALINK_RPS_BASE_URL || 'https://api-dm.yealink.com:8443').replace(/\/+$/, '');
+    // v1. The paths were written as v2 from inference and Yealink's published
+    // API is v1 throughout -- a v2 path answers 404, which surfaces as the
+    // non-JSON branch below rather than as anything naming the version.
     this.paths = {
-      serverList: process.env.YEALINK_RPS_SERVER_LIST || '/api/open/v2/server/list',
-      serverAdd: process.env.YEALINK_RPS_SERVER_ADD || '/api/open/v2/server/add',
-      deviceAdd: process.env.YEALINK_RPS_DEVICE_ADD || '/api/open/v2/device/add',
-      deviceDelete: process.env.YEALINK_RPS_DEVICE_DELETE || '/api/open/v2/device/delete',
+      serverList: process.env.YEALINK_RPS_SERVER_LIST || '/api/open/v1/server/list',
+      serverAdd: process.env.YEALINK_RPS_SERVER_ADD || '/api/open/v1/server/add',
+      deviceAdd: process.env.YEALINK_RPS_DEVICE_ADD || '/api/open/v1/device/add',
+      deviceDelete: process.env.YEALINK_RPS_DEVICE_DELETE || '/api/open/v1/device/delete',
+      // Asks whether Yealink knows a MAC at all. Worth its own call: a phone
+      // bought outside your Yealink channel is not in your account, and
+      // "device/add refused" does not distinguish that from a bad key.
+      deviceCheck: process.env.YEALINK_RPS_DEVICE_CHECK || '/api/open/v1/device/checkMac',
     };
   }
 
@@ -153,7 +169,11 @@ export class YealinkRedirect {
 
   /** The server entry for this URL, created once and reused. */
   async #ensureServer({ url, user, password }) {
-    const list = await this.#call('GET', this.paths.serverList).catch(() => null);
+    // POST, not GET. Yealink's own Postman collection posts to server/list
+    // with a body; asking for it with GET returns something that is not the
+    // list, and the "no server matched" path then silently creates a second
+    // entry on every registration.
+    const list = await this.#call('POST', this.paths.serverList, { body: { key: '' } }).catch(() => null);
     const rows = Array.isArray(list) ? list : (list?.list ?? list?.servers ?? []);
     const found = (rows || []).find((s) => (s.url ?? s.server_url) === url);
     if (found) return String(found.id ?? found.server_id);
@@ -199,11 +219,22 @@ export class YealinkRedirect {
     return { ok: true, mac };
   }
 
+  /** Whether Yealink has this MAC in the account at all. */
+  async checkMac(mac) {
+    if (!mac) return { known: false, detail: 'no MAC given' };
+    const found = await this.#call('GET', this.paths.deviceCheck, { query: { mac } });
+    // Their answer shape varies; anything truthy that is not an explicit
+    // negative counts as known, and the raw answer is carried for the report.
+    const known = found === true || found?.exist === true || found?.result === true ||
+      (typeof found === 'object' && found !== null && Object.keys(found).length > 0 && found.exist !== false);
+    return { known, detail: found };
+  }
+
   async test() {
     // The cheapest authenticated call there is: list the servers. It touches
     // signing, the key, and the region all at once, and returns nothing
     // sensitive.
-    const list = await this.#call('GET', this.paths.serverList);
+    const list = await this.#call('POST', this.paths.serverList, { body: { key: '' } });
     const rows = Array.isArray(list) ? list : (list?.list ?? list?.servers ?? []);
     return { ok: true, detail: `Yealink accepted the key. ${(rows || []).length} server(s) configured.` };
   }
