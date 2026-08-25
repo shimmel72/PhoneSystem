@@ -256,6 +256,69 @@ export function switchHasTls() {
 }
 
 /**
+ * Whether the switch has been told about this SIP account yet.
+ *
+ * ---------------------------------------------------------------------------
+ * The gap this closes
+ *
+ * Nothing in the portal pushes to Asterisk. Endpoints and credentials reach
+ * the switch only when scripts/sync-asterisk.mjs writes them, from cron or by
+ * hand -- see docs/deploy-centos10.md 7.5, which says it in as many words.
+ *
+ * For a desk phone that is a step somebody takes while setting the phone up.
+ * For the app it is a trap, because the app provisions itself: signing in
+ * mints a device row with a brand new sip_username and password, and hands
+ * them straight to a handset that immediately tries to register with them.
+ * Until the sync runs, that account exists in the portal's database and
+ * nowhere else.
+ *
+ * Worse on reinstall. The install id lives in the keychain, so deleting the
+ * app loses it, and the next sign-in is a *new* install -- new username, new
+ * password, unknown to the switch again. Which makes "delete the app, install
+ * the new build, test" -- exactly what somebody does when they are chasing a
+ * bug -- a loop that cannot succeed.
+ *
+ * None of it is visible from the handset: registration fails, or flaps, or
+ * calls fail the moment they are placed, and every screen in the portal says
+ * the line is fine.
+ *
+ * Returns null when the answer is unknowable rather than guessing at it: a
+ * portal on a different host from the switch cannot read these files, and a
+ * warning that fires on every sign-in of a correctly split deployment would
+ * be worse than none.
+ * ---------------------------------------------------------------------------
+ */
+export function switchKnowsEndpoint(sipUsername) {
+  if (!sipUsername) return null;
+
+  let names;
+  try {
+    names = fs.readdirSync(path.join(ASTERISK_ETC, 'pjsip.d')).filter((n) => n.endsWith('.conf'));
+  } catch {
+    // No generated directory to read: either not this host, or the sync has
+    // never run at all. The second is worth saying, but this cannot tell them
+    // apart, and only the caller knows whether it is looking at its own switch.
+    return null;
+  }
+  if (names.length === 0) return null;
+
+  // The section header, not a bare mention: `[acme-app-x1]` is the endpoint,
+  // while the same text appears in `auth=` and `aors=` lines that a substring
+  // search would find in a file that had only half been written.
+  const header = new RegExp(`^\\s*\\[${escapeRegExp(sipUsername)}\\]\\s*$`, 'm');
+  for (const name of names) {
+    try {
+      if (header.test(fs.readFileSync(path.join(ASTERISK_ETC, 'pjsip.d', name), 'utf8'))) return true;
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
+
+const escapeRegExp = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
  * ICE servers for a WebRTC client.
  *
  * STUN alone is not enough, and the omission is worth being loud about: mobile

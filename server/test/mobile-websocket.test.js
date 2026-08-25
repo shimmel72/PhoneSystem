@@ -317,6 +317,95 @@ describe('call handling changed from the handset', () => {
  * for the app would be a second implementation to drift. What the app needs
  * that the portal's own Calls page does not is a narrowing to one line.
  */
+/**
+ * The line the switch has never been told about.
+ *
+ * Nothing in the portal pushes to Asterisk -- see docs/deploy-centos10.md 7.5.
+ * For a desk phone that is a setup step; for the app it is a trap, because
+ * signing in *creates* the line and hands the credentials straight to a
+ * handset that registers with them. Delete the app and sign in again and it is
+ * a new line, unknown to the switch again, which makes "reinstall and test" a
+ * loop that cannot succeed and says nothing about why.
+ */
+describe('a line the switch has not been given yet', () => {
+  let dir;
+  let conf;
+  let server;
+
+  /**
+   * One server across the whole suite, because the SIP username is minted by
+   * the first sign-in -- a fresh database each time would mean writing config
+   * for an account the next login never creates.
+   */
+  before(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pjsipd-'));
+    fs.mkdirSync(path.join(dir, 'pjsip.d'));
+    conf = path.join(dir, 'pjsip.d', 'tenant-1.conf');
+    fs.writeFileSync(conf, '; nothing here yet\n');
+    server = await boot({ ASTERISK_ETC: dir });
+  });
+
+  after(() => {
+    server?.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const signIn = async () => {
+    const res = await server.login();
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body.config;
+  };
+
+  const unpushed = (warnings) => warnings.find((w) => /not been pushed to the switch/.test(w));
+
+  let username;
+
+  test('is called out, with the command that fixes it', async () => {
+    const config = await signIn();
+    username = config.sip.username;
+
+    const said = unpushed(config.warnings);
+    assert.ok(said, JSON.stringify(config.warnings));
+    assert.match(said, /sync-asterisk\.mjs/);
+  });
+
+  /**
+   * The same text appears in `auth=` and `aors=` lines. Matching those would
+   * call a half-written file complete, which is the one moment this check is
+   * for.
+   */
+  test('is not satisfied by a mention that is not the endpoint', async () => {
+    fs.writeFileSync(conf, `[somebody-else]\ntype=endpoint\nauth=${username}\naors=${username}\n`);
+    assert.ok(unpushed((await signIn()).warnings));
+  });
+
+  test('says nothing once the switch has it', async () => {
+    fs.writeFileSync(conf, `[${username}]\ntype=endpoint\ncontext=tenant-1\n`);
+    const config = await signIn();
+    assert.equal(unpushed(config.warnings), undefined, JSON.stringify(config.warnings));
+  });
+});
+
+/** A portal on a different host cannot read these files and must not guess. */
+describe('a switch this portal cannot see', () => {
+  let server;
+
+  before(async () => {
+    server = await boot({ ASTERISK_ETC: path.join(os.tmpdir(), 'no-such-asterisk-etc') });
+  });
+
+  after(() => server?.stop());
+
+  test('produces no warning either way', async () => {
+    const { warnings } = (await server.login()).body.config;
+    assert.equal(
+      warnings.some((w) => /not been pushed to the switch/.test(w)),
+      false,
+      JSON.stringify(warnings),
+    );
+  });
+});
+
 describe('the call history an app reads', () => {
   let server;
   let token;
