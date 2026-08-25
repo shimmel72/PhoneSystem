@@ -43,6 +43,9 @@ describe('what the portal generates for the switch', () => {
         db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name,voicemail_enabled) VALUES (7,1,'1001','Dana Whitfield',0)").run();
         db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name,voicemail_enabled) VALUES (8,1,'1002','Reception; front desk',0)").run();
         db.prepare("INSERT INTO devices (tenant_id,extension_id,label,sip_username,sip_password,status) VALUES (1,7,'Desk','acme-1001','s3cret','active')").run();
+        // The mobile app's line. A WebSocket endpoint is generated differently
+        // enough from a desk phone's that it needs its own row here.
+        db.prepare("INSERT INTO devices (tenant_id,extension_id,label,kind,sip_username,sip_password,transport,status) VALUES (1,7,'Dana iPhone','mobile','acme-app-x1','s3cret','transport-wss','active')").run();
         db.prepare("INSERT INTO ring_groups (id,tenant_id,name,number,members,fallback_type,fallback_id) VALUES (4,1,'Front desk','600','[\\"1001\\"]','extension',8)").run();
         db.prepare("INSERT INTO ivrs (id,tenant_id,name,number,greeting,timeout,invalid_retries,direct_dial,options) VALUES (9,1,'Main menu','500','custom/welcome',8,3,1,'[{\\"digit\\":\\"1\\",\\"dest_type\\":\\"extension\\",\\"dest_id\\":7,\\"label\\":\\"Sales\\"},{\\"digit\\":\\"2\\",\\"dest_type\\":\\"ring_group\\",\\"dest_id\\":4,\\"label\\":\\"Front desk\\"}]')").run();
         db.prepare("INSERT INTO dids (id,reseller_id,tenant_id,e164,label,status,destination_type,destination_id) VALUES (3,1,1,'+12125550100','Main','active','ivr',9)").run();
@@ -170,6 +173,36 @@ describe('what the portal generates for the switch', () => {
     const endpoints = (conf.match(/^type=endpoint$/gm) || []).length;
     const identified = (conf.match(/^identify_by=/gm) || []).length;
     assert.equal(identified, endpoints, 'every endpoint needs it, not just the first');
+  });
+
+  /**
+   * The keys pressed in an IVR from the app.
+   *
+   * RFC 4733 puts the tone in the RTP stream, which a browser does through
+   * RTCDTMFSender. react-native-webrtc has no such thing -- no insertDTMF,
+   * nothing on RTCRtpSender -- so the app cannot put a tone in the media at
+   * all and sends SIP INFO instead.
+   *
+   * Under the default dtmf_mode the switch expects 4733 and nothing arrives.
+   * There is no error anywhere: the call is up, the audio is fine, the menu
+   * simply times out as though nobody pressed anything.
+   */
+  test('a WebSocket endpoint takes the DTMF a mobile app can actually send', () => {
+    const conf = render.renderPjsipConf(1);
+    const app = conf.slice(conf.indexOf('[acme-app-x1]'));
+
+    assert.match(app, /^webrtc=yes$/m);
+    // auto_info, not info: RFC 4733 stays in use with anything that negotiated
+    // telephone-event, and INFO is the fallback rather than the rule.
+    assert.match(app, /^dtmf_mode=auto_info$/m);
+  });
+
+  /** A desk phone on TLS or UDP does 4733 properly, and must be left alone. */
+  test('a desk phone is not moved onto INFO with it', () => {
+    const conf = render.renderPjsipConf(1);
+    const desk = conf.slice(conf.indexOf('[acme-1001]'), conf.indexOf('[acme-app-x1]'));
+
+    assert.equal(/^dtmf_mode=/m.test(desk), false, desk);
   });
 
   test('the shipped cdr_manager.conf carries the mappings the dialplan needs', () => {

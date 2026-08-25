@@ -1562,6 +1562,24 @@ export function renderPjsipConf(tenantId) {
             // files to install and renew -- the fingerprint is exchanged in
             // the SDP, so it does not have to be one a CA has signed.
             'dtls_auto_generate_cert=yes',
+            // Accept the digits a React Native softphone can actually send.
+            //
+            // The default is rfc4733, which puts the tone in the RTP stream.
+            // A browser does that through RTCDTMFSender; react-native-webrtc
+            // has no such thing -- no insertDTMF, nothing on RTCRtpSender --
+            // so the app has no way to put a tone in the media at all and
+            // sends SIP INFO instead.
+            //
+            // auto_info rather than info: RFC 4733 is still used with anyone
+            // who negotiated telephone-event, and INFO is the fallback rather
+            // than the rule. Incoming INFO is handled by
+            // res_pjsip_dtmf_info whatever this says, so this line is about
+            // the direction the switch *sends*; it is set here so that the two
+            // halves cannot disagree about a menu that only works one way.
+            //
+            // Without it every key pressed in an IVR from the app went
+            // nowhere, and the menu simply timed out.
+            'dtmf_mode=auto_info',
           ]
         : sdesTransport(d.transport)
           ? [

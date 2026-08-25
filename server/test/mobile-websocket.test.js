@@ -309,6 +309,82 @@ describe('call handling changed from the handset', () => {
   });
 });
 
+/**
+ * The recents tab.
+ *
+ * There is no mobile call-history endpoint and there should not be: /cdrs is
+ * already the portal's call log, already scoped by tenancy, and a parallel copy
+ * for the app would be a second implementation to drift. What the app needs
+ * that the portal's own Calls page does not is a narrowing to one line.
+ */
+describe('the call history an app reads', () => {
+  let server;
+  let token;
+
+  const cdrs = async (query) => {
+    const res = await fetch(`${server.base}/cdrs${query}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    return (await res.json()).data;
+  };
+
+  before(async () => {
+    server = await boot({});
+    const res = await server.login();
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    token = res.body.token;
+
+    server.query(`
+      const add = db.prepare(\`INSERT INTO cdrs (tenant_id,uniqueid,calldate,clid,src,dst,direction,disposition,billsec)
+                              VALUES (1,?,?,?,?,?,?,?,?)\`);
+      add.run('a', '2026-08-25 09:00:00', '"Jane" <5125550101>', '5125550101', '1001', 'inbound', 'ANSWERED', 30);
+      add.run('b', '2026-08-25 10:00:00', '', '1001', '5125559999', 'outbound', 'ANSWERED', 12);
+      // Two colleagues, on the same account and nothing to do with this line.
+      add.run('c', '2026-08-25 11:00:00', '', '1002', '1003', 'internal', 'ANSWERED', 5);
+      return true;
+    `);
+  });
+
+  after(() => server?.stop());
+
+  test('is narrowed to the line that asked for it', async () => {
+    const rows = await cdrs('?extension=1001');
+    assert.deepEqual(
+      rows.map((r) => r.uniqueid).sort(),
+      ['a', 'b'],
+      JSON.stringify(rows),
+    );
+  });
+
+  /**
+   * The reason the filter has to exist. Tenancy scope says a customer may see
+   * their company's calls, which is right for the portal's Calls page and is
+   * somebody else's call log in a handset's recents list.
+   */
+  test('is the whole account without it, which is why the app sends one', async () => {
+    assert.equal((await cdrs('')).length, 3);
+  });
+
+  /**
+   * Exact match on either end. The `q` search box matches with LIKE, and 1001
+   * is inside 11001 -- so a search-shaped filter would quietly mix in the calls
+   * of whoever holds the longer number.
+   */
+  test('does not match a longer number that contains it', async () => {
+    server.query(`
+      db.prepare(\`INSERT INTO cdrs (tenant_id,uniqueid,calldate,clid,src,dst,direction,disposition,billsec)
+                   VALUES (1,'d','2026-08-25 12:00:00','','11001','5125550000','outbound','ANSWERED',3)\`).run();
+      return true;
+    `);
+    const rows = await cdrs('?extension=1001');
+    assert.equal(
+      rows.some((r) => r.uniqueid === 'd'),
+      false,
+      JSON.stringify(rows),
+    );
+  });
+});
+
 describe('an app issued a WebSocket line with no relay', () => {
   let server;
   let config;
