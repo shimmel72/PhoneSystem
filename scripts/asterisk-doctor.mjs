@@ -66,7 +66,31 @@ function probeSystemd() {
 
 process.chdir(path.join(import.meta.dirname, '..', 'server'));
 const { ENV_FILE, envFileProblems } = await import('../server/src/lib/env.js');
-const { requireMigrated } = await import('./lib/require-db.mjs');
+const { requireDatabase, requireMigrated } = await import('./lib/require-db.mjs');
+
+/**
+ * Before the database module, because that module creates what it cannot find.
+ *
+ * server/.env holds credentials and is not world-readable, so running this as
+ * yourself rather than as the service account skips it silently: DB_PATH is
+ * never set, the fallback under the checkout is used, and one of two things
+ * happens. On a writable checkout an empty database is created and every
+ * answer below is confident and about nothing -- no tenants, so no endpoints
+ * to compare and no dialplan to check, from a tool whose whole job is to
+ * notice that. On a deployment where the checkout is not writable it is worse
+ * only in appearance: an EACCES from fs.mkdirSync with a stack trace naming
+ * node internals, which reads as a broken install rather than as "use sudo".
+ *
+ * That crash is the one this tool must not have -- see the note on
+ * requireMigrated below, which is the same argument one line later. It was
+ * guarded there and not here, so the doctor died before reaching its own
+ * guard.
+ */
+requireDatabase({
+  serverDir: path.join(import.meta.dirname, '..', 'server'),
+  envFile: ENV_FILE,
+  what: 'The doctor',
+});
 
 const { db } = await import('../server/src/db/index.js');
 
