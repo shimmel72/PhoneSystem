@@ -216,8 +216,14 @@ describe('voicemail.conf', () => {
     assert.equal(first.adopted, 1, 'the handset change should be learned');
     assert.match(lineFor(asterisk.renderVoicemailConf(), '1001'), /=> 778899,/);
 
-    // Idempotent: a second pass has nothing to learn and nothing to write.
-    assert.deepEqual(voicemail.reconcilePins(), { checked: first.checked, adopted: 0, pushed: 0 });
+    // Idempotent: a second pass has nothing to learn, nothing to write, and
+    // nothing to complain about.
+    assert.deepEqual(voicemail.reconcilePins(), {
+      checked: first.checked,
+      adopted: 0,
+      pushed: 0,
+      failure: null,
+    });
   });
 
   test('a secret.conf that is not a PIN leaves the working one alone', () => {

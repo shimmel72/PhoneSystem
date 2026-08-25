@@ -1341,6 +1341,80 @@ function isKnownWebProxy(address) {
   }
 }
 
+/**
+ * Whether the portal can write into the voicemail spool, and if not, why.
+ *
+ * The systemd sandbox is checked first because it wins over everything else:
+ * `ProtectSystem=strict` with `ReadOnlyPaths=/var/spool/asterisk` makes the
+ * tree read-only for that process however the files are owned, and every
+ * chmod in the world will not move it. The shipped unit had exactly that,
+ * from when the portal only read this tree.
+ */
+function spoolWritable(root) {
+  const unit = systemctl('show', 'phonesystem', '-p', 'ReadOnlyPaths', '-p', 'ReadWritePaths',
+    '-p', 'ProtectSystem', '-p', 'User', '--no-pager');
+  const setting = (name) => new RegExp(`${name}=(.*)`).exec(unit || '')?.[1]?.trim() ?? '';
+  const readOnly = setting('ReadOnlyPaths');
+  const readWrite = setting('ReadWritePaths');
+  const covers = (list, dir) =>
+    list.split(/\s+/).filter(Boolean).some((p) => dir === p || dir.startsWith(p.replace(/\/$/, '') + '/'));
+
+  if (unit && covers(readOnly, root) && !covers(readWrite, root)) {
+    bad('Voicemail spool writes',
+      `the phonesystem unit mounts ${root} read-only, so a PIN or a greeting saved in the portal ` +
+        'is saved in the database and never reaches the switch',
+      'Replace ReadOnlyPaths=/var/spool/asterisk with ' +
+        `ReadWritePaths=${root} in /etc/systemd/system/phonesystem.service, then ` +
+        'sudo systemctl daemon-reload && sudo systemctl restart phonesystem');
+    return;
+  }
+
+  // Unix permissions, worked out for the portal user rather than for root.
+  const who = (setting('User') || 'phonesystem').trim();
+  const account = (() => {
+    try {
+      const line = fs.readFileSync('/etc/passwd', 'utf8').split('\n').find((l) => l.startsWith(`${who}:`));
+      const [, , uid, gid] = line?.split(':') ?? [];
+      return uid ? { uid: Number(uid), gid: Number(gid) } : null;
+    } catch {
+      return null;
+    }
+  })();
+  if (!account) {
+    warn('Voicemail spool writes', `there is no ${who} account on this host, so this cannot be checked`);
+    return;
+  }
+  const groups = (() => {
+    try {
+      return execFileSync('id', ['-G', who], { encoding: 'utf8' }).trim().split(/\s+/).map(Number);
+    } catch {
+      return [account.gid];
+    }
+  })();
+
+  let st;
+  try {
+    st = fs.statSync(root);
+  } catch {
+    warn('Voicemail spool writes', `${root} could not be inspected`);
+    return;
+  }
+  const mode = st.mode & 0o777;
+  const writable =
+    st.uid === account.uid ? Boolean(mode & 0o200)
+      : groups.includes(st.gid) ? Boolean(mode & 0o020)
+        : Boolean(mode & 0o002);
+
+  if (writable) {
+    ok('Voicemail spool writes', `${who} can write ${root}`);
+  } else {
+    bad('Voicemail spool writes',
+      `${who} cannot write ${root}, so a PIN or greeting saved in the portal never reaches the switch`,
+      `sudo usermod -aG asterisk ${who} && sudo chmod -R g+rwX ${root} ` +
+        `&& sudo chmod g+s ${root} (then restart the portal)`);
+  }
+}
+
 // Voicemail, which fails in three separate places and looks the same from a
 // handset in all of them: the mailbox does not exist on the switch, the switch
 // writes messages somewhere the portal does not read, or the line has
@@ -1422,6 +1496,21 @@ function isKnownWebProxy(address) {
         `${portalRoot} exists and the portal cannot read it, so no message will ever appear in the portal`,
         'sudo usermod -aG asterisk phonesystem (then restart the portal).');
     }
+
+    // Reading is no longer enough.
+    //
+    // The portal writes into this tree: greetings recorded or uploaded from
+    // the browser, and secret.conf, which is the file app_voicemail reads a
+    // mailbox PIN from in preference to voicemail.conf. Both fail in the same
+    // silent way -- the portal saves, the screen agrees, and the switch is
+    // still on the old greeting or the old PIN.
+    //
+    // Two separate things can stop it and they are fixed in different places,
+    // so they are reported apart. This check runs as root, so unix permissions
+    // are worked out against the *portal's* identity rather than tested
+    // directly -- root can write to anything, and a check that passes because
+    // of that is worse than none.
+    spoolWritable(portalRoot);
   }
 
   // Whether the PIN the portal shows is the PIN the phone wants.

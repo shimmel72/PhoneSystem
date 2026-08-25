@@ -162,8 +162,98 @@ describe('the portal PIN and the switch PIN', () => {
 
   test('a PIN that is not digits is refused rather than written', () => {
     const before = fs.readFileSync(secret('1001'), 'utf8');
-    assert.equal(vm.writeSpoolPin(box(), 'letters'), false);
+    assert.equal(vm.writeSpoolPin(box(), 'letters').ok, false);
     assert.equal(fs.readFileSync(secret('1001'), 'utf8'), before);
+  });
+
+  // --------------------------------------------- when the write is refused ---
+
+  test('each way the spool refuses a write names its own repair', () => {
+    // "Could not be written to the spool" is true of a read-only systemd
+    // sandbox, a missing group membership and a full disk alike, and sends
+    // somebody to look at none of them. The first two actually happen, and
+    // they are repaired in completely different places.
+    //
+    // Checked as a mapping rather than by provoking the real errno: these
+    // tests run as root, and root ignores permission bits entirely.
+    const sandbox = vm.cannotWrite('/var/spool/asterisk/voicemail/x', { code: 'EROFS' });
+    assert.match(sandbox, /read-only/i);
+    assert.match(sandbox, /ReadWritePaths/, 'the systemd fix is the one that applies to EROFS');
+    assert.doesNotMatch(sandbox, /chmod/, 'no chmod will move a read-only mount');
+
+    const perms = vm.cannotWrite('/var/spool/asterisk/voicemail/x', { code: 'EACCES' });
+    assert.match(perms, /not allowed to write/i);
+    assert.match(perms, /usermod -aG asterisk/, 'the unix fix is group membership');
+
+    // Anything else carries the system's own words rather than a guess.
+    const other = vm.cannotWrite('/x', { code: 'ENOSPC', message: 'no space left on device' });
+    assert.match(other, /no space left on device/);
+  });
+
+  test('the reason travels all the way to the screen', () => {
+    // A directory where the file goes: a write even root cannot make.
+    fs.rmSync(secret('1001'), { force: true });
+    fs.mkdirSync(secret('1001'), { recursive: true });
+    try {
+      const out = vm.setMailboxPin(box(), '357911');
+      // Saved either way -- the database is not the thing that failed, and a
+      // PIN the portal has and the switch does not is still worth keeping.
+      assert.equal(portalPin(), '357911');
+      assert.ok(out.warning, 'a failed spool write was reported as a clean save');
+      assert.match(out.warning, /EISDIR|illegal operation|could not be written/i);
+      // And what happens next, because something does: the sync runs as root.
+      assert.match(out.warning, /phonesystem-sync/);
+    } finally {
+      fs.rmSync(secret('1001'), { recursive: true, force: true });
+    }
+  });
+
+  test('the sync reports one reason rather than one per mailbox', () => {
+    fs.rmSync(secret('1001'), { force: true });
+    fs.mkdirSync(secret('1001'), { recursive: true });
+    try {
+      setPortalPin('112358', new Date().toISOString());
+      const out = vm.reconcilePins();
+      assert.equal(out.pushed, 0);
+      assert.ok(out.failure, 'the sync had nothing to say about why nothing was pushed');
+    } finally {
+      fs.rmSync(secret('1001'), { recursive: true, force: true });
+    }
+  });
+
+  test('a secret.conf Asterisk could not read is removed rather than left', () => {
+    // The failure that is worse than not writing at all. With no secret.conf
+    // app_voicemail falls back to the PIN in voicemail.conf and the mailbox
+    // still opens; with one it cannot read, nobody can get in.
+    //
+    // The real case is a spool owned by asterisk and a portal that is not
+    // root, so both halves of that are stood up here: a directory belonging
+    // to somebody else, and a process that cannot chown.
+    const dirOf = path.dirname(secret('1001'));
+    fs.rmSync(secret('1001'), { force: true });
+    const original = fs.statSync(dirOf);
+    const realGetuid = process.getuid;
+    const realChown = fs.chownSync;
+    try {
+      fs.chownSync(dirOf, 1, 1);
+      process.getuid = () => 12345;
+      fs.chownSync = () => {
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      };
+
+      const out = vm.writeSpoolPin(box(), '778899');
+      assert.equal(out.ok, false);
+      assert.match(out.reason, /readable by Asterisk/i);
+      assert.equal(
+        fs.existsSync(secret('1001')),
+        false,
+        'a file the switch cannot read is a mailbox nobody can enter -- it should have been removed',
+      );
+    } finally {
+      process.getuid = realGetuid;
+      fs.chownSync = realChown;
+      fs.chownSync(dirOf, original.uid, original.gid);
+    }
   });
 
   // ------------------------------------------------- one store, not two ---

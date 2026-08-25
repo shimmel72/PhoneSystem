@@ -253,14 +253,18 @@ RestartSec=5
 # systemd waits before SIGKILL if something is genuinely wedged.
 TimeoutStopSec=20
 
-# The portal needs its own data directory and read access to Asterisk's
-# spool, and nothing else.
+# The portal needs its own data directory, read access to Asterisk's spool,
+# and write access to the voicemail tree inside it -- see below.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/opt/phonesystem/data
 ReadOnlyPaths=/var/spool/asterisk
+# Narrower than the line above, and it wins: greetings recorded in the browser
+# and the mailbox PIN file both land here. Without it they are saved in the
+# database, reported as saved, and never reach the switch.
+ReadWritePaths=/var/spool/asterisk/voicemail
 
 # Where the portal leaves unban requests for the root helper (§7.9). systemd
 # creates this owned by the service account and exempts it from
@@ -542,16 +546,48 @@ of what the app needs.
 ### Spool permissions
 
 The portal reads what the switch writes: voicemail, recordings, received
-faxes. Give it group read rather than making it root:
+faxes. Give it group access rather than making it root:
 
 ```bash
 sudo usermod -a -G asterisk phonesystem
-sudo chmod -R g+rX /var/spool/asterisk/voicemail /var/spool/asterisk/monitor
+sudo chmod -R g+rX /var/spool/asterisk/monitor
+# The voicemail tree is written as well as read -- see below.
+sudo chmod -R g+rwX /var/spool/asterisk/voicemail
+# New mailbox directories inherit the group, so a mailbox created next month
+# is as writable as the ones created today.
+sudo find /var/spool/asterisk/voicemail -type d -exec chmod g+s {} +
 ```
 
-The portal only ever reads these. Deleting a recording on expiry is the one
-exception — if you use retention, that path needs write as well, and
-`ReadOnlyPaths=/var/spool/asterisk` in the unit file has to come off.
+**The voicemail tree is not read-only.** Three things the portal writes there:
+
+- **greetings** recorded or uploaded from the browser (`unavail.wav`,
+  `temp.wav`, `greet.wav` beside the mailbox);
+- **`secret.conf`**, which is where app_voicemail reads a mailbox PIN from.
+  `voicemail.conf` only supplies one when that file does not exist, so from
+  the first time anybody uses the retrieval menu it is the only copy that
+  counts — a PIN that cannot be written here is a PIN the portal displays and
+  the phone refuses;
+- **deleting a message** on expiry, if you use retention.
+
+All three fail the same silent way: the portal saves, the screen agrees, and
+the switch keeps the old greeting or the old PIN. Two separate things can
+cause it and they are fixed in different places —
+
+`EROFS` is the **systemd sandbox**, not the file mode: `ProtectSystem=strict`
+with `ReadOnlyPaths=/var/spool/asterisk` makes the tree read-only for that
+process however it is owned, and no chmod will move it. That is what the
+`ReadWritePaths=/var/spool/asterisk/voicemail` line in §4 is for.
+
+`EACCES` is **group membership**: the commands above. Remember that adding a
+user to a group only takes effect for new processes, so restart the portal
+afterwards.
+
+`sudo node scripts/asterisk-doctor.mjs` reports the two apart, under
+*Voicemail spool writes*, and works out the unix side against the portal
+user's own identity rather than root's.
+
+Nothing else in the spool needs write access, which is why the read-only
+mount above stays and one directory is carved out of it.
 
 ---
 

@@ -192,37 +192,135 @@ export function spoolPin(box) {
 }
 
 /**
+ * Why a write into the spool did not happen, in the words that name the fix.
+ *
+ * The two failures look identical from the portal and are repaired in
+ * completely different places, so they must not arrive as the same sentence.
+ * A unix permission problem is fixed with group membership and a chmod. EROFS
+ * is not a permission problem at all: on a systemd deployment it is the
+ * sandbox -- `ProtectSystem=strict` plus `ReadOnlyPaths=/var/spool/asterisk`
+ * makes the tree read-only for that process however the files are owned, and
+ * no amount of chmod will move it.
+ *
+ * Exported so the mapping can be tested. The tests run as root, and root
+ * ignores permission bits -- there is no way to provoke a real EACCES from
+ * inside them, so the sentence each errno produces is checked directly.
+ */
+export const cannotWrite = (target, err) => {
+  if (err.code === 'EROFS') {
+    return (
+      `${target} is read-only for the portal. That is usually the systemd sandbox rather than the ` +
+      'file: the phonesystem unit needs ReadWritePaths=/var/spool/asterisk/voicemail (and not ' +
+      'ReadOnlyPaths=/var/spool/asterisk).'
+    );
+  }
+  if (err.code === 'EACCES' || err.code === 'EPERM') {
+    return (
+      `the portal is not allowed to write ${target}. Add it to the group that owns the spool and ` +
+      'let that group write: usermod -aG asterisk phonesystem, then ' +
+      'chmod -R g+rwX /var/spool/asterisk/voicemail.'
+    );
+  }
+  return `${target} could not be written: ${err.message}`;
+};
+
+/**
+ * Makes a file in the spool one Asterisk can actually read.
+ *
+ * This is the half that fails quietly. The portal and Asterisk are different
+ * users, and a credential written 0600 by the portal into a tree owned by
+ * asterisk is a file the switch cannot open -- which is *worse* than not
+ * writing it at all: with no secret.conf app_voicemail falls back to the PIN
+ * in voicemail.conf and the mailbox still opens, while an unreadable one is a
+ * mailbox nobody can enter.
+ *
+ * Root hands the file over outright. A portal running as itself cannot, so it
+ * does the next best thing: the group that owns the mailbox directory -- which
+ * it must already be a member of, or it could not have written here -- and
+ * 0640, which Asterisk reads as a member of that group. If neither works the
+ * caller deletes the file rather than leaving a locked mailbox behind.
+ */
+function handOverToAsterisk(file, dirStat) {
+  const me = typeof process.getuid === 'function' ? process.getuid() : null;
+  // Nothing to hand over: same user, or a platform without any of this.
+  if (me === null || !dirStat || dirStat.uid === me) return { ok: true };
+
+  try {
+    fs.chownSync(file, dirStat.uid, dirStat.gid);
+    return { ok: true };
+  } catch {
+    // Not root, which is the normal case.
+  }
+  try {
+    fs.chownSync(file, me, dirStat.gid);
+    fs.chmodSync(file, 0o640);
+    return { ok: true };
+  } catch {
+    return {
+      ok: false,
+      reason:
+        `${file} could be written but not made readable by Asterisk, which runs as another user. ` +
+        'The portal needs to be in the group that owns the mailbox: usermod -aG asterisk ' +
+        'phonesystem, then restart the portal.',
+    };
+  }
+}
+
+/**
  * Writes the PIN where app_voicemail will read it.
  *
- * Ownership is matched to the mailbox directory rather than left as whoever
- * the portal runs as. A secret.conf that Asterisk cannot read is worse than
- * none at all: with no file it falls back to voicemail.conf and the mailbox
- * still opens, while an unreadable one is a mailbox nobody can enter.
+ * voicemail.conf only supplies a PIN when this file does not exist, so from
+ * the first time anybody uses the retrieval menu it is the only thing the
+ * switch reads. A PIN that reaches the database and not this file is a PIN
+ * the portal displays and the phone refuses.
  *
- * 0600 against the directory's owner, because this is a credential sitting in
- * a tree that also holds audio the portal serves.
+ * 0600 against the mailbox's own owner, because this is a credential sitting
+ * in a tree that also holds audio the portal serves.
+ *
+ * Returns the reason rather than a bare false. Both ways this fails are
+ * repaired somewhere else entirely -- a systemd sandbox, or group membership
+ * -- and "could not be written" sends somebody to look at neither.
  */
 export function writeSpoolPin(box, pin) {
   const digits = String(pin ?? '').replace(/\D/g, '');
-  if (!digits) return false;
+  if (!digits) return { ok: false, reason: 'a PIN with no digits in it is not written to the spool' };
   const file = resolveFile(secretPath(box));
-  if (!file) return false;
+  if (!file) return { ok: false, reason: 'that mailbox resolves outside the voicemail root' };
+
+  const dir = path.dirname(file);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch (err) {
+    return { ok: false, reason: cannotWrite(dir, err) };
+  }
+
+  // Read before writing: once the file exists the directory is still the
+  // thing that says who Asterisk runs as.
+  let dirStat = null;
+  try {
+    dirStat = fs.statSync(dir);
+  } catch {
+    // Just created it, or unreadable. Either way there is nothing to match.
+  }
 
   try {
-    const dir = path.dirname(file);
-    fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(file, `[general]\npassword = ${digits}\n`, { mode: 0o600 });
-    try {
-      const owner = fs.statSync(dir);
-      fs.chownSync(file, owner.uid, owner.gid);
-    } catch {
-      // EPERM when the portal is not root and does not own the tree. The file
-      // is still written; the doctor reports it if Asterisk cannot read it.
-    }
-    return true;
-  } catch {
-    return false;
+  } catch (err) {
+    return { ok: false, reason: cannotWrite(file, err) };
   }
+
+  const handed = handOverToAsterisk(file, dirStat);
+  if (!handed.ok) {
+    // A file the switch cannot read locks the mailbox. Falling back to
+    // voicemail.conf keeps it open, so the file goes.
+    try {
+      fs.unlinkSync(file);
+    } catch {
+      // Then it is there and unreadable, which the reason already describes.
+    }
+    return handed;
+  }
+  return { ok: true };
 }
 
 /**
@@ -274,11 +372,16 @@ export function setMailboxPin(box, pin) {
     }
   })();
 
-  if (writeSpoolPin(box, digits)) return { warning: null };
+  const written = writeSpoolPin(box, digits);
+  if (written.ok) return { warning: null };
   return {
+    // The reason, not a shrug. "Could not be written to the spool" is true of
+    // a read-only sandbox, a missing group membership and a full disk alike,
+    // and sends somebody to look at none of them.
     warning:
-      'The new PIN was saved but could not be written to the voicemail spool, so the phone may ' +
-      'still want the old one. Check the spool is writable, then run: sudo systemctl start phonesystem-sync',
+      'The PIN is saved, and the phone will not want it until the spool is written: ' +
+      `${written.reason} Until then the switch keeps the previous PIN. ` +
+      'The next `sudo systemctl start phonesystem-sync` writes it as root either way.',
   };
 }
 
@@ -310,6 +413,7 @@ export function reconcilePins() {
   let checked = 0;
   let adopted = 0;
   let pushed = 0;
+  let failure = null;
 
   for (const box of boxes) {
     const ours = String(decrypt(box.pin) ?? '').replace(/\D/g, '');
@@ -319,7 +423,15 @@ export function reconcilePins() {
     if (!theirs) {
       // Never written by Asterisk. Seed it, so the switch and the portal are
       // reading the same number rather than agreeing by coincidence.
-      if (ours && writeSpoolPin(box, ours)) pushed++;
+      //
+      // This is the branch a fresh deployment spends all its time in, so a
+      // spool that cannot be written has to be reported from here as well --
+      // recording it only where the portal outranks the switch meant the
+      // commonest case of all failed and said nothing.
+      if (!ours) continue;
+      const written = writeSpoolPin(box, ours);
+      if (written.ok) pushed++;
+      else if (!failure) failure = written.reason;
       continue;
     }
     if (theirs.pin === ours) continue;
@@ -331,7 +443,12 @@ export function reconcilePins() {
     const portalWins = changedHere && changedHere.getTime() > theirs.at.getTime();
 
     if (portalWins) {
-      if (writeSpoolPin(box, ours)) pushed++;
+      const written = writeSpoolPin(box, ours);
+      if (written.ok) pushed++;
+      // Said once, not per mailbox: on a deployment where the spool cannot be
+      // written this is the same sentence a hundred times, and the sync's
+      // output is where somebody looks when a PIN has not landed.
+      else if (!failure) failure = written.reason;
     } else {
       db.prepare(
         `UPDATE voicemail_boxes SET pin = ?, pin_changed_at = ?, updated_at = datetime('now') WHERE id = ?`,
@@ -339,7 +456,7 @@ export function reconcilePins() {
       adopted++;
     }
   }
-  return { checked, adopted, pushed };
+  return { checked, adopted, pushed, failure };
 }
 
 /** @deprecated Kept as the old name; reconcilePins does both directions. */
@@ -399,8 +516,24 @@ export function saveGreeting(box, kind, wav, { until = null } = {}) {
   const relative = greetingPath(box, kind);
   const full = resolveFile(relative);
   if (!full) throw new Error(`Refusing to write a greeting outside the voicemail root: ${relative}`);
-  fs.mkdirSync(path.dirname(full), { recursive: true });
-  fs.writeFileSync(full, wav);
+
+  // The same two failures as the PIN file, and worth naming for the same
+  // reason: a bare EACCES on this path reached the screen as "EACCES: permission
+  // denied, open '/var/spool/...'", which is a stack trace wearing a sentence.
+  try {
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, wav);
+  } catch (err) {
+    throw new HttpError(500, `The greeting could not be saved: ${cannotWrite(full, err)}`);
+  }
+  // And it has to be a file Asterisk can play, which on a spool owned by
+  // another user is not automatic.
+  try {
+    handOverToAsterisk(full, fs.statSync(path.dirname(full)));
+  } catch {
+    // Best effort: unlike the PIN file, a greeting the switch cannot read
+    // falls back to the system greeting rather than locking anything.
+  }
 
   if (kind === 'temp') {
     db.prepare(

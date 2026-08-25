@@ -220,6 +220,13 @@ writeIfChanged(path.join(ETC, 'features.conf'), renderFeatures(), 'features');
   const pins = dryRun ? { adopted: 0, pushed: 0 } : reconcilePins();
   if (pins.adopted) log(`  read back    ${pins.adopted} voicemail PIN(s) changed from a handset`);
   if (pins.pushed) log(`  wrote        ${pins.pushed} voicemail PIN(s) set in the portal`);
+  // This sync runs as root, so a spool it cannot write is a real problem and
+  // not a permissions gap the next run will make up for. Said once with the
+  // reason, rather than once per mailbox -- a hundred identical lines is a
+  // wall somebody scrolls past.
+  if (pins.failure) {
+    log(`  PROBLEM      voicemail PINs are not reaching the switch: ${pins.failure}`);
+  }
 }
 writeIfChanged(path.join(ETC, 'voicemail.conf'), renderVoicemailConf(), 'voicemail');
 // The parking lots. Switch-wide for the same reason as voicemail.conf:
