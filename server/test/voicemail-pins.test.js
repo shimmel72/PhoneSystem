@@ -256,6 +256,65 @@ describe('the portal PIN and the switch PIN', () => {
     }
   });
 
+  test('a file the switch could not open is not left behind as a locked mailbox', () => {
+    // The chown and the chmod can both succeed and still produce a file
+    // Asterisk cannot read: setting the file's group to the mailbox
+    // directory's only helps if Asterisk is in that group, and when the
+    // portal created the directory itself it is not. Nothing errors, the
+    // portal reports a saved PIN, and the mailbox is shut.
+    //
+    // So the outcome is checked rather than the calls, and a file that fails
+    // the check goes -- with no secret.conf the PIN in voicemail.conf applies
+    // and the mailbox still opens.
+    //
+    // Standing this up takes two stubs because the test process really is
+    // root: root hands the file over outright, which is the *working* path.
+    // What is under test is the fallback a portal running as itself takes.
+    const dirOf = path.dirname(secret('1001'));
+    fs.rmSync(secret('1001'), { force: true });
+    const original = fs.statSync(dirOf);
+    const realGetuid = process.getuid;
+    const realChown = fs.chownSync;
+    try {
+      // A directory owned by "Asterisk" (uid 1) with a group uid 1 is not in.
+      fs.chownSync(dirOf, 1, 0);
+      process.getuid = () => 0;
+      fs.chownSync = (target, uid, gid) => {
+        // Giving the file away is what root can do and the portal cannot.
+        if (uid !== 0) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+        return realChown(target, uid, gid);
+      };
+
+      const out = vm.writeSpoolPin(box(), '778899');
+      assert.equal(out.ok, false, 'a file uid 1 cannot read was accepted');
+      assert.match(out.reason, /readable by Asterisk/i);
+      assert.equal(fs.existsSync(secret('1001')), false, 'the locked file was left behind');
+    } finally {
+      process.getuid = realGetuid;
+      fs.chownSync = realChown;
+      fs.chownSync(dirOf, original.uid, original.gid);
+    }
+  });
+
+  test('readableBy answers for another user, since we cannot become them', () => {
+    // The portal cannot setuid to test this, and the question is about the
+    // user Asterisk runs as. Owner, group and other, each checked.
+    const file = path.join(dir, 'perm-probe');
+    fs.writeFileSync(file, 'x');
+
+    fs.chownSync(file, 0, 0);
+    fs.chmodSync(file, 0o600);
+    assert.equal(vm.readableBy(0, fs.statSync(file)), true, 'the owner can read its own 0600');
+    assert.equal(vm.readableBy(1, fs.statSync(file)), false, 'nobody else can');
+
+    fs.chmodSync(file, 0o604);
+    assert.equal(vm.readableBy(1, fs.statSync(file)), true, 'world-readable is readable by anyone');
+
+    fs.chmodSync(file, 0o640);
+    fs.chownSync(file, 0, 0);
+    assert.equal(vm.readableBy(1, fs.statSync(file)), false, 'uid 1 is not in group 0 here');
+  });
+
   // ------------------------------------ telling the switch to read it back ---
 
   test('the switch is told to re-read the file it only reads once', async () => {

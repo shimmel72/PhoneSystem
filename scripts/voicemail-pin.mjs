@@ -101,12 +101,38 @@ const confPin = (box) => {
 const uptime = cli('core show uptime');
 const reloaded = /Last reload:?\s*(.+)/i.exec(uptime)?.[1] ?? null;
 
-console.log('  mailbox        portal    voicemail.conf  secret.conf  spool file');
-console.log('  ' + '-'.repeat(72));
+/** Names for the numbers stat gives back. Groups are not in /etc/passwd. */
+const nameFrom = (file, field) => (id) => {
+  try {
+    const line = fs
+      .readFileSync(file, 'utf8')
+      .split('\n')
+      .find((l) => l.split(':')[field] === String(id));
+    return line ? line.split(':')[0] : String(id);
+  } catch {
+    return String(id);
+  }
+};
+const userName = nameFrom('/etc/passwd', 2);
+const groupName = nameFrom('/etc/group', 2);
+
+/** Who Asterisk runs as, which is who has to be able to read these files. */
+const asteriskUid = (() => {
+  try {
+    const line = fs.readFileSync('/etc/passwd', 'utf8').split('\n').find((l) => l.startsWith('asterisk:'));
+    return line ? Number(line.split(':')[2]) : null;
+  } catch {
+    return null;
+  }
+})();
+
+console.log('  mailbox        portal    voicemail.conf  secret.conf  asterisk reads  spool file');
+console.log('  ' + '-'.repeat(88));
 
 let unwritten = 0;
 let disagree = 0;
 let unreadable = 0;
+let locked = 0;
 
 for (const box of boxes) {
   const ours = String(decrypt(box.pin) ?? '').replace(/\D/g, '') || '(none)';
@@ -118,18 +144,16 @@ for (const box of boxes) {
   if (!theirs && fs.existsSync(file)) state = 'unparseable';
 
   let detail = '--';
+  let reachable = '--';
   try {
     const st = fs.statSync(file);
-    const owner = (() => {
-      try {
-        const passwd = fs.readFileSync('/etc/passwd', 'utf8').split('\n');
-        const name = (uid) => passwd.find((l) => l.split(':')[2] === String(uid))?.split(':')[0];
-        return `${name(st.uid) ?? st.uid}:${name(st.gid) ?? st.gid}`;
-      } catch {
-        return `${st.uid}:${st.gid}`;
-      }
-    })();
-    detail = `${(st.mode & 0o777).toString(8)} ${owner}`;
+    detail = `${(st.mode & 0o777).toString(8)} ${userName(st.uid)}:${groupName(st.gid)}`;
+    // The question that actually decides it, answered here rather than left
+    // as arithmetic on a mode and two names. A file the switch cannot open is
+    // a mailbox nobody can enter, and it looks identical from every screen to
+    // a PIN that saved perfectly.
+    reachable = asteriskUid === null ? '?' : vm.readableBy(asteriskUid, st) ? 'yes' : 'NO';
+    if (reachable === 'NO') locked++;
   } catch {
     detail = 'absent';
     unwritten++;
@@ -140,7 +164,7 @@ for (const box of boxes) {
 
   console.log(
     `  ${String(box.mailbox).padEnd(14)} ${ours.padEnd(9)} ${String(confPin(box) ?? '--').padEnd(15)} ` +
-      `${state.padEnd(12)} ${detail}`,
+      `${state.padEnd(12)} ${reachable.padEnd(15)} ${detail}`,
   );
 }
 
@@ -149,7 +173,8 @@ console.log('  What each column is');
 console.log('    portal          the database, and what every screen shows');
 console.log('    voicemail.conf  a fallback only, used until secret.conf exists');
 console.log('    secret.conf     what app_voicemail reads. This is the one that decides');
-console.log('    spool file      its mode and owner. Asterisk has to be able to read it');
+console.log('    asterisk reads  whether the user Asterisk runs as can open that file');
+console.log('    spool file      its mode, owner and group');
 console.log('');
 
 if (unwritten) {
@@ -163,6 +188,16 @@ if (disagree) {
   console.log(`  ${disagree} mailbox(es) hold a different PIN in the spool than the portal shows.`);
   console.log('    That is a phone refusing the number somebody reads off the screen.');
   console.log('    `--fix` writes the portal\'s, and the sync would do the same.');
+  console.log('');
+}
+if (locked) {
+  console.log(`  ${locked} secret.conf file(s) cannot be read by the user Asterisk runs as.`);
+  console.log('    That is a mailbox nobody can enter, and it looks from every screen like');
+  console.log('    a PIN that saved perfectly. Give the tree to Asterisk and let the portal');
+  console.log('    in through the group:');
+  console.log('      sudo chgrp -R asterisk /var/spool/asterisk/voicemail');
+  console.log('      sudo chmod -R g+rwX /var/spool/asterisk/voicemail');
+  console.log('      sudo usermod -aG asterisk phonesystem   # then restart the portal');
   console.log('');
 }
 if (unreadable) {

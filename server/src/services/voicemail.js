@@ -225,6 +225,58 @@ export const cannotWrite = (target, err) => {
 };
 
 /**
+ * Every group a uid belongs to: its primary, and the ones it is listed in.
+ *
+ * Read from the passwd and group files rather than asked of the system,
+ * because the question is about *another* user -- the one Asterisk runs as --
+ * and there is no call that answers that for anybody but yourself.
+ */
+function groupsOf(uid) {
+  const groups = new Set();
+  let name = null;
+  try {
+    for (const line of fs.readFileSync('/etc/passwd', 'utf8').split('\n')) {
+      const [user, , id, gid] = line.split(':');
+      if (id === String(uid)) {
+        name = user;
+        groups.add(Number(gid));
+        break;
+      }
+    }
+  } catch {
+    // No passwd file to read. The caller falls back to the safe answer.
+  }
+  try {
+    for (const line of fs.readFileSync('/etc/group', 'utf8').split('\n')) {
+      const [, , gid, members] = line.split(':');
+      if (name && String(members ?? '').split(',').includes(name)) groups.add(Number(gid));
+    }
+  } catch {
+    // Same.
+  }
+  return groups;
+}
+
+/**
+ * Whether a given user could open this file, worked out rather than tried.
+ *
+ * The portal cannot become the asterisk user to test it, and the question
+ * matters: a PIN file the switch cannot read is a mailbox nobody can enter,
+ * and it looks from every screen exactly like a PIN that was saved.
+ *
+ * Deliberately answers *true* when the system files cannot be read at all --
+ * on a host where this cannot be determined, refusing to write the PIN would
+ * be the more damaging guess.
+ */
+export function readableBy(uid, stat) {
+  if (uid === null || uid === undefined) return true;
+  const mode = stat.mode & 0o777;
+  if (stat.uid === uid) return Boolean(mode & 0o400);
+  if (groupsOf(uid).has(stat.gid)) return Boolean(mode & 0o040);
+  return Boolean(mode & 0o004);
+}
+
+/**
  * Makes a file in the spool one Asterisk can actually read.
  *
  * This is the half that fails quietly. The portal and Asterisk are different
@@ -251,19 +303,33 @@ function handOverToAsterisk(file, dirStat) {
   } catch {
     // Not root, which is the normal case.
   }
+  const failed = {
+    ok: false,
+    reason:
+      `${file} could be written but not made readable by Asterisk, which runs as another user. ` +
+      'The portal needs to be in the group that owns the mailbox, and that group needs to be one ' +
+      'Asterisk is in too: usermod -aG asterisk phonesystem, then ' +
+      'chgrp -R asterisk /var/spool/asterisk/voicemail, then restart the portal.',
+  };
   try {
     fs.chownSync(file, me, dirStat.gid);
     fs.chmodSync(file, 0o640);
-    return { ok: true };
   } catch {
-    return {
-      ok: false,
-      reason:
-        `${file} could be written but not made readable by Asterisk, which runs as another user. ` +
-        'The portal needs to be in the group that owns the mailbox: usermod -aG asterisk ' +
-        'phonesystem, then restart the portal.',
-    };
+    return failed;
   }
+
+  // Checked rather than assumed. Setting the file's group to the directory's
+  // only helps if Asterisk is in that group -- and when the portal created
+  // the mailbox directory itself, it is not: the group is the portal's own,
+  // the chgrp and the chmod both succeed, and the result is a file the switch
+  // cannot open. That is the case this check exists for, and it is invisible
+  // from every screen.
+  try {
+    if (!readableBy(dirStat.uid, fs.statSync(file))) return failed;
+  } catch {
+    return failed;
+  }
+  return { ok: true };
 }
 
 /**
