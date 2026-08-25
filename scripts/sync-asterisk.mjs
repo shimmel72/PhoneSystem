@@ -73,6 +73,14 @@ const PJSIP_D = path.join(ETC, 'pjsip.d');
 const EXTEN_D = path.join(ETC, 'extensions.d');
 
 const log = (...a) => { if (!quiet) console.log(...a); };
+
+/**
+ * Absolute, because this script chdirs into server/ before it gets here -- a
+ * relative path would be relative to that rather than to wherever somebody
+ * typed the command, and would read as `../scripts/...` from a shell sitting
+ * in the repository root. asterisk-doctor.mjs names its own fixes the same way.
+ */
+const doctorPath = () => `node ${path.join(import.meta.dirname, 'asterisk-doctor.mjs')}`;
 const changed = { pjsip: false, dialplan: false, features: false, voicemail: false, parking: false };
 let wrote = 0;
 let removed = 0;
@@ -286,7 +294,22 @@ if (wrote && !dryRun) {
 }
 
 if (!wrote && !removed && !forceReload) {
-  log('  no changes\n');
+  log('  no changes');
+  // "No changes" answers a question nobody asked.
+  //
+  // Somebody runs this because the switch is behaving wrongly, and the reply
+  // they get is that the files are fine -- which is true, and is not what they
+  // wanted to know. The files being correct and the switch having read them
+  // are different facts, and this script only ever knew the first: a missing
+  // `#include` leaves every generated file on disk, byte-perfect, and loaded
+  // by nothing. See the note on --reload above.
+  //
+  // So the one case where this output is misleading gets a sentence, rather
+  // than leaving somebody to conclude the sync is broken and go and debug a
+  // unit that is working perfectly.
+  log('  If the switch is still wrong, the files are not the problem -- it may not have read');
+  log(`  them at all. ${doctorPath()} checks that, and`);
+  log('  --reload makes the switch re-read them whether or not anything changed.\n');
 } else if (noReload) {
   log(`\n  ${wrote} written, ${removed} removed`);
   if (reloads.length) log(`  not reloading: ${reloads.join(', ')}\n`);

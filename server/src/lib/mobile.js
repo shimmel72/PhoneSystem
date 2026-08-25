@@ -5,7 +5,7 @@ import { encrypt, decrypt } from './secrets.js';
 import { sipSecret, randomText } from './slug.js';
 import {
   sipPort, registrarHost, isEncrypted, sdesTransport, srtpRequired, switchHasTls,
-  isWebSocket, websocketUri, iceServers,
+  isWebSocket, websocketUri, iceServers, switchKnowsEndpoint,
 } from './sip.js';
 import { impliedExtensionFor } from './device-lines.js';
 import { membership } from './endpoint-users.js';
@@ -380,6 +380,19 @@ export function appConfig(user, device) {
         ? null
         : 'Push is not configured on this platform, so the app will only ring while it is open and ' +
           'in the foreground.',
+      // The line exists here and nowhere else yet. See switchKnowsEndpoint:
+      // nothing in the portal pushes to Asterisk, and this line was minted a
+      // moment ago by the act of signing in -- so unless the sync has run
+      // since, the handset is about to register with credentials the switch
+      // has never heard of. It fails as an authentication error, or as calls
+      // that die the instant they are placed, and nothing anywhere connects
+      // that to a config file.
+      switchKnowsEndpoint(device.sip_username) === false
+        ? 'This line has not been pushed to the switch yet, so the app cannot register with it and ' +
+          'calls will fail as soon as they are placed. Nothing in the portal pushes to Asterisk: ' +
+          'run `sudo node scripts/sync-asterisk.mjs` on the switch, or install the timer with ' +
+          '`sudo ./scripts/install-sync.sh` so every new install is pushed automatically.'
+        : null,
     ].filter(Boolean),
   };
 }

@@ -106,6 +106,20 @@ function cdrFilter(req) {
   }
   if (req.query.from) (where.push('c.calldate >= ?'), values.push(req.query.from));
   if (req.query.to) (where.push('c.calldate <= ?'), values.push(`${req.query.to} 23:59:59`));
+  // One line's calls rather than the account's.
+  //
+  // The scope above is tenancy: it answers "which calls may this session see",
+  // which for a customer is the whole company. That is right for the portal's
+  // Calls page and wrong for a handset's recents list, where the answer wanted
+  // is "mine" -- and handing somebody the company's call log because they
+  // opened an app is a disclosure nobody asked for.
+  //
+  // Exact match on either end, not a LIKE: `q` below is a search box and
+  // matches 1001 inside 11001, which would quietly mix in a colleague's calls.
+  if (req.query.extension) {
+    where.push('(c.src = ? OR c.dst = ?)');
+    values.push(String(req.query.extension), String(req.query.extension));
+  }
   if (req.query.direction) (where.push('c.direction = ?'), values.push(req.query.direction));
   if (req.query.disposition) (where.push('c.disposition = ?'), values.push(req.query.disposition));
   if (req.query.q) {

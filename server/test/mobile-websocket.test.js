@@ -309,6 +309,171 @@ describe('call handling changed from the handset', () => {
   });
 });
 
+/**
+ * The recents tab.
+ *
+ * There is no mobile call-history endpoint and there should not be: /cdrs is
+ * already the portal's call log, already scoped by tenancy, and a parallel copy
+ * for the app would be a second implementation to drift. What the app needs
+ * that the portal's own Calls page does not is a narrowing to one line.
+ */
+/**
+ * The line the switch has never been told about.
+ *
+ * Nothing in the portal pushes to Asterisk -- see docs/deploy-centos10.md 7.5.
+ * For a desk phone that is a setup step; for the app it is a trap, because
+ * signing in *creates* the line and hands the credentials straight to a
+ * handset that registers with them. Delete the app and sign in again and it is
+ * a new line, unknown to the switch again, which makes "reinstall and test" a
+ * loop that cannot succeed and says nothing about why.
+ */
+describe('a line the switch has not been given yet', () => {
+  let dir;
+  let conf;
+  let server;
+
+  /**
+   * One server across the whole suite, because the SIP username is minted by
+   * the first sign-in -- a fresh database each time would mean writing config
+   * for an account the next login never creates.
+   */
+  before(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pjsipd-'));
+    fs.mkdirSync(path.join(dir, 'pjsip.d'));
+    conf = path.join(dir, 'pjsip.d', 'tenant-1.conf');
+    fs.writeFileSync(conf, '; nothing here yet\n');
+    server = await boot({ ASTERISK_ETC: dir });
+  });
+
+  after(() => {
+    server?.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const signIn = async () => {
+    const res = await server.login();
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body.config;
+  };
+
+  const unpushed = (warnings) => warnings.find((w) => /not been pushed to the switch/.test(w));
+
+  let username;
+
+  test('is called out, with the command that fixes it', async () => {
+    const config = await signIn();
+    username = config.sip.username;
+
+    const said = unpushed(config.warnings);
+    assert.ok(said, JSON.stringify(config.warnings));
+    assert.match(said, /sync-asterisk\.mjs/);
+  });
+
+  /**
+   * The same text appears in `auth=` and `aors=` lines. Matching those would
+   * call a half-written file complete, which is the one moment this check is
+   * for.
+   */
+  test('is not satisfied by a mention that is not the endpoint', async () => {
+    fs.writeFileSync(conf, `[somebody-else]\ntype=endpoint\nauth=${username}\naors=${username}\n`);
+    assert.ok(unpushed((await signIn()).warnings));
+  });
+
+  test('says nothing once the switch has it', async () => {
+    fs.writeFileSync(conf, `[${username}]\ntype=endpoint\ncontext=tenant-1\n`);
+    const config = await signIn();
+    assert.equal(unpushed(config.warnings), undefined, JSON.stringify(config.warnings));
+  });
+});
+
+/** A portal on a different host cannot read these files and must not guess. */
+describe('a switch this portal cannot see', () => {
+  let server;
+
+  before(async () => {
+    server = await boot({ ASTERISK_ETC: path.join(os.tmpdir(), 'no-such-asterisk-etc') });
+  });
+
+  after(() => server?.stop());
+
+  test('produces no warning either way', async () => {
+    const { warnings } = (await server.login()).body.config;
+    assert.equal(
+      warnings.some((w) => /not been pushed to the switch/.test(w)),
+      false,
+      JSON.stringify(warnings),
+    );
+  });
+});
+
+describe('the call history an app reads', () => {
+  let server;
+  let token;
+
+  const cdrs = async (query) => {
+    const res = await fetch(`${server.base}/cdrs${query}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    return (await res.json()).data;
+  };
+
+  before(async () => {
+    server = await boot({});
+    const res = await server.login();
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    token = res.body.token;
+
+    server.query(`
+      const add = db.prepare(\`INSERT INTO cdrs (tenant_id,uniqueid,calldate,clid,src,dst,direction,disposition,billsec)
+                              VALUES (1,?,?,?,?,?,?,?,?)\`);
+      add.run('a', '2026-08-25 09:00:00', '"Jane" <5125550101>', '5125550101', '1001', 'inbound', 'ANSWERED', 30);
+      add.run('b', '2026-08-25 10:00:00', '', '1001', '5125559999', 'outbound', 'ANSWERED', 12);
+      // Two colleagues, on the same account and nothing to do with this line.
+      add.run('c', '2026-08-25 11:00:00', '', '1002', '1003', 'internal', 'ANSWERED', 5);
+      return true;
+    `);
+  });
+
+  after(() => server?.stop());
+
+  test('is narrowed to the line that asked for it', async () => {
+    const rows = await cdrs('?extension=1001');
+    assert.deepEqual(
+      rows.map((r) => r.uniqueid).sort(),
+      ['a', 'b'],
+      JSON.stringify(rows),
+    );
+  });
+
+  /**
+   * The reason the filter has to exist. Tenancy scope says a customer may see
+   * their company's calls, which is right for the portal's Calls page and is
+   * somebody else's call log in a handset's recents list.
+   */
+  test('is the whole account without it, which is why the app sends one', async () => {
+    assert.equal((await cdrs('')).length, 3);
+  });
+
+  /**
+   * Exact match on either end. The `q` search box matches with LIKE, and 1001
+   * is inside 11001 -- so a search-shaped filter would quietly mix in the calls
+   * of whoever holds the longer number.
+   */
+  test('does not match a longer number that contains it', async () => {
+    server.query(`
+      db.prepare(\`INSERT INTO cdrs (tenant_id,uniqueid,calldate,clid,src,dst,direction,disposition,billsec)
+                   VALUES (1,'d','2026-08-25 12:00:00','','11001','5125550000','outbound','ANSWERED',3)\`).run();
+      return true;
+    `);
+    const rows = await cdrs('?extension=1001');
+    assert.equal(
+      rows.some((r) => r.uniqueid === 'd'),
+      false,
+      JSON.stringify(rows),
+    );
+  });
+});
+
 describe('an app issued a WebSocket line with no relay', () => {
   let server;
   let config;

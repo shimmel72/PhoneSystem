@@ -1622,6 +1622,24 @@ export function renderPjsipConf(tenantId) {
             // files to install and renew -- the fingerprint is exchanged in
             // the SDP, so it does not have to be one a CA has signed.
             'dtls_auto_generate_cert=yes',
+            // Accept the digits a React Native softphone can actually send.
+            //
+            // The default is rfc4733, which puts the tone in the RTP stream.
+            // A browser does that through RTCDTMFSender; react-native-webrtc
+            // has no such thing -- no insertDTMF, nothing on RTCRtpSender --
+            // so the app has no way to put a tone in the media at all and
+            // sends SIP INFO instead.
+            //
+            // auto_info rather than info: RFC 4733 is still used with anyone
+            // who negotiated telephone-event, and INFO is the fallback rather
+            // than the rule. Incoming INFO is handled by
+            // res_pjsip_dtmf_info whatever this says, so this line is about
+            // the direction the switch *sends*; it is set here so that the two
+            // halves cannot disagree about a menu that only works one way.
+            //
+            // Without it every key pressed in an IVR from the app went
+            // nowhere, and the menu simply timed out.
+            'dtmf_mode=auto_info',
           ]
         : sdesTransport(d.transport)
           ? [
@@ -5174,16 +5192,12 @@ export function renderDialplan(tenantId) {
     );
   }
 
-  L.push(...renderMobileWake(tenant));
+  // Only the three that add extensions to *this* context. The rest open a
+  // `[context]` of their own and have moved to the bottom of this function --
+  // see the note there, which is about a fault this ordering caused.
   L.push(...renderPickup(tenant));
   L.push(...renderPaging(tenant));
   L.push(...renderParking(tenant));
-  L.push(...renderHopGuard(tenant));
-  L.push(...renderScreening(tenant));
-  L.push(...renderSpam(tenant));
-  L.push(...renderQos(tenant));
-  L.push(...renderHours(tenant));
-  L.push(...renderAfterHours(tenant));
 
   for (const q of queues) {
     if (q.status !== 'active') {
@@ -5373,8 +5387,43 @@ export function renderDialplan(tenantId) {
     );
   }
 
-  // The location, recording, menu and voicemail tables live in their own
-  // contexts, after the tenant's own.
+  /*
+   * Everything with a `[context]` of its own, and all of it *after* the
+   * tenant's own extensions.
+   *
+   * -------------------------------------------------------------------------
+   * Why the order is load-bearing
+   *
+   * This is a flat list of lines, so a `[context]` header emitted halfway
+   * through captures every `exten =>` after it. Seven of these renderers used
+   * to be called from the middle of the function, and the last of them opened
+   * `[hours-N]` -- so the inbound DID routing and every outbound pattern, both
+   * pushed after it, were written into the office-hours context instead of the
+   * tenant's.
+   *
+   * The result was a switch that looked entirely correct. The file was
+   * generated, current, owned right, included and loaded; `dialplan show`
+   * listed the patterns; the sync reported no changes; the doctor passed. And
+   * every outbound call was refused with 404 Not Found, because the context
+   * the endpoint actually dials from had no outbound patterns in it -- while
+   * internal extensions, feature codes and 911, which come earlier in the
+   * file, all worked perfectly.
+   *
+   * Inbound was broken by the same line: from-pstn does
+   * `Goto(tenant-N,<did>,1)` and the DID had been written into `[hours-N]`.
+   *
+   * Nothing about that is visible from either end. So: contexts last, and
+   * dialplan-contexts.test.js checks that every extension is where it belongs
+   * rather than trusting the reading of this file.
+   * -------------------------------------------------------------------------
+   */
+  L.push(...renderMobileWake(tenant));
+  L.push(...renderHopGuard(tenant));
+  L.push(...renderScreening(tenant));
+  L.push(...renderSpam(tenant));
+  L.push(...renderQos(tenant));
+  L.push(...renderHours(tenant));
+  L.push(...renderAfterHours(tenant));
   L.push(...renderIvrs(tenant, ivrs, exts));
   L.push(...renderAiReceptionists(tenant, bots));
   L.push(...renderEmergencyLocations(tenant));
