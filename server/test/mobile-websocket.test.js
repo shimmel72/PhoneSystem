@@ -126,8 +126,27 @@ async function boot(extraEnv) {
     return { status: res.status, body: await res.json().catch(() => ({})) };
   };
 
+  const query = (source) =>
+    JSON.parse(
+      (() => {
+        const out = execFileSync(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `const { db } = await import('./src/db/index.js');
+             process.stdout.write('@@' + JSON.stringify((() => { ${source} })()));`,
+          ],
+          { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe', encoding: 'utf8' },
+        );
+        return out.slice(out.indexOf('@@') + 2);
+      })(),
+    );
+
   return {
+    base,
     login,
+    query,
     stop() {
       proc.kill();
       fs.rmSync(dir, { recursive: true, force: true });
@@ -202,6 +221,91 @@ describe('an app issued a WebSocket line', () => {
   test('distinguishes the machine from the SIP identity', () => {
     assert.equal(sip.server, REGISTRAR);
     assert.equal(sip.domain, 'acme.example.com');
+  });
+});
+
+describe('call handling changed from the handset', () => {
+  let server;
+  let token;
+
+  const patch = async (body) => {
+    const res = await fetch(`${server.base}/mobile/settings`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+
+  const config = async () => {
+    const res = await fetch(`${server.base}/mobile/config?install_id=iphone-1`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    return (await res.json()).data;
+  };
+
+  before(async () => {
+    server = await boot({});
+    const res = await server.login();
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    token = res.body.token;
+  });
+
+  after(() => server?.stop());
+
+  /**
+   * Sent with the configuration rather than fetched separately, so the app's
+   * switches show the truth on the first frame. A toggle that renders off and
+   * corrects itself a moment later is one somebody has already pressed.
+   */
+  test('the current state arrives with the configuration', async () => {
+    assert.deepEqual((await config()).settings, { dnd: false, call_forward: '' });
+  });
+
+  test('turning Do Not Disturb on sticks', async () => {
+    const res = await patch({ dnd: true });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.data.dnd, true);
+    assert.equal((await config()).settings.dnd, true);
+  });
+
+  /**
+   * The column the dialplan generator reads. If this is not the same one the
+   * portal's Extensions page writes, the two screens disagree about whether
+   * somebody is taking calls.
+   */
+  test('writes the extension column the dialplan is generated from', () => {
+    const row = server.query(
+      "return db.prepare('SELECT dnd FROM extensions WHERE id = 1').get();",
+    );
+    assert.equal(row.dnd, 1);
+  });
+
+  test('turning it off again sticks', async () => {
+    await patch({ dnd: false });
+    assert.equal((await config()).settings.dnd, false);
+  });
+
+  test('forwarding is set and cleared by its target', async () => {
+    await patch({ call_forward: '2000' });
+    assert.equal((await config()).settings.call_forward, '2000');
+    await patch({ call_forward: '' });
+    assert.equal((await config()).settings.call_forward, '');
+  });
+
+  /**
+   * An empty body used to report success and change nothing, which on the
+   * handset reads as a switch that will not stay put.
+   */
+  test('refuses a body that asks for nothing', async () => {
+    // 422, not 400: parse() maps a schema failure that way throughout this
+    // codebase, and the refusal is what matters rather than the number.
+    assert.equal((await patch({})).status, 422);
+  });
+
+  /** Every route here resolves the device from the session, never from an id. */
+  test('refuses an install that is not this account\'s', async () => {
+    assert.equal((await patch({ dnd: true, install_id: 'somebody-else' })).status, 410);
   });
 });
 

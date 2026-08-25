@@ -84,6 +84,78 @@ router.get(
 );
 
 /**
+ * The line's own call handling, changed from the handset.
+ *
+ * Do Not Disturb and call forwarding are columns on the extension, the same
+ * ones the portal's Extensions page writes and the same ones the dialplan
+ * generator reads -- `dnd` becomes a Goto straight to the mailbox on the next
+ * sync. So this is not a second implementation of the feature; it is the app
+ * reaching the one that already exists.
+ *
+ * It is here rather than sending the app to PATCH /api/extensions/:id, which a
+ * customer_user is already allowed to do, for the reason every route in this
+ * file resolves from the session: the app is never told an extension id and
+ * must not be able to name one. Its own line is the only line it can reach.
+ *
+ * The change lands on the switch at the next sync rather than immediately,
+ * which is how every other extension edit behaves.
+ */
+router.patch(
+  '/settings',
+  wrap(async (req, res) => {
+    const body = parse(
+      z
+        .object({
+          install_id: z.string().max(64).optional(),
+          dnd: z.boolean().optional(),
+          // Empty string clears it. A separate "forwarding on/off" flag would
+          // be a second source of truth for a question the target already
+          // answers.
+          call_forward: z.string().max(64).optional(),
+        })
+        // Otherwise a body with nothing in it reports success and changes
+        // nothing, which reads on the handset as a switch that will not stay.
+        .refine((v) => v.dnd !== undefined || v.call_forward !== undefined, {
+          message: 'Send dnd, call_forward, or both.',
+        }),
+      req.body,
+    );
+
+    const device = installFor(req, body.install_id);
+    if (!device.extension_id) {
+      throw new HttpError(422, 'This install holds no line, so there is nothing to set.');
+    }
+
+    const sets = [];
+    const params = [];
+    if (body.dnd !== undefined) {
+      sets.push('dnd = ?');
+      params.push(body.dnd ? 1 : 0);
+    }
+    if (body.call_forward !== undefined) {
+      sets.push('call_forward = ?');
+      params.push(body.call_forward.trim());
+    }
+    params.push(device.extension_id);
+    db.prepare(`UPDATE extensions SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+
+    const ext = db
+      .prepare('SELECT dnd, call_forward FROM extensions WHERE id = ?')
+      .get(device.extension_id);
+
+    audit(req, {
+      action: 'mobile.settings_updated',
+      entity: 'extension',
+      entityId: device.extension_id,
+      tenantId: device.tenant_id,
+      detail: body,
+    });
+
+    res.json({ data: { dnd: Boolean(ext.dnd), call_forward: ext.call_forward || '' } });
+  }),
+);
+
+/**
  * Re-enrolling an install without signing in again.
  *
  * For the app that was revoked, or whose install identifier changed under it
