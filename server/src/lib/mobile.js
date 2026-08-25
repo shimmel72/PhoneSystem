@@ -250,7 +250,9 @@ function evictOldestInstalls(user, tenantId) {
 export function appConfig(user, device) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(device.tenant_id);
   const ext = device.extension_id
-    ? db.prepare('SELECT number, display_name FROM extensions WHERE id = ?').get(device.extension_id)
+    ? db
+        .prepare('SELECT number, display_name, dnd, call_forward FROM extensions WHERE id = ?')
+        .get(device.extension_id)
     : null;
   const registrar = registrarHost();
   const server = registrar.host || tenant.sip_domain || '';
@@ -320,6 +322,19 @@ export function appConfig(user, device) {
       // Registering more often than the switch expects is the commonest cause
       // of a mobile client that drops off between calls.
       register_seconds: Number(process.env.MOBILE_REGISTER_SECONDS || 600),
+    },
+    // The line's own call handling, as it stands right now.
+    //
+    // Sent with the configuration rather than fetched separately so the app's
+    // switches show the truth on the first frame. A toggle that renders off and
+    // corrects itself a moment later is one somebody has already pressed.
+    //
+    // Both are settable at PATCH /api/mobile/settings; both are the same
+    // columns the portal's own Extensions page writes, so the two cannot
+    // disagree about what Do Not Disturb means.
+    settings: {
+      dnd: Boolean(ext?.dnd),
+      call_forward: ext?.call_forward || '',
     },
     features: {
       voicemail: process.env.VOICEMAIL_FEATURE_CODE || '*97',
