@@ -1157,7 +1157,14 @@ function isKnownWebProxy(address) {
       'so 5060 has to stay open to the internet',
       'Move handsets to transport-tls, then firewall 5060 to the carrier only.');
   } else {
-    ok('Handset transport', `all ${total} device(s) on TLS`);
+    // Named rather than summarised as "TLS". The breakdown is already in
+    // hand, and a softphone estate is entirely transport-wss -- reporting that
+    // as TLS invites somebody to go looking for a misconfigured
+    // MOBILE_TRANSPORT that is doing exactly what it should.
+    const named = byTransport
+      .map((r) => `${r.n} on ${(r.transport || '').replace('transport-', '') || 'unset'}`)
+      .join(', ');
+    ok('Handset transport', `all ${total} device(s) encrypted (${named})`);
   }
 }
 
@@ -1239,29 +1246,54 @@ function isKnownWebProxy(address) {
   // is covered when they are told the phones use TLS, and nothing configured it
   // at all until recently -- so an estate provisioned before that is on TLS
   // with its audio in the clear until the config is regenerated.
+  //
+  // Three buckets, not two, and the third is the reason this was rewritten. A
+  // WebSocket device is a WebRTC client: its endpoint is generated with
+  // `webrtc=yes`, which means DTLS-SRTP and means it *compulsorily* -- a
+  // browser or React Native stack will not place a call without it, so there
+  // is no optimistic case to warn about. It is the strongest of the three.
+  //
+  // Bucketing on `transport LIKE '%tls%'` put it in the weakest. `transport-wss`
+  // does not contain "tls", so every softphone on the platform was reported as
+  // running with "both the signalling and the audio readable by anything on the
+  // path" -- of a transport that encrypts both, and encrypts the media harder
+  // than the TLS handsets the same line recommends moving to.
   {
-    const tls = db
-      .prepare(`SELECT count(*) AS n FROM devices WHERE status='active' AND transport LIKE '%tls%'`)
-      .get().n;
-    const plain = db
-      .prepare(`SELECT count(*) AS n FROM devices WHERE status='active' AND transport NOT LIKE '%tls%'`)
-      .get().n;
+    const count = (where) =>
+      db.prepare(`SELECT count(*) AS n FROM devices WHERE status='active' AND ${where}`).get().n;
+
+    const wss = count(`transport = 'transport-wss'`);
+    const tls = count(`transport LIKE '%tls%'`);
+    const plain = count(`transport NOT LIKE '%tls%' AND transport != 'transport-wss'`);
     const required = String(process.env.SRTP_REQUIRED || '').toLowerCase() === 'true';
 
-    if (tls && plain) {
+    // Say how many are covered rather than by which mechanism: the distinction
+    // between DTLS-SRTP and SDES matters to this file and not to the reader.
+    const encrypted = wss + tls;
+    const how = [
+      wss ? `${wss} on WebRTC (DTLS-SRTP, not optional)` : null,
+      tls ? `${tls} on TLS` : null,
+    ].filter(Boolean).join(', ');
+
+    if (plain && encrypted) {
       warn('Media encryption',
-        `${tls} device(s) on TLS carry encrypted audio; ${plain} on UDP do not`,
+        `${encrypted} device(s) carry encrypted audio (${how}); ${plain} on UDP do not`,
         'Move the rest to TLS -- see docs/deploy-centos10.md 7.9 -- or accept that their audio is ' +
           'readable by anything on the path.');
-    } else if (tls && !required) {
-      ok('Media encryption', `all ${tls} device(s) on TLS, SRTP offered (set SRTP_REQUIRED=true to insist)`);
-    } else if (tls) {
-      ok('Media encryption', `all ${tls} device(s) on TLS with SRTP required`);
     } else if (plain) {
       warn('Media encryption',
         `all ${plain} device(s) are on an unencrypted transport, so both the signalling and the ` +
           'audio are readable by anything on the path',
         'docs/deploy-centos10.md 7.9 covers moving handsets to TLS on 5061.');
+    } else if (tls && !required) {
+      // Only the TLS half is optimistic, so only it gets the caveat -- naming
+      // SRTP_REQUIRED against an estate of WebRTC clients would be advice for
+      // a setting that cannot change anything about them.
+      ok('Media encryption',
+        `all ${encrypted} device(s) encrypted (${how}); SRTP offered on TLS ` +
+          '(set SRTP_REQUIRED=true to insist)');
+    } else if (encrypted) {
+      ok('Media encryption', `all ${encrypted} device(s) encrypted (${how})`);
     }
   }
 
