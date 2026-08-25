@@ -109,6 +109,25 @@ finds its way here on its own.
    in exactly the same way as a wrong key, and this is where you find that out,
    rather than at a customer site with a dead phone.
 
+**If the base URL is the thing that is wrong,** the message will say the host
+could not be reached rather than anything about your key. Yealink publishes
+this API at `https://api-dm.yealink.com:8443` — **the port matters**, and their
+own sample collection uses `https://dm.yealink.com` with no port, so there is
+more than one right answer depending on the account and region. Rather than
+guess:
+
+```
+sudo node scripts/yealink-rps.mjs --probe
+```
+
+tries each published host with *your* key and reports which one answers. Put
+that in the base URL field. `sudo node scripts/yealink-rps.mjs` on its own
+tests the key, lists the servers Yealink holds for you, and shows where phones
+would be sent; `--mac 805ec0112233` asks whether Yealink knows a handset at
+all, which is the question behind "Register failed" below. It is read-only —
+registering a phone stays a button in the portal, so it lands in the audit
+trail.
+
 > Only a reseller or the platform operator sets this up — it is your account
 > with the hardware vendor. Customers never see it.
 
@@ -147,7 +166,12 @@ switch for this; a registered phone is servable on its own, by its password.
   console points at your URL, and that the phone has internet and its clock is
   set (TLS fails on a phone whose date is wrong).
 - **Test connection fails.** The key, the region, or the base URL. The message
-  is Yealink's own.
+  is Yealink's own, and the three read differently:
+  - *"Could not reach"* — the host or the port. Run `--probe`.
+  - *a signature complaint* — the secret is wrong, or **this machine's clock is
+    off**: every request is signed with a timestamp Yealink checks, so a server
+    a few minutes adrift is refused as though the key were bad.
+  - *a key complaint* — the key belongs to another region, or was revoked.
 
 ---
 
