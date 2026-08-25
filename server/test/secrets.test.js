@@ -125,6 +125,7 @@ describe('no credential is committed', () => {
     const NOT_SECRET = new Set([
       'TOKEN_TTL', // a duration, "12h"
       'DEMO_PASSWORD', // the published demo login; it is in the README
+      'PARK_KEY_START', // a line key number on a desk phone, "2"
     ]);
     const filled = [];
 

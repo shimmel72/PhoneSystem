@@ -167,19 +167,43 @@ describe('pickup, park and paging groups', () => {
 
   // --------------------------------------------------------------- park ---
 
+  test('an account is given a park orbit without being asked', () => {
+    // Parking that has to be created before it exists is parking most
+    // accounts never get. Every account starts with one, on the range this
+    // industry has used for thirty years -- so an installer who transfers a
+    // call to 70 out of habit finds that it works.
+    const lots = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `const { db } = await import('./src/db/index.js');
+           console.log(JSON.stringify(db.prepare('SELECT * FROM park_groups WHERE tenant_id=1').all()));`,
+        ],
+        { cwd: ROOT, env: { ...process.env, DB_PATH: path.join(dir, 'test.db') }, encoding: 'utf8' },
+      ),
+    );
+    assert.equal(lots.length, 1, 'the account should have been given exactly one orbit');
+    assert.equal(lots[0].park_ext, '70');
+    assert.equal(lots[0].start_slot, 71);
+    assert.equal(lots[0].slots, 8);
+  });
+
   test('a park group takes its whole block out of the numbering space', async () => {
     const made = await api('/routing/park-groups?tenantId=1', {
       method: 'POST',
-      body: { name: 'Main lot', park_ext: '70', start_slot: 71, slots: 5, timeout: 90 },
+      body: { name: 'Second lot', park_ext: '90', start_slot: 91, slots: 5, timeout: 90 },
     });
     assert.equal(made.status, 201, JSON.stringify(made.body));
 
     // A slot is not a number anybody else may have. An extension created on
-    // one saves cleanly against every other check and then shadows it: a call
-    // parked in 73 is collected by whoever dials 73, which is now a desk.
+    // one saves cleanly against every other check and then shadows the slot: a
+    // call parked in 93 is collected by whoever dials 93, which is now
+    // somebody's desk phone.
     const clash = await api('/extensions?tenantId=1', {
       method: 'POST',
-      body: { number: '73', display_name: 'Someone' },
+      body: { number: '93', display_name: 'Someone' },
     });
     assert.equal(clash.status, 409);
     assert.match(clash.body.error ?? '', /parking slot/i);
@@ -187,7 +211,7 @@ describe('pickup, park and paging groups', () => {
     // And the park extension itself.
     const onPark = await api('/extensions?tenantId=1', {
       method: 'POST',
-      body: { number: '70', display_name: 'Someone else' },
+      body: { number: '90', display_name: 'Someone else' },
     });
     assert.equal(onPark.status, 409);
   });
@@ -203,27 +227,65 @@ describe('pickup, park and paging groups', () => {
     assert.match(bad.body.error ?? '', /inside this lot/i);
   });
 
+  test('a lot no dialplan pattern could match', async () => {
+    // 011 is the international prefix, and every tenant context carries
+    // `_011.`. res_parking asks the running dialplan whether anything already
+    // answers a slot before it registers one, and a pattern counts -- so the
+    // lot is refused, and because the lots are built in one pass that refusal
+    // takes every other account's parking with it. Caught on the way in,
+    // where there is somebody to tell.
+    const bad = await api('/routing/park-groups?tenantId=1', {
+      method: 'POST',
+      body: { name: 'International', park_ext: '0110', start_slot: 1111, slots: 2 },
+    });
+    assert.equal(bad.status, 409);
+    assert.match(bad.body.error ?? '', /011/);
+  });
+
   test('the lot is written to res_parking with the tenant in its name', async () => {
     const conf = await text('/system/config/parking');
     assert.equal(conf.status, 200);
     assert.match(conf.body, /\[t1-park-\d+\]/);
     assert.match(conf.body, /type=parking_lot/);
-    assert.match(conf.body, /parkext=70/);
-    assert.match(conf.body, /parkpos=71-75/);
+    assert.match(conf.body, /parkext=90/);
+    assert.match(conf.body, /parkpos=91-95/);
     assert.match(conf.body, /parkingtime=90/);
     // Back to whoever parked it, which is the default and what an office
     // expects.
     assert.match(conf.body, /comebacktoorigin=yes/);
   });
 
-  test('parking and collecting are both dialable', async () => {
+  test('every slot is watchable, or no phone can show what is parked', async () => {
+    // res_parking defaults parkinghints to no, and with it off there is no
+    // hint for a slot at all: a phone subscribing to 71 is told there is no
+    // such extension, the key stays dark whatever is parked in it, and
+    // nothing on either side reports a fault. Parking still works, which is
+    // what makes it hard to find.
+    const conf = await text('/system/config/parking');
+    assert.match(conf.body, /parkinghints=yes/);
+    // And the lot owns its own park extension, so a call parked from one
+    // account cannot land in another account's slots.
+    assert.match(conf.body, /parkext_exclusive=yes/);
+    assert.doesNotMatch(conf.body, /parkext_exclusive=no/);
+  });
+
+  test('the dialplan leaves the park extension alone', async () => {
+    // This is the correction, and it reads backwards until you know why.
+    // res_parking registers the park extension and every slot into the
+    // account's own context itself. It refuses to build a lot whose
+    // extensions somebody else already owns -- and an entry in extensions.conf
+    // is owned by pbx_config -- and one refusal aborts the whole pass and
+    // removes the extensions of every lot already built on the switch.
+    //
+    // So writing them here does not duplicate parking. It disables it, for
+    // every account, quietly.
     const plan = await text('/system/config/dialplan?tenantId=1');
-    assert.match(plan.body, /exten => 70,1,NoOp\(Park a call/);
-    assert.match(plan.body, /Set\(PARKINGLOT=t1-park-\d+\)/, 'the lot has to be named on the channel');
-    assert.match(plan.body, /same => n,Park\(\)/);
-    // Without this, a call is parked and dialling the slot reaches nothing --
-    // res_parking adds the slots to its own context, not the tenant's.
-    assert.match(plan.body, /ParkedCall\(t1-park-\d+,\$\{EXTEN\}\)/);
+    assert.doesNotMatch(plan.body, /exten => 70,1/);
+    assert.doesNotMatch(plan.body, /Park\(\)/);
+    assert.doesNotMatch(plan.body, /ParkedCall\(/);
+    // What the dialplan does carry: a note saying where the numbers went, so
+    // somebody reading it to find out what 71 does is not left guessing.
+    assert.match(plan.body, /dial 70 to park, 71-78 to collect/);
   });
 
   // ------------------------------------------------------------- paging ---

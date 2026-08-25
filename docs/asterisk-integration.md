@@ -237,6 +237,44 @@ its extension, ring group, queue or IVR.
 
 ---
 
+## 4a. Call parking
+
+- `res_parking.conf` is **generated**, by `renderParkingConf()`, and installed
+  by `scripts/sync-asterisk.mjs`. One file for the whole switch — res_parking
+  has no `#include` — and the lot names carry the tenant (`t<id>-park-<lot>`),
+  so one account cannot collect another's parked call by dialling a slot
+  number they happen to share.
+- **The generated dialplan carries no park extension and no slot.** Loading
+  `res_parking.conf` registers the park extension, every slot and a hint per
+  slot into `context=tenant-<id>` itself. res_parking refuses to build a lot
+  whose extensions another registrar already owns — anything from
+  `extensions.conf` is owned by `pbx_config` — and it builds every lot in one
+  pass which it abandons on the first refusal, *removing the lots it had
+  already built*. One account's park extension in the dialplan therefore
+  disables parking for every account on the switch, with a single log line at
+  load time as the only trace.
+- The same trap applies to **patterns**: res_parking tests the running
+  dialplan the way a call is routed, so a pattern that would match a slot
+  counts as something already answering. The only tenant-context pattern a
+  short number can reach is `_011.`, and the portal refuses a park range
+  starting `011` on the way in.
+- `parkinghints=yes` is what makes a slot watchable. res_parking defaults it
+  to **no**, and with it off there is no hint at all: a phone subscribing to
+  71 is answered "no such extension", every park key on every desk stays dark,
+  and parking otherwise works perfectly.
+- The hint is a device state, `park:<slot>@tenant-<id>`, published by
+  res_parking's own `Park` provider. Phones subscribe to the slot number in
+  their endpoint's context, which is the account's — so the same slot number
+  on two accounts resolves to two different lamps.
+- There is no `parking reload`. The module is `res_parking.so`, and the sync
+  issues `module reload res_parking.so` when the file changes. Dynamically
+  registered extensions survive a `dialplan reload` — pbx_config's merge
+  carries across anything another registrar owns — so the ordering in the sync
+  is safe.
+- `ParkedCalls` over AMI is how the portal shows occupancy. Its event spells
+  the lot **`Parkinglot`**, with a small L, while the action that asks for it
+  spells it `ParkingLot`.
+
 ## 4. Recording and voicemail
 
 - `call_recording` on an extension (`off | inbound | outbound | all`) is

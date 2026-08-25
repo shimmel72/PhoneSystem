@@ -1,0 +1,327 @@
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+/**
+ * The park orbit, and the lamp that makes it worth having.
+ *
+ * Parking is two features under one name and a deployment can have the first
+ * without the second for years. Putting a call down is easy to test: transfer
+ * it to 70, hear a slot number. Seeing where it went is the half that decides
+ * whether anybody uses the feature, and every way it breaks is silent --
+ *
+ *   res_parking's `parkinghints` defaults to *no*, so no slot publishes any
+ *   state, a handset subscribing to 71 is answered "no such extension", and
+ *   the key stays dark for ever while parking itself works perfectly;
+ *
+ *   the provisioning renderer escapes and flattens every value it
+ *   substitutes, which is right for a display name and destroys a block of
+ *   generated configuration -- a Polycom attendant list arrives with &quot;
+ *   for every quote, and a Yealink key block arrives as one line;
+ *
+ *   and the orbit can be configured here and refused by the switch, which
+ *   does not disable one lot. res_parking builds them in a single pass and
+ *   abandons the pass on the first refusal, so one account's bad range takes
+ *   parking away from every account on the platform.
+ *
+ * So these tests are about the generated configuration and the lamp, not
+ * about rows.
+ */
+
+const ROOT = path.join(import.meta.dirname, '..');
+let dir;
+let dbPath;
+
+const run = (source, env = {}) =>
+  execFileSync(process.execPath, ['--input-type=module', '-e', source], {
+    cwd: ROOT,
+    env: { ...process.env, DB_PATH: dbPath, ...env },
+    stdio: 'pipe',
+    encoding: 'utf8',
+  });
+
+/** Everything after the marker, so migrate()'s own narration is not read as output. */
+const answer = (out) => out.slice(out.indexOf('@@') + 2);
+
+describe('the park orbit', () => {
+  before(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'park-'));
+    dbPath = path.join(dir, 'test.db');
+    run(`const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+         db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain)
+                     VALUES (1,1,'Acme','acme','acme.example.com')\`).run();
+         db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (11,1,'1001','Reception')").run();
+         const y = db.prepare("SELECT id FROM phone_models WHERE model LIKE 'T4x%'").get();
+         const p = db.prepare("SELECT id FROM phone_models WHERE model LIKE 'VVX%'").get();
+         db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,sip_username,sip_password,label,kind,
+                                          codecs,transport,max_contacts,status,mac_address,phone_model_id)
+                     VALUES (1,1,11,'acme-1001','x','Desk','desk_phone','ulaw','transport-udp',1,'active','805ec0112233',?)\`)
+           .run(y.id);
+         db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,sip_username,sip_password,label,kind,
+                                          codecs,transport,max_contacts,status,mac_address,phone_model_id)
+                     VALUES (2,1,11,'acme-1001b','x','VVX','desk_phone','ulaw','transport-udp',1,'active','0004f2aabbcc',?)\`)
+           .run(p.id);
+         const { createDefaultOrbit } = await import('./src/lib/parking.js');
+         createDefaultOrbit(1);`);
+  });
+
+  after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // ------------------------------------------------------------ the lot ---
+
+  test('an account is given one, on the range every installer already knows', () => {
+    const lots = JSON.parse(
+      answer(
+        run(`const { db } = await import('./src/db/index.js');
+             process.stdout.write('@@' + JSON.stringify(db.prepare('SELECT * FROM park_groups').all()));`),
+      ),
+    );
+    assert.equal(lots.length, 1);
+    assert.equal(lots[0].park_ext, '70');
+    assert.equal(lots[0].start_slot, 71);
+    assert.equal(lots[0].slots, 8);
+  });
+
+  test('a deleted orbit stays deleted', () => {
+    // The lesson the starter templates taught. Deleting the orbit is a
+    // decision -- most often that 71 is somebody's desk -- and a platform
+    // that puts it back on the next restart is arguing with its operator.
+    const again = answer(
+      run(`const { db } = await import('./src/db/index.js');
+           db.prepare('DELETE FROM park_groups WHERE tenant_id = 1').run();
+           const { offerDefaultOrbits } = await import('./src/lib/parking.js');
+           offerDefaultOrbits();
+           process.stdout.write('@@' + db.prepare('SELECT count(*) AS n FROM park_groups').get().n);`),
+    );
+    assert.equal(again.trim(), '0', 'the orbit came back after being deleted');
+
+    // Put it back for the rest of the file.
+    run(`const { createDefaultOrbit } = await import('./src/lib/parking.js');
+         const { db } = await import('./src/db/index.js');
+         db.prepare('DELETE FROM park_orbit_starters').run();
+         createDefaultOrbit(1);`);
+  });
+
+  test('an account whose numbers are taken is told, not overwritten', () => {
+    // 71 as somebody's desk and 71 as a parking slot is a call parked where
+    // dialling the slot rings a phone instead of collecting the caller.
+    const reason = answer(
+      run(`const { db } = await import('./src/db/index.js');
+           db.prepare('DELETE FROM park_groups').run();
+           db.prepare('DELETE FROM park_orbit_starters').run();
+           db.prepare("INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (2,1,'B','b','b.example.com')").run();
+           db.prepare("INSERT INTO extensions (tenant_id,number,display_name) VALUES (2,'71','Desk')").run();
+           const { createDefaultOrbit } = await import('./src/lib/parking.js');
+           process.stdout.write('@@' + JSON.stringify(createDefaultOrbit(2)));`),
+    );
+    const result = JSON.parse(reason);
+    assert.equal(result.created, false);
+    assert.match(result.reason, /71/);
+
+    run(`const { createDefaultOrbit } = await import('./src/lib/parking.js');
+         createDefaultOrbit(1);`);
+  });
+
+  // ----------------------------------------------------------- the lamp ---
+
+  test('res_parking is told to publish a state per slot', () => {
+    // The default is no. With it off nothing about parking looks broken and
+    // no park key on any phone ever lights.
+    const conf = answer(
+      run(`const { renderParkingConf } = await import('./src/services/asterisk.js');
+           process.stdout.write('@@' + renderParkingConf());`),
+    );
+    assert.match(conf, /parkinghints=yes/);
+    assert.match(conf, /parkext_exclusive=yes/);
+    assert.match(conf, /parkext=70/);
+    assert.match(conf, /parkpos=71-78/);
+    assert.match(conf, /context=tenant-1/);
+  });
+
+  test('the dialplan does not own the park extension or the slots', () => {
+    // res_parking registers both into the account's own context. It refuses a
+    // lot whose extensions another registrar already owns -- and everything
+    // in extensions.conf is owned by pbx_config -- and one refusal aborts the
+    // whole pass, removing the lots it had already built. Writing them here
+    // does not duplicate parking; it disables it, everywhere.
+    const plan = answer(
+      run(`const { renderDialplan } = await import('./src/services/asterisk.js');
+           process.stdout.write('@@' + renderDialplan(1));`),
+    );
+    assert.doesNotMatch(plan, /exten => 70,1/);
+    assert.doesNotMatch(plan, /Park\(\)/);
+    assert.doesNotMatch(plan, /ParkedCall\(/);
+    assert.match(plan, /dial 70 to park, 71-78 to collect/);
+  });
+
+  // ---------------------------------------------------------- the phone ---
+
+  test('a Yealink is given a BLF key per slot, and keeps its own line', () => {
+    const cfg = answer(
+      run(`const { renderForDevice } = await import('./src/services/provisioning.js');
+           process.stdout.write('@@' + renderForDevice(1).body);`),
+    );
+    // Type 16 is BLF. Type 10 is Call Park, which parks a call and never
+    // lights -- a key that cannot show anything is not monitoring.
+    assert.match(cfg, /linekey\.2\.type = 16/);
+    assert.match(cfg, /linekey\.2\.value = 71/);
+    assert.match(cfg, /linekey\.9\.value = 78/);
+    assert.match(cfg, /linekey\.2\.label = Park 71/);
+    // Never key 1: that is the phone's own registered account, and a park key
+    // written over it takes the phone's line away.
+    assert.doesNotMatch(cfg, /linekey\.1\.type/);
+    // Eight slots, eight keys, no ninth.
+    assert.doesNotMatch(cfg, /linekey\.10\./);
+  });
+
+  test('the key block survives substitution intact', () => {
+    // Every other substituted value is stripped of newlines, because a
+    // display name with a line break could otherwise add a setting of its
+    // own. This value *is* settings -- flattened, every key after the first
+    // vanishes, and the file still looks plausible.
+    const cfg = answer(
+      run(`const { renderForDevice } = await import('./src/services/provisioning.js');
+           process.stdout.write('@@' + renderForDevice(1).body);`),
+    );
+    const keys = cfg.split('\n').filter((l) => /^linekey\.\d+\.type = 16$/.test(l));
+    assert.equal(keys.length, 8, 'the key block was flattened onto one line');
+  });
+
+  test('the block starts where PARK_KEY_START says', () => {
+    const cfg = answer(
+      run(
+        `const { renderForDevice } = await import('./src/services/provisioning.js');
+         process.stdout.write('@@' + renderForDevice(1).body);`,
+        { PARK_KEY_START: '5' },
+      ),
+    );
+    assert.match(cfg, /linekey\.5\.value = 71/);
+    assert.doesNotMatch(cfg, /linekey\.2\.value = 71/);
+  });
+
+  test('a Polycom gets park orbits, not plain BLF, and the file still parses', () => {
+    const cfg = answer(
+      run(`const { renderForDevice } = await import('./src/services/provisioning.js');
+           process.stdout.write('@@' + renderForDevice(2).body);`),
+    );
+    // automata is the difference between a key that lights and a key that
+    // parks the call you are on. Without it the one-touch park does not
+    // happen and the key looks broken to whoever presses it.
+    assert.match(cfg, /attendant\.resourceList\.1\.type="automata"/);
+    assert.match(cfg, /attendant\.resourceList\.1\.address="sip:71@acme\.example\.com"/);
+    assert.match(cfg, /attendant\.resourceList\.8\.address="sip:78@acme\.example\.com"/);
+
+    // The quotes have to arrive as quotes. XML-escaping this value gives
+    // &quot; for every one of them, the phone reads no attributes at all, and
+    // that failure looks exactly like a phone that never fetched the file.
+    assert.doesNotMatch(cfg, /&quot;/);
+
+    // And the whole document still has to be well formed, or the handset
+    // ignores it and boots on the settings it already had -- reporting
+    // nothing, which is indistinguishable from provisioning never having run.
+    const file = path.join(dir, 'poly.cfg');
+    fs.writeFileSync(file, cfg);
+    const parsed = execFileSync(
+      'python3',
+      ['-c', 'import sys,xml.dom.minidom as m; m.parse(sys.argv[1]); print("well-formed")', file],
+      { encoding: 'utf8' },
+    );
+    assert.match(parsed, /well-formed/);
+  });
+
+  test('an account with no orbit is given no keys, rather than empty ones', () => {
+    const cfg = answer(
+      run(`const { db } = await import('./src/db/index.js');
+           db.prepare('DELETE FROM park_groups').run();
+           const { renderForDevice } = await import('./src/services/provisioning.js');
+           process.stdout.write('@@' + renderForDevice(1).body);`),
+    );
+    assert.doesNotMatch(cfg, /linekey\.\d+\.type/);
+    // And nothing is left half-substituted where a number should be.
+    assert.doesNotMatch(cfg, /\{\{park/);
+
+    run(`const { createDefaultOrbit } = await import('./src/lib/parking.js');
+         const { db } = await import('./src/db/index.js');
+         db.prepare('DELETE FROM park_orbit_starters').run();
+         createDefaultOrbit(1);`);
+  });
+
+  // --------------------------------------------------------- the portal ---
+
+  test('the whole grid is drawn, whether or not anything is in it', () => {
+    // A list of parked calls cannot say whether an orbit exists, and an empty
+    // one cannot be told from a switch that did not answer. Those are
+    // different mornings, so the slots come from here and only the occupancy
+    // comes from the switch.
+    const view = JSON.parse(
+      answer(
+        run(`const { orbitView } = await import('./src/lib/parking.js');
+             process.stdout.write('@@' + JSON.stringify(orbitView([1], [])));`),
+      ),
+    );
+    assert.equal(view.length, 1);
+    assert.equal(view[0].slots.length, 8);
+    assert.ok(view[0].slots.every((s) => s.call === null));
+    assert.equal(view[0].park_ext, '70');
+  });
+
+  test('a parked call lands in the slot it is actually in', () => {
+    const view = JSON.parse(
+      answer(
+        run(`const { db } = await import('./src/db/index.js');
+             const lot = db.prepare('SELECT * FROM park_groups').get();
+             const { orbitView } = await import('./src/lib/parking.js');
+             const parked = [{ lot: 't1-park-' + lot.id, tenant_id: 1, slot: '73',
+                               caller: '+12125550100', caller_name: 'A Caller',
+                               duration: 40, timeout: 180 }];
+             process.stdout.write('@@' + JSON.stringify(orbitView([1], parked)));`),
+      ),
+    );
+    const held = view[0].slots.filter((s) => s.call);
+    assert.equal(held.length, 1);
+    assert.equal(held[0].slot, '73');
+    assert.equal(held[0].call.caller_name, 'A Caller');
+  });
+
+  test('the switch spells its own header with a small L', async () => {
+    // `Parkinglot` in the event, `ParkingLot` in the action that asks for it.
+    // Reading the wrong one gives undefined, and undefined here means every
+    // parked call is attributed to no account and shown to nobody.
+    const { AmiDriver } = await import('../src/services/asterisk.js');
+    const driver = Object.create(AmiDriver.prototype);
+    driver.client = {
+      action: async () => ({
+        rows: [
+          {
+            Event: 'ParkedCall',
+            Parkinglot: 't1-park-1',
+            ParkingSpace: '72',
+            ParkeeChannel: 'PJSIP/acme-1001-0000001',
+            ParkeeCallerIDNum: '+12125550100',
+            ParkeeCallerIDName: 'A Caller',
+            ParkerDialString: 'PJSIP/acme-1002',
+            ParkingDuration: '31',
+            ParkingTimeout: '180',
+          },
+          { Event: 'ParkedCallsComplete', ListItems: '1' },
+        ],
+      }),
+    };
+
+    const parked = await driver.listParkedCalls();
+    assert.equal(parked.length, 1, 'the completion event was read as a parked call');
+    assert.equal(parked[0].tenant_id, 1, 'the account could not be read off the lot name');
+    assert.equal(parked[0].slot, '72');
+    assert.equal(parked[0].caller_name, 'A Caller');
+    assert.equal(parked[0].duration, 31);
+
+    // And another account's parked call is not this account's business.
+    assert.equal((await driver.listParkedCalls([2])).length, 0);
+    assert.equal((await driver.listParkedCalls([1])).length, 1);
+  });
+});

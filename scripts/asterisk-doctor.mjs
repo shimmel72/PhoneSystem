@@ -87,7 +87,7 @@ const { AmiClient } = await import('../server/src/services/ami.js');
 const { parseRegistrarHost } = await import('../server/src/lib/sip.js');
 const {
   renderPjsipConf, renderDialplan, renderFromPstn, renderOutbound, renderVoicemailConf,
-  outboundTrunkFor, driverKind,
+  renderParkingConf, outboundTrunkFor, driverKind,
 } = await import('../server/src/services/asterisk.js');
 const { storageRoot: voicemailRoot } = await import('../server/src/services/voicemail.js');
 const { transcriptionAvailable, transcriptionProvider } = await import(
@@ -173,6 +173,11 @@ for (const t of tenants) {
 files.push(checkFile(path.join(ETC, 'extensions.d', 'from-pstn.conf'), renderFromPstn(), 'inbound routing'));
 files.push(checkFile(path.join(ETC, 'extensions.d', 'outbound.conf'), renderOutbound(), 'outbound routing'));
 files.push(checkFile(path.join(ETC, 'voicemail.conf'), renderVoicemailConf(), 'mailboxes'));
+// The parking lots. Everything about parking lives in this one file -- the
+// park extension, the slots and the hints a desk phone watches are all
+// registered from it -- so a stale copy is an orbit that answers with the
+// slot range it had last week.
+files.push(checkFile(path.join(ETC, 'res_parking.conf'), renderParkingConf(), 'park orbits'));
 
 const stale = files.filter((f) => f.state === 'stale');
 const missing = files.filter((f) => f.state === 'missing');
@@ -1438,6 +1443,99 @@ function isKnownWebProxy(address) {
         'TRANSCRIPTION_URL for something on this host), or turn the setting off.');
   } else if (wanting) {
     ok('Voicemail transcription', `${wanting} mailbox(es), via ${transcriptionProvider().name}`);
+  }
+}
+
+// Parking, which is two features and fails as one.
+//
+// Putting a call down is the half everybody tests. Seeing where it went is
+// the half that makes it usable, and it is invisible when it is broken: the
+// key on the desk phone stays dark, the phone reports nothing, and the switch
+// logs nothing either.
+{
+  const lots = db
+    .prepare(
+      `SELECT p.*, t.name AS tenant_name FROM park_groups p
+         JOIN tenants t ON t.id = p.tenant_id
+        WHERE t.status != 'cancelled' ORDER BY p.tenant_id, p.id`,
+    )
+    .all();
+  const without = db
+    .prepare(
+      `SELECT count(*) AS n FROM tenants t
+        WHERE t.status != 'cancelled'
+          AND NOT EXISTS (SELECT 1 FROM park_groups p WHERE p.tenant_id = t.id)`,
+    )
+    .get().n;
+
+  if (!lots.length) {
+    warn('Park orbits', 'no account on this platform has one, so there is nowhere to put a call down',
+      'One is created with each account. An account that has none had its numbering range taken -- ' +
+        'add one on a free range under Routing > Park groups.');
+  } else {
+    const slots = lots.reduce((t, l) => t + l.slots, 0);
+    if (without) {
+      warn('Park orbits', `${lots.length} orbit(s), ${slots} slots -- and ${without} account(s) with none`,
+        'Add one under Routing > Park groups for each. They were skipped because something already ' +
+          'used the numbers.');
+    } else {
+      ok('Park orbits', `${lots.length} orbit(s), ${slots} slots, every account covered`);
+    }
+
+    // Whether the switch is running the lots this portal knows about. A lot
+    // that failed to build is not a lot that is missing one feature: res_parking
+    // builds them in one pass and abandons the whole pass on the first
+    // refusal, so one bad lot leaves every account on the switch unable to
+    // park -- and the only trace is a line in the log at load time.
+    const onSwitch = asteriskCli('parking show');
+    if (!onSwitch) {
+      warn('Park orbits on the switch', 'could not ask Asterisk -- run this as root to use its CLI',
+        `sudo node ${path.join(import.meta.dirname, 'asterisk-doctor.mjs')}`);
+    } else if (/No such command|Unable to connect/i.test(onSwitch)) {
+      bad('Park orbits on the switch',
+        'res_parking is not loaded, so no call can be parked anywhere on this platform',
+        'sudo asterisk -rx "module load res_parking.so" and read why: ' +
+          'sudo journalctl -u asterisk -n 40 --no-pager');
+    } else {
+      const missingLots = lots.filter((l) => !onSwitch.includes(`t${l.tenant_id}-park-${l.id}`));
+      if (missingLots.length === lots.length) {
+        bad('Park orbits on the switch',
+          'the switch has none of the orbits this portal has configured, which is what one refused ' +
+            'lot does to all of them -- res_parking abandons the whole pass and removes the ones it ' +
+            'had already built',
+          'sudo asterisk -rx "module reload res_parking.so" then read the reason: ' +
+            'sudo journalctl -u asterisk -n 40 --no-pager | grep -i park');
+      } else if (missingLots.length) {
+        bad('Park orbits on the switch',
+          `${missingLots.length} orbit(s) are configured here and not running on the switch: ` +
+            missingLots.map((l) => `${l.tenant_name} (${l.name})`).slice(0, 4).join(', '),
+          'sudo systemctl start phonesystem-sync, then: ' +
+            'sudo journalctl -u asterisk -n 40 --no-pager | grep -i park');
+      } else {
+        ok('Park orbits on the switch', `all ${lots.length} loaded`);
+      }
+    }
+
+    // And whether a phone can watch a slot at all. res_parking defaults
+    // parkinghints to no; with it off every one of these is absent, a handset
+    // subscribing to 71 is told there is no such extension, and parking works
+    // perfectly while no key anywhere ever lights.
+    const hints = asteriskCli('core show hints');
+    if (hints && !/No such command|Unable to connect/i.test(hints)) {
+      const watched = (hints.match(/park:/g) || []).length;
+      if (!watched) {
+        bad('Park slot lamps',
+          'not one parking slot is watchable, so every park key on every desk phone stays dark ' +
+            'whatever is parked in it',
+          'The generated res_parking.conf sets parkinghints=yes. Run the sync, then ' +
+            'sudo asterisk -rx "module reload res_parking.so"');
+      } else if (watched < slots) {
+        warn('Park slot lamps', `${watched} of ${slots} slots are watchable`,
+          'sudo systemctl start phonesystem-sync, then reload res_parking.so.');
+      } else {
+        ok('Park slot lamps', `all ${slots} slots publish state a phone can subscribe to`);
+      }
+    }
   }
 }
 

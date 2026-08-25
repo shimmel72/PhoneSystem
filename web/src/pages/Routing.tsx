@@ -482,7 +482,7 @@ function RoutingForm({
                   onChange={(e) => set({ start_slot: Number(e.target.value) })}
                 />
               </Field>
-              <Field label="How many slots" hint="Calls that can be parked at once">
+              <Field label="How many slots" hint="One key per slot on each desk phone">
                 <Input type="number" value={form.slots} onChange={(e) => set({ slots: Number(e.target.value) })} />
               </Field>
             </div>
@@ -493,6 +493,15 @@ function RoutingForm({
               </code>{' '}
               out of the dial plan. Nothing else on the account can use those numbers — an extension on a
               parking slot would answer instead of the parked call.
+              {/* The slot count is the one field with a consequence off this
+                  page: each slot is provisioned as a lamp on every handset,
+                  and a phone has eight to sixteen keys. Slots past that are
+                  real, dialable, and invisible to everybody. */}
+              <div className="mt-1.5">
+                Each slot becomes a lit key on the phones this account provisions, so a parked call is
+                visible on every desk. Most handsets have 8 to 16 keys — slots past that still work, but
+                nobody can see them.
+              </div>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field

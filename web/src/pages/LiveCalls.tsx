@@ -179,6 +179,8 @@ export function LiveCalls() {
         )}
       </Card>
 
+      <ParkOrbits isSuper={isSuper} />
+
       <Card>
         <CardHeader title="Endpoint registrations" subtitle="Which phones are reachable" />
         <DataTable
@@ -212,5 +214,111 @@ export function LiveCalls() {
         />
       </Card>
     </>
+  );
+}
+
+/**
+ * The park orbits, drawn as the slots they are.
+ *
+ * A table of parked calls was the obvious shape and it is the wrong one: an
+ * empty table cannot tell you whether nothing is parked, whether this account
+ * has an orbit at all, or whether the switch simply did not answer. Those are
+ * three different mornings. So every slot is drawn whether or not it holds
+ * anything -- the same eight boxes somebody is looking at on their desk phone
+ * -- and the switch's silence is said out loud rather than shown as calm.
+ */
+function ParkOrbits({ isSuper }: { isSuper: boolean }) {
+  // The envelope rather than the rows: `switch_answered` is the difference
+  // between "nothing is parked" and "we could not ask", and only one of those
+  // means somebody is being kept waiting.
+  const { data, isLoading } = useQuery({
+    queryKey: ['parked'],
+    queryFn: () => api<{ data: any[]; switch_answered: boolean }>('/system/parked', { envelope: true }),
+    refetchInterval: 4000,
+  });
+
+  const orbits: any[] = data?.data ?? [];
+  const answered = data?.switch_answered !== false;
+
+  if (isLoading) return null;
+  if (!orbits.length) {
+    return (
+      <Card className="mb-6">
+        <CardHeader
+          title="Park orbits"
+          subtitle="Somewhere to put a call down that anybody else can pick back up"
+        />
+        <p className="px-4 pb-4 text-sm text-slate-500 dark:text-neutral-400">
+          No park orbit on this account. Add one under Routing → Park groups; the slots then appear
+          here and can be watched as BLF keys on the desk phones.
+        </p>
+      </Card>
+    );
+  }
+
+  return (
+    <Card className="mb-6">
+      <CardHeader
+        title="Park orbits"
+        subtitle={
+          answered
+            ? 'Every slot, and who is waiting in it'
+            : 'The switch did not answer -- these slots are shown as configured, not as they are'
+        }
+      />
+      <div className="space-y-5 px-4 pb-4">
+        {orbits.map((o) => (
+          <div key={o.lot}>
+            <div className="mb-2 flex flex-wrap items-baseline gap-x-2 text-sm">
+              <span className="font-medium">
+                {isSuper ? `${o.tenant_name} — ${o.name}` : o.name}
+              </span>
+              <span className="text-slate-500 dark:text-neutral-400">
+                transfer a call to <span className="tnum font-medium">{o.park_ext}</span> to park it;
+                it comes back after {duration(o.timeout)}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
+              {o.slots.map((s: any) => (
+                <div
+                  key={s.slot}
+                  className={[
+                    'rounded-lg border p-2 text-center',
+                    s.call
+                      ? 'border-amber-300 bg-amber-50 dark:border-amber-700/60 dark:bg-amber-900/20'
+                      : 'border-slate-200 bg-slate-50 dark:border-neutral-800 dark:bg-neutral-900/40',
+                  ].join(' ')}
+                  title={
+                    s.call
+                      ? `Parked by ${s.call.parked_by || 'somebody'} — dial ${s.slot} to collect`
+                      : `Free — a call parked here is collected by dialling ${s.slot}`
+                  }
+                >
+                  <div className="tnum text-sm font-semibold">{s.slot}</div>
+                  {s.call ? (
+                    <>
+                      <div className="truncate text-xs">
+                        {s.call.caller_name || phone(s.call.caller) || 'unknown caller'}
+                      </div>
+                      {/* Held and remaining, because one without the other
+                          says nothing: forty seconds in is only worth
+                          worrying about if it comes back at forty-five. */}
+                      <div className="tnum text-[11px] text-amber-700 dark:text-amber-500">
+                        {duration(s.call.duration)}
+                        {s.call.timeout > s.call.duration
+                          ? ` · ${duration(s.call.timeout - s.call.duration)} left`
+                          : ''}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="text-[11px] text-slate-400 dark:text-neutral-500">free</div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </Card>
   );
 }

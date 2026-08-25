@@ -1089,6 +1089,20 @@ CREATE TABLE IF NOT EXISTS park_groups (
   UNIQUE (tenant_id, park_ext)
 );
 
+-- Which accounts have been offered a park orbit of their own.
+--
+-- Every account gets one when it is created, and every account that existed
+-- before that was true is given one once. Once is the point: an account that
+-- deletes its orbit has decided something -- most often that 71 is somebody's
+-- desk -- and a platform that recreates it on the next restart is arguing
+-- with its operator. The row is written when the offer is made, whether or
+-- not it produced an orbit, so an account whose numbering had no room is not
+-- retried every morning either.
+CREATE TABLE IF NOT EXISTS park_orbit_starters (
+  tenant_id  INTEGER PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  offered_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- ----------------------------------------------------------- paging groups
 -- One-way announcement to a set of phones, which answer without being picked
 -- up.
