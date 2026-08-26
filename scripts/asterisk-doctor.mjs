@@ -1990,10 +1990,20 @@ function spoolWritable(root) {
       warn('Park orbits on the switch', 'could not ask Asterisk -- run this as root to use its CLI',
         `sudo node ${path.join(import.meta.dirname, 'asterisk-doctor.mjs')}`);
     } else if (/No such command|Unable to connect/i.test(onSwitch)) {
+      // `module load` answers "Unable to load module res_parking.so" and
+      // nothing else -- no reason on the CLI, and nothing in journalctl
+      // either, because Asterisk writes it to its own log. So name the file
+      // and the line to look for, rather than a command that comes back
+      // empty and leaves somebody thinking the log is broken too.
       bad('Park orbits on the switch',
-        'res_parking is not loaded, so no call can be parked anywhere on this platform',
-        'sudo asterisk -rx "module load res_parking.so" and read why: ' +
-          'sudo journalctl -u asterisk -n 40 --no-pager');
+        'res_parking is not loaded, so no call can be parked anywhere on this platform -- and ' +
+          'a phone that transfers to the park extension drops the caller it is holding',
+        'The reason is in Asterisk\'s own log, not journalctl: ' +
+          'sudo grep -iE "res_parking|Could not find option" /var/log/asterisk/messages.log | tail. ' +
+          'An option res_parking does not have makes it refuse the whole file: check ' +
+          '/etc/asterisk/res_parking.conf against what this portal generates, then ' +
+          'sudo asterisk -rx "module load res_parking.so" -- which recovers it in place, ' +
+          'without restarting Asterisk');
     } else {
       const missingLots = lots.filter((l) => !onSwitch.includes(`t${l.tenant_id}-park-${l.id}`));
       if (missingLots.length === lots.length) {
