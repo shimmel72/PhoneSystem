@@ -315,7 +315,7 @@ if (fs.existsSync(webDist)) {
   app.get(/^(?!\/api).*/, (_req, res) =>
     res.status(503).type('html').send(`<!doctype html>
 <meta charset="utf-8">
-<title>PhoneSystem - interface not built</title>
+<title>Skyway - interface not built</title>
 <style>
   body { font: 15px/1.6 ui-sans-serif, system-ui, sans-serif; max-width: 34rem;
          margin: 12vh auto; padding: 0 1.5rem; color: #1e293b; }

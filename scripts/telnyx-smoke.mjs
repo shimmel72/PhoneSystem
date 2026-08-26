@@ -122,7 +122,7 @@ if (!KEY) {
 // street address with no suite at all. Pass --unit to exercise one you know
 // exists.
 const ADDRESS = {
-  business_name: 'PhoneSystem Smoke Test',
+  business_name: 'Skyway Smoke Test',
   street_address: valueOf('--street', '600 Congress Ave'),
   locality: valueOf('--city', 'Austin'),
   administrative_area: valueOf('--state', 'TX'),
@@ -256,7 +256,7 @@ if (has('--provision')) {
       const res = await call('POST', '/dynamic_emergency_endpoints', {
         dynamic_emergency_address_id: addressId,
         callback_number: CALLBACK,
-        caller_name: 'PhoneSystem Smoke Test',
+        caller_name: 'Skyway Smoke Test',
       });
       if (!res.ok) return `got ${res.status}: ${JSON.stringify(res.payload?.errors ?? res.payload).slice(0, 300)}`;
       const data = res.payload?.data;

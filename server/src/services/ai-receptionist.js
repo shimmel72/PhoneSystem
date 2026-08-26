@@ -267,7 +267,7 @@ export function assistantPayload(row, tenant) {
     .filter(Boolean);
 
   return {
-    name: `${tenant?.name ?? 'PhoneSystem'} — ${r.name}`,
+    name: `${tenant?.name ?? 'Skyway'} — ${r.name}`,
     model: aiModel(),
     instructions: agentBriefing(r),
     greeting: r.greeting || '',

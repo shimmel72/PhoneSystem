@@ -465,9 +465,9 @@ router.post(
     try {
       result = await driver.send({
         to,
-        subject: 'PhoneSystem test message',
+        subject: 'Skyway test message',
         text:
-          `This is a test from the PhoneSystem portal.\n\n` +
+          `This is a test from the Skyway portal.\n\n` +
           `If you are reading it, mail is working: ${driver.describe}.\n` +
           `Sent ${sentAt}.\n`,
       });

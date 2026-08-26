@@ -98,7 +98,7 @@ describe('the welcome email', () => {
     const mail = composeWelcomeEmail(user, { tenant: null });
     assert.doesNotMatch(mail.text, /null|undefined/);
     assert.doesNotMatch(mail.subject, /null|undefined/);
-    assert.match(mail.subject, /phone system portal/i);
+    assert.match(mail.subject, /Skyway portal/i);
   });
 
   test('with nobody named as the inviter it still reads as a sentence', () => {

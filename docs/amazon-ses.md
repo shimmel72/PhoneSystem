@@ -16,7 +16,7 @@ is opt in and never selected for you:
 ```bash
 # server/.env
 MAIL_DRIVER=telnyx
-MAIL_FROM=PhoneSystem <noreply@yourdomain>
+MAIL_FROM=Skyway <noreply@yourdomain>
 # TELNYX_API_KEY is already set for numbers and SMS
 
 sudo node scripts/telnyx-email.mjs --to you@example.com --attach
@@ -123,7 +123,7 @@ Replace everything in the editor with:
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "SendPhoneSystemMail",
+      "Sid": "SendSkywayMail",
       "Effect": "Allow",
       "Action": ["ses:SendEmail", "ses:SendRawEmail"],
       "Resource": "*"
@@ -201,7 +201,7 @@ sudo -u phonesystem vi /opt/phonesystem/app/server/.env
 SES_REGION=us-east-2
 AWS_ACCESS_KEY_ID=AKIA...
 AWS_SECRET_ACCESS_KEY=...
-MAIL_FROM=PhoneSystem <noreply@cloudpathway.org>
+MAIL_FROM=Skyway <noreply@cloudpathway.org>
 ```
 
 `MAIL_FROM` must be at the domain you verified in step 1, or SES refuses every
@@ -211,7 +211,7 @@ which sends people looking in the wrong place.
 Two cautions on the file itself, both learned the hard way on this
 deployment:
 
-- **Do not quote the `MAIL_FROM` value.** `PhoneSystem <noreply@…>` is fine
+- **Do not quote the `MAIL_FROM` value.** `Skyway <noreply@…>` is fine
   unquoted. An unterminated quote makes everything below it part of that
   value, and those settings vanish silently.
 - **Type it rather than pasting**, or check afterwards with

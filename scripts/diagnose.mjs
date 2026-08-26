@@ -44,7 +44,7 @@ const sh = (cmd, cmdArgs) => {
   }
 };
 
-say('', 'PhoneSystem deployment check', `  ${ROOT}`, '');
+say('', 'Skyway deployment check', `  ${ROOT}`, '');
 
 // ---------------------------------------------------------------- the code --
 say('Code');
@@ -144,7 +144,7 @@ if (!fs.existsSync(resolved)) {
     };
     const tables = count("SELECT count(*) AS n FROM sqlite_master WHERE type='table'");
     if (!tables) {
-      say(bad('the file has no tables -- it is not a PhoneSystem database, or it was just created empty'));
+      say(bad('the file has no tables -- it is not a Skyway database, or it was just created empty'));
     } else {
       const users = count('SELECT count(*) AS n FROM users');
       say(ok(`${tables} tables, ${users} user(s), ${count('SELECT count(*) AS n FROM resellers')} reseller(s)`));

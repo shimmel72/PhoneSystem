@@ -189,7 +189,7 @@ const tenants = db
   .prepare("SELECT id, name, slug FROM tenants WHERE status != 'cancelled' ORDER BY id")
   .all();
 
-log(`\nPhoneSystem -> Asterisk${dryRun ? '  (dry run)' : ''}`);
+log(`\nSkyway -> Asterisk${dryRun ? '  (dry run)' : ''}`);
 log(`  ${ETC}, ${tenants.length} account(s)\n`);
 
 for (const t of tenants) {

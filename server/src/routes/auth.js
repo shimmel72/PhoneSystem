@@ -146,7 +146,7 @@ router.post(
       // What a QR code would encode. Shown as text as well, because a phone
       // photographing a screen is not always available and every authenticator
       // accepts a typed secret.
-      uri: otpauthUri({ secret, account: req.user.email, issuer: process.env.MFA_ISSUER || 'PhoneSystem' }),
+      uri: otpauthUri({ secret, account: req.user.email, issuer: process.env.MFA_ISSUER || 'Skyway' }),
     });
   }),
 );

@@ -1,4 +1,4 @@
-# PhoneSystem — multi-tenant Asterisk portal
+# Skyway — multi-tenant Asterisk portal
 
 A React front end and Node/SQLite back end for running an Asterisk-based phone
 service as a **wholesale platform**: you operate the switch, resellers sell it

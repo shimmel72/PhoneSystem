@@ -54,7 +54,7 @@ describe('sending through Telnyx', () => {
 
     process.env.MAIL_DRIVER = 'telnyx';
     process.env.TELNYX_API_KEY = 'KEY0123456789';
-    process.env.MAIL_FROM = 'PhoneSystem <noreply@example.com>';
+    process.env.MAIL_FROM = 'Skyway <noreply@example.com>';
     delete process.env.TELNYX_API_URL;
 
     ({ mailer } = await import('../src/services/mailer.js'));
@@ -114,7 +114,7 @@ describe('sending through Telnyx', () => {
     assert.equal(body.text_body, 'plain');
     assert.equal(body.html_body, '<p>rich</p>');
     assert.equal(body.subject, 'Hello');
-    assert.equal(body.from, 'PhoneSystem <noreply@example.com>');
+    assert.equal(body.from, 'Skyway <noreply@example.com>');
     assert.deepEqual(body.to, ['dana@example.com']);
     assert.ok(!('text' in body) && !('html' in body));
   });

@@ -185,7 +185,7 @@ FAX_DIR=/var/spool/asterisk/fax
 SES_REGION=us-east-2
 AWS_ACCESS_KEY_ID=AKIA...
 AWS_SECRET_ACCESS_KEY=...
-MAIL_FROM=PhoneSystem <no-reply@example.com>
+MAIL_FROM=Skyway <no-reply@example.com>
 ```
 
 **The server checks this at boot and refuses to start on an unsafe
@@ -235,7 +235,7 @@ Everything else — resellers, tenants, plans — you create from the portal.
 
 ```ini
 [Unit]
-Description=PhoneSystem portal
+Description=Skyway portal
 After=network-online.target
 Wants=network-online.target
 

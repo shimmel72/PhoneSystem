@@ -2852,7 +2852,7 @@ if (driverKind() !== 'ami') {
 
 function report() {
   const mark = { ok: '  ok  ', warn: ' warn ', bad: ' FAIL ' };
-  console.log('\nPhoneSystem <-> Asterisk\n');
+  console.log('\nSkyway <-> Asterisk\n');
   for (const r of results) {
     console.log(`[${mark[r.level]}] ${r.name}${r.detail ? ` -- ${r.detail}` : ''}`);
     if (r.fix && r.level !== 'ok') console.log(`           fix: ${r.fix}`);

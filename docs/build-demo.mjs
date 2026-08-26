@@ -112,7 +112,7 @@ const consoleSection = (c) => `
         </div>
       </section>`;
 
-const html = `<title>PhoneSystem — a walkthrough of the three consoles</title>
+const html = `<title>Skyway — a walkthrough of the three consoles</title>
 <style>
   :root {
     color-scheme: light;
@@ -351,7 +351,7 @@ const html = `<title>PhoneSystem — a walkthrough of the three consoles</title>
 
 <div class="wrap">
   <header class="masthead">
-    <p class="kicker">Working demo · built on the PhoneSystem repo</p>
+    <p class="kicker">Working demo · built on the Skyway codebase</p>
     <h1>One phone system, three different jobs</h1>
     <p class="lede">
       A React portal and Node/SQLite API for running Asterisk as a wholesale platform. The same

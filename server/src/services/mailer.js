@@ -99,7 +99,7 @@ export function nextDeliveryState({ attempts, error, driver }) {
   };
 }
 
-const envelopeFrom = () => process.env.MAIL_FROM || 'PhoneSystem <no-reply@localhost>';
+const envelopeFrom = () => process.env.MAIL_FROM || 'Skyway <no-reply@localhost>';
 
 /**
  * Turns a nodemailer failure into "try again" or "stop trying".

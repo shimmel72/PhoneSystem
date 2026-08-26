@@ -176,7 +176,7 @@ export function Layout() {
 
   if (!user) return null;
 
-  const brand = user.reseller?.brand_name || 'PhoneSystem';
+  const brand = user.reseller?.brand_name || 'Skyway';
   const brandColor = user.reseller?.brand_color || '#4f46e5';
 
   // Two shells, one app. Staff see their own console -- customers, quotes,

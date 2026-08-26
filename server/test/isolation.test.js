@@ -68,7 +68,7 @@ const env = {
   // a 4xx that must be.
   SMTP_HOST: '127.0.0.1',
   SMTP_PORT: String(SMTP_PORT),
-  MAIL_FROM: 'PhoneSystem <fax@test.invalid>',
+  MAIL_FROM: 'Skyway <fax@test.invalid>',
   PUBLIC_BASE_URL: 'https://portal.test.invalid',
 };
 

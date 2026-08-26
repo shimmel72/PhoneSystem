@@ -106,7 +106,7 @@ describe('a .env that silently loses settings', () => {
     const { lost, culprit } = analyzeEnvText(
       [
         'JWT_SECRET=' + 'a'.repeat(48),
-        'MAIL_FROM="PhoneSystem <no-reply@example.com>',
+        'MAIL_FROM="Skyway <no-reply@example.com>',
         'SIP_REGISTRAR_HOST=pbx.example.com',
         'SECRET_KEY=deadbeef',
         'TELNYX_API_KEY=abc123"',
@@ -129,7 +129,7 @@ describe('a .env that silently loses settings', () => {
         '# A comment, and a commented-out setting that is not lost, it is absent.',
         '# SIP_REGISTRAR_HOST=old.example.com',
         'JWT_SECRET=secret',
-        'MAIL_FROM="PhoneSystem <no-reply@example.com>"',
+        'MAIL_FROM="Skyway <no-reply@example.com>"',
         'export SIP_PORT_UDP=5060',
         '',
         'EMPTY=',

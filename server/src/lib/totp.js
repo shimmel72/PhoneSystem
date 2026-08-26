@@ -121,7 +121,7 @@ export function verifyTotp(secret, code, { window = 1, at = Date.now() } = {}) {
  * tell the six digits apart, and the issuer is repeated as a parameter because
  * some apps read one and some the other.
  */
-export function otpauthUri({ secret, account, issuer = 'PhoneSystem' }) {
+export function otpauthUri({ secret, account, issuer = 'Skyway' }) {
   const label = encodeURIComponent(`${issuer}:${account}`);
   const params = new URLSearchParams({ secret, issuer, algorithm: 'SHA1', digits: '6', period: '30' });
   return `otpauth://totp/${label}?${params}`;

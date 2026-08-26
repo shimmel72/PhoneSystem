@@ -43,7 +43,7 @@ describe('sending through the SES API', () => {
     process.env.AWS_ACCESS_KEY_ID = 'AKIAIOSFODNN7EXAMPLE';
     process.env.AWS_SECRET_ACCESS_KEY = 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY';
     delete process.env.AWS_SESSION_TOKEN;
-    process.env.MAIL_FROM = 'PhoneSystem <noreply@example.com>';
+    process.env.MAIL_FROM = 'Skyway <noreply@example.com>';
 
     ({ mailer } = await import('../src/services/mailer.js'));
   });
@@ -108,7 +108,7 @@ describe('sending through the SES API', () => {
 
     const body = JSON.parse(calls[0].init.body);
     const mime = Buffer.from(body.Content.Raw.Data, 'base64').toString('utf8');
-    assert.match(mime, /^From: PhoneSystem <noreply@example\.com>$/m);
+    assert.match(mime, /^From: Skyway <noreply@example\.com>$/m);
     assert.match(mime, /^To: someone@example\.com$/m);
     assert.match(mime, /A subject line/);
     assert.match(mime, /Hello there/);

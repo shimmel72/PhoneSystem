@@ -81,7 +81,7 @@ const PDF = Buffer.from(
 const body = {
   from,
   to: [to],
-  subject: 'PhoneSystem test message',
+  subject: 'Skyway test message',
   text_body:
     'If you are reading this, the portal can send mail through Telnyx.\n\n' +
     'Sent by scripts/telnyx-email.mjs.\n',

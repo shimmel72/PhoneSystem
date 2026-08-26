@@ -184,7 +184,7 @@ export class YealinkRedirect {
         // older ones; send both so the field it reads is present either way.
         url,
         server_url: url,
-        server_name: `PhoneSystem ${new URL(url).hostname}`,
+        server_name: `Skyway ${new URL(url).hostname}`,
         // The credentials the phone will present back to us. Both spellings,
         // same reason.
         username: user || '',

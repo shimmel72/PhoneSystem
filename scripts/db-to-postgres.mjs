@@ -136,7 +136,7 @@ const tables = tablesInDependencyOrder(
 const ddlFor = new Map(objects.filter((o) => o.type === 'table').map((o) => [o.name, o.sql]));
 
 say(
-  '-- PhoneSystem: SQLite -> PostgreSQL',
+  '-- Skyway: SQLite -> PostgreSQL',
   `-- generated ${new Date().toISOString()}`,
   `-- source ${DB_PATH}`,
   '--',

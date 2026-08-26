@@ -47,7 +47,7 @@ const linkDays = () => Math.max(1, Math.round(SETUP_TTL_SECONDS / 86400));
  */
 export function composeWelcomeEmail(user, { tenant = null, invitedBy = '', link = null } = {}) {
   const base = (process.env.PUBLIC_BASE_URL || '').replace(/\/$/, '');
-  const where = tenant?.name ? `${tenant.name}'s phone system` : 'the phone system portal';
+  const where = tenant?.name ? `${tenant.name}'s phone system` : 'the Skyway portal';
 
   const lines = [
     `Hello ${user.name},`,
