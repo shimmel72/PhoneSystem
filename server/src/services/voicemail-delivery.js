@@ -5,6 +5,7 @@ import { HttpError } from '../lib/http.js';
 import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
 import { asInstant, resolveFile, mimeFor } from './voicemail.js';
 import { carriesPhi } from '../lib/phi.js';
+import { mediaExists, mediaBytes, readMedia, removeMedia } from '../lib/media-vault.js';
 
 /**
  * Emailing a voicemail on to the person it was left for.
@@ -223,8 +224,8 @@ export async function deliverMessage(id) {
 
   const attempts = msg.delivery_attempts + 1;
   const full = resolveFile(msg.path);
-  const exists = Boolean(full) && fs.existsSync(full);
-  const bytes = exists ? fs.statSync(full).size : 0;
+  const exists = Boolean(full) && mediaExists(full);
+  const bytes = exists ? mediaBytes(full) : 0;
 
   // Three separate reasons the audio might not go, and the person reading the
   // email is owed the actual one. "Not attached" with no explanation reads as
@@ -249,8 +250,12 @@ export async function deliverMessage(id) {
     reason = `The recording is ${(bytes / 1024 / 1024).toFixed(1)} MB, too large to attach.`;
   }
 
+  // The bytes rather than the path. nodemailer opens a path itself, which
+  // reads whatever is at that name -- for a sealed file, the ciphertext, and
+  // the recipient gets an attachment their player cannot open with nothing
+  // anywhere saying why.
   const attachment = attachable
-    ? { path: full, filename: attachmentName(msg), contentType: mimeFor(msg.format) }
+    ? { content: readMedia(full), filename: attachmentName(msg), contentType: mimeFor(msg.format) }
     : null;
 
   try {
@@ -283,7 +288,7 @@ function afterDelivery(msg) {
   if (!msg || msg.delivery_status !== 'sent' || !msg.delete_after_email) return;
   const full = resolveFile(msg.path);
   try {
-    if (full && fs.existsSync(full)) fs.unlinkSync(full);
+    if (full) removeMedia(full);
     // The .txt beside it, or the next spool walk re-indexes a message whose
     // audio has gone and reports it as missing rather than as filed.
     const info = full?.replace(/\.[^.]+$/, '.txt');
@@ -336,10 +341,10 @@ export async function forwardByEmail(messageId, box, to, sender) {
   }
 
   const full = resolveFile(msg.path);
-  if (!full || !fs.existsSync(full)) {
+  if (!full || !mediaExists(full)) {
     return { ok: false, error: 'The recording could not be read from the switch.' };
   }
-  const bytes = fs.statSync(full).size;
+  const bytes = mediaBytes(full);
   if (bytes > maxAttachBytes()) {
     return {
       ok: false,
@@ -366,7 +371,7 @@ export async function forwardByEmail(messageId, box, to, sender) {
       to,
       subject: `Fwd: voicemail from ${who} — ${duration(msg.duration)}`,
       text: `${lines.join('\n')}\n`,
-      attachments: [{ path: full, filename: attachmentName(msg), contentType: mimeFor(msg.format) }],
+      attachments: [{ content: readMedia(full), filename: attachmentName(msg), contentType: mimeFor(msg.format) }],
     });
     return { ok: true, error: '' };
   } catch (err) {

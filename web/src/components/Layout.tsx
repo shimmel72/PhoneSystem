@@ -109,6 +109,9 @@ const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
     items: [
       { to: '/billing', label: 'Billing', icon: 'card', roles: ['customer_admin', 'customer_user'] },
       { to: '/audit', label: 'Activity log', icon: 'list' },
+      // Beside the activity log, because it is the same question asked from
+      // the other end: the log is every event, this is what they add up to.
+      { to: '/compliance', label: 'Data protection', icon: 'shield' },
       { to: '/settings', label: 'Settings', icon: 'cog' },
     ],
   },

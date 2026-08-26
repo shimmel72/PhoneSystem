@@ -10,6 +10,7 @@ import { requireCustomerAdmin } from './extensions.js';
 import {
   FAX_MODES, KINDS, createResource, gapsFor, listResources, nextFreeNumber,
 } from '../services/resources.js';
+import { mediaExists, streamMedia } from '../lib/media-vault.js';
 import {
   deliverInbound, listMessages, mimeFor, queueOutbound, redeliver, refreshMessage, resolveFax,
 } from '../services/fax-store.js';
@@ -484,7 +485,7 @@ documentRouter.get(
     if (!withinTenancy(viewer, msg.tenant_id)) throw new HttpError(404, 'Fax not found');
 
     const full = resolveFax(msg.path);
-    if (!full || !fs.existsSync(full)) throw new HttpError(410, 'The document is no longer on disk');
+    if (!full || !mediaExists(full)) throw new HttpError(410, 'The document is no longer on disk');
 
     res.setHeader('content-type', mimeFor(msg.path));
     res.setHeader('cache-control', 'private, no-store');
@@ -492,7 +493,7 @@ documentRouter.get(
       'content-disposition',
       `inline; filename="fax-${msg.id}${path.extname(msg.path) || '.tif'}"`,
     );
-    fs.createReadStream(full).pipe(res);
+    streamMedia(full).pipe(res);
   }),
 );
 

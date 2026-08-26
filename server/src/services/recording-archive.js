@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
+import { removeMedia, locate, sealedPath } from '../lib/media-vault.js';
 // Deliberately not imported from ./recording.js: that module imports this one
 // to archive instead of deleting, and a cycle between them works only for as
 // long as neither reaches for the other while its module body is still
@@ -88,24 +89,31 @@ export function archiveSettings(tenantId) {
  */
 export function archiveOne(rec, { now = new Date().toISOString() } = {}) {
   const from = resolveFile(rec.path);
-  if (!from || !fs.existsSync(from)) return false;
+  const at = from ? locate(from) : { exists: false };
+  if (!at.exists) return false;
 
   // The same relative path under a different root, so a restore is the move
   // back and nothing has to be recomputed from the row.
-  const to = resolveArchived(rec.path);
-  if (!to) return false;
+  //
+  // A sealed recording moves sealed, which is the point of an archive on
+  // cheaper storage: the copy that lives longest is the one most likely to be
+  // read by somebody who should not, and decrypting it on the way to a
+  // second-tier disk would be exactly the wrong direction.
+  const plain = resolveArchived(rec.path);
+  if (!plain) return false;
+  const to = at.sealed ? sealedPath(plain) : plain;
 
   fs.mkdirSync(path.dirname(to), { recursive: true });
   try {
-    fs.renameSync(from, to);
+    fs.renameSync(at.path, to);
   } catch (err) {
     // EXDEV: the archive is on a different filesystem, which is the normal
     // case for one that exists to be cheaper. Copy and unlink instead --
     // and only unlink once the copy is on disk, so a failure half way
     // through loses nothing.
     if (err.code !== 'EXDEV') throw err;
-    fs.copyFileSync(from, to);
-    fs.unlinkSync(from);
+    fs.copyFileSync(at.path, to);
+    fs.unlinkSync(at.path);
   }
 
   db.prepare(
@@ -123,7 +131,8 @@ export function restoreOne(id, { now = new Date().toISOString() } = {}) {
   const from = resolveArchived(rec.archive_path || rec.path);
   const to = resolveFile(rec.path);
   if (!from || !to) throw new HttpError(422, 'That recording has no archived file');
-  if (!fs.existsSync(from)) {
+  const back = locate(from);
+  if (!back.exists) {
     // The row says archived and the file is not there. Recorded rather than
     // hidden: it means the archive lost something, which is the one thing an
     // archive must not do quietly.
@@ -132,12 +141,13 @@ export function restoreOne(id, { now = new Date().toISOString() } = {}) {
   }
 
   fs.mkdirSync(path.dirname(to), { recursive: true });
+  const target = back.sealed ? sealedPath(to) : to;
   try {
-    fs.renameSync(from, to);
+    fs.renameSync(back.path, target);
   } catch (err) {
     if (err.code !== 'EXDEV') throw err;
-    fs.copyFileSync(from, to);
-    fs.unlinkSync(from);
+    fs.copyFileSync(back.path, target);
+    fs.unlinkSync(back.path);
   }
 
   db.prepare(
@@ -175,7 +185,7 @@ export function sweepArchive({ now = new Date().toISOString() } = {}) {
   for (const rec of due) {
     const full = resolveArchived(rec.archive_path || rec.path);
     try {
-      if (full && fs.existsSync(full)) fs.unlinkSync(full);
+      if (full) removeMedia(full);
       db.prepare(
         `UPDATE recordings SET status='deleted', deleted_at=?, deleted_by='archive retention',
                 bytes=0, archive_path='' WHERE id=?`,

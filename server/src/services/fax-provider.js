@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { HttpError } from '../lib/http.js';
 import { telnyxRequest } from './telnyx.js';
+import { readMedia } from '../lib/media-vault.js';
 
 /**
  * Sending a fax.
@@ -170,7 +171,10 @@ export function resetFaxProvider() {
 /** A rough page count, so the log says something before the carrier answers. */
 export function guessPages(absolutePath) {
   try {
-    const buf = fs.readFileSync(absolutePath);
+    // readMedia, so a sealed fax is counted from its pages rather than from
+    // the ciphertext -- which has no IFD chain and would count as zero pages,
+    // on a screen where zero pages reads as a fax that failed.
+    const buf = readMedia(absolutePath);
     // TIFF: count the image file directories by walking the IFD chain.
     if (buf.length > 8 && (buf.readUInt16LE(0) === 0x4949 || buf.readUInt16BE(0) === 0x4d4d)) {
       const le = buf.readUInt16LE(0) === 0x4949;

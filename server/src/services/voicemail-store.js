@@ -3,8 +3,9 @@ import path from 'node:path';
 import { db } from './../db/index.js';
 import { writeWav } from './recording-store.js';
 import {
-  asInstant, boxFor, relativePathFor, resolveFile, sha256File, expiryFor, storageRoot,
+  asInstant, boxFor, relativePathFor, resolveFile, expiryFor, storageRoot,
 } from './voicemail.js';
+import { sealIfWanted, locate, sealedPath, mediaExists } from '../lib/media-vault.js';
 
 /**
  * Getting messages from Asterisk's spool into the database.
@@ -78,7 +79,9 @@ export function ingest({
 }) {
   const full = resolveFile(relativePath);
   if (!full) throw new Error(`Refusing to index a message outside the voicemail root: ${relativePath}`);
-  const stat = fs.existsSync(full) ? fs.statSync(full) : null;
+  // Measured, hashed and -- where the account's media is encrypted at rest --
+  // sealed, before the row is written. See lib/media-vault.js.
+  const stat = sealIfWanted(tenantId, full);
 
   db.prepare(
     `INSERT INTO voicemail_messages
@@ -123,9 +126,9 @@ export function ingest({
     Math.max(0, Math.round(duration)),
     relativePath,
     'wav',
-    stat?.size ?? 0,
-    stat ? sha256File(full) : '',
-    stat ? 'stored' : 'missing',
+    stat.bytes,
+    stat.sha256,
+    stat.exists ? 'stored' : 'missing',
     receivedAt,
     expiryFor(receivedAt, retentionDays),
     // Who to tell, resolved now rather than at send time: a mailbox whose
@@ -235,7 +238,7 @@ export function scanSpool(tenantId = null) {
   let missing = 0;
   for (const r of rows) {
     const full = resolveFile(r.path);
-    if (full && fs.existsSync(full)) continue;
+    if (full && mediaExists(full)) continue;
     db.prepare(`UPDATE voicemail_messages SET status='missing' WHERE id=?`).run(r.id);
     missing++;
   }
@@ -301,8 +304,14 @@ export function moveToFolder(message, folder) {
     `tenant-${box.tenant_id}`, String(box.mailbox), folder, `${msgId}.wav`,
   );
 
-  if (fs.existsSync(from)) {
-    fs.renameSync(from, path.join(dir, `${msgId}.wav`));
+  // Whichever form the audio is in. A sealed message moved as though it were
+  // plaintext leaves the ciphertext behind under the old name and the row
+  // pointing at nothing -- the message is then "missing" on the next scan,
+  // with the audio still on disk.
+  const at = locate(from);
+  if (at.exists) {
+    const to = path.join(dir, `${msgId}.wav`);
+    fs.renameSync(at.path, at.sealed ? sealedPath(to) : to);
     const info = from.replace(/\.[^.]+$/, '.txt');
     if (fs.existsSync(info)) fs.renameSync(info, path.join(dir, `${msgId}.txt`));
   }
@@ -327,14 +336,19 @@ export function copyToMailbox(message, target, { forwardedBy = '' } = {}) {
   const dir = resolveFile(path.posix.join(`tenant-${target.tenant_id}`, String(target.mailbox), 'INBOX'));
   const from = resolveFile(message.path);
   if (!dir || !from) throw new Error('Refusing to copy a message outside the voicemail root');
-  if (!fs.existsSync(from)) throw new Error('The recording is no longer on disk');
+  const source = locate(from);
+  if (!source.exists) throw new Error('The recording is no longer on disk');
   fs.mkdirSync(dir, { recursive: true });
 
   const msgId = nextMessageId(dir);
   const relative = path.posix.join(
     `tenant-${target.tenant_id}`, String(target.mailbox), 'INBOX', `${msgId}.wav`,
   );
-  fs.copyFileSync(from, path.join(dir, `${msgId}.wav`));
+  // Copied in whatever form it is in: a sealed message stays sealed in the
+  // mailbox it is forwarded to, rather than being decrypted into the clear on
+  // the way. Both mailboxes belong to the same platform and the same key.
+  const target_wav = path.join(dir, `${msgId}.wav`);
+  fs.copyFileSync(source.path, source.sealed ? sealedPath(target_wav) : target_wav);
   // A .txt is written rather than copied, because origmailbox has to name the
   // new box: app_voicemail reads that back when the recipient plays it, and a
   // file claiming to belong to somebody else's mailbox is one it mis-reports.

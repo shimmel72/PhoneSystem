@@ -12,6 +12,7 @@ import {
 import { reconcile } from '../services/recording-store.js';
 import { archiveUsage, restoreOne } from '../services/recording-archive.js';
 import { parseRange } from '../lib/media-token.js';
+import { mediaExists, mediaBytes, streamMedia, verifyMedia, removeMedia } from '../lib/media-vault.js';
 
 export const router = Router();
 
@@ -369,12 +370,16 @@ audioRouter.get(
     if (denial) throw new HttpError(403, denial);
 
     const full = resolveFile(rec.path);
-    if (!full || !fs.existsSync(full)) {
+    if (!full || !mediaExists(full)) {
       db.prepare(`UPDATE recordings SET status='missing' WHERE id=?`).run(rec.id);
       throw new HttpError(410, 'The audio file for this recording is no longer on disk');
     }
 
-    const size = fs.statSync(full).size;
+    // The length the listener hears, which for a sealed file is not the length
+    // on disk -- the header and the tag are not audio, and a Content-Length
+    // taken from stat() would leave the browser waiting for bytes that do not
+    // exist.
+    const size = mediaBytes(full);
     const type = mimeFor(rec.format);
     const range = parseRange(req.headers.range, size);
 
@@ -387,11 +392,11 @@ audioRouter.get(
       res.status(206);
       res.setHeader('content-range', `bytes ${range.start}-${range.end}/${size}`);
       res.setHeader('content-length', range.end - range.start + 1);
-      fs.createReadStream(full, { start: range.start, end: range.end }).pipe(res);
+      streamMedia(full, range).pipe(res);
       return;
     }
     res.setHeader('content-length', size);
-    fs.createReadStream(full).pipe(res);
+    streamMedia(full).pipe(res);
   }),
 );
 
@@ -404,7 +409,7 @@ router.get(
     if (denial) throw new HttpError(403, denial);
 
     const full = resolveFile(rec.path);
-    if (!full || !fs.existsSync(full)) throw new HttpError(410, 'The audio file is no longer on disk');
+    if (!full || !mediaExists(full)) throw new HttpError(410, 'The audio file is no longer on disk');
 
     audit(req, {
       action: 'recording.downloaded',
@@ -425,7 +430,27 @@ router.get(
     res.setHeader('content-type', mimeFor(rec.format));
     res.setHeader('content-disposition', `attachment; filename="${name.replace(/[^\w.\-]/g, '_')}"`);
     res.setHeader('cache-control', 'private, no-store');
-    fs.createReadStream(full).pipe(res);
+
+    // A copy leaving the platform is the last chance to notice that the file
+    // is not the one that was recorded. Checked here and not on playback,
+    // deliberately: a download is evidence somebody may rely on later, and it
+    // is the one read worth paying a whole-file hash for.
+    const check = verifyMedia(full, rec.sha256);
+    if (check.ok === false) {
+      audit(req, {
+        action: 'recording.integrity_failed',
+        entity: 'recording',
+        entityId: rec.id,
+        tenantId: rec.tenant_id,
+        detail: { expected: rec.sha256, found: check.sha256, reason: check.reason },
+      });
+      throw new HttpError(
+        409,
+        'This recording is not the file that was recorded -- it has been altered or damaged on ' +
+          'disk. It has not been downloaded, and the discrepancy is in the audit log.',
+      );
+    }
+    streamMedia(full).pipe(res);
   }),
 );
 
@@ -489,7 +514,9 @@ router.delete(
     if (rec.status === 'deleted') return res.json({ ok: true, already: true });
 
     const full = resolveFile(rec.path);
-    if (full && fs.existsSync(full)) fs.unlinkSync(full);
+    // Whichever form it is in -- a sealed file deleted as though it were
+    // plaintext is a file that is not deleted at all.
+    if (full) removeMedia(full);
     db.prepare(
       `UPDATE recordings SET status='deleted', deleted_at=datetime('now'), deleted_by=?, bytes=0 WHERE id=?`,
     ).run(req.user.email, rec.id);

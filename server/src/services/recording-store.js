@@ -3,8 +3,9 @@ import path from 'node:path';
 import { db } from '../db/index.js';
 import {
   settingsFor, policyFor, shouldRecord, consentLabel, relativePathFor, resolveFile,
-  expiryFor, sha256File,
+  expiryFor,
 } from './recording.js';
+import { sealIfWanted, mediaExists } from '../lib/media-vault.js';
 
 /**
  * Getting a finished recording into the database.
@@ -120,7 +121,11 @@ export function record({
   const full = resolveFile(relativePath);
   if (!full) throw new Error(`Refusing to index a recording outside the storage root: ${relativePath}`);
 
-  const stat = fs.existsSync(full) ? fs.statSync(full) : null;
+  // Measured, hashed and -- for an account whose media is encrypted at rest --
+  // sealed, before the row is written. One call rather than a stat and a hash,
+  // because the sealed form has neither a plaintext size on disk nor a hash
+  // that matches what was recorded.
+  const stat = sealIfWanted(tenantId, full);
   const info = db
     .prepare(
       `INSERT INTO recordings
@@ -155,11 +160,11 @@ export function record({
       Math.max(0, Math.round(duration)),
       relativePath,
       format,
-      stat?.size ?? 0,
+      stat.bytes,
       // Hashed on the way in, while we know the file is the one just written.
       // Hashing it later would only prove it matches itself.
-      stat ? sha256File(full) : '',
-      stat ? 'stored' : 'missing',
+      stat.sha256,
+      stat.exists ? 'stored' : 'missing',
       consent ?? consentLabel(cfg),
       triggerType,
       String(startedBy ?? ''),
@@ -186,7 +191,7 @@ export function reconcile(tenantId = null) {
   let missing = 0;
   for (const r of rows) {
     const full = resolveFile(r.path);
-    if (full && fs.existsSync(full)) continue;
+    if (full && mediaExists(full)) continue;
     db.prepare(`UPDATE recordings SET status='missing' WHERE id=?`).run(r.id);
     missing++;
   }

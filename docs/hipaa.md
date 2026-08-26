@@ -77,9 +77,9 @@ is reasonable. "We did not get round to it" is not that documentation.
 | §164.312(a)(2)(i) Unique user identification **(R)** | **Done** — one login per person, no shared accounts | `users`, `middleware/auth.js` |
 | §164.312(a)(2)(ii) Emergency access **(R)** | **Partly** — platform operator can reach any account; no documented break-glass procedure | `middleware/scope.js` |
 | §164.312(a)(2)(iii) Automatic logoff **(A)** | **Done for PHI accounts** — a session row per sign-in carries an idle clock; 15 minutes by default for anyone who can reach a PHI account (`PHI_IDLE_MINUTES`), off elsewhere unless `IDLE_MINUTES` says otherwise | `lib/sessions.js` |
-| §164.312(a)(2)(iv) Encryption at rest **(A)** | **Partial** — credentials and API keys are AES-256-GCM (`lib/secrets.js`); **recordings, voicemail audio, faxes and transcripts are plaintext files** | `services/recording-store.js`, `voicemail-store.js`, `fax-store.js` |
+| §164.312(a)(2)(iv) Encryption at rest **(A)** | **Done** — recordings, voicemail and faxes are AES-256-GCM on disk for accounts that carry PHI (`MEDIA_ENCRYPTION`, default `phi`), decrypted only on the way to an authenticated, audited read. One caveat, in §6a | `lib/media-vault.js` |
 | §164.312(b) Audit controls **(R)** | **Done, and better than most** — reads are logged, not just writes: `recording.played`, `recording.downloaded`, `voicemail.played`, `voicemail.downloaded`, `voicemail.pin_read` | `lib/audit.js`, `routes/recordings.js`, `routes/voicemail.js` |
-| §164.312(c) Integrity **(A)** | **Partial** — no checksums on stored media; nothing detects a recording altered on disk | |
+| §164.312(c) Integrity **(A)** | **Done** — a SHA-256 taken when the switch finishes writing, checked on every download and by a sweep; a file that no longer matches is refused rather than served | `lib/media-vault.js`, `services/media-custody.js` |
 | §164.312(d) Person or entity authentication **(R)** | **Done** — bcrypt, single-use setup tokens, throttled sign-in | `middleware/auth.js`, `middleware/throttle.js` |
 | §164.312(e)(2)(ii) Transmission encryption **(A)** | **Available, not default** — TLS + SRTP on handsets and the carrier leg, DTLS-SRTP for the app; UDP is still the default transport | `services/asterisk.js`, [asterisk-integration.md §4e](asterisk-integration.md) |
 | **MFA** | **Done** — TOTP (RFC 6238, verified against the published test vectors) with single-use backup codes; voluntary for anyone, required and non-removable for anyone with access to a PHI account, and optionally for staff (`MFA_REQUIRE_STAFF`) | `lib/totp.js`, `routes/auth.js` |
@@ -139,23 +139,61 @@ from somewhere else next month.
   used to mean forgetting a token the server went on honouring for twelve
   hours.
 
+- **Encryption at rest for the stored media.** AES-256-GCM, the same key as the
+  credentials, sealed by the sweep that indexes each file. See §6a for the one
+  thing this cannot do.
+- **Retention and disposal** (§164.310(d)(2)(i)). Recordings, voicemail and the
+  archive already expired; **faxes had no clock at all** and now do, per
+  account. Every disposal leaves the row behind carrying the date and the
+  reason, because a file that vanishes with no record is indistinguishable from
+  one that never arrived.
+- **Integrity.** A SHA-256 taken when the switch finishes writing; checked on
+  every download, and over the estate by a sweep and by a button on the report.
+  A file that no longer matches is refused, and the discrepancy is audited.
+- **A compliance report**, per account, in the portal under Data protection and
+  from `npm run compliance -- --account <id> --deep`. What is encrypted counted
+  off the disk, what is retained and whether the sweep is keeping up, who has
+  opened a recording and how often, who has no second factor, and which ways
+  out are open. No score, and it does not use the word compliant about anybody.
+
 **Still to do**, in the order I would do it:
 
-1. **Encrypt stored media at rest** — recordings, voicemail, faxes — with the
-   existing `lib/secrets.js` envelope, decrypted only on the way to an
-   authenticated, audited download.
-2. **Retention and disposal** (§164.310(d)(2)(i)): a per-account retention
-   period that actually deletes, and deletes the archive copy too. Keeping a
-   recording for ever is a liability, not a feature.
-3. **Media integrity**: a hash stored with each recording, checked on read.
-4. **A compliance report** in the portal: for a given account, what is
-   encrypted, what is retained, who accessed PHI and when — the thing you hand
-   a customer's compliance officer instead of a promise.
+1. **Full-disk encryption under Asterisk**, which is the only thing that closes
+   the window in §6a. A deployment decision rather than code: LUKS on the
+   volume holding `/var/spool/asterisk`.
+2. **Key rotation.** `SECRET_KEY` can be changed today only by unsealing
+   everything first. A rotation that re-seals in place, with both keys accepted
+   during the pass, is a day's work and nobody has needed it yet.
+3. **A break-glass procedure** for §164.312(a)(2)(ii), which is currently "the
+   platform operator can reach any account" and is not written down anywhere.
 
 None of that makes you compliant on its own. It makes the software stop being
 the reason you are not.
 
 ---
+
+## 6a. What encryption at rest does not do here
+
+Worth reading before anybody repeats the claim to a customer.
+
+**The portal does not write these files.** Asterisk does — MixMonitor writes
+the recording, app_voicemail writes the message, ReceiveFax writes the TIFF —
+so there is no moment at which this code could encrypt on the way to disk.
+What happens instead is that each file is **sealed shortly after** the switch
+writes it, by the sweep that indexes it. Between the switch closing the file
+and the seal there is a window, usually seconds, in which the plaintext is on
+disk. `MEDIA_ENCRYPTION` cannot close that window; only full-disk encryption
+under Asterisk can.
+
+What sealing does buy is everything that happens to a file *afterwards*: a
+backup tarball, a copied directory, a disk sent back under warranty, an
+operator with shell access and no business listening to a patient's voicemail.
+
+**And the key is now load-bearing.** Without `SECRET_KEY` the audio cannot be
+opened again — not by you, not by a restore. Set it explicitly and keep a copy
+somewhere the database backup does not go; unset, one is generated into
+`data/secret.key` beside the database, which puts both halves in the same
+backup. The portal warns about this at boot.
 
 ## 6. What is yours and not the software's
 

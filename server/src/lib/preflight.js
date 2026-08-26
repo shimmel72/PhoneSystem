@@ -90,6 +90,29 @@ export function preflight(env = process.env) {
     );
   }
 
+  // The key that opens the stored audio.
+  //
+  // With media encryption on, SECRET_KEY is no longer only about credentials
+  // in the database: it is the difference between a backup of the recordings
+  // being useful and being noise. Unset, lib/secrets.js generates one into
+  // data/secret.key beside the database -- which is better than nothing and is
+  // *in the same directory the backup copies*, so a stolen dump carries both
+  // halves and a restore to a fresh host without that file cannot open a
+  // single recording.
+  //
+  // A warning rather than a refusal: making this fatal would stop a working
+  // deployment from booting after an upgrade, which is a worse outcome than
+  // the thing it fixes.
+  const mediaEncryption = String(env.MEDIA_ENCRYPTION || 'phi').toLowerCase();
+  if (mediaEncryption !== 'off' && !env.SECRET_KEY) {
+    incomplete.push(
+      'SECRET_KEY is not set and stored media is encrypted, so the key lives in ' +
+        'data/secret.key beside the database -- both halves in one backup. Generate one ' +
+        '(openssl rand -hex 32), put it in the environment, and keep a copy somewhere the ' +
+        'database backup does not go: without it the recordings cannot be opened again.',
+    );
+  }
+
   if (env.CORS_ORIGIN === '*') {
     unsafe.push('CORS_ORIGIN is "*", which lets any site on the internet call this API with a session.');
   } else if (isProduction(env) && !env.CORS_ORIGIN) {

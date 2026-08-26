@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { speechAllowed, PHI_REFUSALS } from '../lib/phi.js';
+import { mediaExists, withPlaintext } from '../lib/media-vault.js';
 import { resolveFile, mimeFor } from './voicemail.js';
 import { TranscriptionError, transcriptionProvider } from './transcription.js';
 
@@ -109,7 +110,7 @@ export async function transcribeMessage(id) {
   }
 
   const full = resolveFile(msg.path);
-  if (!full || !fs.existsSync(full)) {
+  if (!full || !mediaExists(full)) {
     return settleTranscript(msg.id, {
       status: 'failed',
       error: 'The recording could not be read from the switch.',
@@ -118,12 +119,16 @@ export async function transcribeMessage(id) {
 
   const attempts = msg.transcript_attempts + 1;
   try {
-    const out = await driver.transcribe({
-      path: full,
+    // The provider's uploader takes a path, so a sealed message needs a
+    // plaintext copy for the length of the call. withPlaintext writes it 0600
+    // into the process's own temporary directory and removes it afterwards,
+    // including when the upload throws.
+    const out = await withPlaintext(full, (readable) => driver.transcribe({
+      path: readable,
       mime: mimeFor(msg.format),
       seconds: msg.duration,
       callerName: msg.caller_id_name,
-    });
+    }));
     return settleTranscript(msg.id, {
       status: 'done',
       text: out.text,

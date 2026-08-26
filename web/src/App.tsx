@@ -23,6 +23,7 @@ import { Resources } from './pages/Resources';
 import { LiveCalls } from './pages/LiveCalls';
 import { CallHistory } from './pages/CallHistory';
 import { Recordings } from './pages/Recordings';
+import { Compliance } from './pages/Compliance';
 import { Voicemail } from './pages/Voicemail';
 import { Plans } from './pages/Plans';
 import { Invoices } from './pages/Invoices';
@@ -94,6 +95,7 @@ export function App() {
         <Route path="live" element={<LiveCalls />} />
         <Route path="calls" element={<CallHistory />} />
         <Route path="recordings" element={<Recordings />} />
+        <Route path="compliance" element={<Compliance />} />
         <Route path="voicemail" element={<Voicemail />} />
         <Route path="users" element={<Users />} />
         {/* Staff logins are the operator's own people, not a company's, so

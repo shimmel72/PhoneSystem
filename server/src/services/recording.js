@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { db } from '../db/index.js';
 import { archiveOne, archiveSettings, sweepArchive } from './recording-archive.js';
 import { mediaToken, verifyMediaToken } from '../lib/media-token.js';
+import { readMedia, mediaExists, mediaBytes, removeMedia, locate } from '../lib/media-vault.js';
 
 /**
  * Call recording.
@@ -301,7 +302,7 @@ export function resolveFile(relative) {
 
 export function fileExists(relative) {
   const full = resolveFile(relative);
-  return Boolean(full && fs.existsSync(full));
+  return Boolean(full && mediaExists(full));
 }
 
 /** Content type for the player, from the stored format. */
@@ -342,9 +343,10 @@ export function wavSeconds(relative) {
   }
 }
 
+/** The hash of the audio as recorded, whether or not it is sealed on disk. */
 export function sha256File(absolute) {
   const hash = crypto.createHash('sha256');
-  hash.update(fs.readFileSync(absolute));
+  hash.update(readMedia(absolute));
   return hash.digest('hex');
 }
 
@@ -408,7 +410,10 @@ export function sweepExpired({ now = new Date().toISOString(), reason = 'retenti
     }
     const full = resolveFile(rec.path);
     try {
-      if (full && fs.existsSync(full)) fs.unlinkSync(full);
+      // removeMedia rather than unlink: a sealed file lives under a different
+      // name, and deleting the plaintext name of one deletes nothing while
+      // reporting that the audio is gone.
+      if (full) removeMedia(full);
       db.prepare(
         `UPDATE recordings SET status='deleted', deleted_at=?, deleted_by=?, bytes=0 WHERE id=?`,
       ).run(now, reason, rec.id);
@@ -481,7 +486,10 @@ export function sweepExpired({ now = new Date().toISOString(), reason = 'retenti
     }
     const full = resolveFile(rec.path);
     try {
-      if (full && fs.existsSync(full)) fs.unlinkSync(full);
+      // removeMedia rather than unlink: a sealed file lives under a different
+      // name, and deleting the plaintext name of one deletes nothing while
+      // reporting that the audio is gone.
+      if (full) removeMedia(full);
       db.prepare(
         `UPDATE recordings SET status='deleted', deleted_at=?, deleted_by='retention', bytes=0 WHERE id=?`,
       ).run(now, rec.id);

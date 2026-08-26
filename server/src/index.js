@@ -24,11 +24,13 @@ import { sweepTranscripts } from './services/voicemail-transcribe.js';
 import { sweepSms as sweepVoicemailSms } from './services/voicemail-sms.js';
 import { sweepOwnedNumbers } from './services/number-sync.js';
 import { sweepPending as sweepCnam } from './services/cnam-store.js';
-import { sweepInFlight as sweepFaxes, sweepDeliveries } from './services/fax-store.js';
+import { sweepInFlight as sweepFaxes, sweepDeliveries, sweepFaxRetention } from './services/fax-store.js';
+import { sealPending } from './services/media-custody.js';
 import { mailer } from './services/mailer.js';
 import { sweepQuoteEmails, sweepQuoteReminders } from './services/quotes.js';
 
 import { router as authRoutes } from './routes/auth.js';
+import { router as complianceRoutes } from './routes/compliance.js';
 import { router as dashboardRoutes } from './routes/dashboard.js';
 import { router as resellerRoutes } from './routes/resellers.js';
 import { router as tenantRoutes } from './routes/tenants.js';
@@ -247,6 +249,7 @@ const secured = express.Router();
 // the /api/auth/mfa routes and nothing here. Without this line the "second"
 // factor is a suggestion: the token issued at step one would already work.
 secured.use(authenticate, requireMfaComplete, attachScope);
+secured.use('/compliance', complianceRoutes);
 secured.use('/dashboard', dashboardRoutes);
 secured.use('/resellers', resellerRoutes);
 secured.use('/tenants', tenantRoutes);
@@ -366,6 +369,24 @@ function runRetentionSweep() {
     const vm = sweepVoicemail();
     if (vm.removed || vm.failed) {
       console.log(`[voicemail] retention: deleted ${vm.removed}, failed ${vm.failed}, kept unheard ${vm.kept_unheard}`);
+    }
+    // Faxes, which had no clock on them at all until recently. Off unless an
+    // account sets one, so this is silent on every deployment that has not.
+    const fax = sweepFaxRetention();
+    if (fax.removed || fax.failed) {
+      console.log(`[fax] retention: deleted ${fax.removed}, failed ${fax.failed}, of ${fax.due} due`);
+    }
+
+    // Anything the switch wrote that is still in the clear and should not be.
+    // Sealing happens at index time for everything new; this is for what was
+    // written while the process was down, what failed the first time, and --
+    // the case it exists for -- everything an account already had on the day
+    // somebody marked it as carrying health information.
+    const sealed = sealPending();
+    if (sealed.sealed || sealed.failed) {
+      console.log(
+        `[media] sealed ${sealed.sealed}, failed ${sealed.failed}, ${sealed.remaining} still in the clear`,
+      );
     }
   } catch (err) {
     console.error('[recording] retention sweep failed:', err.message);

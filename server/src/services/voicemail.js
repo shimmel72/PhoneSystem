@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db } from '../db/index.js';
 import { mediaToken, verifyMediaToken } from '../lib/media-token.js';
+import { readMedia, mediaExists, mediaBytes, removeMedia, locate } from '../lib/media-vault.js';
 
 /**
  * Voicemail.
@@ -95,8 +96,9 @@ export const mimeFor = (format) =>
     String(format || '')
   ] ?? 'audio/wav';
 
+/** The hash of the audio as recorded, whether or not it is sealed on disk. */
 export function sha256File(absolute) {
-  return crypto.createHash('sha256').update(fs.readFileSync(absolute)).digest('hex');
+  return crypto.createHash('sha256').update(readMedia(absolute)).digest('hex');
 }
 
 // --------------------------------------------------------------- mailboxes ---
@@ -675,7 +677,7 @@ export function saveGreeting(box, kind, wav, { until = null } = {}) {
 export function clearGreeting(box, kind) {
   const full = resolveFile(greetingPath(box, kind));
   try {
-    if (full && fs.existsSync(full)) fs.unlinkSync(full);
+    if (full) removeMedia(full);
   } catch (err) {
     // Reported rather than swallowed: the column is about to say there is no
     // greeting, and if the file is still there that statement is false.
@@ -709,11 +711,15 @@ export function greetingsFor(box) {
   return Object.keys(GREETINGS).map((kind) => {
     const relative = greetingPath(box, kind);
     const full = resolveFile(relative);
-    const stat = full && fs.existsSync(full) ? fs.statSync(full) : null;
+    // locate() rather than existsSync: a sealed greeting is on disk under
+    // another name, and reporting it absent would offer to record over a
+    // greeting callers are hearing right now.
+    const at = full ? locate(full) : { exists: false };
+    const stat = at.exists ? fs.statSync(at.path) : null;
     return {
       kind,
-      present: Boolean(stat),
-      bytes: stat?.size ?? 0,
+      present: at.exists,
+      bytes: at.exists ? mediaBytes(full) : 0,
       recorded_at: stat ? stat.mtime.toISOString() : null,
       until: kind === 'temp' ? (box.temp_greeting_until ?? null) : null,
     };
@@ -859,7 +865,10 @@ export function sweepExpired({ now = new Date().toISOString() } = {}) {
   for (const m of due) {
     const full = resolveFile(m.path);
     try {
-      if (full && fs.existsSync(full)) fs.unlinkSync(full);
+      // removeMedia rather than unlink: a sealed file lives under a different
+      // name, and deleting the plaintext name of one deletes nothing while
+      // reporting that the audio is gone.
+      if (full) removeMedia(full);
       db.prepare(
         `UPDATE voicemail_messages SET status='deleted', deleted_at=?, deleted_by='retention', bytes=0
           WHERE id=?`,
@@ -900,7 +909,10 @@ export function sweepExpired({ now = new Date().toISOString() } = {}) {
   for (const m of aged) {
     const full = resolveFile(m.path);
     try {
-      if (full && fs.existsSync(full)) fs.unlinkSync(full);
+      // removeMedia rather than unlink: a sealed file lives under a different
+      // name, and deleting the plaintext name of one deletes nothing while
+      // reporting that the audio is gone.
+      if (full) removeMedia(full);
       db.prepare(
         `UPDATE voicemail_messages SET status='deleted', deleted_at=?, deleted_by='retention', bytes=0
           WHERE id=?`,

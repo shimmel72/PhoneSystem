@@ -61,6 +61,17 @@ const ADDED_COLUMNS = [
   ['staff', 'mfa_enabled', 'INTEGER NOT NULL DEFAULT 0'],
   ['staff', 'mfa_backup_codes', "TEXT NOT NULL DEFAULT ''"],
   ['staff', 'mfa_enrolled_at', 'TEXT'],
+  // A received fax is frequently the most sensitive document in the building,
+  // and it was the one kind of stored media with neither a hash nor a
+  // retention clock. Both arrive here.
+  ['fax_messages', 'sha256', "TEXT NOT NULL DEFAULT ''"],
+  ['fax_messages', 'deleted_at', 'TEXT'],
+  ['fax_messages', 'deleted_by', "TEXT NOT NULL DEFAULT ''"],
+  // 0 keeps them for ever, which is the behaviour every existing deployment
+  // has today and is therefore the only safe default -- a migration that
+  // started deleting faxes would be the worst possible way to learn this
+  // shipped.
+  ['tenants', 'fax_retention_days', 'INTEGER NOT NULL DEFAULT 0'],
   // Carrier provisioning for a location. Until these are set, the address is
   // recorded here and unknown to the carrier -- which means it would not
   // reach a PSAP.

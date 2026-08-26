@@ -7,6 +7,7 @@ import { storageRoot } from './recording.js';
 import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
 import { tiffToPdf } from './tiff-to-pdf.js';
 import { mediaToken } from '../lib/media-token.js';
+import { sealIfWanted, readMedia, mediaExists, mediaBytes, removeMedia } from '../lib/media-vault.js';
 
 /**
  * The fax log: one row per fax in either direction, and the machinery that
@@ -80,14 +81,19 @@ export function recordInbound({ tenantId, relativePath, from = '', to = '', faxL
     ? db.prepare('SELECT * FROM fax_lines WHERE id = ?').get(faxLineId)
     : db.prepare('SELECT * FROM fax_lines WHERE tenant_id = ? AND did_id IS NOT NULL LIMIT 0').get();
 
-  const stat = fs.existsSync(full) ? fs.statSync(full) : null;
+  // Measured, hashed and -- where the account's media is encrypted at rest --
+  // sealed. A received fax is frequently the most sensitive document in the
+  // building, so it is not the one to leave in the clear because it is a TIFF
+  // rather than audio.
+  const stat = sealIfWanted(tenantId, full);
   db.prepare(
     `INSERT INTO fax_messages
        (tenant_id, fax_line_id, direction, from_number, to_number, pages, status,
-        path, bytes, delivered_to, delivery_status, created_at, completed_at)
-     VALUES (?,?, 'inbound', ?,?,?, ?, ?,?,?,?, ?, ?)
+        path, bytes, sha256, delivered_to, delivery_status, created_at, completed_at)
+     VALUES (?,?, 'inbound', ?,?,?, ?, ?,?,?,?,?, ?, ?)
      ON CONFLICT(tenant_id, path) DO UPDATE SET
        bytes  = excluded.bytes,
+       sha256 = excluded.sha256,
        pages  = excluded.pages,
        status = excluded.status`,
   ).run(
@@ -95,13 +101,16 @@ export function recordInbound({ tenantId, relativePath, from = '', to = '', faxL
     faxLineId,
     from,
     to,
-    stat ? guessPages(full) : 0,
+    stat.exists ? guessPages(full) : 0,
     // A row whose file never arrived says so rather than claiming a fax was
     // received -- the same distinction recordings draw between stored and
     // missing.
-    stat ? 'received' : 'failed',
+    stat.exists ? 'received' : 'failed',
     relativePath,
-    stat?.size ?? 0,
+    stat.bytes,
+    // Hashed on the way in, while the file is known to be the one the switch
+    // just wrote. Hashed later, it would only prove it matches itself.
+    stat.sha256,
     line?.deliver_to ?? '',
     line?.deliver_to ? 'pending' : '',
     at,
@@ -442,17 +451,19 @@ function attachmentName(msg, ext) {
  * from a file we did not fully understand is a broken one.
  */
 export function attachmentFor(msg, full) {
+  // The bytes rather than the path, always. nodemailer opens a path itself and
+  // would attach the ciphertext of a sealed fax -- an attachment nothing can
+  // open, with nothing anywhere saying why.
   const isTiff = /\.tiff?$/i.test(msg.path);
-  if (!isTiff || process.env.FAX_EMAIL_PDF === 'false') {
-    return { path: full, filename: attachmentName(msg), converted: false };
-  }
+  const raw = () => ({ content: readMedia(full), filename: attachmentName(msg), converted: false });
+  if (!isTiff || process.env.FAX_EMAIL_PDF === 'false') return raw();
   try {
-    const pdf = tiffToPdf(fs.readFileSync(full));
-    if (!pdf) return { path: full, filename: attachmentName(msg), converted: false };
+    const pdf = tiffToPdf(readMedia(full));
+    if (!pdf) return raw();
     return { content: pdf, filename: attachmentName(msg, '.pdf'), converted: true };
   } catch (err) {
     console.error(`[fax] could not convert ${msg.path} to PDF: ${err.message}`);
-    return { path: full, filename: attachmentName(msg), converted: false };
+    return raw();
   }
 }
 
@@ -597,4 +608,54 @@ export function listMessages(tenantId, { direction, faxLineId, limit = 100, offs
       )
       .get(...params).n,
   };
+}
+
+/**
+ * Retention for received and sent faxes.
+ *
+ * The one kind of stored media on this platform with no clock on it at all:
+ * recordings expire, voicemail expires, and a fax sat in the store for ever.
+ * For an ordinary business that is untidy. For a medical practice it is a
+ * filing cabinet of other people's test results that nobody remembers is
+ * there, which is the shape of most of the breaches that get reported.
+ *
+ * Off unless an account sets a number of days, because every deployment
+ * running today keeps faxes for ever and a migration that started deleting
+ * them would be the worst possible way to find out this shipped.
+ *
+ * The row survives the file, carrying deleted_at and deleted_by. That is the
+ * disposal record 45 CFR 164.310(d)(2)(i) asks for -- a fax that vanishes
+ * with no trace of who removed it or when is indistinguishable from one that
+ * was never received.
+ */
+export function sweepFaxRetention({ now = new Date().toISOString() } = {}) {
+  const due = db
+    .prepare(
+      `SELECT m.id, m.path, m.tenant_id FROM fax_messages m
+         JOIN tenants t ON t.id = m.tenant_id
+        WHERE m.path != '' AND m.deleted_at IS NULL
+          AND t.fax_retention_days > 0
+          AND julianday(?) - julianday(m.created_at) >= t.fax_retention_days`,
+    )
+    .all(sqlTime(now));
+
+  let removed = 0;
+  let failed = 0;
+  for (const msg of due) {
+    const full = resolveFax(msg.path);
+    try {
+      if (full) removeMedia(full);
+      db.prepare(
+        `UPDATE fax_messages SET bytes = 0, deleted_at = ?, deleted_by = 'retention' WHERE id = ?`,
+      ).run(sqlTime(now), msg.id);
+      removed++;
+    } catch (err) {
+      // Surfaced rather than retried in silence every hour: a file that will
+      // not delete is nearly always a permissions problem, and the account is
+      // meanwhile holding documents it has promised to have destroyed.
+      console.error(`[fax] retention could not delete ${msg.path}: ${err.message}`);
+      failed++;
+    }
+  }
+  return { removed, failed, due: due.length };
 }

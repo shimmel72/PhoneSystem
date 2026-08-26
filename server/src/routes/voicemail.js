@@ -6,6 +6,7 @@ import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { parseRange } from '../lib/media-token.js';
+import { mediaExists, mediaBytes, streamMedia, removeMedia } from '../lib/media-vault.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { settingsFor as recordingSettingsFor } from '../services/recording.js';
 import {
@@ -321,7 +322,7 @@ router.post(
     const box = loadBox(req);
     if (!Object.hasOwn(GREETINGS, req.params.kind)) throw new HttpError(404, 'No such greeting');
     const full = resolveFile(greetingPath(box, req.params.kind));
-    if (!full || !fs.existsSync(full)) throw new HttpError(404, 'That greeting has not been recorded');
+    if (!full || !mediaExists(full)) throw new HttpError(404, 'That greeting has not been recorded');
     res.json({ data: { token: greetingToken(box.id, req.params.kind, req.user.id) } });
   }),
 );
@@ -484,12 +485,15 @@ audioRouter.get(
     if (denial) throw new HttpError(403, denial);
 
     const full = resolveFile(message.path);
-    if (!full || !fs.existsSync(full)) {
+    if (!full || !mediaExists(full)) {
       db.prepare(`UPDATE voicemail_messages SET status='missing' WHERE id=?`).run(message.id);
       throw new HttpError(410, 'The audio for this message is no longer on disk');
     }
 
-    const size = fs.statSync(full).size;
+    // What the listener hears, not what is on disk: a sealed file carries a
+    // header and a tag that are not audio, and a Content-Length from stat()
+    // leaves the browser waiting for bytes that will never come.
+    const size = mediaBytes(full);
     const range = parseRange(req.headers.range, size);
     res.setHeader('accept-ranges', 'bytes');
     res.setHeader('content-type', mimeFor(message.format));
@@ -521,11 +525,11 @@ audioRouter.get(
       res.status(206);
       res.setHeader('content-range', `bytes ${range.start}-${range.end}/${size}`);
       res.setHeader('content-length', range.end - range.start + 1);
-      fs.createReadStream(full, { start: range.start, end: range.end }).pipe(res);
+      streamMedia(full, range).pipe(res);
       return;
     }
     res.setHeader('content-length', size);
-    fs.createReadStream(full).pipe(res);
+    streamMedia(full).pipe(res);
   }),
 );
 
@@ -562,9 +566,9 @@ audioRouter.get(
     }
 
     const full = resolveFile(greetingPath(box, kind));
-    if (!full || !fs.existsSync(full)) throw new HttpError(410, 'That greeting is no longer on disk');
+    if (!full || !mediaExists(full)) throw new HttpError(410, 'That greeting is no longer on disk');
 
-    const size = fs.statSync(full).size;
+    const size = mediaBytes(full);
     const range = parseRange(req.headers.range, size);
     res.setHeader('accept-ranges', 'bytes');
     res.setHeader('content-type', 'audio/wav');
@@ -573,11 +577,11 @@ audioRouter.get(
       res.status(206);
       res.setHeader('content-range', `bytes ${range.start}-${range.end}/${size}`);
       res.setHeader('content-length', range.end - range.start + 1);
-      fs.createReadStream(full, { start: range.start, end: range.end }).pipe(res);
+      streamMedia(full, range).pipe(res);
       return;
     }
     res.setHeader('content-length', size);
-    fs.createReadStream(full).pipe(res);
+    streamMedia(full).pipe(res);
   }),
 );
 
@@ -789,8 +793,11 @@ router.delete(
     if (denial && message.status === 'stored') throw new HttpError(403, denial);
 
     const full = resolveFile(message.path);
-    if (full && fs.existsSync(full)) {
-      fs.rmSync(full, { force: true });
+    if (full && mediaExists(full)) {
+      // Whichever form it is in. Deleting the plaintext name of a sealed file
+      // removes nothing, and the message stays on disk after the portal has
+      // told somebody it is gone.
+      removeMedia(full);
       // app_voicemail keeps the caller details beside the audio; leaving it
       // behind would have the switch re-index a message that is gone.
       fs.rmSync(full.replace(/\.wav$/i, '.txt'), { force: true });
