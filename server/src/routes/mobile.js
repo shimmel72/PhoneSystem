@@ -3,10 +3,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
-import {
-  assertCanUseApp, deviceForInstall, appConfig, savePushToken, primaryDeviceFor,
-} from '../lib/mobile.js';
-import { fullKeyPlan } from '../lib/phone-keys.js';
+import { assertCanUseApp, deviceForInstall, appConfig, savePushToken } from '../lib/mobile.js';
 import { pushStatus, wakeInstalls } from '../services/push-provider.js';
 
 export const router = Router();
@@ -83,90 +80,6 @@ router.get(
     const device = installFor(req, req.query.install_id);
     db.prepare(`UPDATE devices SET app_seen_at = datetime('now') WHERE id = ?`).run(device.id);
     res.json({ data: appConfig(req.user, device) });
-  }),
-);
-
-/**
- * The keys on this person's desk phone, for the app to draw the same wall.
- *
- * ---------------------------------------------------------------------------
- * Why the app is handed somebody else's layout
- *
- * A softphone has no buttons beside the screen to program, so it has no keys
- * of its own and no editor offering to give it any. What it has is the same
- * line as the handset on the desk, and the keys on that handset are already a
- * list somebody arranged and learned. See primaryDeviceFor for which device
- * that is and why it is derived rather than stored.
- *
- * fullKeyPlan is used rather than the raw rows, so the app gets exactly what
- * the phone gets: the keys somebody set, plus the park orbit filled in from
- * PARK_KEY_START, in the same positions. A slot in the third position on the
- * desk phone is in the third position in the app.
- *
- * Keys pointing at something that no longer exists are already dropped by
- * fullKeyPlan -- a deleted colleague subscribes to nothing and sits dark,
- * which on a screen with no printed labels beside it is just a blank tile.
- *
- * ---------------------------------------------------------------------------
- * Why the app is never told what kind of key it is
- *
- * There are sixteen kinds and the app understands none of them, deliberately.
- * Every kind already resolves to the same few facts -- see the note at the top
- * of key-kinds.js -- and those facts are the whole of what a handset is given:
- *
- *   dial    what to send when the key is pressed
- *   watch   what to subscribe to for a lamp, or nothing for a key that never
- *           lights
- *   pickup  what to send *instead* while the lamp is flashing, which is what
- *           makes a busy key answer a colleague's phone rather than ring it
- *
- * A vendor renderer takes that and nothing else, and so does this. It means a
- * seventeenth kind of key works in the app on the day it is added to the
- * portal, with no release, because the app was never deciding anything: it
- * draws the label and sends the digits it was handed.
- *
- * `kind` is passed anyway, for the icon and for anything the app wants to say
- * about a key it cannot do -- but nothing it *does* is chosen from it.
- * ---------------------------------------------------------------------------
- */
-router.get(
-  '/keys',
-  wrap(async (req, res) => {
-    const install = installFor(req, req.query.install_id);
-    const primary = primaryDeviceFor(req.user, install);
-
-    res.json({
-      data: {
-        // Named so the app can say whose keys these are. Somebody looking at a
-        // wall they did not arrange should be able to see which phone it came
-        // from -- and somebody with no keys at all needs to know whether the
-        // answer is "no handset" or "a handset nobody has programmed".
-        device: primary
-          ? {
-              id: primary.id,
-              label: primary.label,
-              kind: primary.kind,
-              vendor: primary.vendor,
-              model: primary.model,
-            }
-          : null,
-        // Projected rather than passed through: the plan carries the editor's
-        // own bookkeeping -- source, note, missing, the device-state name the
-        // dialplan hint is registered under -- and none of it means anything
-        // on a handset. Sending it would invite the app to start depending on
-        // the editor's internals.
-        keys: (primary ? fullKeyPlan(primary.id) : []).map((key) => ({
-          position: key.position,
-          kind: key.kind,
-          label: key.label,
-          dial: key.dial ?? '',
-          // null rather than '' for the two that are genuinely absent: a key
-          // that never lights, and one that cannot intercept.
-          watch: key.watch || null,
-          pickup: key.pickup || null,
-        })),
-      },
-    });
   }),
 );
 

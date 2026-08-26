@@ -2512,7 +2512,7 @@ function renderPickup(tenant) {
   for (const e of exts) {
     if (!e.chans) continue;
     L.push(
-      `exten => ${FEATURE_CODES.pickup_direct}${e.number},1,NoOp(directed pickup of ${e.number})`,
+      `exten => **${e.number},1,NoOp(directed pickup of ${e.number})`,
       // `p` makes the argument a list of channel *prefixes*, which is what a
       // PJSIP channel name is before Asterisk appends its unique suffix.
       // Without it nothing ever matches and directed pickup silently fails.
