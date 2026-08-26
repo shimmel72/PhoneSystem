@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { STARTER_PHONE_MODELS as STARTERS } from '../src/data/phone-models.js';
 
 /**
  * The provisioning templates the platform ships with, and how they arrive.
@@ -123,6 +124,100 @@ describe('the starter provisioning templates', () => {
          "SELECT template FROM phone_models WHERE model = 'T4x / T5x series'").get().template);`,
     );
     assert.equal(after.slice(after.indexOf('@@') + 2), mine);
+  });
+});
+
+describe('how a keypress is carried', () => {
+  // The app worked and the desk phone did not, which points at the phone and
+  // is really about one line in pjsip.conf. dtmf_mode was set on the
+  // WebSocket endpoints alone -- the app cannot put a tone in the RTP stream,
+  // so it needed SIP INFO -- and desk phones were left on the PJSIP default.
+  // A handset that is not sending RFC 2833 then presses a key and nothing
+  // arrives: the IVR times out, and the voicemail menu says the password is
+  // incorrect for a PIN that is right.
+  let dir3;
+  let db3;
+
+  /** One account with a desk phone and one with the app, as pjsip.conf. */
+  const pjsip = (env = {}) => {
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         const { encrypt } = await import('./src/lib/secrets.js');
+         db.prepare("INSERT OR IGNORE INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+         db.prepare(\`INSERT OR IGNORE INTO tenants (id,reseller_id,name,slug,sip_domain)
+                     VALUES (1,1,'Acme','acme','acme.example.com')\`).run();
+         db.prepare(\`INSERT OR IGNORE INTO extensions (id,tenant_id,number,display_name)
+                     VALUES (1,1,'1001','Dana Reyes')\`).run();
+         db.prepare('DELETE FROM devices').run();
+         for (const [id, user, kind, transport] of [
+           [1, 'ac-desk', 'desk_phone', 'transport-udp'],
+           [2, 'ac-app', 'mobile', 'transport-wss'],
+         ]) {
+           db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,kind,sip_username,
+                          sip_password,transport,codecs,max_contacts,status)
+                       VALUES (?,1,1,'x',?,?,?,?,'ulaw',1,'active')\`)
+             .run(id, kind, user, encrypt('p'), transport);
+         }
+         const { renderPjsipConf } = await import('./src/services/asterisk.js');
+         process.stdout.write('@@' + renderPjsipConf(1));`,
+      ],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: db3, ...env }, stdio: 'pipe', encoding: 'utf8' },
+    );
+    return out.slice(out.indexOf('@@') + 2);
+  };
+
+  before(() => {
+    dir3 = fs.mkdtempSync(path.join(os.tmpdir(), 'dtmf-'));
+    db3 = path.join(dir3, 'test.db');
+  });
+
+  after(() => fs.rmSync(dir3, { recursive: true, force: true }));
+
+  test('every endpoint is told, not only the app', () => {
+    const conf = pjsip();
+    const endpoints = conf.split('\ntype=endpoint').slice(1);
+    assert.equal(endpoints.length, 2, 'both the desk phone and the app should be here');
+    for (const block of endpoints) {
+      assert.match(block.split('\n[')[0], /dtmf_mode=auto_info/);
+    }
+  });
+
+  test('a mode Asterisk does not know is refused rather than written', () => {
+    // Asterisk rejects an endpoint whose dtmf_mode it cannot parse, so a typo
+    // here does not produce one bad phone -- it takes every handset on the
+    // platform out of service at the next reload.
+    const conf = pjsip({ DTMF_MODE: 'rfc2833' }); // what everybody calls it, and not Asterisk's name
+    assert.match(conf, /dtmf_mode=auto_info/);
+    assert.doesNotMatch(conf, /dtmf_mode=rfc2833/);
+  });
+
+  test('a mode Asterisk does know is honoured', () => {
+    assert.match(pjsip({ DTMF_MODE: 'info' }), /dtmf_mode=info/);
+  });
+
+  test('the phones are provisioned for RFC 2833 alone, not both', () => {
+    // Type 3 is "RFC 2833 + SIP INFO" and sends each digit twice. Asterisk
+    // honours both -- res_pjsip_dtmf_info checks an INFO's content type and
+    // nothing else -- so a PIN of 4260 arrives as 44226600 and is refused,
+    // which is the very failure somebody sets type 3 to fix.
+    const yealink = STARTERS.find((m) => m.model.startsWith('T4x'));
+    assert.match(yealink.template, /account\.1\.dtmf\.type = 1$/m);
+    assert.doesNotMatch(yealink.template, /account\.1\.dtmf\.type = 3/);
+    assert.match(yealink.template, /account\.1\.dtmf\.dtmf_payload = 101$/m);
+
+    const t58w = STARTERS.find((m) => m.model.startsWith('T58W'));
+    assert.match(t58w.template, /account\.1\.dtmf\.type = 1$/m);
+
+    const polycom = STARTERS.find((m) => m.model.startsWith('VVX'));
+    assert.match(polycom.template, /tone\.dtmf\.rfc2833Control="1"/);
+    assert.match(polycom.template, /tone\.dtmf\.viaRtp="1"/);
+    // Naming the parameter is fine; enabling it beside RFC 2833 is not.
+    assert.doesNotMatch(polycom.template, /^\s*voIpProt\.SIP\.dtmfViaSignaling/m);
   });
 });
 

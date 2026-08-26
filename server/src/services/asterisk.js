@@ -18,7 +18,7 @@ import { externalDigits, destinationLabel } from '../lib/destinations.js';
 // One decision, shared with the provisioning templates: what the switch
 // offers a handset and what the handset is provisioned to answer with have to
 // match, and when they drift the call connects unencrypted in silence.
-import { sdesTransport, srtpRequired, isWebSocket } from '../lib/sip.js';
+import { sdesTransport, srtpRequired, isWebSocket, dtmfMode } from '../lib/sip.js';
 import { pushStatus, wakeInstalls } from './push-provider.js';
 import { AI_ENDPOINT, aiProvider, intentSlug } from './ai-receptionist.js';
 
@@ -1597,6 +1597,24 @@ export function renderPjsipConf(tenantId) {
       `aors=${id}`,
       `callerid=${d.display_name ?? d.label} <${d.number ?? ''}>`,
       `transport=${d.transport}`,
+      // How a keypress reaches the switch -- for every endpoint, not just the
+      // app's.
+      //
+      // This used to be set only on the WebSocket endpoints, because that is
+      // where it was first needed: react-native-webrtc has no insertDTMF, so
+      // the app cannot put a tone in the RTP stream at all and sends SIP INFO
+      // instead. Desk phones were left on the PJSIP default of rfc4733.
+      //
+      // Which was fine until a handset was not sending RFC 2833. A phone set
+      // to inband, or to INFO on a switch that only listened for one of them,
+      // presses a key and nothing arrives: the IVR times out, and the
+      // voicemail menu answers "incorrect password" for a PIN that is right.
+      // The app worked and the desk phone did not, which points at the phone
+      // and is really about this line.
+      //
+      // See dtmfMode(): auto_info uses RFC 4733 with anything that negotiated
+      // telephone-event and INFO with anything that did not, and never both.
+      `dtmf_mode=${dtmfMode()}`,
       'force_rport=yes',
       'rewrite_contact=yes',
       'rtp_symmetric=yes',
@@ -1643,24 +1661,6 @@ export function renderPjsipConf(tenantId) {
             // files to install and renew -- the fingerprint is exchanged in
             // the SDP, so it does not have to be one a CA has signed.
             'dtls_auto_generate_cert=yes',
-            // Accept the digits a React Native softphone can actually send.
-            //
-            // The default is rfc4733, which puts the tone in the RTP stream.
-            // A browser does that through RTCDTMFSender; react-native-webrtc
-            // has no such thing -- no insertDTMF, nothing on RTCRtpSender --
-            // so the app has no way to put a tone in the media at all and
-            // sends SIP INFO instead.
-            //
-            // auto_info rather than info: RFC 4733 is still used with anyone
-            // who negotiated telephone-event, and INFO is the fallback rather
-            // than the rule. Incoming INFO is handled by
-            // res_pjsip_dtmf_info whatever this says, so this line is about
-            // the direction the switch *sends*; it is set here so that the two
-            // halves cannot disagree about a menu that only works one way.
-            //
-            // Without it every key pressed in an IVR from the app went
-            // nowhere, and the menu simply timed out.
-            'dtmf_mode=auto_info',
           ]
         : sdesTransport(d.transport)
           ? [

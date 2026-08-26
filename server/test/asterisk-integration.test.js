@@ -197,12 +197,28 @@ describe('what the portal generates for the switch', () => {
     assert.match(app, /^dtmf_mode=auto_info$/m);
   });
 
-  /** A desk phone on TLS or UDP does 4733 properly, and must be left alone. */
-  test('a desk phone is not moved onto INFO with it', () => {
+  /**
+   * And so does a desk phone, which is the correction.
+   *
+   * This test used to assert the opposite -- that a desk phone was left on
+   * the PJSIP default -- on the reasoning that a desk phone "does 4733
+   * properly and must be left alone". The reasoning was wrong twice over.
+   *
+   * A desk phone does 4733 properly only if it was configured to. One that
+   * arrives set to inband, or to INFO, presses a key and nothing reaches the
+   * switch: the IVR times out, and the voicemail menu answers "incorrect
+   * password" for a PIN that is right. The app worked and the desk phone did
+   * not, which points at the phone and was really this line.
+   *
+   * And auto_info does not move anybody onto INFO. It uses RFC 4733 with
+   * anything that negotiated telephone-event, which every desk phone does;
+   * INFO is what is left for the clients that cannot.
+   */
+  test('and so does a desk phone, on the same terms', () => {
     const conf = render.renderPjsipConf(1);
     const desk = conf.slice(conf.indexOf('[acme-1001]'), conf.indexOf('[acme-app-x1]'));
 
-    assert.equal(/^dtmf_mode=/m.test(desk), false, desk);
+    assert.match(desk, /^dtmf_mode=auto_info$/m, desk);
   });
 
   test('the shipped cdr_manager.conf carries the mappings the dialplan needs', () => {

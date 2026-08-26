@@ -86,6 +86,41 @@ export const isEncrypted = (transport) =>
  */
 export const sdesTransport = (transport) => String(transport ?? '').includes('tls');
 
+/**
+ * How the switch carries a keypress, for every endpoint on the platform.
+ *
+ * `auto_info` and not the PJSIP default of `rfc4733`, and the difference is
+ * only visible when something goes wrong: RFC 4733 puts the tone in the RTP
+ * stream, and a client that cannot do that -- react-native-webrtc has no
+ * insertDTMF at all -- has no way to send a digit. Under `auto_info` the
+ * switch uses RFC 4733 with anything that negotiated telephone-event in the
+ * SDP, which is every desk phone, and SIP INFO with anything that did not.
+ *
+ * It never sends both, which matters more than it sounds. Incoming SIP INFO
+ * is handled by res_pjsip_dtmf_info whatever this says -- the module checks
+ * the content type and nothing else -- so a handset configured to send RFC
+ * 2833 *and* INFO has both accepted, and every digit arrives twice. A PIN of
+ * 4260 becomes 44226600 and is refused, which reads exactly like a wrong PIN.
+ * That is why the provisioning templates set the phones to RFC 2833 alone.
+ *
+ * Settable because a fleet behind an SBC that strips telephone-event may need
+ * `info`, and a deployment with an unusual middlebox may need `auto`. Anything
+ * else is refused rather than written: Asterisk rejects an endpoint whose
+ * dtmf_mode it does not recognise, so a typo here would silently take every
+ * handset on the platform out of service at the next reload.
+ */
+const DTMF_MODES = ['rfc4733', 'inband', 'info', 'auto', 'auto_info'];
+
+export function dtmfMode() {
+  const wanted = String(process.env.DTMF_MODE || '').trim().toLowerCase();
+  if (!wanted) return 'auto_info';
+  if (DTMF_MODES.includes(wanted)) return wanted;
+  console.warn(
+    `[sip] DTMF_MODE=${wanted} is not one Asterisk accepts (${DTMF_MODES.join(', ')}) -- using auto_info`,
+  );
+  return 'auto_info';
+}
+
 /** SRTP compulsory rather than optimistic. Set once the fleet is known good. */
 export const srtpRequired = () => String(process.env.SRTP_REQUIRED || '').toLowerCase() === 'true';
 

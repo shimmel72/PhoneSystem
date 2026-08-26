@@ -237,6 +237,36 @@ its extension, ring group, queue or IVR.
 
 ---
 
+## 4b. DTMF
+
+- Every endpoint carries `dtmf_mode=auto_info`, from `dtmfMode()`. Not the
+  PJSIP default of `rfc4733`, and not only the app's endpoints, which is where
+  it was set first: RFC 4733 puts the tone in the RTP stream, and
+  react-native-webrtc has no `insertDTMF`, so the app sends SIP INFO instead.
+- `auto_info` uses RFC 4733 with anything that negotiated `telephone-event` in
+  the SDP — every desk phone — and SIP INFO with anything that did not. **It
+  never sends both.**
+- **Incoming SIP INFO is accepted whatever `dtmf_mode` says.**
+  `res_pjsip_dtmf_info` checks the content type (`application/dtmf`,
+  `application/dtmf-relay`, flash) and nothing else, then queues an
+  `AST_FRAME_DTMF`. Nothing coordinates that with the RTP path — so a handset
+  configured to send *RFC 2833 and SIP INFO together* has every digit
+  delivered twice. A PIN of 4260 arrives as 44226600 and is refused, which is
+  the very failure somebody enables both to fix.
+- So the provisioning templates set the phones to **RFC 2833 alone**: Yealink
+  `account.1.dtmf.type = 1` (not 3) with `dtmf_payload = 101`, Polycom
+  `tone.dtmf.rfc2833Control="1"` and `tone.dtmf.viaRtp="1"` without
+  `voIpProt.SIP.dtmfViaSignaling.rfc2976`. Where RFC 2833 cannot get through,
+  the fix is to move the phone to INFO, not to add it.
+- `DTMF_MODE` overrides, validated against the five values Asterisk accepts.
+  An unrecognised `dtmf_mode` makes Asterisk reject the endpoint, so a typo
+  there would take every handset on the platform out of service at the next
+  reload; the portal refuses it with a warning instead.
+- Asterisk logs a refused mailbox login at verbose 3 as
+  `Incorrect password 'XXXX' for user 'YYYY' (context = tenant-N)` — the
+  quickest way to tell "no digits arrived" from "the wrong digits arrived"
+  from "the mailbox was never found".
+
 ## 4a. Call parking
 
 - `res_parking.conf` is **generated**, by `renderParkingConf()`, and installed

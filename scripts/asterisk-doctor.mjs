@@ -108,7 +108,7 @@ requireMigrated({
 });
 
 const { AmiClient } = await import('../server/src/services/ami.js');
-const { parseRegistrarHost } = await import('../server/src/lib/sip.js');
+const { parseRegistrarHost, dtmfMode } = await import('../server/src/lib/sip.js');
 const {
   renderPjsipConf, renderDialplan, renderFromPstn, renderOutbound, renderVoicemailConf,
   renderParkingConf, outboundTrunkFor, driverKind,
@@ -1611,6 +1611,43 @@ function spoolWritable(root) {
         'TRANSCRIPTION_URL for something on this host), or turn the setting off.');
   } else if (wanting) {
     ok('Voicemail transcription', `${wanting} mailbox(es), via ${transcriptionProvider().name}`);
+  }
+}
+
+// How a keypress reaches the switch.
+//
+// Invisible until somebody dials a menu, and then indistinguishable from a
+// broken menu: the caller presses 1, nothing happens, the IVR times out. The
+// voicemail version is worse, because it has a sentence attached -- "your
+// password is incorrect" for a PIN that is right.
+{
+  const mode = dtmfMode();
+
+  // What the switch is actually running, when it can be asked. The generated
+  // value is knowable either way, so it is reported either way -- a check that
+  // says nothing at all on a host where the CLI is out of reach is a check
+  // somebody assumes passed.
+  const sample = db.prepare("SELECT sip_username FROM devices WHERE status = 'active' LIMIT 1").get();
+  const detail = sample ? asteriskCli(`pjsip show endpoint ${sample.sip_username}`) : '';
+  const running = /dtmf_mode\s*:\s*(\S+)/i.exec(detail)?.[1] ?? null;
+
+  if (!running) {
+    ok('DTMF', `${mode} in the generated configuration`);
+  } else if (running === mode) {
+    ok('DTMF', `${mode}, and the switch agrees`);
+  } else {
+    warn('DTMF',
+      `the generated configuration says ${mode} and the switch is running ${running} -- a keypress ` +
+        'from a handset may reach nothing, which reads as an IVR that ignores you and a voicemail ' +
+        'PIN that is refused',
+      'sudo systemctl start phonesystem-sync, then: sudo asterisk -rx "module reload res_pjsip.so"');
+  }
+
+  if (mode === 'inband') {
+    warn('DTMF',
+      'inband carries the tone in the audio itself, which any transcoding damages -- a digit is ' +
+        'then heard as a different one, or not at all',
+      'Leave DTMF_MODE unset unless a middlebox has forced your hand.');
   }
 }
 
