@@ -237,6 +237,60 @@ its extension, ring group, queue or IVR.
 
 ---
 
+## 4d. Opus
+
+Check it before believing it: `sudo node scripts/opus-check.mjs`, or the `Opus`
+line in `asterisk-doctor.mjs`.
+
+- The portal puts opus on **every** endpoint (`devices.codecs`, default
+  `ulaw,alaw,opus`) and puts it **first** on a mobile app install
+  (`MOBILE_CODECS`, default `opus,ulaw,alaw`) because it is the codec that
+  survives a mobile network. The carrier trunk is `ulaw,alaw`, because that is
+  what a carrier takes. **So every call that leaves an account is a
+  conversion.**
+- **Asterisk cannot do that conversion out of the box.** Opus is a built-in
+  *codec entry* — registered by the core in `main/codec_builtin.c` — but the
+  *converter* is an external module in every release to date. `codecs/codecs.xml`
+  in the Asterisk source marks `codec_opus` with `<support_level>external</support_level>`
+  and points at a download; there is no opus transcoder in the tarball.
+- Every obvious check says yes anyway. On a switch with no converter at all:
+  `allow=opus` is accepted with nothing in the log, `core show codecs` lists
+  opus, `module show like opus` finds `res_format_attr_opus.so` **loaded** (it
+  ships in the tarball and negotiates the fmtp line — it converts nothing),
+  and the SDP offers opus. Two legs that both speak opus even talk to each
+  other, because passthrough needs no converter.
+- The one answer that is about capability is **`core show translation`**. It
+  prints a row and a column per format, and on a switch that cannot convert
+  opus every cell in the opus row and the opus column is a dash — on the same
+  machine whose `core show codecs` lists opus perfectly happily.
+- What it costs when it is missing depends entirely on whether G.711 is in the
+  same list:
+  - **`ulaw,alaw,opus`** — nothing fails. The call is answered in G.711 and
+    opus is never used, for ever, on a platform configured for the opposite.
+  - **opus and nothing else** — broken. No prompt can be played to that
+    endpoint, it cannot be recorded, it cannot leave a voicemail and it cannot
+    reach the carrier. All of it is silence, not an error.
+- Installing it, on a switch built from the source (which is what
+  [deploy-centos10.md](deploy-centos10.md) §6 does):
+
+  ```bash
+  cd /usr/src/asterisk-22*
+  sudo ./configure
+  sudo make menuselect     # Codec Translators -> codec_opus ("external"), Save & Exit
+  sudo make && sudo make install
+  sudo asterisk -rx "module load codec_opus.so"
+  ```
+
+  menuselect fetches a build matched to the Asterisk version and the
+  architecture, which is why this is not a URL to paste. Packaged Asterisks
+  (Debian, Ubuntu) ship the same thing built from libopus as
+  **`codec_opus_open_source.so`**; the two names are the same job and the
+  checks here recognise either.
+- `res_format_attr_opus.so` is worth having loaded regardless — without it the
+  sample rate, FEC and bitrate ceiling in an opus offer are neither read nor
+  sent — but it is not the converter, and it is what most "opus is installed"
+  claims are actually about.
+
 ## 4b. DTMF
 
 - Every endpoint carries `dtmf_mode=auto_info`, from `dtmfMode()`. Not the

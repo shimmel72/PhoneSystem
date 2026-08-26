@@ -109,6 +109,9 @@ requireMigrated({
 
 const { AmiClient } = await import('../server/src/services/ami.js');
 const { parseRegistrarHost, dtmfMode } = await import('../server/src/lib/sip.js');
+const { opusSupport, offersOpus, opusOnly, ATTRIBUTE_MODULE } = await import(
+  '../server/src/lib/opus.js'
+);
 const {
   renderPjsipConf, renderDialplan, renderFromPstn, renderOutbound, renderVoicemailConf,
   renderParkingConf, outboundTrunkFor, driverKind,
@@ -1648,6 +1651,89 @@ function spoolWritable(root) {
       'inband carries the tone in the audio itself, which any transcoding damages -- a digit is ' +
         'then heard as a different one, or not at all',
       'Leave DTMF_MODE unset unless a middlebox has forced your hand.');
+  }
+}
+
+// Opus, which every endpoint here is given and which a stock switch cannot
+// convert.
+//
+// The portal puts opus on every device and puts it *first* on a mobile app
+// install, because it is the codec that survives a mobile network. The trunk
+// is ulaw and alaw, because that is what a carrier takes. So every call that
+// leaves an account is a conversion, and the converter is not in the Asterisk
+// tarball -- it is an external module in every release to date.
+//
+// Nothing says so. Opus is a built-in codec entry, so `allow=opus` is accepted
+// without a murmur, `core show codecs` lists it, and the SDP offers it. What
+// actually happens is that the call falls back to G.711 and the setting does
+// nothing, for ever, on a platform that was configured for the opposite.
+{
+  const rows = db
+    .prepare(
+      `SELECT d.codecs, count(*) AS n FROM devices d
+         JOIN tenants t ON t.id = d.tenant_id
+        WHERE d.status = 'active' AND t.status != 'cancelled'
+        GROUP BY d.codecs`,
+    )
+    .all();
+
+  const wanting = rows.filter((r) => offersOpus(r.codecs));
+  const only = rows.filter((r) => opusOnly(r.codecs));
+  const endpoints = wanting.reduce((n, r) => n + r.n, 0);
+  const onlyEndpoints = only.reduce((n, r) => n + r.n, 0);
+  // What the next app install will be given, which is not in the table yet.
+  const mobileWantsOpus = offersOpus(process.env.MOBILE_CODECS || 'opus,ulaw,alaw');
+
+  if (!endpoints && !mobileWantsOpus) {
+    // Nothing offers it. Nothing to check, and saying "opus is missing" about
+    // a platform that does not use it is noise.
+  } else {
+    const state = opusSupport({
+      modules: asteriskCli('module show like opus'),
+      translation: asteriskCli('core show translation'),
+    });
+    const scope = `${endpoints} endpoint(s)${mobileWantsOpus ? ' and every new app install' : ''}`;
+    const INSTALL = `See docs/asterisk-integration.md section 4d, or: sudo node ${
+      path.join(import.meta.dirname, 'opus-check.mjs')}`;
+
+    if (!state.asked) {
+      warn('Opus', `${scope} offer opus and the switch could not be asked whether it can convert it`,
+        `sudo node ${path.join(import.meta.dirname, 'asterisk-doctor.mjs')}   (the CLI needs root)`);
+    } else if (state.transcodes) {
+      ok('Opus', `${state.transcoder ?? 'the converter'} is loaded and the switch converts opus ` +
+        `both ways, for ${scope}`);
+    } else if (state.transcoder && !state.transcoderLoaded) {
+      bad('Opus', `${state.transcoder} is installed and is not running, so opus converts nowhere`,
+        `sudo asterisk -rx "module load ${state.transcoder}" and read the reason: ` +
+          'sudo journalctl -u asterisk -n 40 --no-pager');
+    } else if (onlyEndpoints) {
+      // The one case that is broken rather than merely disappointing. With no
+      // G.711 in the list there is nothing to fall back to: no prompt can be
+      // played to it, it cannot be recorded, it cannot leave a voicemail, and
+      // it cannot reach the carrier. All of it fails as silence.
+      bad('Opus', `${onlyEndpoints} endpoint(s) offer opus and nothing else, and the switch has no ` +
+        'opus converter -- those endpoints cannot be played a prompt, recorded, or connected to ' +
+        'the carrier, and each of those fails as silence rather than as an error',
+        `Install the converter (${INSTALL}), or give them ulaw as well under Devices.`);
+    } else {
+      warn('Opus', `${scope} offer opus and the switch has no opus converter, so every call that ` +
+        'leaves the account is answered in G.711 instead -- nothing fails, and the codec chosen ' +
+        'for mobile networks is never used',
+        INSTALL);
+    }
+
+    // Loaded almost always, since it ships in the tarball -- and it is the
+    // module people find when they go looking, which is how "opus is
+    // installed" gets said about a switch that cannot convert a frame of it.
+    if (state.asked && state.attribute === false) {
+      warn('Opus attributes', `${ATTRIBUTE_MODULE} is not loaded, so the sample rate, FEC and ` +
+        'bitrate ceiling in an opus offer are neither read nor sent',
+        `sudo asterisk -rx "module load ${ATTRIBUTE_MODULE}"`);
+    }
+
+    if (verbose && state.asked) {
+      for (const r of rows) console.log(`       codecs: ${r.codecs} on ${r.n} endpoint(s)`);
+    }
   }
 }
 

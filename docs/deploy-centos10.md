@@ -391,6 +391,7 @@ asterisk -rx "module show like app_mixmonitor" # recording
 asterisk -rx "module show like app_voicemail"  # voicemail
 asterisk -rx "module show like res_fax"        # fax, incl. res_fax_spandsp
 asterisk -rx "module show like odbc"           # only for realtime (§7)
+asterisk -rx "core show translation"           # opus — see below, and read the matrix
 ```
 
 Anything showing `0 modules loaded` is a feature the portal will offer and the
@@ -398,6 +399,15 @@ switch will not deliver. `res_fax_spandsp` is the usual gap — the fax stack is
 frequently left out, and the portal's fax screens look entirely healthy right
 up to the first send. On a source build, that means rebuilding with the module
 selected; from a package, it is generally a separate subpackage.
+
+**Opus is the gap that does not show up that way.** `module show like opus`
+finds `res_format_attr_opus.so` loaded on essentially every switch — it ships
+in the tarball and it converts nothing — while the converter is an external
+module that is not in the tarball at all. The portal puts opus on every
+endpoint and first on every mobile app install, so without it every call to
+the carrier is quietly answered in G.711 instead. The check that actually
+answers is `sudo node scripts/opus-check.mjs`, and the reasoning is in
+[asterisk-integration.md §4d](asterisk-integration.md).
 
 ### If you are starting from a bare host
 
@@ -430,6 +440,7 @@ In `menuselect`, make sure these are on — each backs a portal feature:
 | `res_fax`, `res_fax_spandsp` | receiving and sending fax |
 | `res_config_odbc` | only if you go realtime (§7) |
 | `func_odbc` | inbound DID → tenant lookup |
+| `codec_opus` | opus on the handset leg, converted to G.711 for the carrier. Listed under Codec Translators as **external** — ticking it makes `make` download a build matched to this Asterisk and architecture, so the host needs to reach `downloads.digium.com` during the build |
 
 `ffmpeg` is optional and most deployments do not need it. The portal converts
 greetings in the browser — recording, and uploading a WAV, MP3, M4A or MP4 —
