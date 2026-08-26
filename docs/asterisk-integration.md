@@ -242,13 +242,53 @@ its extension, ring group, queue or IVR.
 Check it before believing it: `sudo node scripts/opus-check.mjs`, or the `Opus`
 line in `asterisk-doctor.mjs`.
 
-- The portal puts opus on **every** endpoint (`devices.codecs`, default
-  `ulaw,alaw,opus`) and puts it **first** on a mobile app install
-  (`MOBILE_CODECS`, default `opus,ulaw,alaw`) because it is the codec that
-  survives a mobile network. The carrier trunk is `ulaw,alaw`, because that is
-  what a carrier takes. **So every call that leaves an account is a
-  conversion.**
-- **Asterisk cannot do that conversion out of the box.** Opus is a built-in
+**The setting is the order, not the presence.** PJSIP reads `allow=` as a
+preference list and answers with the first entry both ends have. `ulaw,alaw,opus`
+therefore means "opus only if the other end has nothing else" — which is never,
+because every phone has G.711. Opus was on every endpoint here for a year and
+was never once used.
+
+- Opus is **first** on both legs: `TRUNK_CODECS` (default `opus,ulaw,alaw`) on
+  the carrier trunk, `DEVICE_CODECS` on a new handset, `MOBILE_CODECS` on an
+  app install. G.711 stays last in every list, and that is not decoration — a
+  list with one codec in it can fail to negotiate; a list ending in `ulaw`
+  cannot.
+- The carrier has to take it too. On Telnyx that is the codec set on the SIP
+  connection — OPUS has to be enabled there, or the offer comes back G.711 and
+  the switch obliges. The portal does not set it when it creates a connection;
+  check it in the Telnyx portal.
+- **Handsets already in service do not follow a changed column default**, so
+  they are moved: on every start, a device still holding a codec list this
+  project once shipped as *the* default is set to the current one, and a device
+  holding anything else is left alone (the same rule as `supersedes` on the
+  phone templates). `DEVICE_CODECS` is the escape hatch — set it to the old
+  order and the move becomes a no-op.
+- **Three things stay on G.711 by name**, and none of them is about quality:
+  a **fax adapter** carries a modem signal; a **paging adapter** drives an
+  amplifier, so the artefacts arrive at volume out of the ceiling; and the **AI
+  receptionist** leg is transcoded at the provider's end anyway, where the extra
+  conversion is latency in a conversation. They are written `ulaw,alaw` where
+  they are created and the estate-wide move never touches that value.
+- **Fax cannot ride opus, at all.** Opus models a voice and resynthesises it,
+  which is precisely wrong for a modem: the tones arrive as something else and
+  the two machines give up. There is no setting that fixes it — the fax has to
+  leave the audio path, which is what T.38 does. Asterisk **rejects** a T.38
+  re-INVITE unless the endpoint says `t38_udptl=yes`, so the trunk now carries
+  it whenever the trunk offers opus (`TRUNK_T38`), and so does a fax ATA whose
+  `fax_mode` is `t38` — which until now was a setting that did nothing, and
+  worked only because the trunk was G.711 too. It needs the UDPTL range open
+  (4000-4999/udp by default); a T.38 call through a firewall that drops UDPTL
+  connects and transfers nothing.
+- Outbound fax does not touch this: it goes through the Telnyx Programmable Fax
+  API, not the switch.
+- The **desk phones** are left to their own factory codec lists — no shipped
+  template writes one, and which models can do opus varies by series and
+  firmware. They will answer in G.711, which is what the last entry is for. The
+  legs that gain from opus are the app and the WebRTC softphone.
+- **The switch still has to be able to convert it, and cannot out of the box.**
+  End-to-end opus means the switch is *holding* opus whenever it does anything
+  with the audio itself: play a prompt, record, take a voicemail, mix a
+  conference. Every one of those works in linear samples. Opus is a built-in
   *codec entry* — registered by the core in `main/codec_builtin.c` — but the
   *converter* is an external module in every release to date. `codecs/codecs.xml`
   in the Asterisk source marks `codec_opus` with `<support_level>external</support_level>`
@@ -263,13 +303,16 @@ line in `asterisk-doctor.mjs`.
   prints a row and a column per format, and on a switch that cannot convert
   opus every cell in the opus row and the opus column is a dash — on the same
   machine whose `core show codecs` lists opus perfectly happily.
-- What it costs when it is missing depends entirely on whether G.711 is in the
-  same list:
-  - **`ulaw,alaw,opus`** — nothing fails. The call is answered in G.711 and
-    opus is never used, for ever, on a platform configured for the opposite.
-  - **opus and nothing else** — broken. No prompt can be played to that
-    endpoint, it cannot be recorded, it cannot leave a voicemail and it cannot
-    reach the carrier. All of it is silence, not an error.
+- What it costs when it is missing depends on where opus sits in the list:
+  - **first** (the default) — the calls carry, because both ends speak opus and
+    passthrough needs no converter. What breaks is everything the switch does
+    *to* the audio: no prompt, no recording, no voicemail. Each is silence
+    rather than an error, which is why `asterisk-doctor.mjs` grades this as a
+    failure and not a warning.
+  - **last** (`ulaw,alaw,opus`) — nothing fails, and opus is never used. That
+    was the state of this platform before opus moved to the front.
+  - **opus and nothing else** — broken outright. No fallback, so the endpoint
+    cannot be played a prompt, recorded, or connected to the carrier.
 - Installing it, on a switch built from the source (which is what
   [deploy-centos10.md](deploy-centos10.md) §6 does):
 

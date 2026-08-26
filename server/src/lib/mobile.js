@@ -5,7 +5,7 @@ import { encrypt, decrypt } from './secrets.js';
 import { sipSecret, randomText } from './slug.js';
 import {
   sipPort, registrarHost, isEncrypted, sdesTransport, srtpRequired, switchHasTls,
-  isWebSocket, websocketUri, iceServers, switchKnowsEndpoint,
+  isWebSocket, websocketUri, iceServers, switchKnowsEndpoint, mobileCodecs,
 } from './sip.js';
 import { impliedExtensionFor } from './device-lines.js';
 import { membership } from './endpoint-users.js';
@@ -200,7 +200,7 @@ export function deviceForInstall(user, { install_id, label, platform } = {}) {
       // opus first, deliberately: it is the codec that survives a mobile
       // network, and a phone offering it last will be answered in G.711 by a
       // switch that reads preference in order.
-      process.env.MOBILE_CODECS || 'opus,ulaw,alaw',
+      mobileCodecs(),
       installId,
     );
 

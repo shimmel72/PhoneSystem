@@ -10,6 +10,7 @@ import { audit } from '../lib/audit.js';
 import { requireRole } from '../middleware/auth.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { tar } from '../lib/tar.js';
+import { DEFAULT_DEVICE_CODECS } from '../lib/sip.js';
 import {
   VARIABLES,
   asMoment,
@@ -1264,7 +1265,7 @@ function sampleVariables() {
     transport: 'udp',
     transport_yealink: '0',
     domain: 'sample.sip.example.com',
-    codecs: 'ulaw,alaw,opus',
+    codecs: DEFAULT_DEVICE_CODECS,
     tenant_name: 'Sample Company',
     timezone: 'America/New_York',
     voicemail_number: '*97',

@@ -3,7 +3,7 @@ import { decrypt, encrypt } from '../lib/secrets.js';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { randomText } from '../lib/slug.js';
-import { defaultTransport, sipPort, registrarHost } from '../lib/sip.js';
+import { defaultTransport, sipPort, registrarHost, deviceCodecs } from '../lib/sip.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
@@ -205,7 +205,7 @@ router.post(
         // net for old rows, not the place a new one gets protected.
         encrypt(sipSecret()),
         body.transport ?? defaultTransport(),
-        body.codecs ?? 'ulaw,alaw,opus',
+        body.codecs ?? deviceCodecs(),
         body.max_contacts ?? 1,
         body.status ?? 'active',
       );

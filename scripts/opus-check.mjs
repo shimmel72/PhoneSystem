@@ -32,8 +32,10 @@ const { loadEnv } = await import('./lib/load-env.mjs');
 loadEnv(path.join(serverDir, '.env'));
 
 const {
-  opusSupport, parseModules, offersOpus, opusOnly, TRANSCODERS, ATTRIBUTE_MODULE, INSTALL_STEPS,
+  opusSupport, parseModules, offersOpus, opusOnly, codecList, TRANSCODERS, ATTRIBUTE_MODULE,
+  INSTALL_STEPS,
 } = await import('../server/src/lib/opus.js');
+const { trunkCodecs, trunkT38, mobileCodecs } = await import('../server/src/lib/sip.js');
 
 const cli = (command) => {
   try {
@@ -123,15 +125,27 @@ if (fs.existsSync(dbPath)) {
   }
 }
 
-const mobile = process.env.MOBILE_CODECS || 'opus,ulaw,alaw';
+const mobile = mobileCodecs();
 if (offersOpus(mobile)) say(`    every new app install is given: ${mobile}`);
+say(`    the carrier trunk offers: ${trunkCodecs()}${trunkT38() ? '   (T.38 on, so fax leaves the audio path)' : ''}`);
 say();
+
+// First is what gets used. PJSIP answers with the first codec both ends have,
+// so this line is the difference between opus being the call and opus being a
+// word in a config file.
+const prefers = codecList(trunkCodecs())[0] === 'opus';
 
 if (state.transcodes) {
   say(`  Yes. ${state.transcoder ?? 'The converter'} is loaded and opus converts both ways.`);
   say();
-  say('  Calls to the carrier can be carried in opus on the handset leg and converted here,');
-  say('  which is the whole point of putting it on the mobile app.');
+  if (prefers) {
+    say('  Opus is first on the carrier leg and on the handset leg, so a call between them is opus');
+    say('  end to end and nothing is converted in the middle. The converter still matters: it is');
+    say('  what lets the switch play a prompt into that call, record it, or take a voicemail.');
+  } else {
+    say('  Note the trunk offers G.711 first, so calls to the carrier will use it. Set');
+    say('  TRUNK_CODECS=opus,ulaw,alaw to prefer opus on that leg -- your carrier has to take it.');
+  }
   say();
   process.exit(0);
 }
@@ -147,7 +161,20 @@ if (state.transcoder && !state.transcoderLoaded) {
 
 say('  No. This switch can offer opus and pass it through, and cannot convert it.');
 say();
-if (only) {
+if (prefers) {
+  // The configuration this ships with. Opus is first on both legs, so it is
+  // what gets negotiated -- and then the switch is holding audio it cannot
+  // turn into the linear samples every one of its own features works in.
+  say('  Opus is first on the carrier leg and the handset leg, so it is what gets negotiated.');
+  say('  The calls themselves will carry -- both ends speak opus -- but the switch cannot play a');
+  say('  prompt into one, record one, or take a voicemail from one, because all three need the');
+  say('  audio as linear samples and there is no path to them. Each of those is silence.');
+  say();
+  say('  Two ways out. Install the converter below, or put G.711 back in front until you have:');
+  say('    TRUNK_CODECS=ulaw,alaw,opus');
+  say('    DEVICE_CODECS=ulaw,alaw,opus');
+  say();
+} else if (only) {
   say(`  ${only} endpoint(s) offer opus and nothing else. Those are broken rather than degraded:`);
   say('  no prompt can be played to them, they cannot be recorded, they cannot leave a voicemail');
   say('  and they cannot reach the carrier -- and every one of those is silence, not an error.');

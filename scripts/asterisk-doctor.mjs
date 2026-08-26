@@ -108,8 +108,10 @@ requireMigrated({
 });
 
 const { AmiClient } = await import('../server/src/services/ami.js');
-const { parseRegistrarHost, dtmfMode } = await import('../server/src/lib/sip.js');
-const { opusSupport, offersOpus, opusOnly, ATTRIBUTE_MODULE } = await import(
+const { parseRegistrarHost, dtmfMode, trunkCodecs, trunkT38, mobileCodecs } = await import(
+  '../server/src/lib/sip.js'
+);
+const { opusSupport, offersOpus, opusOnly, codecList, ATTRIBUTE_MODULE } = await import(
   '../server/src/lib/opus.js'
 );
 const {
@@ -1654,19 +1656,20 @@ function spoolWritable(root) {
   }
 }
 
-// Opus, which every endpoint here is given and which a stock switch cannot
-// convert.
+// Opus, which is now first on the handset leg and on the carrier leg, and
+// which a stock switch cannot convert.
 //
-// The portal puts opus on every device and puts it *first* on a mobile app
-// install, because it is the codec that survives a mobile network. The trunk
-// is ulaw and alaw, because that is what a carrier takes. So every call that
-// leaves an account is a conversion, and the converter is not in the Asterisk
-// tarball -- it is an external module in every release to date.
+// Order is the setting: PJSIP answers with the first codec both ends have. So
+// with opus first on the trunk and first on the app, a call between them is
+// opus from end to end -- which is the point, and which also means the switch
+// is holding opus whenever it has to do anything with the audio itself: play a
+// prompt, record, take a voicemail, mix a conference.
 //
-// Nothing says so. Opus is a built-in codec entry, so `allow=opus` is accepted
-// without a murmur, `core show codecs` lists it, and the SDP offers it. What
-// actually happens is that the call falls back to G.711 and the setting does
-// nothing, for ever, on a platform that was configured for the opposite.
+// The converter for that is not in the Asterisk tarball. It is an external
+// module in every release to date, and nothing says so: opus is a built-in
+// codec entry, so `allow=opus` is accepted without a murmur, `core show
+// codecs` lists it, and the SDP offers it. It stopped being optional the day
+// opus went to the front of these lists.
 {
   const rows = db
     .prepare(
@@ -1682,9 +1685,18 @@ function spoolWritable(root) {
   const endpoints = wanting.reduce((n, r) => n + r.n, 0);
   const onlyEndpoints = only.reduce((n, r) => n + r.n, 0);
   // What the next app install will be given, which is not in the table yet.
-  const mobileWantsOpus = offersOpus(process.env.MOBILE_CODECS || 'opus,ulaw,alaw');
+  const mobileWantsOpus = offersOpus(mobileCodecs());
 
-  if (!endpoints && !mobileWantsOpus) {
+  // Preferring it is a different question from offering it, and it is the one
+  // that decides how bad a missing converter is. Offered-but-last, the calls
+  // quietly stay on G.711 and nothing fails. Offered *first* on the carrier
+  // leg, the media the switch is holding is opus, and everything it does with
+  // that audio itself needs the converter.
+  const first = (list) => codecList(list)[0];
+  const trunkPrefers = first(trunkCodecs()) === 'opus';
+  const devicesPrefer = rows.filter((r) => first(r.codecs) === 'opus').reduce((n, r) => n + r.n, 0);
+
+  if (!endpoints && !mobileWantsOpus && !trunkPrefers) {
     // Nothing offers it. Nothing to check, and saying "opus is missing" about
     // a platform that does not use it is noise.
   } else {
@@ -1692,7 +1704,11 @@ function spoolWritable(root) {
       modules: asteriskCli('module show like opus'),
       translation: asteriskCli('core show translation'),
     });
-    const scope = `${endpoints} endpoint(s)${mobileWantsOpus ? ' and every new app install' : ''}`;
+    const scope = [
+      trunkPrefers ? 'the carrier trunk' : null,
+      endpoints ? `${endpoints} endpoint(s)` : null,
+      mobileWantsOpus ? 'every new app install' : null,
+    ].filter(Boolean).join(', ');
     const INSTALL = `See docs/asterisk-integration.md section 4d, or: sudo node ${
       path.join(import.meta.dirname, 'opus-check.mjs')}`;
 
@@ -1707,19 +1723,53 @@ function spoolWritable(root) {
         `sudo asterisk -rx "module load ${state.transcoder}" and read the reason: ` +
           'sudo journalctl -u asterisk -n 40 --no-pager');
     } else if (onlyEndpoints) {
-      // The one case that is broken rather than merely disappointing. With no
-      // G.711 in the list there is nothing to fall back to: no prompt can be
-      // played to it, it cannot be recorded, it cannot leave a voicemail, and
-      // it cannot reach the carrier. All of it fails as silence.
+      // With no G.711 in the list there is nothing to fall back to at all: no
+      // prompt can be played to it, it cannot be recorded, it cannot leave a
+      // voicemail, and it cannot reach the carrier. All of it fails as silence.
       bad('Opus', `${onlyEndpoints} endpoint(s) offer opus and nothing else, and the switch has no ` +
         'opus converter -- those endpoints cannot be played a prompt, recorded, or connected to ' +
         'the carrier, and each of those fails as silence rather than as an error',
         `Install the converter (${INSTALL}), or give them ulaw as well under Devices.`);
+    } else if (trunkPrefers || devicesPrefer) {
+      // Opus is first, so it is what gets negotiated -- and the switch cannot
+      // turn it into the linear audio every one of its own features works in.
+      // The call itself is fine, right up to the moment anything touches the
+      // audio, and then it is a prompt nobody hears and a recording that never
+      // appears.
+      bad('Opus', `${scope} put opus first and the switch has no opus converter -- so a call that ` +
+        'negotiates it cannot be played a prompt, recorded, or taken to voicemail, and each of ' +
+        'those is silence rather than an error',
+        `Install the converter (${INSTALL}), or put G.711 first with ` +
+          `TRUNK_CODECS=ulaw,alaw,opus and DEVICE_CODECS=ulaw,alaw,opus in ${ENV_FILE}.`);
     } else {
       warn('Opus', `${scope} offer opus and the switch has no opus converter, so every call that ` +
         'leaves the account is answered in G.711 instead -- nothing fails, and the codec chosen ' +
         'for mobile networks is never used',
         INSTALL);
+    }
+
+    // Fax, which cannot ride opus under any circumstances.
+    //
+    // A fax is a modem signal and opus is a speech codec: it does to fax tones
+    // what it is built to do to anything that is not a voice. The way out is
+    // T.38, which takes the fax out of the audio path entirely -- and Asterisk
+    // rejects a T.38 re-INVITE unless the trunk endpoint says t38_udptl=yes.
+    const faxLines = db
+      .prepare(
+        `SELECT count(*) AS n FROM fax_lines f
+           JOIN tenants t ON t.id = f.tenant_id
+          WHERE f.status = 'active' AND t.status != 'cancelled'`,
+      )
+      .get().n;
+    if (faxLines && trunkPrefers && !trunkT38()) {
+      bad('Fax on an opus trunk',
+        `${faxLines} fax line(s), a trunk that prefers opus, and T.38 turned off -- a fax carried ` +
+          'as opus audio does not arrive, and there is no setting that makes it survive',
+        `Set TRUNK_T38=yes in ${ENV_FILE} and open the UDPTL range (4000-4999/udp by default), ` +
+          'or set TRUNK_CODECS=ulaw,alaw to keep the trunk on G.711.');
+    } else if (faxLines && trunkT38()) {
+      ok('Fax on an opus trunk', `${faxLines} fax line(s); the trunk accepts T.38, so a fax leaves ` +
+        'the audio path rather than riding the codec');
     }
 
     // Loaded almost always, since it ships in the tarball -- and it is the

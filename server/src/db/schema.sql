@@ -341,7 +341,11 @@ CREATE TABLE IF NOT EXISTS devices (
   sip_username   TEXT    NOT NULL UNIQUE,
   sip_password   TEXT    NOT NULL,
   transport      TEXT    NOT NULL DEFAULT 'transport-udp',
-  codecs         TEXT    NOT NULL DEFAULT 'ulaw,alaw,opus',
+  -- Order is the setting: PJSIP answers with the first entry both ends have,
+  -- so opus at the end of this list is opus that never gets used. G.711 stays
+  -- last so nothing can fail to negotiate. Fax adapters and paging amplifiers
+  -- are written 'ulaw,alaw' where they are created and must stay there.
+  codecs         TEXT    NOT NULL DEFAULT 'opus,ulaw,alaw',
   max_contacts   INTEGER NOT NULL DEFAULT 1,
   status         TEXT    NOT NULL DEFAULT 'active', -- active | disabled
   last_seen_at   TEXT,

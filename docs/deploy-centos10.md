@@ -536,8 +536,15 @@ Asterisk has not reloaded is a number that rings nowhere.
 ```bash
 sudo firewall-cmd --permanent --add-port=5060/udp --add-port=5061/tcp
 sudo firewall-cmd --permanent --add-port=10000-20000/udp
+sudo firewall-cmd --permanent --add-port=4000-4999/udp   # UDPTL, i.e. fax over T.38
 sudo firewall-cmd --reload
 ```
+
+The UDPTL range is only needed if you receive fax, and then it is needed
+absolutely: the trunk prefers opus, a fax cannot survive a speech codec, and
+T.38 is what moves it out of the audio path. Negotiating T.38 through a
+firewall that drops UDPTL gives a fax that connects and transfers nothing.
+The range is `udptlstart`/`udptlend` in `/etc/asterisk/udptl.conf`.
 
 **And two more if you issue the mobile app.** 8089 is where the app speaks SIP,
 over a WebSocket rather than over 5061, and 3478 is TURN. Neither is in the

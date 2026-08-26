@@ -18,7 +18,9 @@ import { externalDigits, destinationLabel } from '../lib/destinations.js';
 // One decision, shared with the provisioning templates: what the switch
 // offers a handset and what the handset is provisioned to answer with have to
 // match, and when they drift the call connects unencrypted in silence.
-import { sdesTransport, srtpRequired, isWebSocket, dtmfMode } from '../lib/sip.js';
+import {
+  sdesTransport, srtpRequired, isWebSocket, dtmfMode, trunkCodecs, trunkT38,
+} from '../lib/sip.js';
 import { pushStatus, wakeInstalls } from './push-provider.js';
 import { AI_ENDPOINT, aiProvider, intentSlug } from './ai-receptionist.js';
 
@@ -1618,6 +1620,14 @@ export function renderPjsipConf(tenantId) {
       'force_rport=yes',
       'rewrite_contact=yes',
       'rtp_symmetric=yes',
+      // A fax adapter set to T.38, which until now was a setting that did
+      // nothing. Asterisk refuses a T.38 re-INVITE unless the endpoint says
+      // this, so an ATA configured for T.38 fell back to carrying the fax as
+      // G.711 audio -- which worked, quietly, only because the trunk was
+      // G.711 too. It stops working the moment anything on the path is opus.
+      ...(d.kind === 'fax_ata' && d.fax_mode === 't38'
+        ? ['t38_udptl=yes', 't38_udptl_ec=redundancy', 't38_udptl_maxdatagram=1440']
+        : []),
       // Encrypt the conversation, not just the signalling.
       //
       // Two ways, because the two kinds of client negotiate media differently
@@ -2933,7 +2943,24 @@ export function renderTrunks() {
       // recording policy -- keys off this.
       ...(owned ? [`accountcode=tenant-${owned.id}`] : []),
       'disallow=all',
-      'allow=ulaw,alaw',
+      // Opus first where the carrier takes it, G.711 last so nothing can fail
+      // to negotiate. Order is the setting: PJSIP answers with the first entry
+      // both ends have, so opus at the end of the list is opus that is never
+      // used.
+      `allow=${trunkCodecs()}`,
+      // Fax, which cannot ride opus and has to leave the audio path entirely.
+      // Asterisk refuses a T.38 re-INVITE unless this is set, so without it a
+      // fax on an opus trunk has no way to work at all.
+      ...(trunkT38()
+        ? [
+            't38_udptl=yes',
+            't38_udptl_ec=redundancy',
+            // 1440 is what spandsp and every carrier tested against will take;
+            // a datagram larger than the path MTU is a fax that negotiates and
+            // then transfers nothing.
+            't38_udptl_maxdatagram=1440',
+          ]
+        : []),
       `aors=${id}`,
       `transport=${transport}`,
       ...(t.username ? [`outbound_auth=${id}`] : []),

@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { encrypt } from '../lib/secrets.js';
 import { STARTER_PHONE_MODELS } from '../data/phone-models.js';
+import { deviceCodecs, SHIPPED_DEVICE_CODECS } from '../lib/sip.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -615,6 +616,43 @@ function seedVoicemailBoxes() {
  * A count is printed because it is also the answer to "why did my PIN never
  * work" -- those lines are the ones somebody set from the profile page.
  */
+/**
+ * Moves handsets still holding a default nobody chose onto the current one.
+ *
+ * Codec *order* is the setting -- PJSIP answers with the first entry both ends
+ * have -- so `ulaw,alaw,opus` means opus is offered and never used. Changing
+ * the column default fixes that for devices created from tomorrow and does
+ * nothing for the estate, which is the whole estate.
+ *
+ * The rule is the one the phone templates use for `supersedes`: a row matching
+ * a default this project has shipped is a row nobody has an opinion about, and
+ * it follows the current default. A row holding anything else was somebody's
+ * decision and is never touched. That is what keeps `ulaw,alaw` -- the fax
+ * adapters and the paging amplifiers, which must never be given opus -- out of
+ * this entirely: it has never been a device default and is not in the list.
+ *
+ * The escape hatch is DEVICE_CODECS. Set it to what you want and the default
+ * follows; set it to the old value and this becomes a no-op, because the
+ * target is then the thing it would have moved away from.
+ */
+function alignDeviceCodecs() {
+  const target = deviceCodecs();
+  const outgrown = SHIPPED_DEVICE_CODECS.filter((codecs) => codecs !== target);
+  if (!outgrown.length) return;
+
+  const { changes } = db
+    .prepare(
+      `UPDATE devices SET codecs = ? WHERE codecs IN (${outgrown.map(() => '?').join(',')})`,
+    )
+    .run(target, ...outgrown);
+  if (changes) {
+    console.log(
+      `[db] ${changes} device(s) still offered codecs in the old default order -- now ${target}, ` +
+        'so the first codec both ends have is the one that was chosen for them',
+    );
+  }
+}
+
 function mirrorExtensionPins() {
   const { changes } = db
     .prepare(
@@ -1452,6 +1490,7 @@ export function migrate() {
   // in the same form before comparing them, or a plaintext line and its
   // encrypted mailbox read as a disagreement on every start.
   mirrorExtensionPins();
+  alignDeviceCodecs();
   seedEndpointUsers();
 
   taxSeed();

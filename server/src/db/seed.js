@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import { settingsFor, storageRoot } from '../services/recording.js';
 import { decide, recordSimulated, resolveExtension } from '../services/recording-store.js';
 import { storageRoot as voicemailRoot, syncBoxes } from '../services/voicemail.js';
+import { DEFAULT_DEVICE_CODECS } from '../lib/sip.js';
 import { leaveSimulated } from '../services/voicemail-store.js';
 import { faxRoot, receiveSimulated } from '../services/fax-store.js';
 import { sipSecret } from '../lib/slug.js';
@@ -305,7 +306,7 @@ for (const t of TENANTS) {
     const [vendor, model] = pick(HANDSETS);
     deviceStmt.run(
       tenantId, null, id, `${name} desk phone`, 'desk_phone', vendor, model, randomMac(),
-      `${t.slug}-${number}`, sipSecret(), 'transport-udp', 'ulaw,alaw,opus', 1, status,
+      `${t.slug}-${number}`, sipSecret(), 'transport-udp', DEFAULT_DEVICE_CODECS, 1, status,
       `-${between(1, 300)} minutes`,
     );
     extensions.push({ id, number, name });

@@ -121,6 +121,114 @@ export function dtmfMode() {
   return 'auto_info';
 }
 
+/**
+ * Which codecs an endpoint offers, and in what order.
+ *
+ * Order is the whole setting. PJSIP reads `allow=` as a preference list and
+ * answers with the first entry both ends have, so `ulaw,alaw,opus` means "opus
+ * only if the other end has nothing else" -- which is never, because every
+ * phone has G.711. Opus was on every endpoint here for a year and was never
+ * once used.
+ *
+ * Opus first, on the handset leg and on the carrier leg, because the carrier
+ * takes it. What that buys is not audiophile polish: it is a codec with
+ * forward error correction and a variable bitrate, on the leg that runs over
+ * somebody's mobile data. G.711 loses a packet and you hear the gap.
+ *
+ * G.711 stays in every list, last, and that is not decoration -- it is what
+ * makes this safe to turn on. A list with one codec in it can fail to
+ * negotiate; a list ending in ulaw cannot.
+ *
+ * Deliberately *not* everywhere. Fax is a modem signal and a compressing codec
+ * destroys it; a paging adapter drives an amplifier, so the artefacts come out
+ * of the ceiling at volume; the AI receptionist's provider transcodes at its
+ * end anyway and the extra conversion is latency in a conversation. Those
+ * three are G.711 by name where they are built, not by this default.
+ */
+const AUDIO_CODECS = [
+  'opus', 'ulaw', 'alaw', 'g722', 'g729', 'gsm', 'g726', 'g726aal2', 'ilbc', 'speex', 'slin',
+  'slin16', 'slin48', 'amr', 'amrwb', 'codec2',
+];
+
+function codecPolicy(variable, fallback) {
+  const wanted = String(process.env[variable] || '').trim().toLowerCase();
+  if (!wanted) return fallback;
+
+  const asked = wanted.split(',').map((c) => c.trim()).filter(Boolean);
+  const unknown = asked.filter((c) => !AUDIO_CODECS.includes(c));
+  if (unknown.length || !asked.length) {
+    // Asterisk drops a codec it does not recognise and carries on, so a typo
+    // here does not announce itself -- it quietly shortens the list, and a
+    // list that ends up empty is an endpoint that negotiates no media at all
+    // and fails every call after the ringing stops.
+    console.warn(
+      `[sip] ${variable}=${wanted} names ${unknown.length ? `codec(s) Asterisk has no name for (${unknown.join(', ')})` : 'nothing'} -- using ${fallback}`,
+    );
+    return fallback;
+  }
+  return asked.join(',');
+}
+
+/**
+ * What every device created from here on offers. The column holds the real
+ * value per device; this is only the default written into it.
+ */
+export const DEFAULT_DEVICE_CODECS = 'opus,ulaw,alaw';
+
+/**
+ * Every value this project has ever shipped as *the* device default.
+ *
+ * The same idea as `supersedes` on the phone templates: a row still holding a
+ * default nobody chose is moved to the current one, and a row holding anything
+ * else was somebody's decision and is left alone. `ulaw,alaw` is not in this
+ * list and must never be -- that is the fax adapters and the paging
+ * amplifiers, and putting opus on either breaks it.
+ */
+export const SHIPPED_DEVICE_CODECS = ['ulaw,alaw,opus', 'opus,ulaw,alaw'];
+
+export const deviceCodecs = () => codecPolicy('DEVICE_CODECS', DEFAULT_DEVICE_CODECS);
+
+/** What the carrier trunk offers. Telnyx takes opus; not every carrier does. */
+export const trunkCodecs = () => codecPolicy('TRUNK_CODECS', 'opus,ulaw,alaw');
+
+/**
+ * What a mobile app install is given.
+ *
+ * Falls back to the shipped constant rather than to deviceCodecs(), so an
+ * operator who puts G.711 first on their desk phones for some local reason
+ * does not silently drag the app back with it. The app is the leg that runs
+ * over a mobile network, which is where opus earns its keep.
+ */
+export const mobileCodecs = () => codecPolicy('MOBILE_CODECS', DEFAULT_DEVICE_CODECS);
+
+/**
+ * Whether the trunk accepts a T.38 re-INVITE, which decides whether fax works.
+ *
+ * A fax is a modem carrying data over an audio channel. Opus is a speech codec
+ * that models a voice and resynthesises it, so it does to a fax what it is
+ * designed to do to anything that is not speech: the tones arrive, they are
+ * not the tones that were sent, and the two machines give up. There is no
+ * setting that makes fax survive opus.
+ *
+ * T.38 is the way out: the fax stops being audio and becomes its own protocol
+ * over UDPTL, negotiated by a re-INVITE, and what the audio codec was stops
+ * mattering. Asterisk *rejects* that re-INVITE unless the endpoint says
+ * t38_udptl=yes -- so before this, the fax ATAs configured for T.38 were
+ * silently running G.711 passthrough instead, which worked only because the
+ * trunk was G.711 too.
+ *
+ * On by default when the trunk prefers opus, because at that point it is not
+ * optional. It needs the UDPTL port range open on the firewall (4000-4999 by
+ * default in udptl.conf); TRUNK_T38=no is for a deployment that cannot open it
+ * and would rather keep the trunk on G.711 -- see docs.
+ */
+export function trunkT38() {
+  const wanted = String(process.env.TRUNK_T38 || '').trim().toLowerCase();
+  if (wanted === 'no' || wanted === 'false') return false;
+  if (wanted === 'yes' || wanted === 'true') return true;
+  return trunkCodecs().split(',').includes('opus');
+}
+
 /** SRTP compulsory rather than optimistic. Set once the fleet is known good. */
 export const srtpRequired = () => String(process.env.SRTP_REQUIRED || '').toLowerCase() === 'true';
 
