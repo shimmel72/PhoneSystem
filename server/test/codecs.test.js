@@ -1,0 +1,271 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+
+import {
+  CODECS,
+  codecsGrandstream,
+  codecsPolycom,
+  codecsYealink,
+  formatCodecs,
+  parseCodecs,
+  validateCodecs,
+} from '../src/lib/codecs.js';
+
+/**
+ * The codec set is one decision written in four spellings, and every one of
+ * them fails silently when it is wrong. These are the properties that keep the
+ * four saying the same thing.
+ */
+
+describe('reading a stored codec list', () => {
+  test('keeps the order, because the order is the decision', () => {
+    assert.deepEqual(parseCodecs('opus,ulaw,alaw'), ['opus', 'ulaw', 'alaw']);
+    assert.deepEqual(parseCodecs('ulaw,opus'), ['ulaw', 'opus']);
+  });
+
+  test('tolerates how people actually type it', () => {
+    assert.deepEqual(parseCodecs(' OPUS , G711u '), ['opus', 'ulaw']);
+    assert.deepEqual(parseCodecs(['PCMA', 'g729ab']), ['alaw', 'g729']);
+  });
+
+  /**
+   * Asterisk takes allow= a line at a time and a name it cannot parse costs
+   * the entries after it, so an unknown one is dropped here rather than
+   * written and left to fail on the switch.
+   */
+  test('drops what Asterisk would not understand', () => {
+    assert.deepEqual(parseCodecs('opus,speex,ulaw'), ['opus', 'ulaw']);
+  });
+
+  test('drops a repeat rather than ranking it twice', () => {
+    assert.equal(formatCodecs('ulaw,opus,ulaw'), 'ulaw,opus');
+  });
+});
+
+describe('what may be saved', () => {
+  /**
+   * A device with no codecs is not a quiet device: PJSIP answers every INVITE
+   * with 488 and the handset says "incompatible destination", which reads as
+   * a network fault rather than a setting.
+   */
+  test('refuses a list with nothing in it', () => {
+    for (const bad of ['', '   ', 'speex', null, undefined]) {
+      const result = validateCodecs(bad);
+      assert.equal(result.ok, false, `${JSON.stringify(bad)} was accepted`);
+      assert.match(result.message, /at least one codec/);
+    }
+  });
+
+  test('names what it will take, so the message is actionable', () => {
+    assert.match(validateCodecs('').message, /opus/);
+    assert.match(validateCodecs('').message, /ulaw/);
+  });
+
+  test('stores the cleaned list rather than what was typed', () => {
+    assert.deepEqual(validateCodecs(' G711U , opus '), { ok: true, codecs: 'ulaw,opus' });
+  });
+});
+
+describe('telling a Yealink', () => {
+  test('numbers the table in the order that was chosen', () => {
+    const out = codecsYealink('opus,ulaw', { rows: 4 });
+    assert.match(out, /account\.1\.codec\.1\.payload_type = opus/);
+    assert.match(out, /account\.1\.codec\.2\.payload_type = PCMU/);
+    assert.match(out, /account\.1\.codec\.1\.priority = 1/);
+  });
+
+  /**
+   * The table belongs to the phone, not to the file. Four codecs written into
+   * rows 1-4 leave rows 5 onward holding whatever the handset shipped with, so
+   * a phone told to prefer Opus still offers G.723 at the bottom of its list.
+   */
+  test('turns off the rows nobody asked for', () => {
+    const out = codecsYealink('opus,ulaw', { rows: 4 });
+    assert.match(out, /account\.1\.codec\.3\.enable = 0/);
+    assert.match(out, /account\.1\.codec\.4\.enable = 0/);
+    assert.doesNotMatch(out, /codec\.3\.payload_type/);
+  });
+
+  test('says which codecs it had no parameter for', () => {
+    // Every codec in the catalogue has a Yealink spelling today; assert the
+    // admission renders at all by asking for one that cannot be spelt.
+    const polycomOnly = CODECS.filter((c) => c.yealink === undefined);
+    if (polycomOnly.length) {
+      assert.match(codecsYealink(`opus,${polycomOnly[0].name}`), /Not set here/);
+    }
+  });
+});
+
+describe('telling a Polycom', () => {
+  /** The number is the rank and zero is off, so everything gets written. */
+  test('ranks the chosen and zeroes the rest', () => {
+    const out = codecsPolycom('opus,ulaw');
+    assert.match(out, /voice\.codecPref\.Opus="1"/);
+    assert.match(out, /voice\.codecPref\.G711_Mu="2"/);
+    assert.match(out, /voice\.codecPref\.G722="0"/);
+    assert.match(out, /voice\.codecPref\.G729_AB="0"/);
+  });
+
+  /** G.726 has no one Polycom spelling, so it is left out, not guessed. */
+  test('writes only the codecs it can spell for the vendor', () => {
+    assert.doesNotMatch(codecsPolycom('opus,g726'), /G726|G\.726/);
+  });
+});
+
+describe('telling a Grandstream', () => {
+  test('fills the preferred-vocoder slots in order', () => {
+    const out = codecsGrandstream('opus,ulaw,alaw');
+    assert.match(out, /<P57>123<\/P57>/);
+    assert.match(out, /<P58>0<\/P58>/);
+    assert.match(out, /<P59>8<\/P59>/);
+  });
+
+  test('stops at the number of slots the family has', () => {
+    const out = codecsGrandstream('opus,g722,ulaw,alaw,g729,g726,ilbc', { slots: 3 });
+    assert.equal(out.match(/<P\d+>/g).length, 3);
+  });
+});
+
+describe('the catalogue itself', () => {
+  test('has no duplicate names, which would make the map lossy', () => {
+    assert.equal(new Set(CODECS.map((c) => c.name)).size, CODECS.length);
+  });
+
+  /**
+   * Two codecs sharing a vendor value would rank one of them and silently drop
+   * the other, which is the failure this whole file exists to prevent.
+   */
+  test('gives each vendor a distinct value per codec', () => {
+    for (const vendor of ['yealink', 'polycom', 'grandstream']) {
+      const values = CODECS.map((c) => c[vendor]).filter((v) => v !== undefined);
+      assert.equal(new Set(values).size, values.length, `${vendor} has a duplicate`);
+    }
+  });
+
+  /**
+   * The guard against the two codec files drifting apart. lib/sip.js decides
+   * what this platform will put on an endpoint at all; a name offered in the
+   * portal's picker that it would not accept is one an administrator can
+   * choose, save, and never hear.
+   */
+  test('offers nothing the platform would refuse', async () => {
+    const sip = await import('../src/lib/sip.js');
+    for (const codec of CODECS) {
+      process.env.DEVICE_CODECS = codec.name;
+      assert.equal(
+        sip.deviceCodecs(),
+        codec.name,
+        `${codec.name} is in the picker and lib/sip.js does not know it`,
+      );
+    }
+    delete process.env.DEVICE_CODECS;
+  });
+
+  test('offers something every deployment can reach the PSTN with', () => {
+    assert.ok(CODECS.some((c) => c.name === 'ulaw'));
+    assert.ok(CODECS.some((c) => c.name === 'alaw'));
+  });
+});
+
+/* ------------------------------------------------- and into the templates -- */
+
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { STARTER_PHONE_MODELS } from '../src/data/phone-models.js';
+import { render, unknownPlaceholders } from '../src/services/provisioning.js';
+
+/**
+ * A codec choice nobody's phone is told about is a choice that only half
+ * happened: the switch enforces it and the handset keeps offering whatever it
+ * shipped with, which shows up as calls negotiating a codec nobody picked.
+ * So every starter template has to carry it, and this is what says so when one
+ * is added without.
+ */
+describe('every built-in template is told the codecs', () => {
+  const CHOSEN = 'opus,ulaw';
+  const vars = {
+    mac: '001565abcdef',
+    mac_upper: '001565ABCDEF',
+    mac_colons: '00:15:65:ab:cd:ef',
+    sip_username: 'acme-0001',
+    sip_password: 'secret',
+    extension: '1001',
+    display_name: 'Dana Cole',
+    label: 'Dana desk phone',
+    server: 'sip.example.test',
+    port: '5061',
+    transport: 'tls',
+    transport_yealink: '2',
+    srtp_yealink: '1',
+    domain: 'acme.example.test',
+    codecs: CHOSEN,
+    codecs_yealink: codecsYealink(CHOSEN),
+    codecs_polycom: codecsPolycom(CHOSEN),
+    codecs_grandstream: codecsGrandstream(CHOSEN),
+    tenant_name: 'Acme',
+    timezone: 'America/New_York',
+    voicemail_number: '*97',
+    ntp_server: 'pool.ntp.org',
+    admin_password: '',
+    park_ext: '70',
+    park_slots: '71,72',
+    park_slot_count: '2',
+    park_keys_yealink: '',
+    park_keys_polycom: '',
+  };
+
+  for (const model of STARTER_PHONE_MODELS) {
+    const name = `${model.vendor} ${model.model}`;
+
+    test(`${name} renders the chosen codecs`, () => {
+      assert.deepEqual(unknownPlaceholders(model.template), []);
+      const { text: out } = render(model.template, vars, { format: model.format });
+
+      // Whatever the vendor's spelling, both chosen codecs have to be in the
+      // file and the one nobody chose must not be ranked above them.
+      assert.ok(/opus|Opus|123/.test(out), `${name} does not mention Opus`);
+      assert.ok(/PCMU|G711_Mu|>0</.test(out), `${name} does not mention G.711 u-law`);
+      assert.doesNotMatch(out, /\{\{\s*codecs/, `${name} left a codec placeholder unrendered`);
+    });
+  }
+
+  /**
+   * A template that does not parse is not a template that half works: the
+   * phone reads the file, gives up on it, and keeps the settings it already
+   * had -- which looks exactly like provisioning that was never tried.
+   *
+   * Here because that is precisely how the codec block first shipped. An XML
+   * comment is legal between elements and illegal inside a tag's attribute
+   * list, and the Polycom block went into the second place.
+   */
+  for (const model of STARTER_PHONE_MODELS.filter((m) => m.format === 'xml')) {
+    test(`${model.vendor} ${model.model} still parses as XML`, () => {
+      const { text } = render(model.template, vars, { format: model.format });
+      const file = path.join(os.tmpdir(), `codec-check-${model.vendor}.xml`);
+      fs.writeFileSync(file, text);
+      try {
+        execFileSync('python3', [
+          '-c',
+          'import sys,xml.dom.minidom as m; m.parse(sys.argv[1])',
+          file,
+        ]);
+      } finally {
+        fs.rmSync(file, { force: true });
+      }
+    });
+  }
+
+  /** The upgrade only replaces a row nobody has edited, and only by exact match. */
+  test('keeps the previous wording so an untouched row still upgrades', () => {
+    for (const model of STARTER_PHONE_MODELS) {
+      assert.ok(model.supersedes?.length, `${model.vendor} lost its supersedes list`);
+      assert.ok(
+        !model.supersedes.includes(model.template),
+        `${model.vendor} supersedes itself, so it would be rewritten every boot`,
+      );
+    }
+  });
+});

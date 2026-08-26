@@ -261,6 +261,94 @@ export function Devices() {
   );
 }
 
+type Codec = { name: string; label: string; hint: string; wideband: boolean };
+
+/**
+ * Which codecs this device may use, in the order it should prefer them.
+ *
+ * Ordered rather than a set of checkboxes, because the order is the decision.
+ * A switch answers an INVITE with the first codec both ends offer, so
+ * `opus,ulaw` and `ulaw,opus` are two different phones: the second never
+ * reaches Opus even on a call where both sides could do it. A picker that
+ * collected the *set* and left the order to chance would look like it worked
+ * and quietly hand every call to G.711.
+ *
+ * The catalogue comes from the server for the same reason the order does: the
+ * names have to be ones lib/codecs.js knows, or they are dropped from the
+ * endpoint's allow= line on save and the picker goes on showing them.
+ */
+function CodecPicker({ value, onChange }: { value: string; onChange: (next: string) => void }) {
+  const { data } = useQuery({
+    queryKey: ['codec-catalogue'],
+    queryFn: () => api<{ data: Codec[]; default: string }>('/devices/codecs'),
+  });
+  const catalogue = data?.data ?? [];
+  const byName = new Map(catalogue.map((c) => [c.name, c]));
+
+  const chosen = value.split(',').map((n) => n.trim()).filter((n) => byName.has(n));
+  const rest = catalogue.filter((c) => !chosen.includes(c.name));
+
+  const commit = (names: string[]) => onChange(names.join(','));
+  const move = (from: number, to: number) => {
+    if (to < 0 || to >= chosen.length) return;
+    const next = [...chosen];
+    [next[from], next[to]] = [next[to], next[from]];
+    commit(next);
+  };
+
+  if (!catalogue.length) return <p className="text-xs text-slate-500">Loading codecs…</p>;
+
+  return (
+    <div className="space-y-2">
+      <ol className="space-y-1">
+        {chosen.map((name, i) => (
+          <li
+            key={name}
+            className="flex items-center gap-2 rounded-md border border-slate-200 bg-white px-2 py-1.5 dark:border-neutral-700 dark:bg-neutral-900"
+          >
+            <span className="tnum w-5 text-xs text-slate-400">{i + 1}</span>
+            <span className="flex-1 text-sm text-slate-800 dark:text-neutral-200">
+              {byName.get(name)!.label}
+            </span>
+            <Button type="button" size="sm" onClick={() => move(i, i - 1)} disabled={i === 0} aria-label={`Move ${byName.get(name)!.label} up`}>
+              ↑
+            </Button>
+            <Button type="button" size="sm" onClick={() => move(i, i + 1)} disabled={i === chosen.length - 1} aria-label={`Move ${byName.get(name)!.label} down`}>
+              ↓
+            </Button>
+            {/* The last one cannot be removed: a device with no codecs answers
+                every call with 488 and reads as a network fault, so the server
+                refuses it too. Better to disable the control than to explain
+                the refusal afterwards. */}
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => commit(chosen.filter((n) => n !== name))}
+              disabled={chosen.length === 1}
+              aria-label={`Remove ${byName.get(name)!.label}`}
+            >
+              ✕
+            </Button>
+          </li>
+        ))}
+      </ol>
+
+      {rest.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {rest.map((c) => (
+            <Button key={c.name} type="button" size="sm" onClick={() => commit([...chosen, c.name])} title={c.hint}>
+              + {c.label}
+            </Button>
+          ))}
+        </div>
+      )}
+
+      <p className="text-xs text-slate-500 dark:text-neutral-400">{byName.get(chosen[0])?.hint}</p>
+    </div>
+  );
+}
+
 function DeviceModal({ device, params, onClose }: { device: Device | null; params: any; onClose: () => void }) {
   const { user, canEdit } = useAuth();
   const [form, setForm] = useState<any>(
@@ -273,6 +361,10 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
       phone_model_id: '',
       mac_address: '',
       transport: 'transport-udp',
+      // Opus first, matching the server's DEFAULT_DEVICE_CODECS. A picker that
+      // opened on a different order from the one the server would write is a
+      // picker that changes the device by being looked at.
+      codecs: 'opus,ulaw,alaw',
       max_contacts: 1,
       status: 'active',
     },
@@ -441,6 +533,16 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
                   <option value="transport-wss">WSS (browser)</option>
                 </Select>
               </Field>
+              <Field
+                label="Codecs"
+                className="sm:col-span-2"
+                hint="In preference order — the switch answers with the first one both ends offer. This is written into the endpoint and into this phone's provisioning file, so the two cannot disagree."
+              >
+                <CodecPicker
+                  value={form.codecs ?? 'opus,ulaw,alaw'}
+                  onChange={(codecs) => set({ codecs })}
+                />
+              </Field>
             </>
           )}
         </div>
@@ -515,6 +617,10 @@ function CredentialsModal({ device, onClose }: { device: Device; onClose: () => 
               ['Extension', data.extension || '—'],
               ['Transport', data.transport.toUpperCase()],
               ['Port', String(data.port)],
+              // What the switch will actually answer with, in order. Worth
+              // printing beside the rest: a call that negotiated something
+              // nobody expected is otherwise diagnosed from the handset.
+              ...(data.codecs ? [['Codecs', data.codecs] as [string, string]] : []),
             ].map(([k, v]) => (
               <div key={k} className="flex justify-between gap-3">
                 <dt className="text-slate-500 dark:text-neutral-400">{k}</dt>

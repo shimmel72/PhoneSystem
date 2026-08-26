@@ -196,6 +196,38 @@ use are:
 | `{{park_slots}}` | The orbit's slot numbers — `71,72,73…` |
 | `{{park_keys_yealink}}` | A BLF line key per park slot, in Yealink's syntax |
 | `{{park_keys_polycom}}` | An attendant entry per park slot, in Polycom's |
+| `{{codecs}}` | The device's codecs, comma separated, in preference order — the same list its `allow=` line carries |
+| `{{codecs_yealink}}` | Those codecs as a Yealink codec table, with the rest of the table turned off |
+| `{{codecs_polycom}}` | Those codecs as `voice.codecPref.*` attributes — chosen ones ranked, the rest zeroed |
+| `{{codecs_grandstream}}` | Those codecs as preferred-vocoder P-values, `P57` onward |
+
+### Codecs
+
+Picked per device, on the device's own dialog in the portal, and **in order**:
+a switch answers an INVITE with the first codec both ends offer, so
+`opus,ulaw` and `ulaw,opus` are two different phones. What the platform
+defaults to, and how to install the Opus converter, is in
+[asterisk-integration.md](asterisk-integration.md) — this is only about the
+half that reaches the handset.
+
+One choice reaches two places. It becomes the `allow=` line on that device's
+PJSIP endpoint, which is what actually decides the call, and it becomes the
+vendor block in that device's provisioning file, which is what makes the
+handset *offer* them in the same order. Both are generated from one list
+(`server/src/lib/codecs.js`) so they cannot drift apart. The switch is the
+authority either way: a phone offering something nobody picked simply never
+gets it answered.
+
+The four built-in templates carry the right block already. A template you
+**copied and edited** does not — an upgrade only replaces a starter row nobody
+has touched, because overwriting your edits would undo decisions. Add
+`{{codecs_yealink}}`, `{{codecs_polycom}}` or `{{codecs_grandstream}}` to your
+copy; the editor's variable list offers them.
+
+A codec a vendor has no stable parameter for is **left out of that vendor's
+file** rather than guessed at — G.726 on Polycom, today. The generated file
+says which, in a comment. A gap is recoverable; a wrong P-value is stored
+against whatever setting that number happens to be on the firmware.
 
 The two `park_keys_` variables are the exception to escaping: their value *is*
 several lines of configuration, so they are substituted exactly as generated.

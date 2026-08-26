@@ -1,5 +1,6 @@
 import { db } from '../db/index.js';
 import { decrypt } from '../lib/secrets.js';
+import { codecsGrandstream, codecsPolycom, codecsYealink } from '../lib/codecs.js';
 import { registrarHost, sipPort, sdesTransport, srtpRequired } from '../lib/sip.js';
 import { orbitForPhones, orbitSlots, parkKeysYealink, parkKeysPolycom } from '../lib/parking.js';
 import { fullKeyPlan, keysYealink, keysPolycom } from '../lib/phone-keys.js';
@@ -70,7 +71,21 @@ export const VARIABLES = [
       '0 off, 1 optional, 2 compulsory',
   ],
   ['domain', 'The account’s SIP domain'],
-  ['codecs', 'Allowed codecs, comma separated'],
+  ['codecs', 'Allowed codecs, comma separated — exactly what the switch will answer with'],
+  [
+    'codecs_yealink',
+    "This device's codecs as a Yealink codec table, in the chosen order, with the rest of the " +
+      'table turned off',
+  ],
+  [
+    'codecs_polycom',
+    "This device's codecs as Polycom voice.codecPref attributes — the chosen ones ranked, the " +
+      'rest zeroed',
+  ],
+  [
+    'codecs_grandstream',
+    "This device's codecs as Grandstream preferred-vocoder P-values, P57 onward",
+  ],
   ['tenant_name', 'The customer account this phone belongs to'],
   ['timezone', 'The account’s timezone — America/New_York'],
   ['voicemail_number', 'What this phone dials to reach voicemail'],
@@ -124,7 +139,19 @@ const NAMES = new Set(VARIABLES.map(([name]) => name));
  * rule is unchanged; the place it is enforced is one layer down, where the
  * generator knows which parts are structure and which are text.
  */
-const RAW_VALUES = new Set(['park_keys_yealink', 'park_keys_polycom', 'keys_yealink', 'keys_polycom']);
+const RAW_VALUES = new Set([
+  'park_keys_yealink',
+  'park_keys_polycom',
+  'keys_yealink',
+  'keys_polycom',
+  // Same exemption and the same reason it is safe: every character of these
+  // comes from lib/codecs.js -- a fixed catalogue of names, numbers and vendor
+  // parameters -- and none of it from anything an account can type. What an
+  // account chooses is *which* of them, never what they say.
+  'codecs_yealink',
+  'codecs_polycom',
+  'codecs_grandstream',
+]);
 
 /** `{{name}}`, with optional spaces inside the braces. */
 const PLACEHOLDER = /\{\{\s*([a-z0-9_]+)\s*\}\}/gi;
@@ -266,6 +293,9 @@ export function deviceVariables(deviceId) {
       srtp_yealink: sdesTransport(device.transport) ? (srtpRequired() ? '2' : '1') : '0',
       domain: device.sip_domain,
       codecs: device.codecs,
+      codecs_yealink: codecsYealink(device.codecs),
+      codecs_polycom: codecsPolycom(device.codecs),
+      codecs_grandstream: codecsGrandstream(device.codecs),
       tenant_name: device.tenant_name,
       timezone: device.tenant_timezone || 'America/New_York',
       voicemail_number: process.env.VOICEMAIL_FEATURE_CODE || '*97',

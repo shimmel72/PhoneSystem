@@ -3,6 +3,7 @@ import { decrypt, encrypt } from '../lib/secrets.js';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { randomText } from '../lib/slug.js';
+import { CODECS, validateCodecs } from '../lib/codecs.js';
 import { defaultTransport, sipPort, registrarHost, deviceCodecs } from '../lib/sip.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
@@ -27,6 +28,27 @@ export const router = Router();
  * makes revoking a lost laptop a one-device job instead of re-provisioning
  * every handset on the same number.
  */
+
+/**
+ * What may be picked, and why somebody would pick it.
+ *
+ * Served rather than written into the web app, so the list the portal offers
+ * and the list the switch and the provisioning templates understand cannot
+ * drift apart -- a codec offered in a dropdown and unknown to lib/codecs.js
+ * would be dropped from allow= on save, silently, and the picker would go on
+ * showing it as chosen.
+ *
+ * Above /:id, or Express reads "codecs" as a device id.
+ */
+router.get(
+  '/codecs',
+  wrap(async (_req, res) => {
+    res.json({
+      data: CODECS.map(({ name, label, hint, wideband }) => ({ name, label, hint, wideband })),
+      default: deviceCodecs(),
+    });
+  }),
+);
 
 router.get(
   '/',
@@ -155,7 +177,27 @@ const deviceSchema = z.object({
   phone_model_id: optionalId(),
   mac_address: z.string().optional(),
   transport: z.enum(['transport-udp', 'transport-tcp', 'transport-tls', 'transport-wss']).optional(),
-  codecs: z.string().optional(),
+  /**
+   * Which codecs, in preference order.
+   *
+   * Checked rather than stored as typed. The value becomes an `allow=` line on
+   * a PJSIP endpoint, and Asterisk drops a name it does not recognise with a
+   * line in a log nobody reads -- a device whose list was all typos ends up
+   * with no codecs at all, answering every INVITE with 488 while every screen
+   * in the portal reports it configured. See lib/codecs.js.
+   */
+  codecs: z
+    .string()
+    .optional()
+    .transform((value, ctx) => {
+      if (value === undefined) return undefined;
+      const checked = validateCodecs(value);
+      if (!checked.ok) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: checked.message });
+        return z.NEVER;
+      }
+      return checked.codecs;
+    }),
   max_contacts: z.coerce.number().min(1).max(10).optional(),
   status: z.enum(['active', 'disabled']).optional(),
 });
