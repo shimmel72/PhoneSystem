@@ -196,6 +196,8 @@ use are:
 | `{{park_slots}}` | The orbit's slot numbers — `71,72,73…` |
 | `{{park_keys_yealink}}` | A BLF line key per park slot, in Yealink's syntax |
 | `{{park_keys_polycom}}` | An attendant entry per park slot, in Polycom's |
+| `{{keys_yealink}}` | **The whole key wall** — what somebody set for this phone plus the park orbit filling what is left. Supersedes `{{park_keys_yealink}}`, which stays for a template that only ever wanted the orbit |
+| `{{keys_polycom}}` | The same in Polycom's attendant syntax |
 | `{{codecs}}` | The device's codecs, comma separated, in preference order — the same list its `allow=` line carries |
 | `{{codecs_yealink}}` | Those codecs as a Yealink codec table, with the rest of the table turned off |
 | `{{codecs_polycom}}` | Those codecs as `voice.codecPref.*` attributes — chosen ones ranked, the rest zeroed |
@@ -450,6 +452,79 @@ waiting and how long they have left. A list of parked calls could not answer
 "does this account even have an orbit", and an empty list could not be told
 from a switch that did not answer — so the slots come from the database and
 only the occupancy comes from the switch.
+
+---
+
+## Line keys
+
+*Devices → a phone → **Keys*** lists twenty buttons, "Button 1" to "Button
+20", whether or not anything is on them. Twenty rather than only the assigned
+ones because a list of three keys cannot tell anybody which button on the desk
+is which. `PHONE_BUTTON_COUNT` changes the number.
+
+**Button 1 is the phone's own line and the editor will not let you have it.**
+Not a house rule — a key written over it takes the line away, and the phone
+then cannot place a call at all.
+
+Each button can be:
+
+- **Speed dial** — a colleague, their mailbox, an IVR, a hunt group, an
+  advanced hunt group, a page group, one of the account's numbers, or digits
+  you type (a mobile, the head office, a supplier).
+- **Busy lamp field** — a colleague's line, lit when they are on a call and
+  flashing when their phone rings. Pressing it while it flashes **answers that
+  call at your desk**.
+- **Remote line** — the same lamp, but pressing it always calls them. The
+  difference is one field and it is the whole behaviour on the desk, so they
+  are two kinds rather than a checkbox.
+- **Monitor a mailbox** — somebody else's, lit when they have a new message.
+  **Yealink only**, and the editor says so beside the option: a Polycom does
+  not subscribe for message-waiting on a mailbox it does not own, so the key
+  is left off that phone rather than shipped watching the wrong thing.
+- **Hunt group / advanced hunt group sign in and out** — one key, lit when
+  you are signed in. "Hunt group" is a ring group here and "advanced hunt
+  group" is a queue.
+- **Call pickup** — a specific extension's call, any call in a pickup group,
+  any group you are in, or any call on the account.
+- **Park**, into the account's orbit, and **monitor a park slot** — lit when
+  a call is sitting in it.
+- **Access code** — any dial sequence you type, for something this list does
+  not cover.
+- **Call record**, which sends the account's on-demand recording code.
+- **Page a group**, with the code it dials shown on the key.
+- **Night mode**, lit when the account is on its after-hours routing.
+
+A key stores **what it points at**, not a number. Renumber a hunt group and
+every key that pointed at it follows; the alternative is a button that goes on
+dialling 600 and reaches whatever took that number next.
+
+### Keys that would not work are not written
+
+Three things have to line up for a key to light — the switch publishes the
+state, the phone is told to watch it in that vendor's syntax, and the thing
+still exists — and **every one of them fails silently**. A key that cannot
+work is left out of the file and flagged in the editor instead:
+
+- pointing at something that has since been deleted;
+- a lamp on a line with no handset (the switch publishes no hint for one,
+  deliberately: a hint naming nothing reports that person idle for ever);
+- a mailbox watch on a phone whose vendor cannot do it.
+
+Shipping those anyway would produce a dark button, which from the desk is
+indistinguishable from a broken phone and sends whoever investigates to the
+wrong place entirely.
+
+**Grandstream keys are not generated.** Same reason as the park keys below:
+a virtual multi-purpose key is set by numbered `P` value, the numbers differ
+between the GRP and GXP families, and a guessed one is not rejected — the
+phone stores it against whatever setting that number happens to be.
+
+A **night mode** key is the one kind that can be perfectly wired and still
+change nothing: with no after-hours destination chosen, pressing it sets the
+account closed and lights the lamp while every call carries on to wherever it
+normally goes. So the key names its destination — "While closed, callers go to
+Reception (2000)" — and where there is none, offers to set one up from that
+screen rather than sending anybody off to find the form in Settings.
 
 ---
 

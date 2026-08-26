@@ -72,10 +72,16 @@ describe('the keys on a phone', () => {
          }
          const { createDefaultOrbit } = await import('./src/lib/parking.js');
          createDefaultOrbit(1);
-         db.prepare(\`INSERT INTO phone_keys (tenant_id,device_id,position,kind,value,label)
-                     VALUES (1,1,2,'blf','1002',''),
-                            (1,1,3,'speed_dial','+12125550100','Head office'),
-                            (1,1,9,'blf','1099','Long gone')\`).run();`);
+         // A key now points at a *thing* rather than a number, so a rename or
+         // a renumber follows through to the handset instead of leaving the
+         // key dialling a number nobody answers. The dead one still carries a
+         // number, which is what a key saved before targets existed looks
+         // like -- and it has to stay catchable.
+         db.prepare(\`INSERT INTO phone_keys (tenant_id,device_id,position,kind,value,label,
+                                              target_type,target_id)
+                     VALUES (1,1,2,'blf','','', 'user',12),
+                            (1,1,3,'speed_dial','+12125550100','Head office','',NULL),
+                            (1,1,9,'blf','1099','Long gone','',NULL)\`).run();`);
   });
 
   after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -129,7 +135,7 @@ describe('the keys on a phone', () => {
     );
     const dead = keys.find((k) => k.value === '1099');
     assert.ok(dead.missing, 'a key on a deleted extension was reported as fine');
-    assert.match(dead.missing, /not a line/);
+    assert.match(dead.missing, /not on this account/);
 
     // And it does not reach the phone, because a key that subscribes to
     // nothing sits dark and looks like a switch that publishes nothing.
@@ -151,7 +157,7 @@ describe('the keys on a phone', () => {
     const at = (n) => plan.find((k) => k.position === n);
     assert.equal(at(2).kind, 'blf', 'the chosen key was pushed off its position');
     assert.equal(at(3).kind, 'speed_dial');
-    assert.equal(at(4).kind, 'park', 'the orbit should start at the first free key');
+    assert.equal(at(4).kind, 'park_slot', 'the orbit should start at the first free key');
     // Nothing lands on key 1: that is the phone's own line.
     assert.ok(!plan.some((k) => k.position < 2));
     // And nothing is placed twice.

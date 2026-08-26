@@ -11,7 +11,10 @@ import { requireCustomerAdmin } from './extensions.js';
 import { sipSecret } from '../lib/slug.js';
 import { normalizeMac } from '../lib/mac.js';
 import { impliedExtensionFor } from '../lib/device-lines.js';
-import { KEY_KINDS, fullKeyPlan, isKeyKind, keysFor } from '../lib/phone-keys.js';
+import {
+  BUTTON_COUNT, RESERVED_POSITIONS, buttonsFor, fullKeyPlan, isKeyKind, keysFor, kindSpec,
+  keyKindCatalogue, targetsFor, TARGETS, nightProfile,
+} from '../lib/phone-keys.js';
 import { assertEndpointUser } from '../lib/endpoint-users.js';
 import { assertTenantServed } from '../lib/service.js';
 
@@ -381,13 +384,32 @@ router.get(
   '/:id/keys',
   wrap(async (req, res) => {
     const device = loadDevice(req);
+    // Every button, not only the ones with something on them: a list of three
+    // assigned keys tells nobody which button on the desk is which.
     res.json({
       data: keysFor(device.id),
+      buttons: buttonsFor(device.id),
+      button_count: BUTTON_COUNT,
+      reserved: RESERVED_POSITIONS,
       // What the phone will actually be given, park orbit and all, so the
-      // screen can show the positions the orbit ends up in rather than
-      // leaving somebody to work out why key 4 is a slot.
+      // screen can show where the orbit ends up rather than leaving somebody
+      // to work out why key 6 is a slot.
       plan: fullKeyPlan(device.id),
-      kinds: KEY_KINDS.map(([kind, label, detail]) => ({ kind, label, detail })),
+      // Served rather than written into the web app, so the list the portal
+      // offers and the list the switch understands cannot drift apart -- a
+      // kind in a dropdown and unknown to key-kinds.js would save cleanly and
+      // render as nothing.
+      kinds: keyKindCatalogue(),
+      // And what each kind may point at, on this account, right now.
+      targets: Object.fromEntries(
+        Object.keys(TARGETS).map((type) => [type, targetsFor(device.tenant_id, type)]),
+      ),
+      // What this account's night mode does today, so a night key can say so
+      // -- and so the editor can offer to set one up where it does not. A
+      // night key with no after-hours destination is wired correctly and
+      // changes nothing: somebody locks up, presses it, sees the lamp light
+      // and leaves, and the calls carry on ringing an empty office.
+      night: { tenant_id: device.tenant_id, ...nightProfile(device.tenant_id) },
     });
   }),
 );
@@ -397,7 +419,15 @@ const keySchema = z.object({
     z.object({
       position: z.coerce.number().int().min(1).max(60),
       kind: z.string().refine(isKeyKind, 'Not a kind of key this platform sets'),
-      value: z.string().regex(/^[0-9*#+]{1,20}$/, 'A key points at a number'),
+      // A pointer, for the kinds that take one. The number the phone dials is
+      // derived from it at render time rather than stored, so renaming or
+      // renumbering the thing it points at follows through to the handset
+      // instead of leaving a key dialling a number nobody answers.
+      target_type: z.string().max(30).optional(),
+      target_id: z.coerce.number().int().positive().nullable().optional(),
+      // Only for the kinds that take typed digits -- an access code, or a
+      // speed dial to something off the account.
+      value: z.string().regex(/^[0-9*#+]{0,32}$/, 'A key dials digits, * and #').optional(),
       label: z.string().max(40).optional(),
     }),
   ),
@@ -425,16 +455,53 @@ router.put(
         throw new HttpError(422, `Two keys are on position ${key.position}`);
       }
       positions.add(key.position);
+
+      // Button 1 is the phone's registered line. Writing over it does not
+      // produce a worse key -- it produces a phone that cannot place a call,
+      // and nothing on the handset says why.
+      if (key.position <= RESERVED_POSITIONS) {
+        throw new HttpError(
+          422,
+          `Button ${key.position} is the phone's own line. A key written over it takes the line away.`,
+        );
+      }
+
+      const spec = kindSpec(key.kind);
+      if (spec.targets.length && !spec.free && !key.target_id) {
+        throw new HttpError(422, `A "${spec.label}" key has to point at something.`);
+      }
+      if (key.target_type && !spec.targets.includes(key.target_type)) {
+        throw new HttpError(422, `A "${spec.label}" key cannot point at that.`);
+      }
+      // Checked against this account, not merely for existence: a key pointing
+      // at another customer's ring group would save cleanly and dial a number
+      // that is not theirs.
+      if (key.target_id) {
+        const found = targetsFor(device.tenant_id, key.target_type).some(
+          (row) => Number(row.id) === Number(key.target_id),
+        );
+        if (!found) throw new HttpError(422, 'That is not on this account.');
+      }
     }
 
     db.transaction(() => {
       db.prepare('DELETE FROM phone_keys WHERE device_id = ?').run(device.id);
       const insert = db.prepare(
-        `INSERT INTO phone_keys (tenant_id, device_id, position, kind, value, label)
-         VALUES (?,?,?,?,?,?)`,
+        `INSERT INTO phone_keys (tenant_id, device_id, position, kind, value, label,
+                                 target_type, target_id)
+         VALUES (?,?,?,?,?,?,?,?)`,
       );
       for (const key of keys) {
-        insert.run(device.tenant_id, device.id, key.position, key.kind, key.value, key.label ?? '');
+        insert.run(
+          device.tenant_id,
+          device.id,
+          key.position,
+          key.kind,
+          key.value ?? '',
+          key.label ?? '',
+          key.target_type ?? '',
+          key.target_id ?? null,
+        );
       }
     })();
 

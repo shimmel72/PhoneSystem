@@ -2,6 +2,7 @@ import path from 'node:path';
 import { decrypt } from '../lib/secrets.js';
 import { db } from '../db/index.js';
 import { blockPatterns, describeBlock } from '../lib/call-blocks.js';
+import { FEATURE_CODES } from '../lib/feature-codes.js';
 import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spam.js';
 import { recordQuality } from './call-quality.js';
 import { AmiClient } from './ami.js';
@@ -2520,7 +2521,157 @@ function renderPickup(tenant) {
     );
   }
   L.push('');
+
+  // One named group, rather than "any of mine".
+  //
+  // A receptionist covering the sales floor and the warehouse wants two keys,
+  // not one that answers whichever rang first -- and `*8` alone cannot say
+  // which, which is why a pickup group had a name and no number until a line
+  // key needed to dial one.
+  //
+  // Built as a channel list rather than with Pickup()'s group form on purpose.
+  // The group form intersects the caller's pickup groups with the ringing
+  // phone's call groups, so it answers "any group I am in" and cannot be
+  // narrowed to one of them. The members are known here, so the list is exact.
+  const chanFor = new Map(exts.map((e) => [String(e.number), e.chans]));
+  for (const g of groups) {
+    const code = String(g.number ?? '').trim();
+    if (!code) continue;
+    let members = [];
+    try {
+      members = JSON.parse(g.members || '[]');
+    } catch {
+      members = [];
+    }
+    const chans = members.map((n) => chanFor.get(String(n))).filter(Boolean).join('&');
+    L.push(
+      `exten => ${FEATURE_CODES.pickup_group}${sanitize(code)},1,NoOp(pickup: ${sanitize(g.name)})`,
+      chans
+        ? ` same => n,PickupChan(${chans},p)`
+        : ` same => n,NoOp(${sanitize(g.name)} has no member with a handset)`,
+      ' same => n,Hangup()',
+      '',
+    );
+  }
+
+  // Anything ringing anywhere on the account.
+  //
+  // Its own code rather than a wider `*8`, because a pickup group is a
+  // statement about who covers whom and quietly widening it to the building
+  // would answer calls people had deliberately arranged not to be able to
+  // answer. Whoever presses this has asked for exactly that.
+  //
+  // Scoped by the endpoint naming convention -- every device on this account
+  // is `<slug>-something` -- which is the tenancy boundary here. A pickup that
+  // reached another customer's call would be the worst bug on the platform.
+  const everyone = exts.map((e) => e.chans).filter(Boolean).join('&');
+  L.push(
+    `exten => ${FEATURE_CODES.pickup_company},1,NoOp(company-wide pickup on ${sanitize(tenant.slug)})`,
+    everyone
+      ? ` same => n,PickupChan(${everyone},p)`
+      : ' same => n,NoOp(no handsets on this account)',
+    ' same => n,Hangup()',
+    '',
+  );
+
   return L;
+}
+
+/**
+ * Signing in and out of a queue.
+ *
+ * The same shape as a ring group's, and a different mechanism underneath: a
+ * queue has real agents, so this pauses and unpauses one rather than editing a
+ * list. Asterisk keeps that state itself, which is the right place for it --
+ * a config sync must not put somebody back on the phones because a file was
+ * rewritten.
+ *
+ * Two forms of the code again. `*48<queue>` is what somebody types; the
+ * per-person `*48<queue>*<extension>` form is what a key uses, because a lamp
+ * needs a hint and a hint cannot say "whoever is calling".
+ */
+function renderQueueSignIn(tenant, queues) {
+  const L = [];
+  const agentsOf = db.prepare(
+    `SELECT e.number FROM queue_members m
+       JOIN extensions e ON e.id = m.extension_id
+      WHERE m.queue_id = ? AND e.status = 'active'
+      ORDER BY m.position, e.number`,
+  );
+
+  for (const q of queues) {
+    const members = agentsOf.all(q.id).map((r) => String(r.number));
+    if (!members.length) continue;
+
+    L.push(
+      `exten => ${FEATURE_CODES.queue_toggle}${q.number},1,NoOp(sign in/out of ${sanitize(q.name)})`,
+      ` same => n,Goto(${FEATURE_CODES.queue_toggle}${q.number}*\${CALLERID(num)},1)`,
+      '',
+    );
+
+    for (const m of members) {
+      const code = `${FEATURE_CODES.queue_toggle}${q.number}*${m}`;
+      const state = `Custom:queue-${tenant.id}-${q.number}-${m}`;
+      const iface = `PJSIP/${endpointId(tenant.slug, m)}`;
+      L.push(
+        `exten => ${code},1,NoOp(${m} signing in or out of ${sanitize(q.name)})`,
+        ' same => n,Answer()',
+        // QUEUE_MEMBER(...,paused) is the switch's own answer, so this reads
+        // the state rather than keeping a second copy that can disagree.
+        ` same => n,GotoIf($["\${QUEUE_MEMBER(${q.number},paused,${iface})}" = "1"]?in)`,
+        ` same => n,PauseQueueMember(${q.number},${iface})`,
+        ` same => n,Set(DEVICE_STATE(${state})=NOT_INUSE)`,
+        ' same => n,Playback(agent-loggedoff)',
+        ' same => n,Hangup()',
+        ` same => n(in),UnpauseQueueMember(${q.number},${iface})`,
+        ` same => n,Set(DEVICE_STATE(${state})=INUSE)`,
+        ' same => n,Playback(agent-loggedon)',
+        ' same => n,Hangup()',
+        `exten => ${code},hint,${state}`,
+        '',
+      );
+    }
+  }
+  return L;
+}
+
+/**
+ * The night switch, on a key.
+ *
+ * The portal has been able to do this over AMI for a while -- somebody closing
+ * early presses a button on a screen. The screen is not where they are: they
+ * are at the front desk with their coat on, and the button they want is on the
+ * phone.
+ *
+ * Writes exactly the same database key the AMI path writes and the business
+ * hours block reads, so the two cannot disagree about what "closed" means.
+ * Three states, not two: `auto` deletes the key and hands the decision back to
+ * the schedule, which is what somebody wants on a Monday morning after
+ * closing early on Friday.
+ */
+function renderNightSwitch(tenant) {
+  const key = `nightmode/tenant-${tenant.id}`;
+  const state = `Custom:night-${tenant.id}`;
+  return [
+    `exten => ${FEATURE_CODES.night_mode},1,NoOp(night switch for ${sanitize(tenant.name)})`,
+    ' same => n,Answer()',
+    ` same => n,GotoIf($["\${DB(${key})}" = "closed"]?open)`,
+    ` same => n,Set(DB(${key})=closed)`,
+    ` same => n,Set(DEVICE_STATE(${state})=INUSE)`,
+    // "The office is closed" -- the closest stock prompt, and it says what
+    // happened rather than reading back a setting.
+    ' same => n,Playback(vm-goodbye)',
+    ' same => n,Hangup()',
+    ' same => n(open),NoOp(back to the schedule)',
+    // Deleted rather than set to "open", so tomorrow follows the business
+    // hours again instead of being held open all weekend by last night.
+    ` same => n,Set(DB_DELETE(${key})=)`,
+    ` same => n,Set(DEVICE_STATE(${state})=NOT_INUSE)`,
+    ' same => n,Playback(vm-goodbye)',
+    ' same => n,Hangup()',
+    `exten => ${FEATURE_CODES.night_mode},hint,${state}`,
+    '',
+  ];
 }
 
 /**
@@ -4424,6 +4575,20 @@ function renderVoicemailAccess(tenant) {
     ` same => n,VoiceMailMain(@tenant-${tenant.id})`,
     ' same => n,Hangup()',
     '',
+    // *98 with the mailbox already on the end, for a key that watches a
+    // colleague's mailbox: the phone sends *981002 and lands in 1002 without
+    // anybody keying a number they would have to be told.
+    //
+    // The PIN is still asked for, and that is the whole of the access control
+    // here. VoiceMailMain has an `s` option that skips it -- used above it
+    // would turn every one of these keys into a button that reads somebody
+    // else's messages, which on a medical account is a disclosure. So the
+    // mailbox is pre-filled and the PIN is not, deliberately.
+    `exten => _${FEATURE_CODES.voicemail_any}X.,1,NoOp(Voicemail -- mailbox \${EXTEN:${FEATURE_CODES.voicemail_any.length}})`,
+    ' same => n,Answer()',
+    ` same => n,VoiceMailMain(\${EXTEN:${FEATURE_CODES.voicemail_any.length}}@tenant-${tenant.id})`,
+    ' same => n,Hangup()',
+    '',
     ...renderDirectory(tenant),
   ];
 }
@@ -5317,19 +5482,87 @@ export function renderDialplan(tenantId) {
   }
 
   for (const g of groups) {
-    const members = JSON.parse(g.members || '[]')
-      .map((m) => `PJSIP/${endpointId(tenant.slug, m)}`)
-      .join('&');
+    const memberNumbers = JSON.parse(g.members || '[]').map(String);
+
     L.push(
       `exten => ${g.number},1,NoOp(Ring group ${g.name})`,
       // Counted here rather than in the fallback: reaching a group at all is
       // the hop. A group that rings and is answered has not looped.
       countHop(tenant),
-      ` same => n,Dial(${members},${g.ring_time})`,
+    );
+
+    // Who is actually in the group *right now*.
+    //
+    // The membership list is what somebody configured; signing out is what
+    // they did at half past four because they are going home. Both have to be
+    // consulted, and the second one lives in Asterisk's own database so it
+    // survives a reload of this file -- a sign-out that a config sync undid
+    // would be worse than no sign-out at all.
+    //
+    // Built as a string rather than filtered here, because this file is
+    // written minutes or hours before the call arrives.
+    L.push(' same => n,Set(GRPTARGETS=)');
+    for (const m of memberNumbers) {
+      const chan = `PJSIP/${endpointId(tenant.slug, m)}`;
+      L.push(
+        ` same => n,Set(GRPTARGETS=\${IF($["\${DB(hunt/${tenant.id}/${g.number}/${m})}"="out"]?\${GRPTARGETS}:\${GRPTARGETS}&${chan})})`,
+      );
+    }
+    L.push(
+      // The leading & from the first append, which Dial would read as an
+      // empty first target.
+      ' same => n,Set(GRPTARGETS=${GRPTARGETS:1})',
+      // Everybody signed out is not the same as a group with no members: the
+      // callers still has to go somewhere, and it is the same somewhere.
+      ' same => n,GotoIf($["${GRPTARGETS}" = ""]?nobody)',
+      ` same => n,Dial(\${GRPTARGETS},${g.ring_time})`,
+      ` same => n,Goto(fallback-${g.id},s,1)`,
+      ` same => n(nobody),NoOp(everybody in ${sanitize(g.name)} is signed out)`,
       ` same => n,Goto(fallback-${g.id},s,1)`,
       '',
     );
+
+    // Signing in and out, per person.
+    //
+    // Two forms of the same code. `*47<group>` toggles whoever dialled it,
+    // which is what somebody types on a keypad; `*47<group>*<extension>` does
+    // one named person, which is what a *key* uses -- because a lamp needs a
+    // hint, a hint is a static line in this file, and "the caller's own
+    // membership" cannot be a hint. So the key on Dana's phone dials and
+    // watches her own form of the code.
+    L.push(
+      `exten => ${FEATURE_CODES.hunt_toggle}${g.number},1,NoOp(sign in/out of ${sanitize(g.name)})`,
+      ` same => n,Goto(${FEATURE_CODES.hunt_toggle}${g.number}*\${CALLERID(num)},1)`,
+      '',
+    );
+    for (const m of memberNumbers) {
+      const code = `${FEATURE_CODES.hunt_toggle}${g.number}*${m}`;
+      const state = `Custom:hunt-${tenant.id}-${g.number}-${m}`;
+      L.push(
+        `exten => ${code},1,NoOp(${m} signing in or out of ${sanitize(g.name)})`,
+        ' same => n,Answer()',
+        ` same => n,GotoIf($["\${DB(hunt/${tenant.id}/${g.number}/${m})}" = "out"]?in)`,
+        ` same => n,Set(DB(hunt/${tenant.id}/${g.number}/${m})=out)`,
+        // The lamp. Custom device state is the only kind a dialplan can set,
+        // and the hint below is what turns it into something a phone can
+        // subscribe to -- without it the key toggles correctly and never
+        // lights, which reads as the feature not working.
+        ` same => n,Set(DEVICE_STATE(${state})=NOT_INUSE)`,
+        ' same => n,Playback(agent-loggedoff)',
+        ' same => n,Hangup()',
+        ` same => n(in),Set(DB(hunt/${tenant.id}/${g.number}/${m})=in)`,
+        ` same => n,Set(DEVICE_STATE(${state})=INUSE)`,
+        ' same => n,Playback(agent-loggedon)',
+        ' same => n,Hangup()',
+        `exten => ${code},hint,${state}`,
+        '',
+      );
+    }
   }
+
+  // Signing in and out of a queue, and the night switch.
+  L.push(...renderQueueSignIn(tenant, queues));
+  L.push(...renderNightSwitch(tenant));
 
   // Only the three that add extensions to *this* context. The rest open a
   // `[context]` of their own and have moved to the bottom of this function --

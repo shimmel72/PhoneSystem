@@ -3,12 +3,12 @@ import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
-import { del, patch, post, useAction } from '../lib/hooks';
+import { del, patch, post, put, useAction } from '../lib/hooks';
 import { relative } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
-  PageHeader, Select, StatusDot, statusTone,
+  PageHeader, Select, StatusDot, cx, statusTone,
 } from '../components/ui';
 
 type Device = {
@@ -673,60 +673,59 @@ function CredentialsModal({ device, onClose }: { device: Device; onClose: () => 
  * given: the same keys, plus the account's park orbit filling whatever
  * positions are left, which is the part nobody can otherwise predict.
  */
+/**
+ * The twenty buttons beside the screen.
+ *
+ * Every one of them is listed, whether or not anything is on it. A list of the
+ * three keys somebody has assigned tells nobody which button on the desk is
+ * which -- and the question at this screen is always "what is the fourth one
+ * down?", never "what keys exist".
+ *
+ * The kinds and what each may point at both come from the API rather than
+ * being written here, so the list the portal offers and the list the switch
+ * understands cannot drift apart: a kind in a dropdown that key-kinds.js has
+ * never heard of would save cleanly and render as nothing.
+ */
 function KeysModal({ device, onClose }: { device: Device; onClose: () => void }) {
   const { data, isLoading } = useQuery({
     queryKey: ['device-keys', device.id],
     queryFn: () => api<any>(`/devices/${device.id}/keys`, { envelope: true }),
   });
 
-  // Colleagues to watch, so the commonest key is a pick rather than a number
-  // somebody has to know.
-  const { data: lines = [] } = useQuery({
-    queryKey: ['extensions', device.tenant_id],
-    queryFn: () => api<any[]>(`/extensions?tenantId=${device.tenant_id}`),
-  });
+  const [rows, setRows] = useState<Record<number, any> | null>(null);
+  const buttons: any[] = data?.buttons ?? [];
+  const kinds: any[] = data?.kinds ?? [];
+  const targets: Record<string, any[]> = data?.targets ?? {};
 
-  const [rows, setRows] = useState<any[] | null>(null);
-  const current: any[] = rows ?? data?.data ?? [];
-  const plan: any[] = data?.plan ?? [];
+  /** What is on a button right now: an unsaved edit, or what came back. */
+  const at = (position: number) => rows?.[position] ?? buttons.find((b) => b.position === position);
 
-  const set = (i: number, patchObj: any) =>
-    setRows(current.map((r, n) => (n === i ? { ...r, ...patchObj } : r)));
-
-  const add = () =>
-    setRows([
-      ...current,
-      {
-        // The next free key after the ones already placed, never 1: key 1 is
-        // the phone's own line, and a key written over it takes away the
-        // button people press to get a dial tone.
-        position: Math.max(1, ...current.map((r) => r.position)) + 1 || 2,
-        kind: 'blf',
-        value: '',
-        label: '',
-      },
-    ]);
+  const set = (position: number, patchObj: any) =>
+    setRows({ ...(rows ?? {}), [position]: { ...at(position), position, ...patchObj } });
 
   const save = useAction({
     request: () =>
-      api<any>(`/devices/${device.id}/keys`, {
-        method: 'PUT',
-        envelope: true,
-        body: {
-          keys: current
-            .filter((r) => String(r.value).trim())
-            .map((r) => ({
-              position: Number(r.position),
-              kind: r.kind,
-              value: String(r.value).trim(),
-              label: String(r.label ?? '').trim(),
-            })),
-        },
+      put(`/devices/${device.id}/keys`, {
+        keys: buttons
+          .map((b) => at(b.position))
+          // Only what somebody set. An empty button is not a key, and the park
+          // orbit fills what is left over at render time rather than being
+          // written into every phone as twenty rows.
+          .filter((b: any) => b?.kind && (b.source !== 'orbit' || rows?.[b.position]))
+          .map((b: any) => ({
+            position: b.position,
+            kind: b.kind,
+            target_type: b.target_type || '',
+            target_id: b.target_id ?? null,
+            value: b.value ?? '',
+            label: b.label ?? '',
+          })),
       }),
-    invalidate: [['device-keys', device.id]],
-    success: (d: any) => d?.warning ?? 'Keys saved',
+    success: 'Keys saved',
     onDone: onClose,
   });
+
+  const spec = (kind: string) => kinds.find((k) => k.kind === kind);
 
   return (
     <Modal
@@ -746,95 +745,237 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
       {isLoading ? (
         <LoadingBlock />
       ) : (
-        <div className="space-y-4">
+        <div className="space-y-3">
           <ErrorNote error={save.error} />
           <p className="text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
-            A key that watches a colleague lights when they are on a call and flashes when their
-            phone is ringing — press it then to answer the call at their desk. Key 1 is this
-            phone&rsquo;s own line and is left alone. Most handsets have 8 to 16 keys; anything past
-            that is saved and simply has no button.
+            Button 1 is this phone&rsquo;s own line and cannot be used. Buttons left empty are
+            filled by the account&rsquo;s park orbit, in order, from the first free one. Most
+            handsets have 8 to 16 keys; anything past that is saved and simply has no button.
           </p>
 
-          {current.map((row, i) => (
-            <div key={i} className="grid gap-2 sm:grid-cols-[4.5rem_12rem_minmax(0,1.3fr)_minmax(0,1fr)_auto]">
-              <Field label={i === 0 ? 'Key' : ''}>
-                <Input
-                  type="number"
-                  value={row.position}
-                  onChange={(e) => set(i, { position: Number(e.target.value) })}
-                />
-              </Field>
-              <Field label={i === 0 ? 'Does what' : ''}>
-                <Select value={row.kind} onChange={(e) => set(i, { kind: e.target.value, value: '' })}>
-                  {(data?.kinds ?? []).map((k: any) => (
-                    <option key={k.kind} value={k.kind}>
-                      {k.label}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label={i === 0 ? 'Points at' : ''}>
-                {row.kind === 'blf' ? (
-                  <Select value={row.value} onChange={(e) => set(i, { value: e.target.value })}>
-                    <option value="">Choose a line…</option>
-                    {lines.map((l: any) => (
-                      <option key={l.id} value={l.number}>
-                        {l.number} — {l.display_name}
-                      </option>
-                    ))}
-                  </Select>
-                ) : (
-                  <Input
-                    value={row.value}
-                    placeholder={row.kind === 'park' ? '71' : '+1 212 555 0100'}
-                    onChange={(e) => set(i, { value: e.target.value })}
-                  />
+          {buttons.map((b) => {
+            const row = at(b.position);
+            const kind = row?.kind ?? '';
+            const s = spec(kind);
+            const reserved = b.source === 'line';
+            const fromOrbit = b.source === 'orbit' && !rows?.[b.position];
+
+            return (
+              <div
+                key={b.position}
+                className={cx(
+                  'grid items-start gap-2 rounded-lg border p-2 sm:grid-cols-[5.5rem_14rem_minmax(0,1fr)_minmax(0,10rem)]',
+                  reserved || fromOrbit
+                    ? 'border-slate-100 bg-slate-50/60 dark:border-neutral-800 dark:bg-neutral-900/40'
+                    : 'border-slate-200 dark:border-neutral-800',
                 )}
-              </Field>
-              <Field label={i === 0 ? 'Label on the phone' : ''}>
-                <Input
-                  value={row.label ?? ''}
-                  placeholder={row.kind === 'blf' ? 'Their name' : ''}
-                  onChange={(e) => set(i, { label: e.target.value })}
-                />
-              </Field>
-              <div className={i === 0 ? 'pt-6' : ''}>
-                <Button size="sm" variant="ghost" onClick={() => setRows(current.filter((_, n) => n !== i))}>
-                  Remove
-                </Button>
-              </div>
-              {row.missing && (
-                <p className="text-xs text-amber-600 dark:text-amber-500 sm:col-span-5">
-                  {row.missing} — this key would sit dark.
-                </p>
-              )}
-            </div>
-          ))}
+              >
+                <div className="pt-2 text-sm font-medium">Button {b.position}</div>
 
-          <Button size="sm" onClick={add}>
-            Add a key
-          </Button>
-
-          {/* What the phone ends up with, which is not what is above: the park
-              orbit takes whatever positions are left, and nothing else on this
-              screen would say so. */}
-          {plan.length > 0 && (
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs dark:border-neutral-800 dark:bg-neutral-900">
-              <p className="mb-1.5 font-medium text-slate-700 dark:text-neutral-300">
-                What this phone will be given
-              </p>
-              <div className="grid gap-x-4 gap-y-0.5 sm:grid-cols-2">
-                {plan.map((k: any) => (
-                  <div key={k.position} className="tnum text-slate-600 dark:text-neutral-400">
-                    <span className="font-medium">Key {k.position}</span> — {k.label}
-                    {k.kind === 'park' ? ' (parking slot)' : k.kind === 'speed_dial' ? ' (speed dial)' : ''}
+                {reserved ? (
+                  <div className="pt-2 text-sm text-slate-500 sm:col-span-3">
+                    This phone&rsquo;s own line. A key written over it takes the line away.
                   </div>
-                ))}
+                ) : (
+                  <>
+                    <Select
+                      value={kind}
+                      onChange={(e) =>
+                        set(b.position, {
+                          kind: e.target.value,
+                          target_type: spec(e.target.value)?.targets?.[0]?.value ?? '',
+                          target_id: null,
+                          value: '',
+                        })
+                      }
+                    >
+                      <option value="">{fromOrbit ? `Park orbit — ${b.label}` : 'Empty'}</option>
+                      {kinds.map((k) => (
+                        <option key={k.kind} value={k.kind}>
+                          {k.label}
+                        </option>
+                      ))}
+                    </Select>
+
+                    <div className="space-y-1">
+                      {s?.targets?.length ? (
+                        <div className="flex gap-2">
+                          {s.targets.length > 1 && (
+                            <Select
+                              className="w-40"
+                              value={row?.target_type ?? s.targets[0].value}
+                              onChange={(e) =>
+                                set(b.position, { target_type: e.target.value, target_id: null })
+                              }
+                            >
+                              {s.targets.map((t: any) => (
+                                <option key={t.value} value={t.value}>
+                                  {t.label}
+                                </option>
+                              ))}
+                            </Select>
+                          )}
+                          <Select
+                            value={row?.target_id ?? ''}
+                            onChange={(e) =>
+                              set(b.position, { target_id: Number(e.target.value) || null })
+                            }
+                          >
+                            <option value="">Choose…</option>
+                            {(targets[row?.target_type ?? s.targets[0].value] ?? []).map((t: any) => (
+                              <option key={t.id} value={t.id}>
+                                {t.number} — {t.name}
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                      ) : null}
+
+                      {s?.free && !row?.target_id ? (
+                        <Input
+                          value={row?.value ?? ''}
+                          placeholder={kind === 'access_code' ? '*72 5551234' : '+1 212 555 0100'}
+                          onChange={(e) => set(b.position, { value: e.target.value })}
+                        />
+                      ) : null}
+
+                      {s ? (
+                        <p className="text-xs text-slate-500 dark:text-neutral-400">{s.blurb}</p>
+                      ) : null}
+                      {/* What is actually wrong with it, on the screen where it
+                          can be fixed. A key that points at something deleted
+                          renders as a button that does nothing, which reads as
+                          a broken phone. */}
+                      {row?.missing ? (
+                        <p className="text-xs text-rose-600">{row.missing}</p>
+                      ) : row?.dial ? (
+                        <p className="text-xs text-slate-400">
+                          Dials {row.dial}
+                          {row.watch ? ' · lights' : ''}
+                          {row.yealink_only ? ' · Yealink handsets only' : ''}
+                        </p>
+                      ) : null}
+                      {kind === 'night_mode' && data?.night ? (
+                        <NightProfile night={data.night} deviceId={device.id} />
+                      ) : null}
+                    </div>
+
+                    <Input
+                      placeholder="Label on the phone"
+                      value={row?.label ?? ''}
+                      onChange={(e) => set(b.position, { label: e.target.value })}
+                    />
+                  </>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })}
         </div>
       )}
     </Modal>
+  );
+}
+
+/**
+ * What the night key on this phone will actually do — and a way to give it
+ * something to do, where it has none.
+ *
+ * A night key is the one kind that can be perfectly wired and still change
+ * nothing. Pressing it sets the account closed and the lamp lights, so from
+ * the desk it looks like it worked; but with no after-hours destination
+ * chosen, every call carries on to wherever it normally goes. Somebody locks
+ * up, presses the key, sees the light, and leaves an empty office ringing.
+ *
+ * So the profile is named here rather than left to be discovered, and where
+ * there is none the destination can be set from this screen instead of
+ * sending somebody off to Settings to find a form they have not seen.
+ */
+function NightProfile({ night, deviceId }: { night: any; deviceId: number }) {
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState({ after_hours_type: '', after_hours_id: null as number | null });
+
+  // The same list, and the same endpoints, as the after-hours field in
+  // Settings. Two pickers that disagreed about what a night destination can be
+  // would be two answers to one question.
+  const source = {
+    extension: '/extensions',
+    ring_group: '/routing/ring-groups',
+    queue: '/queues',
+    ivr: '/routing/ivrs',
+    voicemail: '/voicemail/boxes',
+    ai_receptionist: '/routing/ai-receptionists',
+  }[form.after_hours_type];
+
+  const { data: options = [] } = useQuery({
+    queryKey: ['night-targets', form.after_hours_type, night.tenant_id],
+    queryFn: () => api<any[]>(`${source}${qs({ tenantId: night.tenant_id } as any)}`),
+    enabled: !!source,
+  });
+
+  const save = useAction({
+    request: () => patch(`/tenants/${night.tenant_id}`, form),
+    invalidate: [['device-keys', deviceId], ['tenant', night.tenant_id]],
+    success: 'Night mode destination saved',
+    onDone: () => setOpen(false),
+  });
+
+  if (night.profile) {
+    return <p className="text-xs text-slate-400">While closed, callers go to {night.profile}</p>;
+  }
+
+  return (
+    <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50/60 p-2 dark:border-amber-900/50 dark:bg-amber-950/20">
+      <p className="text-xs text-amber-800 dark:text-amber-300">{night.note}</p>
+      {open ? (
+        <>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Select
+              value={form.after_hours_type}
+              onChange={(e) => setForm({ after_hours_type: e.target.value, after_hours_id: null })}
+            >
+              <option value="">Choose a destination…</option>
+              <option value="voicemail">A mailbox</option>
+              <option value="ivr">A menu</option>
+              <option value="extension">A person</option>
+              <option value="ring_group">A hunt group</option>
+              <option value="queue">An advanced hunt group</option>
+              <option value="ai_receptionist">An AI receptionist</option>
+              <option value="hangup">Say goodbye and hang up</option>
+            </Select>
+            {!!source && (
+              <Select
+                value={form.after_hours_id ?? ''}
+                onChange={(e) =>
+                  setForm((f) => ({
+                    ...f,
+                    after_hours_id: e.target.value ? Number(e.target.value) : null,
+                  }))
+                }
+              >
+                <option value="">Choose…</option>
+                {options.map((o: any) => (
+                  <option key={o.id} value={o.id}>
+                    {o.number ?? o.mailbox} — {o.display_name ?? o.name}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </div>
+          <ErrorNote error={save.error} />
+          <div className="flex gap-2">
+            <Button
+              variant="primary"
+              disabled={save.isPending || !form.after_hours_type || (!!source && !form.after_hours_id)}
+              onClick={() => save.mutate(undefined)}
+            >
+              {save.isPending ? 'Saving…' : 'Set it up'}
+            </Button>
+            <Button onClick={() => setOpen(false)}>Cancel</Button>
+          </div>
+        </>
+      ) : (
+        <Button onClick={() => setOpen(true)}>Set up night mode</Button>
+      )}
+    </div>
   );
 }

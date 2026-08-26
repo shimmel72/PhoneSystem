@@ -1,146 +1,165 @@
 import { db } from '../db/index.js';
 import { orbitForPhones, orbitSlots, parkKeyStart } from './parking.js';
+import { KEY_KINDS, isKeyKind, kindSpec, keyKindCatalogue, resolveKey, targetsFor, TARGETS,
+  nightProfile } from './key-kinds.js';
+
+export { KEY_KINDS, isKeyKind, kindSpec, keyKindCatalogue, targetsFor, TARGETS, nightProfile };
 
 /**
  * The programmable keys beside a handset's screen.
  *
- * On every phone system anybody has used, this is how a receptionist works: a
- * lamp per colleague, lit when that person is on a call, flashing when their
- * phone is ringing, and pressed to call them -- or, while it flashes, to
- * answer the call ringing at their desk without leaving their own.
+ * On every phone system anybody has used, this is where the work happens: a
+ * lamp per colleague, lit when they are on a call and flashing when their
+ * phone rings; a key that puts a call in a slot so it can be shouted about; a
+ * button the warehouse presses to page the yard. What each key *means* lives
+ * in key-kinds.js. This file is the other three questions:
  *
- * Three things have to line up or the key is decoration, and all three fail
- * silently:
+ *   which twenty buttons a phone has, and what is on each of them;
+ *   whether a key will actually work, or is decoration;
+ *   and how to say all of it in each vendor's own syntax.
  *
- *   the switch has to publish the state. A hint, `exten => 1001,hint,PJSIP/…`
- *   in the account's own context -- see renderHints. Without it a handset
- *   subscribing to 1001 is answered "no such extension" and nothing anywhere
- *   reports the refusal.
+ * Three things have to line up or a key does nothing, and every one of them
+ * fails silently:
  *
- *   the phone has to be told to watch it, in that vendor's own syntax, which
- *   is what this module writes.
+ *   the switch has to publish the state -- a hint, in the account's own
+ *   context. Without it a phone subscribing is answered "no such extension"
+ *   and nothing anywhere reports the refusal.
  *
- *   and the number has to still be somebody's. A key pointing at an extension
- *   that has been deleted subscribes to nothing and stays dark, which looks
- *   exactly like the first case.
+ *   the phone has to be told to watch it, in that vendor's syntax, with the
+ *   right key type: BLF and not speed dial, or the key dials and never lights.
+ *
+ *   and the thing has to still exist. A key pointing at a deleted ring group
+ *   subscribes to nothing and sits dark, which from the desk is
+ *   indistinguishable from the first case.
  */
 
-/** What a key can be, and what each one means to somebody choosing. */
-export const KEY_KINDS = [
-  [
-    'blf',
-    'Watch a colleague',
-    'Lit when they are on a call, flashing when their phone is ringing. Press to call them, or ' +
-      'press while it flashes to answer the call ringing at their desk.',
-  ],
-  [
-    'speed_dial',
-    'Speed dial',
-    'Dials a number. No lamp — nothing is being watched, so the key never lights.',
-  ],
-  [
-    'park',
-    'One parking slot',
-    'Lit when a call is waiting in that slot. Press to collect it.',
-  ],
-];
-
-const KINDS = new Set(KEY_KINDS.map(([kind]) => kind));
-export const isKeyKind = (kind) => KINDS.has(String(kind));
+/** How many programmable keys the editor offers. A phone has more; nobody uses more. */
+export const BUTTON_COUNT = Number(process.env.PHONE_BUTTON_COUNT || 20);
 
 /**
- * The keys somebody has set on a device, with what each one points at.
+ * Button 1 is the phone's own registered line.
  *
- * The label falls back to the name of the thing being watched rather than the
- * number, because a wall of keys reading 1001, 1002, 1003 is a wall nobody
- * uses. `missing` is set when a key points at something no longer on the
- * account: the phone would subscribe to nothing and the key would sit dark,
- * and this is the only place that can notice.
+ * Not a convention -- a fact about the handsets. Writing a park slot or a BLF
+ * over key 1 takes the line away, and the phone then cannot place a call at
+ * all. PARK_KEY_START exists for fleets that have something else on key 2.
+ */
+export const RESERVED_POSITIONS = 1;
+
+/** The account this device belongs to, and the line it rings as. */
+function deviceContext(deviceId) {
+  const device = db
+    .prepare(
+      `SELECT d.*, e.number AS own_extension
+         FROM devices d LEFT JOIN extensions e ON e.id = d.extension_id
+        WHERE d.id = ?`,
+    )
+    .get(Number(deviceId));
+  return device ?? null;
+}
+
+/**
+ * The keys somebody has set on a device, each resolved into what it does.
+ *
+ * `missing` is the half that matters. A key pointing at something no longer on
+ * the account still saves and still renders, and on the desk it is a button
+ * that does nothing -- which reads as a broken phone, and sends somebody to
+ * look in the wrong place entirely.
  */
 export function keysFor(deviceId) {
-  const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(Number(deviceId));
+  const device = deviceContext(deviceId);
   if (!device) return [];
 
-  const rows = db
+  return db
     .prepare('SELECT * FROM phone_keys WHERE device_id = ? ORDER BY position')
-    .all(Number(deviceId));
+    .all(Number(deviceId))
+    .map((key) =>
+      resolveKey(key, { tenantId: device.tenant_id, ownExtension: device.own_extension }),
+    );
+}
 
-  const lines = new Map(
-    db
-      .prepare(
-        `SELECT number, display_name,
-                (SELECT count(*) FROM devices d WHERE d.extension_id = e.id AND d.status = 'active') AS handsets
-           FROM extensions e WHERE e.tenant_id = ? AND e.status = 'active'`,
-      )
-      .all(device.tenant_id)
-      .map((e) => [String(e.number), e]),
-  );
+/**
+ * All twenty buttons, whether or not anything is on them.
+ *
+ * The editor wants the empty ones as much as the full ones -- a list of three
+ * assigned keys tells nobody which button on the desk is which.
+ */
+export function buttonsFor(deviceId, { count = BUTTON_COUNT } = {}) {
+  const device = deviceContext(deviceId);
+  if (!device) return [];
 
-  const slots = new Set(
-    (orbitForPhones(device.tenant_id) ? orbitSlots(orbitForPhones(device.tenant_id)) : []).map(String),
-  );
+  const assigned = new Map(keysFor(deviceId).map((k) => [k.position, k]));
+  const orbit = plannedParkKeys(device);
 
-  return rows.map((key) => {
-    const value = String(key.value ?? '');
-    const line = lines.get(value);
-    let missing = null;
-    if (key.kind === 'blf') {
-      if (!line) missing = `${value} is not a line on this account`;
-      // A line with no handset publishes no state. The hint is deliberately
-      // not written for one -- a hint naming nothing reports the line
-      // permanently idle, which is worse than a dark key.
-      else if (!line.handsets) missing = `${value} has no handset, so it has no state to show`;
-    } else if (key.kind === 'park' && slots.size && !slots.has(value)) {
-      missing = `${value} is not a parking slot on this account`;
+  return Array.from({ length: count }, (_, i) => {
+    const position = i + 1;
+    const key = assigned.get(position);
+    if (key) return { ...key, position, source: 'set' };
+    if (position <= RESERVED_POSITIONS) {
+      return {
+        position,
+        kind: '',
+        label: 'This phone’s own line',
+        source: 'line',
+        note: 'Reserved. A key written over it takes the phone’s line away.',
+      };
     }
-
-    return {
-      ...key,
-      label: key.label || line?.display_name || value,
-      missing,
-    };
+    const park = orbit.get(position);
+    if (park) return { ...park, source: 'orbit', note: 'From the account’s park orbit.' };
+    return { position, kind: '', label: '', source: 'free' };
   });
 }
 
 /**
- * Every key the phone should end up with: the ones somebody set, plus the
- * park orbit.
+ * Where the account's park orbit lands, given what is already set.
  *
- * Park keys fill the free positions from PARK_KEY_START upward rather than
- * taking fixed ones, so adding a colleague's key on 2 pushes the orbit along
- * instead of overwriting a slot. Deliberately after the explicit keys: what
- * somebody chose for a particular phone outranks what the account gets by
- * default.
+ * The orbit fills free positions from PARK_KEY_START upward rather than taking
+ * fixed ones, so putting a colleague on key 2 pushes the slots along instead of
+ * overwriting one -- and a call parked in an overwritten slot is invisible.
  */
-export function fullKeyPlan(deviceId, { parkStart = parkKeyStart() } = {}) {
-  const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(Number(deviceId));
-  if (!device) return [];
-
-  const chosen = keysFor(deviceId).filter((k) => !k.missing);
-  const taken = new Set(chosen.map((k) => k.position));
-  const plan = chosen.map((k) => ({
-    position: k.position,
-    kind: k.kind,
-    value: String(k.value),
-    label: k.label,
-  }));
-
+function plannedParkKeys(device, { parkStart = parkKeyStart() } = {}) {
+  const out = new Map();
   const orbit = orbitForPhones(device.tenant_id);
-  if (orbit) {
-    // Not for a phone that already carries a key for that slot -- somebody
-    // has placed it deliberately and a second copy is a wasted button.
-    const already = new Set(plan.filter((k) => k.kind === 'park').map((k) => k.value));
-    let next = parkStart;
-    for (const slot of orbitSlots(orbit)) {
-      if (already.has(slot)) continue;
-      while (taken.has(next)) next++;
-      taken.add(next);
-      plan.push({ position: next, kind: 'park', value: slot, label: `Park ${slot}` });
-      next++;
-    }
-  }
+  if (!orbit) return out;
 
-  return plan.sort((a, b) => a.position - b.position);
+  const set = db
+    .prepare('SELECT position, kind, value FROM phone_keys WHERE device_id = ?')
+    .all(device.id);
+  const taken = new Set(set.map((k) => k.position));
+  // Not for a phone that already carries that slot: somebody placed it
+  // deliberately and a second copy is a wasted button.
+  const already = new Set(set.filter((k) => k.kind === 'park_slot').map((k) => String(k.value)));
+
+  let next = Math.max(parkStart, RESERVED_POSITIONS + 1);
+  for (const slot of orbitSlots(orbit)) {
+    if (already.has(String(slot))) continue;
+    while (taken.has(next)) next++;
+    taken.add(next);
+    out.set(next, {
+      position: next,
+      kind: 'park_slot',
+      label: `Park ${slot}`,
+      dial: String(slot),
+      watch: String(slot),
+      device: `park:${slot}@${orbit.name ?? ''}`,
+      park: true,
+      missing: null,
+    });
+    next++;
+  }
+  return out;
+}
+
+/**
+ * Every key the phone should end up with: what somebody set, plus the orbit.
+ *
+ * Keys that cannot work are left out rather than written. A key that
+ * subscribes to nothing sits dark and looks exactly like a switch publishing
+ * nothing, so shipping it would hide the fault it is reporting.
+ */
+export function fullKeyPlan(deviceId, options = {}) {
+  return buttonsFor(deviceId, options)
+    .filter((b) => (b.source === 'set' || b.source === 'orbit') && b.kind && !b.missing)
+    .sort((a, b) => a.position - b.position);
 }
 
 // ------------------------------------------------------------- the vendors ---
@@ -148,24 +167,18 @@ export function fullKeyPlan(deviceId, { parkStart = parkKeyStart() } = {}) {
 /**
  * A label, made safe for the file it is going into.
  *
- * These blocks are substituted into a template *raw* -- they are several
- * lines of configuration, and escaping them for the format would turn a
- * Polycom attendant list into &quot; and flatten a Yealink block onto one
- * line. That exemption was safe while the only thing in them was a slot
- * number. It stops being safe the moment a key carries a label somebody
- * typed, so the escaping happens here instead of not at all.
+ * These blocks are substituted into a template *raw* -- they are several lines
+ * of configuration, and escaping them as a value would flatten a Yealink block
+ * onto one line and turn a Polycom attendant list into &quot;. That was safe
+ * while the only thing in them was a slot number. It stopped being safe the
+ * moment a key carried a label somebody typed.
  *
  * Newlines go unconditionally and first: they are the only character that can
  * turn a value into an extra setting, and no format escapes them into
- * harmlessness. A display name with a line break in it would otherwise add a
- * line of its own to a phone's configuration file.
+ * harmlessness.
  */
 const flatten = (text) => String(text ?? '').replace(/[\r\n]+/g, ' ').trim();
-
-/** For a key=value file. Yealink reads to end of line, so that is the risk. */
 const forText = (text) => flatten(text);
-
-/** For an XML attribute, where a quote or an ampersand breaks the document. */
 const forXml = (text) =>
   flatten(text)
     .replace(/&/g, '&amp;')
@@ -174,44 +187,51 @@ const forXml = (text) =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
 
-/** A dialable value. Never anything but digits and the characters a phone dials. */
+/** A dialable value. Never anything but the characters a phone can send. */
 const forDialing = (value) => String(value ?? '').replace(/[^0-9*#+]/g, '');
-
 
 /**
  * Yealink line keys.
  *
- * Type 16 is BLF and 13 is speed dial, and the difference is the whole point:
- * a speed dial key dials and never lights, while BLF subscribes to what it
- * points at. A park slot is a BLF key too -- 10 (Call Park) parks a call and
- * shows nothing, so a wall of type 10 keys cannot tell you a call is waiting.
+ * Only three type numbers are used, and that is deliberate rather than lazy.
+ * 13 (speed dial), 16 (BLF) and 12 (voice mail) are the ones this project has
+ * verified against real handsets; the rest of Yealink's table is thirty-odd
+ * numbers whose meanings differ between the T4 and T5 families, and a key
+ * written with the wrong one does not fail -- it does something else, quietly,
+ * on somebody's desk.
  *
- * `.line` is the account index on the phone, not the thing being watched: the
- * subscription goes out over account 1's registration, which is the only one
- * this platform provisions.
+ * So every kind maps onto one of those three:
  *
- * `.extension` on a BLF key is Yealink's field for the *pickup code* -- the
- * digits the phone dials when the key is pressed while it is flashing. `**`
- * is what the dialplan renders directed pickup on, so pressing a colleague's
- * flashing key answers their call. Left blank, the key dials them instead and
- * the person who was calling them hears two phones ringing.
+ *   anything with a lamp is 16, with `.value` as the thing watched. That
+ *   includes park slots (10, Call Park, parks a call and shows nothing, so a
+ *   wall of type 10 keys cannot tell you a call is waiting) and the sign-in
+ *   keys, whose lamp is a Custom device state the dialplan sets.
+ *
+ *   anything without one is 13, which dials `.value` and never lights.
+ *
+ *   a mailbox watch is 12, which is the only type that subscribes for
+ *   message-waiting on a mailbox the phone does not own.
+ *
+ * `.extension` is Yealink's field for the digits sent when the key is pressed
+ * *while it is flashing* -- the pickup code. Left blank on a busy key, pressing
+ * a ringing colleague's key calls them back and the caller hears two phones.
  */
-export function keysYealink(plan, { pickupPrefix = '**' } = {}) {
+export function keysYealink(plan) {
   return plan
     .map((key) => {
       const at = key.position;
-      const type = key.kind === 'speed_dial' ? 13 : 16;
+      const type = key.mailbox ? 12 : key.watch ? 16 : 13;
+      // A watched key subscribes to what it watches; an unwatched one dials.
+      // They are usually the same string and are not always: a sign-in key
+      // watches a device state and dials a feature code.
+      const value = forDialing(key.mailbox || key.watch || key.dial);
       const lines = [
         `linekey.${at}.type = ${type}`,
         `linekey.${at}.line = 1`,
-        `linekey.${at}.value = ${forDialing(key.value)}`,
+        `linekey.${at}.value = ${value}`,
         `linekey.${at}.label = ${forText(key.label)}`,
       ];
-      // Only where there is something to pick up. A parking slot is collected
-      // by dialling the slot itself, which is what the key already does.
-      if (key.kind === 'blf') {
-        lines.push(`linekey.${at}.extension = ${pickupPrefix}${forDialing(key.value)}`);
-      }
+      if (key.pickup) lines.push(`linekey.${at}.extension = ${forDialing(key.pickup)}`);
       return lines.join('\n');
     })
     .join('\n');
@@ -221,26 +241,31 @@ export function keysYealink(plan, { pickupPrefix = '**' } = {}) {
  * Polycom's attendant list.
  *
  * A VVX has no per-key type the way a Yealink does; the buddy list is what
- * lights the keys, in the order it is written. So position is the order here
- * and speed dials are left out of it -- a resource the phone would watch and
- * that publishes nothing sits dark and looks broken.
+ * lights the keys, in the order it is written. So position is the order here,
+ * and anything with no lamp is left out -- a resource the phone watches and
+ * that publishes nothing sits dark and reads as broken.
  *
  * `type="automata"` marks a park orbit. It is the setting nobody sets and the
- * one that matters: it tells the phone the thing it is watching is a slot, so
+ * one that matters: it tells the phone the thing it watches is a slot, so
  * pressing the key during a call parks that call rather than putting it on
- * hold and dialling the number.
+ * hold and dialling the slot number.
+ *
+ * A mailbox watch is dropped entirely rather than approximated. A VVX does not
+ * subscribe for message-waiting on somebody else's mailbox, and a key that
+ * silently watched the wrong thing would be worse than a key that is not there
+ * -- the editor says so beside the kind.
  */
 export function keysPolycom(plan, { server = '' } = {}) {
-  const watched = plan.filter((key) => key.kind !== 'speed_dial');
-  return watched
+  return plan
+    .filter((key) => key.watch && !key.mailbox)
     .map((key, i) => {
       const n = i + 1;
-      const dialed = forDialing(key.value);
+      const dialed = forDialing(key.watch);
       const address = server ? `sip:${dialed}@${forXml(server)}` : dialed;
       return [
         `    attendant.resourceList.${n}.address="${address}"`,
         `    attendant.resourceList.${n}.label="${forXml(key.label)}"`,
-        `    attendant.resourceList.${n}.type="${key.kind === 'park' ? 'automata' : 'normal'}"`,
+        `    attendant.resourceList.${n}.type="${key.park ? 'automata' : 'normal'}"`,
       ].join('\n');
     })
     .join('\n');

@@ -72,6 +72,20 @@ const ADDED_COLUMNS = [
   // started deleting faxes would be the worst possible way to learn this
   // shipped.
   ['tenants', 'fax_retention_days', 'INTEGER NOT NULL DEFAULT 0'],
+  // A line key can now point at a thing rather than only at a number. The
+  // number is still written to `value` -- it is what the phone dials, and
+  // resolving a name at render time would silently break every key on the
+  // fleet the moment somebody renamed a ring group -- but the pointer is what
+  // the editor shows and what a rename follows.
+  ['phone_keys', 'target_type', "TEXT NOT NULL DEFAULT ''"],
+  ['phone_keys', 'target_id', 'INTEGER'],
+  // Per-kind extras, as JSON: which pickup group, whether a park key takes the
+  // next free slot or one particular one, and so on. A column each would be a
+  // column per kind, and most kinds need none.
+  ['phone_keys', 'options', "TEXT NOT NULL DEFAULT ''"],
+  // Pickup groups had a name and no number, so there was no way to dial one in
+  // particular -- *8 picked up any of yours and that was the whole feature.
+  ['pickup_groups', 'number', "TEXT NOT NULL DEFAULT ''"],
   // Carrier provisioning for a location. Until these are set, the address is
   // recorded here and unknown to the carrier -- which means it would not
   // reach a PSAP.

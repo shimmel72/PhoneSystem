@@ -377,21 +377,89 @@ was never once used.
 - A line with **no** device is deliberately given no hint. A hint naming
   nothing resolves and reports the line permanently idle, so every phone
   watching it would show that person free for ever -- worse than a dark key.
-- Keys live in `phone_keys`, per device, one row per position. Kinds are
-  `blf`, `speed_dial` and `park`. `fullKeyPlan()` merges them with the
-  account's park orbit, which fills whatever positions are left rather than
-  claiming fixed ones.
-- Yealink: type **16** for BLF and park, **13** for speed dial. `.extension`
-  on a BLF key carries the directed-pickup code (`**<ext>`, which the dialplan
-  renders), so pressing a flashing key answers the call at that desk instead
-  of dialling the person back.
+- Keys live in `phone_keys`, per device, one row per position — twenty
+  positions, `PHONE_BUTTON_COUNT` to change it. Position **1 is reserved**:
+  it is the phone's own registered line, and a key written over it takes the
+  line away, after which the phone cannot place a call at all. The editor
+  refuses it rather than letting somebody find out on a desk.
+- A key stores a **pointer** (`target_type` + `target_id`), not a number.
+  A key that had saved `600` goes on dialling 600 after somebody renumbers
+  the group — which is a button that reaches whatever took that number next.
+  The digits are derived at render time by `resolveKey()`.
+- The kinds, and what each resolves to, are in `lib/key-kinds.js`:
+
+  | Kind | Points at | Dials | Lights |
+  |---|---|---|---|
+  | `speed_dial` | user, mailbox, IVR, ring group, queue, page group, DID, or typed digits | that number | no |
+  | `blf` | a user | their extension | yes, + pickup |
+  | `remote_line` | a user | their extension | yes, no pickup |
+  | `voicemail_watch` | a user | `*98<ext>` | MWI, **Yealink only** |
+  | `hunt_toggle` | a ring group | `*47<grp>*<own ext>` | yes |
+  | `queue_toggle` | a queue | `*48<queue>*<own ext>` | yes |
+  | `pickup_user` | a user | `**<ext>` | no |
+  | `pickup_group` | a pickup group | `*8<n>` | no |
+  | `pickup_any_group` | — | `*8` | no |
+  | `pickup_company` | — | `*88` | no |
+  | `park` | — | the orbit's park extension (`70`) | no |
+  | `park_slot` | a slot | the slot number | yes |
+  | `access_code` | — | whatever was typed | no |
+  | `call_record` | — | the account's on-demand record code | no |
+  | `page_answer` | a page group | that group's number | no |
+  | `night_mode` | — | `*28` | yes |
+
+- **"Hunt group" is a ring group and "advanced hunt group" is a queue.** They
+  are the same two things this platform has always had, under the names the
+  handset vendors use.
+- Sign-in keys resolve to the **per-person** form (`*47600*1001`) rather than
+  the bare code. A lamp cannot be anonymous: the hint has to name one member,
+  so the key a phone carries names the person that phone belongs to.
+- Yealink: type **16** for anything with a lamp, **13** for anything without,
+  **12** for a mailbox watch. Three types out of Yealink's thirty-odd because
+  those are the ones verified against real handsets — a key written with the
+  wrong number does not fail, it does something else quietly on somebody's
+  desk. Park slots are **16 and not 10**: type 10 parks a call and never
+  lights, so a wall of them cannot tell anybody a call is waiting.
+  `.extension` on a BLF key carries the directed-pickup code (`**<ext>`),
+  so pressing a flashing key answers the call at that desk instead of
+  dialling the person back.
 - Polycom: `attendant.resourceList.N`, `type="automata"` for a park slot and
-  `"normal"` for a colleague. Speed dials are left out -- a VVX watches
-  everything in that list, and a resource that publishes no state sits dark.
+  `"normal"` for a colleague. Anything with no lamp is left out — a VVX
+  watches everything in that list, and a resource that publishes no state
+  sits dark. **A mailbox watch is dropped entirely**: a VVX does not
+  subscribe for message-waiting on a mailbox it does not own, and a key that
+  silently watched the wrong thing is worse than one that is not there. The
+  editor says so beside the kind rather than shipping a dead key.
+- Grandstream is **not** rendered yet. Its keys are unset rather than wrong.
 - Key blocks are substituted **raw** (they are several lines of settings), so
   the escaping happens in `lib/phone-keys.js` instead: labels are escaped for
   the format they land in and values are reduced to the characters a phone can
   dial. A label with a quote in it must not be able to break the file.
+
+## 4f. Feature codes
+
+The codes a key sends, and the ones anybody can dial by hand. They are in one
+place — `lib/feature-codes.js` — because a key that dials a code the dialplan
+does not answer is not an error anywhere: the phone gets a fast busy and the
+button reads as broken hardware. `test/key-kinds.test.js` checks every kind
+against the generated dialplan for exactly that reason, and it has already
+caught one (`*98<mailbox>` was dialled by mailbox-watch keys before anything
+answered on it).
+
+| Code | What it does |
+|---|---|
+| `*97` | Your own mailbox, from your own handset. PIN still asked for. |
+| `*98` | Any mailbox — asks which, then the PIN. |
+| `*98<ext>` | That mailbox directly. **The PIN is still asked for**, and that is the whole of the access control. `VoiceMailMain`'s `s` option would skip it and turn every mailbox-watch key into a button that reads somebody else's messages. |
+| `**<ext>` | Answer the call ringing at that desk (`PickupChan`). |
+| `*8` | Answer a call ringing in any pickup group you are in. |
+| `*8<n>` | Answer a call ringing in pickup group *n*. |
+| `*88` | Answer any call ringing on the account. Built from every endpoint the account owns — that is the tenancy boundary, and it cannot reach past it. |
+| `*47<grp>` | Sign in or out of ring group *grp*; asks which extension. |
+| `*47<grp>*<ext>` | Sign that extension in or out. Toggles `DB(hunt/<tenant>/<grp>/<ext>)`, which the group's dial step filters on, and sets a Custom device state so the key lights. |
+| `*48<queue>*<ext>` | The same for a queue, via `PauseQueueMember`. |
+| `*28` | Night mode on or off for the account, with a lamp. |
+| `*411` | Dial by name. |
+| record code | On-demand recording, per account (`recording_settings.on_demand_code`, default `*3`). |
 
 ## 4a. Call parking
 
