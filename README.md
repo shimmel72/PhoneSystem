@@ -110,6 +110,12 @@ Handing somebody a phone that configures itself:
 the file each vendor asks for, and how to serve them without publishing every
 SIP password on the account.
 
+Selling to a medical practice makes you a Business Associate, and this platform
+stores voicemail, recordings and faxes — so the conduit exception does not
+cover it. [docs/hipaa.md](docs/hipaa.md) maps the Security Rule's technical
+safeguards onto this code: what is already there, the three features that leak
+PHI by design, and what is contract work rather than engineering.
+
 ---
 
 ## A guided tour
