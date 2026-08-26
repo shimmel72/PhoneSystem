@@ -305,6 +305,7 @@ phone that rings when it is in somebody's pocket.
 | `PUSH_PROVIDER` | — | `simulated` logs instead of sending, for a test rig |
 | `MOBILE_WAKE_SECONDS` | `3` | How long the dialplan waits. `0` disables the whole mechanism |
 | `MOBILE_MAX_INSTALLS` | `5` | Installs per person before the oldest is retired |
+| `MOBILE_QUALIFY_SECONDS` | `300` | How often the switch checks an app's contact is still there. Five minutes rather than a desk phone's one: the reply goes over a cellular radio, which runs at power for seconds after every packet. Clamped to 60–600, and **sent to the app**, whose connection watchdog is three of these intervals |
 | `MOBILE_TRANSPORT` | `transport-tls` | The transport apps are issued. Not `SIP_DEFAULT_TRANSPORT` — see below. `transport-wss` for a WebRTC client |
 | `SIP_PORT_WSS` | `8089` | Where the WebSocket listener is, on Asterisk's HTTP server |
 | `STUN_URL` | `stun:<registrar>:3478` | Reflection, for a WebRTC client |

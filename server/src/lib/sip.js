@@ -293,6 +293,46 @@ export function trunkT38() {
  * Only TLS endpoints are touched. A WebRTC softphone already requires
  * DTLS-SRTP and cannot be downgraded; a UDP handset is offered no SDES at all.
  */
+/**
+ * How often the switch checks that a contact is still there.
+ *
+ * ---------------------------------------------------------------------------
+ * Why an app is asked less often than a desk phone
+ *
+ * Qualify is an OPTIONS request and a reply, and on a desk phone that costs
+ * nothing: it is plugged into a wall and a switch port. On a handset it is a
+ * packet that arrives over a cellular radio, and a cellular radio does not
+ * answer a packet cheaply -- it leaves idle, runs at power for several seconds
+ * after the exchange is over, and only then goes back. Once a minute, all
+ * night, that is a radio spending hours a day awake to say "still here" about
+ * a phone that is asleep in a pocket.
+ *
+ * Five minutes rather than one, for apps only. What it costs is the window in
+ * which the switch still believes a vanished app is reachable -- and for the
+ * app that window is covered from the other side anyway: it watches for
+ * exactly this traffic and rebuilds its connection when it stops, which is
+ * why appQualifySeconds() is *sent to the app* in its configuration rather
+ * than only written into pjsip.conf. Two halves of one number, and the app's
+ * watchdog is derived from this rather than guessing at it.
+ *
+ * Desk phones and trunks are left at 60: nothing about them is on a battery.
+ */
+export function appQualifySeconds() {
+  // Trimmed and length-checked before Number(), because Number('') is 0 and 0
+  // is finite: `MOBILE_QUALIFY_SECONDS=` in a .env file is how people write
+  // "unset", and it would otherwise clamp to the floor rather than fall back.
+  const raw = String(process.env.MOBILE_QUALIFY_SECONDS ?? '').trim();
+  if (!raw) return 300;
+
+  const wanted = Number(raw);
+  if (!Number.isFinite(wanted)) return 300;
+
+  // A floor, because below about a minute this stops being a liveness check
+  // and starts being the thing it is meant to avoid; and a ceiling, because a
+  // switch that has not checked in ten minutes is not checking.
+  return Math.min(600, Math.max(60, Math.round(wanted)));
+}
+
 export const srtpRequired = () =>
   String(process.env.SRTP_REQUIRED || 'true').toLowerCase() !== 'false';
 

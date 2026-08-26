@@ -20,6 +20,7 @@ import { externalDigits, destinationLabel } from '../lib/destinations.js';
 // match, and when they drift the call connects unencrypted in silence.
 import {
   sdesTransport, srtpRequired, isWebSocket, dtmfMode, trunkCodecs, trunkT38,
+  appQualifySeconds,
 } from '../lib/sip.js';
 import { pushStatus, wakeInstalls } from './push-provider.js';
 import { AI_ENDPOINT, aiProvider, intentSlug } from './ai-receptionist.js';
@@ -1723,7 +1724,11 @@ export function renderPjsipConf(tenantId) {
       'type=aor',
       `max_contacts=${d.max_contacts}`,
       'remove_existing=yes',
-      'qualify_frequency=60',
+      // Less often for an app, because the reply comes over a cellular radio
+      // that costs power for seconds after each exchange. See
+      // appQualifySeconds() -- and note the app is told this number, so its
+      // own watchdog is derived from it rather than guessing.
+      `qualify_frequency=${d.kind === 'mobile' ? appQualifySeconds() : 60}`,
       // For a handset that never subscribes: Asterisk pushes the NOTIFY at it
       // unasked. Harmless for one that does subscribe, because the endpoint
       // above says the subscription replaces this.
