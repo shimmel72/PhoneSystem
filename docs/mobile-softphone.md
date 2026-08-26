@@ -400,8 +400,8 @@ So the config payload carries `sip.srtp`:
 
 | Value | Meaning |
 |---|---|
-| `required` | The switch will not carry the call without it (`SRTP_REQUIRED=true`) |
-| `preferred` | Offer it; the switch takes it if you do |
+| `required` | The switch will not carry the call without it — the default |
+| `preferred` | Offer it; the switch takes it if you do. Only when `SRTP_REQUIRED=false` has been set deliberately |
 | `off` | Not offered on this transport — the key would travel in clear beside the audio it protects |
 
 **Honour it.** `preferred` means offer SDES; anything else is a call that

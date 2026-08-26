@@ -242,14 +242,20 @@ describe('the mobile softphone', () => {
     assert.equal(stored, 'transport-tls');
   });
 
-  test('the app is told to encrypt the audio as well', async () => {
+  test('the app is told the audio must be encrypted, not that it may be', async () => {
     // TLS covers who called whom and the digest exchange. The audio travels
-    // beside it as plain RTP unless the client offers SRTP -- and under the
-    // switch's optimistic default a client that does not offer it still
-    // connects. The call is up, the app shows a padlock for its registration,
-    // and the conversation is in clear.
+    // beside it as plain RTP unless the client offers SRTP -- and this used to
+    // answer 'preferred', which is the switch's optimistic mode: a client that
+    // does not offer SRTP still connects. The call is up, the app shows a
+    // padlock for its registration, and the conversation is in clear. Nothing
+    // logs it and nothing on the handset says so.
+    //
+    // 'required' is what makes that impossible rather than unlikely. The cost
+    // is a client that cannot do SRTP failing to negotiate media instead of
+    // quietly running without it, which is the right way round: a phone with
+    // no audio is reported in a minute, a call in the clear is never reported.
     const res = await login({ install_id: 'iphone-1' });
-    assert.equal(res.body.config.sip.srtp, 'preferred');
+    assert.equal(res.body.config.sip.srtp, 'required');
   });
 
   test('the credential is encrypted at rest', async () => {

@@ -811,14 +811,41 @@ sudo restorecon -Rv /etc/asterisk
 The `00-` prefix matters: `pjsip.d` is read in filename order, and an endpoint
 naming a transport that has not been defined yet fails to load.
 
-Then in `server/.env`:
+Nothing more is needed in `server/.env`: once a TLS transport exists, new
+devices are issued on TLS and the provisioning details the portal shows carry
+5061. `SIP_DEFAULT_TRANSPORT` is the override, not the switch — set it only to
+force something other than what the switch can serve.
 
-```ini
-SIP_DEFAULT_TRANSPORT=transport-tls
+The condition is deliberate. Until a TLS transport is deployed, new devices are
+issued UDP, because a handset given a transport nothing is listening on does
+not report an error — it retries into a void, with nothing in Asterisk's log,
+because the packets never reach a port anybody is bound to.
+
+**Existing devices keep the transport they were issued.** The column holds the
+real value per device, so this changes what the *next* phone gets. Moving an
+estate is a re-provision; `asterisk-doctor` counts how many are still on UDP.
+
+#### SRTP is required, not offered
+
+On a TLS endpoint the switch insists on SRTP for the audio
+(`media_encryption_optimistic=no`). The alternative — what this used to
+default to — offers SRTP and accepts plain RTP when a handset answers with it,
+so the call connects, sounds normal, and is not encrypted. Nothing logs it, and
+the portal reports the device as being on TLS the whole time, which is true and
+is about the signalling.
+
+The cost is that a handset which genuinely cannot do SRTP now fails to
+negotiate media rather than quietly running without it. That is the right way
+round — a phone with no audio is reported in a minute, a call in the clear is
+never reported — but on an estate already in service, check first:
+
+```bash
+sudo node scripts/asterisk-doctor.mjs   # counts devices by what encrypts their audio
 ```
 
-New devices are issued on TLS from then on, and the provisioning details the
-portal shows carry 5061.
+`SRTP_REQUIRED=false` puts the old behaviour back if you need it. WebRTC
+softphones are unaffected either way: they require DTLS-SRTP and cannot be
+downgraded.
 
 ### 2. Firewall 5060 to the carrier
 

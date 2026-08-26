@@ -24,9 +24,50 @@ const TRANSPORTS = ['transport-udp', 'transport-tcp', 'transport-tls', 'transpor
 /** True when this transport is SIP over a secure WebSocket -- i.e. a WebRTC client. */
 export const isWebSocket = (transport) => transport === 'transport-wss';
 
+/**
+ * What a new device is issued when nobody has said.
+ *
+ * TLS, and not because encrypted-by-default is a nice principle: a handset on
+ * UDP has no media encryption available to it *at all*. SDES carries its key
+ * inside the SDP, so offering it over an unencrypted transport would send the
+ * key in clear beside the audio it protects -- which is why sdesTransport()
+ * refuses to, and why a UDP phone is a phone whose calls anybody on the path
+ * can record. That is the default this used to ship.
+ *
+ * Conditional on the switch actually having a TLS transport, and that is not
+ * caution -- it is the worse failure. A handset issued a transport nothing is
+ * listening on cannot register at all, and reports nothing anybody can act on:
+ * no error on the phone, nothing in the switch's log, a dead handset that was
+ * configured correctly. Better an honest UDP line and a warning that says so.
+ *
+ * SIP_DEFAULT_TRANSPORT overrides both, for a deployment that has a reason.
+ */
 export function defaultTransport() {
-  const wanted = String(process.env.SIP_DEFAULT_TRANSPORT || 'transport-udp').trim();
-  return TRANSPORTS.includes(wanted) ? wanted : 'transport-udp';
+  const wanted = String(process.env.SIP_DEFAULT_TRANSPORT || '').trim();
+  if (TRANSPORTS.includes(wanted)) return wanted;
+
+  // switchHasTls() answers null when it could not read the configuration at
+  // all -- from a test, or a portal that is not on the same box as Asterisk.
+  // Unknown is not a reason to issue a line that cannot register.
+  return cachedHasTls() === true ? 'transport-tls' : 'transport-udp';
+}
+
+/*
+ * switchHasTls() reads a directory of files, and this is now on the path of
+ * anything that asks what port a device uses. Held briefly rather than for the
+ * process: the answer changes when somebody deploys a TLS transport, and a
+ * portal that had to be restarted to notice would be a worse bug than the
+ * syscalls. Half a minute is longer than any burst and shorter than anybody's
+ * patience after editing pjsip.conf.
+ */
+const TLS_CACHE_MS = 30_000;
+let tlsAnswer = { at: 0, value: undefined };
+
+function cachedHasTls() {
+  const now = Date.now();
+  if (tlsAnswer.value !== undefined && now - tlsAnswer.at < TLS_CACHE_MS) return tlsAnswer.value;
+  tlsAnswer = { at: now, value: switchHasTls() };
+  return tlsAnswer.value;
 }
 
 /**
@@ -230,7 +271,30 @@ export function trunkT38() {
 }
 
 /** SRTP compulsory rather than optimistic. Set once the fleet is known good. */
-export const srtpRequired = () => String(process.env.SRTP_REQUIRED || '').toLowerCase() === 'true';
+/**
+ * Whether a TLS handset must encrypt the audio, or is merely invited to.
+ *
+ * Required by default now, and the word for what it replaced is downgrade.
+ * `media_encryption_optimistic=yes` means the switch offers SRTP and accepts
+ * plain RTP when the phone answers with it -- so a handset provisioned for
+ * clear audio gets a call that connects, sounds normal, and is not encrypted.
+ * Nothing logs it. Nothing on the handset says so. The portal reported the
+ * device as being on TLS the whole time, which is true and is about the
+ * signalling.
+ *
+ * The cost of the other default is the one this used to be set to avoid: a
+ * handset that genuinely cannot do SRTP now fails to negotiate media rather
+ * than quietly running without it. That is the right way round -- a phone with
+ * no audio is a fault somebody reports in a minute, and a call in the clear is
+ * one nobody ever reports -- but it is a real cost on an estate already in
+ * service, so `SRTP_REQUIRED=false` puts it back and asterisk-doctor names
+ * every device the change would affect before it is made.
+ *
+ * Only TLS endpoints are touched. A WebRTC softphone already requires
+ * DTLS-SRTP and cannot be downgraded; a UDP handset is offered no SDES at all.
+ */
+export const srtpRequired = () =>
+  String(process.env.SRTP_REQUIRED || 'true').toLowerCase() !== 'false';
 
 /**
  * The address a handset registers to, reduced to something a phone can parse.

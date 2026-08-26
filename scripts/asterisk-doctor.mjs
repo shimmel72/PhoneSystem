@@ -31,6 +31,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import dns from 'node:dns/promises';
+import { srtpRequired } from '../server/src/lib/sip.js';
 
 /**
  * Whether systemd is here *and answering*.
@@ -1270,7 +1271,11 @@ function isKnownWebProxy(address) {
     const wss = count(`transport = 'transport-wss'`);
     const tls = count(`transport LIKE '%tls%'`);
     const plain = count(`transport NOT LIKE '%tls%' AND transport != 'transport-wss'`);
-    const required = String(process.env.SRTP_REQUIRED || '').toLowerCase() === 'true';
+    // Read from the policy rather than derived again here. This line used to
+    // spell out `=== 'true'`, which was the old default's logic -- and when the
+    // default flipped it went on reporting the opposite of what the switch was
+    // actually generating. One decision, one place: see lib/sip.js.
+    const required = srtpRequired();
 
     // Say how many are covered rather than by which mechanism: the distinction
     // between DTLS-SRTP and SDES matters to this file and not to the reader.
@@ -1291,12 +1296,19 @@ function isKnownWebProxy(address) {
           'audio are readable by anything on the path',
         'docs/deploy-centos10.md 7.9 covers moving handsets to TLS on 5061.');
     } else if (tls && !required) {
-      // Only the TLS half is optimistic, so only it gets the caveat -- naming
-      // SRTP_REQUIRED against an estate of WebRTC clients would be advice for
-      // a setting that cannot change anything about them.
-      ok('Media encryption',
-        `all ${encrypted} device(s) encrypted (${how}); SRTP offered on TLS ` +
-          '(set SRTP_REQUIRED=true to insist)');
+      // Only the TLS half can be optimistic, so only it gets the caveat --
+      // naming SRTP_REQUIRED against an estate of WebRTC clients would be
+      // advice for a setting that cannot change anything about them.
+      //
+      // A warning rather than an ok, now that this is something somebody chose
+      // rather than the default they were given. Optimistic means the switch
+      // accepts plain RTP when a handset answers with it: the call connects,
+      // sounds normal, and is not encrypted, and nothing anywhere reports it.
+      warn('Media encryption',
+        `${encrypted} device(s) encrypted (${how}), but SRTP_REQUIRED=false, so the ${tls} on ` +
+          'TLS will carry audio in the clear for any handset that answers without SRTP',
+        'Remove SRTP_REQUIRED to insist on it. Any handset that then loses audio is one that ' +
+          'was never encrypting it.');
     } else if (encrypted) {
       ok('Media encryption', `all ${encrypted} device(s) encrypted (${how})`);
     }

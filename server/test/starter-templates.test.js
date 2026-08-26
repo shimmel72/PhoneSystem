@@ -310,13 +310,17 @@ describe('the T58W template', () => {
   });
 
   test('a TLS phone is provisioned to encrypt the audio, not just the signalling', () => {
-    // 1 is Yealink's "optional", which matches the switch: renderPjsipConf
-    // offers SDES to a TLS endpoint and, by default, does not insist. Leave
-    // this at 0 and the phone answers an encrypted offer with plain RTP --
-    // which under optimistic encryption connects, and quietly is not
-    // encrypted, with nothing on the handset or in the log to say so.
+    // 2 is Yealink's "compulsory", which matches the switch: renderPjsipConf
+    // offers SDES to a TLS endpoint and, by default, insists on it. This used
+    // to be 1 -- "optional" -- to match an endpoint that was optimistic, and
+    // the pair of them meant a phone answering an encrypted offer with plain
+    // RTP got a call that connected and was quietly not encrypted, with
+    // nothing on the handset or in the log to say so.
+    //
+    // The two sides have to be read from one decision or they disagree in
+    // exactly that silent direction. See srtpRequired() in lib/sip.js.
     const body = render('transport-tls').body;
-    assert.match(body, /^account\.1\.srtp_encryption = 1$/m);
+    assert.match(body, /^account\.1\.srtp_encryption = 2$/m);
     // And on the port and transport number TLS actually uses.
     assert.match(body, /^account\.1\.sip_server\.1\.port = 5061$/m);
     assert.match(body, /^account\.1\.sip_server\.1\.transport_type = 2$/m);
@@ -331,6 +335,43 @@ describe('the T58W template', () => {
     assert.match(body, /^account\.1\.srtp_encryption = 0$/m);
     assert.match(body, /^account\.1\.sip_server\.1\.port = 5060$/m);
     assert.match(body, /^account\.1\.sip_server\.1\.transport_type = 0$/m);
+  });
+
+  test('an operator who turns the insistence off gets both sides of it', () => {
+    // The other half of the pairing below, and the reason it is worth its own
+    // case: SRTP_REQUIRED=false is a deliberate step back for an estate with a
+    // handset that genuinely cannot do SRTP, and a switch that goes optimistic
+    // while the provisioning file still says compulsory is a phone that
+    // registers and cannot complete a call.
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         db.prepare("UPDATE devices SET transport = 'transport-tls' WHERE id = 1").run();
+         const { renderForDevice } = await import('./src/services/provisioning.js');
+         const { renderPjsipConf } = await import('./src/services/asterisk.js');
+         process.stdout.write('@@' + JSON.stringify({
+           cfg: renderForDevice(1).body, pjsip: renderPjsipConf(1),
+         }));`,
+      ],
+      {
+        cwd: ROOT,
+        env: {
+          ...process.env,
+          DB_PATH: db2,
+          SIP_REGISTRAR_HOST: 'pbx.example.com',
+          SRTP_REQUIRED: 'false',
+        },
+        stdio: 'pipe',
+        encoding: 'utf8',
+      },
+    );
+    const { cfg, pjsip } = JSON.parse(out.slice(out.indexOf('@@') + 2));
+    assert.match(cfg, /^account\.1\.srtp_encryption = 1$/m);
+    assert.match(pjsip, /^media_encryption_optimistic=yes$/m);
   });
 
   test('what the switch insists on, the phone is told to insist on', () => {
