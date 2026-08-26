@@ -92,6 +92,25 @@ export function preflight(env = process.env) {
 
   if (env.CORS_ORIGIN === '*') {
     unsafe.push('CORS_ORIGIN is "*", which lets any site on the internet call this API with a session.');
+  } else if (isProduction(env) && !env.CORS_ORIGIN) {
+    // Unset does not mean closed. `cors({ origin: true })` reflects whichever
+    // Origin arrived, which is the same permission as "*" wearing a different
+    // header -- and only the typed star was ever caught.
+    //
+    // The portal is served from the same origin as this API, so in production
+    // there is nothing legitimate left to reflect: a browser sends no Origin
+    // on a same-origin request, and there is no second front end.
+    //
+    // A warning and not a refusal, deliberately. Sessions here are bearer
+    // tokens rather than cookies, so a reflected origin does not hand another
+    // site an authenticated request the way it would with ambient credentials
+    // -- it widens the surface without opening the door. Refusing to boot over
+    // it would take a working portal down on the next restart after an update,
+    // which is a worse outcome than the thing it fixes.
+    incomplete.push(
+      'CORS_ORIGIN is unset in production, so the API reflects whatever Origin a request carries ' +
+        "-- the same permission as \"*\". Set it to the portal's own URL.",
+    );
   }
 
   if (isProduction(env) && String(env.PROVISIONING_ALLOW_HTTP || '').toLowerCase() === 'true') {

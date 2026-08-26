@@ -431,6 +431,55 @@ was never once used.
   the lot **`Parkinglot`**, with a small L, while the action that asks for it
   spells it `ParkingLot`.
 
+## 4e. Is the conversation itself encrypted?
+
+Run `sudo node scripts/asterisk-doctor.mjs` and read three lines: **Media
+encryption** (the handsets), **Carrier media** (the other end of every outside
+call), and **Media path** (whether the audio reaches this switch at all).
+
+A call has more than one leg and each is answered separately:
+
+| Leg | Encrypted by | Turned on where | Falls back? |
+|---|---|---|---|
+| Desk phone ↔ switch | TLS + SDES-SRTP | `SIP_DEFAULT_TRANSPORT=transport-tls` on the device | yes, unless `SRTP_REQUIRED=true` |
+| App / WebRTC ↔ switch | WSS + DTLS-SRTP | automatic on `transport-wss` (`webrtc=yes`) | no — a WebRTC stack refuses a call without it |
+| Switch ↔ carrier | TLS + SDES-SRTP | the trunk's transport, `transport-tls-carrier` | **no** — the call fails instead |
+| Phone ↔ phone | n/a — `direct_media=no`, so there is no such leg | | |
+
+- **The carrier leg was the gap.** Handsets got SDES and DTLS during the media
+  hardening; the trunk stayed on UDP. So a platform with every phone on TLS had
+  every PSTN conversation crossing the public internet in clear — which is most
+  of the distance — while the report said "all devices encrypted", truthfully,
+  about the half it was counting. A trunk on a TLS transport now renders
+  `media_encryption=sdes` with **`media_encryption_optimistic=no`**: the
+  opposite of the handset rule, because a carrier is one deliberately
+  configured peer and a silent downgrade there is the thing this exists to
+  prevent. The carrier side has to match — on Telnyx, TLS and Encrypted Media
+  on the connection, port 5061.
+- **SDES only on TLS, never on UDP.** SDES carries the media key inside the
+  SDP, so on an unencrypted transport the key travels in clear beside the audio
+  it protects. An endpoint on UDP is left alone rather than given theatre.
+- **`direct_media=no` everywhere.** PJSIP's default is `yes` and nothing set
+  it, so two handsets were re-INVITEd to send audio straight to each other.
+  That was invisible because of an implementation detail worth knowing:
+  `chan_pjsip_get_rtp_peer()` returns `FORBID` as soon as an endpoint has
+  `media_encryption` set — so an encrypted phone never went direct and an
+  unencrypted one always did. Media topology should not be a side effect of
+  whether SRTP happens to be on.
+- **There is no per-call proof of SDES**, and it is worth knowing why before
+  anyone tries to build one. `${CHANNEL(rtp,secure)}` looks like the answer; it
+  reads `AST_SRTP_CRYPTO_OFFER_OK`, and in `res_pjsip_sdp_rtp.c` that flag is
+  set in `parse_dtls_attrib()` and nowhere else. It returns 1 for a WebRTC call
+  and **0 for a perfectly good SDES one**, so a call log built on it would mark
+  every TLS desk phone insecure. The policy is what can be verified, so the
+  policy is what the doctor reports — and it reads it back from `pjsip show
+  endpoint`, not from the file on disk, because the two differ until a reload.
+- **What is still in the clear, by design**: fax on a G.711 trunk (T.38 fixes
+  the codec problem, not the confidentiality one — UDPTL is unencrypted);
+  recordings and voicemail **at rest** on the switch's disk, which are
+  protected by file permissions and not by encryption; and anything past the
+  carrier, which is the PSTN.
+
 ## 4. Recording and voicemail
 
 - `call_recording` on an extension (`off | inbound | outbound | all`) is

@@ -1620,6 +1620,21 @@ export function renderPjsipConf(tenantId) {
       'force_rport=yes',
       'rewrite_contact=yes',
       'rtp_symmetric=yes',
+      // The audio stays on the switch.
+      //
+      // PJSIP's default for this is *yes*, and nothing here set it, so two
+      // handsets on an account were re-INVITEd to send their audio straight to
+      // each other. What made that mostly invisible is an accident of the
+      // implementation: chan_pjsip_get_rtp_peer() returns FORBID the moment an
+      // endpoint has media_encryption set, so an encrypted phone never went
+      // direct and an unencrypted one always did. Media topology should not be
+      // a side effect of whether SRTP happens to be on.
+      //
+      // Direct media on a hosted platform is the wrong trade anyway: the two
+      // phones are usually behind different NATs at different sites, where it
+      // gives one-way audio rather than a saved hop -- and it takes the switch
+      // out of a path it is answerable for.
+      'direct_media=no',
       // A fax adapter set to T.38, which until now was a setting that did
       // nothing. Asterisk refuses a T.38 re-INVITE unless the endpoint says
       // this, so an ATA configured for T.38 fell back to carrying the fax as
@@ -2963,6 +2978,25 @@ export function renderTrunks() {
         : []),
       `aors=${id}`,
       `transport=${transport}`,
+      // The carrier leg, which nothing encrypted.
+      //
+      // The handsets have had this since the media hardening; the trunk never
+      // did, so every call to or from the PSTN crossed the public internet as
+      // plain RTP -- the audio itself, not just the metadata -- while the
+      // portal reported the platform as encrypted on the strength of the
+      // handset half. That is the half nobody thinks to check, because the
+      // carrier feels like infrastructure rather than a hop.
+      //
+      // Required rather than optimistic, which is the opposite of the handset
+      // rule and deliberately so. Optimistic exists because a fleet of desk
+      // phones already in service contains handsets that cannot do SRTP, and
+      // failing their calls is worse than carrying them in clear. A carrier is
+      // one peer, configured deliberately, whose SRTP support is a documented
+      // fact -- so a silent fall back to clear there is not a kindness, it is
+      // the failure this setting exists to prevent.
+      ...(sdesTransport(transport)
+        ? ['media_encryption=sdes', 'media_encryption_optimistic=no']
+        : []),
       ...(t.username ? [`outbound_auth=${id}`] : []),
       `from_domain=${t.host}`,
       // The caller id the dialplan set, presented as the carrier expects it.

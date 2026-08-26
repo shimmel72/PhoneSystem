@@ -119,8 +119,15 @@ const trunkSchema = z.object({
   port: z.coerce.number().min(1).max(65535).optional(),
   username: z.string().optional(),
   password: z.string().optional(),
+  // transport-tls-carrier is the one to pick for an encrypted carrier leg: it
+  // is a transport of its own in pjsip-transports.conf because it needs
+  // verify_server, which the handset transport (the server side of a TLS
+  // connection) has no use for. Anything with "tls" in the name gets SDES with
+  // optimistic off -- see renderTrunks.
   transport: z
-    .enum(['transport-udp', 'transport-tcp', 'transport-tls', 'transport-wss'])
+    .enum([
+      'transport-udp', 'transport-tcp', 'transport-tls', 'transport-tls-carrier', 'transport-wss',
+    ])
     .optional(),
   max_channels: z.coerce.number().min(1).optional(),
   registration: z.coerce.boolean().optional(),

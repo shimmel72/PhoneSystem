@@ -292,10 +292,23 @@ function TrunkModal({ trunk, onClose }: { trunk: Trunk | null; onClose: () => vo
           </Field>
           <Field label="Transport">
             <Select value={form.transport} onChange={(e) => set({ transport: e.target.value })}>
-              <option value="transport-udp">UDP</option>
-              <option value="transport-tcp">TCP</option>
-              <option value="transport-tls">TLS</option>
+              <option value="transport-udp">UDP — signalling and audio in clear</option>
+              <option value="transport-tcp">TCP — signalling and audio in clear</option>
+              <option value="transport-tls-carrier">TLS + SRTP (encrypted, verifies the carrier)</option>
+              <option value="transport-tls">TLS (handset transport — no server verification)</option>
             </Select>
+            {form.transport?.includes('tls') ? (
+              <p className="mt-1 text-xs text-slate-500">
+                The audio is encrypted and a carrier that will not do SRTP fails rather than
+                falling back. The carrier side has to have TLS and SRTP enabled too — on Telnyx
+                that is the connection's Encrypted Media setting, on port 5061.
+              </p>
+            ) : (
+              <p className="mt-1 text-xs text-amber-600">
+                Every call to and from the PSTN crosses the public internet as plain RTP. Anyone
+                on the path can record it.
+              </p>
+            )}
           </Field>
           <Field label="Concurrent channels">
             <Input type="number" value={form.max_channels} onChange={(e) => set({ max_channels: Number(e.target.value) })} />

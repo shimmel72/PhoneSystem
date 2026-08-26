@@ -1302,6 +1302,80 @@ function isKnownWebProxy(address) {
     }
   }
 
+  // The other half of every outside call, which the line above says nothing
+  // about.
+  //
+  // "The phones are on TLS" covers the few metres between a desk and this
+  // switch. The carrier leg is the rest of the distance and it is the public
+  // internet, so a platform with every handset encrypted and a UDP trunk has
+  // every PSTN conversation readable in transit -- while the check above
+  // reports it as fully encrypted, because it only ever counted devices.
+  {
+    const trunks = db
+      .prepare(`SELECT id, name, transport FROM trunks WHERE status != 'disabled'`)
+      .all();
+    const clear = trunks.filter((t) => !String(t.transport || '').includes('tls'));
+
+    if (!trunks.length) {
+      // Nothing to say. The inbound checks already cover having no trunk.
+    } else if (clear.length) {
+      warn('Carrier media',
+        `${clear.length} of ${trunks.length} trunk(s) reach the carrier over ` +
+          `${[...new Set(clear.map((t) => t.transport.replace('transport-', '')))].join(', ')}, so every call to ` +
+          'and from the PSTN crosses the public internet as plain RTP -- the audio, not just the ' +
+          'signalling' + (clear.length < trunks.length ? '' : '; the handset half being on TLS does not change that'),
+        'Set the trunk to TLS + SRTP under Trunks, uncomment [transport-tls-carrier] in ' +
+          'deploy/asterisk/pjsip-transports.conf, and enable TLS and SRTP on the carrier side ' +
+          '(on Telnyx: the connection\'s Encrypted Media setting, port 5061).');
+    } else {
+      ok('Carrier media', `all ${trunks.length} trunk(s) on TLS with SRTP required`);
+    }
+
+    // And whether the switch is running that, rather than having it on disk.
+    // The generated file is only a claim until it has been reloaded, and the
+    // gap between the two is exactly where somebody reads a green line and is
+    // wrong about their platform.
+    const sample = trunks[0];
+    const detail = sample ? asteriskCli(`pjsip show endpoint trunk-${sample.id}`) : '';
+    if (detail && !/No such command|Unable to connect|Unable to find/i.test(detail)) {
+      const running = /^\s*media_encryption\s*:\s*(\S+)/m.exec(detail)?.[1] ?? null;
+      const wanted = String(sample.transport || '').includes('tls') ? 'sdes' : 'no';
+      if (running && running !== wanted) {
+        warn('Carrier media',
+          `the generated configuration says media_encryption=${wanted} for ${sample.name} and the ` +
+            `switch is running ${running}`,
+          'sudo systemctl start phonesystem-sync, then: sudo asterisk -rx "module reload res_pjsip.so"');
+      }
+    }
+  }
+
+  // Whether the audio goes through the switch at all.
+  //
+  // PJSIP's default for direct_media is *yes*, and nothing here set it until
+  // recently -- so two handsets on an account were re-INVITEd to send their
+  // audio straight to each other. It was mostly invisible because
+  // chan_pjsip_get_rtp_peer() returns FORBID as soon as an endpoint has
+  // media_encryption set: an encrypted phone never went direct and an
+  // unencrypted one always did. A switch still running config from before this
+  // has the audio of its plain-UDP phones leaving the path entirely.
+  {
+    const sample = db
+      .prepare("SELECT sip_username FROM devices WHERE status = 'active' LIMIT 1")
+      .get();
+    const detail = sample ? asteriskCli(`pjsip show endpoint ${sample.sip_username}`) : '';
+    if (detail && !/No such command|Unable to connect|Unable to find/i.test(detail)) {
+      const running = /^\s*direct_media\s*:\s*(\S+)/m.exec(detail)?.[1] ?? null;
+      if (running && running !== 'false') {
+        warn('Media path',
+          'the switch is running direct_media=true on the handset endpoints, so the audio of an ' +
+            'unencrypted internal call goes phone to phone and never reaches this switch',
+          'sudo systemctl start phonesystem-sync, then: sudo asterisk -rx "module reload res_pjsip.so"');
+      } else if (running) {
+        ok('Media path', 'audio stays on the switch (direct_media off), whatever the transport');
+      }
+    }
+  }
+
   // Accounts with no number to present.
   //
   // Not a cosmetic gap. With nothing set Asterisk sends the channel's caller
