@@ -36,7 +36,21 @@ export type User = {
 type AuthValue = {
   user: User | null;
   loading: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  /**
+   * Signs in, and says whether that is the whole of it.
+   *
+   * 'required' means this account has an authenticator and the code has not
+   * been given yet; 'enrol' means it must set one up before it can go
+   * anywhere. In both cases a token is stored and it reaches the two-factor
+   * routes and nothing else -- the server refuses everything until the second
+   * step, so a client that ignored this would simply find every screen
+   * answering 401.
+   */
+  login: (email: string, password: string) => Promise<'done' | 'required' | 'enrol'>;
+  /** The second step: the code, or a backup code. */
+  verifyMfa: (code: string) => Promise<void>;
+  /** Turning it on, from the sign-in page or from a profile. */
+  completeMfaEnrolment: (user: User) => void;
   /** Take a session the server issued without a sign-in — see below. */
   adopt: (token: string, user: User) => void;
   logout: () => void;
@@ -89,12 +103,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       loading,
       async login(email, password) {
-        const res = await api<{ token: string; user: User }>('/auth/login', {
-          method: 'POST',
-          body: { email, password },
-        });
+        const res = await api<{ token: string; user: User; mfa?: 'required' | 'enrol' }>(
+          '/auth/login',
+          { method: 'POST', body: { email, password } },
+        );
         setToken(res.token);
+        // Not signed in yet when a second factor is outstanding: the user is
+        // held back until it is presented, so nothing renders a console the
+        // server will refuse to answer for.
+        if (res.mfa) return res.mfa;
         arrive(res.user);
+        return 'done';
+      },
+      async verifyMfa(code) {
+        const res = await api<{ user: User }>('/auth/mfa/verify', {
+          method: 'POST',
+          body: { code },
+        });
+        arrive(res.user);
+      },
+      completeMfaEnrolment(next: User) {
+        arrive(next);
       },
       /**
        * Take a session the server has just handed us, without a sign-in.
@@ -109,6 +138,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         arrive(next);
       },
       logout() {
+        // Tell the server first, so the session ends rather than the token
+        // merely being forgotten here. Best effort: a failed call must not
+        // leave somebody looking at a console they pressed "sign out" on.
+        api('/auth/logout', { method: 'POST' }).catch(() => {});
         setToken(null);
         arrive(null);
       },

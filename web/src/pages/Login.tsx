@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { Button, Card, ErrorNote, Field, Input, cx } from '../components/ui';
+import { MfaEnrolment } from '../components/MfaEnrolment';
 
 type DemoAccount = { email: string; name: string; role: string; reseller: string | null; tenant: string | null };
 
@@ -15,12 +16,21 @@ const ROLE_COPY: Record<string, { title: string; blurb: string }> = {
 };
 
 export function Login() {
-  const { login } = useAuth();
+  const { login, verifyMfa } = useAuth();
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  /**
+   * The second step, when there is one.
+   *
+   * 'required' -- this account has an authenticator; 'enrol' -- it must set
+   * one up before it goes anywhere. Both states already hold a token, and that
+   * token reaches the two-factor routes and nothing else.
+   */
+  const [step, setStep] = useState<'password' | 'required' | 'enrol'>('password');
+  const [code, setCode] = useState('');
 
   const { data: demo } = useQuery({
     queryKey: ['demo-accounts'],
@@ -32,10 +42,26 @@ export function Login() {
     setBusy(true);
     setError(null);
     try {
-      await login(creds?.email ?? email, creds?.password ?? password);
+      const next = await login(creds?.email ?? email, creds?.password ?? password);
+      if (next === 'done') navigate('/');
+      else setStep(next);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await verifyMfa(code.trim());
       navigate('/');
     } catch (err) {
       setError(err);
+      setCode('');
     } finally {
       setBusy(false);
     }
@@ -60,6 +86,32 @@ export function Login() {
             </div>
           </div>
 
+          {step === 'required' ? (
+            <form onSubmit={submitCode} className="space-y-4">
+              <p className="text-sm text-slate-600 dark:text-neutral-300">
+                Enter the six-digit code from your authenticator app. If you have lost the
+                phone, one of your backup codes works here instead.
+              </p>
+              <Field label="Code">
+                <Input
+                  // A code is digits, but a backup code is not -- so no numeric
+                  // input mode, which on a phone would offer a keypad that
+                  // cannot type one.
+                  autoFocus autoComplete="one-time-code" required value={code}
+                  onChange={(e) => setCode(e.target.value)} placeholder="123456"
+                />
+              </Field>
+              <ErrorNote error={error} />
+              <Button type="submit" variant="primary" className="w-full" disabled={busy}>
+                {busy ? 'Checking...' : 'Continue'}
+              </Button>
+            </form>
+          ) : step === 'enrol' ? (
+            <MfaEnrolment
+              onDone={() => navigate('/')}
+              intro="This account can reach health information, so it needs an authenticator app before you can go any further."
+            />
+          ) : (
           <form onSubmit={submit} className="space-y-4">
             <Field label="Email">
               <Input
@@ -78,6 +130,7 @@ export function Login() {
               {busy ? 'Signing in...' : 'Sign in'}
             </Button>
           </form>
+          )}
         </Card>
 
         {demo?.enabled && (

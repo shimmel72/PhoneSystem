@@ -8,7 +8,8 @@ import {
   Badge, Button, Card, CardHeader, cx, ErrorNote, Field, Input, LoadingBlock, Modal, PageHeader,
   Select, StatusDot, useToast,
 } from '../components/ui';
-import { currentZone, duration } from '../lib/format';
+import { currentZone, duration, relative } from '../lib/format';
+import { MfaEnrolment } from '../components/MfaEnrolment';
 import { zoneLabel, zonesFor } from '../lib/timezones';
 
 /**
@@ -106,6 +107,7 @@ export function Settings() {
             <ProfileCard />
             <TimeZoneCard />
             <PasswordCard />
+            <SecondFactorCard />
           </>
         )}
 
@@ -511,6 +513,104 @@ function PasswordCard() {
         >
           Update password
         </Button>
+      </div>
+    </Card>
+  );
+}
+
+/**
+ * The second factor, and where this account is signed in.
+ *
+ * Voluntary here for everybody, and not removable by anyone whose account can
+ * reach health information -- the server refuses that, and the button says so
+ * rather than letting somebody find out from a 403.
+ */
+function SecondFactorCard() {
+  const { user } = useAuth();
+  const [enrolling, setEnrolling] = useState(false);
+  const [password, setPassword] = useState('');
+  const me = useQuery({ queryKey: ['me'], queryFn: () => api<{ user: any }>('/auth/me') });
+  const sessions = useQuery({
+    queryKey: ['sessions'],
+    queryFn: () => api<{ data: any[] }>('/auth/sessions'),
+  });
+  const on = Boolean(me.data?.user?.mfa_enabled);
+
+  const disable = useAction({
+    request: () => post('/auth/mfa/disable', { password }),
+    success: 'Authenticator removed',
+    onDone: () => {
+      setPassword('');
+      me.refetch();
+    },
+  });
+
+  const endOthers = useAction({
+    request: () => post('/auth/sessions/end-others', {}),
+    success: 'Every other session ended',
+    onDone: () => sessions.refetch(),
+  });
+
+  return (
+    <Card>
+      <CardHeader
+        title="Two-factor authentication"
+        subtitle={on ? 'On for this login' : 'A code from an app, as well as your password'}
+      />
+      <div className="space-y-4 p-5">
+        {enrolling ? (
+          <MfaEnrolment
+            onDone={() => {
+              setEnrolling(false);
+              me.refetch();
+            }}
+          />
+        ) : on ? (
+          <>
+            <p className="text-sm text-slate-600 dark:text-neutral-300">
+              Signing in on a new browser asks for a code from your authenticator app.
+            </p>
+            <ErrorNote error={disable.error} />
+            <Field label="Password" hint="Needed to remove it">
+              <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+            </Field>
+            <Button
+              disabled={disable.isPending || password.length < 1}
+              onClick={() => disable.mutate(undefined)}
+            >
+              Remove the authenticator
+            </Button>
+          </>
+        ) : (
+          <>
+            <p className="text-sm text-slate-600 dark:text-neutral-300">
+              A stolen password is enough to sign in as {user?.name ?? 'you'} today. This makes it
+              not enough.
+            </p>
+            <Button variant="primary" onClick={() => setEnrolling(true)}>
+              Set up an authenticator app
+            </Button>
+          </>
+        )}
+
+        {sessions.data?.data?.length ? (
+          <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">
+            <div className="mb-2 text-sm font-medium">Where you are signed in</div>
+            <ul className="space-y-1 text-sm text-slate-600 dark:text-neutral-300">
+              {sessions.data.data.map((s: any, i: number) => (
+                <li key={i}>
+                  {s.current ? 'This browser' : s.audience} — {s.ip || 'unknown address'}, last used{' '}
+                  {relative(s.last_seen_at)}
+                </li>
+              ))}
+            </ul>
+            {sessions.data.data.length > 1 && (
+              <Button className="mt-3" onClick={() => endOthers.mutate(undefined)}>
+                Sign out everywhere else
+              </Button>
+            )}
+          </div>
+        ) : null}
       </div>
     </Card>
   );

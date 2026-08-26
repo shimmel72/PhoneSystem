@@ -44,6 +44,23 @@ const ADDED_COLUMNS = [
   ['resellers', 'reseller_plan_id', 'INTEGER REFERENCES reseller_plans(id) ON DELETE SET NULL'],
   // Kari's Law: who on site is told when someone dials 911.
   ['tenants', 'emergency_notify', "TEXT NOT NULL DEFAULT ''"],
+  // Whether this account's calls may carry protected health information. Off
+  // for every existing account, deliberately: turning it on changes what the
+  // people there receive -- their voicemail stops arriving with the recording
+  // attached -- and that is a conversation to have with them, not a surprise
+  // to deliver in an upgrade.
+  ['tenants', 'phi_mode', 'INTEGER NOT NULL DEFAULT 0'],
+  // A second factor, on both login tables. Empty secret and 0 means the
+  // account has none, which is every account until somebody enrols -- turning
+  // it on for an estate from a migration would lock every one of them out.
+  ['users', 'mfa_secret', "TEXT NOT NULL DEFAULT ''"],
+  ['users', 'mfa_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  ['users', 'mfa_backup_codes', "TEXT NOT NULL DEFAULT ''"],
+  ['users', 'mfa_enrolled_at', 'TEXT'],
+  ['staff', 'mfa_secret', "TEXT NOT NULL DEFAULT ''"],
+  ['staff', 'mfa_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  ['staff', 'mfa_backup_codes', "TEXT NOT NULL DEFAULT ''"],
+  ['staff', 'mfa_enrolled_at', 'TEXT'],
   // Carrier provisioning for a location. Until these are set, the address is
   // recorded here and unknown to the carrier -- which means it would not
   // reach a PSAP.

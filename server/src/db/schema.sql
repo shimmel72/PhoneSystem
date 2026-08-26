@@ -114,9 +114,50 @@ CREATE TABLE IF NOT EXISTS tenants (
   after_hours_id  INTEGER,
   max_channels    INTEGER NOT NULL DEFAULT 20,
   balance_cents   INTEGER NOT NULL DEFAULT 0,         -- negative => owes money
+  -- This account's calls may carry protected health information, so the
+  -- platform is a Business Associate for it and several ordinary conveniences
+  -- become disclosures. Per account and not per platform: a switch will have
+  -- one medical practice and forty businesses that are not, and a global
+  -- setting would either cripple the forty or protect nobody.
+  --
+  -- What it changes is in lib/phi.js. Nothing here is a claim of compliance --
+  -- see docs/hipaa.md, which is mostly about the parts that are not code.
+  phi_mode        INTEGER NOT NULL DEFAULT 0,
   created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_tenants_reseller ON tenants(reseller_id);
+
+-- ----------------------------------------------------------------- sessions
+--
+-- One row per sign-in, so a session is a thing that exists rather than a
+-- signature that has not expired yet.
+--
+-- A bearer token on its own cannot be ended. Signing out throws the token away
+-- on the client and the token goes on being valid for the rest of its twelve
+-- hours; an administrator revoking somebody's access waits for the same clock;
+-- and "automatic logoff" -- 45 CFR 164.312(a)(2)(iii) -- cannot be implemented
+-- at all, because nothing on the server knows when the browser was last
+-- touched.
+--
+-- So the token carries a jti, this is the row it names, and both the idle
+-- clock and revocation live here. See lib/sessions.js.
+CREATE TABLE IF NOT EXISTS sessions (
+  id            TEXT    PRIMARY KEY,          -- the token's jti, 256 random bits
+  actor         TEXT    NOT NULL,             -- user | staff, i.e. which table actor_id is in
+  actor_id      INTEGER NOT NULL,
+  audience      TEXT    NOT NULL DEFAULT 'portal',
+  ip            TEXT    NOT NULL DEFAULT '',
+  user_agent    TEXT    NOT NULL DEFAULT '',
+  -- Whether the second factor has been presented. A session created by the
+  -- password alone is good for the enrolment and verification routes and for
+  -- nothing else.
+  mfa_ok        INTEGER NOT NULL DEFAULT 1,
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  last_seen_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  ended_at      TEXT,
+  ended_reason  TEXT    NOT NULL DEFAULT ''   -- signed_out | idle | revoked | password_changed
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_actor ON sessions(actor, actor_id, ended_at);
 
 -- -------------------------------------------------------------------- staff
 --

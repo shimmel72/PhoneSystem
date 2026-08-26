@@ -34,6 +34,8 @@ type Tenant = {
   billing_state?: string;
   max_channels: number;
   telnyx_connection_id?: string;
+  /** Whether this account's calls may carry protected health information. */
+  phi_mode?: boolean | number;
 };
 
 export function Customers() {
@@ -375,6 +377,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
       address: '',
       billing_state: '',
       max_channels: 20,
+      phi_mode: false,
       telnyx_connection_id: '',
       admin_email: '',
       admin_name: '',
@@ -515,6 +518,27 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
           <Field label="Billing email">
             <Input type="email" value={form.billing_email} onChange={(e) => set({ billing_email: e.target.value })} />
           </Field>
+          <div className="sm:col-span-2 rounded-lg border border-slate-200 p-3">
+            <label className="flex items-start gap-3">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={Boolean(form.phi_mode)}
+                onChange={(e) => set({ phi_mode: e.target.checked })}
+              />
+              <span className="text-sm">
+                <span className="font-medium">This account's calls may carry health information</span>
+                <span className="mt-1 block text-slate-500">
+                  For a medical practice or anyone else you have signed a Business Associate
+                  Agreement with. Voicemail stops being texted, and the email becomes a
+                  notification with no caller, no transcript and no recording attached —
+                  people at this account will notice the change, so tell them first.
+                  Transcription and an AI receptionist are refused unless you have recorded a
+                  BAA with that provider. It is not a claim of compliance; see docs/hipaa.md.
+                </span>
+              </span>
+            </label>
+          </div>
           <Field label="Phone">
             <Input value={form.phone} onChange={(e) => set({ phone: e.target.value })} />
           </Field>

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
+import { speechAllowed, PHI_REFUSALS } from '../lib/phi.js';
 import { resolveFile, mimeFor } from './voicemail.js';
 import { TranscriptionError, transcriptionProvider } from './transcription.js';
 
@@ -63,6 +64,24 @@ export async function transcribeMessage(id) {
   if (!msg) throw new HttpError(404, 'Message not found');
 
   const driver = transcriptionProvider();
+
+  // Transcription is a disclosure to a subcontractor: the recording leaves
+  // this platform and is processed by somebody else. For an account carrying
+  // protected health information that needs a Business Associate Agreement
+  // with the provider doing the processing, and no code can discover whether
+  // one was signed -- so it is asserted in BAA_PROVIDERS, and the default is
+  // that nobody has signed anything.
+  //
+  // Checked before `configured`, because the answer is the same whether or not
+  // a provider is set up: this account's audio is not going there.
+  const speech = speechAllowed(msg.tenant_id, driver.name);
+  if (!speech.allowed) {
+    return settleTranscript(msg.id, {
+      status: 'skipped',
+      error: PHI_REFUSALS.transcription,
+    });
+  }
+
   if (!driver.configured) {
     // Not a failure of this message -- there is nothing to fail with. Its own
     // state, so it can be picked up if a provider is configured later.

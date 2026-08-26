@@ -1,6 +1,8 @@
 import jwt from 'jsonwebtoken';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
+import { startSession, touchSession, SESSION_MESSAGES } from '../lib/sessions.js';
+import { carriesPhi } from '../lib/phi.js';
 
 export const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-secret-change-me';
 export const TOKEN_TTL = process.env.TOKEN_TTL || '12h';
@@ -11,9 +13,14 @@ export const TOKEN_TTL = process.env.TOKEN_TTL || '12h';
  * the two populations are told apart at the door, and a token should say what
  * it was issued for rather than leave that to be reconstructed.
  */
-export function signToken(user, audience = 'portal') {
+export function signToken(user, audience = 'portal', { req = null, mfaOk = true } = {}) {
+  // Every token names a session row, so that signing out, revoking access and
+  // the idle timeout are all possible -- none of which a bare signature can
+  // do. See lib/sessions.js.
+  const jti = startSession({ user, audience, req, mfaOk });
   return jwt.sign(
     {
+      jti,
       sub: user.id,
       email: user.email,
       role: user.role,
@@ -101,8 +108,55 @@ export function authenticate(req, _res, next) {
     return next(new HttpError(401, 'Your password was changed -- please sign in again'));
   }
 
+  // The session behind the token: still open, and not idle.
+  //
+  // A token with no jti was issued before sessions existed. It cannot be
+  // checked against anything, so it is refused rather than trusted -- the same
+  // call as the actor check above, and for the same reason.
+  const over = touchSession(claims.jti, user);
+  if (over) {
+    return next(new HttpError(401, SESSION_MESSAGES[over] ?? SESSION_MESSAGES.ended));
+  }
+
   req.user = user;
+  req.sessionId = claims.jti;
   req.tokenAudience = claims.aud_kind ?? 'portal';
+  next();
+}
+
+/**
+ * Whether this account has to have a second factor.
+ *
+ * Anyone with access to an account carrying health information, because that
+ * is where a stolen password reaches PHI -- and optionally the staff who can
+ * reach every account on the platform, which is the other place a single
+ * password is worth too much.
+ *
+ * Not a blanket requirement: turning MFA on for an estate of desk-phone users
+ * who have never seen an authenticator app produces a support queue, not
+ * security.
+ */
+export function mfaRequiredFor(user) {
+  if (!user) return false;
+  if (user.tenant_id && carriesPhi(user.tenant_id)) return true;
+  const staffRule = String(process.env.MFA_REQUIRE_STAFF || '').toLowerCase() === 'true';
+  return Boolean(staffRule && user.is_staff);
+}
+
+/**
+ * Refuses a session that has the password behind it and not the second factor.
+ *
+ * The challenge session exists so enrolment and verification can be done by
+ * somebody who is halfway signed in; it must reach nothing else, or the second
+ * factor is a suggestion.
+ */
+export function requireMfaComplete(req, _res, next) {
+  const row = req.sessionId
+    ? db.prepare('SELECT mfa_ok FROM sessions WHERE id = ?').get(req.sessionId)
+    : null;
+  if (row && !row.mfa_ok) {
+    return next(new HttpError(401, 'Finish signing in with your authenticator app'));
+  }
   next();
 }
 

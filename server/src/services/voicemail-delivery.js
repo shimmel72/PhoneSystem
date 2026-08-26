@@ -4,6 +4,7 @@ import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
 import { asInstant, resolveFile, mimeFor } from './voicemail.js';
+import { carriesPhi } from '../lib/phi.js';
 
 /**
  * Emailing a voicemail on to the person it was left for.
@@ -128,7 +129,34 @@ export function callerLabel(msg) {
  * and this one sits in an inbox indefinitely; the link goes to the page,
  * which asks who you are.
  */
-export function composeVoicemailEmail(msg, { attachable, attachment, bytes, reason }) {
+export function composeVoicemailEmail(msg, { attachable, attachment, bytes, reason, phi }) {
+  // For an account carrying protected health information, an email is a
+  // channel this platform does not control the far end of -- it lands wherever
+  // the address points, often a personal inbox, and sits there. So it carries
+  // no content at all: not the recording, not the transcript, and not who
+  // rang, because the fact that this particular person telephoned a medical
+  // practice is itself the disclosure.
+  //
+  // What is left is the one thing that is nobody's health information: which
+  // of your own mailboxes has something waiting.
+  if (phi) {
+    const lines = [
+      `There is a new voicemail for ${msg.box_name || msg.mailbox}.`,
+      '',
+      'This account is set to carry protected health information, so nothing about the caller or',
+      'the message is sent by email. Sign in to hear it.',
+    ];
+    if (process.env.PUBLIC_BASE_URL) {
+      lines.push('', `${process.env.PUBLIC_BASE_URL.replace(/\/$/, '')}/voicemail`);
+    }
+    return {
+      to: msg.delivered_to,
+      subject: `New voicemail for ${msg.box_name || msg.mailbox}`,
+      text: `${lines.join('\n')}\n`,
+      attachments: [],
+    };
+  }
+
   const who = callerLabel(msg);
   const lines = [
     `A voicemail was left for ${msg.box_name || msg.mailbox}.`,
@@ -201,9 +229,15 @@ export async function deliverMessage(id) {
   // Three separate reasons the audio might not go, and the person reading the
   // email is owed the actual one. "Not attached" with no explanation reads as
   // a broken system every time.
+  const phi = carriesPhi(msg.tenant_id);
+
   let reason = '';
-  let attachable = attachAllowed(msg);
-  if (!attachable) {
+  let attachable = attachAllowed(msg) && !phi;
+  if (phi) {
+    reason =
+      'This account carries protected health information, so the recording and the transcript are ' +
+      'not emailed. The message is in the portal.';
+  } else if (!attachable) {
     reason = 'This mailbox is set not to send the recording by email.';
   } else if (!exists) {
     attachable = false;
@@ -220,7 +254,7 @@ export async function deliverMessage(id) {
     : null;
 
   try {
-    await driver.send(composeVoicemailEmail(msg, { attachable, attachment, bytes, reason }));
+    await driver.send(composeVoicemailEmail(msg, { attachable, attachment, bytes, reason, phi }));
     const after = settleDelivery(msg.id, {
       ...nextDeliveryState({ attempts, driver: driver.name }),
       error: reason,
@@ -281,6 +315,20 @@ function afterDelivery(msg) {
 export async function forwardByEmail(messageId, box, to, sender) {
   const msg = messageFor(messageId);
   if (!msg) throw new HttpError(404, 'Message not found');
+
+  // Forwarding is the same disclosure as the automatic email, chosen by hand.
+  // Somebody sending a patient's message on to a colleague's inbox is the
+  // ordinary, well-meant version of the thing this account is marked to
+  // prevent, so it is refused here rather than left to a policy nobody reads.
+  if (carriesPhi(msg.tenant_id)) {
+    return {
+      ok: false,
+      error:
+        'This account carries protected health information, so a voicemail cannot be emailed on. ' +
+        'Whoever needs to hear it can be given access to the mailbox in the portal.',
+    };
+  }
+
 
   const driver = mailer();
   if (!driver.configured) {

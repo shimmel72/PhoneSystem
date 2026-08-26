@@ -3,6 +3,7 @@ import { HttpError } from '../lib/http.js';
 import { smsProvider, senderFor } from './sms-provider.js';
 import { callerLabel, duration, receivedIn } from './voicemail-delivery.js';
 import { minutesSince } from './voicemail.js';
+import { carriesPhi, PHI_REFUSALS } from '../lib/phi.js';
 
 /**
  * Texting somebody that a voicemail is waiting.
@@ -79,6 +80,23 @@ export async function notifyBySms(id) {
   const msg = messageFor(id);
   if (!msg) throw new HttpError(404, 'Message not found');
   if (!msg.sms_notify) return msg;
+
+  // Before anything else, including before asking whether a provider exists:
+  // for an account that carries protected health information this message is
+  // a disclosure, and refusing it here rather than in the interface is the
+  // point -- a hidden button is walked past by an API call, an old client, or
+  // this function being called from somewhere else tomorrow.
+  //
+  // Recorded as skipped with the reason, like every other not-sent outcome, so
+  // it appears on the voicemail screen instead of looking like a text that
+  // vanished.
+  if (carriesPhi(msg.tenant_id)) {
+    return settleSms(msg.id, {
+      status: 'skipped',
+      error: PHI_REFUSALS.sms,
+      to: msg.sms_notify,
+    });
+  }
 
   const driver = smsProvider();
   if (!driver.configured) {

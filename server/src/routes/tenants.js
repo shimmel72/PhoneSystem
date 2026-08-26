@@ -185,6 +185,14 @@ const tenantSchema = z.object({
   // Kari's Law: who on site is alerted when 911 is dialled. An account
   // administrator owns this, not the reseller -- they are the ones on site.
   emergency_notify: z.string().optional(),
+  // Whether this account's calls may carry protected health information.
+  //
+  // Not a customer-settable field, and that is the point: it changes what the
+  // people at the account receive -- voicemail stops arriving with the
+  // recording attached, texts stop entirely -- so it belongs with whoever
+  // signed the Business Associate Agreement, which is the operator or the
+  // reseller. See lib/phi.js and docs/hipaa.md.
+  phi_mode: z.coerce.boolean().optional(),
   // The account's default. 0 keeps messages until the mailbox is full; a
   // mailbox set to -1 follows whatever this says.
   voicemail_retention_days: z.coerce.number().int().min(0).max(3650).optional(),
@@ -403,7 +411,7 @@ router.patch(
       // billing_state is not in the customer's list. It decides what tax they
       // are charged, which is not a field the party being charged sets.
       : ['name', 'billing_email', 'phone', 'address', 'billing_state', 'timezone', 'status',
-         'max_channels', 'plan_id', 'emergency_notify', 'telnyx_connection_id',
+         'max_channels', 'plan_id', 'emergency_notify', 'phi_mode', 'telnyx_connection_id',
          'voicemail_retention_days', 'operator_type', 'operator_id',
          'max_hops', 'hop_limit_type', 'hop_limit_id',
          'after_hours_type', 'after_hours_id'];
@@ -446,7 +454,15 @@ router.patch(
     for (const key of allowed) {
       if (body[key] === undefined) continue;
       sets.push(`${key} = ?`);
-      params.push(key === 'billing_state' ? String(body[key]).toUpperCase() : body[key]);
+      params.push(
+        key === 'billing_state'
+          ? String(body[key]).toUpperCase()
+          // better-sqlite3 refuses a JavaScript boolean outright, so a coerced
+          // flag has to arrive as a number or the whole save throws.
+          : typeof body[key] === 'boolean'
+            ? Number(body[key])
+            : body[key],
+      );
     }
     if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
     params.push(tenant.id);
@@ -472,6 +488,20 @@ router.patch(
         entityId: tenant.id,
         tenantId: tenant.id,
         detail: { state: tax.state, source: tax.source, tax_pct: tax.tax_pct, known: tax.known },
+      });
+    }
+
+    // Turning PHI handling on or off is its own entry, not a field buried in
+    // a tenant.updated detail blob. It changes what an account's people
+    // receive and what this platform is answerable for, and "when did this
+    // account become a HIPAA account, and who said so" is a question somebody
+    // will eventually have to answer from the log.
+    if (body.phi_mode !== undefined && Number(body.phi_mode) !== Number(tenant.phi_mode)) {
+      audit(req, {
+        action: body.phi_mode ? 'tenant.phi_mode_on' : 'tenant.phi_mode_off',
+        entity: 'tenant',
+        entityId: tenant.id,
+        tenantId: tenant.id,
       });
     }
 

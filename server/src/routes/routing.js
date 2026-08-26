@@ -6,8 +6,27 @@ import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { assertNumberFree, assertParkRangeFree, releaseNumbers } from '../lib/numbering.js';
 import { checkDestination, destinationEnum, describeDestination } from '../lib/destinations.js';
-import { intentSlug, retireAssistant, syncAssistant } from '../services/ai-receptionist.js';
+import { aiProviderName, intentSlug, retireAssistant, syncAssistant } from '../services/ai-receptionist.js';
 import { assertTenantServed } from '../lib/service.js';
+import { speechAllowed, PHI_REFUSALS } from '../lib/phi.js';
+
+/**
+ * An AI receptionist answers the call in place of a person, which means the
+ * caller's speech goes to whoever runs the agent.
+ *
+ * For an account carrying protected health information that provider is a
+ * subcontractor holding PHI, and needs a Business Associate Agreement before
+ * a single call reaches it. Refused at the moment somebody sets one up, where
+ * the person reading the error is the one who can go and get the agreement --
+ * rather than at render time, which would leave a receptionist that exists,
+ * looks configured, and quietly answers nobody.
+ */
+function assertSpeechAllowed(def, tenant) {
+  if (def.table !== 'ai_receptionists') return;
+  const provider = aiProviderName() || 'the speech provider';
+  const { allowed } = speechAllowed(tenant.id, provider);
+  if (!allowed) throw new HttpError(422, PHI_REFUSALS.ai(provider));
+}
 
 export const router = Router();
 
@@ -377,6 +396,7 @@ router.post(
     // A lot takes a block, not a number -- see assertParkRangeFree.
     if (def.table === 'park_groups') assertParkRangeFree(tenant.id, body);
     assertDestinations(tenant.id, body);
+    assertSpeechAllowed(def, tenant);
 
     const values = { ...body };
     for (const f of def.jsonFields) values[f] = JSON.stringify(body[f] ?? []);

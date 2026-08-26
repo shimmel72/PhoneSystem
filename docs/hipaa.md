@@ -29,8 +29,10 @@ random or infrequent basis" — the phone company, the post office. This platfor
 stores voicemail audio, call recordings, received faxes and transcripts. Once
 you store it, you are a Business Associate of everyone whose PHI you hold.
 
-So: yes, this can be made to carry PHI. Three of the things standing in the way
-are code, and I can build those. The largest one is not code at all.
+So: yes, this can be made to carry PHI. The things standing in the way that
+were code have been built — a per-account PHI flag, the three features that
+leaked closed, a second factor, and sessions that can actually be ended. What
+is left is listed in §5, and the largest item was never code at all: it is §2.
 
 ---
 
@@ -74,13 +76,13 @@ is reasonable. "We did not get round to it" is not that documentation.
 |---|---|---|
 | §164.312(a)(2)(i) Unique user identification **(R)** | **Done** — one login per person, no shared accounts | `users`, `middleware/auth.js` |
 | §164.312(a)(2)(ii) Emergency access **(R)** | **Partly** — platform operator can reach any account; no documented break-glass procedure | `middleware/scope.js` |
-| §164.312(a)(2)(iii) Automatic logoff **(A)** | **Weak** — `TOKEN_TTL` is 12h with no idle timeout, so a browser left open at a nurses' station stays signed in all shift | `middleware/auth.js:6` |
+| §164.312(a)(2)(iii) Automatic logoff **(A)** | **Done for PHI accounts** — a session row per sign-in carries an idle clock; 15 minutes by default for anyone who can reach a PHI account (`PHI_IDLE_MINUTES`), off elsewhere unless `IDLE_MINUTES` says otherwise | `lib/sessions.js` |
 | §164.312(a)(2)(iv) Encryption at rest **(A)** | **Partial** — credentials and API keys are AES-256-GCM (`lib/secrets.js`); **recordings, voicemail audio, faxes and transcripts are plaintext files** | `services/recording-store.js`, `voicemail-store.js`, `fax-store.js` |
 | §164.312(b) Audit controls **(R)** | **Done, and better than most** — reads are logged, not just writes: `recording.played`, `recording.downloaded`, `voicemail.played`, `voicemail.downloaded`, `voicemail.pin_read` | `lib/audit.js`, `routes/recordings.js`, `routes/voicemail.js` |
 | §164.312(c) Integrity **(A)** | **Partial** — no checksums on stored media; nothing detects a recording altered on disk | |
 | §164.312(d) Person or entity authentication **(R)** | **Done** — bcrypt, single-use setup tokens, throttled sign-in | `middleware/auth.js`, `middleware/throttle.js` |
 | §164.312(e)(2)(ii) Transmission encryption **(A)** | **Available, not default** — TLS + SRTP on handsets and the carrier leg, DTLS-SRTP for the app; UDP is still the default transport | `services/asterisk.js`, [asterisk-integration.md §4e](asterisk-integration.md) |
-| **MFA** | **Absent.** Not named in the current Security Rule, but on every healthcare security questionnaire you will ever be sent | |
+| **MFA** | **Done** — TOTP (RFC 6238, verified against the published test vectors) with single-use backup codes; voluntary for anyone, required and non-removable for anyone with access to a PHI account, and optionally for staff (`MFA_REQUIRE_STAFF`) | `lib/totp.js`, `routes/auth.js` |
 
 A note on where the rule is going: the Security Rule NPRM published 6 January
 2025 would make encryption at rest and MFA **required** rather than
@@ -95,44 +97,58 @@ not in doubt, and both are worth building for now.
 These are features working exactly as designed. They are also, for a medical
 account, disclosures.
 
-1. **Voicemail-to-SMS** (`services/voicemail-sms.js`) puts the caller's number
-   and a slice of the transcript into a text message. A text is carried and
-   stored by carriers you have no agreement with and lands on a lock screen
-   anyone can read. This is the single most-cited failure of this kind. For a
-   PHI account it has to be off — not shortened, off.
+**All three are now refused for an account with the PHI flag on**, at the point
+of sending rather than in the interface — a control that only removes a button
+is walked past by an API call, an old client, or the same function being called
+from somewhere else next month.
 
-2. **Voicemail-to-email with the recording attached** (`services/voicemail-delivery.js`)
-   sends the message itself to whatever address is on file, over a path that
-   ends at a mail provider you may have no BAA with, and often at a personal
-   inbox. The compliant shape is a notification with **no content**: "you have
-   a new message, sign in to hear it."
+1. **Voicemail-to-SMS** (`services/voicemail-sms.js`) put the caller's number
+   and a slice of the transcript into a text message: carried and stored by
+   carriers you have no agreement with, landing on a lock screen anyone can
+   read. The single most-cited failure of this kind. Now recorded as skipped
+   with the reason, so it reads as a decision on the voicemail screen rather
+   than as a text that vanished.
 
-3. **Transcription and the AI receptionist** send patient audio to a third
-   party by design. Neither is wrong — they need a BAA, zero retention, and a
-   per-account switch so an account without those cannot silently use them.
+2. **Voicemail-to-email** (`services/voicemail-delivery.js`) attached the
+   recording and sent it wherever the address pointed, often a personal inbox.
+   Now a notification with **no content at all** — not the recording, not the
+   transcript, and not who rang, because that this person telephoned a medical
+   practice is itself the disclosure. What is left is which of your own
+   mailboxes has something waiting. Forwarding one by hand is refused too.
+
+3. **Transcription and the AI receptionist** hand patient audio to a third
+   party by design. Both are now refused unless the deployment has recorded a
+   BAA with that specific provider in `BAA_PROVIDERS` — nothing can discover
+   whether a piece of paper was signed, so it is asserted, and the default is
+   that nobody has signed anything.
 
 ---
 
 ## 5. What would have to be built
 
-In the order I would do it:
+**Done** (see §4 above and the table in §3):
 
-1. **A PHI flag per account**, because a platform will have some healthcare
-   customers and not others, and a global switch would either cripple everyone
-   or protect no one. Everything below keys off it.
-2. **Turn off the leaks for those accounts**: voicemail-to-SMS refused;
-   voicemail-to-email reduced to a content-free notification; transcription and
-   AI receptionist refused unless the deployment has recorded a BAA with that
-   provider.
-3. **Encrypt stored media at rest** — recordings, voicemail, faxes — with the
+- **A PHI flag per account** (`tenants.phi_mode`, set by the operator or the
+  reseller and not by the customer — it changes what the people there receive,
+  so it belongs with whoever signed the BAA). Turning it on or off is its own
+  audit entry, because "when did this become a HIPAA account, and who said so"
+  is a question somebody will have to answer from the log.
+- **The three leaks closed** for those accounts.
+- **MFA**, and an idle timeout that actually ends a session — which needed
+  sessions to exist first: a bearer token cannot be withdrawn, so signing out
+  used to mean forgetting a token the server went on honouring for twelve
+  hours.
+
+**Still to do**, in the order I would do it:
+
+1. **Encrypt stored media at rest** — recordings, voicemail, faxes — with the
    existing `lib/secrets.js` envelope, decrypted only on the way to an
    authenticated, audited download.
-4. **Retention and disposal** (§164.310(d)(2)(i)): a per-account retention
+2. **Retention and disposal** (§164.310(d)(2)(i)): a per-account retention
    period that actually deletes, and deletes the archive copy too. Keeping a
    recording for ever is a liability, not a feature.
-5. **MFA** on portal logins, and a short idle timeout for PHI accounts.
-6. **Media integrity**: a hash stored with each recording, checked on read.
-7. **A compliance report** in the portal: for a given account, what is
+3. **Media integrity**: a hash stored with each recording, checked on read.
+4. **A compliance report** in the portal: for a given account, what is
    encrypted, what is retained, who accessed PHI and when — the thing you hand
    a customer's compliance officer instead of a promise.
 

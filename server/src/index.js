@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 import { db, migrate, isEmpty, DB_PATH } from './db/index.js';
 import { offerDefaultOrbits } from './lib/parking.js';
-import { authenticate, requireCapability } from './middleware/auth.js';
+import { authenticate, requireCapability, requireMfaComplete } from './middleware/auth.js';
 import { attachScope } from './middleware/scope.js';
 import { errorHandler, HttpError } from './lib/http.js';
 import { preflight, reportPreflight } from './lib/preflight.js';
@@ -243,7 +243,10 @@ app.use(
 
 // Everything below requires a session and carries a tenancy scope.
 const secured = express.Router();
-secured.use(authenticate, attachScope);
+// A session with the password behind it and not yet the second factor reaches
+// the /api/auth/mfa routes and nothing here. Without this line the "second"
+// factor is a suggestion: the token issued at step one would already work.
+secured.use(authenticate, requireMfaComplete, attachScope);
 secured.use('/dashboard', dashboardRoutes);
 secured.use('/resellers', resellerRoutes);
 secured.use('/tenants', tenantRoutes);

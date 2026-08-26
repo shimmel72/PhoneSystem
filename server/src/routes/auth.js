@@ -2,7 +2,14 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { signToken, authenticate, isPhoneAccount, asActor } from '../middleware/auth.js';
+import {
+  signToken, authenticate, isPhoneAccount, asActor, mfaRequiredFor, requireMfaComplete,
+} from '../middleware/auth.js';
+import { encrypt, decrypt } from '../lib/secrets.js';
+import {
+  newSecret, newBackupCodes, hashBackupCode, spendBackupCode, otpauthUri, verifyTotp,
+} from '../lib/totp.js';
+import { endSession, endAllSessions, markMfaOk, liveSessions } from '../lib/sessions.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { throttle } from '../middleware/throttle.js';
@@ -87,7 +94,223 @@ router.post(
       entityId: user.id,
     });
 
-    res.json({ token: signToken(user, 'portal'), user: publicUser(user) });
+    // The second factor, when this account has one or has to get one.
+    //
+    // The token comes back either way, and it is not a session yet: it is
+    // marked as having only the password behind it, which reaches the routes
+    // below and nothing else on the platform (requireMfaComplete). Issuing a
+    // separate kind of challenge credential would be a second thing to get
+    // right for no gain.
+    const needs = mfaRequiredFor(user);
+    if (user.mfa_enabled || needs) {
+      return res.json({
+        token: signToken(user, 'portal', { req, mfaOk: false }),
+        user: publicUser(user),
+        mfa: user.mfa_enabled ? 'required' : 'enrol',
+        // Said plainly, because "your administrator requires this" is the
+        // difference between somebody enrolling and somebody filing a ticket.
+        mfa_reason: user.mfa_enabled
+          ? ''
+          : 'This account can reach health information, so it needs an authenticator app.',
+      });
+    }
+
+    res.json({ token: signToken(user, 'portal', { req }), user: publicUser(user) });
+  }),
+);
+
+/**
+ * Everything about the second factor.
+ *
+ * All of these take the half-signed-in token from /login, or a full one when
+ * somebody is turning it on for themselves from their profile. They are the
+ * only authenticated routes that do not carry requireMfaComplete, which is
+ * what makes the half-signed-in state usable for exactly this and nothing
+ * else.
+ */
+
+/** A new secret to put in an authenticator app. Enrolling is the next call. */
+router.post(
+  '/mfa/setup',
+  authenticate,
+  wrap(async (req, res) => {
+    if (req.user.mfa_enabled) {
+      throw new HttpError(409, 'This account already has an authenticator. Remove it first.');
+    }
+    // Not stored yet, deliberately: a secret written to the row before anybody
+    // has proved they can read a code from it leaves an account half-enrolled
+    // with a secret nothing holds.
+    const secret = newSecret();
+    res.json({
+      secret,
+      // What a QR code would encode. Shown as text as well, because a phone
+      // photographing a screen is not always available and every authenticator
+      // accepts a typed secret.
+      uri: otpauthUri({ secret, account: req.user.email, issuer: process.env.MFA_ISSUER || 'PhoneSystem' }),
+    });
+  }),
+);
+
+/** Proves the app is set up, stores the secret, and hands back the backup codes. */
+router.post(
+  '/mfa/enable',
+  authenticate,
+  throttle({ name: 'mfa-enable', limit: 10, windowMs: 60_000, keyBy: (r) => r.user?.id ?? r.ip }),
+  wrap(async (req, res) => {
+    const body = parse(
+      z.object({ secret: z.string().min(16), code: z.string().min(6).max(8) }),
+      req.body,
+    );
+    if (!verifyTotp(body.secret, body.code)) {
+      throw new HttpError(422, 'That code did not match. Check the time on your phone and try again.');
+    }
+
+    const codes = newBackupCodes();
+    db.prepare(
+      req.user.is_staff
+        ? `UPDATE staff SET mfa_secret = ?, mfa_enabled = 1, mfa_backup_codes = ?,
+                            mfa_enrolled_at = datetime('now') WHERE id = ?`
+        : `UPDATE users SET mfa_secret = ?, mfa_enabled = 1, mfa_backup_codes = ?,
+                            mfa_enrolled_at = datetime('now') WHERE id = ?`,
+    ).run(encrypt(body.secret), JSON.stringify(codes.map(hashBackupCode)), req.user.id);
+
+    // The session that enrolled has now presented the factor.
+    markMfaOk(req.sessionId);
+    audit(req, {
+      action: 'auth.mfa_enabled',
+      entity: req.user.is_staff ? 'staff' : 'user',
+      entityId: req.user.id,
+    });
+
+    // The only time these are ever readable. Stored as hashes, so a lost set
+    // is replaced rather than recovered.
+    res.json({ ok: true, backup_codes: codes });
+  }),
+);
+
+/** The second step of signing in. */
+router.post(
+  '/mfa/verify',
+  authenticate,
+  throttle({ name: 'mfa-verify', limit: 10, windowMs: 60_000, keyBy: (r) => r.user?.id ?? r.ip }),
+  wrap(async (req, res) => {
+    const { code } = parse(z.object({ code: z.string().min(6).max(20) }), req.body);
+    if (!req.user.mfa_enabled) throw new HttpError(409, 'This account has no authenticator set up.');
+
+    const secret = req.user.mfa_secret ? decrypt(req.user.mfa_secret) : '';
+    if (secret && verifyTotp(secret, code)) {
+      markMfaOk(req.sessionId);
+      return res.json({ ok: true, user: publicUser(req.user) });
+    }
+
+    // A backup code, which is spent rather than reused.
+    let hashes = [];
+    try {
+      hashes = JSON.parse(req.user.mfa_backup_codes || '[]');
+    } catch {
+      hashes = [];
+    }
+    const spent = spendBackupCode(hashes, code);
+    if (spent.found) {
+      db.prepare(
+        req.user.is_staff
+          ? 'UPDATE staff SET mfa_backup_codes = ? WHERE id = ?'
+          : 'UPDATE users SET mfa_backup_codes = ? WHERE id = ?',
+      ).run(JSON.stringify(spent.remaining), req.user.id);
+      markMfaOk(req.sessionId);
+      audit(req, {
+        action: 'auth.mfa_backup_code_used',
+        entity: req.user.is_staff ? 'staff' : 'user',
+        entityId: req.user.id,
+        detail: { remaining: spent.remaining.length },
+      });
+      return res.json({ ok: true, user: publicUser(req.user), backup_codes_left: spent.remaining.length });
+    }
+
+    audit(req, {
+      action: 'auth.mfa_failed',
+      entity: req.user.is_staff ? 'staff' : 'user',
+      entityId: req.user.id,
+    });
+    throw new HttpError(401, 'That code is not right.');
+  }),
+);
+
+/** Turning it off, which needs the password and is refused where it is required. */
+router.post(
+  '/mfa/disable',
+  authenticate,
+  requireMfaComplete,
+  wrap(async (req, res) => {
+    const { password } = parse(z.object({ password: z.string().min(1) }), req.body);
+    if (!bcrypt.compareSync(password, req.user.password_hash)) {
+      throw new HttpError(401, 'That password is not right.');
+    }
+    if (mfaRequiredFor(req.user)) {
+      throw new HttpError(
+        403,
+        'This account can reach health information, so its authenticator cannot be removed.',
+      );
+    }
+    db.prepare(
+      req.user.is_staff
+        ? `UPDATE staff SET mfa_secret = '', mfa_enabled = 0, mfa_backup_codes = '' WHERE id = ?`
+        : `UPDATE users SET mfa_secret = '', mfa_enabled = 0, mfa_backup_codes = '' WHERE id = ?`,
+    ).run(req.user.id);
+    audit(req, {
+      action: 'auth.mfa_disabled',
+      entity: req.user.is_staff ? 'staff' : 'user',
+      entityId: req.user.id,
+    });
+    res.json({ ok: true });
+  }),
+);
+
+/** Signing out, which now ends something rather than forgetting a token. */
+router.post(
+  '/logout',
+  authenticate,
+  wrap(async (req, res) => {
+    endSession(req.sessionId, 'signed_out');
+    res.json({ ok: true });
+  }),
+);
+
+/** Where else this account is signed in, and the means to end all of it. */
+router.get(
+  '/sessions',
+  authenticate,
+  requireMfaComplete,
+  wrap(async (req, res) => {
+    res.json({
+      data: liveSessions(req.user.is_staff ? 'staff' : 'user', req.user.id).map((s) => ({
+        ...s,
+        current: s.id === req.sessionId,
+        // Never the id itself: it is the jti, and handing it to the browser
+        // puts a session identifier somewhere it has no reason to be.
+        id: undefined,
+      })),
+    });
+  }),
+);
+
+router.post(
+  '/sessions/end-others',
+  authenticate,
+  requireMfaComplete,
+  wrap(async (req, res) => {
+    endAllSessions({
+      actor: req.user.is_staff ? 'staff' : 'user',
+      actorId: req.user.id,
+      reason: 'revoked',
+      except: req.sessionId,
+    });
+    audit(req, {
+      action: 'auth.sessions_ended',
+      entity: req.user.is_staff ? 'staff' : 'user',
+      entityId: req.user.id,
+    });
+    res.json({ ok: true });
   }),
 );
 
@@ -118,7 +341,7 @@ router.post(
     req.user = user;
     audit(req, { action: 'auth.app_login', entity: 'user', entityId: user.id });
 
-    res.json({ token: signToken(user, 'app'), user: publicUser(user) });
+    res.json({ token: signToken(user, 'app', { req }), user: publicUser(user) });
   }),
 );
 
@@ -193,7 +416,7 @@ router.post(
     });
 
     res.json({
-      token: signToken(user, 'mobile'),
+      token: signToken(user, 'mobile', { req }),
       user: publicUser(user),
       // Everything needed to register, in the same response. See appConfig().
       config: appConfig(user, device),
@@ -282,7 +505,7 @@ router.post(
     const audience = !actor.is_staff && isPhoneAccount(actor) ? 'app' : 'portal';
     res.json({
       data: {
-        token: signToken(actor, audience),
+        token: signToken(actor, audience, { req }),
         user: publicUser(actor),
         // Which door they are now behind. A phone account setting a password
         // needs to be told to open the app, not sent to the portal that will
@@ -393,9 +616,18 @@ router.post(
     const fresh = db
       .prepare(req.user.is_staff ? 'SELECT * FROM staff WHERE id = ?' : 'SELECT * FROM users WHERE id = ?')
       .get(req.user.id);
+    // Somebody changing their password because they were phished expects the
+    // other session to end. The iat check in authenticate() already refuses
+    // the old *token*; this ends the *session*, so it also disappears from the
+    // list of where they are signed in rather than lingering as a live row.
+    endAllSessions({
+      actor: req.user.is_staff ? 'staff' : 'user',
+      actorId: req.user.id,
+      reason: 'password_changed',
+    });
     res.json({
       ok: true,
-      token: signToken(req.user.is_staff ? asActor(fresh) : fresh, req.tokenAudience ?? 'portal'),
+      token: signToken(req.user.is_staff ? asActor(fresh) : fresh, req.tokenAudience ?? 'portal', { req }),
     });
   }),
 );
@@ -471,6 +703,10 @@ export function publicUser(u) {
     timezone: viewerTimezone(u, tenant),
     timezone_own: u.timezone || '',
     last_login_at: u.last_login_at,
+    // Whether this login has a second factor. The secret and the backup code
+    // hashes never leave the server -- this is only what the screen needs to
+    // decide between "set one up" and "remove it".
+    mfa_enabled: !!u.mfa_enabled,
   };
 }
 
