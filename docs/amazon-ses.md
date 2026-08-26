@@ -8,6 +8,23 @@ never transmitted — each request carries a signature over the exact bytes and
 the minute they were sent — and it goes out on 443 rather than 587, which a
 good many networks throttle.
 
+**You may not want SES at all.** If you buy your numbers through Telnyx, their
+email API sends the portal's mail with the key you already have — no AWS
+account, no sandbox to escape, no IAM user, and one bill. It is in beta, so it
+is opt in and never selected for you:
+
+```bash
+# server/.env
+MAIL_DRIVER=telnyx
+MAIL_FROM=PhoneSystem <noreply@yourdomain>
+# TELNYX_API_KEY is already set for numbers and SMS
+
+sudo node scripts/telnyx-email.mjs --to you@example.com --attach
+```
+
+Verify the sending domain first, in the Telnyx portal under **Email →
+Domains**. The rest of this page is for SES.
+
 ---
 
 ## Before you start

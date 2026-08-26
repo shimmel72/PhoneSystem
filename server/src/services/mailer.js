@@ -143,6 +143,14 @@ function classify(err) {
 export function mailAdvice(message) {
   const text = String(message ?? '');
 
+  // Everything below is about Amazon, and a Telnyx refusal must not collect
+  // it. The first one anybody meets there is an unverified *sending domain*,
+  // which matches the sandbox rule below word for word and would answer it
+  // with instructions for a console they do not have an account on. The
+  // Telnyx driver writes its own advice into the message, so there is
+  // nothing to add here.
+  if (/^Telnyx refused it|^Could not reach https?:\/\/api\.telnyx\.com/i.test(text)) return null;
+
   if (/not verified/i.test(text)) {
     return (
       'SES is refusing an unverified address. A new account is in the sandbox and can only send to ' +
@@ -321,6 +329,154 @@ function sesDriver() {
   };
 }
 
+/**
+ * Telnyx's email API.
+ *
+ * Worth having because this platform already talks to Telnyx for numbers,
+ * SMS and the trunk: one account, one key, one bill, and one place to look
+ * when something is refused. SES is the alternative and it is a lot of
+ * apparatus -- a sandbox to escape, an IAM user, SMTP credentials that are
+ * derived from a secret rather than being it -- for the handful of messages
+ * a phone system sends.
+ *
+ * Two things to know before choosing it.
+ *
+ * It is a *beta* product, launched in August 2026. Everything below is built
+ * against what Telnyx documents, and `npm run telnyx-email` sends a real one
+ * so that is checked with your own key rather than assumed. If it turns out
+ * to be unreliable, MAIL_DRIVER=smtp is one line away and the messages that
+ * failed are still queued with their reason.
+ *
+ * And it is the one driver that does not compose with nodemailer. The others
+ * hand over a raw MIME message, which is why the file driver writes byte for
+ * byte what SMTP would have sent; this API takes the parts -- subject, the
+ * two bodies, attachments -- and builds the MIME itself. That is a real
+ * difference in what lands in somebody's inbox, and it is the price of the
+ * API. Everything the portal sends is a subject, a text body, an HTML body
+ * and sometimes an attachment, so there is nothing here that the parts cannot
+ * express.
+ */
+function telnyxDriver() {
+  const key = process.env.TELNYX_API_KEY || '';
+  const base = process.env.TELNYX_API_URL || 'https://api.telnyx.com';
+
+  return {
+    name: 'telnyx',
+    configured: Boolean(key),
+    describe: `Telnyx Email as ${envelopeFrom()}`,
+    async send(message) {
+      if (!key) throw new MailError('TELNYX_API_KEY is not set', { permanent: true });
+
+      const body = JSON.stringify({
+        from: envelopeFrom(),
+        to: [].concat(message.to ?? []),
+        ...(message.cc ? { cc: [].concat(message.cc) } : {}),
+        ...(message.bcc ? { bcc: [].concat(message.bcc) } : {}),
+        ...(message.replyTo ? { reply_to: [].concat(message.replyTo) } : {}),
+        subject: message.subject ?? '',
+        // `text_body` and `html_body`, which is what Telnyx documents -- not
+        // the `text` and `html` nodemailer uses. Getting this wrong sends a
+        // message with an empty body that is accepted and delivered.
+        ...(message.text ? { text_body: message.text } : {}),
+        ...(message.html ? { html_body: message.html } : {}),
+        ...(message.attachments?.length
+          ? { attachments: message.attachments.map(telnyxAttachment) }
+          : {}),
+      });
+
+      let res;
+      try {
+        res = await fetch(`${base}/v2/email_messages`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${key}`,
+            'content-type': 'application/json',
+            accept: 'application/json',
+          },
+          body,
+          signal: AbortSignal.timeout(20_000),
+        });
+      } catch (err) {
+        // Never reached them. DNS, a dropped connection and a timeout are all
+        // temporary and none of them says anything about the message.
+        throw new MailError(`Could not reach ${base}: ${err.message}`);
+      }
+
+      const text = await res.text();
+      if (res.ok) {
+        let id = '';
+        try {
+          id = JSON.parse(text)?.data?.id ?? '';
+        } catch {
+          // Accepted with a body we cannot read is still accepted.
+        }
+        return { detail: id ? `accepted as ${id}` : 'accepted' };
+      }
+
+      throw new MailError(`Telnyx refused it (${res.status}): ${telnyxRefusal(res.status, text)}`, {
+        // 429 is a rate limit and 5xx is theirs, so both are worth repeating.
+        // Every other 4xx is an answer about this message, and asking again
+        // gets the same answer.
+        permanent: res.status !== 429 && res.status < 500,
+      });
+    },
+  };
+}
+
+/**
+ * One attachment, in the shape the API takes.
+ *
+ * This is the part of the payload that could not be checked against the
+ * published documentation from here, so it is one function rather than
+ * scattered through the body above: if Telnyx names these fields differently,
+ * this is the only place to correct, and `npm run telnyx-email --attach`
+ * sends a real one to find out.
+ *
+ * The portal attaches two things -- a received fax as PDF and a voicemail as
+ * audio -- and both arrive here as nodemailer attachments, which is a Buffer
+ * or a string plus a name and a type.
+ */
+function telnyxAttachment(attachment) {
+  const content = Buffer.isBuffer(attachment.content)
+    ? attachment.content
+    : Buffer.from(String(attachment.content ?? ''), attachment.encoding || 'utf8');
+  return {
+    content: content.toString('base64'),
+    filename: attachment.filename ?? 'attachment',
+    type: attachment.contentType ?? 'application/octet-stream',
+  };
+}
+
+/**
+ * What a refusal from Telnyx means, in the words that name the fix.
+ *
+ * Their errors arrive as a list of objects with a title and a detail, and the
+ * title alone ("Unprocessable entity") says nothing. The detail usually does,
+ * so it is what travels -- and the one refusal everybody meets on the first
+ * day gets a sentence of its own, because "domain not verified" sends people
+ * to the wrong dashboard.
+ */
+function telnyxRefusal(status, text) {
+  let detail = text.slice(0, 300);
+  try {
+    const parsed = JSON.parse(text);
+    const first = parsed?.errors?.[0];
+    if (first) detail = [first.title, first.detail].filter(Boolean).join(' -- ');
+  } catch {
+    // Not JSON. The raw body is more use than a note about parsing.
+  }
+
+  if (status === 401 || status === 403) {
+    return `${detail}. Check TELNYX_API_KEY -- it is the same key the number and SMS features use, ` +
+      'and the Email API has to be enabled on that account.';
+  }
+  if (/domain|sender|from/i.test(detail)) {
+    return `${detail}. The From address has to be on a sending domain verified in the Telnyx ` +
+      'portal (Email -> Domains), and MAIL_FROM is what the portal sends as.';
+  }
+  return detail;
+}
+
 function fileDriver() {
   let transport;
   return {
@@ -359,6 +515,12 @@ const noneDriver = () => ({
 export function mailer() {
   const explicit = (process.env.MAIL_DRIVER || '').toLowerCase();
   if (explicit === 'ses') return sesDriver();
+  // Never chosen on its own, however configured. TELNYX_API_KEY is already
+  // set on any deployment that buys numbers through them, and quietly moving
+  // every password reset and voicemail onto a beta email product because a
+  // key for something else happens to exist is not a decision this should
+  // make for somebody.
+  if (explicit === 'telnyx') return telnyxDriver();
   if (explicit === 'smtp') return smtpDriver();
   if (explicit === 'file') return fileDriver();
   if (explicit === 'none') return noneDriver();
