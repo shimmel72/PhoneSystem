@@ -407,6 +407,77 @@ export function appConfig(user, device) {
 /** Whether anything can actually send a push. One answer, from the provider. */
 const pushConfigured = () => pushStatus().configured;
 
+/**
+ * The handset this app is standing in for.
+ *
+ * ---------------------------------------------------------------------------
+ * Why an app has no keys of its own
+ *
+ * A line key is a physical button beside a screen, and the portal's key editor
+ * is offered for the hardware that has them. A softphone has none to program,
+ * so asking somebody to lay out a second set of keys for the app would be
+ * asking them to maintain the same wall twice and to notice, by themselves,
+ * when the two drift apart.
+ *
+ * The app is not a second phone. It is the same person's line ringing in a
+ * second place -- the devices on an extension all ring together, which is the
+ * whole point of the model -- so the keys it should show are the keys already
+ * on their desk. Somebody who has their colleagues in a particular order on a
+ * T54W knows that order by muscle memory, and an app that shows a different
+ * one is worse than an app that shows none.
+ *
+ * ---------------------------------------------------------------------------
+ * Which device counts as primary
+ *
+ * There is no `primary` column, deliberately -- it would be a third thing to
+ * keep in step with the two that already describe this. So it is derived, and
+ * every clause below is doing work:
+ *
+ *   the same line   keys belong to a line, not to a person. Somebody who has
+ *                   been handed a different extension should get the keys of
+ *                   the phone that rings on the new one.
+ *   active only     a disabled handset is one nobody is using; its keys are
+ *                   whatever they were the day it was switched off.
+ *   never an app    otherwise the answer is the app itself, or another one of
+ *                   this person's installs, and neither has keys.
+ *   never an ATA,   a fax adapter and a paging amplifier have no keys and no
+ *   fax or paging   screen. They would win on age and hand back nothing.
+ *   desk before     a desk phone is what somebody means by "my phone". A
+ *   softphone       softphone is the fallback, because it at least has a wall
+ *                   of keys somebody arranged.
+ *   keys before     between two desk phones, the one somebody has actually
+ *   no keys         programmed is the one they mean.
+ *   oldest last     a stable tie-break, so the answer does not move around as
+ *                   handsets are added.
+ *
+ * Returns null when the person has no handset but the app -- which is an
+ * ordinary state, not a fault, and the app says so in those words.
+ * ---------------------------------------------------------------------------
+ */
+export function primaryDeviceFor(user, appDevice = null) {
+  const extensionId = appDevice?.extension_id ?? impliedExtensionFor(user.id, user.tenant_id);
+  if (!extensionId) return null;
+
+  return (
+    db
+      .prepare(
+        `SELECT d.*,
+                (SELECT count(*) FROM phone_keys k WHERE k.device_id = d.id) AS key_count
+           FROM devices d
+          WHERE d.tenant_id = ? AND d.extension_id = ? AND d.status = 'active'
+            AND d.kind NOT IN ('mobile', 'ata', 'fax_ata', 'paging')
+            AND d.id != ?
+          ORDER BY CASE d.kind WHEN 'desk_phone' THEN 0 WHEN 'softphone' THEN 1 ELSE 2 END,
+                   CASE WHEN key_count > 0 THEN 0 ELSE 1 END,
+                   d.id
+          LIMIT 1`,
+      )
+      // -1 rather than null: `d.id != NULL` is NULL in SQL, which is not true,
+      // so every row would be filtered out and this would always answer none.
+      .get(user.tenant_id, extensionId, appDevice?.id ?? -1) ?? null
+  );
+}
+
 /** Every app install on a line, for the dialplan and for the portal. */
 export function installsForExtension(extensionId) {
   return db
