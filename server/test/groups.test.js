@@ -246,7 +246,12 @@ describe('pickup, park and paging groups', () => {
     const conf = await text('/system/config/parking');
     assert.equal(conf.status, 200);
     assert.match(conf.body, /\[t1-park-\d+\]/);
-    assert.match(conf.body, /type=parking_lot/);
+    // Not `type=parking_lot`. This line asserted it for months, which is how
+    // the fault lasted: res_parking has no `type` option, and one it does not
+    // have makes it refuse the whole file and fail to load -- taking parking
+    // off every account on the switch. See park-orbit.test.js, which now
+    // checks every option against what res_parking actually accepts.
+    assert.doesNotMatch(conf.body, /^type\s*=/m);
     assert.match(conf.body, /parkext=90/);
     assert.match(conf.body, /parkpos=91-95/);
     assert.match(conf.body, /parkingtime=90/);

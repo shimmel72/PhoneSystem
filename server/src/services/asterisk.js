@@ -2836,38 +2836,70 @@ function renderParking(tenant) {
       '',
     );
 
-    // Where a call left parked too long goes, when it is not going back to
-    // whoever parked it.
-    //
-    // res_parking sends a timed-out call to an extension *named after the
-    // lot* in comebackcontext. Without this entry that call reaches nothing:
-    // the caller has held for two minutes of music and is then hung up on in
-    // silence, which is the worst outcome of the three.
     if (lot.return_type !== 'origin') {
-      const target =
-        lot.return_type === 'hangup' || lot.return_type === 'voicemail'
-          ? null
-          : destinationNumber(tenant.id, lot.return_type, lot.return_id);
-      L.push(`exten => ${name},1,NoOp(Parked call timed out in ${sanitize(lot.name)})`);
-      if (lot.return_type === 'voicemail') {
-        L.push(
-          ' same => n,Answer()',
-          didVoicemail(tenant, lot.return_id, `parked call in ${lot.name}`),
-          ' same => n,Hangup()',
-          '',
-        );
-      } else if (target) {
-        L.push(` same => n,Goto(tenant-${tenant.id},${target},1)`, '');
-      } else if (lot.return_type === 'hangup') {
-        L.push(' same => n,Playback(vm-goodbye)', ' same => n,Hangup()', '');
-      } else {
-        L.push(
-          ` same => n,NoOp(WARNING ${sanitize(lot.name)} returns to a ${sanitize(lot.return_type)} that is not on this account)`,
-          ' same => n,Playback(ss-noservice)',
-          ' same => n,Hangup()',
-          '',
-        );
-      }
+      L.push(
+        `; Left too long, it goes to [${parkTimeoutContext(lot)}] -- at the`,
+        '; bottom of this file, because it is a context of its own.',
+        '',
+      );
+    }
+  }
+  return L;
+}
+
+/**
+ * Where a call left parked too long goes, when it is not going back to
+ * whoever parked it.
+ *
+ * One context per lot, holding one `s`. That is not tidiness: `s` is the only
+ * extension res_parking will reliably reach here.
+ *
+ * What it actually does on timeout (comeback_goto, res_parking) is try three
+ * things in order -- the *flattened parker device name* (`PJSIP_acme-1001`),
+ * then `s` in comebackcontext, then `s@default`. It never looks for an
+ * extension named after the lot, which is what this used to write: a line no
+ * call could ever reach, while the real call fell through to `s` in the
+ * tenant context -- the inbound entry point -- and was run through night mode
+ * and inbound routing as though it had just rung in from outside.
+ *
+ * A caller who has held for the whole parking time is the one who can least
+ * afford to be lost, so the destination is written for every outcome
+ * including the ones that mean somebody misconfigured the lot.
+ */
+function renderParkTimeout(tenant) {
+  const lots = db
+    .prepare("SELECT * FROM park_groups WHERE tenant_id = ? AND return_type <> 'origin'")
+    .all(tenant.id);
+
+  const L = [];
+  for (const lot of lots) {
+    const target =
+      lot.return_type === 'hangup' || lot.return_type === 'voicemail'
+        ? null
+        : destinationNumber(tenant.id, lot.return_type, lot.return_id);
+
+    L.push(
+      `[${parkTimeoutContext(lot)}]  ; ${sanitize(lot.name)} -- nobody collected it`,
+      `exten => s,1,NoOp(Parked call timed out in ${sanitize(lot.name)})`,
+    );
+    if (lot.return_type === 'voicemail') {
+      L.push(
+        ' same => n,Answer()',
+        didVoicemail(tenant, lot.return_id, `parked call in ${lot.name}`),
+        ' same => n,Hangup()',
+        '',
+      );
+    } else if (target) {
+      L.push(` same => n,Goto(tenant-${tenant.id},${target},1)`, '');
+    } else if (lot.return_type === 'hangup') {
+      L.push(' same => n,Playback(vm-goodbye)', ' same => n,Hangup()', '');
+    } else {
+      L.push(
+        ` same => n,NoOp(WARNING ${sanitize(lot.name)} returns to a ${sanitize(lot.return_type)} that is not on this account)`,
+        ' same => n,Playback(ss-noservice)',
+        ' same => n,Hangup()',
+        '',
+      );
     }
   }
   return L;
@@ -2875,6 +2907,14 @@ function renderParking(tenant) {
 
 /** The res_parking section name for a lot. Tenant-scoped, like every other. */
 export const parkingLotName = (lot) => `t${lot.tenant_id}-park-${lot.id}`;
+
+/**
+ * Where a lot's timed-out calls land, for a lot that does not go back to
+ * whoever parked it. Its own context, holding one `s` extension -- see the
+ * note beside comebackcontext in renderParkingConf for why it is not the
+ * tenant's.
+ */
+export const parkTimeoutContext = (lot) => `${parkingLotName(lot)}-timeout`;
 
 /**
  * The slot numbers of a lot, in order.
@@ -2939,7 +2979,21 @@ export function renderParkingConf() {
     L.push(
       `; ${lot.tenant_name} (${lot.slug}) -- ${lot.name}`,
       `[${parkingLotName(lot)}]`,
-      'type=parking_lot',
+      // NO `type=` LINE. res_parking is not a sorcery config: its lot sections
+      // are plain categories and it has no `type` option at all. A `type=`
+      // here is not ignored and does not fail the lot on its own -- aco
+      // refuses the whole *file*, and res_parking.so then does not load.
+      //
+      // The result is total and silent. No lot exists, not even `default`;
+      // `parking show` stops being a command; the park extension and every
+      // slot are unregistered, so dialling 70 reaches nothing and the caller a
+      // phone has already put on hold to transfer is dropped. Every park BLF
+      // key on every desk goes dark at the same time.
+      //
+      // And it hides on a reload: a `module reload` that fails leaves the
+      // previously-loaded lots running, so the switch keeps working until the
+      // next restart -- at which point parking has "suddenly" broken, hours or
+      // weeks after the change that broke it. It was found this way.
       `parkext=${lot.park_ext}`,
       `parkpos=${lot.start_slot}-${last}`,
       `context=tenant-${lot.tenant_id}`,
@@ -2969,7 +3023,21 @@ export function renderParkingConf() {
       ...(lot.return_type === 'origin'
         ? []
         : [
-            `comebackcontext=tenant-${lot.tenant_id}`,
+            // A context of this lot's own, and deliberately not the tenant's.
+            //
+            // res_parking does not send a timed-out call to an extension named
+            // after the lot -- that was wrong, and the call went nowhere near
+            // the destination the customer chose. What it actually does
+            // (comeback_goto in res_parking) is try the *flattened parker
+            // device name* -- `PJSIP_acme-1001` -- then `s` in this context,
+            // then `s@default`.
+            //
+            // Pointed at the tenant context, `s` there is the inbound entry
+            // point: a caller who held for the full parking time was then run
+            // through night mode and inbound routing as though they had just
+            // rung in. So the fallback gets a context with nothing in it but
+            // the `s` this file writes, where it cannot collide with anything.
+            `comebackcontext=${parkTimeoutContext(lot)}`,
             `comebackdialtime=${Math.max(10, Math.min(120, lot.timeout))}`,
           ]),
       // Lowest free slot rather than the next one along, so a lot in daily
@@ -5805,6 +5873,7 @@ export function renderDialplan(tenantId) {
   L.push(...renderCallerId(tenant));
   L.push(...renderRecording(tenant));
   L.push(...renderVoicemail(tenant));
+  L.push(...renderParkTimeout(tenant));
   return L.join('\n') + '\n';
 }
 

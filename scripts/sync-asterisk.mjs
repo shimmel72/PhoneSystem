@@ -341,7 +341,17 @@ if (!wrote && !removed && !forceReload) {
       // SIP reload was spelled `pjsip reload`, which is not an Asterisk
       // command, so every device change wrote a correct file and left the
       // switch running the old endpoints until somebody restarted it.
-      if (/No such command|Command .* not found/i.test(out)) {
+      // And a module that refused what it was given. Asterisk answers
+      //
+      //   The module 'res_parking.so' reported a reload failure
+      //
+      // on stdout, with exit status 0, and carries on running whatever it
+      // loaded last. So the sync wrote a new file, printed "reloaded", exited
+      // 0 -- and the switch kept the old configuration. That is how an invalid
+      // res_parking.conf went unnoticed until the next Asterisk restart, when
+      // the module stopped loading at all and parking died across the
+      // platform with nothing anywhere reporting a change.
+      if (/No such command|Command .* not found|reported a reload failure/i.test(out)) {
         throw new Error(out.trim().split('\n')[0]);
       }
       log(`  reloaded     ${cmd}`);

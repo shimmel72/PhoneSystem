@@ -477,6 +477,36 @@ answered on it).
   already built*. One account's park extension in the dialplan therefore
   disables parking for every account on the switch, with a single log line at
   load time as the only trace.
+- **A lot section takes no `type=`.** res_parking is not one of the
+  sorcery-configured modules and has no `type` option at all. An option it
+  does not have is not ignored: `aco` refuses the **whole file** and
+  `res_parking.so` does not load, so there is then no parking anywhere on the
+  switch — no lot, not even `default`; `parking show` stops being a command;
+  the park extension and every slot go unregistered, so dialling `70` reaches
+  nothing and the caller a phone has already put on hold to transfer is
+  dropped; every park key on every desk goes dark at once.
+
+  This shipped as `type=parking_lot` and was hard to see, because **a failed
+  `module reload` leaves the lots already in memory running.** The switch went
+  on parking calls normally until its next restart — hours or weeks after the
+  change that broke it — at which point parking "suddenly" stopped with
+  nothing having been touched. `park-orbit.test.js` now checks every option
+  written against the set res_parking accepts, and the sync treats Asterisk's
+  `reported a reload failure` as a failure rather than printing "reloaded".
+- **A timed-out call does not go to an extension named after the lot.**
+  `comeback_goto` tries three things in order: the *flattened parker device
+  name* (`PJSIP_acme-1001`), then `s` in `comebackcontext`, then `s@default`.
+  So each lot that does not return to origin gets a context of its own —
+  `t<id>-park-<lot>-timeout` — holding one `s`. Pointed at the tenant context,
+  as it first was, `s` there is the inbound entry point: a caller who held for
+  the full parking time was then run through night mode and inbound routing as
+  though they had just rung in, and the destination the customer chose was
+  never reached.
+- With `comebacktoorigin=yes` (the default) Asterisk handles the return
+  itself: it creates the flattened parker extension in the `park-dial` context
+  **at park time** and dials that device for `comebackdialtime`. The context
+  does not exist before the first call is parked, so an empty `dialplan show
+  park-dial` is normal rather than a fault.
 - The same trap applies to **patterns**: res_parking tests the running
   dialplan the way a call is routed, so a pattern that would match a slot
   counts as something already answering. The only tenant-context pattern a

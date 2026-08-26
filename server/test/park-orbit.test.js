@@ -45,6 +45,7 @@ const run = (source, env = {}) =>
 
 /** Everything after the marker, so migrate()'s own narration is not read as output. */
 const answer = (out) => out.slice(out.indexOf('@@') + 2);
+const json = (source, env) => JSON.parse(answer(run(source, env)));
 
 describe('the park orbit', () => {
   before(() => {
@@ -141,6 +142,83 @@ describe('the park orbit', () => {
     assert.match(conf, /parkext=70/);
     assert.match(conf, /parkpos=71-78/);
     assert.match(conf, /context=tenant-1/);
+  });
+
+  test('every option written is one res_parking actually has', () => {
+    // The bug this exists for: the file carried `type=parking_lot`, copied
+    // from the sorcery-configured modules where that is required. res_parking
+    // is not one of them and has no `type` option at all.
+    //
+    // What that costs is out of all proportion to the typo. aco refuses the
+    // whole file, res_parking.so does not load, and there is then no parking
+    // anywhere on the switch: no lot, not even `default`; `parking show`
+    // stops being a command; the park extension and every slot go
+    // unregistered, so dialling 70 reaches nothing and the caller the phone
+    // has already put on hold to transfer is dropped. Every park key on every
+    // desk goes dark in the same instant.
+    //
+    // And it hid, because `module reload` leaves the lots already in memory
+    // running when the new config is refused. The switch went on parking
+    // calls until its next restart, hours or weeks later.
+    //
+    // So the list is a whitelist, not a search for the one word that broke
+    // it: anything res_parking does not accept has the same total effect.
+    const conf = answer(
+      run(`const { renderParkingConf } = await import('./src/services/asterisk.js');
+           process.stdout.write('@@' + renderParkingConf());`),
+    );
+    const allowed = new Set([
+      'parkext', 'parkpos', 'context', 'parkingtime', 'parkedmusicclass',
+      'parkinghints', 'parkext_exclusive', 'comebacktoorigin', 'comebackcontext',
+      'comebackdialtime', 'findslot', 'parkedplay', 'parkedcalltransfers',
+      'parkedcallreparking', 'parkedcallhangup', 'parkedcallrecording',
+      'courtesytone', 'parkeddynamic',
+    ]);
+    const written = [...conf.matchAll(/^([a-z_]+)\s*=/gm)].map((m) => m[1]);
+    assert.ok(written.length, 'no options were written at all');
+    for (const option of written) {
+      assert.ok(
+        allowed.has(option),
+        `res_parking has no "${option}" option -- and an option it does not have makes it ` +
+          'refuse the whole file, which takes parking off the entire platform',
+      );
+    }
+    assert.doesNotMatch(conf, /^type\s*=/m, 'res_parking lot sections take no type=');
+  });
+
+  test('a timed-out call goes where res_parking will actually look', () => {
+    // res_parking does not send a timed-out call to an extension named after
+    // the lot. comeback_goto tries the flattened parker device name
+    // (`PJSIP_acme-1001`), then `s` in comebackcontext, then `s@default`.
+    //
+    // Pointed at the tenant context -- as it was -- `s` there is the inbound
+    // entry point, so a caller who held for the full parking time was then
+    // run through night mode and inbound routing as though they had just rung
+    // in from outside. The destination the customer chose was never reached.
+    const out = json(
+      `const { db } = await import('./src/db/index.js');
+       db.prepare("UPDATE park_groups SET return_type='hangup', return_id=NULL WHERE tenant_id=1").run();
+       const { renderParkingConf, renderDialplan } = await import('./src/services/asterisk.js');
+       const conf = renderParkingConf();
+       const plan = renderDialplan(1);
+       db.prepare("UPDATE park_groups SET return_type='origin' WHERE tenant_id=1").run();
+       process.stdout.write('@@' + JSON.stringify({ conf, plan }));`,
+    );
+
+    const context = /comebackcontext=(\S+)/.exec(out.conf)?.[1];
+    assert.ok(context, 'a lot that does not return to origin needs a comeback context');
+    assert.notEqual(context, 'tenant-1', 'the tenant context is the inbound entry point');
+
+    // The context exists, and what res_parking will reach in it is `s`.
+    assert.ok(
+      out.plan.includes(`[${context}]`),
+      `res_parking is pointed at [${context}] and the dialplan does not open it`,
+    );
+    const body = out.plan.slice(out.plan.indexOf(`[${context}]`));
+    assert.match(body, /^exten => s,1,/m, `nothing answers on s in [${context}]`);
+    // And the extension that used to be written here is gone: no call ever
+    // reached it, so leaving it would only mislead the next reader.
+    assert.doesNotMatch(out.plan, /^exten => t1-park-1,1,/m);
   });
 
   test('the dialplan does not own the park extension or the slots', () => {
