@@ -63,6 +63,7 @@ export function Devices() {
   const [editing, setEditing] = useState<Device | null>(null);
   const [creating, setCreating] = useState(false);
   const [credentials, setCredentials] = useState<Device | null>(null);
+  const [keys, setKeys] = useState<Device | null>(null);
 
   const { data: devices = [], isLoading } = useQuery({
     queryKey: ['devices', params],
@@ -173,6 +174,13 @@ export function Devices() {
             <Button size="sm" onClick={() => setCredentials(d)}>
               SIP setup
             </Button>
+            {/* Not for an app install: the keys are line keys beside a
+                screen, and a softphone has none to program. */}
+            {!isAppInstall(d) && canEdit && (
+              <Button size="sm" onClick={() => setKeys(d)}>
+                Keys
+              </Button>
+            )}
             <Button size="sm" onClick={() => setEditing(d)}>
               Edit
             </Button>
@@ -248,6 +256,7 @@ export function Devices() {
         />
       )}
       {credentials && <CredentialsModal device={credentials} onClose={() => setCredentials(null)} />}
+      {keys && <KeysModal device={keys} onClose={() => setKeys(null)} />}
     </>
   );
 }
@@ -540,6 +549,184 @@ function CredentialsModal({ device, onClose }: { device: Device; onClose: () => 
             These credentials belong to this device alone. Rotating them cuts off a lost or stolen handset
             without touching the other devices on the same line.
           </p>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+/**
+ * The programmable keys beside a handset's screen.
+ *
+ * The whole layout is saved at once rather than a key at a time, because
+ * moving one key is a change to two of them -- and a per-key save would put
+ * both on the same position for a moment, which the database refuses.
+ *
+ * Two lists are shown, and the difference between them is the point. The top
+ * is what somebody chose. The bottom is what the phone will actually be
+ * given: the same keys, plus the account's park orbit filling whatever
+ * positions are left, which is the part nobody can otherwise predict.
+ */
+function KeysModal({ device, onClose }: { device: Device; onClose: () => void }) {
+  const { data, isLoading } = useQuery({
+    queryKey: ['device-keys', device.id],
+    queryFn: () => api<any>(`/devices/${device.id}/keys`, { envelope: true }),
+  });
+
+  // Colleagues to watch, so the commonest key is a pick rather than a number
+  // somebody has to know.
+  const { data: lines = [] } = useQuery({
+    queryKey: ['extensions', device.tenant_id],
+    queryFn: () => api<any[]>(`/extensions?tenantId=${device.tenant_id}`),
+  });
+
+  const [rows, setRows] = useState<any[] | null>(null);
+  const current: any[] = rows ?? data?.data ?? [];
+  const plan: any[] = data?.plan ?? [];
+
+  const set = (i: number, patchObj: any) =>
+    setRows(current.map((r, n) => (n === i ? { ...r, ...patchObj } : r)));
+
+  const add = () =>
+    setRows([
+      ...current,
+      {
+        // The next free key after the ones already placed, never 1: key 1 is
+        // the phone's own line, and a key written over it takes away the
+        // button people press to get a dial tone.
+        position: Math.max(1, ...current.map((r) => r.position)) + 1 || 2,
+        kind: 'blf',
+        value: '',
+        label: '',
+      },
+    ]);
+
+  const save = useAction({
+    request: () =>
+      api<any>(`/devices/${device.id}/keys`, {
+        method: 'PUT',
+        envelope: true,
+        body: {
+          keys: current
+            .filter((r) => String(r.value).trim())
+            .map((r) => ({
+              position: Number(r.position),
+              kind: r.kind,
+              value: String(r.value).trim(),
+              label: String(r.label ?? '').trim(),
+            })),
+        },
+      }),
+    invalidate: [['device-keys', device.id]],
+    success: (d: any) => d?.warning ?? 'Keys saved',
+    onDone: onClose,
+  });
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      wide
+      title={`Keys on ${device.label || device.sip_username}`}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      {isLoading ? (
+        <LoadingBlock />
+      ) : (
+        <div className="space-y-4">
+          <ErrorNote error={save.error} />
+          <p className="text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+            A key that watches a colleague lights when they are on a call and flashes when their
+            phone is ringing — press it then to answer the call at their desk. Key 1 is this
+            phone&rsquo;s own line and is left alone. Most handsets have 8 to 16 keys; anything past
+            that is saved and simply has no button.
+          </p>
+
+          {current.map((row, i) => (
+            <div key={i} className="grid gap-2 sm:grid-cols-[4.5rem_12rem_minmax(0,1.3fr)_minmax(0,1fr)_auto]">
+              <Field label={i === 0 ? 'Key' : ''}>
+                <Input
+                  type="number"
+                  value={row.position}
+                  onChange={(e) => set(i, { position: Number(e.target.value) })}
+                />
+              </Field>
+              <Field label={i === 0 ? 'Does what' : ''}>
+                <Select value={row.kind} onChange={(e) => set(i, { kind: e.target.value, value: '' })}>
+                  {(data?.kinds ?? []).map((k: any) => (
+                    <option key={k.kind} value={k.kind}>
+                      {k.label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label={i === 0 ? 'Points at' : ''}>
+                {row.kind === 'blf' ? (
+                  <Select value={row.value} onChange={(e) => set(i, { value: e.target.value })}>
+                    <option value="">Choose a line…</option>
+                    {lines.map((l: any) => (
+                      <option key={l.id} value={l.number}>
+                        {l.number} — {l.display_name}
+                      </option>
+                    ))}
+                  </Select>
+                ) : (
+                  <Input
+                    value={row.value}
+                    placeholder={row.kind === 'park' ? '71' : '+1 212 555 0100'}
+                    onChange={(e) => set(i, { value: e.target.value })}
+                  />
+                )}
+              </Field>
+              <Field label={i === 0 ? 'Label on the phone' : ''}>
+                <Input
+                  value={row.label ?? ''}
+                  placeholder={row.kind === 'blf' ? 'Their name' : ''}
+                  onChange={(e) => set(i, { label: e.target.value })}
+                />
+              </Field>
+              <div className={i === 0 ? 'pt-6' : ''}>
+                <Button size="sm" variant="ghost" onClick={() => setRows(current.filter((_, n) => n !== i))}>
+                  Remove
+                </Button>
+              </div>
+              {row.missing && (
+                <p className="text-xs text-amber-600 dark:text-amber-500 sm:col-span-5">
+                  {row.missing} — this key would sit dark.
+                </p>
+              )}
+            </div>
+          ))}
+
+          <Button size="sm" onClick={add}>
+            Add a key
+          </Button>
+
+          {/* What the phone ends up with, which is not what is above: the park
+              orbit takes whatever positions are left, and nothing else on this
+              screen would say so. */}
+          {plan.length > 0 && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs dark:border-neutral-800 dark:bg-neutral-900">
+              <p className="mb-1.5 font-medium text-slate-700 dark:text-neutral-300">
+                What this phone will be given
+              </p>
+              <div className="grid gap-x-4 gap-y-0.5 sm:grid-cols-2">
+                {plan.map((k: any) => (
+                  <div key={k.position} className="tnum text-slate-600 dark:text-neutral-400">
+                    <span className="font-medium">Key {k.position}</span> — {k.label}
+                    {k.kind === 'park' ? ' (parking slot)' : k.kind === 'speed_dial' ? ' (speed dial)' : ''}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </Modal>

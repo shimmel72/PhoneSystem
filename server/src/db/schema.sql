@@ -347,6 +347,43 @@ CREATE TABLE IF NOT EXISTS devices (
   last_seen_at   TEXT,
   created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
 );
+-- ------------------------------------------------------ the keys on a phone
+-- What each programmable key on a handset does.
+--
+-- A desk phone has eight to sixteen of these beside the screen, and on every
+-- system anybody has used they are how a receptionist works: a lamp per
+-- colleague, lit when that person is on a call, pressed to call them or to
+-- answer a call ringing at their desk.
+--
+-- Stored per device rather than per person, because the keys belong to the
+-- hardware: the ten buttons a receptionist needs are not the two an engineer
+-- wants, and moving a handset to another desk moves its keys with it.
+--
+-- `position` is the key number on the phone, from 1. Nothing here checks how
+-- many keys the model has -- the portal does not know, and a phone ignores a
+-- key it does not have -- but the editor says what a typical handset carries.
+CREATE TABLE IF NOT EXISTS phone_keys (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  device_id  INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  position   INTEGER NOT NULL,
+  -- blf        -- watch a colleague's line: lit when busy, flashing when
+  --               ringing, pressed to call them or to answer their call.
+  -- speed_dial -- dial something. No lamp, because nothing is watched.
+  -- park       -- one parking slot, watched the same way as a line.
+  kind       TEXT    NOT NULL DEFAULT 'blf',
+  -- An extension number for blf, any number for speed_dial, a slot for park.
+  value      TEXT    NOT NULL DEFAULT '',
+  -- What the phone prints beside the key. Blank takes the name of whatever
+  -- the key points at, which is right almost always.
+  label      TEXT    NOT NULL DEFAULT '',
+  created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  -- One thing per key. Two rows for key 3 is a file whose second entry wins,
+  -- silently, and which of the two that is depends on row order.
+  UNIQUE (device_id, position)
+);
+CREATE INDEX IF NOT EXISTS idx_phone_keys_device ON phone_keys(device_id);
+
 CREATE INDEX IF NOT EXISTS idx_devices_tenant ON devices(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_devices_user   ON devices(user_id);
 CREATE INDEX IF NOT EXISTS idx_devices_ext    ON devices(extension_id);

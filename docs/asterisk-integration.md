@@ -267,6 +267,35 @@ its extension, ring group, queue or IVR.
   quickest way to tell "no digits arrived" from "the wrong digits arrived"
   from "the mailbox was never found".
 
+## 4c. BLF keys
+
+- Every active line with at least one active device gets a hint in its own
+  account's context: `exten => 1001,hint,PJSIP/acme-1001&PJSIP/acme-1001-soft`.
+  That is what a BLF key subscribes to. **There were none**, so a phone
+  subscribing to 1001 was answered "no such extension" and every key on the
+  platform stayed dark -- the same shape of failure as `parkinghints` being off.
+- The hint names *every* device on the line. A person with a desk phone and a
+  softphone is one line ringing in two places; watching only the first shows
+  them free while they are talking on the second.
+- A line with **no** device is deliberately given no hint. A hint naming
+  nothing resolves and reports the line permanently idle, so every phone
+  watching it would show that person free for ever -- worse than a dark key.
+- Keys live in `phone_keys`, per device, one row per position. Kinds are
+  `blf`, `speed_dial` and `park`. `fullKeyPlan()` merges them with the
+  account's park orbit, which fills whatever positions are left rather than
+  claiming fixed ones.
+- Yealink: type **16** for BLF and park, **13** for speed dial. `.extension`
+  on a BLF key carries the directed-pickup code (`**<ext>`, which the dialplan
+  renders), so pressing a flashing key answers the call at that desk instead
+  of dialling the person back.
+- Polycom: `attendant.resourceList.N`, `type="automata"` for a park slot and
+  `"normal"` for a colleague. Speed dials are left out -- a VVX watches
+  everything in that list, and a resource that publishes no state sits dark.
+- Key blocks are substituted **raw** (they are several lines of settings), so
+  the escaping happens in `lib/phone-keys.js` instead: labels are escaped for
+  the format they land in and values are reduced to the characters a phone can
+  dial. A label with a quote in it must not be able to break the file.
+
 ## 4a. Call parking
 
 - `res_parking.conf` is **generated**, by `renderParkingConf()`, and installed

@@ -1651,6 +1651,77 @@ function spoolWritable(root) {
   }
 }
 
+// The keys beside a handset's screen, and whether they can show anything.
+//
+// A BLF key is decoration unless the switch publishes state for what it
+// watches. Nothing generated here was a hint until recently, so every key on
+// every phone was dark -- and a dark key looks like a phone fault, which is
+// where people go looking.
+{
+  const keys = db
+    .prepare(
+      `SELECT count(*) AS n FROM phone_keys k
+         JOIN devices d ON d.id = k.device_id
+         JOIN tenants t ON t.id = d.tenant_id
+        WHERE t.status != 'cancelled'`,
+    )
+    .get().n;
+
+  // Keys pointing at a line that is gone, or one with no handset. Both
+  // subscribe to nothing and sit dark, and from the desk that is
+  // indistinguishable from a switch publishing nothing at all.
+  const dark = db
+    .prepare(
+      `SELECT k.value, d.label AS device, t.name AS tenant FROM phone_keys k
+         JOIN devices d ON d.id = k.device_id
+         JOIN tenants t ON t.id = d.tenant_id
+        WHERE k.kind = 'blf' AND t.status != 'cancelled'
+          AND NOT EXISTS (
+            SELECT 1 FROM extensions e
+              JOIN devices h ON h.extension_id = e.id AND h.status = 'active'
+             WHERE e.tenant_id = d.tenant_id AND e.number = k.value AND e.status = 'active')`,
+    )
+    .all();
+
+  if (!keys) {
+    // Not a fault: an account may simply not use them.
+  } else if (dark.length) {
+    warn('Phone keys',
+      `${dark.length} of ${keys} key(s) watch a line that is gone or has no handset: ` +
+        dark.slice(0, 5).map((k) => `${k.value} on ${k.device} (${k.tenant})`).join(', '),
+      'Point them somewhere else under Devices > Keys. They sit dark, which reads as a broken ' +
+        'phone rather than as a key pointing at nobody.');
+  } else {
+    ok('Phone keys', `${keys} key(s), all watching a line with a handset`);
+  }
+
+  // And whether the switch is publishing what they watch. The hints are in
+  // the generated dialplan; whether the switch has loaded it is the question.
+  const hints = asteriskCli('core show hints');
+  if (hints && !/No such command|Unable to connect/i.test(hints)) {
+    const watched = db
+      .prepare(
+        `SELECT count(*) AS n FROM extensions e
+           JOIN tenants t ON t.id = e.tenant_id
+          WHERE e.status = 'active' AND t.status != 'cancelled'
+            AND EXISTS (SELECT 1 FROM devices d WHERE d.extension_id = e.id AND d.status = 'active')`,
+      )
+      .get().n;
+    const live = (hints.match(/PJSIP\//g) || []).length;
+    if (watched && !live) {
+      bad('Phone key hints',
+        `${watched} line(s) should be watchable and the switch publishes state for none of them, ` +
+          'so every BLF key on every phone stays dark whatever the phones are provisioned with',
+        'sudo systemctl start phonesystem-sync, then: sudo asterisk -rx "dialplan reload"');
+    } else if (live < watched) {
+      warn('Phone key hints', `${live} of ${watched} line(s) publish state`,
+        'sudo systemctl start phonesystem-sync, then: sudo asterisk -rx "dialplan reload"');
+    } else if (watched) {
+      ok('Phone key hints', `${watched} line(s) publish state a key can watch`);
+    }
+  }
+}
+
 // Parking, which is two features and fails as one.
 //
 // Putting a call down is the half everybody tests. Seeing where it went is

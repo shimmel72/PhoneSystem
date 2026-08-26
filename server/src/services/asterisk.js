@@ -2559,6 +2559,58 @@ function renderPaging(tenant) {
 }
 
 /**
+ * What a BLF key on somebody's phone is actually watching.
+ *
+ * A hint is how Asterisk publishes "is this line busy". Nothing generated
+ * here was one, so a handset that subscribed to 1001 was answered "no such
+ * extension" and the key stayed dark for ever -- whatever the phone was
+ * provisioned with, and with nothing in any log to say the subscription had
+ * been refused. Every BLF key on the platform was decoration.
+ *
+ * The hint names *every* device on the line, because a person with a desk
+ * phone and a softphone is one line ringing in two places: watching only the
+ * first shows them free while they are talking on the second.
+ *
+ * Emitted in the tenant's own context, which is where the endpoints are, so
+ * one account's key cannot watch another account's extension -- a subscription
+ * is resolved in the subscriber's context.
+ *
+ * The hint sits at the `hint` priority beside the extension's own priority 1,
+ * which is how Asterisk keeps the two apart: dialling 1001 still runs the
+ * dialplan, and subscribing to 1001 reads this.
+ */
+function renderHints(tenant) {
+  const lines = db
+    .prepare(
+      `SELECT e.number, e.display_name,
+              (SELECT group_concat('PJSIP/' || d.sip_username, '&')
+                 FROM devices d
+                WHERE d.extension_id = e.id AND d.status = 'active') AS devices
+         FROM extensions e
+        WHERE e.tenant_id = ? AND e.status = 'active'
+        ORDER BY e.number`,
+    )
+    .all(tenant.id);
+
+  const L = ['; ---- what a BLF key can watch ----'];
+  let published = 0;
+  for (const line of lines) {
+    // A line with no handset has no device state to publish. A hint naming
+    // nothing is worse than no hint: it resolves, and reports the line
+    // permanently idle -- so a virtual line or an unassigned extension would
+    // show as free on every phone watching it, for ever.
+    if (!line.devices) continue;
+    L.push(`exten => ${line.number},hint,${line.devices}  ; ${sanitize(line.display_name)}`);
+    published++;
+  }
+  if (!published) {
+    L.push('; No line on this account has a handset, so there is nothing to watch.');
+  }
+  L.push('');
+  return L;
+}
+
+/**
  * Putting a call down somewhere and collecting it elsewhere.
  *
  * Almost none of this is dialplan, and that is the correction. The park
@@ -5219,6 +5271,9 @@ export function renderDialplan(tenantId) {
   L.push(...renderPickup(tenant));
   L.push(...renderPaging(tenant));
   L.push(...renderParking(tenant));
+  // In the tenant's own context, with the extensions it describes. See
+  // renderHints: this is what makes a BLF key on a desk phone light up.
+  L.push(...renderHints(tenant));
 
   for (const q of queues) {
     if (q.status !== 'active') {

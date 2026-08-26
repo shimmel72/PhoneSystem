@@ -10,6 +10,7 @@ import { requireCustomerAdmin } from './extensions.js';
 import { sipSecret } from '../lib/slug.js';
 import { normalizeMac } from '../lib/mac.js';
 import { impliedExtensionFor } from '../lib/device-lines.js';
+import { KEY_KINDS, fullKeyPlan, isKeyKind, keysFor } from '../lib/phone-keys.js';
 import { assertEndpointUser } from '../lib/endpoint-users.js';
 import { assertTenantServed } from '../lib/service.js';
 
@@ -323,6 +324,99 @@ router.delete(
 );
 
 // ------------------------------------------------------------------ helpers --
+
+/**
+ * The programmable keys beside a handset's screen.
+ *
+ * Read by anybody who may see the device: a key wall is not a credential, and
+ * the person at the desk is who notices a key pointing at somebody who left.
+ * Each key carries what it points at and, when that no longer exists, why it
+ * will sit dark -- the phone cannot tell you, because from its side an
+ * extension that was deleted and a switch that publishes nothing look the
+ * same.
+ */
+router.get(
+  '/:id/keys',
+  wrap(async (req, res) => {
+    const device = loadDevice(req);
+    res.json({
+      data: keysFor(device.id),
+      // What the phone will actually be given, park orbit and all, so the
+      // screen can show the positions the orbit ends up in rather than
+      // leaving somebody to work out why key 4 is a slot.
+      plan: fullKeyPlan(device.id),
+      kinds: KEY_KINDS.map(([kind, label, detail]) => ({ kind, label, detail })),
+    });
+  }),
+);
+
+const keySchema = z.object({
+  keys: z.array(
+    z.object({
+      position: z.coerce.number().int().min(1).max(60),
+      kind: z.string().refine(isKeyKind, 'Not a kind of key this platform sets'),
+      value: z.string().regex(/^[0-9*#+]{1,20}$/, 'A key points at a number'),
+      label: z.string().max(40).optional(),
+    }),
+  ),
+});
+
+/**
+ * Replaces the whole set rather than editing one at a time.
+ *
+ * The keys on a phone are a layout, and a layout is edited as a whole: moving
+ * one key down is a change to two of them, and a per-key endpoint would have
+ * the screen make that as two writes with a moment in between where both sit
+ * on the same position. The unique index refuses that, so the failure would
+ * be an error message about a constraint in the middle of a drag.
+ */
+router.put(
+  '/:id/keys',
+  wrap(async (req, res) => {
+    const device = loadDevice(req);
+    requireCustomerAdmin(req);
+    const { keys } = parse(keySchema, req.body);
+
+    const positions = new Set();
+    for (const key of keys) {
+      if (positions.has(key.position)) {
+        throw new HttpError(422, `Two keys are on position ${key.position}`);
+      }
+      positions.add(key.position);
+    }
+
+    db.transaction(() => {
+      db.prepare('DELETE FROM phone_keys WHERE device_id = ?').run(device.id);
+      const insert = db.prepare(
+        `INSERT INTO phone_keys (tenant_id, device_id, position, kind, value, label)
+         VALUES (?,?,?,?,?,?)`,
+      );
+      for (const key of keys) {
+        insert.run(device.tenant_id, device.id, key.position, key.kind, key.value, key.label ?? '');
+      }
+    })();
+
+    audit(req, {
+      action: 'device.keys_set',
+      entity: 'device',
+      entityId: device.id,
+      tenantId: device.tenant_id,
+      detail: { keys: keys.length },
+    });
+
+    // A phone only re-reads its file when it is told to, so the answer says
+    // what is outstanding rather than leaving somebody to wonder why the
+    // buttons have not changed.
+    res.json({
+      data: keysFor(device.id),
+      plan: fullKeyPlan(device.id),
+      warning: device.mac_address
+        ? 'Saved. The phone picks these up when it next fetches its configuration -- press ' +
+          'Re-read on the Provisioning tab, or reboot it.'
+        : 'Saved. This device has no MAC address, so nothing can be provisioned to it yet.',
+    });
+  }),
+);
 
 function loadDevice(req) {
   const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(Number(req.params.id));

@@ -297,6 +297,43 @@ alone.
 
 ---
 
+## Keys on the phone
+
+The buttons beside a handset's screen. On every system anybody has used, this
+is how a receptionist works: a lamp per colleague, lit when that person is on
+a call, flashing when their phone is ringing, and pressed to call them -- or,
+while it flashes, to answer the call ringing at their desk without leaving
+their own.
+
+Set them under **Devices -> Keys**. Three kinds:
+
+| | |
+|---|---|
+| **Watch a colleague** | Lit when they are busy, flashing when they are ringing. Press to call, or press while flashing to answer their call |
+| **Speed dial** | Dials a number. No lamp -- nothing is watched, so the key never lights |
+| **One parking slot** | Lit when a call is waiting there. Press to collect it |
+
+Key 1 is the phone's own line and is left alone. The account's park orbit
+fills whatever positions are left over, so adding a colleague on key 2 pushes
+the orbit along rather than overwriting a slot -- the editor shows the finished
+layout, because that is the part nobody can predict.
+
+**A key that watches nothing is the failure to know about.** It sits dark, and
+a dark key reads as a broken phone. Three ways to get one:
+
+- the line was deleted, or its number changed. The editor says so against the
+  key, and the key is left out of the generated file rather than written as
+  something that will never light;
+- the line has no handset. A line with nothing registered publishes no state,
+  so no hint is generated for it -- deliberately, because a hint naming
+  nothing reports the line idle for ever;
+- the switch has not loaded the dialplan that carries the hints. `sudo
+  asterisk -rx "core show hints"` lists them, and `sudo node
+  scripts/asterisk-doctor.mjs` reports how many there are against how many
+  there should be.
+
+---
+
 ## Park keys
 
 Parking is two features under one name, and a system that has the first
