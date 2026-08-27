@@ -255,9 +255,14 @@ describe('pickup, park and paging groups', () => {
     assert.match(conf.body, /parkext=90/);
     assert.match(conf.body, /parkpos=91-95/);
     assert.match(conf.body, /parkingtime=90/);
-    // Back to whoever parked it, which is the default and what an office
-    // expects.
-    assert.match(conf.body, /comebacktoorigin=yes/);
+    // Back to whoever parked it -- but through a context of ours, not
+    // Asterisk's. comebacktoorigin=yes hands the return to res_parking, whose
+    // `park-dial` extension is one priority: the parker is dialled, and if
+    // they do not answer the caller is hung up on in silence. Off, the same
+    // ring-back happens in a context that also has somewhere to send a caller
+    // nobody claimed. See park-orbit.test.js.
+    assert.doesNotMatch(conf.body, /comebacktoorigin=yes/);
+    assert.match(conf.body, /comebackcontext=t1-park-\d+-timeout/);
   });
 
   test('every slot is watchable, or no phone can show what is parked', async () => {

@@ -2867,42 +2867,80 @@ function renderParking(tenant) {
  * including the ones that mean somebody misconfigured the lot.
  */
 function renderParkTimeout(tenant) {
-  const lots = db
-    .prepare("SELECT * FROM park_groups WHERE tenant_id = ? AND return_type <> 'origin'")
-    .all(tenant.id);
+  const lots = db.prepare('SELECT * FROM park_groups WHERE tenant_id = ?').all(tenant.id);
 
   const L = [];
   for (const lot of lots) {
-    const target =
-      lot.return_type === 'hangup' || lot.return_type === 'voicemail'
-        ? null
-        : destinationNumber(tenant.id, lot.return_type, lot.return_id);
-
     L.push(
       `[${parkTimeoutContext(lot)}]  ; ${sanitize(lot.name)} -- nobody collected it`,
-      `exten => s,1,NoOp(Parked call timed out in ${sanitize(lot.name)})`,
+      `exten => s,1,NoOp(Parked call timed out in ${sanitize(lot.name)} slot \${PARKING_SPACE})`,
     );
-    if (lot.return_type === 'voicemail') {
+
+    if (lot.return_type === 'origin') {
+      // Ring whoever parked it, which is what an office expects and what
+      // res_parking would have done itself. ${PARKER} is the dial string of
+      // the device that parked the call -- res_parking sets it on the channel
+      // for exactly this, alongside PARKING_SPACE and PARKEDLOT.
+      //
+      // The next line is the whole point of this context. Asterisk has none:
+      // its `park-dial` extension is one priority, so an unanswered callback
+      // is a caller cut off in silence after holding the full parking time.
       L.push(
-        ' same => n,Answer()',
-        didVoicemail(tenant, lot.return_id, `parked call in ${lot.name}`),
-        ' same => n,Hangup()',
-        '',
+        ` same => n,Dial(\${PARKER},${Math.max(10, Math.min(60, lot.timeout))})`,
+        ` same => n,NoOp(${sanitize(lot.name)}: nobody answered the call back)`,
+        ...parkNoAnswer(tenant, lot),
       );
-    } else if (target) {
-      L.push(` same => n,Goto(tenant-${tenant.id},${target},1)`, '');
-    } else if (lot.return_type === 'hangup') {
-      L.push(' same => n,Playback(vm-goodbye)', ' same => n,Hangup()', '');
     } else {
-      L.push(
-        ` same => n,NoOp(WARNING ${sanitize(lot.name)} returns to a ${sanitize(lot.return_type)} that is not on this account)`,
-        ' same => n,Playback(ss-noservice)',
-        ' same => n,Hangup()',
-        '',
-      );
+      L.push(...parkReturn(tenant, lot, lot.return_type, lot.return_id));
     }
+    L.push('');
   }
   return L;
+}
+
+/**
+ * Where a caller goes when the person who parked them does not pick up.
+ *
+ * The account's operator by default -- wherever pressing 0 goes -- because
+ * that is the nearest thing to what a receptionist would do with a call
+ * nobody claimed. An account that has not set one still gets an apology and a
+ * clean hangup rather than the silence Asterisk would have given them.
+ */
+function parkNoAnswer(tenant, lot) {
+  const type = lot.no_answer_type || 'operator';
+  if (type === 'operator') {
+    const operator = destinationNumber(tenant.id, tenant.operator_type, tenant.operator_id);
+    if (operator) return [` same => n,Goto(tenant-${tenant.id},${operator},1)`];
+    // Said out loud in the dialplan, because an account with no operator is
+    // the case where this setting quietly does nothing.
+    return [
+      ' same => n,NoOp(no operator set for this account -- saying goodbye rather than cutting off)',
+      ' same => n,Playback(vm-goodbye)',
+      ' same => n,Hangup()',
+    ];
+  }
+  return parkReturn(tenant, lot, type, lot.no_answer_id);
+}
+
+/** One destination, in the vocabulary every other route on the platform uses. */
+function parkReturn(tenant, lot, type, id) {
+  if (type === 'voicemail') {
+    return [
+      ' same => n,Answer()',
+      didVoicemail(tenant, id, `parked call in ${lot.name}`),
+      ' same => n,Hangup()',
+    ];
+  }
+  if (type === 'hangup') {
+    return [' same => n,Playback(vm-goodbye)', ' same => n,Hangup()'];
+  }
+  const target = destinationNumber(tenant.id, type, id);
+  if (target) return [` same => n,Goto(tenant-${tenant.id},${target},1)`];
+  return [
+    ` same => n,NoOp(WARNING ${sanitize(lot.name)} points at a ${sanitize(type)} that is not on this account)`,
+    ' same => n,Playback(ss-noservice)',
+    ' same => n,Hangup()',
+  ];
 }
 
 /** The res_parking section name for a lot. Tenant-scoped, like every other. */
@@ -3014,32 +3052,38 @@ export function renderParkingConf() {
       // platform where every account has its own lot is the wrong one --
       // one customer's call landing in another customer's slots.
       'parkext_exclusive=yes',
-      // What happens when nobody collects it. `comebacktoorigin` sends it
-      // back to the phone that parked it, which is what an office expects and
-      // what every other system does. Off, it goes to the named destination
-      // in the tenant context instead -- for the lot whose parker has gone
-      // home, where returning it to their dead phone loses the caller.
-      `comebacktoorigin=${lot.return_type === 'origin' ? 'yes' : 'no'}`,
-      ...(lot.return_type === 'origin'
-        ? []
-        : [
-            // A context of this lot's own, and deliberately not the tenant's.
-            //
-            // res_parking does not send a timed-out call to an extension named
-            // after the lot -- that was wrong, and the call went nowhere near
-            // the destination the customer chose. What it actually does
-            // (comeback_goto in res_parking) is try the *flattened parker
-            // device name* -- `PJSIP_acme-1001` -- then `s` in this context,
-            // then `s@default`.
-            //
-            // Pointed at the tenant context, `s` there is the inbound entry
-            // point: a caller who held for the full parking time was then run
-            // through night mode and inbound routing as though they had just
-            // rung in. So the fallback gets a context with nothing in it but
-            // the `s` this file writes, where it cannot collide with anything.
-            `comebackcontext=${parkTimeoutContext(lot)}`,
-            `comebackdialtime=${Math.max(10, Math.min(120, lot.timeout))}`,
-          ]),
+      // Always no, including for a lot that goes back to whoever parked it.
+      //
+      // `comebacktoorigin=yes` looks like the right setting and is a trap.
+      // res_parking then creates exactly one extension in `park-dial` --
+      // `Dial(<parker>,<comebackdialtime>)`, priority 1, no priority 2 -- so
+      // when the parker does not answer, the caller who has already held for
+      // the whole parking time is hung up on in silence. Verified against a
+      // live switch: `dialplan show park-dial` is one priority.
+      //
+      // Off, the call comes to a context this file writes, which rings the
+      // parker exactly as before and then has somewhere to send a caller
+      // nobody claimed. Same behaviour when somebody answers; the difference
+      // is only in the case Asterisk drops.
+      'comebacktoorigin=no',
+      // A context of this lot's own, and deliberately not the tenant's.
+      //
+      // res_parking does not send a timed-out call to an extension named
+      // after the lot -- that was wrong, and the call went nowhere near the
+      // destination the customer chose. What it actually does (comeback_goto
+      // in res_parking) is try the *flattened parker device name* --
+      // `PJSIP_acme-1001` -- then `s` in this context, then `s@default`.
+      //
+      // Pointed at the tenant context, `s` there is the inbound entry point:
+      // a caller who held for the full parking time was then run through
+      // night mode and inbound routing as though they had just rung in. So
+      // the fallback gets a context with nothing in it but the `s` this file
+      // writes, where it cannot collide with anything.
+      `comebackcontext=${parkTimeoutContext(lot)}`,
+      // How long the parker's own phone rings before the caller is passed on.
+      // Capped well under the parking time: this is a second wait added to
+      // one the caller has already served.
+      `comebackdialtime=${Math.max(10, Math.min(60, lot.timeout))}`,
       // Lowest free slot rather than the next one along, so a lot in daily
       // use keeps putting calls in 71 and the person parking one can say
       // "it's in 71" without reading it off the screen.

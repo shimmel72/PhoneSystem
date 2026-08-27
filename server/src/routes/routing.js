@@ -182,6 +182,12 @@ const RESOURCES = {
       timeout: z.coerce.number().min(30).max(3600).optional(),
       return_type: z.enum(['origin', 'extension', 'ring_group', 'queue', 'ivr', 'voicemail', 'hangup']).optional(),
       return_id: optionalId(),
+      // And when it goes back to whoever parked it and they do not answer.
+      // Asterisk's own answer there is to hang up on the caller.
+      no_answer_type: z
+        .enum(['operator', 'extension', 'ring_group', 'queue', 'ivr', 'voicemail', 'hangup'])
+        .optional(),
+      no_answer_id: optionalId(),
       music_class: z.string().max(60).optional(),
     }),
   },
@@ -349,6 +355,14 @@ function assertDestinations(tenantId, body) {
   if (body.return_type && !['origin', 'hangup'].includes(body.return_type)) {
     const why = checkDestination(tenantId, { type: body.return_type, id: body.return_id });
     if (why) problems.push(`Where a call left parked too long goes: ${why}`);
+  }
+
+  // `operator` needs no target either: it resolves to the account's own
+  // press-0 destination at render time, so it follows that setting rather
+  // than pinning a copy of it here.
+  if (body.no_answer_type && !['operator', 'hangup'].includes(body.no_answer_type)) {
+    const why = checkDestination(tenantId, { type: body.no_answer_type, id: body.no_answer_id });
+    if (why) problems.push(`Where a caller goes when the parker does not answer: ${why}`);
   }
 
   for (const [field, what] of [

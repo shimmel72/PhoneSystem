@@ -502,11 +502,24 @@ answered on it).
   the full parking time was then run through night mode and inbound routing as
   though they had just rung in, and the destination the customer chose was
   never reached.
-- With `comebacktoorigin=yes` (the default) Asterisk handles the return
-  itself: it creates the flattened parker extension in the `park-dial` context
-  **at park time** and dials that device for `comebackdialtime`. The context
-  does not exist before the first call is parked, so an empty `dialplan show
-  park-dial` is normal rather than a fault.
+- **`comebacktoorigin` is `no` on every lot, including the ones that go back
+  to whoever parked the call.** With it on, Asterisk owns the return: it
+  creates the flattened parker extension in the `park-dial` context at park
+  time and dials that device for `comebackdialtime`. That extension is **one
+  priority with no second** — verified on a live switch — so when the parker
+  does not answer, the caller who has already held for the whole parking time
+  is hung up on in silence. There is nowhere to put a fallback.
+
+  Off, the call comes back to `t<id>-park-<lot>-timeout`, which does the same
+  ring-back with `Dial(${PARKER},…)` and then has somewhere to send a caller
+  nobody claimed. Same behaviour whenever the parker answers; the difference
+  is only in the case Asterisk drops. res_parking sets `PARKER` (the dial
+  string), `PARKER_FLAT`, `PARKING_SPACE` and `PARKEDLOT` on the channel for
+  exactly this.
+- Where that caller goes is `park_groups.no_answer_type` / `no_answer_id`, set
+  per lot under *Routing → Park groups*. It defaults to the account's
+  **operator** — wherever pressing 0 goes — and an account with no operator
+  set gets a spoken goodbye and a clean hangup rather than silence.
 - The same trap applies to **patterns**: res_parking tests the running
   dialplan the way a call is routed, so a pattern that would match a slot
   counts as something already answering. The only tenant-context pattern a

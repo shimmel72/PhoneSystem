@@ -136,7 +136,14 @@ export function Routing() {
         header: 'Back to',
         render: (r: any) =>
           r.return_type === 'origin' ? (
-            <span className="text-xs text-slate-600 dark:text-neutral-300">whoever parked it</span>
+            <div>
+              <p className="text-xs text-slate-600 dark:text-neutral-300">whoever parked it</p>
+              {/* The half nobody thinks about until a caller is lost: what
+                  happens when that phone rings out. */}
+              <p className="text-xs text-slate-400">
+                then {r.no_answer_type === 'operator' ? 'the operator' : r.no_answer_type || 'the operator'}
+              </p>
+            </div>
           ) : (
             <Badge tone="info">{r.return_type}</Badge>
           ),
@@ -368,6 +375,10 @@ function RoutingForm({
               timeout: 120,
               return_type: 'origin',
               return_id: null,
+              // Never silence: Asterisk drops a caller whose parker does not
+              // answer the way back, so this always has a destination.
+              no_answer_type: 'operator',
+              no_answer_id: null,
               music_class: 'default',
             }
           : tab === 'paging-groups'
@@ -555,6 +566,46 @@ function RoutingForm({
                   ))}
                 </Select>
               </Field>
+            )}
+            {/* Only for a lot that rings the parker back -- for any other
+                destination there is no callback to go unanswered. */}
+            {form.return_type === 'origin' && (
+              <>
+                <Field
+                  label="And if they do not answer"
+                  hint="Asterisk's own answer here is to hang up on the caller, in silence, after they have already held for the whole parking time. This is the setting that stops that."
+                >
+                  <Select
+                    value={form.no_answer_type}
+                    onChange={(e) => set({ no_answer_type: e.target.value, no_answer_id: null })}
+                  >
+                    <option value="operator">The operator (where pressing 0 goes)</option>
+                    <option value="extension">An extension</option>
+                    <option value="ring_group">A ring group</option>
+                    <option value="queue">A queue</option>
+                    <option value="ivr">An IVR menu</option>
+                    <option value="voicemail">Voicemail</option>
+                    <option value="hangup">Say goodbye and hang up</option>
+                  </Select>
+                </Field>
+                {!['operator', 'hangup'].includes(form.no_answer_type) && (
+                  <Field label="Which one">
+                    <Select
+                      value={form.no_answer_id ?? ''}
+                      onChange={(e) =>
+                        set({ no_answer_id: e.target.value ? Number(e.target.value) : null })
+                      }
+                    >
+                      <option value="">Choose one</option>
+                      {targets(form.no_answer_type).map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                )}
+              </>
             )}
           </>
         )}

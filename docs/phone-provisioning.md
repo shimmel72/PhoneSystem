@@ -383,6 +383,13 @@ back to whoever parked it after three minutes. Change it, or add another,
 under *Routing → Park groups*. An account that had those numbers taken already
 was skipped and told so in the log, and one you delete stays deleted.
 
+**And if that person does not answer either**, the caller goes to the
+account's operator — wherever pressing 0 goes — rather than being cut off.
+That is a setting per lot (*And if they do not answer*), because Asterisk's
+own behaviour here is to hang up on them: it rings the parker once and, with
+nobody home, drops a caller who has by then held for the full parking time.
+An account with no operator set gets a spoken goodbye instead of silence.
+
 ### On the phones
 
 The starter templates carry the keys. Each slot becomes one BLF key, so a

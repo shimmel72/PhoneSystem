@@ -1165,6 +1165,11 @@ CREATE TABLE IF NOT EXISTS park_groups (
   -- origin = back to whoever parked it. Anything else names a destination.
   return_type  TEXT    NOT NULL DEFAULT 'origin',
   return_id    INTEGER,
+  -- And when it goes back to whoever parked it and they do not answer.
+  -- Asterisk's own answer there is to hang up on the caller; see the note in
+  -- db/index.js. 'operator' sends them wherever pressing 0 goes.
+  no_answer_type TEXT  NOT NULL DEFAULT 'operator',
+  no_answer_id   INTEGER,
   music_class  TEXT    NOT NULL DEFAULT 'default',
   created_at   TEXT    NOT NULL DEFAULT (datetime('now')),
   UNIQUE (tenant_id, name),

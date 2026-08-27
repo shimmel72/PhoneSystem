@@ -402,6 +402,22 @@ const ADDED_COLUMNS = [
   // every other destination on the platform is named.
   ['tenants', 'operator_type', "TEXT NOT NULL DEFAULT ''"],
   ['tenants', 'operator_id', 'INTEGER'],
+  // Where a timed-out parked call goes when the person who parked it does not
+  // answer being rung back.
+  //
+  // Its own setting because Asterisk's answer is to hang up on the caller.
+  // With comebacktoorigin=yes, res_parking creates one extension in
+  // `park-dial` -- `Dial(<parker>,<comebackdialtime>)`, priority 1 and no
+  // priority 2 -- so a parker who has walked away means the caller holds for
+  // the full parking time, hears a phone ring out, and is cut off in silence.
+  // Verified on a live switch: `dialplan show park-dial` is one priority.
+  //
+  // Defaults to the account's operator, i.e. wherever pressing 0 goes. That
+  // is the closest thing to what a receptionist would do with a call nobody
+  // claimed, and an account with no operator set falls back to a spoken
+  // apology and a clean hangup -- never silence.
+  ['park_groups', 'no_answer_type', "TEXT NOT NULL DEFAULT 'operator'"],
+  ['park_groups', 'no_answer_id', 'INTEGER'],
   // Who passed this message on, when it did not come from the caller direct.
   //
   // Worth storing rather than inferring: the caller id on a forwarded message

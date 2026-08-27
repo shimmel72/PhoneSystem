@@ -221,6 +221,58 @@ describe('the park orbit', () => {
     assert.doesNotMatch(out.plan, /^exten => t1-park-1,1,/m);
   });
 
+  test('a caller whose parker never picks up is not hung up on', () => {
+    // Asterisk's own answer here is to drop them. With comebacktoorigin=yes
+    // res_parking creates one extension in `park-dial` --
+    // Dial(<parker>,<comebackdialtime>), priority 1, no priority 2 -- so a
+    // parker who has walked away means the caller holds for the whole parking
+    // time, hears a phone ring out, and is cut off in silence. Verified on a
+    // live switch: `dialplan show park-dial` is one priority.
+    //
+    // So the lot comes back to a context this file writes instead, which
+    // rings the parker exactly as before and then has somewhere to send them.
+    const out = json(
+      `const { db } = await import('./src/db/index.js');
+       db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (91,1,'2000','Reception')").run();
+       db.prepare("UPDATE tenants SET operator_type='extension', operator_id=91 WHERE id=1").run();
+       const { renderParkingConf, renderDialplan } = await import('./src/services/asterisk.js');
+       process.stdout.write('@@' + JSON.stringify({
+         conf: renderParkingConf(), plan: renderDialplan(1),
+       }));`,
+    );
+
+    // Never comebacktoorigin=yes, even for a lot that goes back to the
+    // parker: that is the setting that hands the drop to Asterisk.
+    assert.doesNotMatch(out.conf, /comebacktoorigin=yes/);
+    const context = /comebackcontext=(\S+)/.exec(out.conf)?.[1];
+    assert.ok(context);
+
+    const body = out.plan.slice(out.plan.indexOf(`[${context}]`));
+    const block = body.slice(0, body.indexOf('\n\n'));
+    // Rung back exactly as res_parking would have done -- ${PARKER} is the
+    // dial string it sets on the channel for this.
+    assert.match(block, /Dial\(\$\{PARKER\},\d+\)/);
+    // And then, the line Asterisk does not have.
+    assert.match(block, /Goto\(tenant-1,2000,1\)/,
+      'a caller nobody claimed should reach the operator, not a hangup');
+  });
+
+  test('an account with no operator gets a goodbye rather than silence', () => {
+    // The setting defaults to the operator, and an account can have none. A
+    // default that quietly did nothing would put us back where we started.
+    const plan = answer(
+      run(`const { db } = await import('./src/db/index.js');
+           db.prepare("UPDATE tenants SET operator_type='', operator_id=NULL WHERE id=1").run();
+           const { renderDialplan } = await import('./src/services/asterisk.js');
+           process.stdout.write('@@' + renderDialplan(1));`),
+    );
+    const body = plan.slice(plan.indexOf('-timeout]'));
+    const block = body.slice(0, body.indexOf('\n\n'));
+    assert.match(block, /no operator set/);
+    assert.match(block, /Playback\(vm-goodbye\)/);
+    assert.match(block, /Hangup\(\)/);
+  });
+
   test('the dialplan does not own the park extension or the slots', () => {
     // res_parking registers both into the account's own context. It refuses a
     // lot whose extensions another registrar already owns -- and everything
