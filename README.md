@@ -286,7 +286,10 @@ same `/staff` routes.
 
 **Deleting a person frees what they held.** Their extension number, their SIP
 credential and their email address all become available again, because the
-lines and handsets that were solely theirs go with them. Only on delete:
+lines and handsets that were solely theirs go with them. The confirmation
+names them first — the numbers, the handsets, and that callers to those
+numbers will reach nothing — because the consequences of deleting somebody
+mostly land on other people. Only on delete:
 **disabling** somebody keeps their number reserved, which is the point of
 disabling rather than deleting — a person on leave comes back to their own
 extension. A shared line has no owner and is never touched by either.

@@ -1782,6 +1782,54 @@ describe('extension ownership', () => {
     assert.equal(reused.status, 201, `could not reuse the address: ${reused.body.error}`);
   });
 
+  test('the confirmation names exactly what the delete will take', async () => {
+    // The dialog on the Users page lists the lines and handsets before
+    // anybody presses Delete. It is only worth having if it is right, and the
+    // way it goes wrong is drift -- a preview query that was once the same as
+    // the delete and quietly stopped being. So they are one function, and
+    // this is the test that says so.
+    const created = await api('/users', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { email: 'preview.check@acme.test', name: 'Preview Check', password: 'password123', role: 'customer_user' },
+    });
+    const uid = created.body.data.id;
+    const spare = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => !e.user_id);
+    await api(`/extensions/${spare.id}`, { token: tokens.acme, method: 'PATCH', body: { user_id: uid } });
+
+    const preview = await api(`/users/${uid}/deletion`, { token: tokens.acme });
+    assert.equal(preview.status, 200);
+    assert.deepEqual(preview.body.data.lines.map((l) => l.number), [spare.number]);
+
+    const removed = await api(`/users/${uid}`, { token: tokens.acme, method: 'DELETE' });
+    assert.equal(removed.status, 200);
+
+    assert.deepEqual(
+      removed.body.extensions_deleted.map((l) => l.number),
+      preview.body.data.lines.map((l) => l.number),
+      'the delete took different lines from the ones the dialog named',
+    );
+    assert.deepEqual(
+      removed.body.devices_deleted.map((d) => d.label).sort(),
+      preview.body.data.devices.map((d) => d.label).sort(),
+      'the delete took different handsets from the ones the dialog named',
+    );
+  });
+
+  test('and says nothing is at stake when the person holds nothing', async () => {
+    // The other half: a login with no line should not be dressed up as a
+    // destructive act, or the warning stops being read on the one that is.
+    const created = await api('/users', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { email: 'holds.nothing@acme.test', name: 'Holds Nothing', password: 'password123', role: 'customer_user' },
+    });
+    const preview = await api(`/users/${created.body.data.id}/deletion`, { token: tokens.acme });
+    assert.equal(preview.status, 200);
+    assert.deepEqual(preview.body.data.lines, []);
+    assert.deepEqual(preview.body.data.devices, []);
+  });
+
   test('but disabling one keeps their number reserved', async () => {
     // The other half of "only if the account was deleted". Somebody on leave
     // comes back to their own extension, and an account switched off for a

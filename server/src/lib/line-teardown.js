@@ -80,6 +80,41 @@ export function deleteLine(ext) {
 }
 
 /**
+ * What deleting this person would take with them -- without taking it.
+ *
+ * The confirmation on screen names the extension and the desk phone, and it
+ * has to be the same answer the delete will actually give. Two queries that
+ * merely looked alike would drift, and the drift shows up as a dialog that
+ * promises one thing and does another -- on the screen whose whole job is to
+ * stop somebody deleting a phone line by accident.
+ *
+ * So this is the reading half, and the delete below is built on it.
+ *
+ * Devices are the union of two sets, which is not obvious: the handsets that
+ * are *theirs*, and any handset ringing as one of their lines. The second set
+ * catches a shared phone sitting on a line that is about to go -- it is
+ * stranded either way, and it holds that line's SIP credential.
+ */
+export function heldBy(userId) {
+  const id = Number(userId);
+  const lines = db
+    .prepare('SELECT * FROM extensions WHERE user_id = ? ORDER BY number')
+    .all(id);
+
+  const ids = lines.map((l) => l.id);
+  const devices = db
+    .prepare(
+      `SELECT DISTINCT id, label, sip_username, extension_id, user_id
+         FROM devices
+        WHERE user_id = ?${ids.length ? ` OR extension_id IN (${ids.map(() => '?').join(',')})` : ''}
+        ORDER BY label`,
+    )
+    .all(id, ...ids);
+
+  return { lines, devices };
+}
+
+/**
  * The lines a person held, taken out of service because the person is gone.
  *
  * Deleting somebody used to leave their extensions behind as unassigned
@@ -100,43 +135,27 @@ export function deleteLine(ext) {
  *   the whole point of disabling rather than deleting -- somebody on leave
  *   comes back to their own extension.
  *
+ * Their handsets go first, and have to. `devices.user_id` is ON DELETE SET
+ * NULL, so a deleted person's phones became shared handsets still holding
+ * their SIP credential -- and `sip_username` is UNIQUE across the platform,
+ * so freeing the number without this only got as far as
+ *
+ *   UNIQUE constraint failed: devices.sip_username
+ *
+ * on the next attempt to reissue it. That it also destroys a departed
+ * person's SIP credential is the point rather than a side effect: it is a
+ * password onto the phone system.
+ *
  * Returns what went, so the caller can say it out loud rather than leaving an
  * administrator to discover that deleting a person deleted a phone line.
  */
 export function deleteLinesHeldBy(userId) {
   const id = Number(userId);
-
-  /**
-   * Their handsets go first, and they have to.
-   *
-   * `devices.user_id` is ON DELETE SET NULL, so a deleted person's phones
-   * became shared handsets -- still holding their SIP credential, and
-   * `sip_username` is UNIQUE across the whole platform. Freeing the extension
-   * number without this got as far as
-   *
-   *   UNIQUE constraint failed: devices.sip_username
-   *
-   * on the next attempt to reissue it, because the new line wanted the
-   * credential the old handset was still sitting on. Half a fix is its own
-   * bug: the number looked free and the reissue failed anyway, with an error
-   * naming a table nobody was thinking about.
-   *
-   * Only the phones that were theirs. A shared handset in a meeting room has
-   * no user_id and is left alone.
-   *
-   * That it also destroys a departed person's SIP credential is the point
-   * rather than a side effect -- it is a password onto the phone system.
-   */
-  const phones = db
-    .prepare('SELECT id, label, sip_username FROM devices WHERE user_id = ?')
-    .all(id);
+  const { lines, devices: phones } = heldBy(id);
   if (phones.length) {
     db.prepare(`DELETE FROM devices WHERE user_id = ?`).run(id);
   }
 
-  const lines = db
-    .prepare('SELECT * FROM extensions WHERE user_id = ? ORDER BY number')
-    .all(id);
   for (const ext of lines) deleteLine(ext);
 
   return {

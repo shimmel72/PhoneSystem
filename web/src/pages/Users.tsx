@@ -73,6 +73,10 @@ export function Users() {
   const [editing, setEditing] = useState<PortalUser | null>(null);
   const [creating, setCreating] = useState(false);
   const [resetting, setResetting] = useState<PortalUser | null>(null);
+  // Deleting somebody destroys service for people who are not them -- whoever
+  // was ringing that extension -- so it asks in a dialog that names what goes,
+  // rather than a confirm() that names only the email address.
+  const [deleting, setDeleting] = useState<PortalUser | null>(null);
 
   // Scoped to the account being viewed, like every other tenant page. Without
   // this an admin saw every login they administer at once -- the whole book
@@ -91,12 +95,6 @@ export function Users() {
       `/e911${qs(params)}`,
     ),
     enabled: ready,
-  });
-
-  const remove = useAction({
-    request: (u: PortalUser) => del(`/users/${u.id}`),
-    invalidate: [['users']],
-    success: 'User removed',
   });
 
   // Kept only as an invalidation key: releasing somebody's service changes
@@ -300,7 +298,7 @@ export function Users() {
             {NEEDS_WELCOME.has(u.welcome_status ?? '') && <ResendWelcome user={u} />}
             <Button size="sm" onClick={() => setResetting(u)}>Reset password</Button>
             {u.id !== user?.id && (
-              <Button size="sm" variant="ghost" onClick={() => confirm(`Remove ${u.email}?`) && remove.mutate(u)}>
+              <Button size="sm" variant="ghost" onClick={() => setDeleting(u)}>
                 Delete
               </Button>
             )}
@@ -397,6 +395,7 @@ export function Users() {
         />
       )}
       {resetting && <ResetModal target={resetting} onClose={() => setResetting(null)} />}
+      {deleting && <DeleteModal target={deleting} onClose={() => setDeleting(null)} />}
       {granting && (
         <GrantService target={granting} params={params} onClose={() => setGranting(null)} />
       )}
@@ -945,6 +944,129 @@ function ResetModal({ target, onClose }: { target: PortalUser; onClose: () => vo
           onChange={setPassword}
         />
       </div>
+    </Modal>
+  );
+}
+
+/**
+ * Deleting somebody, with what that actually takes named on the screen.
+ *
+ * This was a `confirm("Remove dana@acme.com?")`, which asked about the one
+ * thing deleting a person does *not* mostly affect. The consequences worth
+ * confirming belong to other people: the extension stops existing, so whoever
+ * rang that number reaches nothing, and the desk phone it was on stops
+ * registering. None of that was mentioned, and none of it can be undone.
+ *
+ * So the dialog asks the server what would go and lists it. Same function the
+ * delete itself uses -- a separate query that merely looked similar would
+ * drift, and a confirmation that promises one thing and does another is worse
+ * than the bare confirm it replaced.
+ */
+function DeleteModal({ target, onClose }: { target: PortalUser; onClose: () => void }) {
+  const { data, isLoading } = useQuery({
+    queryKey: ['user-deletion', target.id],
+    queryFn: () => api<any>(`/users/${target.id}/deletion`),
+  });
+
+  const lines: any[] = data?.lines ?? [];
+  const devices: any[] = data?.devices ?? [];
+
+  const remove = useAction({
+    request: () => del(`/users/${target.id}`),
+    invalidate: [['users'], ['extensions'], ['devices']],
+    success: 'User removed',
+    onDone: onClose,
+  });
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Delete ${target.name}?`}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant="danger"
+            disabled={remove.isPending || isLoading}
+            onClick={() => remove.mutate(undefined)}
+          >
+            {remove.isPending
+              ? 'Deleting…'
+              : lines.length
+                ? `Delete ${target.name} and ${lines.length === 1 ? 'their line' : `${lines.length} lines`}`
+                : `Delete ${target.name}`}
+          </Button>
+        </>
+      }
+    >
+      {isLoading ? (
+        <LoadingBlock />
+      ) : (
+        <div className="space-y-3 text-sm">
+          <p className="text-slate-600 dark:text-neutral-300">
+            Their login <span className="font-medium">{target.email}</span> goes, and cannot be
+            recovered.
+          </p>
+
+          {lines.length > 0 && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50/60 p-3 dark:border-rose-900/50 dark:bg-rose-950/20">
+              <p className="text-xs font-semibold tracking-wide text-rose-800 uppercase dark:text-rose-300">
+                {lines.length === 1 ? 'This line is deleted' : `These ${lines.length} lines are deleted`}
+              </p>
+              <ul className="mt-1.5 space-y-0.5">
+                {lines.map((l) => (
+                  <li key={l.id} className="text-rose-900 dark:text-rose-200">
+                    <span className="tnum font-medium">{l.number}</span>
+                    <span className="text-rose-700 dark:text-rose-300"> — {l.display_name}</span>
+                  </li>
+                ))}
+              </ul>
+              {/* The part somebody has to know before pressing it, not after. */}
+              <p className="mt-2 text-xs text-rose-800 dark:text-rose-300">
+                Anyone dialling {lines.length === 1 ? 'that number' : 'those numbers'} will reach
+                nothing, and any phone number pointed at{' '}
+                {lines.length === 1 ? 'it' : 'them'} stops being routed.
+              </p>
+            </div>
+          )}
+
+          {devices.length > 0 && (
+            <div className="rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+              <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-neutral-400">
+                {devices.length === 1 ? 'This handset stops working' : 'These handsets stop working'}
+              </p>
+              <ul className="mt-1.5 space-y-0.5 text-slate-700 dark:text-neutral-300">
+                {devices.map((d) => (
+                  <li key={d.id}>{d.label}</li>
+                ))}
+              </ul>
+              <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">
+                Their SIP credentials are destroyed. A physical phone stays on the desk and needs
+                adding again for whoever replaces them.
+              </p>
+            </div>
+          )}
+
+          {/* Said whether or not there is anything to lose, because it is the
+              reason somebody might want this rather than the alternative. */}
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            {lines.length > 0 ? (
+              <>
+                The {lines.length === 1 ? 'number' : 'numbers'} and the email address become free to
+                use again. To keep {lines.length === 1 ? 'it' : 'them'} reserved for whoever takes
+                over — or for somebody on leave — set the account to <em>Disabled</em> instead,
+                which keeps the line and the handset.
+              </>
+            ) : (
+              <>
+                They hold no line and no handset, so nothing else on the phone system changes.
+              </>
+            )}
+          </p>
+          <ErrorNote error={remove.error} />
+        </div>
+      )}
     </Modal>
   );
 }

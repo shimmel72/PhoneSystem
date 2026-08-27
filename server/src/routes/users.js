@@ -9,7 +9,7 @@ import { assertPlanUsable } from '../lib/plans.js';
 import { can } from '../middleware/auth.js';
 import { ensureEndpointUser } from '../lib/endpoint-users.js';
 import { assertTenantServed } from '../lib/service.js';
-import { deleteLinesHeldBy } from '../lib/line-teardown.js';
+import { deleteLinesHeldBy, heldBy } from '../lib/line-teardown.js';
 
 export const router = Router();
 
@@ -389,6 +389,37 @@ router.post(
     );
     audit(req, { action: 'user.password_reset', entity: 'user', entityId: target.id });
     res.json({ ok: true });
+  }),
+);
+
+/**
+ * What deleting this person would take with them.
+ *
+ * Read by the confirmation dialog, so it can name the extension and the desk
+ * phone rather than asking "Remove dana@acme.com?" and quietly taking a phone
+ * line with her. Deleting somebody is the one action here that destroys
+ * service for people who are not the person being deleted -- whoever was
+ * ringing that number -- and it is irreversible.
+ *
+ * Computed by the same function the delete uses. A second query that merely
+ * looked similar would drift, and the drift would show up as a dialog that
+ * promises one thing and does another.
+ */
+router.get(
+  '/:id/deletion',
+  wrap(async (req, res) => {
+    const target = assertManageable(req, req.params.id);
+    const { lines, devices } = heldBy(target.id);
+    res.json({
+      data: {
+        email: target.email,
+        name: target.name,
+        // Never the SIP password, and not the username either: this is a
+        // confirmation dialog, not a credentials screen.
+        lines: lines.map((l) => ({ id: l.id, number: l.number, display_name: l.display_name })),
+        devices: devices.map((d) => ({ id: d.id, label: d.label })),
+      },
+    });
   }),
 );
 
