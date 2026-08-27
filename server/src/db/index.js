@@ -463,6 +463,23 @@ const ADDED_COLUMNS = [
   // rate for the same call and cost different amounts to carry; with one
   // column there is nothing on the row to say which part is which.
   ['cdrs', 'tax_cents', 'REAL NOT NULL DEFAULT 0'],
+  // Which line the call belongs to, so somebody's own call history can be
+  // asked for.
+  //
+  // Neither src nor dst answers that for an external call, and the app's
+  // Recents tab was asking exactly that question. On an inbound PSTN call src
+  // is the outside caller and dst is the DID they dialled -- the answering
+  // extension appears in no column at all -- so `src = ? OR dst = ?` with
+  // somebody's extension matched none of their incoming calls. Outbound is
+  // the mirror: the dialplan rewrites CALLERID(num) to the account's
+  // presented number before the call leaves, so src is a DID too. Internal
+  // calls matched on both ends, which is why the tab looked like it worked.
+  //
+  // Resolved at ingest with recording-store's resolveExtension(), which the
+  // recordings path has used correctly all along -- it prefers the
+  // destination channel on an inbound call, because Channel is the trunk leg
+  // there and the extension is on the other one.
+  ['cdrs', 'line_extension', "TEXT NOT NULL DEFAULT ''"],
   // Where a caller goes when the menu runs out of patience with them.
   //
   // A menu answers two things besides the digits on it: somebody who pressed

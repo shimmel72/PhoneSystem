@@ -801,8 +801,9 @@ for (const t of tenants) {
 
 const cdrStmt = insert(
   `INSERT INTO cdrs (tenant_id, uniqueid, calldate, clid, src, dst, direction, channel,
-                     disposition, duration, billsec, rate_millicents, cost_cents, tax_cents)
-   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                     disposition, duration, billsec, rate_millicents, cost_cents, tax_cents,
+                     line_extension)
+   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 );
 
 const DAYS = 90;
@@ -859,6 +860,12 @@ const writeCdrs = db.transaction(() => {
           priced.millicentsPerMin,
           priced.costCents,
           priced.taxCents,
+          // The line the call belongs to. Written here as well as in the live
+          // ingest so the demo database exercises the same query a real one
+          // does -- without it, seeded inbound rows have the extension in no
+          // column and a demo Recents tab shows outgoing calls only, which is
+          // the shape of the bug this column exists to fix.
+          String(ext.number),
         );
       }
     }

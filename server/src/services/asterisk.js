@@ -266,6 +266,12 @@ class MockDriver {
         caller: inbound ? randomPhone() : ext.number,
         connected: inbound ? did?.e164 ?? ext.number : randomPhone(),
         direction: inbound ? 'inbound' : 'outbound',
+        // The line this call belongs to, carried rather than only baked into
+        // the channel string. On a simulated inbound call the extension
+        // appears nowhere else -- caller is an outside number and connected is
+        // the DID -- which is exactly the shape that made a Recents tab
+        // filtered on src/dst look empty against demo data.
+        line: String(ext.number),
         state: 'Ring',
         started_at: new Date().toISOString(),
         duration: 0,
@@ -291,8 +297,9 @@ class MockDriver {
       const info = db
         .prepare(
           `INSERT INTO cdrs (tenant_id, uniqueid, calldate, clid, src, dst, direction, channel,
-                             disposition, duration, billsec, rate_millicents, cost_cents, tax_cents)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                             disposition, duration, billsec, rate_millicents, cost_cents, tax_cents,
+                             line_extension)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         )
         .run(
           ch.tenant_id,
@@ -309,6 +316,7 @@ class MockDriver {
           r.millicentsPerMin,
           r.costCents,
           r.taxCents,
+          ch.line ?? '',
         );
       this.#maybeRecord(ch, Number(info.lastInsertRowid), billsec);
       // A one-touch recording still running when the call ended finishes here.
@@ -749,11 +757,42 @@ export class AmiDriver {
           taxPct: taxPctFor(tenant),
         })
       : { millicentsPerMin: 0, costCents: 0, taxCents: 0 };
+    /*
+     * Whose call this was.
+     *
+     * Neither src nor dst answers that once a call leaves the building. On an
+     * inbound PSTN call src is the outside caller and dst is the DID they
+     * dialled; the extension that actually answered is named in no column --
+     * it is on DestinationChannel, which this method has been reading and
+     * throwing away while #indexRecording fifty lines below uses it to file
+     * the recording against the right person. On outbound, the dialplan Sets
+     * CALLERID(num) to the account's presented number before the call leaves,
+     * so src is a DID as well. Only an internal call has the extension at
+     * both ends, which is why a Recents tab filtered on src/dst showed those
+     * and nothing else.
+     *
+     * resolveExtension is the recordings path's answer to the same question,
+     * reused rather than reimplemented: destination channel first on an
+     * inbound call, then the channel, then the dialled or calling number when
+     * it is one of ours. Its no-fallback discipline is kept -- an
+     * unattributable call gets an empty string and appears in nobody's
+     * history, which is better than guessing it onto the wrong person's.
+     */
+    const line = resolveExtension({
+      tenantId,
+      direction,
+      channel: e.Channel || '',
+      destChannel: e.DestinationChannel || '',
+      src: e.Source || '',
+      dst,
+    });
+
     const info = db
       .prepare(
         `INSERT INTO cdrs (tenant_id, uniqueid, calldate, clid, src, dst, direction, channel,
-                           disposition, duration, billsec, rate_millicents, cost_cents, tax_cents)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                           disposition, duration, billsec, rate_millicents, cost_cents, tax_cents,
+                           line_extension)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         tenantId,
@@ -770,6 +809,7 @@ export class AmiDriver {
         r.millicentsPerMin,
         r.costCents,
         r.taxCents,
+        line?.number ? String(line.number) : '',
       );
 
     this.#indexRecording(e, { tenantId, cdrId: Number(info.lastInsertRowid), direction, billsec });

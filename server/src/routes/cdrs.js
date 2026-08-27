@@ -114,11 +114,26 @@ function cdrFilter(req) {
   // is "mine" -- and handing somebody the company's call log because they
   // opened an app is a disclosure nobody asked for.
   //
-  // Exact match on either end, not a LIKE: `q` below is a search box and
-  // matches 1001 inside 11001, which would quietly mix in a colleague's calls.
+  // Exact match, never a LIKE: `q` below is a search box and matches 1001
+  // inside 11001, which would quietly mix in a colleague's calls.
+  //
+  // line_extension is the column that actually answers this, and src/dst are
+  // kept beside it for one reason: rows written before the column existed
+  // have it empty. Those are internal calls as far as this filter can tell --
+  // which is exactly what it could find before -- so an upgraded install
+  // keeps the history it had while every new row is attributed properly.
+  //
+  // Why src/dst alone was wrong: on an inbound PSTN call src is the outside
+  // caller and dst is the DID they dialled, so the answering extension is in
+  // neither; on outbound the dialplan has already replaced CALLERID(num) with
+  // the account's presented number, so src is a DID too. Only an internal
+  // call has the extension at both ends, and "internal calls appear, external
+  // ones do not" is precisely how this was reported.
   if (req.query.extension) {
-    where.push('(c.src = ? OR c.dst = ?)');
-    values.push(String(req.query.extension), String(req.query.extension));
+    where.push(`(c.line_extension = ?
+                 OR (c.line_extension = '' AND (c.src = ? OR c.dst = ?)))`);
+    const ext = String(req.query.extension);
+    values.push(ext, ext, ext);
   }
   if (req.query.direction) (where.push('c.direction = ?'), values.push(req.query.direction));
   if (req.query.disposition) (where.push('c.disposition = ?'), values.push(req.query.disposition));
