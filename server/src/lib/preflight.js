@@ -254,7 +254,16 @@ export function preflight(env = process.env) {
       );
     }
 
-    if (installs && !pushStatus().configured) {
+    const push = pushStatus();
+
+    // Set, and unusable. This is the failure that used to be indistinguishable
+    // from having configured nothing at all -- a path with a typo in it, or a
+    // file the portal's user cannot read -- and it is worth saying whether or
+    // not anybody has signed an app in yet, because an operator who set the
+    // variable is an operator who wants push.
+    for (const line of push.trouble) incomplete.push(line);
+
+    if (installs && !push.configured) {
       incomplete.push(
         `${installs} mobile app install(s) are signed in and no push service is configured, so the ` +
           'switch cannot wake them. They will ring only while the app is open and in the foreground, ' +

@@ -80,9 +80,26 @@ class ApnsPush {
     // Accept the key itself or a path to it. A .p8 is a small file operators
     // usually have on disk, and pasting a PEM with newlines into an
     // environment variable is where this goes wrong -- so \n is un-escaped.
-    this.key = key && !key.includes('BEGIN') && fs.existsSync(key)
-      ? fs.readFileSync(key, 'utf8')
-      : String(key ?? '').replace(/\\n/g, '\n');
+    //
+    // A value with no BEGIN in it is a path, and if nothing is there it used
+    // to be kept *as the key*: the driver called itself configured, the
+    // settings screen agreed, and the failure landed inside jwt.sign once per
+    // call and nowhere else. Now it is said once, here.
+    const given = String(key ?? '');
+    this.trouble = null;
+    if (given && !given.includes('BEGIN')) {
+      try {
+        this.key = fs.readFileSync(given, 'utf8');
+      } catch (err) {
+        this.trouble =
+          `APNS_KEY is ${given} and there is no readable file there (${err.code || err.message}), ` +
+          'so no iOS push can be signed. Check the path, and that the user the portal runs as can ' +
+          'read the .p8.';
+        this.key = '';
+      }
+    } else {
+      this.key = given.replace(/\\n/g, '\n');
+    }
     this.bundleId = bundleId;
     this.environment = environment === 'sandbox' ? 'sandbox' : 'production';
     this.cached = null;
@@ -169,20 +186,55 @@ class FcmPush {
     return 'fcm';
   }
 
+  /**
+   * The service account key, or a path to the file holding it.
+   *
+   * Every way this can be wrong ends in the same place -- a handset that does
+   * not ring -- so each one is told apart here and named. A path with a typo
+   * in it used to read exactly like an unset variable: no account, no log
+   * line, push quietly off, and an operator with no reason to doubt the file
+   * they just pointed at.
+   */
   constructor({ serviceAccount } = {}) {
+    const given = String(serviceAccount ?? '').trim();
     let parsed = null;
-    try {
-      const raw =
-        serviceAccount && serviceAccount.trim().startsWith('{')
-          ? serviceAccount
-          : serviceAccount && fs.existsSync(serviceAccount)
-            ? fs.readFileSync(serviceAccount, 'utf8')
-            : null;
-      parsed = raw ? JSON.parse(raw) : null;
-    } catch (err) {
-      console.error(`[push] FCM_SERVICE_ACCOUNT could not be read: ${err.message}`);
+    let trouble = null;
+
+    if (!given) {
+      // Not set. Not a fault -- an estate with no mobile apps needs none of
+      // this -- so nothing is said. preflight covers the case where installs
+      // exist and this is empty.
+    } else if (given.startsWith('{')) {
+      try {
+        parsed = JSON.parse(given);
+      } catch (err) {
+        trouble = `FCM_SERVICE_ACCOUNT holds JSON that will not parse: ${err.message}`;
+      }
+    } else {
+      try {
+        parsed = JSON.parse(fs.readFileSync(given, 'utf8'));
+      } catch (err) {
+        trouble =
+          err.code === 'ENOENT'
+            ? `FCM_SERVICE_ACCOUNT is ${given} and there is no file there, so Android push is off.`
+            : `FCM_SERVICE_ACCOUNT is ${given} and it could not be read (${err.code || err.message}), ` +
+              'so Android push is off. Check the path, and that the user the portal runs as can read it.';
+      }
     }
+
+    if (parsed && !(parsed.client_email && parsed.private_key && parsed.project_id)) {
+      // Nearly always google-services.json -- the file the app is *built*
+      // with, which the Firebase console offers first and which contains none
+      // of these. It is not a credential and cannot send anything.
+      trouble =
+        `FCM_SERVICE_ACCOUNT (${given.startsWith('{') ? 'inline JSON' : given}) has no ` +
+        'client_email/private_key/project_id, so it is not a service account key. Firebase console > ' +
+        'Project settings > Service accounts > Generate new private key -- not the ' +
+        'google-services.json the app is built with.';
+    }
+
     this.account = parsed;
+    this.trouble = trouble;
     this.cached = null;
   }
 
@@ -281,6 +333,14 @@ export class PushError extends Error {
 }
 
 let registry = null;
+/**
+ * Why a driver that was configured is not usable, if it is not.
+ *
+ * Held beside the registry rather than in it: the registry is keyed by
+ * platform and is iterated as such, so a diagnostic sitting in it reads as a
+ * driver to anything looping over the values.
+ */
+let troubleFound = [];
 
 /**
  * The driver for each platform.
@@ -296,6 +356,7 @@ export function pushDrivers() {
   if (forced === 'simulated') {
     const sim = new SimulatedPush();
     registry = { ios: sim, android: sim };
+    troubleFound = [];
     return registry;
   }
 
@@ -308,6 +369,17 @@ export function pushDrivers() {
   });
   const fcm = new FcmPush({ serviceAccount: process.env.FCM_SERVICE_ACCOUNT });
 
+  // Said once, when the drivers are built, rather than per push. By the time a
+  // call fails to ring, a misconfigured driver and an unconfigured one look
+  // identical from every screen in the portal -- so the difference has to be
+  // stated here or it is never stated at all.
+  //
+  // Kept afterwards as well as logged, so the doctor and the portal's warnings
+  // can repeat it: a line printed at boot is read by whoever happened to be
+  // watching the log at boot.
+  troubleFound = [apns.trouble, fcm.trouble].filter(Boolean);
+  for (const line of troubleFound) console.error(`[push] ${line}`);
+
   registry = {
     ios: apns.configured ? apns : null,
     android: fcm.configured ? fcm : null,
@@ -318,6 +390,7 @@ export function pushDrivers() {
 /** Forgets the cached drivers. For tests, and for a config reload. */
 export function resetPushDrivers() {
   registry = null;
+  troubleFound = [];
 }
 
 /** What is configured, for the doctor and for the app's own settings screen. */
@@ -327,6 +400,9 @@ export function pushStatus() {
     ios: drivers.ios ? drivers.ios.describe : null,
     android: drivers.android ? drivers.android.describe : null,
     configured: Boolean(drivers.ios || drivers.android),
+    // Set, but unusable. Never sent to a handset: these name paths on the
+    // portal's own disk, which is an operator's business and nobody else's.
+    trouble: [...troubleFound],
   };
 }
 
