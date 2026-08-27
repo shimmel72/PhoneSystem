@@ -7,6 +7,7 @@ import {
   sipPort, registrarHost, isEncrypted, sdesTransport, srtpRequired, switchHasTls,
   isWebSocket, websocketUri, iceServers, switchKnowsEndpoint, mobileCodecs,
   appQualifySeconds,
+  appRegisterSeconds,
 } from './sip.js';
 import { impliedExtensionFor } from './device-lines.js';
 import { assertHoldsLine, membership } from './endpoint-users.js';
@@ -337,7 +338,7 @@ export function appConfig(user, device) {
       display_name: ext?.display_name || user.name,
       // Registering more often than the switch expects is the commonest cause
       // of a mobile client that drops off between calls.
-      register_seconds: Number(process.env.MOBILE_REGISTER_SECONDS || 600),
+      register_seconds: appRegisterSeconds(),
       // How often the switch will check this contact is still there. Sent so
       // the app's own connection watchdog is derived from it: the app decides
       // the socket has died by noticing this traffic stop, and a watchdog that

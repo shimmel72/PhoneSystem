@@ -333,6 +333,51 @@ export function appQualifySeconds() {
   return Math.min(600, Math.max(60, Math.round(wanted)));
 }
 
+/**
+ * How long an app's registration is good for before it must be renewed.
+ *
+ * ---------------------------------------------------------------------------
+ * Why this got longer once push worked
+ *
+ * A REGISTER is not free on a handset. JsSIP renews at about half the expiry,
+ * and each renewal is a digest challenge and a second request over a cellular
+ * radio -- which leaves idle, runs at power for several seconds, and only then
+ * goes back. At the old ten minutes that is a wake-up every five, all night,
+ * about a phone that has not moved.
+ *
+ * It was ten minutes because the registration was the only way the switch
+ * could reach the app: let it lapse and a call had nowhere to go. That is no
+ * longer true. The switch wakes the app with a push before it dials, so a
+ * binding that has gone stale is recovered rather than fatal -- see
+ * renderMobileWake in services/asterisk.js and services/push-provider.js.
+ *
+ * Half an hour, so a renewal every fifteen minutes rather than every five.
+ * What it costs is nothing on WebSocket transport, which is what apps use: a
+ * contact there is bound to the socket, so a handset that goes away takes its
+ * contact with it when the socket closes rather than lingering until the
+ * expiry. The expiry only matters for a socket that survives while the app
+ * behind it does not, and qualify covers that in five minutes.
+ *
+ * Desk phones are untouched. Nothing about them is on a battery, and their
+ * expiry is theirs to negotiate.
+ */
+export function appRegisterSeconds() {
+  // Trimmed and length-checked before Number(), for the same reason
+  // appQualifySeconds() does it: Number('') is 0 and 0 is finite, so
+  // `MOBILE_REGISTER_SECONDS=` in a .env file -- which is how people write
+  // "unset" -- would clamp to the floor instead of falling back.
+  const raw = String(process.env.MOBILE_REGISTER_SECONDS ?? '').trim();
+  if (!raw) return 1800;
+
+  const wanted = Number(raw);
+  if (!Number.isFinite(wanted)) return 1800;
+
+  // A floor of a minute, below which renewal costs more than the binding is
+  // worth; a ceiling of an hour, because a contact nothing has confirmed for
+  // longer than that is being kept on trust alone.
+  return Math.min(3600, Math.max(60, Math.round(wanted)));
+}
+
 export const srtpRequired = () =>
   String(process.env.SRTP_REQUIRED || 'true').toLowerCase() !== 'false';
 
