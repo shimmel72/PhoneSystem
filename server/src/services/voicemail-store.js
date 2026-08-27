@@ -108,7 +108,39 @@ export function ingest({
        -- a minute after it was set.
        forwarded_by = CASE WHEN excluded.forwarded_by != ''
                            THEN excluded.forwarded_by
-                           ELSE voicemail_messages.forwarded_by END`,
+                           ELSE voicemail_messages.forwarded_by END,
+       -- Who called, on the same terms and for a sharper reason.
+       --
+       -- app_voicemail writes the recording and the .txt beside it as two
+       -- separate operations, so there is a window where the .wav exists and
+       -- the sidecar does not. A pass that lands in it indexes the message
+       -- with no caller and a received_at of "now" -- and because these three
+       -- columns were absent from this clause, that blank was permanent. The
+       -- row rendered as "Unknown" for ever, and the later sweep that
+       -- re-ingested it with the real caller updated duration and bytes while
+       -- silently leaving the name and number as it found them.
+       --
+       -- The window was a minute wide and nothing ran inside it until GET
+       -- /voicemail started scanning on demand, which fires the instant MWI
+       -- says a message arrived -- which is exactly when the sidecar may not
+       -- be there yet. So this is a latent bug that on-demand scanning made
+       -- reachable, and it is repaired here rather than only avoided.
+       --
+       -- Conditional, like forwarded_by above: a pass that has no caller must
+       -- not wipe one that a previous pass did have.
+       caller_id_num  = CASE WHEN excluded.caller_id_num != ''
+                             THEN excluded.caller_id_num
+                             ELSE voicemail_messages.caller_id_num END,
+       caller_id_name = CASE WHEN excluded.caller_id_name != ''
+                             THEN excluded.caller_id_name
+                             ELSE voicemail_messages.caller_id_name END`,
+    // received_at is deliberately NOT repaired here. It falls back to the
+    // moment of the scan when the sidecar is unreadable, so carrying it across
+    // would march the timestamp forward on every sweep and reorder somebody's
+    // inbox under them -- and there is no column saying whether it was read or
+    // invented. The race that produced a wrong one is prevented at the source
+    // instead: scanSpool skips a recording whose sidecar has not landed yet.
+
     // Deliberately no delivery columns in the DO UPDATE. The spool is walked
     // repeatedly -- every sweep, and again after a restart -- and carrying
     // the insert values across on conflict would set an already-delivered
@@ -232,13 +264,38 @@ export function scanSpool(tenantId = null, { boxIds = null, onlyNew = false } = 
         const msgId = file.replace(/\.wav$/i, '');
         const relative = path.posix.join(`tenant-${box.tenant_id}`, box.mailbox, folder, file);
         const txt = path.join(dir, `${msgId}.txt`);
-        const info = fs.existsSync(txt) ? parseMessageInfo(fs.readFileSync(txt, 'utf8')) : {};
+        const hasInfo = fs.existsSync(txt);
+        const info = hasInfo ? parseMessageInfo(fs.readFileSync(txt, 'utf8')) : {};
         const already = db
           .prepare('SELECT id FROM voicemail_messages WHERE tenant_id=? AND path=?')
           .get(box.tenant_id, relative);
         // Already indexed, and this pass was asked for by somebody waiting.
         // See onlyNew above: re-ingesting would re-hash the recording.
         if (onlyNew && already) continue;
+
+        /*
+         * The recording is here and the sidecar is not, yet.
+         *
+         * app_voicemail writes the .wav and the .txt beside it as two separate
+         * operations, so there is a window between them. Indexing inside it
+         * produces a row with no caller and a received_at of "now" -- and the
+         * caller half of that used to be permanent, because the conflict
+         * clause above did not repair those columns. It does now, but the
+         * timestamp still cannot be, so the honest thing is not to guess.
+         *
+         * Nothing ever ran inside that window until GET /voicemail started
+         * scanning on demand -- which fires the moment MWI says a message
+         * arrived, which is precisely when the sidecar may be a few
+         * milliseconds behind. So this guard exists because on-demand
+         * scanning made a latent race reachable.
+         *
+         * Only skipped on that path. The background sweep still indexes it:
+         * a .wav that has had no .txt for a whole minute is not a race, it is
+         * a message whose sidecar is genuinely missing, and a row with an
+         * unknown caller beats no row at all. The cost of waiting here is one
+         * sweep of lateness for a message that is about to be found anyway.
+         */
+        if (onlyNew && !hasInfo) continue;
 
         const receivedAt = info.origtime ?? new Date().toISOString();
         ingest({

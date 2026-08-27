@@ -355,12 +355,20 @@ router.post(
  * render a page -- the timer already covers that case, and nobody is standing
  * over it.
  *
+ * That scoping is the whole guard, and it is why there is no check on the
+ * caller's role here. There was one, and it was wrong: it skipped anybody who
+ * was not a `customer_user`, while assertCanUseApp admits any non-staff
+ * account on the phone system -- so a customer_admin using the app got no
+ * on-demand scan and the full sweep wait, which is exactly the complaint this
+ * exists to answer. What bounds the work is the query below, which returns
+ * only mailboxes on lines this person holds. Somebody who holds none gets an
+ * empty list, and scanSpool returns without walking anything.
+ *
  * Best effort by design: a spool that cannot be walked is not a reason to fail
  * a request for rows that are already in the database.
  * ---------------------------------------------------------------------------
  */
 function freshenOwnInbox(req) {
-  if (req.user.role !== 'customer_user') return;
   try {
     const boxIds = db
       .prepare(
