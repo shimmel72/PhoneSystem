@@ -12,7 +12,7 @@ import { holdsNumber, isE164, normalizeE164, presentedBy } from '../services/cal
 import { assertEndpointUser } from '../lib/endpoint-users.js';
 import { syncDeviceLines } from '../lib/device-lines.js';
 import { deleteLine } from '../lib/line-teardown.js';
-import { assertTenantServed } from '../lib/service.js';
+import { assertTenantServed, lineHasService } from '../lib/service.js';
 import { applyMailboxPin, boxForExtension, ensureBoxForExtension } from '../services/voicemail.js';
 import {
   ASSIGNMENT_TYPES,
@@ -38,6 +38,12 @@ router.get(
                 e.call_forward, e.dnd, e.call_recording, e.status, e.created_at,
                 e.assigned_type, e.assigned_id, e.assigned_value,
                 u.name AS user_name, u.email AS user_email, u.role AS user_role,
+                -- The holder's login, because it is the holder's *service*.
+                -- Disable it and the switch stops rendering their endpoints
+                -- and answers their number with the not-in-service prompt,
+                -- while the extension row still reads 'active' -- see
+                -- lineHasService, which turns the pair into one answer.
+                u.status AS user_status,
                 -- What actually rings when this number is dialled.
                 (SELECT count(*) FROM devices d
                   WHERE d.extension_id = e.id AND d.status = 'active') AS device_count,
@@ -74,6 +80,12 @@ router.get(
         return {
           ...r,
           is_mine: r.user_id === req.user.id,
+          // Resolved here rather than left to each client to reconstruct from
+          // two status columns. The app's directory got it wrong by reading
+          // `status` alone and listing people whose service was off, which is
+          // a name somebody taps and a call that reaches a recording; and any
+          // client written next would have had to know the same rule.
+          in_service: lineHasService(r),
           effective_recording: policyFor(r, settings),
           account_recording: settings.mode,
           presents_cid: presented.e164,

@@ -26,3 +26,38 @@ export function assertTenantServed(tenant, doing = 'assign anything to it') {
   }
   return tenant;
 }
+
+/**
+ * Whether a line can actually carry a call right now.
+ *
+ * ---------------------------------------------------------------------------
+ * Why the line's own status is not the whole answer
+ *
+ * A person's service is their login. Disable it and the pjsip renderer stops
+ * emitting endpoints for their devices -- so their handsets cannot even
+ * REGISTER -- and the dialplan answers their number with the not-in-service
+ * prompt. The extension row is untouched by any of that: it still says
+ * 'active', because nothing about the line changed. Only its holder did.
+ *
+ * That gap is invisible on the switch, where the rule is spelled out twice in
+ * SQL, and visible everywhere a client reads `status` and believes it. The
+ * app's directory did exactly that and listed people whose service was off,
+ * which is a name somebody taps and a call that reaches a recording.
+ *
+ * So the rule is written once, here, in the same terms the renderers use:
+ *
+ *   the line is active, and either nobody holds it or its holder's login is.
+ *
+ * A line nobody holds is deliberately in service. A lobby phone, a conference
+ * room, a ring group -- these have no user by design, and the switch rings
+ * them for exactly that reason.
+ * ---------------------------------------------------------------------------
+ *
+ * @param line  `{ status, user_id, user_status }` -- the shape the extension
+ *              queries already return once they join users.
+ */
+export function lineHasService(line) {
+  if (!line || line.status !== 'active') return false;
+  if (!line.user_id) return true;
+  return line.user_status === 'active';
+}
