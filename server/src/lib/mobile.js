@@ -9,7 +9,7 @@ import {
   appQualifySeconds,
 } from './sip.js';
 import { impliedExtensionFor } from './device-lines.js';
-import { membership } from './endpoint-users.js';
+import { assertHoldsLine, membership } from './endpoint-users.js';
 // The one place that knows whether a push can be sent. Asked rather than
 // re-derived from environment variables here, so the app's settings screen and
 // the doctor cannot disagree about it.
@@ -131,6 +131,21 @@ export const appTransport = () => process.env.MOBILE_TRANSPORT || 'transport-tls
 export function deviceForInstall(user, { install_id, label, platform } = {}) {
   const tenantId = user.tenant_id;
   const installId = String(install_id ?? '').trim().slice(0, 64);
+
+  /**
+   * No line, no app.
+   *
+   * The same rule as a desk phone, reached from the other end: the person
+   * signs themselves in rather than an administrator assigning them. Without
+   * it the install succeeded, the app said it was signed in, a SIP credential
+   * was minted and registered -- and no call ever arrived, because
+   * `extension_id` comes from a line they do not hold.
+   *
+   * Refused at sign-in rather than allowed and left mute, because "you have
+   * no phone line yet" is something somebody can act on and a phone that
+   * never rings is not.
+   */
+  assertHoldsLine(user.id, tenantId, { doing: 'sign in on the app' });
 
   const existing = installId
     ? db

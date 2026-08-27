@@ -400,11 +400,11 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
   // Shown rather than chosen, and worked out the same way the server does it:
   // the lowest-numbered active line the person holds. Numeric compare, because
   // extension numbers are text and '1002' sorts before '900'.
-  const ringsAs = form.user_id
-    ? extensions
-        .filter((e: any) => String(e.user_id) === String(form.user_id) && e.status === 'active')
-        .sort((a: any, b: any) => Number(a.number) - Number(b.number))[0]?.number ?? null
-    : null;
+  const lineFor = (userId: any) =>
+    extensions
+      .filter((e: any) => String(e.user_id) === String(userId) && e.status === 'active')
+      .sort((a: any, b: any) => Number(a.number) - Number(b.number))[0]?.number ?? null;
+  const ringsAs = form.user_id ? lineFor(form.user_id) : null;
 
   const save = useAction({
     request: (body: any) => {
@@ -480,19 +480,29 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
                   form.user_id
                     ? ringsAs
                       ? `Rings as extension ${ringsAs}`
-                      : 'They have no extension yet, so this rings nothing until they get one'
+                      : 'They have no line, so this cannot be saved — switch Service on for them under People first'
                     : 'Leave blank for a shared handset nobody owns — it takes no calls'
                 }
               >
+                {/* Somebody with no line is shown and not selectable, rather
+                    than dropped from the list. The server refuses the
+                    assignment -- a handset for them would register and ring
+                    nothing -- and a name that has quietly vanished from a
+                    picker sends people looking for a bug. This says which
+                    colleague it is and what is missing. */}
                 <Select value={form.user_id ?? ''} onChange={(e) => set({ user_id: e.target.value })}>
                   <option value="">Nobody — shared device</option>
                   {users
                     .filter((u: any) => u.tenant_id)
-                    .map((u: any) => (
-                      <option key={u.id} value={u.id}>
-                        {u.name}
-                      </option>
-                    ))}
+                    .map((u: any) => {
+                      const line = lineFor(u.id);
+                      return (
+                        <option key={u.id} value={u.id} disabled={!line}>
+                          {u.name}
+                          {line ? ` — ${line}` : ' — no line yet'}
+                        </option>
+                      );
+                    })}
                 </Select>
               </Field>
 

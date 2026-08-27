@@ -15,7 +15,7 @@ import {
   BUTTON_COUNT, RESERVED_POSITIONS, buttonsFor, fullKeyPlan, isKeyKind, keysFor, kindSpec,
   keyKindCatalogue, targetsFor, TARGETS, nightProfile,
 } from '../lib/phone-keys.js';
-import { assertEndpointUser } from '../lib/endpoint-users.js';
+import { assertEndpointUser, assertHoldsLine } from '../lib/endpoint-users.js';
 import { assertTenantServed } from '../lib/service.js';
 
 export const router = Router();
@@ -223,6 +223,11 @@ router.post(
     if (body.user_id) {
       assertUserInTenant(body.user_id, tenant.id);
       assertEndpointUser(body.user_id, tenant.id);
+      // And that they hold a line for it to ring. The comment above has said
+      // this was the rule since the check was written; it was not enforced,
+      // so a handset for somebody with no service was created, registered,
+      // and rang nothing.
+      assertHoldsLine(body.user_id, tenant.id, { doing: 'add their phone' });
     }
 
     const info = db
@@ -283,6 +288,7 @@ router.patch(
         assertUserInTenant(body.user_id, device.tenant_id);
         // Same rule as creation: a handset goes to somebody with service.
         assertEndpointUser(body.user_id, device.tenant_id);
+        assertHoldsLine(body.user_id, device.tenant_id, { doing: 'move the phone to them' });
       }
     }
 

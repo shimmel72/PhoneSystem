@@ -273,6 +273,19 @@ existing login is added to that company's list, and the listing is what makes
 them assignable. Remove it and they are an administrator again with no lines;
 the login is untouched either way.
 
+**And a handset needs somebody who holds a line, not merely somebody who
+could.** Those are two questions and both are asked: being an endpoint user is
+what makes a person *assignable*, and holding a line is what makes a phone
+assigned to them ring. Only the first used to be checked, so adding a phone
+for somebody with no service succeeded — a real SIP credential, registered to
+Asterisk, shown as assigned on every screen, ringing nothing, because a
+device's line is derived from the person's. The check asks *"would
+`impliedExtensionFor` find them one"* rather than counting rows, so it cannot
+drift from the derivation that actually decides it: a person whose only line
+is **disabled** is refused for the same reason as a person with none. Shared
+handsets belong to nobody and are unaffected. The same rule guards mobile app
+sign-in, which reaches the same place from the other end.
+
 **Platform and reseller staff are a different table, and cannot hold a line
 at all.** `staff` carries them; `users` is the people at a customer. That is
 not bookkeeping — `endpoint_users.user_id` references `users(id)`, so there is

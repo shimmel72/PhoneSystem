@@ -1,5 +1,6 @@
 import { db } from '../db/index.js';
 import { HttpError } from './http.js';
+import { impliedExtensionFor } from './device-lines.js';
 
 /**
  * Endpoint users: the accounts a company may hand a line to.
@@ -82,6 +83,39 @@ export function assertEndpointUser(userId, tenantId) {
     throw new HttpError(422, `${user.name} is listed as an endpoint user but is disabled here`);
   }
   return user;
+}
+
+/**
+ * A handset needs somebody with a line to ring.
+ *
+ * `assertEndpointUser` above answers a different question -- may this person
+ * be *given* a line here -- and both are needed. Being an endpoint user is
+ * what makes somebody assignable; holding a line is what makes a handset
+ * assigned to them do anything.
+ *
+ * Without this, adding a phone for somebody with no line succeeded. The
+ * device was created with a real SIP credential, registered to Asterisk,
+ * showed as assigned to that person on every screen, and rang nothing --
+ * because `extension_id` is derived from the line they do not have. Nothing
+ * anywhere reported a fault; the Devices page said "has no extension" in
+ * small amber text beside a phone somebody had just set up and walked away
+ * from.
+ *
+ * Deliberately asked as "would impliedExtensionFor find them a line", rather
+ * than counting rows: that function is what actually decides the device's
+ * extension_id, so this cannot drift from it. Anything it will not accept --
+ * no line at all, or only lines that are disabled -- is a handset that would
+ * ring nothing, which is the thing being refused.
+ */
+export function assertHoldsLine(userId, tenantId, { doing = 'assign a handset to them' } = {}) {
+  const user = db.prepare('SELECT id, name FROM users WHERE id = ?').get(Number(userId));
+  if (!user) throw new HttpError(422, 'That account no longer exists');
+  if (impliedExtensionFor(userId, tenantId)) return user;
+  throw new HttpError(
+    422,
+    `${user.name} has no line, so a phone assigned to them would register and ring nothing. ` +
+      `Switch Service on for them under People first, then ${doing}.`,
+  );
 }
 
 /** The lines this account holds at this company. */

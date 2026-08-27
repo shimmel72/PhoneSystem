@@ -156,6 +156,101 @@ describe('what an extension lands on, and who may hold one', () => {
     assert.equal(made.body.data.user_id, talia);
   });
 
+  test('a handset cannot be given to somebody with no line', async () => {
+    // Being an endpoint user says they *may* be given a line. Holding one
+    // says a handset assigned to them would ring. Both are needed, and only
+    // the first was checked: the phone was created with a real SIP
+    // credential, registered, showed as assigned on every screen, and rang
+    // nothing -- because extension_id is derived from the line they do not
+    // have. The Devices page said "has no extension" in small amber text
+    // beside a phone somebody had just set up and walked away from.
+    // A person of this test's own. Talia holds a line by now -- the tests in
+    // this file share one server and run in order -- and a fixture that
+    // happens to be right today is how a test stops testing anything.
+    const made_login = await api('/users?tenantId=1', {
+      method: 'POST',
+      token: tokens.admin,
+      body: {
+        email: 'lineless@acme.com', name: 'Lineless Person',
+        password: 'password123', role: 'customer_admin', tenant_id: 1,
+      },
+    });
+    assert.equal(made_login.status, 201, made_login.body.error);
+    const talia = made_login.body.data.id;
+    await api('/endpoint-users?tenantId=1', {
+      method: 'POST',
+      token: tokens.admin,
+      body: { user_id: talia },
+    });
+
+    const refused = await api('/devices?tenantId=1', {
+      method: 'POST',
+      token: tokens.admin,
+      body: { tenant_id: 1, user_id: talia, label: 'Would ring nothing', kind: 'desk_phone' },
+    });
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    // Names the fix, and names it on the screen where it is done.
+    assert.match(refused.body.error, /no line/i);
+    assert.match(refused.body.error, /Service/i);
+
+    // A shared handset belongs to nobody and is unaffected.
+    const shared = await api('/devices?tenantId=1', {
+      method: 'POST',
+      token: tokens.admin,
+      body: { tenant_id: 1, label: 'Lobby phone', kind: 'desk_phone' },
+    });
+    assert.equal(shared.status, 201, shared.body.error);
+
+    // Give them a line and the same request goes through.
+    const line = await api('/extensions?tenantId=1', {
+      method: 'POST',
+      token: tokens.admin,
+      body: { number: '1044', display_name: 'Talia', user_id: talia },
+    });
+    assert.equal(line.status, 201, line.body.error);
+
+    const made = await api('/devices?tenantId=1', {
+      method: 'POST',
+      token: tokens.admin,
+      body: { tenant_id: 1, user_id: talia, label: 'Now it rings', kind: 'desk_phone' },
+    });
+    assert.equal(made.status, 201, made.body.error);
+    assert.ok(made.body.data.extension_id, 'the handset should have picked up their line');
+  });
+
+  test('a line that exists but is disabled is not a line', async () => {
+    // The rule is asked as "would impliedExtensionFor find them one", which
+    // is what actually decides the device's extension_id -- so a person whose
+    // only line is switched off is refused for the same reason as a person
+    // with none. Counting rows would have said yes and minted a mute handset.
+    const people = await api('/users?tenantId=1', { token: tokens.admin });
+    const talia = people.body.data.find((u) => u.email === 'lineless@acme.com').id;
+    const lines = await api('/extensions?tenantId=1', { token: tokens.admin });
+    const theirs = lines.body.data.find((e) => e.user_id === talia);
+    assert.ok(theirs, 'expected the line added by the previous test');
+
+    const off = await api(`/extensions/${theirs.id}`, {
+      method: 'PATCH',
+      token: tokens.admin,
+      body: { status: 'disabled' },
+    });
+    assert.equal(off.status, 200, off.body.error);
+
+    const refused = await api('/devices?tenantId=1', {
+      method: 'POST',
+      token: tokens.admin,
+      body: { tenant_id: 1, user_id: talia, label: 'Still nothing', kind: 'desk_phone' },
+    });
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(refused.body.error, /no line/i);
+
+    await api(`/extensions/${theirs.id}`, {
+      method: 'PATCH',
+      token: tokens.admin,
+      body: { status: 'active' },
+    });
+  });
+
   test('it is the same account, not a second one', async () => {
     // The thing the whole design turns on: being on a company's phone system
     // adds a row about them, and nothing about the login itself changes.
