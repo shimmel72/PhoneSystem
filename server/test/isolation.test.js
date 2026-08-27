@@ -500,11 +500,18 @@ describe('nothing is assigned to anything without service', () => {
   });
 
   /** A throwaway line, made through the same route a person would use. */
+  // Counted, not sampled. This used to draw at random from a range of 200 and
+  // is called four times against one tenant, which collides about once in
+  // twenty full runs -- the second line to draw a number the first already
+  // took gets a 409 and the test reads as a broken feature. A flake in a
+  // shared suite is worse than the bug it hides, because the next red run is
+  // ambiguous.
+  let doomed = 8770;
   const disabledLine = async () => {
     const made = await api('/resources', {
       token: tokens.acme,
       method: 'POST',
-      body: { kind: 'virtual', number: 8770 + Math.floor(Math.random() * 200), name: 'Doomed line' },
+      body: { kind: 'virtual', number: (doomed += 1), name: 'Doomed line' },
     });
     assert.equal(made.status, 201, JSON.stringify(made.body));
     const off = await api(`/extensions/${made.body.data.id}`, {
