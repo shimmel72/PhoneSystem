@@ -329,9 +329,64 @@ router.post(
 
 // --------------------------------------------------------------- messages ---
 
+/**
+ * Bring this person's own inbox up to date before answering.
+ *
+ * ---------------------------------------------------------------------------
+ * Why a read does a write
+ *
+ * app_voicemail writes a message to the spool and tells the database nothing.
+ * The portal finds it with a directory walk on a timer -- a minute by default,
+ * VOICEMAIL_SWEEP_SECONDS -- and until that pass runs, the message exists on
+ * disk, plays fine from a handset, and is absent from every screen.
+ *
+ * A minute is a fine cadence for a background pass and a bad answer to
+ * somebody standing there holding a phone. It is worse than a minute in
+ * practice, because the app only asks when a tab is opened: the two waits
+ * stack, and the reported experience was "wayyy too long -- I started to think
+ * it wasn't working".
+ *
+ * So a request freshens what the request is about. The cost is a readdir of
+ * one mailbox's three folders, no network and no money, paid by the person who
+ * is waiting for the answer.
+ *
+ * Scoped to the caller's own mailboxes, never the account. An administrator
+ * listing three hundred mailboxes must not stat every file in all of them to
+ * render a page -- the timer already covers that case, and nobody is standing
+ * over it.
+ *
+ * Best effort by design: a spool that cannot be walked is not a reason to fail
+ * a request for rows that are already in the database.
+ * ---------------------------------------------------------------------------
+ */
+function freshenOwnInbox(req) {
+  if (req.user.role !== 'customer_user') return;
+  try {
+    const boxIds = db
+      .prepare(
+        `SELECT b.id FROM voicemail_boxes b
+           JOIN extensions e ON e.id = b.extension_id
+          WHERE b.tenant_id = ? AND e.user_id = ?`,
+      )
+      .all(req.user.tenant_id, req.user.id)
+      .map((b) => b.id);
+
+    // onlyNew: this is a request path. See scanSpool -- a full pass re-hashes
+    // every recording in the mailbox, which is a background cost, not one to
+    // charge somebody who is waiting for a list.
+    scanSpool(req.user.tenant_id, { boxIds, onlyNew: true });
+  } catch (err) {
+    console.warn('[voicemail] could not freshen inbox on demand:', err.message);
+  }
+}
+
 router.get(
   '/',
   wrap(async (req, res) => {
+    // Before the query, so a message left a moment ago is in the answer rather
+    // than in the next one. See freshenOwnInbox.
+    freshenOwnInbox(req);
+
     const { where, params } = listFilter(req);
     const limit = Math.min(Number(req.query.limit) || 50, 500);
     const offset = Number(req.query.offset) || 0;
@@ -393,6 +448,11 @@ router.get(
 router.get(
   '/summary',
   wrap(async (req, res) => {
+    // The badge is read from here, so it has to be as current as the list --
+    // otherwise the app shows a dot for a message the list has not got, or
+    // none for one it has.
+    freshenOwnInbox(req);
+
     const { where, params } = listFilter(req);
     const row = db
       .prepare(

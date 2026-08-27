@@ -182,14 +182,43 @@ export const notifyWithinHours = () =>
 export const isFresh = (receivedAt, now = Date.now()) =>
   new Date(receivedAt).getTime() >= now - notifyWithinHours() * 3600_000;
 
-export function scanSpool(tenantId = null) {
+/**
+ * @param tenantId  One account, or null for every one of them.
+ * @param boxIds    Specific mailboxes, or null for all of the account's.
+ *
+ * boxIds exists so a *request* can freshen an inbox without walking the
+ * account. The timer above walks everything once a minute, which is the right
+ * shape for a background pass and the wrong one to put in front of somebody
+ * pulling to refresh: an account with three hundred mailboxes would stat every
+ * file in all of them to answer one person's question about their own.
+ *
+ * onlyNew is the other half of making this safe on a request path, and it is
+ * not an optimisation -- without it the request path is unusable. ingest()
+ * calls sealIfWanted() on every file it is handed, which READS AND SHA-256
+ * HASHES the whole recording, and it does that whether or not the row already
+ * exists. Once a minute in the background that is a fair price for noticing a
+ * file that changed underneath the database. Per request, on a mailbox with
+ * fifty messages, it is fifty file reads and fifty hashes to answer "is there
+ * anything new" -- and with MWI now triggering a fetch per message, it would
+ * be that on every message that arrives.
+ *
+ * So a request indexes what is new and leaves the rest alone. The timer still
+ * does the full pass, which is where re-sealing and re-hashing belong.
+ */
+export function scanSpool(tenantId = null, { boxIds = null, onlyNew = false } = {}) {
   const root = storageRoot();
   if (!fs.existsSync(root)) return { found: 0, indexed: 0, missing: 0 };
   const now = Date.now();
 
+  // An explicit empty list means "these mailboxes", of which there are none --
+  // not "all of them". Getting this backwards would walk the whole account for
+  // somebody who holds no mailbox at all.
+  if (boxIds && !boxIds.length) return { found: 0, indexed: 0, missing: 0 };
+
+  const scoped = boxIds ? `${tenantId ? 'AND' : 'WHERE'} id IN (${boxIds.map(() => '?').join(',')})` : '';
   const boxes = db
-    .prepare(`SELECT * FROM voicemail_boxes ${tenantId ? 'WHERE tenant_id = ?' : ''}`)
-    .all(...(tenantId ? [Number(tenantId)] : []));
+    .prepare(`SELECT * FROM voicemail_boxes ${tenantId ? 'WHERE tenant_id = ?' : ''} ${scoped}`)
+    .all(...(tenantId ? [Number(tenantId)] : []), ...(boxIds ? boxIds.map(Number) : []));
 
   let found = 0;
   let indexed = 0;
@@ -207,6 +236,10 @@ export function scanSpool(tenantId = null) {
         const already = db
           .prepare('SELECT id FROM voicemail_messages WHERE tenant_id=? AND path=?')
           .get(box.tenant_id, relative);
+        // Already indexed, and this pass was asked for by somebody waiting.
+        // See onlyNew above: re-ingesting would re-hash the recording.
+        if (onlyNew && already) continue;
+
         const receivedAt = info.origtime ?? new Date().toISOString();
         ingest({
           tenantId: box.tenant_id,
@@ -229,12 +262,18 @@ export function scanSpool(tenantId = null) {
   }
 
   // Rows whose file has gone. Deleted from a handset, most likely.
+  //
+  // Scoped the same way as the walk above, and it has to be: checking every
+  // row in the account while having looked at only one mailbox's files would
+  // mark every other mailbox's messages missing.
   const rows = db
     .prepare(
       `SELECT id, path FROM voicemail_messages
-        WHERE status='stored' ${tenantId ? 'AND tenant_id = ?' : ''}`,
+        WHERE status='stored'
+          ${tenantId ? 'AND tenant_id = ?' : ''}
+          ${boxIds ? `AND box_id IN (${boxIds.map(() => '?').join(',')})` : ''}`,
     )
-    .all(...(tenantId ? [Number(tenantId)] : []));
+    .all(...(tenantId ? [Number(tenantId)] : []), ...(boxIds ? boxIds.map(Number) : []));
   let missing = 0;
   for (const r of rows) {
     const full = resolveFile(r.path);
