@@ -23,7 +23,7 @@ import {
   sdesTransport, srtpRequired, isWebSocket, dtmfMode, trunkCodecs, trunkT38,
   appQualifySeconds,
 } from '../lib/sip.js';
-import { pushStatus, wakeInstalls } from './push-provider.js';
+import { pushStatus, wakeInstalls, notifyInstalls } from './push-provider.js';
 import { AI_ENDPOINT, aiProvider, intentSlug } from './ai-receptionist.js';
 
 /**
@@ -814,6 +814,51 @@ export class AmiDriver {
 
     this.#indexRecording(e, { tenantId, cdrId: Number(info.lastInsertRowid), direction, billsec });
     this.#indexFax(e, { tenantId });
+    this.#tellAboutMissed(e, { tenantId, direction, line });
+  }
+
+  /** The display name out of a CDR's `"Name" <number>`, or nothing. */
+  #nameFromClid = (clid) => {
+    const quoted = /^"([^"]*)"/.exec(String(clid ?? '').trim());
+    const name = (quoted?.[1] ?? '').trim();
+    // Asterisk writes the number into the name slot when the carrier sent no
+    // name, and a row reading "12125551234 called" twice over says less than
+    // one that just gives the number.
+    return /^[\d+\s()-]*$/.test(name) ? '' : name;
+  };
+
+  /*
+   * A call somebody did not get.
+   *
+   * The other half of "notifications should arrive when the app is closed".
+   * An incoming call already wakes the handset before it is dialled -- see
+   * renderMobileWake -- but that wake is about a phone that is ringing now,
+   * and it is deliberately given thirty seconds to live. Nothing followed it
+   * to say the call went unanswered, so a closed app showed no missed-call
+   * badge until somebody opened it and the Recents tab was fetched.
+   *
+   * Only inbound, and only where the line is known: an outbound call that got
+   * a busy tone is not something to chase, and a call this switch could not
+   * attribute belongs to nobody. Both of those are the same judgements the
+   * app already makes when it renders the list.
+   */
+  #tellAboutMissed(e, { tenantId, direction, line }) {
+    if (direction !== 'inbound') return;
+    if (!line?.id) return;
+    if ((e.Disposition || 'ANSWERED') === 'ANSWERED') return;
+
+    void notifyInstalls({
+      extensionId: line.id,
+      tenantId,
+      notification: {
+        type: 'missed_call',
+        from: String(e.Source || ''),
+        // Out of the CDR's `"Name" <number>`, not e911's callerName -- that
+        // one names a *location's* contact and takes an address.
+        from_name: this.#nameFromClid(e.CallerID || ''),
+        at: e.StartTime || new Date().toISOString(),
+      },
+    }).catch((err) => console.warn('[push] could not report a missed call:', err.message));
   }
 
   /**

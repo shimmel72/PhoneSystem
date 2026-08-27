@@ -107,7 +107,7 @@ class ApnsPush {
     return token;
   }
 
-  async send({ token, payload, bundleId, voip = true }) {
+  async send({ token, payload, bundleId, voip = true, ttlSeconds = 30 }) {
     const topic = bundleId || this.bundleId;
     if (!topic) {
       throw new PushError(
@@ -128,9 +128,12 @@ class ApnsPush {
         // held by the OS until it feels like delivering it, which for a
         // ringing phone is the same as not delivering it.
         'apns-priority': '10',
-        // How long Apple keeps trying. A call that has stopped ringing does
-        // not want to be announced two minutes later.
-        'apns-expiration': String(Math.floor(Date.now() / 1000) + 30),
+        // How long Apple keeps trying. Thirty seconds for a call, which does
+        // not want to be announced two minutes after it stopped ringing --
+        // and much longer for anything else, because a voicemail left while a
+        // handset was out of signal is still worth knowing about when it
+        // comes back. See notifyInstalls.
+        'apns-expiration': String(Math.floor(Date.now() / 1000) + ttlSeconds),
         'content-type': 'application/json',
       },
       body: JSON.stringify(payload),
@@ -224,7 +227,7 @@ class FcmPush {
     return this.cached.token;
   }
 
-  async send({ token, payload }) {
+  async send({ token, payload, ttlSeconds = 30 }) {
     const res = await fetch(
       `https://fcm.googleapis.com/v1/projects/${this.account.project_id}/messages:send`,
       {
@@ -244,9 +247,11 @@ class FcmPush {
             ),
             android: {
               priority: 'HIGH',
-              // Matches the APNs expiration above: a call that has stopped
-              // ringing should not be announced late.
-              ttl: '30s',
+              // Matches the APNs expiration above. Thirty seconds for a call
+              // that has stopped ringing; longer for everything else, because
+              // a message left while a handset was out of signal is still
+              // worth knowing about when it comes back. See notifyInstalls.
+              ttl: `${ttlSeconds}s`,
             },
           },
         }),
@@ -339,7 +344,66 @@ export async function wakeInstalls({ extensionId, caller = {}, tenantId, deviceI
   // to be dialled. `deviceId` narrows it to one, which is what the settings
   // screen's test button wants: pressing "does my phone ring" on a handset
   // should not also buzz the tablet in somebody's bag.
-  const rows = deviceId
+  const rows = installRows({ extensionId, deviceId });
+  if (!rows.length) return { woken: 0, failed: 0, tokens: 0 };
+
+  return deliver(rows, { build: (row) => payloadFor({ row, caller, tenantId }), voip: true });
+}
+
+/**
+ * Everything that is not a call.
+ *
+ * ---------------------------------------------------------------------------
+ * Why this is separate from wakeInstalls rather than a flag on it
+ *
+ * A call push and every other push are different things to both operating
+ * systems, and treating them alike breaks one of them.
+ *
+ * On iOS a VoIP push is a promise: the app is woken with elevated privileges
+ * and *must* report a call to CallKit almost immediately, or the system kills
+ * it -- and repeated offences stop VoIP pushes being delivered to that app at
+ * all. So a voicemail must never travel as one. It goes as an ordinary alert
+ * push, on the app's own topic rather than <bundle>.voip.
+ *
+ * And the lifetime is opposite. A call push that arrives late is worse than
+ * useless -- it announces a phone that stopped ringing two minutes ago -- so
+ * it expires in thirty seconds. A voicemail left while somebody was in a lift
+ * is still worth knowing about when they come out, so it is kept for an hour.
+ *
+ * What stays the same is that this is a *data* message with no notification
+ * block. The tray owning the message would mean the app is never woken, and
+ * being woken is what lets it show something accurate rather than whatever
+ * the switch guessed an hour ago -- see the note in FcmPush.send.
+ * ---------------------------------------------------------------------------
+ *
+ * @param notification  `{ type, ... }`. `type` is what the app routes on; the
+ *                      rest is whatever that type needs. Values are
+ *                      stringified on the way out, so keep them flat.
+ */
+export async function notifyInstalls({ extensionId, tenantId, deviceId, notification } = {}) {
+  const rows = installRows({ extensionId, deviceId });
+  if (!rows.length) return { woken: 0, failed: 0, tokens: 0 };
+
+  return deliver(rows, {
+    build: (row) => ({
+      ...notification,
+      type: String(notification?.type ?? 'notice'),
+      account_id: String(tenantId ?? row.tenant_id),
+      // The app discards anything older than it is willing to show, the same
+      // way it does for a late call wake.
+      sent_at: new Date().toISOString(),
+    }),
+    voip: false,
+    ttlSeconds: NOTICE_TTL_SECONDS,
+  });
+}
+
+/** How long a non-call push is worth delivering. See notifyInstalls. */
+const NOTICE_TTL_SECONDS = 3600;
+
+/** The installs a push is going to. Shared by both entry points above. */
+function installRows({ extensionId, deviceId }) {
+  return deviceId
     ? db
         .prepare(
           `SELECT p.*, d.sip_username, d.label
@@ -356,9 +420,10 @@ export async function wakeInstalls({ extensionId, caller = {}, tenantId, deviceI
             WHERE d.extension_id = ? AND d.status = 'active' AND p.status = 'active'`,
         )
         .all(extensionId);
+}
 
-  if (!rows.length) return { woken: 0, failed: 0, tokens: 0 };
-
+/** Sends one payload to a set of installs, and records what each one did. */
+async function deliver(rows, { build, voip, ttlSeconds = 30 }) {
   const drivers = pushDrivers();
   let woken = 0;
   let failed = 0;
@@ -376,8 +441,12 @@ export async function wakeInstalls({ extensionId, caller = {}, tenantId, deviceI
           platform: row.platform,
           token: decrypt(row.token),
           bundleId: row.bundle_id,
-          voip: !!row.voip,
-          payload: payloadFor({ row, caller, tenantId }),
+          // A token registered for VoIP is only a VoIP token for a call. See
+          // notifyInstalls: sending anything else on that topic is what gets
+          // an iOS app killed.
+          voip: voip && !!row.voip,
+          ttlSeconds,
+          payload: build(row),
         });
         db.prepare(
           `UPDATE push_tokens SET last_push_at = datetime('now'), last_error = '' WHERE id = ?`,

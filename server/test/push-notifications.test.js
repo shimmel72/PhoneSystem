@@ -1,0 +1,185 @@
+import { test, describe, before, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+/**
+ * Everything the switch has to say, reaching a phone that is closed.
+ *
+ * ---------------------------------------------------------------------------
+ * The two mistakes this is guarding
+ *
+ * A call push and every other push are different things to both operating
+ * systems, and one flag apart in the code.
+ *
+ * On iOS a VoIP push is a promise: the app is woken with elevated privileges
+ * and must report a call to CallKit almost at once, or the system kills it --
+ * and repeated offences stop VoIP pushes reaching that app at all. A voicemail
+ * sent on <bundle>.voip would do exactly that, so the topic and push type have
+ * to follow the kind of thing being sent, not the token's registration.
+ *
+ * And the lifetimes are opposite. A call push that arrives late announces a
+ * phone that stopped ringing two minutes ago, so it expires in thirty seconds.
+ * A voicemail left while somebody was in a lift is still worth having when
+ * they come out.
+ * ---------------------------------------------------------------------------
+ */
+
+let db;
+let push;
+let tenantId;
+let extensionId;
+let userId;
+let sent;
+
+const uniq = () => Math.random().toString(36).slice(2, 10);
+
+before(async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'phonesys-push-'));
+  process.env.DB_PATH = path.join(home, 'test.db');
+  // The simulated driver logs rather than sending; the assertions below are on
+  // what it was handed, captured by replacing its send.
+  process.env.PUSH_PROVIDER = 'simulated';
+  const dbModule = await import('../src/db/index.js');
+  db = dbModule.db;
+  dbModule.migrate();
+  push = await import('../src/services/push-provider.js');
+});
+
+beforeEach(() => {
+  sent = [];
+  const resellerId = Number(
+    db.prepare('INSERT INTO resellers (name, slug) VALUES (?,?)').run('R', `r-${uniq()}`)
+      .lastInsertRowid,
+  );
+  tenantId = Number(
+    db
+      .prepare('INSERT INTO tenants (reseller_id, name, slug, sip_domain) VALUES (?,?,?,?)')
+      .run(resellerId, 'Acme', `acme-${uniq()}`, 'sip.example').lastInsertRowid,
+  );
+  userId = Number(
+    db
+      .prepare('INSERT INTO users (email, name, password_hash, role, tenant_id) VALUES (?,?,?,?,?)')
+      .run(`dana-${uniq()}@example.com`, 'Dana', 'x', 'customer_user', tenantId).lastInsertRowid,
+  );
+  extensionId = Number(
+    db
+      .prepare('INSERT INTO extensions (tenant_id, user_id, number, display_name) VALUES (?,?,?,?)')
+      .run(tenantId, userId, '1001', 'Dana').lastInsertRowid,
+  );
+});
+
+/** An install with a push token registered for VoIP, as an iOS one would be. */
+const addInstall = ({ platform = 'ios', voip = 1 } = {}) => {
+  const deviceId = Number(
+    db
+      .prepare(
+        `INSERT INTO devices (tenant_id, extension_id, label, kind, sip_username, sip_password)
+         VALUES (?,?,?,'mobile',?,?)`,
+      )
+      .run(tenantId, extensionId, 'phone', `u-${uniq()}`, 'x').lastInsertRowid,
+  );
+  db.prepare(
+    `INSERT INTO push_tokens (tenant_id, user_id, device_id, token, token_hash, platform,
+                              bundle_id, voip, status)
+     VALUES (?,?,?,?,?,?,?,?,'active')`,
+  ).run(tenantId, userId, deviceId, 'enc', `h-${uniq()}`, platform, 'org.cloudpathway.skyway', voip);
+  return deviceId;
+};
+
+/**
+ * Captures what the driver was asked to send, without stopping it.
+ *
+ * Wrapped once and only once. pushDrivers() memoises, so calling this per test
+ * wraps the same object again each time and one send is recorded 2, 4, 8...
+ * times -- which reads as "the push went to every install twice" rather than
+ * as a broken harness.
+ */
+let captured = false;
+const capture = () => {
+  if (captured) return;
+  captured = true;
+  const drivers = push.pushDrivers();
+  // By object, not by key. With PUSH_PROVIDER=simulated both 'ios' and
+  // 'android' resolve to the *same* instance, so wrapping per key wraps it
+  // twice and every send is recorded double -- which reads as "the push went
+  // to each install twice" rather than as a broken harness.
+  const wrapped = new Set();
+  for (const driver of Object.values(drivers)) {
+    if (!driver || wrapped.has(driver)) continue;
+    wrapped.add(driver);
+    const real = driver.send.bind(driver);
+    driver.send = async (args) => {
+      sent.push({ ...args });
+      return real(args);
+    };
+  }
+};
+
+describe('what reaches a closed handset', () => {
+  test('a call goes as a VoIP push with a short life', async () => {
+    addInstall();
+    capture();
+    await push.wakeInstalls({ extensionId, tenantId, caller: { number: '12125551234' } });
+
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].voip, true, 'a call is what a VoIP token is for');
+    assert.equal(sent[0].ttlSeconds, 30, 'a call that stopped ringing must not arrive late');
+    assert.equal(sent[0].payload.type, 'incoming_call');
+  });
+
+  /**
+   * The one that gets an iOS app killed if it is wrong.
+   */
+  test('a voicemail never goes as a VoIP push, even to a VoIP token', async () => {
+    addInstall({ voip: 1 });
+    capture();
+    await push.notifyInstalls({
+      extensionId,
+      tenantId,
+      notification: { type: 'voicemail', message_id: '7' },
+    });
+
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].voip, false, 'anything but a call goes on the app’s own topic');
+  });
+
+  test('a voicemail is kept far longer than a call', async () => {
+    addInstall();
+    capture();
+    await push.notifyInstalls({ extensionId, tenantId, notification: { type: 'voicemail' } });
+    assert.ok(sent[0].ttlSeconds >= 600, `expected a long ttl, got ${sent[0].ttlSeconds}`);
+  });
+
+  test('carries the type the app routes on, and the account', async () => {
+    addInstall({ platform: 'android', voip: 0 });
+    capture();
+    await push.notifyInstalls({
+      extensionId,
+      tenantId,
+      notification: { type: 'missed_call', from: '12125551234' },
+    });
+
+    assert.equal(sent[0].payload.type, 'missed_call');
+    assert.equal(sent[0].payload.from, '12125551234');
+    assert.equal(sent[0].payload.account_id, String(tenantId));
+    assert.ok(sent[0].payload.sent_at, 'so a stale push can be discarded');
+  });
+
+  test('reaches every install on the line', async () => {
+    addInstall({ platform: 'android', voip: 0 });
+    addInstall({ platform: 'android', voip: 0 });
+    capture();
+    const out = await push.notifyInstalls({ extensionId, tenantId, notification: { type: 'voicemail' } });
+    assert.equal(out.tokens, 2);
+    assert.equal(sent.length, 2);
+  });
+
+  test('a line with no installs is not an error', async () => {
+    capture();
+    const out = await push.notifyInstalls({ extensionId, tenantId, notification: { type: 'voicemail' } });
+    assert.deepEqual(out, { woken: 0, failed: 0, tokens: 0 });
+    assert.equal(sent.length, 0);
+  });
+});

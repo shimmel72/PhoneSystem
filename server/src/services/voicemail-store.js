@@ -6,6 +6,7 @@ import {
   asInstant, boxFor, relativePathFor, resolveFile, expiryFor, storageRoot,
 } from './voicemail.js';
 import { sealIfWanted, locate, sealedPath, mediaExists } from '../lib/media-vault.js';
+import { notifyInstalls } from './push-provider.js';
 
 /**
  * Getting messages from Asterisk's spool into the database.
@@ -82,6 +83,13 @@ export function ingest({
   // Measured, hashed and -- where the account's media is encrypted at rest --
   // sealed, before the row is written. See lib/media-vault.js.
   const stat = sealIfWanted(tenantId, full);
+
+  // Whether this row is about to exist for the first time. The upsert below
+  // cannot say -- ON CONFLICT DO UPDATE reports a change either way -- and
+  // the difference decides whether anybody is told. See the push at the end.
+  const created = !db
+    .prepare('SELECT 1 FROM voicemail_messages WHERE tenant_id = ? AND path = ?')
+    .get(Number(tenantId), relativePath);
 
   db.prepare(
     `INSERT INTO voicemail_messages
@@ -181,9 +189,40 @@ export function ingest({
     box.sms_notify && notify ? 'pending' : '',
   );
 
-  return db
+  const row = db
     .prepare('SELECT * FROM voicemail_messages WHERE tenant_id = ? AND path = ?')
     .get(Number(tenantId), relativePath);
+
+  /*
+   * Tell the handset, if this is news and the row is new.
+   *
+   * `notify` is already the "somebody should be told about this" flag -- it
+   * gates the email and the text, and it is false for the back catalogue the
+   * first sweep finds. `created` is the other half: the spool is walked
+   * repeatedly, and a push per sweep for a message somebody was told about an
+   * hour ago is a phone buzzing about nothing, for ever.
+   *
+   * Best effort, and deliberately not awaited into the caller's path: this
+   * runs inside the sweep and inside a request, and a push provider having a
+   * bad afternoon must not make either of them fail. A message that is in the
+   * database and not pushed is a message somebody sees when they next look,
+   * which is where they were before this existed.
+   */
+  if (notify && created && row) {
+    void notifyInstalls({
+      extensionId: box.extension_id,
+      tenantId: Number(tenantId),
+      notification: {
+        type: 'voicemail',
+        message_id: String(row.id),
+        from: String(row.caller_id_num ?? ''),
+        from_name: String(row.caller_id_name ?? ''),
+        seconds: String(row.duration ?? 0),
+      },
+    }).catch((err) => console.warn('[voicemail] could not push the new message:', err.message));
+  }
+
+  return row;
 }
 
 /**
