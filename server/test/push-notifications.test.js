@@ -145,6 +145,33 @@ describe('what reaches a closed handset', () => {
     assert.equal(sent[0].voip, false, 'anything but a call goes on the app’s own topic');
   });
 
+  /**
+   * The settings screen's "does push reach this phone" button.
+   *
+   * It used to send a *call* wake, which on iOS is a VoIP push, and an app
+   * woken by one must report a call to CallKit within moments. There is no
+   * call in a test, so it cannot, and Apple kills the app for it -- press the
+   * button a few times and VoIP pushes stop reaching that install at all. A
+   * button that breaks wake-ups is a poor way to find out whether wake-ups
+   * work. See the note on POST /mobile/push-test.
+   */
+  test('the wake-up test is a notice, so it cannot cost the app its VoIP pushes', async () => {
+    addInstall({ voip: 1 });
+    capture();
+    await push.notifyInstalls({
+      deviceId: db.prepare('SELECT id FROM devices ORDER BY id DESC LIMIT 1').get().id,
+      tenantId,
+      notification: { type: 'push_test', title: 'Wake-up test', body: 'reached' },
+    });
+
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].voip, false);
+    assert.equal(sent[0].payload.type, 'push_test');
+    // The fallback wording, for a build that has not heard of this type. The
+    // handset composes its own when it has -- see noticePayload.ts.
+    assert.equal(sent[0].payload.title, 'Wake-up test');
+  });
+
   test('a voicemail is kept far longer than a call', async () => {
     addInstall();
     capture();

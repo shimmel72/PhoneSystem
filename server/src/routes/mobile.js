@@ -4,7 +4,7 @@ import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { assertCanUseApp, deviceForInstall, appConfig, savePushToken } from '../lib/mobile.js';
-import { pushStatus, wakeInstalls } from '../services/push-provider.js';
+import { pushStatus, notifyInstalls } from '../services/push-provider.js';
 
 export const router = Router();
 
@@ -293,10 +293,27 @@ router.post(
  * A settings-screen button, and the only way to answer "will this phone
  * actually ring" without asking somebody to call you. Every part of the chain
  * is exercised except the dialplan: the token, the credential Apple or Google
- * wants, the app's own handling of a wake.
+ * wants, the delivery, and the app being woken to show something.
  *
  * The result says what happened rather than reporting success on a push that
  * was refused, because a test that always passes is worse than none.
+ *
+ * ---------------------------------------------------------------------------
+ * Why this is a notice and not a call wake
+ *
+ * It used to send one, and that was a test that damaged the thing it was
+ * testing. A call wake goes to iOS as a VoIP push, and an app woken by one
+ * must report a call to CallKit within moments -- there is no call here, so it
+ * cannot, and Apple kills the app for it. Do that a few times and VoIP pushes
+ * stop being delivered to that install at all: press "test wake-ups" three
+ * times and you have broken wake-ups. On Android it was milder and still
+ * wrong, putting a phantom incoming call on somebody's screen.
+ *
+ * A notice travels the same path -- same token, same credential, same
+ * high-priority data message, same background task waking the same bundle --
+ * and ends in a banner instead of a phone call. Everything that can be wrong
+ * about push is still exercised. See notifyInstalls in push-provider.js.
+ * ---------------------------------------------------------------------------
  */
 router.post(
   '/push-test',
@@ -305,14 +322,23 @@ router.post(
     if (!device.extension_id) {
       throw new HttpError(422, 'This install holds no line, so there is nothing to wake it for.');
     }
-    const result = await wakeInstalls({
+    const result = await notifyInstalls({
       // This install and no other. A call wakes every app on the line because
       // every one of them is about to be dialled; a test button should not
       // buzz the tablet in somebody's bag to answer a question about the
       // phone in their hand.
       deviceId: device.id,
       tenantId: device.tenant_id,
-      caller: { number: 'test', name: 'Push test', extension: '' },
+      notification: {
+        type: 'push_test',
+        // Wording is the handset's job -- see noticePayload.ts in the app --
+        // and these are the fallback a build that has not heard of this type
+        // shows instead of nothing. Safe to send in the clear through Apple
+        // and Google, unlike a caller's name, because it says nothing about
+        // anybody.
+        title: 'Wake-up test',
+        body: 'The phone system reached this app.',
+      },
     });
     const row = db
       .prepare('SELECT status, last_error FROM push_tokens WHERE device_id = ?')
