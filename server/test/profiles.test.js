@@ -53,6 +53,9 @@ describe('a person and their service', () => {
          // Service is a line, a number and the plan it is sold under, so the
          // fixture needs one to sell.
          db.prepare("INSERT INTO plans (id,name,monthly_price_cents,max_extensions,status) VALUES (1,'Seat',1500,5,'active')").run();
+         // A second spare number: the tests below run in order against one
+         // server, and the first number is claimed and re-claimed by them.
+         db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164,status,destination_type) VALUES (1,1,'+12125550188','active','unrouted')").run();
          migrate();`,
       ],
       { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
@@ -297,6 +300,64 @@ describe('a person and their service', () => {
       (u) => u.id === made.body.data.id,
     );
     assert.equal(still.plan_id, null, 'the plan was set through the login form after all');
+  });
+
+  test('an administrator can hold a line without ceasing to be one', async () => {
+    /**
+     * An administrator who answers a phone is the ordinary case, not a
+     * contradiction: the person who runs a small company's phone system also
+     * sits at a desk on it. So service is available to them -- and taking it
+     * must not quietly cost them anything they had.
+     *
+     * The half worth testing is the second one. Service touches account_kind,
+     * endpoint_users and a subscription, and any of those could plausibly be
+     * made to imply "this is a phone account, not an administrator" by
+     * somebody tidying up later. That would move which door they sign in at
+     * and what the portal shows them, and nothing would say so -- they would
+     * simply find screens missing.
+     *
+     * This test is the admin doing it to themselves, which is also how it
+     * usually happens.
+     */
+    const me = (await api('/users?tenantId=1')).body.data.find(
+      (u) => u.email === 'admin@acme.com',
+    );
+    assert.equal(me.role, 'customer_admin');
+
+    const reach = async () => ({
+      users: (await api('/users?tenantId=1')).status,
+      devices: (await api('/devices?tenantId=1')).status,
+      routing: (await api('/routing/ring-groups?tenantId=1')).status,
+      billing: (await api('/billing/usage')).status,
+      numbers: (await api('/dids?tenantId=1')).status,
+      endpoints: (await api('/endpoint-users?tenantId=1')).status,
+    });
+    const before = await reach();
+
+    const spare = (await api('/dids?tenantId=1')).body.data.find(
+      (d) => d.destination_type === 'unrouted',
+    );
+    assert.ok(spare, 'the fixture should have a spare number for this test');
+
+    const granted = await api(`/people/${me.id}/service`, {
+      method: 'POST',
+      body: { extension: '1300', did_id: spare.id, plan_id: 1 },
+    });
+    assert.equal(granted.status, 201, granted.body.error);
+
+    // Still an administrator, and still signing in at the same door.
+    const after = (await api('/users?tenantId=1')).body.data.find((u) => u.id === me.id);
+    assert.equal(after.role, 'customer_admin', 'service changed their role');
+    assert.equal(after.account_kind, 'portal', 'service turned them into a phone account');
+
+    // And everything they could reach, they still reach -- checked with the
+    // token they already held, because that is what they will be using.
+    assert.deepEqual(await reach(), before, 'service cost them access to something');
+
+    // They do hold the line, which is the point.
+    const profile = (await api(`/people/${me.id}`)).body.data;
+    assert.equal(profile.has_service, true);
+    assert.equal(profile.line.number, '1300');
   });
 
   test("one account's person is invisible to another", async () => {

@@ -273,6 +273,15 @@ existing login is added to that company's list, and the listing is what makes
 them assignable. Remove it and they are an administrator again with no lines;
 the login is untouched either way.
 
+**A customer administrator may hold a line, and loses nothing by it.** The
+person who runs a small company's phone system usually also sits at a desk on
+it, so service is theirs to have. Switching it on leaves their role and their
+`account_kind` alone: they sign in at the same door and see the same screens.
+That is asserted rather than assumed — service touches `account_kind`,
+`endpoint_users` and a subscription, and any of those could plausibly be made
+to imply "phone account, not administrator" by a later tidy-up, which would
+take screens away with nothing saying so.
+
 **Service is three things at once, granted and revoked together.** A line, a
 number the outside world can reach it on, and the **subscription plan** it is
 sold under — all asked for in one act, on the Service toggle. Switching it off
