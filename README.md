@@ -273,6 +273,23 @@ existing login is added to that company's list, and the listing is what makes
 them assignable. Remove it and they are an administrator again with no lines;
 the login is untouched either way.
 
+**Service is three things at once, granted and revoked together.** A line, a
+number the outside world can reach it on, and the **subscription plan** it is
+sold under — all asked for in one act, on the Service toggle. Switching it off
+puts all three back: the line is released as a shared one, the number returns
+to the account's spare pool, and the plan comes off the login so the seat
+stops billing. The line and the number stay with the account; the company
+keeps what it is paying for.
+
+**That toggle is the only place a subscription is assigned.** It used to be
+set when a login was created and editable on the login form afterwards, so one
+fact was decided on three screens — producing people billed for a seat with no
+line, and people holding a line subscribed to nothing, with no screen showing
+the other's answer. Creating a login now never subscribes anybody, and the
+login form refuses a plan change and says where to make it. *Reseller* plans
+are a different thing entirely — how a reseller earns, set on the reseller —
+and are untouched by any of this.
+
 **And a handset needs somebody who holds a line, not merely somebody who
 could.** Those are two questions and both are asked: being an endpoint user is
 what makes a person *assignable*, and holding a line is what makes a phone

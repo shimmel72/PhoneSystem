@@ -160,7 +160,20 @@ export function Users() {
             checked={u.extensions.length > 0}
             disabled={!canEdit || !mayManage}
             label=""
-            onChange={(on) => (on ? setGranting(u) : confirm(`Remove service for ${u.name}?`) && dropService.mutate(u))}
+            onChange={(on) =>
+              on
+                ? setGranting(u)
+                : // Names the three things that come back, because two of
+                  // them are worth money and one of them is a number
+                  // somebody may still be handing out.
+                  confirm(
+                    `Switch service off for ${u.name}?\n\n` +
+                      `Their extension${u.extensions.length ? ` (${u.extensions.map((e: any) => e.number).join(', ')})` : ''} ` +
+                      'and their direct number go back to this account’s spare pool, and ' +
+                      `their subscription${u.plan_name ? ` (${u.plan_name})` : ''} stops being billed. ` +
+                      'Their login is untouched.',
+                  ) && dropService.mutate(u)
+            }
           />
         ) : (
           <span className="text-xs text-slate-400 dark:text-neutral-500">n/a</span>
@@ -464,6 +477,13 @@ function GrantService({
 }) {
   const [extension, setExtension] = useState('');
   const [didId, setDidId] = useState('');
+  // The third thing service is, and now the only place it is chosen.
+  const [planId, setPlanId] = useState('');
+
+  const { data: plans = [] } = useQuery({
+    queryKey: ['plans'],
+    queryFn: () => api<Plan[]>('/billing/plans'),
+  });
 
   // Their account's numbers and any unclaimed inventory. A number bought for
   // this customer and not yet filed to them is one somebody expects to hand
@@ -480,8 +500,9 @@ function GrantService({
       post(`/people/${target.id}/service`, {
         extension: extension || undefined,
         did_id: didId ? Number(didId) : undefined,
+        plan_id: planId ? Number(planId) : undefined,
       }),
-    invalidate: [['users'], ['extensions'], ['dids-free'], ['endpoint-users'], ['dashboard']],
+    invalidate: [['users'], ['extensions'], ['dids-free'], ['endpoint-users'], ['dashboard'], ['billing']],
     success: 'Service enabled',
     onDone: onClose,
   });
@@ -491,13 +512,13 @@ function GrantService({
       open
       onClose={onClose}
       title={`Give ${target.name} service`}
-      description="An extension makes their phone ring on the desk. A number is how anyone outside reaches it."
+      description="An extension makes their phone ring on the desk, a number is how anyone outside reaches it, and the plan is what it is sold under. Service is all three."
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button
             variant="primary"
-            disabled={!extension || !didId || save.isPending}
+            disabled={!extension || !didId || !planId || save.isPending}
             onClick={() => save.mutate(undefined)}
           >
             {save.isPending ? 'Setting up…' : 'Enable service'}
@@ -538,6 +559,35 @@ function GrantService({
           <p className="rounded-lg bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
             Service needs a number, and this account has none spare. Add or buy one under Phone numbers,
             then come back.
+          </p>
+        )}
+        {/*
+          The third requirement, and the only place it is asked. It used to
+          sit on the login form, where it could be set for somebody with no
+          line and left unset for somebody with one -- so an account could be
+          billed for a seat nobody had, or run a line nothing was charged for,
+          with neither screen showing the mismatch.
+        */}
+        <Field
+          label="Subscription"
+          hint={
+            plans.length
+              ? 'What this line is sold under, billed monthly to the account. Switching service off returns it.'
+              : 'No plans are set up yet'
+          }
+        >
+          <Select value={planId} disabled={!plans.length} onChange={(e) => setPlanId(e.target.value)}>
+            <option value="">Choose a plan…</option>
+            {plans.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} — {money(p.monthly_price_cents)}/mo, up to {p.max_extensions} lines
+              </option>
+            ))}
+          </Select>
+        </Field>
+        {!plans.length && (
+          <p className="rounded-lg bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+            Service needs a plan, and there are none to choose. Add one under Billing, then come back.
           </p>
         )}
       </div>
@@ -622,7 +672,6 @@ function UserModal({
             email: body.email,
             can_price: body.can_price ?? 0,
             status: body.status,
-            ...(canSubscribe ? { plan_id: body.plan_id === '' ? null : Number(body.plan_id) } : {}),
           })
         : await post('/users', {
             ...body,
@@ -759,28 +808,29 @@ function UserModal({
               </p>
             </div>
           )}
-          {/* Only when editing somebody who already exists.
-              Inviting a person and subscribing them are different decisions
-              made at different moments: an invite is "this person should
-              exist", and the plan follows from giving them service, which is
-              its own act on the list. Asking here put a billing choice in
-              front of somebody filling in a name and an email, before there
-              was a line to bill for -- and a plan picked at that moment is a
-              plan nobody revisits when service is finally switched on. */}
-          {canSubscribe && target && form.role.startsWith('customer') && (
-            <Field
-              label="Subscription"
-              className="sm:col-span-2"
-              hint="Billed monthly to the account. Every plan includes unlimited calling. Set when service is activated; changing it here re-bills from the next invoice."
-            >
-              <Select value={form.plan_id ?? ''} onChange={(e) => set({ plan_id: e.target.value })}>
-                <option value="">No plan — not billed</option>
-                {plans.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} — {money(p.monthly_price_cents)}/mo, up to {p.max_extensions} lines
-                  </option>
-                ))}
-              </Select>
+          {/* The subscription is not edited here. It is part of service --
+              the line, the number and the plan are one act, switched on with
+              the Service toggle on the list. Two screens deciding it produced
+              people paying for a seat with no line, and people holding a line
+              subscribed to nothing, with neither screen showing the other's
+              answer. Shown, because what somebody is being billed is worth
+              seeing while you are looking at them. */}
+          {canSubscribe && target && (
+            <Field label="Subscription" className="sm:col-span-2">
+              <p className="text-sm text-slate-700 dark:text-neutral-300">
+                {target.plan_name ? (
+                  <>
+                    {target.plan_name}
+                    <span className="text-slate-500 dark:text-neutral-400">
+                      {' '}— set with their service
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-slate-500 dark:text-neutral-400">
+                    No plan. They are given one when service is switched on for them.
+                  </span>
+                )}
+              </p>
             </Field>
           )}
         </div>

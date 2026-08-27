@@ -696,10 +696,13 @@ describe('nothing is assigned to anything without service', () => {
     assert.equal(did.status, 201, JSON.stringify(did.body));
 
     const number = String(2400 + Math.floor(Math.random() * 400));
+    // Service is a line, a number and the plan it is sold under, so a grant
+    // names all three.
+    const aPlan = (await api('/billing/plans', { token: tokens.acme })).body.data[0];
     const svc = await api(`/people/${user.id}/service`, {
       token: tokens.acme,
       method: 'POST',
-      body: { extension: number, did_id: did.body.data.id },
+      body: { extension: number, did_id: did.body.data.id, plan_id: aPlan.id },
     });
     assert.ok([200, 201].includes(svc.status), JSON.stringify(svc.body));
 
@@ -2134,6 +2137,11 @@ describe('per-user subscriptions', () => {
   });
 
   test('a plain user cannot put themselves on a different plan', async () => {
+    // It used to be 403 -- a plain user may not make a billing decision.
+    // Now nobody changes a plan here at all: a subscription is part of
+    // service and is set with it, so this is 422 for everyone. The
+    // protection is stronger, and the assertion that matters is that the
+    // plan did not move.
     const me = (await api('/users', { token: tokens.acmeUser })).body.data[0];
     const other = (await api('/billing/plans', { token: tokens.acme })).body.data.find(
       (p) => p.id !== me.plan_id,
@@ -2143,7 +2151,10 @@ describe('per-user subscriptions', () => {
       method: 'PATCH',
       body: { name: me.name, plan_id: other.id },
     });
-    assert.equal(res.status, 403);
+    assert.ok(res.status === 403 || res.status === 422, `plan change allowed: ${res.status}`);
+
+    const after = (await api('/users', { token: tokens.acmeUser })).body.data[0];
+    assert.equal(after.plan_id, me.plan_id, 'the plan moved anyway');
   });
 
   test('a plain user may still save their profile with the plan echoed back', async () => {
@@ -2158,19 +2169,33 @@ describe('per-user subscriptions', () => {
     assert.equal(res.status, 200);
   });
 
-  test('an admin can move someone onto another plan and the bill follows', async () => {
+  test('a plan is moved through service, and the bill follows', async () => {
+    // The capability did not go away, it moved. A subscription is part of
+    // service now, so changing one is done where service is -- and the same
+    // billing consequence has to follow, which is what this checks. Doing it
+    // on the login form is refused; see the test above.
     const before = (await api('/billing/usage', { token: tokens.acme })).body.data;
     const users = (await api('/users', { token: tokens.acme })).body.data;
     const target = users.find((u) => u.plan_id && u.status === 'active');
     const plans = (await api('/billing/plans', { token: tokens.acme })).body.data;
     const dearer = plans.find((p) => p.monthly_price_cents > target.monthly_price_cents);
 
-    const res = await api(`/users/${target.id}`, {
+    const refused = await api(`/users/${target.id}`, {
       token: tokens.acme,
       method: 'PATCH',
       body: { plan_id: dearer.id },
     });
-    assert.equal(res.status, 200);
+    assert.equal(refused.status, 422, 'the login form should not move a subscription');
+    assert.match(refused.body.error, /service/i);
+
+    // Through the door it moved to. They already hold a line, so naming a
+    // different plan is all this is.
+    const moved = await api(`/people/${target.id}/service`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: { plan_id: dearer.id },
+    });
+    assert.equal(moved.status, 200, moved.body.error);
 
     const after = (await api('/billing/usage', { token: tokens.acme })).body.data;
     assert.equal(
@@ -2178,7 +2203,11 @@ describe('per-user subscriptions', () => {
       before.subscription_cents - target.monthly_price_cents + dearer.monthly_price_cents,
     );
 
-    await api(`/users/${target.id}`, { token: tokens.acme, method: 'PATCH', body: { plan_id: target.plan_id } });
+    await api(`/people/${target.id}/service`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: { plan_id: target.plan_id },
+    });
   });
 
   test('a customer cannot subscribe to another reseller’s plan', async () => {

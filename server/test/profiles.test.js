@@ -50,6 +50,9 @@ describe('a person and their service', () => {
          db.prepare("INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id) VALUES (1,'admin@acme.com','Talia',?,'customer_admin',1,1)").run(pw);
          db.prepare("INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id,account_kind) VALUES (2,'dana@acme.com','Dana Whitfield',?,'customer_user',1,1,'phone')").run(pw);
          db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164,status,destination_type) VALUES (1,1,'+12125550100','active','unrouted')").run();
+         // Service is a line, a number and the plan it is sold under, so the
+         // fixture needs one to sell.
+         db.prepare("INSERT INTO plans (id,name,monthly_price_cents,max_extensions,status) VALUES (1,'Seat',1500,5,'active')").run();
          migrate();`,
       ],
       { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
@@ -112,7 +115,7 @@ describe('a person and their service', () => {
     const did = (await api('/dids?tenantId=1')).body.data[0];
     const res = await api(`/people/${dana}/service`, {
       method: 'POST',
-      body: { extension: '1001', did_id: did.id },
+      body: { extension: '1001', did_id: did.id, plan_id: 1 },
     });
     assert.equal(res.status, 201, res.body.error);
 
@@ -148,7 +151,7 @@ describe('a person and their service', () => {
     const spare = (await api('/dids?tenantId=1')).body.data.find((d) => !d.destination_id);
     const res = await api(`/people/${other.body.data.id}/service`, {
       method: 'POST',
-      body: { extension: '1001', did_id: spare?.id },
+      body: { extension: '1001', did_id: spare?.id, plan_id: 1 },
     });
     assert.equal(res.status, 409);
     assert.match(res.body.error, /already in use/i);
@@ -199,29 +202,101 @@ describe('a person and their service', () => {
       });
       const res = await api(`/people/${other.body.data.id}/service`, {
         method: 'POST',
-        body: { extension: '1056', did_id: taken.id },
+        body: { extension: '1056', did_id: taken.id, plan_id: 1 },
       });
       assert.equal(res.status, 409);
       assert.match(res.body.error, /already rings/i);
     }
   });
 
-  test('taking service away releases the line rather than deleting it', async () => {
-    // A desk outlives the person at it. The number, the voicemail and the
-    // handset stay as a shared line somebody can hand to the next starter.
+  test('taking service away puts all three back in the pool', async () => {
+    // Service is a line, a number and a plan, so switching it off returns all
+    // three. It used to return only the line: the number went on pointing at
+    // that extension, so it could not be given to anybody else and still rang
+    // a line nobody held, and the subscription stayed on the login, so the
+    // account was invoiced a seat for somebody with no phone. Neither showed
+    // anywhere -- the Users page said "no service" beside a person who was
+    // still costing money and still holding a number.
     const res = await api(`/people/${dana}/service`, { method: 'DELETE' });
     assert.equal(res.status, 200, res.body.error);
     assert.equal(res.body.lines_released, 1);
+    assert.equal(res.body.numbers_released, 1, 'the number was not released');
+    assert.equal(res.body.plan_released, 1, 'the subscription was not released');
 
     const profile = (await api(`/people/${dana}`)).body.data;
     assert.equal(profile.has_service, false);
 
+    // The line survives as a shared one -- a desk outlives the person at it,
+    // and the number is still the company's. Deleting it is what happens when
+    // the person is deleted, which is a different act.
     const lines = await api('/extensions?tenantId=1');
     const line = lines.body.data.find((e) => e.number === '1001');
     assert.ok(line, 'the line was deleted rather than released');
     assert.equal(line.user_id, null);
-    // And the number is still pointed at it, ready for whoever takes the desk.
-    assert.equal(line.direct_numbers, '+12125550100');
+    // But nothing is pointed at it any more.
+    assert.ok(!line.direct_numbers, `the number is still routed: ${line.direct_numbers}`);
+
+    // And it is back in the spare pool, ready to give to the next person --
+    // still the account's, not returned to the reseller's stock.
+    const dids = (await api('/dids?tenantId=1')).body.data;
+    const number = dids.find((d) => d.e164 === '+12125550100');
+    assert.equal(number.destination_type, 'unrouted');
+    assert.equal(number.tenant_id, 1, 'the account should keep its own number');
+  });
+
+  test('and service cannot be switched on again without naming a plan', async () => {
+    // The subscription came back with the rest, so turning service on is the
+    // whole question again rather than half of it.
+    const spare = (await api('/dids?tenantId=1')).body.data.find(
+      (d) => d.destination_type === 'unrouted',
+    );
+    // A fresh number: 1001 survives as a shared line, so reusing it would be
+    // refused for that reason before the plan is ever looked at.
+    const without = await api(`/people/${dana}/service`, {
+      method: 'POST',
+      body: { extension: '1002', did_id: spare.id },
+    });
+    assert.equal(without.status, 422, JSON.stringify(without.body));
+    assert.match(without.body.error, /plan/i);
+
+    const with_plan = await api(`/people/${dana}/service`, {
+      method: 'POST',
+      body: { extension: '1002', did_id: spare.id, plan_id: 1 },
+    });
+    assert.equal(with_plan.status, 201, with_plan.body.error);
+  });
+
+  test('service is the only door a subscription comes through', async () => {
+    // The rule this is really about. A plan used to be set when the login was
+    // created and editable on the login form afterwards, so the three halves
+    // of service were decided on three screens: people paid for a seat with
+    // no line, people held a line subscribed to nothing, and no screen showed
+    // the other's answer.
+    //
+    // Reseller plans are a different thing -- how a reseller earns, set on
+    // the reseller -- and are not touched by any of this.
+    const made = await api('/users?tenantId=1', {
+      method: 'POST',
+      body: {
+        email: 'unsubscribed@acme.com', name: 'Unsubscribed', password: 'password123',
+        role: 'customer_user', tenant_id: 1, plan_id: 1,
+      },
+    });
+    assert.equal(made.status, 201, made.body.error);
+    // Asked for on the way in, and ignored: a login is not a subscription.
+    assert.equal(made.body.data.plan_id, null, 'creating a login subscribed them');
+
+    const patched = await api(`/users/${made.body.data.id}`, {
+      method: 'PATCH',
+      body: { plan_id: 1 },
+    });
+    assert.equal(patched.status, 422, JSON.stringify(patched.body));
+    assert.match(patched.body.error, /Service/i);
+
+    const still = (await api('/users?tenantId=1')).body.data.find(
+      (u) => u.id === made.body.data.id,
+    );
+    assert.equal(still.plan_id, null, 'the plan was set through the login form after all');
   });
 
   test("one account's person is invisible to another", async () => {

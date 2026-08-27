@@ -8,6 +8,8 @@ import { PIN_DIGITS } from '../lib/pins.js';
 import { encrypt } from '../lib/secrets.js';
 import { mailer } from '../services/mailer.js';
 import { assertTenantServed } from '../lib/service.js';
+import { assertPlanUsable } from '../lib/plans.js';
+import { releaseNumbers } from '../lib/numbering.js';
 import { ensureBoxForExtension } from '../services/voicemail.js';
 
 /**
@@ -172,6 +174,20 @@ router.get(
 const serviceSchema = z.object({
   extension: z.string().regex(/^\d{2,6}$/, 'An extension is 2 to 6 digits').optional(),
   did_id: optionalId(),
+  /**
+   * The subscription. The third thing service is, and the only place one is
+   * assigned.
+   *
+   * It used to be set when the login was created and editable afterwards,
+   * which put a seat on people who had no line and no number -- billed for
+   * service they did not have -- and left the three halves of service being
+   * decided on three screens. Here they are one act: a line, a number people
+   * can reach it on, and the plan it is sold under.
+   *
+   * Nothing to do with a *reseller* plan, which is how a reseller earns and
+   * is set on the reseller.
+   */
+  plan_id: optionalId(),
 });
 
 /**
@@ -212,6 +228,36 @@ router.post(
 
     const existing = line(user.id);
     if (existing && !body.extension) {
+      /**
+       * They already have service, so this is not a grant. It is either a
+       * no-op -- the toggle asked again -- or the one edit this endpoint owns:
+       * moving them onto a different plan.
+       *
+       * Returning early without looking at the plan is what the first version
+       * of this did, and it made a plan change silently do nothing: the
+       * request was accepted, the answer said "has service", and the
+       * subscription did not move. Since this is now the only door a plan can
+       * be changed through, that would have left no way to change one at all.
+       */
+      if (body.plan_id !== undefined && body.plan_id !== null
+          && Number(body.plan_id) !== (user.plan_id ?? null)) {
+        const account = db
+          .prepare('SELECT reseller_id FROM tenants WHERE id = ?')
+          .get(user.tenant_id);
+        assertPlanUsable(body.plan_id, account?.reseller_id);
+        db.prepare('UPDATE users SET plan_id = ? WHERE id = ?').run(Number(body.plan_id), user.id);
+        audit(req, {
+          action: 'user.plan_changed',
+          entity: 'user',
+          entityId: user.id,
+          tenantId: user.tenant_id,
+          detail: { from: user.plan_id ?? null, to: Number(body.plan_id) },
+        });
+        return res.json({
+          data: { has_service: true, extension_id: existing.id, plan_id: Number(body.plan_id) },
+          state: 'plan_changed',
+        });
+      }
       return res.json({ data: { has_service: true, extension_id: existing.id }, state: 'existing' });
     }
 
@@ -246,6 +292,10 @@ router.post(
           .get(existing.id)
       : null;
 
+    // The reseller behind this account, wanted twice below -- for the stock a
+    // number may be claimed from, and for the plans this account may be sold.
+    const account = db.prepare('SELECT reseller_id FROM tenants WHERE id = ?').get(user.tenant_id);
+
     let did = null;
     if (body.did_id) {
       did = db.prepare('SELECT * FROM dids WHERE id = ?').get(body.did_id);
@@ -257,7 +307,6 @@ router.post(
       // Giving it to a person on this account claims it for the account, in
       // the same act, because that is how it is meant -- nobody hands out a
       // number and separately decides whose company it is.
-      const account = db.prepare('SELECT reseller_id FROM tenants WHERE id = ?').get(user.tenant_id);
       const mine = did && (did.tenant_id === user.tenant_id ||
         (did.tenant_id === null && did.reseller_id === account?.reseller_id));
       if (!mine) throw new HttpError(404, 'Number not found');
@@ -272,6 +321,33 @@ router.post(
         'Give them a number as well. An extension on its own is reachable from the desk beside them ' +
           'and from nowhere outside, which is not service. If this account has none spare, add one ' +
           'under Phone numbers first.',
+      );
+    }
+
+    /**
+     * And the plan it is sold under -- the third thing, checked like the
+     * other two before anything is written.
+     *
+     * A line and a number with no subscription is service nobody is charged
+     * for, and it happened by simply not mentioning one: the field was on the
+     * login screens instead, where it could be set for somebody with no line
+     * and left unset for somebody with one. Neither screen showed the
+     * mismatch, and the only place it surfaced was an invoice.
+     *
+     * Somebody who already holds a plan keeps it unless a different one is
+     * named, so switching a second line on does not ask again.
+     */
+    let plan_id = user.plan_id ?? null;
+    if (body.plan_id !== undefined && body.plan_id !== null) {
+      assertPlanUsable(body.plan_id, account?.reseller_id);
+      plan_id = Number(body.plan_id);
+    }
+    if (!plan_id) {
+      throw new HttpError(
+        422,
+        'Choose a subscription plan as well. Service is a line, a number and the plan it is sold ' +
+          'under -- without one they are set up and billed for nothing. Plans are managed under ' +
+          'Billing.',
       );
     }
 
@@ -337,6 +413,13 @@ router.post(
       ).run(ext.id, user.tenant_id, did.id);
     }
 
+    // The subscription, written with the line and the number rather than on a
+    // different screen at a different time. Switching service off puts it
+    // back -- see the delete below.
+    if (plan_id !== (user.plan_id ?? null)) {
+      db.prepare('UPDATE users SET plan_id = ? WHERE id = ?').run(plan_id, user.id);
+    }
+
     // The number as it now stands, not as it was requested: a did_id that
     // did not resolve must not appear in the email as though it had.
     const direct = ext
@@ -367,13 +450,32 @@ router.delete(
     if (req.user.role === 'customer_user') throw new HttpError(403, 'Only an administrator can do this');
     const ext = line(user.id);
 
-    // The line is released, not deleted. Its number, its voicemail and its
-    // devices survive as a shared line somebody can hand to the next person
-    // -- which is what usually happens, because a desk outlives the person at
-    // it. Deleting it would take a working number out of service.
+    /**
+     * All three things service is, put back where they came from.
+     *
+     * Switching service off used to release only the line, and the other two
+     * stayed where they were: the number went on pointing at that extension,
+     * so it could not be given to anybody else and still rang a line nobody
+     * held; and the subscription stayed on the login, so the account went on
+     * being invoiced a seat for somebody who had no phone. Neither showed
+     * anywhere -- the Users page said "no service" beside a person who was
+     * still costing money and still holding a number.
+     *
+     * The line is released rather than deleted. Its voicemail and its devices
+     * survive as a shared line somebody can hand to the next person, which is
+     * what usually happens -- a desk outlives the person at it. Deleting it is
+     * what happens when the *person* is deleted, which is a different act.
+     */
+    const numbers = ext ? releaseNumbers('extension', ext.id) : 0;
     const released = ext
       ? db.prepare('UPDATE extensions SET user_id = NULL WHERE user_id = ?').run(user.id).changes
       : 0;
+    // Back to the account's spare numbers, not to the reseller's stock: the
+    // company keeps the number it has been publishing, it simply is not
+    // pointed at anybody until somebody says so.
+    const plan = user.plan_id ?? null;
+    if (plan) db.prepare('UPDATE users SET plan_id = NULL WHERE id = ?').run(user.id);
+
     db.prepare('DELETE FROM endpoint_users WHERE tenant_id = ? AND user_id = ?').run(
       user.tenant_id,
       user.id,
@@ -384,8 +486,15 @@ router.delete(
       entity: 'user',
       entityId: user.id,
       tenantId: user.tenant_id,
-      detail: { lines_released: released },
+      // Each named, because each is a thing somebody may be looking for
+      // later: a number that has gone quiet, or a seat that stopped billing.
+      detail: { lines_released: released, numbers_released: numbers, plan_released: plan },
     });
-    res.json({ ok: true, lines_released: released });
+    res.json({
+      ok: true,
+      lines_released: released,
+      numbers_released: numbers,
+      plan_released: plan,
+    });
   }),
 );

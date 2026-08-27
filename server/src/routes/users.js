@@ -5,7 +5,6 @@ import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { sendWelcome } from '../services/user-welcome.js';
-import { assertPlanUsable } from '../lib/plans.js';
 import { can } from '../middleware/auth.js';
 import { ensureEndpointUser } from '../lib/endpoint-users.js';
 import { assertTenantServed } from '../lib/service.js';
@@ -116,25 +115,26 @@ const userSchema = z.object({
   can_price: z.coerce.boolean().optional(),
   reseller_id: optionalId(),
   tenant_id: optionalId(),
-  // The subscription this person is on. null = no seat, nothing billed.
+  /**
+   * Accepted and ignored. A subscription is part of service, and service is
+   * switched on in one place -- the Service toggle on the Users page, which
+   * asks for the line, the number and the plan together.
+   *
+   * Set here, it put a seat on people who had no line and no number, billed
+   * for service they did not have; and left unset here, it gave a line to
+   * somebody subscribed to nothing. Two screens deciding one fact, with
+   * neither showing the other's answer.
+   *
+   * Kept in the schema rather than rejected so an older client sending the
+   * field still creates its user, instead of failing validation on a field
+   * that no longer means anything here.
+   *
+   * Nothing to do with a reseller plan, which is how a reseller earns and is
+   * set on the reseller.
+   */
   plan_id: optionalId(),
   status: z.enum(['active', 'disabled']).optional(),
 });
-
-/**
- * Resolves the plan a customer user is being put on. Assigning a plan is a
- * billing decision: it is what the account gets invoiced for, so a plain
- * user may never set their own.
- */
-function resolvePlan(req, { requested, tenant, current = null }) {
-  if (requested === undefined) return current;
-  if (req.user.role === 'customer_user') {
-    throw new HttpError(403, 'Only an administrator can change a subscription');
-  }
-  if (requested === null) return null;
-  assertPlanUsable(requested, tenant.reseller_id);
-  return Number(requested);
-}
 
 router.post(
   '/',
@@ -167,13 +167,9 @@ router.post(
     // service gets nothing new assigned to it.
     assertTenantServed(tenant, 'add a login');
     const reseller_id = tenant.reseller_id;
-    // Falls back to the account's default plan, so adding a colleague
-    // subscribes them the same way as everyone else without extra clicks.
-    const plan_id = resolvePlan(req, {
-      requested: body.plan_id,
-      tenant,
-      current: tenant.plan_id,
-    });
+    // No plan. A login is not a subscription: they get one when service is
+    // switched on for them, with the line and the number it is sold with.
+    const plan_id = null;
 
     const info = db
       .prepare(
@@ -321,14 +317,25 @@ router.patch(
       if (role === 'reseller_tech') (sets.push('can_price = ?'), params.push(body.can_price ? 1 : 0));
     }
 
-    // Echoing the current plan back is not a subscription change -- the edit
-    // form submits the whole record, so only a different value is a change.
+    /**
+     * The subscription is not editable here, and saying so beats ignoring it.
+     *
+     * It belongs to service -- the line, the number and the plan are one act,
+     * switched on in one place. Editable here as well, it produced people
+     * paying for a seat with no line, and people holding a line subscribed to
+     * nothing, with neither screen showing the other's answer.
+     *
+     * Echoing the current value back is not a change: the edit form submits
+     * the whole record, so only a *different* plan is somebody trying to set
+     * one, and only that is refused. An unchanged field saves as before.
+     */
     const requested = body.plan_id === undefined ? undefined : (body.plan_id ?? null);
     if (requested !== undefined && requested !== (target.plan_id ?? null)) {
-      if (!target.tenant_id) throw new HttpError(400, 'Only a customer login can hold a subscription');
-      const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(target.tenant_id);
-      sets.push('plan_id = ?');
-      params.push(resolvePlan(req, { requested, tenant, current: target.plan_id }));
+      throw new HttpError(
+        422,
+        'A subscription is part of service and is set with it. Use the Service toggle on the ' +
+          'Users page, which asks for the line, the number and the plan together.',
+      );
     }
 
     if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
