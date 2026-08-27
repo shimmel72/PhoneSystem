@@ -252,4 +252,70 @@ describe('staff and customer accounts are separate', () => {
     assert.equal(res.status, 422);
     assert.equal((await login('owner@southwind.com', 'changeme123')).status, 401);
   });
+
+  // -------------------------------------------- the reseller's own sign-in ---
+
+  test('a reseller carries its logins, so they can be edited where it is', async () => {
+    // A reseller is an account and is set up like one, which means its
+    // sign-in belongs on its own screen. Before this the only way to see
+    // whether a reseller even had a login was a staff directory somewhere
+    // else -- and a reseller with none is a company that cannot sign in,
+    // which nothing said out loud.
+    const staff = await login('super@x.com');
+    const T = staff.body.token;
+
+    const one = await api('/resellers/1', { token: T });
+    assert.equal(one.status, 200);
+    assert.ok(Array.isArray(one.body.data.logins), 'a reseller should carry its logins');
+    assert.ok(
+      one.body.data.logins.some((l) => l.email === 'rs@x.com'),
+      'the reseller admin moved across by the split should be listed on the reseller',
+    );
+
+    // Never the hash. It is a credential, and this payload is fetched by
+    // anybody who can look at the reseller.
+    assert.ok(
+      !JSON.stringify(one.body.data.logins).includes('password_hash'),
+      'the reseller payload is carrying a password hash',
+    );
+  });
+
+  test('the platform can change a reseller login and set its password', async () => {
+    const staff = await login('super@x.com');
+    const T = staff.body.token;
+    const before = await api('/resellers/1', { token: T });
+    const login_id = before.body.data.logins.find((l) => l.email === 'rs@x.com').id;
+
+    const renamed = await api(`/staff/${login_id}`, {
+      method: 'PATCH',
+      token: T,
+      body: { email: 'rhea@northwind.com' },
+    });
+    assert.equal(renamed.status, 200, renamed.body.error);
+
+    const after = await api('/resellers/1', { token: T });
+    assert.ok(
+      after.body.data.logins.some((l) => l.email === 'rhea@northwind.com'),
+      'the new address should show on the reseller',
+    );
+
+    const pw = await api(`/staff/${login_id}/reset-password`, {
+      method: 'POST',
+      token: T,
+      body: { password: 'a-brand-new-password' },
+    });
+    assert.equal(pw.status, 200);
+
+    // The point of all of it: they can get in with what was just set, and
+    // not with what it replaced.
+    assert.equal((await login('rhea@northwind.com', 'a-brand-new-password')).status, 200);
+    // Not `=== 401`: several sign-ins this close together trip the login
+    // throttle, and a 429 is a refusal too. The claim is that the old
+    // password does not get anybody in, which is what this says.
+    assert.notEqual(
+      (await login('rhea@northwind.com', 'test-password-1234')).status,
+      200,
+      'the password it replaced still works',
+    );
+  });
 });

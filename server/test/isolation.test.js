@@ -1101,13 +1101,24 @@ describe('cross-tenant access is refused', () => {
 });
 
 describe('privilege boundaries', () => {
+  // These used to be refused by the rank ladder, 403. They are now refused
+  // earlier and harder: `users` is the customer table and its role enum has
+  // no staff role left in it, so the request never reaches the ladder. Either
+  // way the login is not created -- which is the part that matters, and is
+  // what these assert rather than the status code alone.
   test('a reseller cannot create a super admin', async () => {
     const res = await api('/users', {
       token: tokens.northwind,
       method: 'POST',
       body: { email: 'escalate@test.com', name: 'Escalate', password: 'password123', role: 'super_admin' },
     });
-    assert.equal(res.status, 403);
+    assert.ok(res.status === 403 || res.status === 422, `created it: ${res.status}`);
+    const check = await api('/users', { token: tokens.super });
+    assert.equal(
+      check.body.data.filter((u) => u.email === 'escalate@test.com').length,
+      0,
+      'a super admin was created through the customer table',
+    );
   });
 
   test('a customer admin cannot create a reseller admin', async () => {
@@ -1116,7 +1127,13 @@ describe('privilege boundaries', () => {
       method: 'POST',
       body: { email: 'escalate2@test.com', name: 'Escalate', password: 'password123', role: 'reseller_admin' },
     });
-    assert.equal(res.status, 403);
+    assert.ok(res.status === 403 || res.status === 422, `created it: ${res.status}`);
+    const check = await api('/users', { token: tokens.super });
+    assert.equal(
+      check.body.data.filter((u) => u.email === 'escalate2@test.com').length,
+      0,
+      'a reseller admin was created among a customer\'s people',
+    );
   });
 
   test('a plain user cannot create extensions', async () => {
@@ -1716,8 +1733,16 @@ describe('extension ownership', () => {
     assert.equal(res.status, 422);
   });
 
-  test('deleting a user releases their lines instead of deleting them', async () => {
-    const before = (await api('/extensions', { token: tokens.acme })).body.data.length;
+  test('deleting a user takes their lines with them, so the number can be reissued', async () => {
+    // These used to survive as unassigned lines, on the reasoning that the
+    // phone on the desk still exists. What it produced was a number nobody
+    // could reuse: the row still held it, `UNIQUE (tenant_id, number)` still
+    // applied, and giving it to whoever replaced them was refused with "that
+    // extension is already in use" while no screen showed anybody holding it.
+    //
+    // Deleting a person is now the one thing that frees it. Disabling them
+    // does not -- see the test below, which is the half that keeps somebody
+    // on leave from losing their extension.
     const created = await api('/users', {
       token: tokens.acme,
       method: 'POST',
@@ -1732,11 +1757,58 @@ describe('extension ownership', () => {
 
     const removed = await api(`/users/${created.body.data.id}`, { token: tokens.acme, method: 'DELETE' });
     assert.equal(removed.status, 200);
-    assert.equal(removed.body.extensions_released, 1);
+    assert.deepEqual(
+      removed.body.extensions_deleted.map((e) => e.number),
+      [spare.number],
+      'the response has to name the line it deleted, not just count it',
+    );
 
     const after = (await api('/extensions', { token: tokens.acme })).body.data;
-    assert.equal(after.length, before, 'the extension itself must survive');
-    assert.equal(after.find((e) => e.id === spare.id).user_id, null);
+    assert.equal(after.find((e) => e.id === spare.id), undefined, 'the line should be gone');
+
+    // The point of all of it: the number is free, and so is the address.
+    const reissued = await api('/extensions', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { number: spare.number, display_name: 'Their Replacement' },
+    });
+    assert.equal(reissued.status, 201, `could not reissue ${spare.number}: ${reissued.body.error}`);
+
+    const reused = await api('/users', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { email: 'temp.holder@acme.test', name: 'Their Replacement', password: 'password123', role: 'customer_user' },
+    });
+    assert.equal(reused.status, 201, `could not reuse the address: ${reused.body.error}`);
+  });
+
+  test('but disabling one keeps their number reserved', async () => {
+    // The other half of "only if the account was deleted". Somebody on leave
+    // comes back to their own extension, and an account switched off for a
+    // month is not a number anybody else may be given.
+    const created = await api('/users', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { email: 'on.leave@acme.test', name: 'On Leave', password: 'password123', role: 'customer_user' },
+    });
+    const spare = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => !e.user_id);
+    await api(`/extensions/${spare.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { user_id: created.body.data.id },
+    });
+
+    const off = await api(`/users/${created.body.data.id}`, {
+      token: tokens.acme,
+      method: 'PATCH',
+      body: { status: 'disabled' },
+    });
+    assert.equal(off.status, 200);
+
+    const after = (await api('/extensions', { token: tokens.acme })).body.data;
+    const still = after.find((e) => e.id === spare.id);
+    assert.ok(still, 'disabling somebody must not delete their line');
+    assert.equal(still.user_id, created.body.data.id, 'and it is still theirs');
   });
 
   test('the users list carries each holder’s extensions', async () => {
@@ -5289,9 +5361,17 @@ describe('privilege escalation', () => {
     const mine = (await api('/users', { token: tokens.acme })).body.data;
     const target = mine.find((u) => u.role === 'customer_user') ?? mine[0];
 
+    // Refused twice over now: the rank ladder said 403, and the role enum on
+    // this table no longer contains a staff role at all, so the request is
+    // rejected before the ladder sees it. Either answer is a refusal; what
+    // the test is really about is the assertion below, that the row did not
+    // move.
     for (const role of ['super_admin', 'reseller_admin', 'reseller_tech']) {
       const res = await api(`/users/${target.id}`, { token: tokens.acme, method: 'PATCH', body: { role } });
-      assert.equal(res.status, 403, `a customer admin granted ${role}`);
+      assert.ok(
+        res.status === 403 || res.status === 422,
+        `a customer admin granted ${role}: ${res.status}`,
+      );
     }
 
     // ...and the row did not move.
@@ -5306,7 +5386,9 @@ describe('privilege escalation', () => {
       method: 'PATCH',
       body: { role: 'super_admin' },
     });
-    assert.equal(res.status, 403);
+    // 403 from the rank ladder or 422 from the role enum -- see above. Both
+    // are refusals, and the check that matters is the next one.
+    assert.ok(res.status === 403 || res.status === 422, `promoted themselves: ${res.status}`);
 
     // The token they already hold must not have gained anything either.
     const platform = await api('/platform/rate-decks', { token: tokens.acme });

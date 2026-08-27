@@ -9,6 +9,7 @@ import { assertPlanUsable } from '../lib/plans.js';
 import { can } from '../middleware/auth.js';
 import { ensureEndpointUser } from '../lib/endpoint-users.js';
 import { assertTenantServed } from '../lib/service.js';
+import { deleteLinesHeldBy } from '../lib/line-teardown.js';
 
 export const router = Router();
 
@@ -87,10 +88,31 @@ const userSchema = z.object({
   email: z.string().email('Enter a valid email address'),
   name: z.string().min(2, 'Name is required'),
   password: z.string().min(8, 'Use at least 8 characters'),
-  role: z.enum(['super_admin', 'reseller_admin', 'reseller_tech', 'customer_admin', 'customer_user']),
-  // Only meaningful on reseller_tech; ignored elsewhere, because a role that
-  // already has pricing does not need to be granted it and one that cannot
-  // reach the screens would be granted nothing.
+  /**
+   * Customer roles only. This table is the people at a customer.
+   *
+   * Platform and reseller staff live in `staff`, and the split is not
+   * bookkeeping: a person in this table can be given an endpoint, and a
+   * reseller admin cannot have one. Written here, they appeared among a
+   * customer's people with a Service toggle beside their name -- and turning
+   * it on assigned a line to somebody who administers accounts rather than
+   * answering a phone.
+   *
+   * The migration in db/index.js moved the rows that existed; this closes the
+   * door they came back through. `staff` has its own create, its own list,
+   * and its own page.
+   */
+  role: z.enum(['customer_admin', 'customer_user'], {
+    errorMap: () => ({
+      message:
+        'A platform or reseller login is not a customer account and cannot hold an extension. ' +
+        'Create it under Staff instead.',
+    }),
+  }),
+  // Accepted and ignored. Pricing is a technician's grant, and a technician
+  // is staff -- so no row in this table can carry it. Kept in the schema so
+  // an older client sending the field gets its user created rather than a
+  // validation error about a field that no longer applies to anybody here.
   can_price: z.coerce.boolean().optional(),
   reseller_id: optionalId(),
   tenant_id: optionalId(),
@@ -135,30 +157,23 @@ router.post(
       throw new HttpError(409, 'That email address already has an account');
     }
 
-    let { reseller_id = null, tenant_id = null } = body;
-    // Only a customer login holds a subscription; staff of a reseller or the
-    // platform are not seats and are never billed.
-    let plan_id = null;
-    if (body.role === 'reseller_admin' || body.role === 'reseller_tech') {
-      reseller_id = s.isSuper ? reseller_id : s.resellerId;
-      if (!reseller_id) throw new HttpError(400, 'reseller_id is required for a reseller admin');
-      s.assertReseller(reseller_id);
-      tenant_id = null;
-    } else if (body.role.startsWith('customer')) {
-      tenant_id = s.isCustomer ? s.tenantId : tenant_id;
-      if (!tenant_id) throw new HttpError(400, 'tenant_id is required for a customer user');
-      const tenant = s.assertTenant(tenant_id);
-      // A login is assigned to the account it lives on, and an account with
-      // no service gets nothing new assigned to it.
-      assertTenantServed(tenant, 'add a login');
-      reseller_id = tenant.reseller_id;
-      // Falls back to the account's default plan, so adding a colleague
-      // subscribes them the same way as everyone else without extra clicks.
-      plan_id = resolvePlan(req, { requested: body.plan_id, tenant, current: tenant.plan_id });
-    } else {
-      reseller_id = null;
-      tenant_id = null;
-    }
+    // Every row here belongs to a customer account -- the role enum has no
+    // other kind left in it -- so there is one branch rather than three.
+    let { tenant_id = null } = body;
+    tenant_id = s.isCustomer ? s.tenantId : tenant_id;
+    if (!tenant_id) throw new HttpError(400, 'tenant_id is required for a customer user');
+    const tenant = s.assertTenant(tenant_id);
+    // A login is assigned to the account it lives on, and an account with no
+    // service gets nothing new assigned to it.
+    assertTenantServed(tenant, 'add a login');
+    const reseller_id = tenant.reseller_id;
+    // Falls back to the account's default plan, so adding a colleague
+    // subscribes them the same way as everyone else without extra clicks.
+    const plan_id = resolvePlan(req, {
+      requested: body.plan_id,
+      tenant,
+      current: tenant.plan_id,
+    });
 
     const info = db
       .prepare(
@@ -175,7 +190,8 @@ router.post(
         tenant_id,
         plan_id,
         body.status ?? 'active',
-        body.role === 'reseller_tech' && body.can_price ? 1 : 0,
+        // Never: see can_price in the schema above.
+        0,
         // The plain customer role is the person holding a handset, which is a
         // phone account. Every other role administers something.
         body.role === 'customer_user' ? 'phone' : 'portal',
@@ -289,12 +305,17 @@ router.patch(
       // unable to sign in anywhere.
       sets.push('account_kind = ?');
       params.push(body.role === 'customer_user' ? 'phone' : 'portal');
-      // A role that is not technical staff carries no grant, so it is cleared
-      // rather than left behind to take effect if the role is ever set back.
-      if (body.role !== 'reseller_tech') (sets.push('can_price = ?'), params.push(0));
+      // No role in this table is technical staff, so the grant is always
+      // cleared -- see can_price in the schema. Written explicitly rather
+      // than left alone, so a row that carried it from before the split does
+      // not keep it through a role change.
+      sets.push('can_price = ?');
+      params.push(0);
     }
 
-    // Granting pricing is an administrator's decision about somebody else.
+    // Granting pricing is a technician's grant and a technician is staff, so
+    // there is nobody in this table it can apply to. Accepted and ignored --
+    // see can_price in the schema.
     if (body.can_price !== undefined) {
       const role = body.role ?? target.role;
       if (role === 'reseller_tech') (sets.push('can_price = ?'), params.push(body.can_price ? 1 : 0));
@@ -377,21 +398,39 @@ router.delete(
     const target = assertManageable(req, req.params.id);
     if (target.id === req.user.id) throw new HttpError(400, 'You cannot delete your own account');
 
-    // Their extensions survive as unassigned lines rather than disappearing
-    // with them -- the phone on the desk still exists. ON DELETE SET NULL does
-    // this at the schema level; count them so the response says what happened.
-    const released = db
-      .prepare('SELECT count(*) AS n FROM extensions WHERE user_id = ?')
-      .get(target.id).n;
+    /**
+     * A deleted person takes their lines with them, so both the extension
+     * number and the email address can be issued again.
+     *
+     * These used to survive as unassigned lines, on the reasoning that the
+     * phone on the desk still exists. What it produced was a number nobody
+     * could reuse: the row still held it, `UNIQUE (tenant_id, number)` still
+     * applied, and giving 1500 to the replacement was refused with "1500 is
+     * already in use on this account" -- while no screen showed anybody
+     * holding it. The row also kept the departed person's email, which is
+     * where their voicemail went on being sent.
+     *
+     * Only their own lines: a shared line has no user_id and is left alone.
+     * And only on delete -- disabling somebody keeps their number reserved,
+     * which is the point of disabling rather than deleting.
+     */
+    const removed = deleteLinesHeldBy(target.id);
 
     db.prepare('DELETE FROM users WHERE id = ?').run(target.id);
     audit(req, {
       action: 'user.deleted',
       entity: 'user',
       entityId: target.id,
-      detail: { email: target.email, extensions_released: released },
+      tenantId: target.tenant_id,
+      // Named, not counted. This is the entry somebody reads when asking why
+      // extension 1500 stopped existing, or where a desk phone went.
+      detail: {
+        email: target.email,
+        extensions_deleted: removed.lines.map((e) => e.number),
+        devices_deleted: removed.devices.map((d) => d.label),
+      },
     });
-    res.json({ ok: true, extensions_released: released });
+    res.json({ ok: true, extensions_deleted: removed.lines, devices_deleted: removed.devices });
   }),
 );
 

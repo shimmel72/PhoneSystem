@@ -11,6 +11,7 @@ import { EXTENSION_MODES, settingsFor, policyFor } from '../services/recording.j
 import { holdsNumber, isE164, normalizeE164, presentedBy } from '../services/caller-id.js';
 import { assertEndpointUser } from '../lib/endpoint-users.js';
 import { syncDeviceLines } from '../lib/device-lines.js';
+import { deleteLine } from '../lib/line-teardown.js';
 import { assertTenantServed } from '../lib/service.js';
 import { applyMailboxPin, boxForExtension, ensureBoxForExtension } from '../services/voicemail.js';
 import {
@@ -465,33 +466,11 @@ router.delete(
   wrap(async (req, res) => {
     const ext = loadExtension(req);
     requireCustomerAdmin(req);
-    // The number outlives what answered it: released, not deleted.
-    releaseNumbers('extension', ext.id);
-
-    // And the same for its mailbox, before the row goes.
-    //
-    // voicemail_boxes.extension_id is ON DELETE CASCADE, so deleting a line
-    // takes its mailbox with it -- silently, and without this delete ever
-    // mentioning mailboxes. A number pointed straight at that mailbox (a
-    // department box, an out-of-hours number) was left pointing at an id that
-    // no longer existed: the caller heard the not-in-service prompt and the
-    // Phone numbers page still showed it routed and healthy.
-    //
-    // Read first because after the DELETE there is nothing left to read.
-    for (const box of db.prepare('SELECT id FROM voicemail_boxes WHERE extension_id = ?').all(ext.id)) {
-      releaseNumbers('voicemail', box.id);
-    }
-
-    db.prepare('DELETE FROM extensions WHERE id = ?').run(ext.id);
-    // The foreign key sets extension_id to NULL on every device that rang
-    // this line. If its holder has another, they should ring that instead of
-    // being left registered to nothing.
-    syncDeviceLines(ext.tenant_id, [ext.user_id]);
-    // Leave any DID that pointed here unrouted rather than dangling.
-    db.prepare(
-      `UPDATE dids SET destination_type='unrouted', destination_id=NULL
-        WHERE tenant_id=? AND destination_type='extension' AND destination_id=?`,
-    ).run(ext.tenant_id, ext.id);
+    // Everything that hangs off a line -- its numbers, its mailbox's numbers,
+    // the devices registered to it and any DID aimed at it. Shared with the
+    // path that deletes the person holding it, because two copies of this
+    // would drift and the drift would be silent.
+    deleteLine(ext);
     audit(req, {
       action: 'extension.deleted',
       entity: 'extension',

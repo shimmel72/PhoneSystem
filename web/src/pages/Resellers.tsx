@@ -293,6 +293,10 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
           </Field>
         </div>
 
+        {/* An existing reseller edits the logins it has, rather than being
+            offered a second one it does not need. */}
+        {reseller && <ResellerLogins resellerId={reseller.id} name={reseller.name} />}
+
         {!reseller && (
           <div className="space-y-4 border-t border-slate-200 pt-4 dark:border-neutral-800">
             <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-neutral-400">
@@ -331,5 +335,202 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
         )}
       </div>
     </Modal>
+  );
+}
+
+/**
+ * The logins that can sign in as this reseller, edited where the reseller is.
+ *
+ * A reseller is an account and gets set up like one, which means its sign-in
+ * belongs on its own screen rather than on a staff directory somewhere else.
+ * Before this, somebody editing a reseller could not tell from here whether it
+ * had a login at all -- and a reseller with none is a company that cannot sign
+ * in, which nothing said out loud.
+ *
+ * The writes go to /staff, which already owns them: the same rank checks, the
+ * same audit entries, the same welcome mail. This is the reseller's view of
+ * them, not a second way to do it.
+ */
+function ResellerLogins({ resellerId, name }: { resellerId: number; name: string }) {
+  const key = ['reseller', resellerId];
+  const { data, isLoading } = useQuery({
+    queryKey: key,
+    queryFn: () => api<any>(`/resellers/${resellerId}`),
+  });
+  const logins: any[] = data?.logins ?? [];
+  const [editing, setEditing] = useState<number | null>(null);
+  const [draft, setDraft] = useState<any>({});
+  const [adding, setAdding] = useState(false);
+  const [fresh, setFresh] = useState({ email: '', name: '', password: '' });
+
+  const save = useAction({
+    request: (row: any) => patch(`/staff/${row.id}`, { email: row.email, name: row.name, status: row.status }),
+    invalidate: [key, ['staff']],
+    success: 'Login updated',
+    onDone: () => setEditing(null),
+  });
+
+  const reset = useAction({
+    request: ({ id, password }: any) => post(`/staff/${id}/reset-password`, { password }),
+    invalidate: [key],
+    success: 'Password changed — every session they had is now signed out',
+  });
+
+  const add = useAction({
+    request: () =>
+      post('/staff', { ...fresh, role: 'reseller_admin', reseller_id: resellerId }),
+    invalidate: [key, ['staff']],
+    success: 'Login created',
+    onDone: () => {
+      setAdding(false);
+      setFresh({ email: '', name: '', password: '' });
+    },
+  });
+
+  return (
+    <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-neutral-800">
+      <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-neutral-400">
+        Sign-in
+      </p>
+
+      {isLoading ? (
+        <LoadingBlock />
+      ) : logins.length === 0 ? (
+        // The state worth saying out loud: the company exists and nobody
+        // there can get in.
+        <p className="text-xs text-amber-700 dark:text-amber-400">
+          Nobody at {name} can sign in — there is no login on this reseller yet.
+        </p>
+      ) : (
+        <div className="space-y-2">
+          {logins.map((l) => (
+            <div
+              key={l.id}
+              className="rounded-lg border border-slate-200 p-2 dark:border-neutral-800"
+            >
+              {editing === l.id ? (
+                <div className="space-y-2">
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <Field label="Name">
+                      <Input
+                        value={draft.name ?? ''}
+                        onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                      />
+                    </Field>
+                    <Field label="Email">
+                      <Input
+                        type="email"
+                        value={draft.email ?? ''}
+                        onChange={(e) => setDraft({ ...draft, email: e.target.value })}
+                      />
+                    </Field>
+                  </div>
+                  <Field label="Status">
+                    <Select
+                      value={draft.status ?? 'active'}
+                      onChange={(e) => setDraft({ ...draft, status: e.target.value })}
+                    >
+                      <option value="active">Active</option>
+                      <option value="disabled">Disabled</option>
+                    </Select>
+                  </Field>
+                  <ErrorNote error={save.error} />
+                  <div className="flex gap-2">
+                    <Button
+                      variant="primary"
+                      disabled={save.isPending}
+                      onClick={() => save.mutate({ id: l.id, ...draft })}
+                    >
+                      {save.isPending ? 'Saving…' : 'Save'}
+                    </Button>
+                    <Button onClick={() => setEditing(null)}>Cancel</Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">
+                      {l.name}
+                      {l.status !== 'active' && (
+                        <Badge tone="neutral" >{l.status}</Badge>
+                      )}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-neutral-400">{l.email}</p>
+                    <p className="text-xs text-slate-400">
+                      {l.role === 'reseller_admin' ? 'Administrator' : l.role}
+                      {l.last_login_at ? ` · last signed in ${l.last_login_at}` : ' · never signed in'}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 gap-1.5">
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setDraft({ name: l.name, email: l.email, status: l.status });
+                        setEditing(l.id);
+                      }}
+                    >
+                      Edit
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        // Typed here rather than generated, so whoever changes
+                        // it is the one who knows it. Said out loud that it
+                        // ends their sessions, because it does.
+                        const password = prompt(
+                          `New password for ${l.email}. At least 8 characters. This signs them out everywhere.`,
+                        );
+                        if (password) reset.mutate({ id: l.id, password });
+                      }}
+                    >
+                      Set password
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ))}
+          <ErrorNote error={reset.error} />
+        </div>
+      )}
+
+      {adding ? (
+        <div className="space-y-2 rounded-lg border border-slate-200 p-2 dark:border-neutral-800">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Field label="Name">
+              <Input value={fresh.name} onChange={(e) => setFresh({ ...fresh, name: e.target.value })} />
+            </Field>
+            <Field label="Email">
+              <Input
+                type="email"
+                value={fresh.email}
+                onChange={(e) => setFresh({ ...fresh, email: e.target.value })}
+              />
+            </Field>
+          </div>
+          <PasswordField
+            label="Temporary password"
+            required
+            hint="They can change it after signing in"
+            error={fresh.password && fresh.password.length < 8 ? 'At least 8 characters' : undefined}
+            value={fresh.password}
+            onChange={(v) => setFresh({ ...fresh, password: v })}
+          />
+          <ErrorNote error={add.error} />
+          <div className="flex gap-2">
+            <Button
+              variant="primary"
+              disabled={add.isPending || !fresh.email || fresh.password.length < 8}
+              onClick={() => add.mutate(undefined)}
+            >
+              {add.isPending ? 'Creating…' : 'Create login'}
+            </Button>
+            <Button onClick={() => setAdding(false)}>Cancel</Button>
+          </div>
+        </div>
+      ) : (
+        <Button onClick={() => setAdding(true)}>Add a login</Button>
+      )}
+    </div>
   );
 }

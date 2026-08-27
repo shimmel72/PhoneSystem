@@ -271,8 +271,25 @@ created, since holding a phone is what a phone account is for. An
 administrator who needs a desk phone does **not** get a second account: their
 existing login is added to that company's list, and the listing is what makes
 them assignable. Remove it and they are an administrator again with no lines;
-the login is untouched either way. This is also how a reseller's own staff put
-themselves on a customer's switch.
+the login is untouched either way.
+
+**Platform and reseller staff are a different table, and cannot hold a line
+at all.** `staff` carries them; `users` is the people at a customer. That is
+not bookkeeping — `endpoint_users.user_id` references `users(id)`, so there is
+no row a staff login could occupy, and the customer role enum on `users` has
+no staff role in it. A reseller admin written into `users` used to appear
+among a customer's people with a Service toggle beside their name, and turning
+it on gave an extension to somebody who sells accounts rather than answers a
+phone. Reseller logins are created and edited from the reseller itself —
+*Resellers → Edit → Sign-in* — or on the Staff page; both write through the
+same `/staff` routes.
+
+**Deleting a person frees what they held.** Their extension number, their SIP
+credential and their email address all become available again, because the
+lines and handsets that were solely theirs go with them. Only on delete:
+**disabling** somebody keeps their number reserved, which is the point of
+disabling rather than deleting — a person on leave comes back to their own
+extension. A shared line has no owner and is never touched by either.
 
 **The SIP credential belongs to the device**, not to the extension. That is
 what makes revoking a lost laptop a one-device job instead of changing the

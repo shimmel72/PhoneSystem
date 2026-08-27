@@ -48,8 +48,35 @@ router.get(
     const tenants = db
       .prepare('SELECT * FROM tenants WHERE reseller_id = ? ORDER BY name')
       .all(reseller.id);
+    /**
+     * Who can sign in as this reseller.
+     *
+     * A reseller is an account, and an account whose logins are managed on a
+     * different page is one whose logins do not get managed: somebody
+     * changing a reseller's details had no way to see, from here, whether it
+     * even had a login -- let alone correct the address a welcome email had
+     * gone to. They are administered through /staff, which is where the
+     * writes still happen; this is the reading half, so the page that owns
+     * the reseller can show and edit them.
+     *
+     * Never the hash, and never a password. Neither is recoverable and both
+     * would be a credential in a response that several people can fetch.
+     */
+    const logins = db
+      .prepare(
+        `SELECT id, email, name, role, status, last_login_at, created_at,
+                welcome_status, welcome_at
+           FROM staff WHERE reseller_id = ? ORDER BY role DESC, name`,
+      )
+      .all(reseller.id);
     res.json({
-      data: { ...reseller, tenants, agreement: resellerAgreement(reseller), earnings: resellerEarnings(reseller.id) },
+      data: {
+        ...reseller,
+        tenants,
+        logins,
+        agreement: resellerAgreement(reseller),
+        earnings: resellerEarnings(reseller.id),
+      },
     });
   }),
 );
