@@ -3,8 +3,11 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
-import { assertCanUseApp, deviceForInstall, appConfig, savePushToken } from '../lib/mobile.js';
+import {
+  assertCanUseApp, deviceForInstall, appConfig, savePushToken, signOutInstall,
+} from '../lib/mobile.js';
 import { pushStatus, notifyInstalls } from '../services/push-provider.js';
+import { endSession } from '../lib/sessions.js';
 
 export const router = Router();
 
@@ -263,27 +266,42 @@ router.delete(
 /**
  * Signing out.
  *
- * Deletes the install: the credential stops working, the push token goes with
- * it, and the endpoint stops being dialled. Anything less is a phone somebody
- * has handed back, or lost, that still rings.
+ * The install is signed out, not forgotten. It keeps its row and its
+ * identifier, so signing back in on the same handset is the same device --
+ * same id, same entry on the Devices page -- rather than a second one beside
+ * the first. Deleting the row is what made an ordinary log out and back in
+ * leave a duplicate behind.
  *
- * The session token is not revoked here and cannot be -- it is a signed JWT
- * with an expiry -- so the app discards it. What matters is that the thing it
- * would let them do is gone.
+ * What the delete was protecting is done explicitly instead: the install is
+ * disabled so it cannot register and is not dialled, its push token is
+ * destroyed so it cannot be woken, and its SIP password is rotated so
+ * whatever the app cached stops working. A phone handed back or lost still
+ * goes quiet. See signOutInstall.
+ *
+ * The session goes too, the same way the portal's sign-out ends one: the token
+ * names a session row, and ending it is what makes the token stop working
+ * rather than leaving it honoured until it expires. Without this the app's
+ * discarded token could still be presented -- and /enroll would revive the
+ * install it had just signed out of, handing the new SIP password to whoever
+ * held it. See lib/sessions.js.
+ *
+ * An administrator revoking somebody's install is a different act and still
+ * deletes: see DELETE /devices/:id, which is what the Revoke button calls.
  */
 router.post(
   '/logout',
   wrap(async (req, res) => {
     const device = installFor(req, req.body?.install_id ?? req.query.install_id);
-    db.prepare('DELETE FROM devices WHERE id = ?').run(device.id);
+    signOutInstall(device);
+    endSession(req.sessionId, 'signed_out');
     audit(req, {
       action: 'mobile.signed_out',
       entity: 'device',
       entityId: device.id,
       tenantId: device.tenant_id,
-      detail: { label: device.label },
+      detail: { label: device.label, install_id: device.install_id },
     });
-    res.json({ data: { signed_out: true } });
+    res.json({ data: { signed_out: true, device_id: device.id } });
   }),
 );
 

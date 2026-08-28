@@ -265,16 +265,51 @@ push that arrives after the caller gave up, rather than ringing about nothing.
 |---|---|
 | `GET /api/mobile/config` | The payload above. Call on launch. |
 | `POST /api/mobile/enroll` | Re-enrol without signing in again — for an install that was revoked, or whose `install_id` changed under it after an OS restore. |
-| `POST /api/mobile/logout` | Sign out. **Revokes the install**: the credential stops working and the push token goes with it. |
+| `POST /api/mobile/logout` | Sign out. The install is **silenced, not forgotten** — see below. |
 | `POST /api/mobile/push-test` | See above. |
 
 Every one of these resolves the device from the **session**, never from an id
 in the path. An app is a phone in somebody's pocket, and the one thing it must
 not be able to do is name a device that is not its own.
 
-`410 Gone` from any of them means the install was revoked — by an administrator,
-or by signing out elsewhere. The session token is still valid, so **do not
-treat it as a sign-out loop**: offer to enrol again.
+`410 Gone` from any of them means the install was revoked by an administrator —
+its row is gone. The session token may still be valid, so **do not treat it as a
+sign-out loop**: offer to enrol again.
+
+### Signing out keeps the install
+
+`POST /api/mobile/logout` does **not** delete the device row. The row is the
+install's identity, so deleting it meant the next sign-in from the same handset
+found nothing to reuse and made a *second* device — new id, new credential,
+another row on the Devices page. An ordinary log out and back in left a
+duplicate behind, and doing it a few times filled somebody's install list with
+ghosts of one phone.
+
+So the row stays and the access goes:
+
+| | |
+|---|---|
+| `status` → `disabled` | The pjsip and dialplan renderers build endpoints only for active devices, so the install cannot register and is not dialled. This is the part that stops it ringing. |
+| push token deleted | It cannot be woken, and the token is a credential of its own. |
+| SIP password rotated | Whatever the app cached stops working, so a handset handed back or lost goes quiet. |
+| session ended | The token names a session row (see `lib/sessions.js`); ending it is what makes the discarded token stop working. Without this, `/enroll` would revive the install and hand the new password to whoever held the token. |
+
+Signing back in with the same `install_id` reactivates the row and returns the
+new password — the app re-fetches its configuration on every launch, so there is
+nothing for it to do about the rotation.
+
+**Send the same `install_id` you signed in with.** That is the whole of what
+keeps one handset one device. An app that generates a fresh one per sign-in is
+back to a device per sign-in, and the per-person cap
+(`MOBILE_MAX_INSTALLS`, default 5) will start retiring real phones to make room.
+
+Signed-out installs are retired **before** live ones when that cap is reached,
+whenever they were last used — an install somebody signed out of is a handset
+they put down.
+
+An administrator revoking an install is a different act and still deletes the
+row: `DELETE /api/devices/:id`, which is what the Revoke button on the Devices
+page calls.
 
 ### Everything else is the ordinary API
 

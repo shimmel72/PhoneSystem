@@ -43,6 +43,16 @@ type Device = {
 /** A device the mobile app signed itself in as, rather than one somebody added. */
 const isAppInstall = (d: Device) => d.kind === 'mobile' && !!d.install_id;
 
+/**
+ * An app install nobody is signed in on.
+ *
+ * Signing out disables the row rather than deleting it -- the row is the
+ * install's identity, and deleting it made signing back in mint a second
+ * device. So a disabled app install is the ordinary aftermath of somebody
+ * pressing sign out, not a fault.
+ */
+const isSignedOut = (d: Device) => isAppInstall(d) && d.status === 'disabled';
+
 const KINDS: Record<string, string> = {
   desk_phone: 'Desk phone',
   softphone: 'Softphone',
@@ -102,7 +112,12 @@ export function Devices() {
           <p className="text-xs text-slate-500 dark:text-neutral-400">
             {KINDS[d.kind] ?? d.kind}
             {d.phone_model_name ? ` · ${d.phone_model_name}` : d.vendor ? ` · ${d.vendor} ${d.model}` : ''}
-            {isAppInstall(d) && d.app_seen_at ? ` · signed in ${relative(d.app_seen_at)}` : ''}
+            {/* "signed in 2 hours ago" about a handset nobody is signed in on
+                would be a plain untruth, and app_seen_at is the same stamp
+                either way -- the last time the app was heard from. */}
+            {isAppInstall(d) && d.app_seen_at
+              ? ` · ${isSignedOut(d) ? 'last used' : 'signed in'} ${relative(d.app_seen_at)}`
+              : ''}
           </p>
         </div>
       ),
@@ -140,17 +155,39 @@ export function Devices() {
       header: 'Status',
       render: (d) => (
         <div className="flex flex-col items-start gap-1">
-          <Badge tone={statusTone(d.status)}>
-            <StatusDot tone={statusTone(d.status)} />
-            {d.status}
-          </Badge>
+          {/*
+            An app install that is merely signed out says so. It is disabled in
+            the same column and for the same reason a handset is -- it cannot
+            register, and it is not dialled -- but "disabled" on a phone means
+            somebody switched it off, and this one was switched off by the
+            person holding it. The row survives a sign-out so that signing back
+            in is the same install rather than a second one, so this state is
+            now ordinary rather than something to investigate.
+          */}
+          {isSignedOut(d) ? (
+            <Badge tone="neutral">
+              <StatusDot tone="neutral" />
+              signed out
+            </Badge>
+          ) : (
+            <Badge tone={statusTone(d.status)}>
+              <StatusDot tone={statusTone(d.status)} />
+              {d.status}
+            </Badge>
+          )}
           {/*
             Whether this app can be woken for a call. An install with no push
             token rings only while somebody is looking at it -- the phone is
             registered, the line is right, everything on every other screen
             says healthy, and the calls are missed anyway.
+
+            Not asked of a signed-out install: its push token is destroyed at
+            sign-out, so the warning would be true of every one of them and
+            would send somebody chasing a push fault that is just a handset
+            nobody is signed in on.
           */}
           {isAppInstall(d) &&
+            !isSignedOut(d) &&
             (d.push_status === 'active' ? (
               <Badge tone="good">can be woken</Badge>
             ) : d.push_status === 'rejected' ? (

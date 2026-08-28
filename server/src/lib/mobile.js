@@ -242,9 +242,16 @@ export function deviceForInstall(user, { install_id, label, platform } = {}) {
 function evictOldestInstalls(user, tenantId) {
   const mine = db
     .prepare(
-      `SELECT id, label FROM devices
+      // Signed-out installs are retired first, whenever they were last used.
+      // They are the ones nobody is holding: an install that has been signed
+      // out is a handset somebody put down, and keeping it in preference to a
+      // phone in daily use would be exactly backwards. Without this ordering,
+      // keeping signed-out rows around would let them push live installs over
+      // the limit.
+      `SELECT id, label, status FROM devices
         WHERE tenant_id = ? AND user_id = ? AND kind = 'mobile'
-        ORDER BY coalesce(app_seen_at, last_seen_at, created_at) DESC, id DESC`,
+        ORDER BY (status = 'active') DESC,
+                 coalesce(app_seen_at, last_seen_at, created_at) DESC, id DESC`,
     )
     .all(tenantId, user.id);
   // -1 because the one about to be created takes a slot.
@@ -254,6 +261,47 @@ function evictOldestInstalls(user, tenantId) {
     console.log(`[mobile] retired app install ${d.id} (${d.label}) for user ${user.id}: over the limit`);
   }
   return surplus.length;
+}
+
+/**
+ * Signing an install out, without forgetting it exists.
+ *
+ * This used to delete the device row, and the reasoning was sound as far as
+ * it went: a phone somebody has handed back or lost must stop ringing, and
+ * its credential must stop working. What it missed is that the row is also
+ * the install's *identity*. Deleting it meant the next sign-in from the same
+ * phone found nothing to reuse and made a second device -- a new id, a new
+ * SIP credential, a new row on the Devices page -- so an ordinary log out and
+ * back in left a duplicate behind, and doing it a few times filled the
+ * person's install list with ghosts of one handset.
+ *
+ * So the row stays and the access goes. Every part of what made the old
+ * behaviour safe is done explicitly:
+ *
+ *   status disabled -- the pjsip and dialplan renderers build endpoints only
+ *   for active devices, so a signed-out install is not registerable and is
+ *   not dialled. This is the part that actually stops it ringing.
+ *
+ *   push token deleted -- it cannot be woken, and the token is a credential
+ *   of its own that should not outlive the session that got it.
+ *
+ *   SIP password rotated -- whatever the app cached is now wrong. Without
+ *   this, keeping the row would keep a working credential on a handset
+ *   somebody has given back, which is the thing the delete was protecting
+ *   against.
+ *
+ * Signing back in reactivates it and hands over the new password, because the
+ * app re-fetches its configuration on every launch.
+ */
+export function signOutInstall(device) {
+  const done = db.transaction(() => {
+    db.prepare('DELETE FROM push_tokens WHERE device_id = ?').run(device.id);
+    db.prepare(
+      `UPDATE devices SET status = 'disabled', sip_password = ? WHERE id = ?`,
+    ).run(encrypt(sipSecret()), device.id);
+  });
+  done();
+  return db.prepare('SELECT * FROM devices WHERE id = ?').get(device.id);
 }
 
 /**

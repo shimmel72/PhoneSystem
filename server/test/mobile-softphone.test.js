@@ -359,13 +359,14 @@ describe('the mobile softphone', () => {
     assert.equal(res.body.data.failed, 0);
   });
 
-  test('signing out revokes the install, and its push token with it', async () => {
+  test('signing out silences the install, and its push token with it', async () => {
     const { body } = await login({ install_id: 'iphone-1' });
     await api('/mobile/push-token', {
       method: 'POST',
       token: body.token,
       body: { token: 'e'.repeat(64), platform: 'ios', install_id: 'iphone-1' },
     });
+    const before = body.config.sip.password;
 
     const out = await api('/mobile/logout', {
       method: 'POST',
@@ -376,14 +377,84 @@ describe('the mobile softphone', () => {
 
     const hash = crypto.createHash('sha256').update('e'.repeat(64)).digest('hex');
     const left = query(`return {
-      devices: db.prepare("SELECT count(*) AS n FROM devices WHERE install_id = 'iphone-1'").get().n,
+      row: db.prepare("SELECT status, sip_password FROM devices WHERE install_id = 'iphone-1'").get(),
       tokens: db.prepare("SELECT count(*) AS n FROM push_tokens WHERE token_hash = '${hash}'").get().n,
     };`);
-    assert.equal(left.devices, 0, 'the credential outlived the sign-out');
+
+    // The row survives -- that is what makes signing back in the same device
+    // rather than a second one -- so every part of what the old delete was
+    // protecting has to be checked for explicitly instead.
+    assert.ok(left.row, 'the install was forgotten, not signed out');
+    // This is the part that actually stops it ringing: the pjsip and dialplan
+    // renderers build endpoints only for active devices.
+    assert.equal(left.row.status, 'disabled', 'a signed-out install could still register');
     // A token that outlived its credential would keep ringing a handset that
     // can no longer answer. Checked for *this* install's token rather than for
     // an empty table: the tablet is signed in too, and it should be untouched.
     assert.equal(left.tokens, 0, 'the push token outlived the install');
+
+    // Whatever the app cached is now wrong. Without this, keeping the row
+    // would keep a working credential on a handset somebody has handed back.
+    const nowConfig = await api(`/mobile/config?install_id=iphone-1`, { token: body.token });
+    assert.equal(nowConfig.status, 401, 'the discarded session token still worked');
+    const after = await login({ install_id: 'iphone-1' });
+    assert.notEqual(after.body.config.sip.password, before, 'the SIP password was not rotated');
+  });
+
+  test('logging out and back in is the same install, not a second one', async () => {
+    // The bug this covers: sign-out used to delete the device row, so the next
+    // sign-in from the same handset found nothing to reuse and minted a new
+    // device -- new id, new credential, another row on the Devices page. Doing
+    // it a few times filled somebody's install list with ghosts of one phone,
+    // and no screen anywhere said which was the real one.
+    const first = await login({ install_id: 'iphone-cycle', label: "Dana's iPhone" });
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+
+    for (let i = 0; i < 3; i++) {
+      await api('/mobile/logout', {
+        method: 'POST',
+        token: (await login({ install_id: 'iphone-cycle' })).body.token,
+        body: { install_id: 'iphone-cycle' },
+      });
+    }
+    const back = await login({ install_id: 'iphone-cycle', label: "Dana's iPhone" });
+
+    assert.equal(back.body.config.install.device_id, first.body.config.install.device_id);
+    // The SIP username is globally unique and is what the switch knows this
+    // handset by, so a changed one is a new endpoint however the row is
+    // counted.
+    assert.equal(back.body.config.sip.username, first.body.config.sip.username);
+    assert.equal(back.body.config.sip.extension, first.body.config.sip.extension);
+
+    const rows = query(
+      `return db.prepare("SELECT status FROM devices WHERE install_id = 'iphone-cycle'").all();`,
+    );
+    assert.equal(rows.length, 1, 'logging out and back in left a duplicate install behind');
+    assert.equal(rows[0].status, 'active', 'signing back in did not bring the install back');
+  });
+
+  test('a signed-out install does not crowd out a live one', async () => {
+    // Keeping rows instead of deleting them means they now compete for the
+    // per-person cap. A handset somebody signed out of must be retired before
+    // one they are holding, or the cap would evict working phones in favour of
+    // put-down ones.
+    const kept = await login({ install_id: 'cap-live' });
+    const idle = await login({ install_id: 'cap-idle' });
+    await api('/mobile/logout', {
+      method: 'POST',
+      token: idle.body.token,
+      body: { install_id: 'cap-idle' },
+    });
+
+    // MOBILE_MAX_INSTALLS is 5, and 'cap-idle' was the most recently used of
+    // the lot -- by last-use alone it would be the last to go.
+    for (const id of ['cap-a', 'cap-b', 'cap-c', 'cap-d']) await login({ install_id: id });
+
+    const left = query(
+      `return db.prepare("SELECT install_id FROM devices WHERE kind='mobile'").all().map((r) => r.install_id);`,
+    );
+    assert.ok(!left.includes('cap-idle'), 'the signed-out install outlived a live one');
+    assert.ok(left.includes('cap-live'), 'a live install was retired while a signed-out one stayed');
   });
 
   test('a revoked install is told to enrol, not sent round a sign-in loop', async () => {
