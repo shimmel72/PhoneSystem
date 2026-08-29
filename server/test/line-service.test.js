@@ -59,6 +59,34 @@ describe('whether a line has service', () => {
     assert.equal(lineHasService({ status: 'active', user_id: 7 }), false);
   });
 
+  test('a line with nowhere to send the call is not in service', () => {
+    // 'unassigned' is not a shared line, however much the row looks like one:
+    // the dialplan generator renders Playback(ss-noservice) for it, so a
+    // caller hears an intercept recording. Listing it invites a dead call --
+    // the exact thing this function exists to prevent.
+    assert.equal(
+      lineHasService({ status: 'active', user_id: null, assigned_type: 'unassigned' }),
+      false,
+    );
+  });
+
+  test('a shared line that answers is still in service', () => {
+    // The contrast that keeps the rule above honest. Both rows have no
+    // holder; only one of them has nowhere to send the call.
+    assert.equal(lineHasService({ status: 'active', user_id: null, assigned_type: 'user' }), true);
+    // Absent is 'user' -- the column's own default, and what every row had
+    // before it existed.
+    assert.equal(lineHasService({ status: 'active', user_id: null }), true);
+  });
+
+  test('a ring group or menu is in service, holder or no holder', () => {
+    // Named after what answers it rather than after anybody, and it answers.
+    assert.equal(
+      lineHasService({ status: 'active', user_id: null, assigned_type: 'ring_group' }),
+      true,
+    );
+  });
+
   test('nothing at all is not in service', () => {
     assert.equal(lineHasService(null), false);
     assert.equal(lineHasService(undefined), false);

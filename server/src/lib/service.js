@@ -58,6 +58,22 @@ export function assertTenantServed(tenant, doing = 'assign anything to it') {
  */
 export function lineHasService(line) {
   if (!line || line.status !== 'active') return false;
+
+  // Nothing answers here, and the switch says so out loud: the dialplan
+  // generator renders Playback(ss-noservice) for this exact state. A number
+  // whose own dialplan intercepts the call is not a number to offer anybody.
+  // The schema is explicit that this is the different thing from a shared
+  // line -- "'user' with a NULL user_id is still a shared line... 'unassigned'
+  // is the different thing -- there is nowhere for the call to go at all."
+  if ((line.assigned_type ?? 'user') === 'unassigned') return false;
+
+  // A line nobody holds is deliberately in service: a lobby phone, a
+  // conference room, the desk between two hires. What it must not be is a
+  // line still wearing the name of somebody whose service was switched off --
+  // and that is prevented at the other end, by releaseLinesHeldBy taking the
+  // name off at the moment the holder goes, rather than by a rule here that
+  // could not tell the two apart.
   if (!line.user_id) return true;
+
   return line.user_status === 'active';
 }

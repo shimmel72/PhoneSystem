@@ -844,7 +844,26 @@ function migrateStaffOut() {
         u.created_at ?? new Date().toISOString(),
       );
 
-      // Anything they held on the phone system side. Released, not deleted.
+      /*
+       * Anything they held on the phone system side. Released, not deleted --
+       * and released of their *name* as well.
+       *
+       * Clearing user_id alone left the line advertising a person who no
+       * longer had a row anywhere, and this runs at upgrade time across every
+       * staff account that held a line: one migration could mint a whole
+       * directory of ghosts. Written out rather than calling
+       * releaseLinesHeldBy from lib/line-teardown.js, which imports `db` from
+       * this file -- a cycle this early in start-up is not worth the reuse.
+       */
+      released += db
+        .prepare(
+          `UPDATE extensions
+              SET user_id = NULL,
+                  display_name = 'Extension ' || number,
+                  email = ''
+            WHERE user_id = ? AND coalesce(assigned_type, 'user') = 'user'`,
+        )
+        .run(u.id).changes;
       released += db.prepare('UPDATE extensions SET user_id = NULL WHERE user_id = ?').run(u.id).changes;
       db.prepare('UPDATE devices SET user_id = NULL WHERE user_id = ?').run(u.id);
       db.prepare('DELETE FROM endpoint_users WHERE user_id = ?').run(u.id);

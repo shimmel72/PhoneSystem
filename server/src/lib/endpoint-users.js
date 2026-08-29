@@ -1,4 +1,5 @@
 import { db } from '../db/index.js';
+import { releaseLinesHeldBy } from './line-teardown.js';
 import { HttpError } from './http.js';
 import { impliedExtensionFor } from './device-lines.js';
 
@@ -139,10 +140,11 @@ export function linesHeld(userId, tenantId) {
 export function removeEndpointUser(userId, tenantId) {
   const released = linesHeld(userId, tenantId);
   const drop = db.transaction(() => {
-    db.prepare('UPDATE extensions SET user_id = NULL WHERE user_id = ? AND tenant_id = ?').run(
-      Number(userId),
-      Number(tenantId),
-    );
+    // Releases the line AND takes the person's name off it. Taking somebody
+    // off a company's phone system by this route left exactly the same
+    // orphan as switching their service off -- a line owned by nobody, still
+    // advertising them by name in every handset's Contacts.
+    releaseLinesHeldBy(userId, tenantId);
     db.prepare('UPDATE devices SET user_id = NULL WHERE user_id = ? AND tenant_id = ?').run(
       Number(userId),
       Number(tenantId),

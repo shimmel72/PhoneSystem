@@ -10,6 +10,7 @@ import { mailer } from '../services/mailer.js';
 import { assertTenantServed } from '../lib/service.js';
 import { assertPlanUsable } from '../lib/plans.js';
 import { releaseNumbers } from '../lib/numbering.js';
+import { releaseLinesHeldBy } from '../lib/line-teardown.js';
 import { ensureBoxForExtension } from '../services/voicemail.js';
 
 /**
@@ -466,10 +467,18 @@ router.delete(
      * what usually happens -- a desk outlives the person at it. Deleting it is
      * what happens when the *person* is deleted, which is a different act.
      */
-    const numbers = ext ? releaseNumbers('extension', ext.id) : 0;
-    const released = ext
-      ? db.prepare('UPDATE extensions SET user_id = NULL WHERE user_id = ?').run(user.id).changes
-      : 0;
+    // Every line they hold, not just the first. `line()` is LIMIT 1 while the
+    // release below lets go of all of them, so a second line used to be
+    // orphaned with its number still pointed at it -- unroutable, because the
+    // DID still claimed a destination, and still ringing a line nobody held.
+    const theirs = db
+      .prepare("SELECT id FROM extensions WHERE user_id = ? AND coalesce(assigned_type,'user') = 'user'")
+      .all(user.id);
+    const numbers = theirs.reduce((n, l) => n + releaseNumbers('extension', l.id), 0);
+    // Releases and strips the departed person's name off the line in one
+    // statement -- see releaseLinesHeldBy. Leaving the name on it is what put
+    // people with no service in the app's Contacts.
+    const released = releaseLinesHeldBy(user.id);
     // Back to the account's spare numbers, not to the reseller's stock: the
     // company keeps the number it has been publishing, it simply is not
     // pointed at anybody until somebody says so.
