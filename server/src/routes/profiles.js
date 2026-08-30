@@ -9,8 +9,7 @@ import { encrypt } from '../lib/secrets.js';
 import { mailer } from '../services/mailer.js';
 import { assertTenantServed } from '../lib/service.js';
 import { assertPlanUsable } from '../lib/plans.js';
-import { releaseNumbers } from '../lib/numbering.js';
-import { releaseLinesHeldBy } from '../lib/line-teardown.js';
+import { deleteLinesHeldBy } from '../lib/line-teardown.js';
 import { ensureBoxForExtension } from '../services/voicemail.js';
 
 /**
@@ -449,42 +448,48 @@ router.delete(
   wrap(async (req, res) => {
     const user = loadPerson(req);
     if (req.user.role === 'customer_user') throw new HttpError(403, 'Only an administrator can do this');
-    const ext = line(user.id);
 
     /**
-     * All three things service is, put back where they came from.
+     * Everything service was, taken away with it.
      *
-     * Switching service off used to release only the line, and the other two
-     * stayed where they were: the number went on pointing at that extension,
-     * so it could not be given to anybody else and still rang a line nobody
-     * held; and the subscription stayed on the login, so the account went on
-     * being invoiced a seat for somebody who had no phone. Neither showed
-     * anywhere -- the Users page said "no service" beside a person who was
-     * still costing money and still holding a number.
+     * ---------------------------------------------------------------------
+     * Why this deletes rather than releases
      *
-     * The line is released rather than deleted. Its voicemail and its devices
-     * survive as a shared line somebody can hand to the next person, which is
-     * what usually happens -- a desk outlives the person at it. Deleting it is
-     * what happens when the *person* is deleted, which is a different act.
+     * It used to release the line: user_id to NULL, and the row left behind
+     * as a shared line somebody could hand to the next person, on the
+     * reasoning that a desk outlives the person at it.
+     *
+     * That reasoning has been retired. Shared phones -- a lobby, a conference
+     * room, a warehouse handset -- are Resources now, created as such and
+     * owned by nobody from the start. A person's line is only ever a person's,
+     * so when they stop having service there is nothing left for it to be.
+     *
+     * Releasing also could not be made safe. The leftover row was
+     * indistinguishable from a deliberate shared line, so it kept its
+     * holder's name and turned up in every handset's Contacts under somebody
+     * who no longer had a phone; it kept their address on the mailbox, so
+     * their voicemail went on reaching them; and it held the number and the
+     * SIP credential, so neither could be reissued.
+     *
+     * So this is now the same act as deleting the person, minus the person:
+     * deleteLinesHeldBy takes the lines, their mailboxes, their handsets and
+     * their credentials, unroutes the numbers back to the account's spare
+     * pool, and leaves the login sitting under "Without service" until
+     * somebody deletes it or gives it service again -- which builds a new
+     * line, not the old one back.
+     *
+     * It destroys voicemail. That is the instruction and it is worth naming:
+     * the confirmation on the Users page says so before it is done.
+     * ---------------------------------------------------------------------
      */
-    // Every line they hold, not just the first. `line()` is LIMIT 1 while the
-    // release below lets go of all of them, so a second line used to be
-    // orphaned with its number still pointed at it -- unroutable, because the
-    // DID still claimed a destination, and still ringing a line nobody held.
-    const theirs = db
-      .prepare("SELECT id FROM extensions WHERE user_id = ? AND coalesce(assigned_type,'user') = 'user'")
-      .all(user.id);
-    const numbers = theirs.reduce((n, l) => n + releaseNumbers('extension', l.id), 0);
-    // Releases and strips the departed person's name off the line in one
-    // statement -- see releaseLinesHeldBy. Leaving the name on it is what put
-    // people with no service in the app's Contacts.
-    const released = releaseLinesHeldBy(user.id);
-    // Back to the account's spare numbers, not to the reseller's stock: the
-    // company keeps the number it has been publishing, it simply is not
-    // pointed at anybody until somebody says so.
+    const gone = deleteLinesHeldBy(user.id);
+
+    // The subscription stops being billed. Left on the login, an account went
+    // on paying a seat for somebody with no phone, and nothing said so.
     const plan = user.plan_id ?? null;
     if (plan) db.prepare('UPDATE users SET plan_id = NULL WHERE id = ?').run(user.id);
 
+    // No longer eligible to hold a line here. The login itself is untouched.
     db.prepare('DELETE FROM endpoint_users WHERE tenant_id = ? AND user_id = ?').run(
       user.tenant_id,
       user.id,
@@ -495,14 +500,21 @@ router.delete(
       entity: 'user',
       entityId: user.id,
       tenantId: user.tenant_id,
-      // Each named, because each is a thing somebody may be looking for
-      // later: a number that has gone quiet, or a seat that stopped billing.
-      detail: { lines_released: released, numbers_released: numbers, plan_released: plan },
+      // Named individually, because each is a thing somebody may come looking
+      // for later: a number that went quiet, a handset that stopped
+      // registering, a seat that stopped billing.
+      detail: {
+        lines_deleted: gone.lines,
+        devices_deleted: gone.devices,
+        plan_released: plan,
+      },
     });
     res.json({
       ok: true,
-      lines_released: released,
-      numbers_released: numbers,
+      // What actually went, so the screen can say it rather than claiming a
+      // tidy release that no longer happens.
+      lines_deleted: gone.lines,
+      devices_deleted: gone.devices,
       plan_released: plan,
     });
   }),

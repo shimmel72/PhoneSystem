@@ -163,15 +163,23 @@ export function Users() {
             onChange={(on) =>
               on
                 ? setGranting(u)
-                : // Names the three things that come back, because two of
-                  // them are worth money and one of them is a number
-                  // somebody may still be handing out.
+                : // Names what is destroyed as well as what comes back. This
+                  // used to promise a tidy release -- the line handed on to
+                  // the next person -- which is no longer what happens: the
+                  // line, its handsets and its voicemail go. Somebody
+                  // pressing this needs to know that before, not after.
                   confirm(
                     `Switch service off for ${u.name}?\n\n` +
-                      `Their extension${u.extensions.length ? ` (${u.extensions.map((e: any) => e.number).join(', ')})` : ''} ` +
-                      'and their direct number go back to this account’s spare pool, and ' +
-                      `their subscription${u.plan_name ? ` (${u.plan_name})` : ''} stops being billed. ` +
-                      'Their login is untouched.',
+                      `This deletes their extension${
+                        u.extensions.length
+                          ? ` (${u.extensions.map((e: any) => e.number).join(', ')})`
+                          : ''
+                      }, ` +
+                      'the handsets registered to it and any voicemail on it. ' +
+                      'Their direct number goes back to this account’s spare pool and ' +
+                      `their subscription${u.plan_name ? ` (${u.plan_name})` : ''} stops being billed.\n\n` +
+                      'Their login stays, under “Without service”. Giving them service again ' +
+                      'builds a new line rather than restoring this one.',
                   ) && dropService.mutate(u)
             }
           />

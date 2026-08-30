@@ -212,35 +212,37 @@ describe('a person and their service', () => {
     }
   });
 
-  test('taking service away puts all three back in the pool', async () => {
-    // Service is a line, a number and a plan, so switching it off returns all
-    // three. It used to return only the line: the number went on pointing at
-    // that extension, so it could not be given to anybody else and still rang
-    // a line nobody held, and the subscription stayed on the login, so the
-    // account was invoiced a seat for somebody with no phone. Neither showed
-    // anywhere -- the Users page said "no service" beside a person who was
-    // still costing money and still holding a number.
+  test('taking service away takes the line with it', async () => {
+    // Service is a line, a number and a plan. Switching it off deletes the
+    // line and returns the other two.
+    //
+    // The line used to survive as a shared one, on the reasoning that a desk
+    // outlives the person at it. That is retired: shared phones are Resources,
+    // owned by nobody from the start, so a line with a holder is only ever
+    // that person's. The leftover was also indistinguishable from a
+    // deliberate shared line, so it kept their name and turned up in every
+    // handset's Contacts, kept their address on the mailbox, and held the
+    // number and SIP credential so neither could be reissued.
     const res = await api(`/people/${dana}/service`, { method: 'DELETE' });
     assert.equal(res.status, 200, res.body.error);
-    assert.equal(res.body.lines_released, 1);
-    assert.equal(res.body.numbers_released, 1, 'the number was not released');
+    assert.equal(res.body.lines_deleted.length, 1);
+    assert.equal(res.body.lines_deleted[0].number, '1001');
     assert.equal(res.body.plan_released, 1, 'the subscription was not released');
 
     const profile = (await api(`/people/${dana}`)).body.data;
     assert.equal(profile.has_service, false);
 
-    // The line survives as a shared one -- a desk outlives the person at it,
-    // and the number is still the company's. Deleting it is what happens when
-    // the person is deleted, which is a different act.
+    // Gone, not orphaned. This is the assertion the app's Contacts depends
+    // on: there is no row left to list them by.
     const lines = await api('/extensions?tenantId=1');
-    const line = lines.body.data.find((e) => e.number === '1001');
-    assert.ok(line, 'the line was deleted rather than released');
-    assert.equal(line.user_id, null);
-    // But nothing is pointed at it any more.
-    assert.ok(!line.direct_numbers, `the number is still routed: ${line.direct_numbers}`);
+    assert.equal(
+      lines.body.data.find((e) => e.number === '1001'),
+      undefined,
+      'the line outlived the service',
+    );
 
-    // And it is back in the spare pool, ready to give to the next person --
-    // still the account's, not returned to the reseller's stock.
+    // The number is back in the spare pool, ready to give to the next person
+    // -- still the account's, not returned to the reseller's stock.
     const dids = (await api('/dids?tenantId=1')).body.data;
     const number = dids.find((d) => d.e164 === '+12125550100');
     assert.equal(number.destination_type, 'unrouted');
@@ -253,8 +255,9 @@ describe('a person and their service', () => {
     const spare = (await api('/dids?tenantId=1')).body.data.find(
       (d) => d.destination_type === 'unrouted',
     );
-    // A fresh number: 1001 survives as a shared line, so reusing it would be
-    // refused for that reason before the plan is ever looked at.
+    // 1001 is free again now that the line went with the service, so this
+    // could reuse it. A different number is used anyway, to keep the
+    // assertion about the plan rather than about numbering.
     const without = await api(`/people/${dana}/service`, {
       method: 'POST',
       body: { extension: '1002', did_id: spare.id },

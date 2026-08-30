@@ -95,21 +95,30 @@ export function deleteLine(ext) {
  * catches a shared phone sitting on a line that is about to go -- it is
  * stranded either way, and it holds that line's SIP credential.
  */
-export function heldBy(userId) {
+export function heldBy(userId, tenantId = null) {
   const id = Number(userId);
-  const lines = db
-    .prepare('SELECT * FROM extensions WHERE user_id = ? ORDER BY number')
-    .all(id);
+  // Optional, because the two callers ask different questions. Deleting a
+  // person takes everything they hold anywhere; taking them off one company's
+  // phone system must leave their lines at the others alone -- a reseller's
+  // administrator holds lines in several.
+  const scope = tenantId == null ? null : Number(tenantId);
+  const lines = scope == null
+    ? db.prepare('SELECT * FROM extensions WHERE user_id = ? ORDER BY number').all(id)
+    : db
+        .prepare('SELECT * FROM extensions WHERE user_id = ? AND tenant_id = ? ORDER BY number')
+        .all(id, scope);
 
   const ids = lines.map((l) => l.id);
   const devices = db
     .prepare(
       `SELECT DISTINCT id, label, sip_username, extension_id, user_id
          FROM devices
-        WHERE user_id = ?${ids.length ? ` OR extension_id IN (${ids.map(() => '?').join(',')})` : ''}
+        WHERE (user_id = ?${scope == null ? '' : ' AND tenant_id = ?'})${
+          ids.length ? ` OR extension_id IN (${ids.map(() => '?').join(',')})` : ''
+        }
         ORDER BY label`,
     )
-    .all(id, ...ids);
+    .all(...(scope == null ? [id] : [id, scope]), ...ids);
 
   return { lines, devices };
 }
@@ -149,11 +158,13 @@ export function heldBy(userId) {
  * Returns what went, so the caller can say it out loud rather than leaving an
  * administrator to discover that deleting a person deleted a phone line.
  */
-export function deleteLinesHeldBy(userId) {
+export function deleteLinesHeldBy(userId, tenantId = null) {
   const id = Number(userId);
-  const { lines, devices: phones } = heldBy(id);
+  const scope = tenantId == null ? null : Number(tenantId);
+  const { lines, devices: phones } = heldBy(id, scope);
   if (phones.length) {
-    db.prepare(`DELETE FROM devices WHERE user_id = ?`).run(id);
+    if (scope == null) db.prepare(`DELETE FROM devices WHERE user_id = ?`).run(id);
+    else db.prepare(`DELETE FROM devices WHERE user_id = ? AND tenant_id = ?`).run(id, scope);
   }
 
   for (const ext of lines) deleteLine(ext);
@@ -162,69 +173,4 @@ export function deleteLinesHeldBy(userId) {
     lines: lines.map((e) => ({ id: e.id, number: e.number, display_name: e.display_name })),
     devices: phones.map((d) => ({ id: d.id, label: d.label })),
   };
-}
-
-/**
- * Taking a line off the person who held it, without taking it out of service.
- *
- * ---------------------------------------------------------------------------
- * Why releasing is not the same as emptying
- *
- * Switching somebody's service off releases their line rather than deleting
- * it, and that is deliberate: the mailbox and the handsets survive as a shared
- * line somebody can hand to the next person, because a desk outlives the
- * person at it.
- *
- * What was missing is that releasing only cleared `user_id`. The line kept the
- * departed person's *name* in display_name and their address in email -- so a
- * row that no longer belonged to anybody went on advertising them. The portal
- * filed them under "Without service" on its Users page while the phone in
- * everybody's pocket still listed them by name in Contacts, because the
- * directory is built from extensions and the extension still said "Talia
- * Moreau".
- *
- * Which is the whole reported bug, and it could not be filtered downstream: a
- * released line and a lobby phone are the same row shape, and a client rule
- * that hid one would hide the other.
- *
- * So the identity goes when the holder goes, in the same statement. What is
- * left is a genuine shared line named after its number -- which is what it now
- * is.
- *
- * Only person-lines are touched. A line pointed at a ring group, a queue or a
- * menu names the thing that answers it, not whoever happened to hold the row,
- * so its name is not the holder's to take away.
- *
- * @param userId    the person losing the lines
- * @param tenantId  optional; when given, scopes the release to that company
- * @returns how many rows were released
- */
-export function releaseLinesHeldBy(userId, tenantId = null) {
-  const held = Number(userId);
-  const scope = tenantId == null ? null : Number(tenantId);
-
-  const strip = scope == null
-    ? db.prepare(
-        `UPDATE extensions
-            SET user_id = NULL,
-                display_name = 'Extension ' || number,
-                email = ''
-          WHERE user_id = ? AND coalesce(assigned_type, 'user') = 'user'`,
-      )
-    : db.prepare(
-        `UPDATE extensions
-            SET user_id = NULL,
-                display_name = 'Extension ' || number,
-                email = ''
-          WHERE user_id = ? AND tenant_id = ? AND coalesce(assigned_type, 'user') = 'user'`,
-      );
-
-  // Anything else the same person happened to hold keeps its name -- it is
-  // named after what answers it -- and is still let go.
-  const rest = scope == null
-    ? db.prepare(`UPDATE extensions SET user_id = NULL WHERE user_id = ?`)
-    : db.prepare(`UPDATE extensions SET user_id = NULL WHERE user_id = ? AND tenant_id = ?`);
-
-  const args = scope == null ? [held] : [held, scope];
-  return strip.run(...args).changes + rest.run(...args).changes;
 }

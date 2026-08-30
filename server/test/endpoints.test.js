@@ -307,7 +307,17 @@ describe('what an extension lands on, and who may hold one', () => {
     assert.equal(forced.status, 404);
   });
 
-  test('removing somebody releases their lines rather than deleting them', async () => {
+  test('removing somebody takes their lines with them', async () => {
+    // Their lines used to be released instead -- user_id to NULL, the row left
+    // standing because the handset on the desk still exists and the number is
+    // still the company's. Both true, and the leftover was still wrong: it was
+    // indistinguishable from a deliberately shared line, so it kept their name
+    // and turned up in every handset's Contacts under a line they no longer
+    // held, kept their address on the mailbox, and held the number and SIP
+    // credential so neither could be reissued.
+    //
+    // Shared phones are Resources now, owned by nobody from the start, so a
+    // line with a holder is only ever that person's.
     const removed = await api('/endpoint-users/3?tenantId=1', {
       method: 'DELETE',
       token: tokens.admin,
@@ -316,19 +326,31 @@ describe('what an extension lands on, and who may hold one', () => {
     assert.equal(removed.body.extensions_released, 1);
 
     const lines = await api('/extensions?tenantId=1', { token: tokens.admin });
-    const line = lines.body.data.find((e) => e.number === '1001');
-    assert.ok(line, 'the extension was deleted along with the person');
-    assert.equal(line.user_id, null, 'the line should be released, not held by a stranger');
+    assert.equal(
+      lines.body.data.find((e) => e.number === '1001'),
+      undefined,
+      'the line outlived its holder',
+    );
 
     // And the login is untouched.
     const users = await api('/users?tenantId=1', { token: tokens.admin });
     assert.ok(users.body.data.some((u) => u.email === 'admin@acme.com'));
-    // Put them back for the tests that follow.
+
+    // Put both back for the tests that follow: the membership, and the line
+    // that now goes with it. Recreating the line is the point of the change --
+    // the number is free again, which it would not have been when the row was
+    // merely released.
     await api('/endpoint-users?tenantId=1', {
       method: 'POST',
       token: tokens.admin,
       body: { user_id: 3 },
     });
+    const rebuilt = await api('/extensions?tenantId=1', {
+      method: 'POST',
+      token: tokens.admin,
+      body: { number: '1001', display_name: 'Talia', user_id: 3 },
+    });
+    assert.equal(rebuilt.status, 201, rebuilt.body.error);
   });
 
   test('a phone account cannot be taken off its own company', async () => {

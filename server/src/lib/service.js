@@ -67,12 +67,16 @@ export function lineHasService(line) {
   // is the different thing -- there is nowhere for the call to go at all."
   if ((line.assigned_type ?? 'user') === 'unassigned') return false;
 
-  // A line nobody holds is deliberately in service: a lobby phone, a
-  // conference room, the desk between two hires. What it must not be is a
-  // line still wearing the name of somebody whose service was switched off --
-  // and that is prevented at the other end, by releaseLinesHeldBy taking the
-  // name off at the moment the holder goes, rather than by a rule here that
-  // could not tell the two apart.
+  // A line nobody holds is a Resource -- a lobby phone, a conference room, a
+  // warehouse handset -- created as such and owned by nobody from the start.
+  // It answers, so it is in service.
+  //
+  // It used to be possible for this branch to catch something else: a line
+  // left behind when somebody's service was switched off, still wearing their
+  // name. No rule here could tell those apart, because the rows were
+  // identical. That is fixed at the other end instead -- a person's line is
+  // deleted with their service now, so a holderless line is only ever the
+  // deliberate kind. See deleteLinesHeldBy.
   if (!line.user_id) return true;
 
   return line.user_status === 'active';

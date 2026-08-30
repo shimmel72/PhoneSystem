@@ -851,9 +851,16 @@ function migrateStaffOut() {
        * Clearing user_id alone left the line advertising a person who no
        * longer had a row anywhere, and this runs at upgrade time across every
        * staff account that held a line: one migration could mint a whole
-       * directory of ghosts. Written out rather than calling
-       * releaseLinesHeldBy from lib/line-teardown.js, which imports `db` from
-       * this file -- a cycle this early in start-up is not worth the reuse.
+       * directory of ghosts.
+       *
+       * Released and renamed rather than deleted, which is the one place that
+       * still differs from switching service off. An unnamed holderless line
+       * is a Resource, and leaving one behind costs a company a number it
+       * still owns; deleting mailboxes, handsets and voicemail during an
+       * automatic upgrade, with nobody asked and nothing confirmed, costs
+       * rather more. Written out rather than calling into lib/line-teardown.js,
+       * which imports `db` from this file -- a cycle this early in start-up is
+       * not worth the reuse.
        */
       released += db
         .prepare(

@@ -1,5 +1,5 @@
 import { db } from '../db/index.js';
-import { releaseLinesHeldBy } from './line-teardown.js';
+import { deleteLinesHeldBy } from './line-teardown.js';
 import { HttpError } from './http.js';
 import { impliedExtensionFor } from './device-lines.js';
 
@@ -132,30 +132,42 @@ export function linesHeld(userId, tenantId) {
 /**
  * Takes an account off a company's phone system.
  *
- * Their lines are released rather than deleted -- the handset on the desk
- * still exists, and the number is still the company's. The count comes back
- * so the response can say what happened instead of reporting a bare success
- * after quietly unassigning four phones.
+ * ---------------------------------------------------------------------------
+ * Why their lines go with them
+ *
+ * This used to release the lines instead: user_id to NULL, the row left
+ * standing on the reasoning that the handset on the desk still exists and the
+ * number is still the company's.
+ *
+ * Both halves were true and neither made the leftover safe. The row kept the
+ * person's name, so it went on listing them in every handset's Contacts under
+ * a line they no longer held; it kept their address on the mailbox, so their
+ * voicemail still reached them; and it held the number and the SIP credential,
+ * so neither could be reissued to whoever replaced them. A line owned by
+ * nobody was also indistinguishable from a deliberately shared one, so nothing
+ * downstream could tell the difference.
+ *
+ * Shared phones are Resources now -- created as such, owned by nobody from the
+ * start -- so a line with a holder is only ever that person's, and there is
+ * nothing for it to become when they stop being here.
+ *
+ * Scoped to this company. A reseller's administrator holds lines at several,
+ * and being taken off one must not touch the others.
+ *
+ * What went comes back, so the response can say it rather than reporting a
+ * bare success after quietly deleting four phone lines.
  */
 export function removeEndpointUser(userId, tenantId) {
-  const released = linesHeld(userId, tenantId);
+  let gone = { lines: [], devices: [] };
   const drop = db.transaction(() => {
-    // Releases the line AND takes the person's name off it. Taking somebody
-    // off a company's phone system by this route left exactly the same
-    // orphan as switching their service off -- a line owned by nobody, still
-    // advertising them by name in every handset's Contacts.
-    releaseLinesHeldBy(userId, tenantId);
-    db.prepare('UPDATE devices SET user_id = NULL WHERE user_id = ? AND tenant_id = ?').run(
-      Number(userId),
-      Number(tenantId),
-    );
+    gone = deleteLinesHeldBy(userId, tenantId);
     db.prepare('DELETE FROM endpoint_users WHERE user_id = ? AND tenant_id = ?').run(
       Number(userId),
       Number(tenantId),
     );
   });
   drop();
-  return released;
+  return gone.lines;
 }
 
 /**
