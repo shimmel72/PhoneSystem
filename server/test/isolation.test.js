@@ -4431,59 +4431,161 @@ describe('call queues', () => {
 });
 
 describe('what a reseller pays the platform', () => {
-  // The platform sets wholesale, the reseller sets retail, and the reseller
-  // keeps the difference. That only holds if a reseller's own plan carries a
-  // real cost -- before it did, a plan created through the API had a
-  // wholesale of zero, so on a markup agreement the reseller kept the entire
-  // price and the platform earned nothing on it.
+  // The platform publishes the shelf and sets wholesale; the reseller sets
+  // what they charge and keeps the difference. Two decisions, two people, and
+  // every way of blurring them ends the same way -- with a reseller naming
+  // their own cost, which they would name as zero, and on a markup agreement
+  // that is the whole price kept and nothing owed.
+  //
+  // These used to be written against a reseller *creating* a plan, which is no
+  // longer how any of it works: plans are the platform's, and a reseller
+  // prices one. The concerns are unchanged, so they are asserted against the
+  // route that replaced it.
 
   const platformPlan = async () => {
     const plans = (await api('/billing/plans', { token: tokens.super })).body.data;
     return plans.find((p) => p.reseller_id === null && p.wholesale_price_cents > 0);
   };
 
-  test('a reseller cannot create a plan that costs them nothing', async () => {
+  test('a reseller cannot publish a plan of their own', async () => {
+    // A plan a reseller invented has nothing behind it -- no platform plan, so
+    // no wholesale, so nothing owed on it and the entire price shown as
+    // margin. That is the hole; the door is closed rather than the hole
+    // patched.
     const res = await api('/billing/plans', {
       method: 'POST',
       token: tokens.northwind,
       body: { name: 'Free Money', monthly_price_cents: 3995, max_extensions: 3 },
     });
-    assert.equal(res.status, 422);
-    assert.ok(res.body.details?.source_plan_id, 'the refusal should name the field');
+    assert.equal(res.status, 403);
+    // The refusal has to name the thing they can do instead, or it reads as
+    // "you cannot sell plans".
+    assert.match(res.body.error, /own price/i);
   });
 
-  test('a reseller plan takes its cost from the platform plan it is built on', async () => {
+  test('a reseller pricing a plan takes its cost from the platform plan', async () => {
     const base = await platformPlan();
-    const res = await api('/billing/plans', {
+    const res = await api(`/billing/plans/${base.id}/resell`, {
       method: 'POST',
       token: tokens.northwind,
       body: {
-        name: 'Built On Something',
         monthly_price_cents: 3995,
-        max_extensions: 3,
-        source_plan_id: base.id,
-        // Offered and ignored: a reseller naming their own cost could name
-        // zero, which is the bug this replaced.
+        // Offered and ignored -- the route takes a price and nothing else.
         wholesale_price_cents: 0,
       },
     });
-    assert.equal(res.status, 201);
+    assert.equal(res.status, 201, JSON.stringify(res.body));
     assert.equal(res.body.data.wholesale_price_cents, base.wholesale_price_cents);
     assert.equal(res.body.data.source_plan_id, base.id);
     // What they keep is the markup, not the price.
-    assert.equal(res.body.data.monthly_price_cents - res.body.data.wholesale_price_cents, 3995 - base.wholesale_price_cents);
+    assert.equal(
+      res.body.data.monthly_price_cents - res.body.data.wholesale_price_cents,
+      3995 - base.wholesale_price_cents,
+    );
   });
 
-  test('a reseller cannot build on another reseller\'s plan', async () => {
-    const theirs = (await api('/billing/plans', { token: tokens.northwind })).body.data.find(
-      (p) => p.reseller_id !== null,
-    );
-    const res = await api('/billing/plans', {
+  test('pricing a plan twice moves the price, it does not make a second plan', async () => {
+    // The reseller's priced version is their copy of one platform plan. A
+    // second one would put the same plan on the list twice at two prices, and
+    // the picker on the Service dialog would offer a choice that means nothing
+    // with the money quietly different depending on which was clicked.
+    const base = await platformPlan();
+    const first = await api(`/billing/plans/${base.id}/resell`, {
+      method: 'POST', token: tokens.northwind, body: { monthly_price_cents: 4100 },
+    });
+    const second = await api(`/billing/plans/${base.id}/resell`, {
+      method: 'POST', token: tokens.northwind, body: { monthly_price_cents: 4250 },
+    });
+    assert.equal(second.body.data.id, first.body.data.id, 'repricing made a second plan');
+    assert.equal(second.body.data.monthly_price_cents, 4250);
+
+    const mine = (await api('/billing/plans', { token: tokens.northwind })).body.data
+      .filter((p) => p.source_plan_id === base.id);
+    assert.equal(mine.length, 1, 'the same plan is on the list twice');
+    // And the platform's own row is not beside it, or it would be the same
+    // plan listed twice by another route.
+    const listed = (await api('/billing/plans', { token: tokens.northwind })).body.data;
+    assert.ok(!listed.some((p) => p.id === base.id), 'the platform row was listed alongside theirs');
+  });
+
+  test('a reseller cannot price another reseller\'s plan', async () => {
+    const base = await platformPlan();
+    // Beacon prices it for themselves, so there is a row belonging to another
+    // reseller to aim at. Built here rather than assumed of the fixture: a
+    // test that silently found nothing to try would pass having tried nothing.
+    const theirs = (
+      await api(`/billing/plans/${base.id}/resell`, {
+        method: 'POST', token: tokens.beacon, body: { monthly_price_cents: 5555 },
+      })
+    ).body.data;
+    assert.ok(theirs?.id, 'the other reseller could not price a plan');
+
+    const res = await api(`/billing/plans/${theirs.id}/resell`, {
       method: 'POST',
       token: tokens.northwind,
-      body: { name: 'Stacked', monthly_price_cents: 4995, max_extensions: 3, source_plan_id: theirs.id },
+      body: { monthly_price_cents: 4995 },
     });
+    // sourcePlanFor only ever finds a platform plan, so another reseller's row
+    // is simply not there -- which is the right answer and not a 403, since
+    // naming it should teach nothing about whether it exists.
     assert.equal(res.status, 404);
+  });
+
+  test('a reseller cannot change what a plan includes, only what it costs', async () => {
+    const base = await platformPlan();
+    const mine = (
+      await api(`/billing/plans/${base.id}/resell`, {
+        method: 'POST', token: tokens.northwind, body: { monthly_price_cents: 3995 },
+      })
+    ).body.data;
+
+    // Raising the line count would sell more than they bought, while the plan
+    // it is built on goes on charging them for the smaller one.
+    const lines = await api(`/billing/plans/${mine.id}`, {
+      method: 'PATCH', token: tokens.northwind, body: { max_extensions: base.max_extensions + 5 },
+    });
+    assert.equal(lines.status, 422);
+
+    // And the cost is the platform's answer. Refused rather than dropped in
+    // silence: a request that reported success and changed nothing would read
+    // as a saved setting.
+    const cost = await api(`/billing/plans/${mine.id}`, {
+      method: 'PATCH', token: tokens.northwind, body: { wholesale_price_cents: 0 },
+    });
+    assert.equal(cost.status, 403);
+    const after = (await api('/billing/plans', { token: tokens.northwind })).body.data
+      .find((p) => p.id === mine.id);
+    assert.equal(after.wholesale_price_cents, base.wholesale_price_cents, 'a reseller zeroed their own cost');
+
+    // The price itself still moves -- this is the one thing they may do, and a
+    // test that only checked the refusals could pass with the feature broken.
+    const priced = await api(`/billing/plans/${mine.id}`, {
+      method: 'PATCH', token: tokens.northwind, body: { monthly_price_cents: 4444 },
+    });
+    assert.equal(priced.status, 200, JSON.stringify(priced.body));
+    assert.equal(priced.body.data.monthly_price_cents, 4444);
+  });
+
+  test('a platform plan nobody has priced is still sellable', async () => {
+    // Otherwise publishing a plan makes it invisible until every reseller has
+    // been round to price it, and the ones who have not simply have no plan --
+    // which on the Service dialog is service that cannot be switched on.
+    // A plan published now, which nobody has had the chance to price.
+    const fresh = (
+      await api('/billing/plans', {
+        method: 'POST',
+        token: tokens.super,
+        body: {
+          name: 'Just Published', monthly_price_cents: 1995,
+          wholesale_price_cents: 1200, max_extensions: 2,
+        },
+      })
+    ).body.data;
+    const listed = (await api('/billing/plans', { token: tokens.northwind })).body.data;
+    const row = listed.find((p) => p.id === fresh.id);
+    assert.ok(row, 'a platform plan nobody has priced is invisible to a reseller');
+    assert.equal(row.reseller_id, null);
+    assert.equal(row.monthly_price_cents, fresh.monthly_price_cents);
   });
 
   test('raising the wholesale price carries through to the plans built on it', async () => {
@@ -4491,10 +4593,10 @@ describe('what a reseller pays the platform', () => {
     // every margin figure derived from them is overstated by the difference.
     const base = await platformPlan();
     const made = (
-      await api('/billing/plans', {
+      await api(`/billing/plans/${base.id}/resell`, {
         method: 'POST',
         token: tokens.northwind,
-        body: { name: 'Follows Cost', monthly_price_cents: 5995, max_extensions: 3, source_plan_id: base.id },
+        body: { monthly_price_cents: 5995 },
       })
     ).body.data;
 

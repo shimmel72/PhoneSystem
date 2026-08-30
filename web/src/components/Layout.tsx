@@ -36,6 +36,15 @@ const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // rate deck is that per destination.
       { to: '/trunks', label: 'SIP trunks', icon: 'link', roles: ['super_admin'] },
       { to: '/rates', label: 'Wholesale rates', icon: 'tag', roles: ['super_admin'] },
+      // The platform's own shelf: the plans every reseller sells, and what a
+      // seat on each costs them. Here rather than under Customers, where the
+      // reseller's copy of this link lives, because "whose plans?" -- the
+      // question that moved Accounts and pricing under a reseller -- has an
+      // answer for these and it is the operator's. Routing them through a
+      // reseller instead left the operator with no door to their own shelf:
+      // the only way in was a reseller's pricing page, which is scoped and
+      // titled as that reseller's and is the wrong place to publish from.
+      { to: '/plans', label: 'Subscription plans', icon: 'layers', roles: ['super_admin'] },
       { to: '/tax', label: 'Tax rates', icon: 'percent', roles: ['super_admin', 'reseller_admin'] },
       // One jail protects the whole switch, and the banned list is a running
       // account of who is attacking the platform. Neither is a reseller's.

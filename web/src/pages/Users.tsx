@@ -595,7 +595,11 @@ function GrantService({
         </Field>
         {!plans.length && (
           <p className="rounded-lg bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
-            Service needs a plan, and there are none to choose. Add one under Billing, then come back.
+            {/* Named the wrong screen: plans are published under Plans, and
+                Billing is where invoices are. Somebody sent to a page that
+                cannot do the thing concludes the thing cannot be done. */}
+            Service needs a plan, and there are none to choose. Your provider publishes them under
+            Plans — until one exists, service cannot be switched on for anybody.
           </p>
         )}
       </div>

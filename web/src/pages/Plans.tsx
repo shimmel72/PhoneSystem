@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
@@ -19,11 +19,26 @@ type Plan = {
   wholesale_price_cents?: number;
   source_plan_id?: number | null;
   source_plan_name?: string | null;
+  // What the platform lists this at, on a reseller's priced version of it.
+  platform_price_cents?: number | null;
   max_extensions: number;
   user_count: number;
   status: string;
 };
 
+/**
+ * Subscription plans, from whichever end you sell them.
+ *
+ * The platform publishes the shelf: what a plan is called, how many lines it
+ * carries, and what a seat on it costs a reseller. A reseller sets what they
+ * charge for it and keeps the difference. Those are the only two decisions,
+ * they belong to two different people, and this page is both of their views of
+ * the same list -- which is why it is one page and not two.
+ *
+ * So a reseller has no "New plan" button and no fields but the price. Not to
+ * keep the page tidy: wholesale is what they owe the platform, and an edit box
+ * around it is an edit box around their own bill.
+ */
 export function Plans() {
   const { isSuper, user } = useAuth();
   const [editing, setEditing] = useState<Plan | null>(null);
@@ -50,18 +65,33 @@ export function Plans() {
       ? plans
       : plans.filter((p) => p.reseller_id === resellerFilter || p.reseller_id === null);
 
-  // A reseller can edit their own plans but only resell the platform's.
-  const canEdit = (p: Plan) => isSuper || p.reseller_id === user?.reseller_id;
+  // The platform edits its own shelf; a reseller edits nothing but the price,
+  // which is a different modal reached by the same button. What neither may
+  // touch is somebody else's row.
+  const canEdit = (p: Plan) => (isSuper ? p.reseller_id === null : p.reseller_id === user?.reseller_id);
+  // Pricing a platform plan for the first time. Not an edit of it -- it makes
+  // the reseller their own priced version -- but it is the same act from the
+  // reseller's side, so it is the same button.
+  const canPrice = (p: Plan) => !isSuper && p.reseller_id === null;
 
   return (
     <>
       <PageHeader
         title="Subscription plans"
-        subtitle="One plan per person, per month — every line they hold and unlimited calling included"
+        subtitle={
+          isSuper
+            ? 'What your resellers sell, and what a seat on each costs them'
+            : 'One plan per person, per month — every line they hold and unlimited calling included'
+        }
         actions={
-          <Button variant="primary" onClick={() => setCreating(true)}>
-            New plan
-          </Button>
+          // Plans are published by the platform. A reseller inventing one
+          // would be inventing something with no wholesale behind it: nothing
+          // it cost, nothing owed on it, and the whole price shown as margin.
+          isSuper ? (
+            <Button variant="primary" onClick={() => setCreating(true)}>
+              New plan
+            </Button>
+          ) : null
         }
       />
 
@@ -90,7 +120,15 @@ export function Plans() {
                   ['Lines per user', number(p.max_extensions)],
                   ...(p.wholesale_price_cents === undefined
                     ? []
-                    : [['You pay', `${money(p.wholesale_price_cents)}/user`] as [string, string]]),
+                    : [[isSuper ? 'Resellers pay' : 'You pay', `${money(p.wholesale_price_cents)}/user`] as [string, string]]),
+                  // What the platform lists it at, on a plan a reseller has
+                  // repriced. Shown only where it differs: identical numbers
+                  // on two rows read as a mistake rather than as agreement.
+                  ...(!isSuper &&
+                  p.platform_price_cents != null &&
+                  p.platform_price_cents !== p.monthly_price_cents
+                    ? [['Platform lists at', `${money(p.platform_price_cents)}/user`] as [string, string]]
+                    : []),
                   ['Users subscribed', number(p.user_count)],
                 ].map(([k, v]) => (
                   <div key={k} className="flex justify-between gap-2">
@@ -100,11 +138,11 @@ export function Plans() {
                 ))}
               </dl>
 
-              <div className="mt-4 flex gap-2 pt-1">
-                {canEdit(p) ? (
+              <div className="mt-4 flex items-center gap-2 pt-1">
+                {canEdit(p) && (
                   <>
                     <Button size="sm" onClick={() => setEditing(p)}>
-                      Edit
+                      {isSuper ? 'Edit' : 'Change your price'}
                     </Button>
                     <Button
                       size="sm"
@@ -114,8 +152,25 @@ export function Plans() {
                       Delete
                     </Button>
                   </>
-                ) : (
-                  <p className="text-xs text-slate-400 dark:text-neutral-500">Platform plan — resell as-is</p>
+                )}
+                {canPrice(p) && (
+                  <>
+                    <Button size="sm" onClick={() => setEditing(p)}>
+                      Set your price
+                    </Button>
+                    {/* Said rather than left to be inferred from a blank. A
+                        plan nobody has priced still sells -- at the
+                        platform's own price -- so the reseller is already
+                        earning nothing on it and has no way to notice. */}
+                    <span className="text-xs text-slate-400 dark:text-neutral-500">
+                      selling at the platform price
+                    </span>
+                  </>
+                )}
+                {!canEdit(p) && !canPrice(p) && (
+                  <p className="text-xs text-slate-400 dark:text-neutral-500">
+                    {isSuper ? `${p.reseller_name ?? 'A reseller'}’s price` : 'Not yours to change'}
+                  </p>
                 )}
               </div>
             </Card>
@@ -123,7 +178,10 @@ export function Plans() {
         </div>
       )}
 
-      {(creating || editing) && (
+      {/* Two different acts behind one button. The platform is editing the
+          plan; a reseller is only ever setting their own price on it. */}
+      {editing && !isSuper && <PriceModal plan={editing} onClose={() => setEditing(null)} />}
+      {(creating || (editing && isSuper)) && (
         <PlanModal
           plan={editing}
           onClose={() => {
@@ -136,40 +194,124 @@ export function Plans() {
   );
 }
 
+/**
+ * A reseller setting what they charge for one of the platform's plans.
+ *
+ * One field, because there is one decision. Everything else on the card is the
+ * platform's answer and is shown read-only beside it -- not to explain the
+ * absence of an edit box, but because a price is decided against a cost and
+ * putting them on separate screens is how somebody prices below it.
+ *
+ * Works the same whether or not they have priced this plan before: the route
+ * is keyed on the platform plan, so it creates their version or moves the
+ * price on the one they have.
+ */
+function PriceModal({ plan, onClose }: { plan: Plan; onClose: () => void }) {
+  // A plan the reseller has already priced carries its source; one they have
+  // not is the platform plan itself.
+  const sourceId = plan.source_plan_id ?? plan.id;
+  const [cents, setCents] = useState<number>(plan.monthly_price_cents);
+  const cost = plan.wholesale_price_cents ?? 0;
+  const margin = cents - cost;
+
+  const save = useAction({
+    request: () => post(`/billing/plans/${sourceId}/resell`, { monthly_price_cents: cents }),
+    invalidate: [['plans']],
+    success: 'Your price is set',
+    onDone: onClose,
+  });
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Your price for ${plan.name}`}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate({})}>
+            {save.isPending ? 'Saving...' : 'Save price'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={save.error} />
+        <dl className="space-y-1.5 rounded-lg bg-slate-50 px-3 py-2.5 text-sm dark:bg-neutral-900">
+          {[
+            ['Plan', plan.name],
+            ['Lines per user', number(plan.max_extensions)],
+            ['Costs you', `${money(cost)}/user/mo`],
+          ].map(([k, v]) => (
+            <div key={k} className="flex justify-between gap-2">
+              <dt className="text-slate-500 dark:text-neutral-400">{k}</dt>
+              <dd className="tnum text-slate-700 dark:text-neutral-300">{v}</dd>
+            </div>
+          ))}
+        </dl>
+        <p className="text-xs text-slate-500 dark:text-neutral-400">
+          Set by the platform. Your price is yours — you keep the difference.
+        </p>
+
+        <Field label="Your price per user ($/month)">
+          <Input
+            type="number"
+            step="0.01"
+            autoFocus
+            value={((cents ?? 0) / 100).toFixed(2)}
+            onChange={(e) => setCents(Math.round(Number(e.target.value) * 100))}
+          />
+        </Field>
+
+        <div
+          className={cx(
+            'rounded-lg border px-3 py-2.5 text-sm',
+            margin < 0
+              ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300'
+              : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400',
+          )}
+        >
+          <span className="tnum">{money(cents ?? 0)}</span> your price −{' '}
+          <span className="tnum">{money(cost)}</span> cost ={' '}
+          <strong className="tnum">{money(margin)}</strong> per user, per month
+          {margin < 0 && ' — you would be selling below cost'}
+        </div>
+
+        {/* Repricing the shelf is not the moment to change what somebody is
+            already being charged, and a page that quietly did would be a page
+            that reprices live subscriptions by accident. */}
+        {plan.user_count > 0 && (
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            {number(plan.user_count)} {plan.user_count === 1 ? 'person stays' : 'people stay'} on
+            what they were sold. This sets the price for new subscriptions.
+          </p>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * Publishing or changing one of the platform's own plans.
+ *
+ * The operator's modal only. A reseller's half of this is PriceModal, which is
+ * one field -- so what was a form with two shapes and a branch on every field
+ * is now two forms that each say one thing.
+ */
 function PlanModal({ plan, onClose }: { plan: Plan | null; onClose: () => void }) {
-  const { isSuper } = useAuth();
   const [form, setForm] = useState<any>(
     plan ?? {
       name: '',
       description: '',
       monthly_price_cents: 2995,
       wholesale_price_cents: 1800,
-      source_plan_id: '',
       max_extensions: 3,
       status: 'active',
     },
   );
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
 
-  // The platform's shelf, which is what a reseller builds on and pays for.
-  const { data: allPlans = [] } = useQuery({
-    queryKey: ['plans'],
-    queryFn: () => api<Plan[]>('/billing/plans'),
-    enabled: !isSuper,
-  });
-  const platformPlans = allPlans.filter((p) => p.reseller_id === null && p.status === 'active');
-  const base = platformPlans.find((p) => p.id === Number(form.source_plan_id));
-
-  // Default to the first one rather than leaving it blank: a reseller plan has
-  // to be built on something, and an empty select is only an invitation to
-  // submit it empty.
-  useEffect(() => {
-    if (!isSuper && !form.source_plan_id && platformPlans.length) {
-      set({ source_plan_id: platformPlans[0].id });
-    }
-  }, [platformPlans.length, isSuper, form.source_plan_id]);
-
-  const cost = isSuper ? (form.wholesale_price_cents ?? 0) : (base?.wholesale_price_cents ?? 0);
+  const cost = form.wholesale_price_cents ?? 0;
   const markup = (form.monthly_price_cents ?? 0) - cost;
 
   const save = useAction({
@@ -213,27 +355,9 @@ function PlanModal({ plan, onClose }: { plan: Plan | null; onClose: () => void }
           <Field label="Price per user ($/month)">
             <Input type="number" step="0.01" value={dollars(form.monthly_price_cents)} onChange={setDollars('monthly_price_cents')} />
           </Field>
-          {isSuper ? (
-            <Field label="Wholesale per user ($/month)" hint="What a reseller pays the platform for one seat">
-              <Input type="number" step="0.01" value={dollars(form.wholesale_price_cents)} onChange={setDollars('wholesale_price_cents')} />
-            </Field>
-          ) : (
-            <Field
-              label="Built on"
-              hint="The platform plan you are reselling. It sets what this costs you."
-            >
-              <Select
-                value={form.source_plan_id ?? ''}
-                onChange={(e) => set({ source_plan_id: e.target.value ? Number(e.target.value) : '' })}
-              >
-                {platformPlans.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} — {money(p.wholesale_price_cents ?? 0)}/user
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          )}
+          <Field label="Wholesale per user ($/month)" hint="What a reseller pays the platform for one seat">
+            <Input type="number" step="0.01" value={dollars(form.wholesale_price_cents)} onChange={setDollars('wholesale_price_cents')} />
+          </Field>
           <Field label="Lines per user" hint="A desk phone and a softphone are two lines, one person">
             <Input type="number" value={form.max_extensions} onChange={(e) => set({ max_extensions: Number(e.target.value) })} />
           </Field>
@@ -245,9 +369,14 @@ function PlanModal({ plan, onClose }: { plan: Plan | null; onClose: () => void }
           </Field>
         </div>
 
-        {/* What this plan actually earns, while the price is being decided
-            rather than a month later on an earnings screen. */}
-        {(!isSuper || (form.wholesale_price_cents ?? 0) > 0) && (
+        {/* What the two prices leave a reseller, while they are being decided
+            rather than a month later on somebody's earnings screen.
+
+            Not the platform's margin: both numbers here are the platform's, so
+            the difference is the room a reseller has on this plan if they sell
+            it at the listed price. A negative one means the shelf is published
+            with nothing in it for anybody selling it. */}
+        {(form.wholesale_price_cents ?? 0) > 0 && (
           <div
             className={cx(
               'rounded-lg border px-3 py-2.5 text-sm',
@@ -256,10 +385,10 @@ function PlanModal({ plan, onClose }: { plan: Plan | null; onClose: () => void }
                 : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400',
             )}
           >
-            <span className="tnum">{money(form.monthly_price_cents ?? 0)}</span> retail −{' '}
-            <span className="tnum">{money(cost)}</span> {isSuper ? 'wholesale' : 'cost'} ={' '}
-            <strong className="tnum">{money(markup)}</strong> per user, per month
-            {markup < 0 && ' — you would be selling below cost'}
+            <span className="tnum">{money(form.monthly_price_cents ?? 0)}</span> list −{' '}
+            <span className="tnum">{money(cost)}</span> wholesale ={' '}
+            <strong className="tnum">{money(markup)}</strong> per user, per month for a reseller
+            {markup < 0 && ' — they would be selling below what you charge them'}
           </div>
         )}
       </div>

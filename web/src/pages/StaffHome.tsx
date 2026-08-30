@@ -70,8 +70,13 @@ export function StaffHome() {
     queryKey: ['rate-decks'],
     queryFn: () => api<{ data: any }>('/platform/rate-decks', { envelope: true }),
   });
+  const plansQ = useQuery({ queryKey: ['plans'], queryFn: () => api<any[]>('/billing/plans') });
   const resellers = resellersQ.data ?? [];
   const trunks = trunksQ.data ?? [];
+  // The operator's own shelf. Every row this endpoint returns them is a
+  // platform plan, but filtered explicitly rather than counting the lot: the
+  // same query is shared with a reseller's view of the page, where it is not.
+  const platformPlans = (plansQ.data ?? []).filter((p: any) => p.reseller_id === null);
   // Prefixes, not decks. There is one deck and there always will be, so a
   // count of it says nothing; what decides whether calls are priced at all is
   // whether anything is in it.
@@ -127,9 +132,17 @@ export function StaffHome() {
   ] as Tile[])
     .filter((t) => t.needs !== 'pricing' || canPrice)
     // The platform operator has no customers -- their resellers do. So
-    // "whose customers?" and "whose pricing?" are questions that cannot be
+    // "whose customers?" and "whose quotes?" are questions that cannot be
     // asked here, and both live on a reseller's page instead. A reseller
     // admin is already the answer to that question, so they keep both.
+    //
+    // Pricing is dropped here for a different reason, and conflating the two
+    // is what lost it: this tile is a reseller's ("the plans you sell", their
+    // monthly recurring), and the operator's relationship to plans is not
+    // that. They publish the shelf. So they get their own tile for it in the
+    // group below, beside the rest of what the platform charges for, rather
+    // than -- as before -- no tile and no nav entry, reachable only by
+    // entering some reseller's pricing page.
     .filter((t) => !isSuper || !['/customers', '/plans', '/quotes'].includes(t.to))
     // A reseller's, alongside the rest of selling phone service. The platform
     // operator gets it in the group below instead, where their own tools are.
@@ -189,6 +202,19 @@ export function StaffHome() {
       statLabel: ratePrefixes === 1 ? 'prefix' : 'prefixes',
       icon: 'rates',
     },
+    // The shelf every reseller sells from. Beside Wholesale rates because it
+    // is the same kind of question -- what the platform charges for a thing --
+    // and not in the group above, where "Pricing" means a reseller's own
+    // prices for their own book.
+    {
+      to: '/plans',
+      title: 'Subscription plans',
+      blurb: 'What resellers sell, and what a seat costs them',
+      stat: settled(plansQ, number(platformPlans.length)),
+      statLabel: platformPlans.length === 1 ? 'plan published' : 'plans published',
+      icon: 'pricing',
+      needs: 'pricing',
+    },
     { to: '/tax', title: 'Tax rates', blurb: 'What is added, and where it applies', icon: 'tax' },
     {
       to: '/security',
@@ -206,7 +232,10 @@ export function StaffHome() {
       icon: 'reports',
       needs: 'pricing',
     },
-  ] as Tile[]);
+  ] as Tile[]).filter((t) => t.needs !== 'pricing' || canPrice);
+  // Declared on two tiles here and never applied, so a login without the
+  // pricing capability was shown both anyway and got a refusal on arrival.
+  // The group above has always filtered on it; this one had not.
 
   return (
     <>

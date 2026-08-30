@@ -299,6 +299,42 @@ login form refuses a plan change and says where to make it. *Reseller* plans
 are a different thing entirely — how a reseller earns, set on the reseller —
 and are untouched by any of this.
 
+**The platform publishes the plans; a reseller prices them.** There is one
+shelf, and it is the operator's: what a plan is called, how many lines it
+carries, and what a seat on it costs a reseller are all set under **Platform →
+Subscription plans**. A reseller's editing power over that shelf is exactly one
+number — what *they* charge — set from their own Plans page, which stores their
+priced version of the plan and leaves the platform's untouched. Two resellers
+can sell the same plan at different prices; neither can change what it is.
+
+That boundary is the money. Wholesale is what a reseller owes the platform, so
+an edit box around it is an edit box around their own bill — a reseller who
+could name their own cost would name zero, and on a markup agreement that is
+the whole price kept and nothing owed. Which is also why resellers no longer
+publish plans of their own: an invented plan has no platform plan behind it,
+so there is nothing it costs. Plans made under the old rule are left alone —
+they carry a source plan and a real wholesale, so they bill correctly.
+
+Two things follow, and both are deliberate. A platform plan **nobody has
+priced still sells**, at the platform's own price, so publishing one makes it
+available that day rather than invisible until every reseller has been round
+to price it. And a plan a reseller *has* priced replaces the platform's on
+their list rather than appearing beside it — one entry per sellable plan, so
+the picker on the Service dialog never offers the same plan twice with the
+money quietly different depending on which was clicked.
+
+Repricing sets the price for **new** subscriptions. Anyone already on a plan
+stays on what they were sold; moving them is an act on that person, done under
+Service on their own row.
+
+The operator's way in went missing for a while: "Plans" was moved under a
+reseller along with "Accounts", on the reasoning that the platform operator has
+no customers of their own. True of accounts, and not of the shelf — it answers
+to nobody's name but the operator's — so the effect was an operator who could
+only reach their own plans through some reseller's pricing page. It sits in the
+Platform section now, beside Wholesale rates, which is the same kind of
+question.
+
 **And a handset needs somebody who holds a line, not merely somebody who
 could.** Those are two questions and both are asked: being an endpoint user is
 what makes a person *assignable*, and holding a line is what makes a phone

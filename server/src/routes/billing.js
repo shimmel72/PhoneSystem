@@ -22,6 +22,20 @@ export const router = Router();
  * Subscription plans a caller may sell or be on: platform plans + their
  * reseller's. `user_count` is how many people hold the plan -- a plan is a
  * per-person subscription, so that is the number that matters.
+ *
+ * One entry per *sellable* plan, never two for the same thing. The platform
+ * publishes a shelf; a reseller may put their own price on any of it, and that
+ * priced version is a row of its own built on the platform's (see
+ * /plans/:id/resell). Returning both would put "Business" on the list twice --
+ * the platform's at its price and theirs at theirs -- and the picker on the
+ * Service dialog would offer a choice between them that means nothing, with
+ * the money quietly different depending on which was clicked. So a platform
+ * plan the caller's reseller has priced is represented by that priced version
+ * and is dropped from the list.
+ *
+ * A platform plan nobody has priced stays on the list and sells at the
+ * platform's own retail price. That is what makes the whole shelf sellable the
+ * day it is published, rather than invisible until somebody prices it.
  */
 router.get(
   '/plans',
@@ -29,6 +43,14 @@ router.get(
     const s = req.scope;
     let where = '1=1';
     const params = [];
+    // Whose overrides hide a platform plan. A reseller's own; for a customer,
+    // the reseller that sells to them, since that is whose price they pay.
+    const overrider = s.isReseller
+      ? '?'
+      : s.isCustomer
+        ? '(SELECT reseller_id FROM tenants WHERE id = ?)'
+        : null;
+    const overriderParams = s.isReseller ? [s.resellerId] : s.isCustomer ? [s.tenantId] : [];
     // How many people are on the plan -- counted over the caller's own book,
     // never platform-wide. A customer learning how many seats every other
     // account runs is a cross-tenant read by another name.
@@ -51,20 +73,30 @@ router.get(
     // rather than the tenancy rank: a technician provisioning seats needs the
     // plan names, not the margin behind them.
     const cost = s.isCustomer || !can(req.user, 'pricing') ? '' : 'p.wholesale_price_cents,';
+    // The platform's own retail price, carried on a reseller's priced version
+    // of it. Shown beside their price as the number the platform lists at, so
+    // pricing against the shelf is not done from memory.
+    const listed = s.isCustomer ? '' : 'src.monthly_price_cents AS platform_price_cents,';
+    // A platform plan this caller's reseller has already priced is represented
+    // by that priced version, so it is not also listed on its own.
+    const notOverridden = overrider
+      ? ` AND NOT (p.reseller_id IS NULL AND EXISTS (
+             SELECT 1 FROM plans o WHERE o.reseller_id = ${overrider} AND o.source_plan_id = p.id))`
+      : '';
     const rows = db
       .prepare(
         `SELECT p.id, p.reseller_id, p.name, p.description, p.monthly_price_cents,
                 ${cost} p.max_extensions, p.status, p.created_at,
                 r.name AS reseller_name,
-                p.source_plan_id, src.name AS source_plan_name,
+                p.source_plan_id, src.name AS source_plan_name, ${listed}
                 (${subscribers}) AS user_count
            FROM plans p
            LEFT JOIN resellers r ON r.id = p.reseller_id
            LEFT JOIN plans src   ON src.id = p.source_plan_id
-          WHERE ${where}
+          WHERE ${where}${notOverridden}
           ORDER BY p.monthly_price_cents`,
       )
-      .all(...countParams, ...params);
+      .all(...countParams, ...params, ...overriderParams);
     res.json({ data: rows });
   }),
 );
@@ -104,13 +136,120 @@ function sourcePlanFor(id) {
   return source;
 }
 
+/**
+ * A reseller putting their own price on one of the platform's plans.
+ *
+ * This is what "edit" means for a reseller, and it is the only editing of the
+ * shelf they get. The platform decides what a plan *is* -- its name, how many
+ * lines it carries, and what a seat costs the reseller. The reseller decides
+ * what they charge for it and keeps the difference. Those are two different
+ * people's decisions about two different numbers, and the reason a reseller
+ * cannot reach the others is not tidiness: wholesale is what they owe the
+ * platform, and an edit box around it is an edit box around their own bill.
+ *
+ * Stored as a plan of their own built on the platform's, which is the shape
+ * the table already had for a reseller's plans -- so margin, invoicing and the
+ * wholesale cascade all keep working with nothing taught about overrides.
+ * Idempotent: pricing a plan twice moves the price rather than making a second
+ * version of it.
+ *
+ * Anyone already subscribed to the platform plan stays on it at the platform's
+ * price. Their subscription is what they were sold, and repricing the shelf is
+ * not the moment to change what somebody is being charged -- moving them is an
+ * act on that person, done under Service on their own row.
+ */
+router.post(
+  '/plans/:id/resell',
+  requireCapability('pricing'),
+  wrap(async (req, res) => {
+    const resellerId = req.scope.resellerId;
+    if (req.scope.isSuper || !resellerId) {
+      throw new HttpError(
+        403,
+        'Only a reseller prices a plan for their own book. The platform sets what a plan is and ' +
+          'what it costs wholesale, which is what editing the plan itself changes.',
+      );
+    }
+    const body = parse(
+      z.object({ monthly_price_cents: z.coerce.number().min(0) }),
+      req.body,
+    );
+    const source = sourcePlanFor(Number(req.params.id));
+
+    const existing = db
+      .prepare('SELECT * FROM plans WHERE reseller_id = ? AND source_plan_id = ?')
+      .get(resellerId, source.id);
+
+    if (existing) {
+      db.prepare('UPDATE plans SET monthly_price_cents = ? WHERE id = ?')
+        .run(body.monthly_price_cents, existing.id);
+      audit(req, {
+        action: 'plan.repriced',
+        entity: 'plan',
+        entityId: existing.id,
+        detail: { from: existing.monthly_price_cents, to: body.monthly_price_cents, source_plan_id: source.id },
+      });
+      return res.json({ data: db.prepare('SELECT * FROM plans WHERE id = ?').get(existing.id) });
+    }
+
+    const info = db
+      .prepare(
+        // Everything but the price is the platform's answer, copied rather
+        // than referenced so the reseller's row is a complete plan -- the same
+        // as every other row in this table, which is what lets the rest of
+        // billing stay ignorant of where it came from. The wholesale cascade
+        // in PATCH /plans/:id keeps the cost half in step.
+        `INSERT INTO plans (reseller_id, name, description, monthly_price_cents,
+                            wholesale_price_cents, source_plan_id, max_extensions, status)
+         VALUES (?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        resellerId,
+        source.name,
+        source.description,
+        body.monthly_price_cents,
+        source.wholesale_price_cents,
+        source.id,
+        source.max_extensions,
+        source.status,
+      );
+    audit(req, {
+      action: 'plan.resold',
+      entity: 'plan',
+      entityId: info.lastInsertRowid,
+      detail: { source_plan_id: source.id, monthly_price_cents: body.monthly_price_cents },
+    });
+    res.status(201).json({ data: db.prepare('SELECT * FROM plans WHERE id=?').get(info.lastInsertRowid) });
+  }),
+);
+
+/**
+ * Publishing a plan. The platform's act, and only theirs.
+ *
+ * The shelf is one shelf: every reseller sells the platform's plans, priced
+ * for their own book. A reseller inventing a plan of their own would be
+ * inventing something with no wholesale behind it -- there would be nothing it
+ * cost, so nothing owed on it, and the margin shown against it would be the
+ * whole price. Resellers price the shelf instead: POST /plans/:id/resell.
+ *
+ * Plans a reseller made before this rule are left alone. They have a source
+ * plan and a real wholesale, so they bill correctly; taking them away would
+ * cancel subscriptions that are being paid for.
+ */
 router.post(
   '/plans',
   requireCapability('pricing'),
   wrap(async (req, res) => {
+    if (!req.scope.isSuper) {
+      throw new HttpError(
+        403,
+        'Plans are published by the platform. To sell one, set your own price on it from the ' +
+          'Plans page -- you keep the difference between that and what it costs you.',
+      );
+    }
     const body = parse(planSchema, req.body);
     // Only the platform publishes plans everyone can sell.
-    const resellerId = req.scope.isSuper ? (body.reseller_id ?? null) : req.scope.resellerId;
+    const resellerId = body.reseller_id ?? null;
     // The platform sets wholesale; a reseller sets retail and keeps the
     // difference. So a reseller's plan takes its cost from the platform plan
     // it is built on, and never from the request -- a reseller who could name
@@ -145,6 +284,37 @@ router.patch(
   wrap(async (req, res) => {
     const plan = loadPlan(req);
     const body = parse(planSchema.partial(), req.body);
+
+    // What a plan *is* stays the platform's answer, on a reseller's priced
+    // version of it as much as on the platform's own row. A reseller raising
+    // the line count would be selling more than they bought, and the platform
+    // plan it is built on would go on charging them for the smaller one -- so
+    // this is refused rather than clamped, because a plan that silently sold
+    // fewer lines than the screen promised is the worse of the two failures.
+    if (!req.scope.isSuper && plan.source_plan_id) {
+      const source = db.prepare('SELECT * FROM plans WHERE id = ?').get(plan.source_plan_id);
+      if (source && body.max_extensions !== undefined && body.max_extensions !== source.max_extensions) {
+        throw new HttpError(
+          422,
+          `${source.name} carries ${source.max_extensions} line(s) per user, which is what the ` +
+            'platform sells you. Your price is yours to set; what the plan includes is not.',
+          { max_extensions: 'Set by the platform plan this is built on' },
+        );
+      }
+    }
+
+    // Dropped silently below, which is safe and says nothing. A reseller who
+    // sent only this got "no updatable fields were provided" -- true of the
+    // request and useless about the reason, when the reason is that wholesale
+    // is what they owe the platform and is not theirs to set.
+    if (body.wholesale_price_cents !== undefined && !req.scope.isSuper) {
+      throw new HttpError(
+        403,
+        'Wholesale is what this plan costs you, and the platform sets it. Your own price is yours.',
+        { wholesale_price_cents: 'Set by the platform' },
+      );
+    }
+
     const sets = [];
     const params = [];
     for (const [k, v] of Object.entries(body)) {
