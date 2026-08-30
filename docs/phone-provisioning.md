@@ -194,6 +194,43 @@ switch for this; a registered phone is servable on its own, by its password.
   sudo node scripts/yealink-rps.mjs --show-signing
   ```
 
+### Linking the RPS server to this portal
+
+"Zero-touch does not work" has five separate causes and they look identical
+from the phone — it boots, finds nothing, and shows a blank screen for every
+one of them. So check them in the order they break:
+
+```
+sudo node scripts/yealink-rps.mjs --link
+```
+
+| | What it checks | When it fails |
+|---|---|---|
+| 1 | The API key reaches Yealink | Nothing below can be true. Run without `--link` for the full diagnosis, `--probe` if the host may be wrong. |
+| 2 | `PUBLIC_BASE_URL` is set | This is the address a phone is told to fetch from. Without it there is nothing to register. Set it to the portal's public **https** URL in `server/.env`. |
+| 3 | A phone could actually fetch it | Asks the portal what scheme it believes requests arrive on — the thing a reverse proxy in front of it usually gets wrong. Its own advice names the nginx line to fix. |
+| 4 | Each account's provisioning URL | `PUBLIC_BASE_URL/prov/{token}/`, one per account. |
+| 5 | Whether Yealink already points at it | Lists the RPS server entries Yealink holds and says which accounts are linked. |
+
+Add `--tenant acme` to check one account. It is read-only throughout.
+
+**There is nothing to create by hand.** The RPS server entry is made
+automatically the first time you register a phone from the portal — *Devices →
+a phone → Register for zero-touch* — because the entry has to carry that
+phone's provisioning credentials, and only the portal knows them. An entry
+created by hand would point at the right URL with the wrong password, which is
+worse than none: the phone finds the address, is refused, and shows the same
+blank screen.
+
+Once step 5 is green for the account:
+
+1. `--mac 805ec0112233` — does Yealink hold that handset at all? A phone bought
+   outside your Yealink channel is not in your account and cannot be
+   redirected until they add it. That is a conversation with your supplier.
+2. Register it from the portal. This creates the server entry if it is missing
+   and points the MAC at it.
+3. Factory reset the phone. It asks Yealink on first boot and is sent here.
+
 ### There are two Yealink clouds
 
 They share a vendor name and almost nothing else, and the portal picks between

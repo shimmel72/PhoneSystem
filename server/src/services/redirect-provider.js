@@ -242,12 +242,17 @@ export class YealinkRedirect {
     return { known, detail: found };
   }
 
+  /** The server entries Yealink holds, for the link check. */
+  async listServers() {
+    const list = await this.#call('POST', this.paths.serverList, { body: { key: '' } });
+    return Array.isArray(list) ? list : (list?.list ?? list?.servers ?? []);
+  }
+
   async test() {
     // The cheapest authenticated call there is: list the servers. It touches
     // signing, the key, and the region all at once, and returns nothing
     // sensitive.
-    const list = await this.#call('POST', this.paths.serverList, { body: { key: '' } });
-    const rows = Array.isArray(list) ? list : (list?.list ?? list?.servers ?? []);
+    const rows = await this.listServers();
     return { ok: true, detail: `Yealink accepted the key. ${(rows || []).length} server(s) configured.` };
   }
 }
@@ -466,6 +471,16 @@ export class YmcsRedirect {
     });
     const rows = found?.data ?? [];
     return { known: rows.length > 0, detail: found };
+  }
+
+  /** The server entries YMCS holds, for the link check. */
+  async listServers() {
+    const list = await this.#call('POST', '/v2/rps/listServers', {
+      skip: 0,
+      limit: 500,
+      autoCount: true,
+    });
+    return list?.data ?? list?.list ?? [];
   }
 
   async test() {

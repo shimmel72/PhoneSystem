@@ -8,6 +8,8 @@
  *   sudo node scripts/yealink-rps.mjs --mac 805ec0112233
  *   sudo node scripts/yealink-rps.mjs --base https://dm.yealink.com
  *   sudo node scripts/yealink-rps.mjs --show-signing   the exact signed string
+ *   sudo node scripts/yealink-rps.mjs --link       is the whole chain linked
+ *   sudo node scripts/yealink-rps.mjs --link --tenant acme    just that account
  *
  * `npm run yealink-rps` is the same on a checkout you own, and cannot work on
  * a deployment: npm runs it as you, and server/.env is not readable by you
@@ -164,6 +166,135 @@ console.log(`    key               ${String(keyId).slice(0, 6)}…`);
 const mac = flag('mac');
 
 /**
+ * Linking the RPS server to this portal, checked in the order it breaks.
+ *
+ * "Zero-touch does not work" has five separate causes and they look alike from
+ * the phone -- it boots, finds nothing, and shows a blank screen for all of
+ * them. So this walks the chain and stops at the first thing that is actually
+ * wrong, rather than reporting the last:
+ *
+ *   1  the API key         can this portal talk to Yealink at all
+ *   2  PUBLIC_BASE_URL     is there an address to send a phone to
+ *   3  reachable + https    can a phone at a customer site actually fetch it,
+ *                          with a certificate it will accept
+ *   4  the account's URL    does that address serve this account's config
+ *   5  the server entry     does Yealink hold a record pointing at it
+ *
+ * Read-only throughout. The server entry is created by registering a phone
+ * from the portal, because the entry has to carry the per-phone provisioning
+ * credentials and only the portal knows those -- a copy made here would point
+ * at the right URL with the wrong password, which is worse than none.
+ */
+async function linkCheck() {
+  const step = (n, name, ok, detail) =>
+    console.log(`    ${ok ? 'ok  ' : 'FAIL'}  ${n}. ${name.padEnd(26)} ${detail ?? ''}`);
+  console.log('');
+  console.log('  Linking the RPS server to this portal');
+
+  // 1. The API key.
+  try {
+    const res = await driver.test();
+    step(1, 'Yealink API key', true, res.detail);
+  } catch (err) {
+    step(1, 'Yealink API key', false, err.message);
+    console.log('');
+    console.log('  Nothing below can be checked until this works. Run without --link for the');
+    console.log('  full diagnosis, and --probe if the host may be wrong.');
+    return;
+  }
+
+  // 2. Somewhere to send the phone.
+  const base = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+  if (!base) {
+    step(2, 'PUBLIC_BASE_URL', false, 'not set');
+    console.log('');
+    console.log('  This is the address a phone is told to fetch from, so without it there is');
+    console.log('  nothing to register. Set it in server/.env to the portal\'s public https URL,');
+    console.log('  for example PUBLIC_BASE_URL=https://portal.example.com');
+    return;
+  }
+  step(2, 'PUBLIC_BASE_URL', true, base);
+  if (!base.startsWith('https://')) {
+    console.log('');
+    console.log('  It is not https. Phones refuse to provision over plain http unless');
+    console.log('  PROVISIONING_ALLOW_HTTP=true, which sends the SIP password in clear.');
+  }
+
+  // 3. Whether a phone could actually fetch from it. Asked of the portal
+  //    itself, which answers what scheme it believes the request arrived on --
+  //    the thing a reverse proxy in front of it usually gets wrong.
+  try {
+    const res = await fetch(`${base}/prov/_check`, { redirect: 'follow' });
+    const body = await res.json();
+    step(3, 'a phone could fetch', body.would_serve, `scheme seen: ${body.scheme_seen}`);
+    if (!body.would_serve) {
+      console.log('');
+      console.log(`  ${body.advice}`);
+      return;
+    }
+  } catch (err) {
+    step(3, 'a phone could fetch', false, err.message);
+    console.log('');
+    console.log('  The portal could not reach its own public URL. That is usually DNS, a');
+    console.log('  firewall, or a certificate this machine does not trust -- and a phone at a');
+    console.log('  customer site has to make the same request from further away. Fix it before');
+    console.log('  registering anything: Yealink will happily point a phone at an address that');
+    console.log('  does not answer.');
+    return;
+  }
+
+  // 4. The account, and the URL that would be registered for it.
+  const wanted = flag('tenant');
+  const tenants = db
+    .prepare(
+      `SELECT id, name, slug, provisioning_token FROM tenants
+        WHERE status = 'active' AND provisioning_token != ''
+        ORDER BY id`,
+    )
+    .all()
+    .filter((t) => !wanted || String(t.id) === String(wanted) || t.slug === wanted);
+
+  if (!tenants.length) {
+    step(4, "the account's URL", false, wanted ? `no account matches "${wanted}"` : 'no accounts with a token');
+    return;
+  }
+
+  console.log('');
+  console.log('  Provisioning URLs, and whether Yealink already points at them');
+  const servers = await driver.listServers().catch(() => []);
+
+  for (const t of tenants) {
+    const url = `${base}/prov/${t.provisioning_token}/`;
+    const known = servers.find((s) => (s.url ?? s.serverUrl ?? s.server_url) === url);
+    console.log(`    ${t.name}`);
+    console.log(`      ${url}`);
+    console.log(
+      `      ${known ? `linked -- Yealink server id ${known.id ?? known.serverId}` : 'NOT linked in Yealink'}`,
+    );
+  }
+
+  if (servers.length) {
+    console.log('');
+    console.log('  RPS servers Yealink holds for this account');
+    for (const s of servers) {
+      console.log(`    id ${String(s.id ?? s.serverId).padEnd(8)} ${s.url ?? s.serverUrl ?? s.server_url ?? '(no url)'}`);
+    }
+  }
+
+  console.log('');
+  console.log('  A server entry is created automatically the first time you register a phone');
+  console.log('  from the portal -- Devices > a phone > Register for zero-touch. There is');
+  console.log('  nothing to create by hand here, and no reason to: the entry has to carry the');
+  console.log('  per-phone credentials, which only the portal knows.');
+  console.log('');
+  console.log('  What to do next:');
+  console.log('    1. Check Yealink has the handset:  --mac 805ec0112233');
+  console.log('    2. Register it from the portal, which creates the server entry if needed');
+  console.log('    3. Factory reset the phone. It asks Yealink on boot and is sent here.');
+}
+
+
+/**
  * The exact bytes that were signed, and the headers that went with them.
  *
  * Printed on request, and automatically when the call fails, because this is
@@ -216,6 +347,12 @@ function signedStringFor(req) {
     contentMd5: req.headers['Content-MD5'] || '',
     query: req.body ? null : query,
   });
+}
+
+if (flag('link')) {
+  await linkCheck();
+  console.log('');
+  process.exit(0);
 }
 
 try {
