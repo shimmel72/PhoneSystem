@@ -1,4 +1,5 @@
 import { HttpError } from '../lib/http.js';
+import { randomBytes } from 'node:crypto';
 import { signedHeaders } from '../lib/yealink-sig.js';
 
 /**
@@ -251,9 +252,270 @@ export class YealinkRedirect {
   }
 }
 
+/**
+ * Yealink Management Cloud Service (YMCS), which is a different product.
+ *
+ * -------------------------------------------------------------------------
+ * There are two Yealink clouds and they share almost nothing but a vendor
+ * name. Telling them apart is the whole of this class:
+ *
+ *   RPS JSON API      dm.yealink.com / api-dm.yealink.com:8443
+ *                     per-request HMAC over X-Ca-* headers -- YealinkRedirect
+ *
+ *   YMCS              {us,eu,au}-api.ymcs.yealink.com
+ *                     OAuth2 client credentials, Bearer token -- this class
+ *
+ * An account on one is not an account on the other. Pointing the HMAC driver
+ * at a YMCS host produces HTTP 401, code 500401, "Invalid request header" --
+ * which reads like a signing bug and is not one: YMCS is looking for an
+ * Authorization header and finding X-Ca-Signature. That message is why the
+ * signer was rewritten twice before the host was read properly, and it is
+ * worth writing down that no amount of correcting the signature could ever
+ * have fixed it.
+ *
+ * The exchange, from Yealink's V4 open API as implemented by the n8n
+ * community node (github.com/dszp/n8n-nodes-yealinkymcs):
+ *
+ *   POST {base}/v2/token
+ *     Authorization: Basic base64(accessKeyId:accessKeySecret)
+ *     timestamp: {ms}    nonce: {32 hex}
+ *     {"grant_type":"client_credentials"}
+ *   -> { access_token, ... }
+ *
+ * and then every call carries `Authorization: Bearer {token}` with its own
+ * fresh timestamp and nonce -- YMCS refuses a repeated nonce with code 500403,
+ * so they cannot be hoisted out and reused with the token.
+ * -------------------------------------------------------------------------
+ */
+export class YmcsRedirect {
+  get vendor() {
+    return 'ymcs';
+  }
+
+  constructor({ keyId, secret, baseUrl } = {}) {
+    this.keyId = keyId;
+    this.secret = secret;
+    this.baseUrl = (baseUrl || process.env.YMCS_BASE_URL || 'https://us-api.ymcs.yealink.com')
+      .replace(/\/+$/, '');
+    this.token = null;
+    this.tokenExpires = 0;
+  }
+
+  /** A fresh 32-hex nonce. Reusing one inside the window is refused as a replay. */
+  #nonce() {
+    return randomBytes(16).toString('hex');
+  }
+
+  /** The headers every YMCS request carries, token aside. */
+  #common() {
+    return {
+      'Content-Type': 'application/json',
+      timestamp: String(Date.now()),
+      nonce: this.#nonce(),
+    };
+  }
+
+  /**
+   * A bearer token, fetched once and reused until it is nearly expired.
+   *
+   * The 60-second margin is not tidiness: a token that expires between the
+   * check and the call fails as a 401, which is indistinguishable from a
+   * revoked key on the screen it reaches.
+   */
+  async #accessToken(force = false) {
+    if (!force && this.token && Date.now() < this.tokenExpires) return this.token;
+    if (!this.keyId || !this.secret) {
+      throw new HttpError(500, 'YMCS is selected but its access key is not set');
+    }
+
+    const basic = Buffer.from(`${this.keyId}:${this.secret}`).toString('base64');
+    const url = `${this.baseUrl}/v2/token`;
+    const body = JSON.stringify({ grant_type: 'client_credentials' });
+    this.lastRequest = {
+      method: 'POST',
+      url,
+      // The credential is redacted rather than omitted, so the diagnostic can
+      // show the shape of the request without printing the secret.
+      headers: { ...this.#common(), Authorization: 'Basic <redacted>' },
+      body,
+    };
+
+    let res;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { ...this.#common(), Authorization: `Basic ${basic}` },
+        body,
+      });
+    } catch (err) {
+      throw new HttpError(502, `Could not reach YMCS (${this.baseUrl}): ${err.message}`, { retry: true });
+    }
+
+    const text = await res.text();
+    let json = {};
+    try {
+      json = text ? JSON.parse(text) : {};
+    } catch {
+      throw new HttpError(502, `YMCS returned a non-JSON response (${res.status}): ${text.slice(0, 200)}`);
+    }
+    const token = json.access_token ?? json.accessToken ?? json.data?.access_token;
+    if (!token) {
+      throw new HttpError(502, ymcsMessage(json) || `YMCS refused the access key (${res.status})`, {
+        vendor_code: json.code ?? null,
+        http_status: res.status,
+        path: '/v2/token',
+      });
+    }
+    this.token = token;
+    // expires_in is seconds. Default to an hour if they stop sending it.
+    const seconds = Number(json.expires_in ?? json.expiresIn ?? 3600);
+    this.tokenExpires = Date.now() + Math.max(0, seconds - 60) * 1000;
+    return this.token;
+  }
+
+  async #call(method, path, body, { retried = false } = {}) {
+    const token = await this.#accessToken();
+    const url = `${this.baseUrl}${path}`;
+    // YMCS answers a bodyless POST with 412 but accepts {} and applies its own
+    // defaults, so an empty object has to go out as literally "{}".
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    const headers = { ...this.#common(), Authorization: `Bearer ${token}` };
+    this.lastRequest = {
+      method,
+      url,
+      headers: { ...headers, Authorization: 'Bearer <redacted>' },
+      body: payload ?? '',
+    };
+
+    let res;
+    try {
+      res = await fetch(url, { method, headers, ...(payload ? { body: payload } : {}) });
+    } catch (err) {
+      throw new HttpError(502, `Could not reach YMCS (${this.baseUrl}): ${err.message}`, { retry: true });
+    }
+
+    // A token can expire mid-flight or be invalidated at the far end. One
+    // silent retry with a fresh one, then the error stands -- retrying twice
+    // on a genuinely bad key is just a slower refusal.
+    if (res.status === 401 && !retried) {
+      this.token = null;
+      return this.#call(method, path, body, { retried: true });
+    }
+
+    const text = await res.text();
+    let json = {};
+    try {
+      json = text ? JSON.parse(text) : {};
+    } catch {
+      throw new HttpError(502, `YMCS returned a non-JSON response (${res.status}): ${text.slice(0, 200)}`);
+    }
+
+    if (!res.ok) {
+      throw new HttpError(502, ymcsMessage(json) || `YMCS refused the request (${res.status})`, {
+        vendor_code: json.code ?? null,
+        http_status: res.status,
+        path,
+      });
+    }
+    return json;
+  }
+
+  /** The server entry for this URL, created once and reused. */
+  async #ensureServer({ url, user, password }) {
+    const list = await this.#call('POST', '/v2/rps/listServers', {
+      skip: 0,
+      limit: 500,
+      autoCount: true,
+    }).catch(() => null);
+    const rows = list?.data ?? list?.list ?? [];
+    const found = (rows || []).find((s) => (s.url ?? s.serverUrl) === url);
+    if (found) return String(found.id ?? found.serverId);
+
+    const made = await this.#call('POST', '/v2/rps/servers', {
+      serverName: `Skyway ${new URL(url).hostname}`,
+      url,
+      ...(user ? { authName: user } : {}),
+      ...(password ? { password } : {}),
+    });
+    const id = made.id ?? made.data?.id ?? made.serverId;
+    if (!id) throw new HttpError(502, 'YMCS created a server without returning an id');
+    return String(id);
+  }
+
+  async register({ mac, url, user, password }) {
+    if (!mac) throw new HttpError(422, 'A MAC address is required to register a phone');
+    const serverId = await this.#ensureServer({ url, user, password });
+    await this.#call('POST', '/v2/rps/devices', { mac, serverId });
+    return { ok: true, mac, url, server_id: serverId };
+  }
+
+  async unregister({ mac }) {
+    if (!mac) return { ok: false };
+    await this.#call('POST', '/v2/rps/deleteDevices', { ids: [mac], idType: 'mac' });
+    return { ok: true, mac };
+  }
+
+  /** Whether YMCS holds this MAC in the RPS list at all. */
+  async checkMac(mac) {
+    if (!mac) return { known: false, detail: 'no MAC given' };
+    const found = await this.#call('POST', '/v2/rps/listDevices', {
+      filter: { mac },
+      skip: 0,
+      limit: 1,
+      autoCount: true,
+    });
+    const rows = found?.data ?? [];
+    return { known: rows.length > 0, detail: found };
+  }
+
+  async test() {
+    const list = await this.#call('POST', '/v2/rps/listServers', {
+      skip: 0,
+      limit: 1,
+      autoCount: true,
+    });
+    const total = list?.total ?? (list?.data ?? []).length;
+    return { ok: true, detail: `YMCS accepted the key. ${total} RPS server(s) configured.` };
+  }
+}
+
+/** YMCS's error envelope: { code, requestId, message, details:[{field,message}] }. */
+function ymcsMessage(json) {
+  if (!json) return '';
+  const detail = Array.isArray(json.details)
+    ? json.details.map((d) => `${d.field}: ${d.message}`).join('; ')
+    : '';
+  return [json.message || json.msg || '', detail].filter(Boolean).join(' -- ');
+}
+
+/**
+ * Which cloud a base URL belongs to.
+ *
+ * Read from the host rather than asked for as a separate setting. The two are
+ * not a preference -- an account exists on one cloud or the other, and the
+ * host is what says which. Making it a dropdown beside the URL would let them
+ * disagree, and the failure when they do is the 401 that started all this.
+ */
+export function cloudForBaseUrl(baseUrl) {
+  let host = String(baseUrl || '');
+  try {
+    // Parse rather than pattern-match the whole string: a path or a query
+    // could carry "ymcs.yealink.com" without the request going there, and a
+    // bare `ymcs.yealink.com` with no scheme should still be recognised.
+    host = new URL(/^[a-z]+:\/\//i.test(host) ? host : `https://${host}`).hostname;
+  } catch {
+    return 'yealink';
+  }
+  return /(^|\.)ymcs\.yealink\.com$/i.test(host) ? 'ymcs' : 'yealink';
+}
+
 /** Builds the driver for a vendor and a set of credentials. */
 export function redirectDriver({ vendor, keyId, secret, baseUrl } = {}) {
-  const kind = (vendor || 'yealink').toLowerCase();
+  let kind = (vendor || 'yealink').toLowerCase();
+  // A yealink account whose base URL is a YMCS host is a YMCS account. This is
+  // inferred rather than refused because the URL is the thing the operator was
+  // given by Yealink, and it is unambiguous.
+  if (kind === 'yealink' && cloudForBaseUrl(baseUrl) === 'ymcs') kind = 'ymcs';
   // A staging or test deployment can exercise the whole flow -- set up an
   // account, register a phone, watch it become servable -- without a real
   // vendor account and without any request leaving the process. Refused in
@@ -267,6 +529,7 @@ export function redirectDriver({ vendor, keyId, secret, baseUrl } = {}) {
     return new SimulatedRedirect();
   }
   if (kind === 'simulated') return new SimulatedRedirect();
+  if (kind === 'ymcs') return new YmcsRedirect({ keyId, secret, baseUrl });
   if (kind === 'yealink') return new YealinkRedirect({ keyId, secret, baseUrl });
   // A vendor the portal cannot talk to is not an error here -- it is a phone
   // that has to be pointed at us some other way, and the caller decides what

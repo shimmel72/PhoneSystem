@@ -1,0 +1,305 @@
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { YmcsRedirect, cloudForBaseUrl, redirectDriver } from '../src/services/redirect-provider.js';
+
+/**
+ * Yealink's *other* cloud.
+ *
+ * There are two, they share a vendor name and almost nothing else, and
+ * confusing them cost this project two rewrites of a signer that was never the
+ * problem:
+ *
+ *   RPS JSON API   dm.yealink.com          per-request HMAC over X-Ca-* headers
+ *   YMCS           *-api.ymcs.yealink.com  OAuth2 client credentials, Bearer
+ *
+ * Pointing the HMAC driver at a YMCS host answers HTTP 401, code 500401,
+ * "Invalid request header" -- which reads exactly like a signing bug. It is
+ * not one. YMCS is looking for an Authorization header and finding
+ * X-Ca-Signature, and no correction to the canonical string could ever have
+ * fixed it.
+ *
+ * So what is pinned here is the protocol, not the plumbing: the token
+ * exchange, the bearer, the per-request nonce YMCS refuses to see twice, and
+ * above all that the right driver is chosen from the host.
+ */
+
+let server;
+let base;
+let seen;
+let tokensIssued;
+
+const handler = (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  let body = '';
+  req.on('data', (c) => (body += c));
+  req.on('end', () => {
+    seen.push({ method: req.method, path: url.pathname, headers: req.headers, body });
+    const reply = (code, obj) => {
+      res.writeHead(code, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(obj));
+    };
+
+    // Every YMCS call carries these, token exchange included.
+    if (!req.headers.timestamp || !req.headers.nonce) {
+      return reply(400, { code: '500400', message: 'Invalid request header' });
+    }
+
+    if (url.pathname === '/v2/token') {
+      if (req.headers.authorization !== `Basic ${Buffer.from('AK-test:sh-secret').toString('base64')}`) {
+        return reply(401, { code: '500401', message: 'Invalid request header' });
+      }
+      tokensIssued += 1;
+      seen.liveToken = `tok-${tokensIssued}`;
+      return reply(200, { access_token: seen.liveToken, expires_in: 3600 });
+    }
+
+    // Everything else wants the bearer.
+    // Only the token most recently issued. Accepting any `tok-` prefix let a
+    // stale one through, so the retry-on-401 path was never exercised.
+    if (req.headers.authorization !== `Bearer ${seen.liveToken}`) {
+      return reply(401, { code: '500401', message: 'Invalid request header' });
+    }
+
+    if (url.pathname === '/v2/rps/listServers') {
+      return reply(200, {
+        total: seen.serverExists ? 1 : 0,
+        data: seen.serverExists ? [{ id: 42, url: 'https://portal.example/prov/tok/' }] : [],
+      });
+    }
+    if (url.pathname === '/v2/rps/servers') {
+      // The error envelope YMCS actually sends, on demand.
+      if (seen.refuse) {
+        return reply(400, {
+          code: '900444',
+          requestId: 'req-1',
+          message: 'Parameter missing',
+          details: [{ field: 'serverId', message: 'must not be null' }],
+        });
+      }
+      seen.serverExists = true;
+      return reply(200, { id: 43 });
+    }
+    if (url.pathname === '/v2/rps/devices') return reply(200, { id: 7 });
+    if (url.pathname === '/v2/rps/deleteDevices') return reply(200, {});
+    if (url.pathname === '/v2/rps/listDevices') {
+      const known = JSON.parse(body || '{}').filter?.mac === '805ec0112233';
+      return reply(200, { total: known ? 1 : 0, data: known ? [{ id: 9 }] : [] });
+    }
+    if (url.pathname === '/v2/rps/refuse') {
+      return reply(400, {
+        code: '900444',
+        message: 'Parameter missing',
+        details: [{ field: 'serverId', message: 'must not be null' }],
+      });
+    }
+    reply(404, { code: '404', message: 'not found' });
+  });
+};
+
+const driver = () => new YmcsRedirect({ keyId: 'AK-test', secret: 'sh-secret', baseUrl: base });
+
+describe('which Yealink cloud a base URL belongs to', () => {
+  test('a ymcs host is YMCS and everything else is the RPS JSON API', () => {
+    for (const host of [
+      'https://us-api.ymcs.yealink.com',
+      'https://eu-api.ymcs.yealink.com',
+      'https://au-api.ymcs.yealink.com',
+      'https://ymcs.yealink.com',
+    ]) {
+      assert.equal(cloudForBaseUrl(host), 'ymcs', host);
+    }
+    for (const host of ['https://dm.yealink.com', 'https://api-dm.yealink.com:8443', '', undefined]) {
+      assert.equal(cloudForBaseUrl(host), 'yealink', String(host));
+    }
+  });
+
+  test('a yealink account on a ymcs host gets the YMCS driver', () => {
+    // The whole bug, in one assertion. The vendor stored against the account is
+    // "yealink" -- it was set up before there were two clouds -- and the host
+    // is what says which one it actually is.
+    const d = redirectDriver({
+      vendor: 'yealink',
+      keyId: 'k',
+      secret: 's',
+      baseUrl: 'https://us-api.ymcs.yealink.com',
+    });
+    assert.equal(d.vendor, 'ymcs');
+  });
+
+  test('and stays on the HMAC driver everywhere else', () => {
+    const d = redirectDriver({ vendor: 'yealink', keyId: 'k', secret: 's', baseUrl: 'https://dm.yealink.com' });
+    assert.equal(d.vendor, 'yealink');
+  });
+});
+
+describe('what goes on the wire to YMCS', () => {
+  before(async () => {
+    seen = [];
+    tokensIssued = 0;
+    server = http.createServer(handler);
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    base = `http://127.0.0.1:${server.address().port}`;
+  });
+
+  after(() => server.close());
+
+  test('the key is exchanged for a token, then carried as a bearer', async () => {
+    seen.length = 0;
+    const res = await driver().test();
+    assert.ok(res.ok);
+    assert.equal(seen[0].path, '/v2/token');
+    assert.equal(JSON.parse(seen[0].body).grant_type, 'client_credentials');
+    assert.equal(seen[1].path, '/v2/rps/listServers');
+    assert.match(seen[1].headers.authorization, /^Bearer tok-/);
+  });
+
+  test('no X-Ca header goes out at all', async () => {
+    // The RPS scheme has no place here, and sending it is what YMCS answers
+    // 500401 "Invalid request header" to.
+    seen.length = 0;
+    await driver().test();
+    for (const req of seen) {
+      const ca = Object.keys(req.headers).filter((k) => k.startsWith('x-ca-'));
+      assert.deepEqual(ca, [], `${req.path} carried ${ca.join(',')}`);
+    }
+  });
+
+  test('every request carries its own timestamp and nonce', async () => {
+    // YMCS refuses a repeated nonce as a replay (500403), so they cannot be
+    // fetched once with the token and reused.
+    seen.length = 0;
+    const d = driver();
+    await d.test();
+    await d.test();
+    const nonces = seen.map((r) => r.headers.nonce);
+    assert.equal(new Set(nonces).size, nonces.length, 'a nonce was reused');
+    for (const n of nonces) assert.match(n, /^[0-9a-f]{32}$/);
+  });
+
+  test('the token is reused rather than fetched per call', async () => {
+    seen.length = 0;
+    tokensIssued = 0;
+    const d = driver();
+    await d.test();
+    await d.test();
+    await d.test();
+    assert.equal(tokensIssued, 1, 'a token was fetched for every call');
+  });
+
+  test('a rejected token is retried once with a fresh one', async () => {
+    const d = driver();
+    await d.test();
+    // Whatever it holds is now wrong -- the far end restarted, the token was
+    // revoked. Without the retry this surfaces as a bare 401, which reads as a
+    // bad key.
+    d.token = 'tok-stale';
+    seen.length = 0;
+    const res = await d.test();
+    assert.ok(res.ok);
+    assert.ok(seen.some((r) => r.path === '/v2/token'), 'it did not re-authenticate');
+  });
+
+  test('registering finds the existing server rather than making another', async () => {
+    seen.length = 0;
+    seen.serverExists = true;
+    const res = await driver().register({
+      mac: '805ec0112233',
+      url: 'https://portal.example/prov/tok/',
+      user: 'u',
+      password: 'p',
+    });
+    assert.equal(res.server_id, '42');
+    assert.ok(!seen.some((r) => r.path === '/v2/rps/servers'), 'it created a second server');
+    assert.ok(seen.some((r) => r.path === '/v2/rps/devices'));
+  });
+
+  test('and creates one when the account has none', async () => {
+    seen.length = 0;
+    seen.serverExists = false;
+    const res = await driver().register({
+      mac: '805ec0112233',
+      url: 'https://portal.example/prov/tok/',
+      user: 'u',
+      password: 'p',
+    });
+    assert.equal(res.server_id, '43');
+    const add = seen.find((r) => r.path === '/v2/rps/servers');
+    assert.ok(add);
+    assert.equal(JSON.parse(add.body).url, 'https://portal.example/prov/tok/');
+    assert.equal(JSON.parse(add.body).authName, 'u');
+  });
+
+  test('unregistering deletes by MAC', async () => {
+    seen.length = 0;
+    await driver().unregister({ mac: '805ec0112233' });
+    const del = seen.find((r) => r.path === '/v2/rps/deleteDevices');
+    assert.deepEqual(JSON.parse(del.body), { ids: ['805ec0112233'], idType: 'mac' });
+  });
+
+  test('the MAC check tells a known handset from an unknown one', async () => {
+    assert.equal((await driver().checkMac('805ec0112233')).known, true);
+    assert.equal((await driver().checkMac('001122334455')).known, false);
+  });
+
+  test('a refusal carries YMCS’s own words and the field it names', async () => {
+    // "Parameter missing" on its own does not say which parameter, and the
+    // envelope's `details` array is where YMCS puts that. Dropping it turns a
+    // one-line fix into a support ticket, so it is folded into the message.
+    seen.refuse = true;
+    seen.serverExists = false;
+    const err = await driver()
+      .register({ mac: '805ec0112233', url: 'https://portal.example/prov/tok/' })
+      .then(() => null, (e) => e);
+    seen.refuse = false;
+
+    assert.ok(err, 'the refusal was swallowed');
+    assert.match(err.message, /Parameter missing/);
+    assert.match(err.message, /serverId: must not be null/);
+    assert.equal(err.details?.vendor_code, '900444');
+    assert.equal(err.details?.http_status, 400);
+    assert.equal(err.details?.path, '/v2/rps/servers');
+  });
+
+  test('a MAC is still required before anything is sent', async () => {
+    seen.length = 0;
+    await assert.rejects(
+      () => driver().register({ mac: '', url: 'https://portal.example/prov/tok/' }),
+      (err) => err.status === 422,
+    );
+    assert.equal(seen.length, 0, 'it called YMCS before checking its own arguments');
+  });
+
+  test('a bad access key is refused at the token exchange, not later', async () => {
+    const bad = new YmcsRedirect({ keyId: 'AK-test', secret: 'wrong', baseUrl: base });
+    await assert.rejects(
+      () => bad.test(),
+      (err) => {
+        assert.match(err.message, /Invalid request header/);
+        assert.equal(err.details?.path, '/v2/token');
+        assert.equal(err.details?.http_status, 401);
+        return true;
+      },
+    );
+  });
+
+  test('an unreachable host is told apart from a refused one', async () => {
+    const gone = new YmcsRedirect({ keyId: 'k', secret: 's', baseUrl: 'http://127.0.0.1:1' });
+    await assert.rejects(
+      () => gone.test(),
+      (err) => /Could not reach YMCS/.test(err.message) && err.details?.retry === true,
+    );
+  });
+
+  test('the secret never appears on a request', async () => {
+    seen.length = 0;
+    await driver().test();
+    for (const req of seen) {
+      assert.ok(!JSON.stringify(req.body).includes('sh-secret'), `${req.path} body carried the secret`);
+    }
+    // It does go out base64'd in the Basic header on the token call, which is
+    // what Basic auth is -- over TLS, and only to the token endpoint.
+    assert.ok(seen[0].headers.authorization.startsWith('Basic '));
+    assert.ok(!seen[1].headers.authorization.startsWith('Basic '));
+  });
+});

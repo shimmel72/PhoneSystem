@@ -168,13 +168,16 @@ switch for this; a registered phone is servable on its own, by its password.
 - **Test connection fails.** The key, the region, or the base URL. The message
   is Yealink's own, and they read differently:
   - *"Could not reach"* — the host or the port. Run `--probe`.
-  - *"invalid request header"* — a header Yealink does not expect. Their API
-    takes exactly five: `X-Ca-Key`, `X-Ca-Timestamp`, `X-Ca-Nonce`,
-    `X-Ca-Signature`, and `Content-MD5` when there is a body. Notably **not**
-    `X-Ca-Signature-Headers`, which belongs to the Alibaba API Gateway scheme
-    their cloud runs on but their API does not use — this portal sent it until
-    it was corrected against Yealink's own reference client, and that is what
-    the message meant.
+  - *"invalid request header"* with **HTTP 401 and code `500401`** — almost
+    always the wrong cloud. Your base URL is a `ymcs.yealink.com` host and the
+    request was signed for the RPS JSON API, or the reverse. See *There are two
+    Yealink clouds* below; the portal now picks the protocol from the host, so
+    this should only appear if the URL itself is wrong for the account.
+  - *"invalid request header"* on the **RPS JSON API** — a header Yealink does
+    not expect. It takes exactly five: `X-Ca-Key`, `X-Ca-Timestamp`,
+    `X-Ca-Nonce`, `X-Ca-Signature`, and `Content-MD5` when there is a body.
+    Notably **not** `X-Ca-Signature-Headers`, which belongs to the Alibaba API
+    Gateway scheme their cloud runs on but their API does not use.
   - *a signature complaint* — the secret is wrong, or **this machine's clock is
     off**: every request is signed with a timestamp Yealink checks, so a server
     a few minutes adrift is refused as though the key were bad. A reused nonce
@@ -191,7 +194,29 @@ switch for this; a registered phone is servable on its own, by its password.
   sudo node scripts/yealink-rps.mjs --show-signing
   ```
 
-### What Yealink actually signs
+### There are two Yealink clouds
+
+They share a vendor name and almost nothing else, and the portal picks between
+them **from the base URL** — the host is what says which account you have, so
+there is no separate setting that could disagree with it.
+
+| | Host | Authentication | Paths |
+|---|---|---|---|
+| **RPS JSON API** | `dm.yealink.com`, `api-dm.yealink.com:8443` | Per-request HMAC over `X-Ca-*` headers | `/api/open/v1/…` |
+| **YMCS** | `us-`/`eu-`/`au-api.ymcs.yealink.com` | OAuth2 client credentials → Bearer token | `/v2/rps/…` |
+
+**If you are on YMCS, the signature is not involved at all.** The AccessKey
+pair is exchanged at `POST /v2/token` for a bearer token, which is then carried
+on every call along with a fresh `timestamp` and `nonce` — YMCS refuses a
+repeated nonce as a replay (code `500403`).
+
+Pointing the HMAC driver at a YMCS host answers **HTTP 401, code `500401`,
+"Invalid request header"**, which reads exactly like a signing bug and is not
+one: YMCS is looking for an `Authorization` header and finding
+`X-Ca-Signature`. That message cost this project two rewrites of a signer that
+was never the problem. If you see it, check the host before the key.
+
+### What Yealink actually signs (RPS JSON API only)
 
 Recorded here because it is not the scheme it looks like. Their cloud runs on
 Alibaba's API Gateway and carries its `X-Ca-*` header names, so the obvious

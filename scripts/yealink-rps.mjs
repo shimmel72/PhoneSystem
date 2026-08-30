@@ -44,7 +44,8 @@ requireDatabase({ serverDir, envFile, what: 'The Yealink RPS check' });
 process.chdir(serverDir);
 const { db } = await import(path.join(serverDir, 'src/db/index.js'));
 const { decrypt } = await import(path.join(serverDir, 'src/lib/secrets.js'));
-const { YealinkRedirect } = await import(path.join(serverDir, 'src/services/redirect-provider.js'));
+const { YealinkRedirect, YmcsRedirect, cloudForBaseUrl } =
+  await import(path.join(serverDir, 'src/services/redirect-provider.js'));
 // For --show-signing, which rebuilds the signed string from what was sent.
 const { canonicalString } = await import(path.join(serverDir, 'src/lib/yealink-sig.js'));
 
@@ -60,6 +61,12 @@ const flag = (name) => {
 // answers for some accounts, so it stays on the list rather than being the
 // default it used to be.
 const CANDIDATES = [
+  // YMCS regions -- a different cloud with a different protocol, picked
+  // automatically from the host. See cloudForBaseUrl.
+  'https://us-api.ymcs.yealink.com',
+  'https://eu-api.ymcs.yealink.com',
+  'https://au-api.ymcs.yealink.com',
+  // The RPS JSON API.
   'https://dm.yealink.com',
   'https://api-dm.yealink.com:8443',
   'https://api-dm.yealink.com',
@@ -102,8 +109,14 @@ if (!keyId || !secret) {
 }
 
 /** One attempt against one base URL, reporting rather than throwing. */
+function driverFor(baseUrl) {
+  return cloudForBaseUrl(baseUrl) === 'ymcs'
+    ? new YmcsRedirect({ keyId, secret, baseUrl })
+    : new YealinkRedirect({ keyId, secret, baseUrl });
+}
+
 async function attempt(baseUrl) {
-  const driver = new YealinkRedirect({ keyId, secret, baseUrl });
+  const driver = driverFor(baseUrl);
   const started = Date.now();
   try {
     const res = await driver.test();
@@ -138,11 +151,14 @@ if (flag('probe')) {
   process.exit(0);
 }
 
-const driver = new YealinkRedirect({ keyId, secret, ...(chosen ? { baseUrl: chosen } : {}) });
+const driver = driverFor(chosen ?? undefined);
 
 console.log('');
 console.log('  Talking to Yealink');
 console.log(`    base URL          ${driver.baseUrl}`);
+console.log(`    cloud             ${driver.vendor === 'ymcs'
+  ? 'YMCS (OAuth2 bearer token)'
+  : 'RPS JSON API (per-request HMAC)'}`);
 console.log(`    key               ${String(keyId).slice(0, 6)}…`);
 
 const mac = flag('mac');
@@ -166,6 +182,17 @@ function showSigning() {
   console.log(`    ${req.method} ${req.url}`);
   for (const [k, v] of Object.entries(req.headers)) console.log(`    ${k}: ${v}`);
   if (req.body) console.log(`    body: ${req.body}`);
+  if (driver.vendor === 'ymcs') {
+    // YMCS signs nothing per request -- it carries a bearer token from
+    // /v2/token. There is no canonical string to compare, and pretending
+    // otherwise would send somebody hunting a signature bug that cannot exist.
+    console.log('');
+    console.log('  YMCS authenticates with an OAuth2 bearer token, not a per-request signature,');
+    console.log('  so there is no signed string to compare. A 401 here means the token exchange');
+    console.log('  was refused or the token was rejected -- check the AccessKey pair under the');
+    console.log('  YMCS API Service section, and that it is enabled for this enterprise.');
+    return;
+  }
   console.log('');
   console.log('  The string that was signed (\\n shown as ⏎, one line each)');
   const s = signedStringFor(req);
