@@ -5,6 +5,24 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Skyway — Cloud PBX Portal</title>
     <meta name="description" content="Multi-tenant Asterisk management for platform operators, resellers and their customers." />
+
+    <!--
+      The tab icon. SVG first, because a browser that understands one gets a
+      mark that is sharp at every size from a 16px tab to a HiDPI bookmark bar,
+      out of about a kilobyte. The PNG is what everything else falls back to,
+      and the order matters: a browser takes the last icon it understands.
+
+      apple-touch-icon is separate and not optional -- iOS ignores the others,
+      and it composites a transparent icon onto black, so that one is drawn on
+      the portal's own white with the padding Apple's grid expects.
+    -->
+    <link rel="icon" href="/favicon-96.png" sizes="96x96" type="image/png" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <!-- The colour the browser paints its own chrome with, on Android and in
+         installed windows. Skyway's blue, matching the mark's frame. -->
+    <meta name="theme-color" content="#3B82F6" />
   </head>
   <body>
     <div id="root"></div>

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Skyway">
+  <title>Skyway</title>
+  <!--
+    The mark: an open frame around an S.
+
+    Drawn as strokes on a single path each, rather than filled outlines, so the
+    whole file is under a kilobyte and stays crisp from a 16px browser tab up
+    to an app icon. The frame deliberately does not close at the bottom left --
+    that gap is the shape, not a missing segment.
+  -->
+  <defs>
+    <linearGradient id="sky-frame" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#3B82F6"/>
+      <stop offset="1" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="sky-s" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#F7AE3E"/>
+      <stop offset="1" stop-color="#ED7A1F"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M131 565 V131 H893 V893 H475" stroke="url(#sky-frame)" stroke-width="70"/>
+    <path d="M605.5 350 A108 108 0 1 0 512 512 A108 108 0 1 1 418.5 674"
+          stroke="url(#sky-s)" stroke-width="78"/>
+  </g>
+</svg>
