@@ -459,7 +459,7 @@ export function SpamFilter({ params, canEdit }: { params: any; canEdit: boolean 
               checked={!!s.enabled}
               disabled={!canEdit}
               onChange={(e) => set({ enabled: e.target.checked })}
-              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600"
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-600"
             />
             <span>
               <span className="text-sm font-medium text-slate-900 dark:text-neutral-100">
@@ -637,7 +637,7 @@ function MarkNumberModal({
               type="checkbox"
               checked={!!form.platform}
               onChange={(e) => set({ platform: e.target.checked })}
-              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600"
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-600"
             />
             <span>
               <span className="text-sm text-slate-900 dark:text-neutral-100">Add to the shared list</span>

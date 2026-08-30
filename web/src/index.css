@@ -6,6 +6,54 @@
 @theme {
   --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-mono: ui-monospace, 'SF Mono', 'Cascadia Mono', Menlo, monospace;
+
+  /*
+   * Skyway's colours, taken from the mark.
+   *
+   * `brand` is the blue of the frame -- 500 is #3B82F6, the exact value in the
+   * logo -- and it is the portal's one accent: buttons, links, the active nav
+   * item, anything selected. It replaced a hardcoded indigo that matched
+   * nothing.
+   *
+   * `accent` is the orange of the S, and is deliberately *not* a general
+   * accent. Orange already means something here -- a warning badge, a
+   * registration that has not come back, a plan sold below cost -- and
+   * spending it on ordinary buttons would leave the portal with no colour
+   * that means "look at this". It is used where it cannot be mistaken for a
+   * status: the mark itself, and the gradient rule under a page heading.
+   *
+   * `cyan` is where the frame's gradient ends, and exists only to draw that
+   * gradient.
+   *
+   * A reseller's own brand_color still overrides the mark on their sidebar --
+   * see Layout. These are the platform's defaults, not a hardcoding of it.
+   */
+  --color-brand-50: #eff6ff;
+  --color-brand-100: #dbeafe;
+  --color-brand-200: #bfdbfe;
+  --color-brand-300: #93c5fd;
+  --color-brand-400: #60a5fa;
+  --color-brand-500: #3b82f6;
+  --color-brand-600: #2563eb;
+  --color-brand-700: #1d4ed8;
+  --color-brand-800: #1e40af;
+  --color-brand-900: #1e3a8a;
+  --color-brand-950: #172554;
+
+  --color-accent-50: #fff7ed;
+  --color-accent-100: #ffedd5;
+  --color-accent-200: #fed7aa;
+  --color-accent-300: #fdba74;
+  --color-accent-400: #fb923c;
+  --color-accent-500: #f5871f;
+  --color-accent-600: #ea7317;
+  --color-accent-700: #c2570c;
+  --color-accent-800: #9a4510;
+  --color-accent-900: #7c3a10;
+  --color-accent-950: #431c06;
+
+  --color-brandcyan-400: #22d3ee;
+  --color-brandcyan-500: #06b6d4;
 }
 
 /*

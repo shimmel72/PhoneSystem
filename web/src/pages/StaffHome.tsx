@@ -274,7 +274,7 @@ function Grid({ tiles }: { tiles: Tile[] }) {
     <div className="grid gap-4 sm:grid-cols-2">
       {tiles.map((t) => (
         <Link key={t.to} to={t.to} className="group">
-          <Card className="h-full p-6 transition group-hover:border-indigo-300 group-hover:shadow-sm dark:group-hover:border-indigo-800">
+          <Card className="h-full p-6 transition group-hover:border-brand-300 group-hover:shadow-sm dark:group-hover:border-brand-800">
             <svg
               viewBox="0 0 24 24"
               fill="none"
@@ -282,7 +282,7 @@ function Grid({ tiles }: { tiles: Tile[] }) {
               strokeWidth={1.6}
               strokeLinecap="round"
               strokeLinejoin="round"
-              className="mb-3 h-7 w-7 text-indigo-600 dark:text-indigo-400"
+              className="mb-3 h-7 w-7 text-brand-600 dark:text-brand-400"
             >
               <path d={ICONS[t.icon]} />
             </svg>

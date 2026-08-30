@@ -226,7 +226,7 @@ export function Quality() {
                           d.mos >= 4.2
                             ? 'h-full bg-emerald-500'
                             : d.mos >= 3.6
-                              ? 'h-full bg-indigo-500'
+                              ? 'h-full bg-brand-500'
                               : d.mos >= 3.1
                                 ? 'h-full bg-amber-500'
                                 : 'h-full bg-rose-500'

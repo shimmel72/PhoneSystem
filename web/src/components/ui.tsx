@@ -44,7 +44,22 @@ export function PageHeader({
     <header className={cx('mb-6 flex flex-wrap items-end justify-between gap-3', className)}>
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-neutral-50">{title}</h1>
-        {subtitle && <p className="mt-1 text-sm text-slate-500 dark:text-neutral-400">{subtitle}</p>}
+        {/*
+          The mark's own gradient, as a rule under the title -- blue through
+          cyan into the orange of the S.
+
+          This is the one place the orange is spent on decoration. Everywhere
+          else it means a warning: a handset that has not registered, a plan
+          priced below cost, a line nobody holds. Using it for ordinary accents
+          as well would leave the portal with no colour that means "look at
+          this", so it is kept to the logo and to this rule, where it sits
+          under a heading and could not be read as a status.
+        */}
+        <div
+          aria-hidden
+          className="mt-2 h-[3px] w-12 rounded-full bg-gradient-to-r from-brand-500 via-brandcyan-400 to-accent-500"
+        />
+        {subtitle && <p className="mt-2 text-sm text-slate-500 dark:text-neutral-400">{subtitle}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </header>
@@ -67,7 +82,7 @@ type ButtonProps =
 
 export function Button({ variant = 'secondary', size = 'md', className, as, ...props }: ButtonProps) {
   const variants = {
-    primary: 'bg-indigo-600 text-white hover:bg-indigo-500 disabled:bg-indigo-400',
+    primary: 'bg-brand-600 text-white hover:bg-brand-500 disabled:bg-brand-400',
     secondary:
       'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800',
     ghost: 'text-slate-600 hover:bg-slate-100 dark:text-neutral-300 dark:hover:bg-neutral-800',
@@ -79,7 +94,7 @@ export function Button({ variant = 'secondary', size = 'md', className, as, ...p
       {...(props as any)}
       className={cx(
         'inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition',
-        'focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1',
+        'focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-1',
         'disabled:cursor-not-allowed disabled:opacity-60 dark:focus-visible:ring-offset-neutral-900',
         size === 'sm' ? 'px-2.5 py-1.5 text-xs' : 'px-3.5 py-2 text-sm',
         variants[variant],
@@ -91,7 +106,7 @@ export function Button({ variant = 'secondary', size = 'md', className, as, ...p
 
 const fieldClass =
   'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm ' +
-  'placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 ' +
+  'placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500 ' +
   'disabled:bg-slate-50 disabled:text-slate-500 ' +
   'dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 dark:placeholder:text-neutral-500 dark:disabled:bg-neutral-900';
 
@@ -136,7 +151,7 @@ export function Toggle({
       <span
         className={cx(
           'relative h-5 w-9 shrink-0 rounded-full transition',
-          checked ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-neutral-700',
+          checked ? 'bg-brand-600' : 'bg-slate-300 dark:bg-neutral-700',
         )}
       >
         <span
@@ -158,7 +173,7 @@ const TONES = {
   good: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300',
   warning: 'bg-amber-50 text-amber-800 dark:bg-amber-950 dark:text-amber-300',
   critical: 'bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300',
-  info: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300',
+  info: 'bg-brand-50 text-brand-700 dark:bg-brand-950 dark:text-brand-300',
 };
 
 export type Tone = keyof typeof TONES;
@@ -193,7 +208,7 @@ export function StatusDot({ tone = 'neutral' }: { tone?: Tone }) {
     good: 'bg-emerald-500',
     warning: 'bg-amber-500',
     critical: 'bg-red-500',
-    info: 'bg-indigo-500',
+    info: 'bg-brand-500',
   };
   return <span className={cx('inline-block h-1.5 w-1.5 shrink-0 rounded-full', colors[tone])} />;
 }
@@ -584,7 +599,7 @@ export function Skeleton({ className }: { className?: string }) {
 export function LoadingBlock({ label = 'Loading' }: { label?: string }) {
   return (
     <div className="flex items-center justify-center gap-2 px-5 py-12 text-sm text-slate-500 dark:text-neutral-400">
-      <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-slate-300 border-t-indigo-600" />
+      <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-slate-300 border-t-brand-600" />
       {label}...
     </div>
   );

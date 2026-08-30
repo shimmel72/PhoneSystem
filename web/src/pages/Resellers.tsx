@@ -71,7 +71,7 @@ export function Resellers() {
             <p className="font-medium text-slate-900 dark:text-neutral-100">
               <Link
                 to={`/resellers/${r.id}`}
-                className="hover:text-indigo-600 hover:underline dark:hover:text-indigo-400"
+                className="hover:text-brand-600 hover:underline dark:hover:text-brand-400"
               >
                 {r.name}
               </Link>

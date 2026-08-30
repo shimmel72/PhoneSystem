@@ -75,7 +75,7 @@ export function Profile() {
                 className={cx(
                   'rounded-md px-3 py-1.5 text-sm font-medium transition',
                   tab === t.id
-                    ? 'bg-indigo-600 text-white'
+                    ? 'bg-brand-600 text-white'
                     : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-400 dark:hover:bg-neutral-800',
                 )}
               >
@@ -321,7 +321,7 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
                     ))}
                   </Select>
                   {!spare.length && (
-                    <Link to="/numbers" className="text-xs text-indigo-600 hover:underline dark:text-indigo-400">
+                    <Link to="/numbers" className="text-xs text-brand-600 hover:underline dark:text-brand-400">
                       Order one
                     </Link>
                   )}

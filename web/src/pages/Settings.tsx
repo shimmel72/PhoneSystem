@@ -92,7 +92,7 @@ export function Settings() {
             className={cx(
               'rounded-md px-3 py-1.5 text-sm font-medium transition',
               active === t.id
-                ? 'bg-indigo-600 text-white'
+                ? 'bg-brand-600 text-white'
                 : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-400 dark:hover:bg-neutral-800',
             )}
           >
@@ -427,7 +427,7 @@ function TimeZoneCard() {
             This device is in {zoneLabel(device)}.{' '}
             <button
               type="button"
-              className="text-indigo-600 hover:underline dark:text-indigo-400"
+              className="text-brand-600 hover:underline dark:text-brand-400"
               onClick={() => setChoice(device)}
             >
               Use it instead
@@ -1185,7 +1185,7 @@ function HoursCard({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
                   checked={rows[d.id].on}
                   disabled={!canEdit}
                   onChange={(e) => setDay(d.id, { on: e.target.checked })}
-                  className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                  className="h-4 w-4 rounded border-slate-300 text-brand-600"
                 />
                 {d.label}
               </label>
@@ -1443,7 +1443,7 @@ function HolidayModal({
             type="checkbox"
             checked={form.recurring}
             onChange={(e) => set({ recurring: e.target.checked })}
-            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+            className="h-4 w-4 rounded border-slate-300 text-brand-600"
           />
           Every year on this date
         </label>
@@ -1722,7 +1722,7 @@ function ContactModal({
                   type="checkbox"
                   checked={form.roles.includes(r.id)}
                   onChange={() => toggleRole(r.id)}
-                  className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                  className="h-4 w-4 rounded border-slate-300 text-brand-600"
                 />
                 {r.label}
               </label>
@@ -1762,7 +1762,7 @@ function ContactModal({
             type="checkbox"
             checked={!!form.is_primary}
             onChange={(e) => set({ is_primary: e.target.checked })}
-            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+            className="h-4 w-4 rounded border-slate-300 text-brand-600"
           />
           Where support should start
         </label>

@@ -118,7 +118,7 @@ function PlatformView({ d }: { d: any }) {
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
-          <CardHeader title="Resellers by revenue" action={<Link to="/resellers" className="text-xs text-indigo-600 hover:underline dark:text-indigo-400">Manage</Link>} />
+          <CardHeader title="Resellers by revenue" action={<Link to="/resellers" className="text-xs text-brand-600 hover:underline dark:text-brand-400">Manage</Link>} />
           <DataTable columns={resellerColumns} rows={d.resellers} rowKey={(r) => r.id} dense />
         </Card>
         <Card>
@@ -210,7 +210,7 @@ function ResellerView({ d }: { d: any }) {
         <CardHeader
           title="Customer accounts"
           subtitle="Ranked by usage over the last 30 days"
-          action={<Link to="/customers" className="text-xs text-indigo-600 hover:underline dark:text-indigo-400">Manage accounts</Link>}
+          action={<Link to="/customers" className="text-xs text-brand-600 hover:underline dark:text-brand-400">Manage accounts</Link>}
         />
         <DataTable
           rows={d.tenants}
@@ -315,7 +315,7 @@ function CustomerView({ d }: { d: any }) {
                 <dd className="tnum font-semibold">{money(u.estimated_total_cents)}</dd>
               </div>
             </dl>
-            <Link to="/billing" className="block text-xs text-indigo-600 hover:underline dark:text-indigo-400">
+            <Link to="/billing" className="block text-xs text-brand-600 hover:underline dark:text-brand-400">
               View invoices and payment methods →
             </Link>
           </div>
@@ -324,7 +324,7 @@ function CustomerView({ d }: { d: any }) {
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
-          <CardHeader title="Recent calls" action={<Link to="/calls" className="text-xs text-indigo-600 hover:underline dark:text-indigo-400">Full history</Link>} />
+          <CardHeader title="Recent calls" action={<Link to="/calls" className="text-xs text-brand-600 hover:underline dark:text-brand-400">Full history</Link>} />
           <DataTable
             rows={d.recent_calls}
             rowKey={(c) => c.id}

@@ -148,7 +148,7 @@ function Shell({ children }: { children: React.ReactNode }) {
     <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-10 dark:bg-neutral-950">
       <Card className="w-full max-w-md p-7">
         <div className="mb-6 flex items-center gap-2.5">
-          <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">
+          <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-600 text-sm font-bold text-white">
             P
           </span>
           <div>
@@ -169,7 +169,7 @@ function Note({ title, body, signIn = false }: { title: string; body: string; si
       <p className="mt-2 text-sm text-slate-600 dark:text-neutral-300">{body}</p>
       {signIn && (
         <a
-          className="mt-5 inline-block text-sm font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+          className="mt-5 inline-block text-sm font-medium text-brand-600 hover:underline dark:text-brand-400"
           href="/login"
         >
           Go to sign in

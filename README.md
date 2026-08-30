@@ -135,6 +135,46 @@ Regenerate it after retaking screenshots with `node docs/build-demo.mjs`.
 
 ---
 
+## Look and feel
+
+**One palette, taken from the mark.** `brand` is the blue of the logo's frame
+(500 is `#3B82F6`, the exact value in it) and is the portal's single accent —
+buttons, links, the active nav item, anything selected. It replaced a
+hardcoded indigo that matched nothing. `accent` is the orange of the S, and is
+deliberately **not** a general accent: orange already means something here — a
+handset that has not registered, a plan priced below cost, a line nobody holds
+— and spending it on ordinary buttons would leave the portal with no colour
+that means *look at this*. It appears in the mark, and as the gradient rule
+under a page heading, where it cannot be read as a status. Both are `@theme`
+tokens in `web/src/index.css`; changing the ramp there recolours the portal.
+
+**Light and dark, decided before the first paint.** `web/public/theme-boot.js`
+puts the class on the document, then `src/lib/theme.tsx` reads it back and
+lets the toggle change it. It is a file rather than an inline script because
+the portal's CSP is `script-src 'self' blob:` with no `unsafe-inline` — an
+inline block is refused outright and the only sign of it is a console error,
+which is how the first attempt at this failed silently. A stored choice wins;
+with nothing stored the operating system decides, and keeps deciding, so a
+machine that switches at sunset takes the portal with it. Nothing is written
+to storage until somebody actually picks one.
+
+Doing it there rather than in an effect inside the app shell fixed two things.
+Every load used to flash white before React mounted, worst on the slowest
+connection. And the shell only mounts once you are signed in — so the sign-in
+screen had **no dark mode at all**: it carried the `dark:` classes and nothing
+ever set the class they hang off.
+
+**The logo is the platform's, and only shows where that is true.** A reseller
+who has set `brand_name` gets their own name, colour and initial on their
+sidebar, because to their customers this portal is theirs and Skyway is nobody
+they have heard of. Everyone else gets the Skyway mark. The sign-in screen
+always shows it — nobody has signed in yet, so there is no reseller whose
+brand should be standing there. `web/src/components/Brand.tsx` is the one
+place the mark is drawn; `web/public/favicon.svg` is the same geometry for the
+browser tab.
+
+---
+
 ## Architecture
 
 ```

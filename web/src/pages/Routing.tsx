@@ -313,7 +313,7 @@ export function Routing() {
             className={cx(
               'rounded-md px-3 py-1.5 text-sm font-medium transition',
               tab === t.id
-                ? 'bg-indigo-600 text-white'
+                ? 'bg-brand-600 text-white'
                 : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-400 dark:hover:bg-neutral-800',
             )}
           >
@@ -693,7 +693,7 @@ function RoutingForm({
                     type="checkbox"
                     checked={form.members.includes(e.number)}
                     onChange={() => toggleMember(e.number)}
-                    className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                    className="h-4 w-4 rounded border-slate-300 text-brand-600"
                   />
                   <span className="tnum text-xs text-slate-500">{e.number}</span>
                   <span className="truncate">{e.display_name}</span>
@@ -877,7 +877,7 @@ function AiReceptionistFields({
         hint="Opening hours, how to describe the business, and anything it must never say. This is what makes it sound like the company rather than a robot."
       >
         <textarea
-          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
+          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-brand-500 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
           rows={5}
           value={form.instructions ?? ''}
           onChange={(e) => set({ instructions: e.target.value })}

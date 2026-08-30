@@ -113,7 +113,7 @@ export function MfaEnrolment({
         <div className="text-xs text-slate-500 dark:text-neutral-400">Secret</div>
         <div className="break-all font-mono text-sm">{setup.secret}</div>
         <a
-          className="mt-2 inline-block break-all text-xs text-indigo-600 hover:underline"
+          className="mt-2 inline-block break-all text-xs text-brand-600 hover:underline"
           href={setup.uri}
         >
           Or open it in the app on this device

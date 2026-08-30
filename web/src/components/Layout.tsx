@@ -3,6 +3,8 @@ import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth, ROLE_LABEL } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
 import { Badge, Button, cx, Select, StatusDot } from './ui';
+import { SkywayMark, SkywayWordmark } from './Brand';
+import { useTheme } from '../lib/theme';
 
 /** Which shell a section belongs to: the staff console, a customer's PBX, or both. */
 type Mode = 'staff' | 'pbx' | 'both';
@@ -163,19 +165,6 @@ const Icon = ({ name }: { name: string }) => (
   </svg>
 );
 
-function useTheme() {
-  const [dark, setDark] = useState(() => {
-    const saved = localStorage.getItem('phonesystem.theme');
-    if (saved) return saved === 'dark';
-    return window.matchMedia('(prefers-color-scheme: dark)').matches;
-  });
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', dark);
-    localStorage.setItem('phonesystem.theme', dark ? 'dark' : 'light');
-  }, [dark]);
-  return [dark, setDark] as const;
-}
-
 export function Layout() {
   const { user, logout, canPrice } = useAuth();
   const tenant = useTenant();
@@ -185,8 +174,13 @@ export function Layout() {
 
   if (!user) return null;
 
+  // Whether a reseller has actually put their own name on this. `brand` used
+  // to fall back to 'Skyway' and then get rendered through the reseller's
+  // initial-and-colour treatment, so the platform's own name arrived as a
+  // letter S in a coloured square -- a white label of itself.
+  const branded = Boolean(user.reseller?.brand_name);
   const brand = user.reseller?.brand_name || 'Skyway';
-  const brandColor = user.reseller?.brand_color || '#4f46e5';
+  const brandColor = user.reseller?.brand_color || '#3b82f6';
 
   // Two shells, one app. Staff see their own console -- customers, quotes,
   // pricing, reports -- until they enter a customer, and then they see that
@@ -217,15 +211,42 @@ export function Layout() {
           mobileOpen ? 'translate-x-0' : '-translate-x-full',
         )}
       >
+        {/*
+          Whose name is over the door.
+
+          A reseller who has set a brand gets theirs -- their name, their
+          colour, their initial -- because to their customers this portal is
+          theirs and Skyway is nobody they have heard of. Everyone else gets
+          the Skyway mark. So the logo appears where it is the truth and not
+          anywhere else, which is the whole point of the white label.
+        */}
         <div className="flex items-center gap-2.5 px-5 py-4">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg text-sm font-bold text-white"
-            style={{ background: brandColor }}>
-            {brand.slice(0, 1)}
-          </span>
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold text-slate-900 dark:text-neutral-50">{brand}</p>
-            <p className="truncate text-[11px] text-slate-500 dark:text-neutral-400">{ROLE_LABEL[user.role]}</p>
-          </div>
+          {branded ? (
+            <>
+              <span
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-sm font-bold text-white"
+                style={{ background: brandColor }}
+              >
+                {brand.slice(0, 1)}
+              </span>
+              <div className="min-w-0">
+                <p className="truncate text-sm font-semibold text-slate-900 dark:text-neutral-50">{brand}</p>
+                <p className="truncate text-[11px] text-slate-500 dark:text-neutral-400">
+                  {ROLE_LABEL[user.role]}
+                </p>
+              </div>
+            </>
+          ) : (
+            <>
+              <SkywayMark className="h-8 w-8 shrink-0" />
+              <div className="min-w-0">
+                <SkywayWordmark className="block truncate text-sm" />
+                <p className="truncate text-[11px] text-slate-500 dark:text-neutral-400">
+                  {ROLE_LABEL[user.role]}
+                </p>
+              </div>
+            </>
+          )}
         </div>
 
         <nav className="px-3 pb-6">
@@ -244,7 +265,7 @@ export function Layout() {
                     cx(
                       'mb-0.5 flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm transition',
                       isActive
-                        ? 'bg-indigo-50 font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                        ? 'bg-brand-50 font-medium text-brand-700 dark:bg-brand-950/60 dark:text-brand-300'
                         : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-400 dark:hover:bg-neutral-800',
                     )
                   }

@@ -5,6 +5,7 @@ import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { Button, Card, ErrorNote, Field, Input, cx } from '../components/ui';
 import { MfaEnrolment } from '../components/MfaEnrolment';
+import { SkywayLockup } from '../components/Brand';
 
 type DemoAccount = { email: string; name: string; role: string; reseller: string | null; tenant: string | null };
 
@@ -76,14 +77,17 @@ export function Login() {
     <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-10 dark:bg-neutral-950">
       <div className="grid w-full max-w-5xl gap-6 lg:grid-cols-[minmax(0,380px)_1fr]">
         <Card className="p-7">
-          <div className="mb-6 flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">
-              P
-            </span>
-            <div>
-              <h1 className="text-base font-semibold text-slate-900 dark:text-neutral-50">Skyway</h1>
-              <p className="text-xs text-slate-500 dark:text-neutral-400">Multi-tenant Asterisk portal</p>
-            </div>
+          {/* The logo, rather than the letter P a rename left behind. This is
+              the one screen where the platform's own name is the right one to
+              show: nobody has signed in yet, so there is no reseller whose
+              brand should be standing here instead. */}
+          <div className="mb-6">
+            <h1>
+              <SkywayLockup markClass="h-9 w-9" textClass="text-lg" />
+            </h1>
+            <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">
+              Multi-tenant Asterisk portal
+            </p>
           </div>
 
           {step === 'required' ? (
@@ -150,8 +154,8 @@ export function Login() {
                   disabled={busy}
                   className={cx(
                     'rounded-xl border border-slate-200 bg-white p-4 text-left transition',
-                    'hover:border-indigo-400 hover:shadow-md disabled:opacity-60',
-                    'dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-indigo-500',
+                    'hover:border-brand-400 hover:shadow-md disabled:opacity-60',
+                    'dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-brand-500',
                   )}
                 >
                   <p className="text-sm font-semibold text-slate-900 dark:text-neutral-50">
@@ -160,7 +164,7 @@ export function Login() {
                   <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">
                     {ROLE_COPY[account.role]?.blurb}
                   </p>
-                  <p className="mt-2 font-mono text-[11px] text-indigo-600 dark:text-indigo-400">{account.email}</p>
+                  <p className="mt-2 font-mono text-[11px] text-brand-600 dark:text-brand-400">{account.email}</p>
                   {(account.tenant || account.reseller) && (
                     <p className="mt-1 text-[11px] text-slate-400 dark:text-neutral-500">
                       {account.tenant ?? account.reseller}

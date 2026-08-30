@@ -301,7 +301,7 @@ function QueueModal({ id, onClose }: { id: number; onClose: () => void }) {
               onClick={() => setTab(t)}
               className={
                 tab === t
-                  ? 'border-b-2 border-indigo-600 px-3 py-2 text-sm font-medium text-indigo-700 dark:border-indigo-400 dark:text-indigo-300'
+                  ? 'border-b-2 border-brand-600 px-3 py-2 text-sm font-medium text-brand-700 dark:border-brand-400 dark:text-brand-300'
                   : 'border-b-2 border-transparent px-3 py-2 text-sm text-slate-500 hover:text-slate-800 dark:text-neutral-400 dark:hover:text-neutral-200'
               }
             >

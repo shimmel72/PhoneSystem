@@ -1148,7 +1148,7 @@ function BuyNumbersModal({ onClose, invalidate }: { onClose: () => void; invalid
                   disabled={r.already_held || !r.reservable}
                   checked={picked.includes(r.e164)}
                   onChange={() => toggle(r.e164)}
-                  className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
                 />
                 <span className="tnum font-medium text-slate-900 dark:text-neutral-100">{phone(r.e164)}</span>
                 <span className="text-slate-500 dark:text-neutral-400">

@@ -137,7 +137,7 @@ export function Voicemail() {
         <div className="flex items-start gap-2">
           {m.unheard && (
             <span
-              className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-indigo-600 dark:bg-indigo-400"
+              className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-brand-600 dark:bg-brand-400"
               title="Not listened to yet"
             />
           )}
@@ -398,7 +398,7 @@ export function Voicemail() {
                       : b.user_name && (
                           <Link
                             to="/users"
-                            className="text-xs text-indigo-600 hover:underline dark:text-indigo-400"
+                            className="text-xs text-brand-600 hover:underline dark:text-brand-400"
                             title={`Voicemail settings live with ${b.user_name} on the Users page`}
                           >
                             Settings on Users
@@ -513,7 +513,7 @@ function PlayerModal({ message, onClose }: { message: Message; onClose: () => vo
                 whose permission check is already right. */}
             <a
               href={`${src}&download=1`}
-              className="text-xs text-indigo-600 hover:underline dark:text-indigo-400"
+              className="text-xs text-brand-600 hover:underline dark:text-brand-400"
             >
               Download this message
             </a>

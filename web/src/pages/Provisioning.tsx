@@ -850,7 +850,7 @@ function groupByReason(blocked: Blocked[]) {
 
 const textareaClass =
   'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs shadow-sm ' +
-  'focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 focus:outline-none ' +
+  'focus:border-brand-500 focus:ring-1 focus:ring-brand-500 focus:outline-none ' +
   'dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100';
 
 function ModelModal({
@@ -1004,7 +1004,7 @@ function ModelModal({
           <dl className="mt-2 space-y-1">
             {variables.map((v) => (
               <div key={v.name} className="flex gap-3 text-xs">
-                <dt className="tnum w-44 shrink-0 font-mono text-indigo-700 dark:text-indigo-400">
+                <dt className="tnum w-44 shrink-0 font-mono text-brand-700 dark:text-brand-400">
                   {`{{${v.name}}}`}
                 </dt>
                 <dd className="text-slate-600 dark:text-neutral-400">{v.description}</dd>

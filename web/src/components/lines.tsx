@@ -518,7 +518,7 @@ export function LinesTable({
           <div>
             <p className="text-slate-800 dark:text-neutral-200">
               {e.user_name}
-              {e.is_mine && <span className="ml-1.5 text-xs text-indigo-600 dark:text-indigo-400">you</span>}
+              {e.is_mine && <span className="ml-1.5 text-xs text-brand-600 dark:text-brand-400">you</span>}
             </p>
             <p className="text-xs text-slate-500 dark:text-neutral-400">{e.user_email}</p>
           </div>

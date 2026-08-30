@@ -136,7 +136,7 @@ export function Users() {
           <p className="font-medium text-slate-900 dark:text-neutral-100">
             {/* The name is the way in to everything about this person. */}
             {u.tenant_id ? (
-              <Link to={`/users/${u.id}`} className="hover:text-indigo-600 hover:underline dark:hover:text-indigo-400">
+              <Link to={`/users/${u.id}`} className="hover:text-brand-600 hover:underline dark:hover:text-brand-400">
                 {u.name}
               </Link>
             ) : (
@@ -213,7 +213,7 @@ export function Users() {
               >
                 {e.number}
                 {e.dnd ? <span className="text-amber-600 dark:text-amber-400">DND</span> : null}
-                {e.call_forward ? <span className="text-indigo-600 dark:text-indigo-400">↪</span> : null}
+                {e.call_forward ? <span className="text-brand-600 dark:text-brand-400">↪</span> : null}
               </span>
             ))}
           </div>
@@ -370,7 +370,7 @@ export function Users() {
                   className={cx(
                     'rounded-md px-3 py-1.5 text-sm font-medium transition',
                     tab === id
-                      ? 'bg-indigo-600 text-white'
+                      ? 'bg-brand-600 text-white'
                       : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-400 dark:hover:bg-neutral-800',
                   )}
                 >

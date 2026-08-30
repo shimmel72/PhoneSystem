@@ -371,7 +371,7 @@ export function Recordings() {
               className={cx(
                 'rounded-md px-3 py-1.5 text-sm font-medium transition',
                 filters.status === t.id
-                  ? 'bg-indigo-600 text-white'
+                  ? 'bg-brand-600 text-white'
                   : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-400 dark:hover:bg-neutral-800',
               )}
             >
@@ -921,7 +921,7 @@ function ArchiveCard({
               checked={!!f.enabled}
               disabled={!canEdit}
               onChange={(e) => set({ archive_enabled: e.target.checked, enabled: e.target.checked })}
-              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600"
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-600"
             />
             <span>
               <span className="text-sm font-medium text-slate-900 dark:text-neutral-100">

@@ -25,6 +25,24 @@
     <meta name="theme-color" content="#3B82F6" />
   </head>
   <body>
+    <!--
+      Light or dark, before the first paint.
+
+      A file rather than an inline block: the portal's Content-Security-Policy
+      is `script-src 'self' blob:` with no unsafe-inline, so an inline script
+      is refused and the only sign of it is a console error. Same origin, so
+      'self' covers this one.
+
+      No defer and no type=module -- both would run it after the first paint,
+      which is the white flash it exists to prevent. It has to come before the
+      app bundle for the same reason.
+
+      Doing this here rather than in an effect inside the app shell also gives
+      the sign-in screen a dark mode, which it never had: the shell only mounts
+      once you are signed in, so the classes on that page hung off a class
+      nothing had set.
+    -->
+    <script src="/theme-boot.js"></script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -161,7 +161,7 @@ export function Resources() {
                 // live, rather than given a second editor here that could
                 // drift from the first.
                 <a
-                  className="text-sm text-indigo-600 hover:underline dark:text-indigo-400"
+                  className="text-sm text-brand-600 hover:underline dark:text-brand-400"
                   href={r.kind === 'virtual' ? '/users' : '/voicemail'}
                 >
                   Manage
