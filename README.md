@@ -1201,6 +1201,56 @@ inbox rather than two that disagree.
 
 ### Billing
 
+**Invoices are drafted automatically, and issued by a person.** An hourly
+sweep creates the current month's invoice for every active account as a
+**draft**, then a human presses Issue. This is deliberately split: nothing used
+to generate invoices at all — every other sweep in `index.js` had a timer and
+billing had none, so a month nobody pressed Generate was a month nobody was
+billed, and it left no trace, because an account with no invoice looks exactly
+like an account with nothing to bill. Drafting fixes that without letting a job
+send real demands for money that no human has looked at.
+
+Both halves are idempotent: `generateInvoice` returns the existing invoice for
+a (tenant, period) rather than making a second, so the hourly pass creates each
+one once and a hand-run Generate for the same period changes nothing. An
+account with nobody on a plan is skipped, not failed. Set
+`BILLING_AUTO_DRAFT=false` to bill from somewhere else; overdue marking keeps
+running either way, because it reports on invoices that already exist.
+
+**Overdue is a state something reaches.** Issued invoices past their due date
+are moved to `overdue` by the same sweep. Nothing did this before — the status
+existed in the schema, the dashboard counted it, and only the seed ever set it,
+so on a real deployment no invoice ever became overdue however long it went
+unpaid. Drafts are never swept (they have not been issued, so they cannot be
+late) and neither are paid or void ones.
+
+**"Owed" means what is left, everywhere.** Arrears used to sum `total_cents`
+over open invoices, which counts a part-paid bill at its full value — an
+account that had paid all but ten dollars was reported as owing the lot.
+There is now one definition (`OUTSTANDING_SQL` / `outstandingForTenant`) and
+every report uses it.
+
+`tenants.balance_cents` is no longer maintained. It was credited on every
+payment and never debited for an invoice, so it counted money received and
+called it a balance: an account that had been billed a hundred dollars and
+paid it in full read as a hundred dollars *in credit*. Nothing read it, so
+nothing was visibly wrong — it was a wrong number waiting for a screen. What is
+owed comes from the invoices, which is the record that can be checked.
+
+**Nothing charges a card.** `POST /billing/invoices/:id/pay` writes a payment
+and marks the invoice settled when covered; there is no processor behind it,
+and `payment_methods` holds only brand, last four and expiry — no PAN and no
+processor token. So it records money that arrived some other way, and the
+portal says so rather than offering a "Pay" button that moves nothing.
+
+That is also why **a customer cannot record a payment.** The route used to
+admit account administrators, which with a real processor would be right;
+without one it meant a customer could open their own overdue invoice, press
+Pay, and have the portal thank them and clear the debt — no money, no
+transaction anywhere, and an arrears report that had just been told by the
+debtor that the debt was gone. Customers see every invoice and what is
+outstanding; recording money belongs to whoever can see it arrive.
+
 **A plan belongs to a person, not to an account.** Each user holds one
 subscription, and the account's invoice is the sum of them — one line per
 plan, priced by how many users are on it. A login with no plan (reseller and
@@ -1220,13 +1270,21 @@ reseller signs up to one `reseller_plans` agreement:
 | Model | What the reseller keeps |
 |---|---|
 | `markup` | They set retail freely and keep retail − wholesale |
-| `discount` | A percentage off list price |
+| `discount` | A percentage of what the accounts are billed |
 | `fixed_margin` | A flat amount per subscribed user, whatever the plan |
 | `revshare` | A percentage of what is actually collected |
 
 Only the platform assigns an agreement — picking your own would be marking
 your own homework. A reseller with none yet is read as a `discount` deal at
 their old `wholesale_discount_pct`.
+
+**Earnings follow the invoice, not the price list.** A reseller's MRR is the
+sum of what their accounts are actually billed, net of each account's
+negotiated discount — the same percentage `generateInvoice` applies. It used to
+sum plan list price, so a reseller who granted a customer 10% was still paid
+their full share of the undiscounted figure: the platform funded a discount it
+never agreed to, and the reseller's dashboard reported income nobody had been
+charged. A discount now comes out of the margin of whoever granted it.
 
 Money is integer cents; call rates are integer *millicents per minute* so
 sub-cent pricing survives arithmetic and is rounded exactly once. Rating does

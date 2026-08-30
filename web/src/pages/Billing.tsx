@@ -45,7 +45,7 @@ export function Billing() {
           label="Balance due"
           value={money(outstanding)}
           tone={outstanding > 0 ? 'warning' : 'good'}
-          sub={outstanding > 0 ? 'Pay from the invoice below' : 'Nothing outstanding'}
+          sub={outstanding > 0 ? 'See the invoices below' : 'Nothing outstanding'}
         />
         <StatTile label="Outbound minutes" value={number(usage.outbound_minutes)} sub="Unlimited — never billed" />
         <StatTile
@@ -123,9 +123,12 @@ export function Billing() {
               {
                 key: 'act', header: '', align: 'right',
                 render: (i: any) => (
-                  <Button size="sm" onClick={() => setOpenInvoice(i.id)}>
-                    {i.status === 'open' || i.status === 'overdue' ? 'Pay' : 'View'}
-                  </Button>
+                  // "Pay" promised a charge that never happens: the portal
+                  // records a payment taken elsewhere -- bank transfer, or a
+                  // card run through a terminal. Somebody who pressed a button
+                  // labelled Pay and saw the invoice go green would believe
+                  // money had moved.
+                  <Button size="sm" onClick={() => setOpenInvoice(i.id)}>View</Button>
                 ),
               },
             ]}
@@ -136,7 +139,7 @@ export function Billing() {
       <Card>
         <CardHeader
           title="Payment methods"
-          subtitle="Cards on file for automatic payment"
+          subtitle="Cards on file. The portal records payments; it does not charge them."
           action={canEdit && <Button size="sm" onClick={() => setAddingCard(true)}>Add card</Button>}
         />
         <DataTable
@@ -201,7 +204,7 @@ export function InvoiceDetail({
   const pay = useAction({
     request: () => post(`/billing/invoices/${invoiceId}/pay`, { payment_method_id: cards.find((c) => c.is_default)?.id }),
     invalidate: [['invoices'], ['invoice', invoiceId], ['dashboard'], ['usage']],
-    success: 'Payment received -- thank you',
+    success: 'Payment recorded',
     onDone: onClose,
   });
 
@@ -230,9 +233,17 @@ export function InvoiceDetail({
               Void
             </Button>
           )}
-          {payable && canEdit && (
+          {/*
+            Recording a payment belongs to whoever bills the account, not to
+            the account. Nothing here charges a card -- it writes down money
+            that arrived some other way -- so a customer pressing "Pay" would
+            have been marking their own invoice settled and being thanked for
+            it. They see the invoice and what is outstanding; paying is a
+            conversation with their provider.
+          */}
+          {payable && adminView && (
             <Button variant="primary" disabled={pay.isPending} onClick={() => pay.mutate(undefined)}>
-              {pay.isPending ? 'Processing...' : `Pay ${money(invoice.total_cents - paid)}`}
+              {pay.isPending ? 'Recording...' : `Record payment of ${money(invoice.total_cents - paid)}`}
             </Button>
           )}
         </>

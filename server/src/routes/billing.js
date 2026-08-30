@@ -518,12 +518,30 @@ const paymentSchema = z.object({
   payment_method_id: z.coerce.number().optional(),
 });
 
-/** Customers pay their own invoices; admins can post a payment for them. */
+/**
+ * Records a payment against an invoice. The operator's act, not the customer's.
+ *
+ * This route does not charge anything. There is no processor behind it: it
+ * writes a payments row and, when the invoice is covered, marks it paid. So
+ * what it records is money that arrived some other way -- a transfer, a cheque,
+ * a card run through a terminal -- and only somebody who can see that the money
+ * arrived may record it.
+ *
+ * It used to admit customer administrators, on the reading that a customer pays
+ * their own bill. With a real processor that would be right. Without one it
+ * meant a customer could open their own overdue invoice, press a button
+ * labelled "Pay", and have the portal mark it settled and thank them -- no
+ * money, no record anywhere of a real transaction, and an arrears report that
+ * had just been told a debt was cleared by the person who owed it.
+ *
+ * Customers can still see every invoice and what is outstanding. Paying is a
+ * conversation with whoever bills them.
+ */
 router.post(
   '/invoices/:id/pay',
+  requireRole('reseller_admin'),
   wrap(async (req, res) => {
     const invoice = loadInvoice(req);
-    if (req.scope.isCustomer) requireCustomerAdmin(req);
     const body = parse(paymentSchema, req.body ?? {});
 
     let reference = '';

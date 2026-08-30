@@ -2,7 +2,9 @@ import { Router } from 'express';
 import { db } from '../db/index.js';
 import { wrap } from '../lib/http.js';
 import { asterisk } from '../services/asterisk.js';
-import { usageSummary, resellerEarnings, monthStart, addMonths } from '../services/billing.js';
+import {
+  usageSummary, resellerEarnings, monthStart, addMonths, OUTSTANDING_SQL,
+} from '../services/billing.js';
 
 export const router = Router();
 
@@ -93,11 +95,15 @@ async function platformDashboard() {
 
   const arrears = db
     .prepare(
+      // What is still owed, not what was billed. Summing total_cents counts a
+      // part-paid invoice at its full value, so the arrears list overstated
+      // every account that had paid something -- see OUTSTANDING_SQL, which is
+      // the one definition of "still owed".
       `SELECT t.id, t.name, r.name AS reseller_name,
-              sum(i.total_cents) AS due_cents, min(i.due_date) AS oldest_due
+              sum(${OUTSTANDING_SQL}) AS due_cents, min(i.due_date) AS oldest_due
          FROM invoices i JOIN tenants t ON t.id=i.tenant_id JOIN resellers r ON r.id=i.reseller_id
         WHERE i.status IN ('open','overdue')
-        GROUP BY t.id ORDER BY due_cents DESC LIMIT 8`,
+        GROUP BY t.id HAVING due_cents > 0 ORDER BY due_cents DESC LIMIT 8`,
     )
     .all();
 
@@ -172,7 +178,7 @@ async function resellerDashboard(resellerId) {
                  AND c.calldate >= date('now','-30 days')) AS calls_30d,
               (SELECT coalesce(round(sum(c.billsec)/60.0,0),0) FROM cdrs c
                 WHERE c.tenant_id=t.id AND c.calldate >= date('now','-30 days')) AS minutes_30d,
-              (SELECT coalesce(sum(i.total_cents),0) FROM invoices i
+              (SELECT coalesce(sum(${OUTSTANDING_SQL}),0) FROM invoices i
                 WHERE i.tenant_id=t.id AND i.status IN ('open','overdue')) AS due_cents
          FROM tenants t LEFT JOIN plans p ON p.id=t.plan_id
         WHERE t.reseller_id = ? ORDER BY minutes_30d DESC`,

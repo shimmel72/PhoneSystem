@@ -1180,6 +1180,40 @@ describe('privilege boundaries', () => {
     assert.equal(res.status, 400);
   });
 
+  test('a customer cannot settle their own invoice', async () => {
+    // Nothing charges a card: POST /pay writes a payments row and marks the
+    // invoice paid. So admitting the account holder meant a customer could
+    // open their own overdue invoice, press a button labelled "Pay", and have
+    // the portal thank them and clear the debt -- with no money, no
+    // transaction anywhere, and an arrears report that had just been told by
+    // the debtor that the debt was gone.
+    //
+    // Recording money that arrived belongs to whoever can see it arrive.
+    const mine = (await api('/billing/invoices', { token: tokens.acme })).body.data;
+    const open = mine.find((i) => i.status === 'open' || i.status === 'overdue');
+    assert.ok(open, 'the fixture should leave the customer an unpaid invoice');
+
+    const res = await api(`/billing/invoices/${open.id}/pay`, { token: tokens.acme, method: 'POST' });
+    assert.equal(res.status, 403);
+    // And it really is still owed afterwards.
+    const after = (await api('/billing/invoices', { token: tokens.acme })).body.data
+      .find((i) => i.id === open.id);
+    assert.notEqual(after.status, 'paid');
+  });
+
+  test('their reseller can record one for them', async () => {
+    // The other half: closing the door on the customer must not close it on
+    // the person who actually banks the cheque.
+    const mine = (await api('/billing/invoices', { token: tokens.acme })).body.data;
+    const open = mine.find((i) => i.status === 'open' || i.status === 'overdue');
+    const res = await api(`/billing/invoices/${open.id}/pay`, {
+      token: tokens.northwind,
+      method: 'POST',
+      body: { amount_cents: 100, method: 'check' },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+  });
+
   test('a customer cannot move their number to another account', async () => {
     const did = (await api('/dids', { token: tokens.acme })).body.data[0];
     const other = (await api('/tenants', { token: tokens.super })).body.data.find(

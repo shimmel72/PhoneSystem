@@ -17,6 +17,7 @@ import { securityHeaders, throttle } from './middleware/throttle.js';
 import { forwardedScheme } from './middleware/forwarded-scheme.js';
 import { asterisk, driverKind } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
+import { markOverdueInvoices, runMonthlyBilling } from './services/billing.js';
 import { sweepExpired as sweepVoicemail, expireTempGreetings } from './services/voicemail.js';
 import { scanSpool } from './services/voicemail-store.js';
 import { sweepDeliveries as sweepVoicemailDeliveries } from './services/voicemail-delivery.js';
@@ -576,6 +577,64 @@ const numberTimer = setInterval(() => {
   sweepOwnedNumbers().catch((err) => console.error(`[numbers] sweep failed: ${err.message}`));
 }, NUMBER_SWEEP_MS);
 numberTimer.unref?.();
+
+/**
+ * Billing, which nothing used to run.
+ *
+ * Every other sweep above had a timer and this one did not: invoices appeared
+ * only when somebody opened the portal and pressed Generate. A month nobody
+ * pressed it was a month nobody was billed, and there was no sign of it
+ * anywhere -- the accounts simply had no invoice, which looks the same as an
+ * account with nothing to bill.
+ *
+ * Two jobs, hourly, both cheap and both idempotent:
+ *
+ *   drafts    this month's invoices for every active account. Drafts, so the
+ *             queue fills without anybody being sent a demand for money that
+ *             no human has looked at. generateInvoice returns the existing
+ *             invoice for a (tenant, period), so running hourly creates each
+ *             one once and then does nothing.
+ *
+ *   overdue   issued invoices past their due date. Nothing did this, so no
+ *             invoice ever became overdue however long it went unpaid.
+ *
+ * Hourly rather than monthly because a monthly timer in a process that
+ * restarts is a timer that may never fire. Both jobs decide from the data what
+ * needs doing, so the frequency only controls how soon it happens.
+ *
+ * BILLING_AUTO_DRAFT=false turns the drafting off for a deployment that bills
+ * from somewhere else. Overdue marking keeps running -- it reports on invoices
+ * that already exist and is wrong to skip whoever issued them.
+ */
+const BILLING_SWEEP_MS = Number(process.env.BILLING_SWEEP_MINUTES || 60) * 60_000;
+const BILLING_AUTO_DRAFT = String(process.env.BILLING_AUTO_DRAFT ?? 'true').toLowerCase() !== 'false';
+
+function runBillingSweep() {
+  try {
+    const late = markOverdueInvoices();
+    if (late) console.log(`[billing] ${late} invoice(s) are now overdue`);
+  } catch (err) {
+    console.error(`[billing] overdue sweep failed: ${err.message}`);
+  }
+  if (!BILLING_AUTO_DRAFT) return;
+  try {
+    const { period, created, skipped } = runMonthlyBilling();
+    if (created.length) {
+      console.log(`[billing] drafted ${created.length} invoice(s) for ${period}`);
+    }
+    // Only worth a line when something was actually drafted alongside it --
+    // an account with nobody on a plan is skipped every hour forever, and
+    // logging that hourly is noise that buries the real entries.
+    if (created.length && skipped.length) {
+      console.log(`[billing] skipped ${skipped.length}: ${skipped.map((s) => s.name).join(', ')}`);
+    }
+  } catch (err) {
+    console.error(`[billing] drafting failed: ${err.message}`);
+  }
+}
+
+const billingTimer = setInterval(runBillingSweep, BILLING_SWEEP_MS);
+billingTimer.unref?.();
 
 /**
  * Shutting down, in a bounded amount of time.

@@ -316,15 +316,35 @@ export function resellerEarnings(resellerId) {
   if (!reseller) throw new HttpError(404, 'Reseller not found');
   const agreement = resellerAgreement(reseller);
 
+  // Net of each account's negotiated discount, which is what they are actually
+  // invoiced -- see generateInvoice, which applies the same percentage.
+  //
+  // This used to sum list price. A reseller who granted a customer 10% was
+  // still credited their full share of the undiscounted figure, so the
+  // platform funded a discount it never agreed to and the reseller's dashboard
+  // reported income nobody had been charged. The discount now comes out of the
+  // margin of whoever granted it, and MRR is a number that appears on a bill.
+  //
+  // Rounded per account rather than once at the end, because that is how the
+  // invoices round -- summing exact fractions here would drift from the sum of
+  // the bills by a cent per account.
   const book = db
     .prepare(
-      `SELECT coalesce(sum(p.monthly_price_cents), 0)   AS retail_cents,
-              coalesce(sum(p.wholesale_price_cents), 0) AS wholesale_cents,
-              count(*)                                  AS seats
-         FROM users u
-         JOIN plans p   ON p.id = u.plan_id
-         JOIN tenants t ON t.id = u.tenant_id
-        WHERE t.reseller_id = ? AND t.status = 'active' AND u.status = 'active'`,
+      `SELECT coalesce(sum(net_cents), 0)       AS retail_cents,
+              coalesce(sum(wholesale_cents), 0) AS wholesale_cents,
+              coalesce(sum(seats), 0)           AS seats
+         FROM (
+           SELECT t.id,
+                  CAST(ROUND(sum(p.monthly_price_cents) *
+                             (100 - coalesce(t.discount_pct, 0)) / 100.0) AS INTEGER) AS net_cents,
+                  sum(p.wholesale_price_cents) AS wholesale_cents,
+                  count(*)                     AS seats
+             FROM users u
+             JOIN plans p   ON p.id = u.plan_id
+             JOIN tenants t ON t.id = u.tenant_id
+            WHERE t.reseller_id = ? AND t.status = 'active' AND u.status = 'active'
+            GROUP BY t.id
+         )`,
     )
     .get(resellerId);
 
@@ -351,6 +371,108 @@ export function resellerEarnings(resellerId) {
       collectedCents: collected,
     }),
   };
+}
+
+/**
+ * What is actually still owed on an invoice, and on an account.
+ *
+ * One definition, because there were two and they disagreed. The dashboard
+ * summed `total_cents` over open invoices, which ignores every part payment --
+ * an account that had paid all but ten dollars of a bill was reported as owing
+ * the whole thing, and the number on the operator's home screen was simply
+ * larger than the money owed.
+ *
+ * A void invoice is owed nothing; a draft has not been issued, so it is not a
+ * debt yet either. Both are excluded here rather than at each call site.
+ */
+export const OWING_STATUSES = ['open', 'overdue'];
+
+export function outstandingOnInvoice(invoiceId) {
+  const row = db
+    .prepare(
+      `SELECT i.total_cents,
+              coalesce((SELECT sum(p.amount_cents) FROM payments p
+                         WHERE p.invoice_id = i.id AND p.status = 'succeeded'), 0) AS paid
+         FROM invoices i WHERE i.id = ?`,
+    )
+    .get(invoiceId);
+  if (!row) return 0;
+  return Math.max(0, row.total_cents - row.paid);
+}
+
+/** The SQL fragment for "still owed", so every report counts it the same way. */
+export const OUTSTANDING_SQL = `
+  (i.total_cents - coalesce((SELECT sum(p.amount_cents) FROM payments p
+                              WHERE p.invoice_id = i.id AND p.status = 'succeeded'), 0))`;
+
+/** Everything an account still owes across its issued invoices. */
+export function outstandingForTenant(tenantId) {
+  return (
+    db
+      .prepare(
+        `SELECT coalesce(sum(${OUTSTANDING_SQL}), 0) AS due
+           FROM invoices i
+          WHERE i.tenant_id = ? AND i.status IN ('open','overdue')`,
+      )
+      .get(tenantId).due || 0
+  );
+}
+
+/**
+ * Moves issued invoices past their due date to overdue.
+ *
+ * Nothing did this. `overdue` was a status the schema allowed, the dashboard
+ * counted and the seed set by hand -- so on a real deployment no invoice ever
+ * became overdue however long it went unpaid, and "who owes me money and for
+ * how long" had no answer the portal could give.
+ *
+ * Only `open` moves. A draft has not been issued so it cannot be late, and a
+ * paid or void one is settled.
+ */
+export function markOverdueInvoices(today = new Date().toISOString().slice(0, 10)) {
+  const { changes } = db
+    .prepare(
+      `UPDATE invoices SET status = 'overdue'
+        WHERE status = 'open' AND due_date IS NOT NULL AND due_date < ?`,
+    )
+    .run(today);
+  return changes;
+}
+
+/**
+ * Creates this month's invoices, as drafts, for every account that has any.
+ *
+ * Drafts on purpose. Losing a month's revenue to a forgotten button is a real
+ * failure and this fixes it, but a job that issues and sends real demands for
+ * money with nobody looking is a different thing entirely: a wrong seat count
+ * or a plan changed mid-month goes out to a customer before any human sees it.
+ * So this fills the queue and a person presses Issue.
+ *
+ * Idempotent through generateInvoice, which returns the existing invoice for a
+ * (tenant, period) rather than making a second -- so running twice, or running
+ * after somebody has already generated by hand, changes nothing.
+ *
+ * An account with nobody on a plan is skipped, not failed: that is an ordinary
+ * state for an account being set up, and one of them must not stop the run.
+ */
+export function runMonthlyBilling({ period = monthStart(), status = 'draft' } = {}) {
+  const tenants = db
+    .prepare(`SELECT id, name FROM tenants WHERE status = 'active' ORDER BY id`)
+    .all();
+  const created = [];
+  const skipped = [];
+  for (const t of tenants) {
+    try {
+      const before = db
+        .prepare('SELECT id FROM invoices WHERE tenant_id = ? AND period_start = ?')
+        .get(t.id, period);
+      const invoice = generateInvoice(t.id, period, { status });
+      if (!before) created.push({ tenant_id: t.id, name: t.name, invoice_id: invoice.id });
+    } catch (err) {
+      skipped.push({ tenant_id: t.id, name: t.name, reason: err.message });
+    }
+  }
+  return { period, created, skipped };
 }
 
 /** Applies a payment and flips the invoice to paid when fully covered. */
@@ -381,10 +503,17 @@ export function payInvoice(invoiceId, { amountCents, method = 'card', reference 
         invoiceId,
       );
     }
-    db.prepare('UPDATE tenants SET balance_cents = balance_cents + ? WHERE id = ?').run(
-      amount,
-      invoice.tenant_id,
-    );
+    // `tenants.balance_cents` is deliberately no longer touched.
+    //
+    // The column is documented "negative => owes money" and this line credited
+    // it on every payment while nothing ever debited it for an invoice -- so it
+    // counted money received and called it a balance. An account that had been
+    // billed a hundred dollars and paid it in full read as a hundred dollars in
+    // credit, which is the opposite of square.
+    //
+    // Nothing read it, so nothing was visibly wrong; it was a wrong number
+    // waiting for a screen. What is owed comes from the invoices, which is the
+    // record that can be checked: see outstandingForTenant.
   });
   run();
   return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
