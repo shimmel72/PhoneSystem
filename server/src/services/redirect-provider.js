@@ -87,18 +87,17 @@ export class YealinkRedirect {
   constructor({ keyId, secret, baseUrl } = {}) {
     this.keyId = keyId;
     this.secret = secret;
-    // The default is the global cloud. An account in another region overrides
-    // it -- a key issued in one is refused in another as though it were wrong.
-    // Yealink publishes this as api-dm.yealink.com **on 8443**, not on 443.
-    // The port is the whole difference between a request that is refused at
-    // the socket and one that is answered, and it is easy to drop because no
-    // other API in this codebase carries one.
+    // Yealink's own reference client and their Postman collection both use
+    // https://dm.yealink.com, no port. The previous default here was
+    // api-dm.yealink.com:8443, taken from a docs page; that host and port
+    // appear in some of their material and answer for some accounts, so it is
+    // kept as a probe candidate rather than as the default.
     //
-    // Their own Postman demo uses dm.yealink.com with no port, and there are
-    // regional clouds besides -- so this is a default, not a fact, and
-    // `npm run yealink-rps -- --probe` tries the known candidates and says
-    // which one this account actually answers on.
-    this.baseUrl = (baseUrl || process.env.YEALINK_RPS_BASE_URL || 'https://api-dm.yealink.com:8443').replace(/\/+$/, '');
+    // Regional clouds exist besides, and a key issued in one is refused in
+    // another exactly as though it were wrong -- so this is a default, not a
+    // fact, and `npm run yealink-rps -- --probe` tries the known candidates
+    // with the real key and says which one this account answers on.
+    this.baseUrl = (baseUrl || process.env.YEALINK_RPS_BASE_URL || 'https://dm.yealink.com').replace(/\/+$/, '');
     // v1. The paths were written as v2 from inference and Yealink's published
     // API is v1 throughout -- a v2 path answers 404, which surfaces as the
     // non-JSON branch below rather than as anything naming the version.
@@ -118,6 +117,9 @@ export class YealinkRedirect {
     if (!this.keyId || !this.secret) {
       throw new HttpError(500, 'Yealink RPS is selected but its access key is not set');
     }
+    // Serialised once. The Content-MD5 is over these exact bytes, so anything
+    // that re-serialised the object between signing and sending would change
+    // the digest and nothing anywhere would say so.
     const payload = body ? JSON.stringify(body) : '';
     const headers = signedHeaders({
       method,
@@ -130,6 +132,7 @@ export class YealinkRedirect {
 
     const qs = new URLSearchParams(query).toString();
     const url = `${this.baseUrl}${path}${qs ? `?${qs}` : ''}`;
+    this.lastRequest = { method, url, headers, body: payload };
 
     let res;
     try {
@@ -162,6 +165,14 @@ export class YealinkRedirect {
     if (code !== 0) {
       throw new HttpError(502, message || `Yealink refused the request (code ${code})`, {
         vendor_code: code,
+        // The HTTP status as well as their code. The two say different things
+        // -- a 200 carrying a non-zero code is the API refusing the call,
+        // while a 401 or 403 is the gateway refusing the credentials before
+        // the API saw it -- and telling them apart is most of diagnosing this.
+        http_status: res.status,
+        // Which call it was. "Invalid request header" with no path attached
+        // sends somebody checking the wrong one of five endpoints.
+        path,
       });
     }
     return json.data ?? json.result ?? json;

@@ -110,11 +110,11 @@ finds its way here on its own.
    rather than at a customer site with a dead phone.
 
 **If the base URL is the thing that is wrong,** the message will say the host
-could not be reached rather than anything about your key. Yealink publishes
-this API at `https://api-dm.yealink.com:8443` — **the port matters**, and their
-own sample collection uses `https://dm.yealink.com` with no port, so there is
-more than one right answer depending on the account and region. Rather than
-guess:
+could not be reached rather than anything about your key. The default is
+`https://dm.yealink.com`, which is what Yealink's own reference client and
+Postman collection use; `https://api-dm.yealink.com:8443` appears in some of
+their documents and answers for some accounts, and there are regional clouds
+besides — so there is more than one right answer. Rather than guess:
 
 ```
 sudo node scripts/yealink-rps.mjs --probe
@@ -166,12 +166,75 @@ switch for this; a registered phone is servable on its own, by its password.
   console points at your URL, and that the phone has internet and its clock is
   set (TLS fails on a phone whose date is wrong).
 - **Test connection fails.** The key, the region, or the base URL. The message
-  is Yealink's own, and the three read differently:
+  is Yealink's own, and they read differently:
   - *"Could not reach"* — the host or the port. Run `--probe`.
+  - *"invalid request header"* — a header Yealink does not expect. Their API
+    takes exactly five: `X-Ca-Key`, `X-Ca-Timestamp`, `X-Ca-Nonce`,
+    `X-Ca-Signature`, and `Content-MD5` when there is a body. Notably **not**
+    `X-Ca-Signature-Headers`, which belongs to the Alibaba API Gateway scheme
+    their cloud runs on but their API does not use — this portal sent it until
+    it was corrected against Yealink's own reference client, and that is what
+    the message meant.
   - *a signature complaint* — the secret is wrong, or **this machine's clock is
     off**: every request is signed with a timestamp Yealink checks, so a server
-    a few minutes adrift is refused as though the key were bad.
+    a few minutes adrift is refused as though the key were bad. A reused nonce
+    inside five minutes is refused as a replay for the same reason.
   - *a key complaint* — the key belongs to another region, or was revoked.
+
+  When the call fails, the diagnostic prints **the exact string that was
+  signed** and every header that went with it (never the secret). That is the
+  thing that makes an argument with a vendor finishable: if Yealink support can
+  say what string *they* built, the first line that differs is the bug. Ask for
+  it on demand with:
+
+  ```
+  sudo node scripts/yealink-rps.mjs --show-signing
+  ```
+
+### What Yealink actually signs
+
+Recorded here because it is not the scheme it looks like. Their cloud runs on
+Alibaba's API Gateway and carries its `X-Ca-*` header names, so the obvious
+reading is that the gateway's v1 signing applies. It does not, and every
+difference is silent — a wrong canonical string produces a perfectly valid
+signature over a string the far end never builds.
+
+From Yealink's published reference client
+([`RpsJsonOpenApiDemo`](https://github.com/yealink/RpsJsonOpenApiDemo),
+`BodyParamHeaderBuilder` / `QueryFormParamHeaderBuilder`), a POST carrying JSON
+signs:
+
+```
+POST\n
+Content-MD5:{base64 md5 of the exact body bytes}\n   ← omitted when no body
+X-Ca-Key:{key}\n
+X-Ca-Nonce:{uuid}\n
+X-Ca-Timestamp:{ms since epoch}\n
+api/open/v1/server/list
+```
+
+and a GET carrying query parameters signs:
+
+```
+GET\n
+X-Ca-Key:{key}\n
+X-Ca-Nonce:{uuid}\n
+X-Ca-Timestamp:{ms}\n
+api/open/v1/device/checkMac\n
+mac=805e0c123456
+```
+
+Four things there differ from the gateway scheme, and all four were wrong
+here at first:
+
+- **No `Accept`, `Content-Type` or `Date` lines.** The gateway opens with four
+  fixed lines for those, blank when unset. Yealink's has none of them.
+- **Header names keep their original case** — `X-Ca-Key:`, not `x-ca-key:`.
+- **The path is signed with its leading slash removed.**
+- **Query parameters follow the path after a newline**, not behind a `?`,
+  sorted by name, with a blank value contributing its bare name and no `=`.
+
+The signature is base64 HMAC-SHA256 of that string with the access key secret.
 
 ---
 

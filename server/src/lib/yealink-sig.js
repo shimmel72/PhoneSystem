@@ -1,114 +1,171 @@
 import { createHmac, createHash, randomUUID } from 'node:crypto';
 
 /**
- * Signing a request to Yealink's management API.
+ * Signing a request to Yealink's RPS management API.
  *
- * Yealink's cloud runs on Alibaba Cloud's API Gateway, and its "open API"
- * carries that scheme's `X-Ca-*` headers: an access key id in the clear, a
- * timestamp, a nonce, and an HMAC-SHA256 signature over a canonical form of
- * the request. The secret signs the request and never travels on it -- which
- * is the whole reason getting the canonical form exactly right matters, and
- * why it lives here in one testable piece rather than inline in the driver.
+ * -------------------------------------------------------------------------
+ * This was written twice. The first version signed the *Alibaba Cloud API
+ * Gateway v1* scheme, on the reasonable-looking grounds that Yealink's cloud
+ * runs on that gateway and its headers are the gateway's `X-Ca-*` ones. That
+ * inference was wrong in every detail that matters, and produced a request
+ * Yealink answered with "invalid request header" and a complaint about the
+ * key -- two errors that between them describe a request whose headers it did
+ * not expect carrying a signature over a string it never built.
  *
- * A signer that is subtly wrong does not leak anything. It produces a request
- * Yealink refuses with a message about the signature, and no amount of
- * re-checking the key in the console explains it -- the same failure mode as
- * the SES signer, and handled the same way: isolate it, and give the operator
- * a Test connection button that makes a real call and shows what came back.
+ * What is implemented now is what Yealink's own reference client does, read
+ * from their published demo (github.com/yealink/RpsJsonOpenApiDemo, classes
+ * BodyParamHeaderBuilder and QueryFormParamHeaderBuilder). Their scheme
+ * resembles the gateway's and is not it:
  *
- * The canonical string is the API Gateway v1 form:
+ *   - Only five headers exist: X-Ca-Key, X-Ca-Timestamp, X-Ca-Nonce,
+ *     X-Ca-Signature, and Content-MD5 when there is a body. There is *no*
+ *     X-Ca-Signature-Headers. Sending one is itself the invalid header.
+ *   - Accept, Content-Type and Date are neither sent as signed values nor
+ *     present in the string to sign. The gateway scheme opens with four fixed
+ *     lines for them, blank if unset; Yealink's has none of them.
+ *   - Header names appear in the signed string in their original case --
+ *     `X-Ca-Key:`, not `x-ca-key:`.
+ *   - The path is signed with its leading slash *removed*
+ *     (`apiUrl.substring(1)` in their code).
+ *   - Query parameters follow the path after a newline, not after a `?`.
  *
- *   METHOD\n
- *   Accept\n
- *   Content-MD5\n
- *   Content-Type\n
- *   Date\n
- *   {each signed x-ca / lowercased header}:{value}\n   (sorted by name)
- *   {path}?{sorted query and form params}
+ * So the string to sign is, for a POST carrying JSON:
  *
- * Empty header lines are still present as blank lines -- dropping them is the
- * commonest way an implementation of this scheme ends up signing a string the
- * gateway did not.
+ *   POST\n
+ *   Content-MD5:{base64 md5 of the exact body bytes}\n   (omitted with no body)
+ *   X-Ca-Key:{key}\n
+ *   X-Ca-Nonce:{uuid}\n
+ *   X-Ca-Timestamp:{ms since epoch}\n
+ *   api/open/v1/server/list
+ *
+ * and for a GET carrying query parameters:
+ *
+ *   GET\n
+ *   X-Ca-Key:{key}\n
+ *   X-Ca-Nonce:{uuid}\n
+ *   X-Ca-Timestamp:{ms since epoch}\n
+ *   api/open/v1/device/checkMac\n
+ *   mac=805e0c123456
+ *
+ * A body request signs no query, and a query request has no Content-MD5 --
+ * that is not a simplification here, it is the shape of their two builders.
+ *
+ * The secret signs the request and never travels on it, which is exactly why
+ * the canonical form has to be right to the character and why it lives here
+ * in one testable piece: a signer that is subtly wrong leaks nothing and fails
+ * in a way no amount of re-checking the key in the console explains.
+ * -------------------------------------------------------------------------
  */
 
-/** RFC-1123-ish timestamp the gateway expects in the Date header. */
-export const httpDate = (d = new Date()) => d.toUTCString();
-
-/** Milliseconds since the epoch, as the X-Ca-Timestamp header wants. */
+/** Milliseconds since the epoch, as X-Ca-Timestamp wants it. */
 export const caTimestamp = (d = new Date()) => String(d.getTime());
 
-const md5Base64 = (body) =>
+/** Base64 of the MD5 digest of the body, as Content-MD5 wants it. */
+export const bodyMd5 = (body) =>
   body ? createHash('md5').update(body, 'utf8').digest('base64') : '';
 
 /**
- * The string the gateway signs, and the list of headers that went into it.
+ * Yealink's sorted parameter string.
  *
- * Returned together because the request has to carry X-Ca-Signature-Headers
- * naming exactly the headers that were signed, in the order they were signed,
- * or the gateway rebuilds a different string and rejects a correct signature.
+ * Sorted by key -- their builder puts them through a TreeMap -- and a
+ * parameter whose value is blank contributes its bare name with no `=`. Values
+ * are signed raw, exactly as the reference client does: it hands the map
+ * straight to the signer and separately to the HTTP client, so what is signed
+ * is the unencoded value even where the wire carries a percent-encoded one.
  */
-export function canonicalString({ method, path, headers = {}, query = {}, form = null }) {
-  const h = {};
-  for (const [k, v] of Object.entries(headers)) h[k.toLowerCase()] = v;
-
-  // Only x-ca-* headers (other than the signature itself) are signed, plus the
-  // four fixed ones below. Sorted by name, which is what the gateway does.
-  const signed = Object.keys(h)
-    .filter((k) => k.startsWith('x-ca-') && k !== 'x-ca-signature' && k !== 'x-ca-signature-headers')
-    .sort();
-  const signedLines = signed.map((k) => `${k}:${h[k] ?? ''}`);
-
-  // Query and form parameters share one sorted list in this scheme. A form
-  // body is signed by its fields, not by its bytes, so JSON bodies are carried
-  // by Content-MD5 instead and contribute nothing here.
-  const params = { ...query, ...(form ?? {}) };
-  const paramString = Object.keys(params)
+export function paramString(params = {}) {
+  return Object.keys(params)
     .sort()
-    .map((k) => (params[k] === '' || params[k] === undefined ? k : `${k}=${params[k]}`))
+    .map((k) => {
+      const v = params[k];
+      const blank = v === undefined || v === null || String(v).trim() === '';
+      return blank ? k : `${k}=${v}`;
+    })
     .join('&');
-  const resource = paramString ? `${path}?${paramString}` : path;
-
-  const lines = [
-    method.toUpperCase(),
-    h['accept'] ?? '',
-    h['content-md5'] ?? '',
-    h['content-type'] ?? '',
-    h['date'] ?? '',
-    ...signedLines,
-    resource,
-  ];
-  return { stringToSign: lines.join('\n'), signedHeaders: signed };
 }
 
-/** Base64 HMAC-SHA256, the gateway's signature. */
+/**
+ * The exact string Yealink hashes.
+ *
+ * `contentMd5` and `query` are the two mutually exclusive shapes above. Passing
+ * both is a caller error rather than something to reconcile here -- their API
+ * has no request that is both.
+ */
+export function canonicalString({
+  method,
+  path,
+  keyId,
+  nonce,
+  timestamp,
+  contentMd5 = '',
+  query = null,
+}) {
+  const lines = [method.toUpperCase()];
+  if (contentMd5) lines.push(`Content-MD5:${contentMd5}`);
+  lines.push(`X-Ca-Key:${keyId}`);
+  lines.push(`X-Ca-Nonce:${nonce}`);
+  lines.push(`X-Ca-Timestamp:${timestamp}`);
+  // Leading slash removed. Signing "/api/open/..." produces a valid-looking
+  // signature over a string the far end never builds.
+  lines.push(String(path).replace(/^\/+/, ''));
+
+  let out = lines.join('\n');
+  const qs = query ? paramString(query) : '';
+  if (qs) out += `\n${qs}`;
+  return out;
+}
+
+/** Base64 HMAC-SHA256, which is the signature. */
 export function sign(secret, stringToSign) {
   return createHmac('sha256', secret).update(stringToSign, 'utf8').digest('base64');
 }
 
 /**
- * Everything to put on an outgoing request: the headers, signature included.
+ * Every header to put on an outgoing request, signature included.
  *
- * `body` is the exact JSON string that will be sent, so its MD5 matches what
- * the gateway computes. Nonce is any unique value; the current time in
- * microseconds is plenty and needs no extra dependency.
+ * `body` is the exact JSON string that will be sent, so its MD5 is over the
+ * same bytes the far end hashes -- re-serialising it anywhere between here and
+ * fetch() would change the digest and nothing would say so.
+ *
+ * `nonce` and `now` are injectable so a test can pin the whole thing to a
+ * known vector; nothing else should pass them.
  */
-export function signedHeaders({ method, path, keyId, secret, query = {}, form = null, body = '', now = new Date() }) {
-  const contentType = body ? 'application/json; charset=utf-8' : '';
-  const headers = {
-    'x-ca-key': keyId,
-    'x-ca-timestamp': caTimestamp(now),
-    // Any unique value; the gateway only checks it is not reused. A UUID from
-    // the crypto source keeps this file off the "issues a credential with
-    // Math.random" list even though a nonce is not a credential.
-    'x-ca-nonce': randomUUID(),
-    accept: 'application/json',
-    date: httpDate(now),
-    ...(contentType ? { 'content-type': contentType } : {}),
-    ...(body ? { 'content-md5': md5Base64(body) } : {}),
-  };
+export function signedHeaders({
+  method,
+  path,
+  keyId,
+  secret,
+  query = null,
+  body = '',
+  now = new Date(),
+  nonce = randomUUID(),
+}) {
+  const timestamp = caTimestamp(now);
+  const contentMd5 = bodyMd5(body);
 
-  const { stringToSign, signedHeaders: signed } = canonicalString({ method, path, headers, query, form });
-  headers['x-ca-signature'] = sign(secret, stringToSign);
-  headers['x-ca-signature-headers'] = signed.join(',');
-  return headers;
+  const stringToSign = canonicalString({
+    method,
+    path,
+    keyId,
+    nonce,
+    timestamp,
+    contentMd5,
+    // A body request signs no query parameters -- see the note above.
+    query: body ? null : query,
+  });
+
+  return {
+    // Original case, because it is what their client sends and what any
+    // proxy in between will pass through unchanged. Node lowercases header
+    // names on the wire regardless; this is for readability and for the
+    // diagnostic, which prints them.
+    'X-Ca-Key': keyId,
+    'X-Ca-Timestamp': timestamp,
+    'X-Ca-Nonce': nonce,
+    'X-Ca-Signature': sign(secret, stringToSign),
+    ...(contentMd5 ? { 'Content-MD5': contentMd5 } : {}),
+    ...(body ? { 'Content-Type': 'application/json' } : {}),
+    // Deliberately absent: X-Ca-Signature-Headers, Accept, Date. See above --
+    // the first of those is what Yealink rejects as an invalid request header.
+  };
 }

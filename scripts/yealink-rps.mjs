@@ -7,6 +7,7 @@
  *   sudo node scripts/yealink-rps.mjs --probe      which base URL answers
  *   sudo node scripts/yealink-rps.mjs --mac 805ec0112233
  *   sudo node scripts/yealink-rps.mjs --base https://dm.yealink.com
+ *   sudo node scripts/yealink-rps.mjs --show-signing   the exact signed string
  *
  * `npm run yealink-rps` is the same on a checkout you own, and cannot work on
  * a deployment: npm runs it as you, and server/.env is not readable by you
@@ -44,6 +45,8 @@ process.chdir(serverDir);
 const { db } = await import(path.join(serverDir, 'src/db/index.js'));
 const { decrypt } = await import(path.join(serverDir, 'src/lib/secrets.js'));
 const { YealinkRedirect } = await import(path.join(serverDir, 'src/services/redirect-provider.js'));
+// For --show-signing, which rebuilds the signed string from what was sent.
+const { canonicalString } = await import(path.join(serverDir, 'src/lib/yealink-sig.js'));
 
 const args = process.argv.slice(2);
 const flag = (name) => {
@@ -52,10 +55,14 @@ const flag = (name) => {
 };
 
 /** Hosts Yealink has published for this API. Order is preference, not truth. */
+// dm.yealink.com first: it is what Yealink's own reference client and their
+// Postman collection use. api-dm on 8443 appears in some of their docs and
+// answers for some accounts, so it stays on the list rather than being the
+// default it used to be.
 const CANDIDATES = [
+  'https://dm.yealink.com',
   'https://api-dm.yealink.com:8443',
   'https://api-dm.yealink.com',
-  'https://dm.yealink.com',
   'https://dm.yealink.com:8443',
 ];
 
@@ -139,18 +146,75 @@ console.log(`    base URL          ${driver.baseUrl}`);
 console.log(`    key               ${String(keyId).slice(0, 6)}…`);
 
 const mac = flag('mac');
+
+/**
+ * The exact bytes that were signed, and the headers that went with them.
+ *
+ * Printed on request, and automatically when the call fails, because this is
+ * the one thing that makes a signature argument with a vendor finishable. Both
+ * sides can hash the same string and compare; without it the conversation is
+ * "it says invalid" against "it works for everyone else".
+ *
+ * The signature itself is shown -- it is a MAC over a public string and proves
+ * nothing without the secret -- and the secret never is.
+ */
+function showSigning() {
+  const req = driver.lastRequest;
+  if (!req) return;
+  console.log('');
+  console.log('  What was sent');
+  console.log(`    ${req.method} ${req.url}`);
+  for (const [k, v] of Object.entries(req.headers)) console.log(`    ${k}: ${v}`);
+  if (req.body) console.log(`    body: ${req.body}`);
+  console.log('');
+  console.log('  The string that was signed (\\n shown as ⏎, one line each)');
+  const s = signedStringFor(req);
+  for (const line of s.split('\n')) console.log(`    ${line}⏎`);
+  console.log('');
+  console.log('  Yealink hashes exactly that with HMAC-SHA256 and your secret, base64. If their');
+  console.log('  support can tell you what string *they* built, the first line that differs is');
+  console.log('  the bug.');
+}
+
+/** Rebuilds the signed string from a recorded request, for display only. */
+function signedStringFor(req) {
+  const u = new URL(req.url);
+  const query = u.search ? Object.fromEntries(u.searchParams) : null;
+  return canonicalString({
+    method: req.method,
+    path: u.pathname,
+    keyId: req.headers['X-Ca-Key'],
+    nonce: req.headers['X-Ca-Nonce'],
+    timestamp: req.headers['X-Ca-Timestamp'],
+    contentMd5: req.headers['Content-MD5'] || '',
+    query: req.body ? null : query,
+  });
+}
+
 try {
   const res = await driver.test();
   console.log(`    connection        ok -- ${res.detail}`);
+  if (flag('show-signing')) showSigning();
 } catch (err) {
   console.log(`    connection        FAILED -- ${err.message}`);
+  const status = err.details?.http_status;
+  const code = err.vendor_code ?? err.details?.vendor_code;
+  if (status) console.log(`    HTTP status       ${status}`);
+  if (code !== undefined && code !== null) console.log(`    Yealink code      ${code}`);
   console.log('');
   console.log('  What that usually means:');
   console.log('    "Could not reach"        the host or port is wrong. Try --probe.');
+  console.log('    "invalid request header" a header Yealink does not expect. Their API takes only');
+  console.log('                             X-Ca-Key, X-Ca-Timestamp, X-Ca-Nonce, X-Ca-Signature');
+  console.log('                             and Content-MD5 -- notably NOT X-Ca-Signature-Headers,');
+  console.log('                             which the Alibaba gateway scheme uses and this portal');
+  console.log('                             used to send.');
   console.log('    a signature complaint    the secret is wrong, or this machine\'s clock is off:');
-  console.log('                             the request is signed with a timestamp Yealink checks.');
+  console.log('                             the request is signed with a timestamp Yealink checks,');
+  console.log('                             and a nonce it refuses to see twice in five minutes.');
   console.log('    a key complaint          the key belongs to another region, or was revoked.');
-  console.log('');
+  // Unconditionally on failure: this is exactly when somebody needs it.
+  showSigning();
   process.exit(1);
 }
 

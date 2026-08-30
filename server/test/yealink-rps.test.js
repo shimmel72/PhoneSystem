@@ -2,6 +2,7 @@ import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { YealinkRedirect } from '../src/services/redirect-provider.js';
+import { canonicalString, sign, bodyMd5 } from '../src/lib/yealink-sig.js';
 
 /**
  * What actually goes on the wire to Yealink.
@@ -107,10 +108,57 @@ describe('what goes on the wire to Yealink', () => {
     assert.ok(h['x-ca-signature']);
     assert.ok(h['x-ca-nonce']);
     assert.ok(h['x-ca-timestamp']);
-    assert.ok(h['x-ca-signature-headers'].includes('x-ca-key'));
     // The whole point of a signature: the thing that proves the request is
     // ours does not travel on it.
     assert.ok(!JSON.stringify(seen[0]).includes('sh-secret'));
+  });
+
+  test('the only X-Ca headers are the four Yealink defines', async () => {
+    // X-Ca-Signature-Headers is what Yealink answered "invalid request header"
+    // to. It belongs to the Alibaba API Gateway scheme this driver was first
+    // written against; their API has no such header and refuses the request
+    // carrying it.
+    //
+    // Written as "these and no others" rather than as a list of forbidden
+    // names, so a future header from that scheme -- x-ca-stage, x-ca-version --
+    // fails here too instead of needing to be predicted.
+    //
+    // Only the x-ca surface is policed. `accept: */*` also goes out and is
+    // Node's own fetch default rather than anything this code added; Yealink
+    // neither signs nor reads Accept, so it is harmless and not worth fighting
+    // the HTTP client over.
+    seen.length = 0;
+    await driver().test();
+    const caHeaders = Object.keys(seen[0].headers).filter((k) => k.startsWith('x-ca-')).sort();
+    assert.deepEqual(caHeaders, ['x-ca-key', 'x-ca-nonce', 'x-ca-signature', 'x-ca-timestamp']);
+  });
+
+  test('the signature is over the string Yealink rebuilds from the request', async () => {
+    // The end-to-end check the unit tests cannot make: take what actually
+    // arrived, rebuild the canonical string from it the way the far end would,
+    // sign that, and compare. Anything the driver does between signing and
+    // sending -- re-serialising the body, appending a header, changing the
+    // path -- breaks this and nothing else catches it.
+    seen.length = 0;
+    await driver().test();
+    const req = seen[0];
+    const rebuilt = canonicalString({
+      method: req.method,
+      path: req.path,
+      keyId: req.headers['x-ca-key'],
+      nonce: req.headers['x-ca-nonce'],
+      timestamp: req.headers['x-ca-timestamp'],
+      contentMd5: req.headers['content-md5'] || '',
+      query: req.body ? null : req.query,
+    });
+    assert.equal(req.headers['x-ca-signature'], sign('sh-secret', rebuilt));
+  });
+
+  test('the MD5 is over the body bytes that were actually sent', async () => {
+    seen.length = 0;
+    await driver().test();
+    const req = seen[0];
+    assert.equal(req.headers['content-md5'], bodyMd5(req.body));
   });
 
   test('a body is carried by Content-MD5', async () => {
