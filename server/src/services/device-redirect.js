@@ -155,12 +155,26 @@ export function redirectEligibility(deviceId) {
   };
 }
 
-/** Records the outcome on the row, which is what every screen reads. */
-function record(deviceId, status, error = '') {
+/**
+ * Records the outcome on the row, which is what every screen reads.
+ *
+ * The vendor's message *and which call produced it*. The drivers already carry
+ * the path and the vendor's own code on the error, and this used to keep only
+ * the sentence -- so "YMCS refused the request" was recorded identically
+ * whether the account listing, the server entry or the device record was what
+ * it refused. Those are three different problems with three different fixes,
+ * and the one field that separates them was being dropped on the floor.
+ */
+function record(deviceId, status, err = '') {
+  const message = typeof err === 'string' ? err : String(err?.message ?? '');
+  const d = typeof err === 'string' ? null : err?.details;
+  const where = [d?.path, d?.vendor_code ? `code ${d.vendor_code}` : '', d?.http_status ? `HTTP ${d.http_status}` : '']
+    .filter(Boolean)
+    .join(', ');
   db.prepare(
     `UPDATE devices SET redirect_status = ?, redirect_error = ?, redirect_at = datetime('now')
       WHERE id = ?`,
-  ).run(status, String(error).slice(0, 500), deviceId);
+  ).run(status, `${message}${where ? ` [${where}]` : ''}`.slice(0, 500), deviceId);
 }
 
 /**
@@ -260,7 +274,7 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed' } = {}) 
     : undefined;
 
   try {
-    await driver.register({
+    const outcome = await driver.register({
       mac: device.mac_address,
       url,
       user: creds.user,
@@ -272,7 +286,11 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed' } = {}) 
       // never had.
       serial: device.serial_number || '',
     });
-    record(deviceId, 'registered');
+    // Registered, but say so with the caveat when there is one. The phone will
+    // be redirected either way, so this is not a failure -- but a handset that
+    // needed its Machine ID and did not get it will refuse, and this row is
+    // the only place that could ever explain why.
+    record(deviceId, 'registered', outcome?.warning ?? '');
     // A MAC that is in service is not one to forget. Without this, a handset
     // deleted and re-added while the vendor was unreachable could be
     // unregistered by the drain right after being registered here.
@@ -286,7 +304,7 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed' } = {}) 
     // The vendor's own words, kept. "Register failed" sends somebody to the
     // wrong place; "device not found in your account" is a conversation with
     // a supplier, and the two look identical once summarised.
-    record(deviceId, 'failed', err.message);
+    record(deviceId, 'failed', err);
     console.error(`[redirect] ${device.mac_address} failed: ${err.message}`);
     return { attempted: true, ok: false, error: err.message };
   }

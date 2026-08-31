@@ -82,7 +82,23 @@ const handler = (req, res) => {
       seen.serverExists = true;
       return reply(200, { id: 43 });
     }
-    if (url.pathname === '/v2/rps/devices') return reply(200, { id: 7 });
+    if (url.pathname === '/v2/rps/devices') {
+      const sent = JSON.parse(body || '{}');
+      // A YMCS that refuses the Machine ID field by name, and one that refuses
+      // the device outright -- the two have to be told apart, because only the
+      // first is safe to retry without the serial.
+      if (seen.refuseDeviceAlways) {
+        return reply(400, { code: '900404', message: 'Device not found in your account' });
+      }
+      if (seen.refuseDeviceWithSerial && 'machineId' in sent) {
+        return reply(400, {
+          code: '900444',
+          message: 'Parameter error',
+          details: [{ field: 'machineId', message: 'unknown field' }],
+        });
+      }
+      return reply(200, { id: 7 });
+    }
     if (url.pathname === '/v2/rps/deleteDevices') return reply(200, {});
     if (url.pathname === '/v2/rps/listDevices') {
       const known = JSON.parse(body || '{}').filter?.mac === '805ec0112233';
@@ -284,6 +300,54 @@ describe('what goes on the wire to YMCS', () => {
     });
     const add = seen.find((r) => r.path === '/v2/rps/devices');
     assert.ok(!('machineId' in JSON.parse(add.body)));
+  });
+
+  test('a refused Machine ID field costs the serial, not the registration', async () => {
+    // The field name could not be verified against a live account, and a
+    // wrong one must not be able to stop an estate registering. If YMCS
+    // answers and refuses the request carrying it, the device is registered
+    // without it and the caller is told why.
+    seen.length = 0;
+    seen.serverExists = true;
+    seen.refuseDeviceWithSerial = true;
+
+    const res = await driver().register({
+      mac: '805ec0112233',
+      url: 'https://portal.example/prov/tok/',
+      user: 'u',
+      password: 'p',
+      serial: 'SN-12345',
+    });
+
+    assert.equal(res.ok, true, 'the phone was left unregistered over a field name');
+    assert.match(res.warning, /machineId/);
+    // Two attempts: the second carries no serial at all.
+    const adds = seen.filter((r) => r.path === '/v2/rps/devices').map((r) => JSON.parse(r.body));
+    assert.equal(adds.length, 2);
+    assert.equal(adds[0].machineId, 'SN-12345');
+    assert.ok(!('machineId' in adds[1]));
+    seen.refuseDeviceWithSerial = false;
+  });
+
+  test('but a refusal that has nothing to do with the serial still stands', async () => {
+    // The fallback is for one specific doubt. A MAC YMCS does not recognise
+    // must still fail loudly -- retrying it without the serial would turn a
+    // real, actionable refusal into a success and a phone that never provisions.
+    seen.length = 0;
+    seen.serverExists = true;
+    seen.refuseDeviceAlways = true;
+    await assert.rejects(
+      () =>
+        driver().register({
+          mac: '805ec0112233',
+          url: 'https://portal.example/prov/tok/',
+          user: 'u',
+          password: 'p',
+          serial: 'SN-12345',
+        }),
+      /not found/i,
+    );
+    seen.refuseDeviceAlways = false;
   });
 
   test('and creates one when the account has none', async () => {

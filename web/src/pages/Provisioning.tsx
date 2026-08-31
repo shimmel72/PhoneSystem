@@ -276,7 +276,15 @@ export function Provisioning() {
       key: 'redirect',
       header: 'Zero-touch',
       render: (p) =>
-        p.redirect_status === 'registered' ? (
+        p.redirect_status === 'registered' && p.redirect_error ? (
+          // Registered, with a caveat. The phone will be redirected, so this is
+          // not a failure -- but something the vendor would not accept was
+          // dropped to get here, and a plain green badge would be the last
+          // chance anybody had to notice.
+          <Badge tone="warning" title={p.redirect_error}>
+            registered, with a warning
+          </Badge>
+        ) : p.redirect_status === 'registered' ? (
           <Badge tone="good">
             <StatusDot tone="good" />
             registered

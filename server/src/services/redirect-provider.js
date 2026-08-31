@@ -545,17 +545,43 @@ export class YmcsRedirect {
   async register({ mac, url, user, password, serial }) {
     if (!mac) throw new HttpError(422, 'A MAC address is required to register a phone');
     const serverId = await this.#ensureServer({ url, user, password });
-    await this.#call('POST', '/v2/rps/devices', {
-      mac,
-      serverId,
-      // YMCS's own console labels this "Machine ID" and asks for the serial
-      // number from the sticker underneath the phone. Sent only when we have
-      // one: a device recorded before the portal collected serials still
-      // registers exactly as it did, rather than being refused for a field it
-      // never had.
-      ...(serial ? { [YMCS_SERIAL_FIELD]: serial } : {}),
-    });
-    return { ok: true, mac, url, server_id: serverId };
+    // YMCS's own console labels this "Machine ID" and asks for the serial
+    // number from the sticker underneath the phone. Sent only when we have
+    // one: a device recorded before the portal collected serials still
+    // registers exactly as it did, rather than being refused for a field it
+    // never had.
+    const body = { mac, serverId, ...(serial ? { [YMCS_SERIAL_FIELD]: serial } : {}) };
+
+    try {
+      await this.#call('POST', '/v2/rps/devices', body);
+      return { ok: true, mac, url, server_id: serverId };
+    } catch (err) {
+      // The field name is the one thing here that could not be verified
+      // against a live account, and getting it wrong must not be able to stop
+      // a phone being redirected at all. If YMCS *answered* and refused a
+      // request carrying the serial, try once more without it: a handset
+      // pointed here without its Machine ID is a smaller problem than an
+      // estate that stops registering because of a spelling.
+      //
+      // Only on an answer, never on a network failure -- retrying a timeout
+      // without a field diagnoses nothing and doubles the wait.
+      const answered = !err.details?.retry;
+      if (!serial || !answered) throw err;
+
+      await this.#call('POST', '/v2/rps/devices', { mac, serverId });
+      return {
+        ok: true,
+        mac,
+        url,
+        server_id: serverId,
+        // Carried back rather than swallowed. The phone is redirected, so this
+        // is not a failure -- but a pre-2018 handset needs the Machine ID and
+        // will refuse without it, and nothing else would ever say why.
+        warning:
+          `YMCS refused "${YMCS_SERIAL_FIELD}" (${err.message}), so ${mac} is registered without its `
+          + 'serial number. Set YMCS_SERIAL_FIELD to the name your account uses.',
+      };
+    }
   }
 
   async unregister({ mac }) {
