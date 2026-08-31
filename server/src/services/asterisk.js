@@ -2427,8 +2427,21 @@ const countHop = (tenant) => ` same => n,Gosub(hops-${tenant.id},s,1)`;
  * How long to wait for a woken app to register, in seconds. 0 turns the whole
  * mechanism off, for a deployment that would rather have the missed calls than
  * the delay.
+ *
+ * Eight, not three. Three was sized for a handset that was usually registered
+ * already, when the app held a foreground service open and the wake was the
+ * rare recovery path. The app no longer runs in the background at all, so
+ * every call to it now pays a cold start: FCM delivery, then a JavaScript
+ * bundle loading headless, then TLS, then REGISTER. Three seconds covers the
+ * fast half of that and cuts off the rest.
+ *
+ * Raising the ceiling is close to free in the common case, because the wait
+ * ends the moment the endpoint stops being UNAVAILABLE rather than running to
+ * the limit -- a phone that wakes in one second delays the caller by one
+ * second. It costs only where the handset is genuinely unreachable, which is
+ * the case that was going to end in voicemail regardless.
  */
-const wakeSeconds = () => Math.max(0, Number(process.env.MOBILE_WAKE_SECONDS ?? 3));
+const wakeSeconds = () => Math.max(0, Number(process.env.MOBILE_WAKE_SECONDS ?? 8));
 
 /** How often the wait re-checks. Short, so a fast app is not made to wait. */
 const WAKE_TICK = 0.25;
@@ -2498,6 +2511,18 @@ function renderMobileWake(tenant) {
       // whose line this is.
       ` same => n,UserEvent(PushWake,PTenant: ${tenant.id},PExtId: ${line.id},` +
         `PExten: ${line.number},PCaller: \${CALLERID(num)},PName: \${CALLERID(name)})`,
+      // Ringback, so the wait is not silence.
+      //
+      // Nothing has answered and nothing is ringing yet, so without this the
+      // caller gets dead air for however long the wake takes -- which was
+      // tolerable at three seconds and is not at eight. Ringing() sends 180
+      // and the caller hears their own network's ringback, which is also the
+      // truth: the phone is about to ring.
+      //
+      // Safe when the wait turns out to be zero. A handset that is already
+      // registered leaves the loop on the first check, and all this cost is a
+      // 180 sent a fraction of a second before Dial() would have sent one.
+      ' same => n,Ringing()',
       ' same => n,Set(PWTRY=0)',
       // The label has to sit on an application. A bare `same => n(poll)` is
       // not a priority Asterisk will load -- it rejects the extension, and a

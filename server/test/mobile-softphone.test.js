@@ -589,6 +589,21 @@ describe('waking an app before the call is dialled at it', () => {
     assert.match(ctx, /!="UNAVAILABLE"\]\?ready/);
   });
 
+  /**
+   * The wait is long enough now that silence would be a fault in itself: the
+   * app holds no foreground service, so every call to it pays a cold start and
+   * MOBILE_WAKE_SECONDS was raised to match. A caller hearing nothing for eight
+   * seconds hangs up before the phone has finished waking.
+   */
+  test('the caller hears ringback while the app is woken, not silence', () => {
+    const dp = dialplan({ PUSH_PROVIDER: 'simulated' });
+    const ctx = dp.slice(dp.indexOf('[mobwake-1]'));
+    const ring = ctx.indexOf('Ringing()');
+    const poll = ctx.indexOf('(poll)');
+    assert.ok(ring !== -1, 'nothing tells the caller the phone is being woken');
+    assert.ok(ring < poll, 'ringback starts after the wait it is meant to cover');
+  });
+
   test('the event carries what the handset needs to show a caller', () => {
     const dp = dialplan({ PUSH_PROVIDER: 'simulated' });
     const ctx = dp.slice(dp.indexOf('[mobwake-1]'));

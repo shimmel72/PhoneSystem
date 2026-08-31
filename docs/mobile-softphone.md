@@ -73,9 +73,14 @@ So the call is announced out of band:
    appear and dials it.
 
 The wait ends the moment the endpoint registers, so a warm app costs a fraction
-of a second. The full timeout (`MOBILE_WAKE_SECONDS`, default 3) is only spent
+of a second. The full timeout (`MOBILE_WAKE_SECONDS`, default 8) is only spent
 when nothing is coming, which is the case where the call was going to fail
-anyway.
+anyway. The caller hears ringback for the duration rather than silence.
+
+Eight rather than three because the Android app no longer holds a foreground
+service open: every call to it now pays a cold start — FCM delivery, a
+JavaScript bundle loading headless, TLS, then REGISTER — where the old default
+was sized for a handset that was usually registered already.
 
 **On iOS this must be a VoIP push (PushKit).** Only a VoIP push is delivered to
 a suspended app with the priority to register in time. Apple requires an app
@@ -338,7 +343,7 @@ phone that rings when it is in somebody's pocket.
 | `APNS_ENV` | `production` | `sandbox` for a debug build |
 | `FCM_SERVICE_ACCOUNT` | — | Service-account JSON, or a path to it |
 | `PUSH_PROVIDER` | — | `simulated` logs instead of sending, for a test rig |
-| `MOBILE_WAKE_SECONDS` | `3` | How long the dialplan waits. `0` disables the whole mechanism |
+| `MOBILE_WAKE_SECONDS` | `8` | How long the dialplan waits, with ringback to the caller. `0` disables the whole mechanism |
 | `MOBILE_MAX_INSTALLS` | `5` | Installs per person before the oldest is retired |
 | `MOBILE_QUALIFY_SECONDS` | `300` | How often the switch checks an app's contact is still there. Five minutes rather than a desk phone's one: the reply goes over a cellular radio, which runs at power for seconds after every packet. Clamped to 60–600, and **sent to the app**, whose connection watchdog is three of these intervals |
 | `MOBILE_TRANSPORT` | `transport-tls` | The transport apps are issued. Not `SIP_DEFAULT_TRANSPORT` — see below. `transport-wss` for a WebRTC client |
