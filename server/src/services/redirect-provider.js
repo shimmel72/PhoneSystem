@@ -57,6 +57,20 @@ export function sameProvisioningUrl(a, b) {
   return Boolean(a) && Boolean(b) && parse(a) === parse(b);
 }
 
+/**
+ * How long to wait on the vendor's cloud before giving up.
+ *
+ * Bounded because these calls now happen on the path of an ordinary portal
+ * action -- adding a phone -- and node's fetch has no timeout of its own. A
+ * cloud that accepts a connection and never answers would otherwise hold the
+ * request open until something upstream gave up, which on a proxy is usually
+ * sixty seconds of a spinner and then an error that says nothing.
+ */
+const REDIRECT_TIMEOUT_MS = Number(process.env.REDIRECT_TIMEOUT_MS || 10_000);
+
+/** An AbortSignal that fires at the timeout, for a fetch that would otherwise hang. */
+const deadline = () => AbortSignal.timeout(REDIRECT_TIMEOUT_MS);
+
 /** The URL a server row carries, whichever spelling the cloud uses. */
 const serverUrlOf = (s) => s?.url ?? s?.serverUrl ?? s?.server_url ?? '';
 
@@ -175,6 +189,7 @@ export class YealinkRedirect {
       res = await fetch(url, {
         method,
         headers,
+        signal: deadline(),
         ...(payload ? { body: payload } : {}),
       });
     } catch (err) {
@@ -385,6 +400,7 @@ export class YmcsRedirect {
       res = await fetch(url, {
         method: 'POST',
         headers: { ...this.#common(), Authorization: `Basic ${basic}` },
+        signal: deadline(),
         body,
       });
     } catch (err) {
@@ -429,7 +445,7 @@ export class YmcsRedirect {
 
     let res;
     try {
-      res = await fetch(url, { method, headers, ...(payload ? { body: payload } : {}) });
+      res = await fetch(url, { method, headers, signal: deadline(), ...(payload ? { body: payload } : {}) });
     } catch (err) {
       throw new HttpError(502, `Could not reach YMCS (${this.baseUrl}): ${err.message}`, { retry: true });
     }

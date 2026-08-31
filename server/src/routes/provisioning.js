@@ -22,6 +22,12 @@ import {
   fileName,
 } from '../services/provisioning.js';
 import { redirectDriver, redirectDriverOverride } from '../services/redirect-provider.js';
+// Minting a phone's provisioning credentials lives beside the automatic
+// registration that also needs it, so both cannot disagree about what the
+// phone was told. See services/device-redirect.js.
+import {
+  REDIRECT_VENDORS, ensureDeviceCredentials, vendorOfDevice,
+} from '../services/device-redirect.js';
 
 export const router = Router();
 
@@ -632,34 +638,7 @@ function driverForDevice(tenant, vendor) {
 }
 
 /** The vendor a device's phone model implies -- lower-cased, first word. */
-function vendorOf(device) {
-  const model = device.phone_model_id
-    ? db.prepare('SELECT vendor FROM phone_models WHERE id = ?').get(device.phone_model_id)
-    : null;
-  return String(model?.vendor || device.vendor || '').trim().toLowerCase().split(/\s+/)[0] || '';
-}
-
-/**
- * Ensures a device has its own provisioning credentials, and returns them.
- *
- * Registering a phone with a redirection service is exactly the case that
- * needs them: the URL is then reachable whenever the phone boots, which is any
- * time from now until the customer unplugs it, so the credential is what keeps
- * it from being a standing way to read a SIP password. Made here rather than
- * asked for, so the zero-touch flow is one action and not three.
- */
-function ensureDeviceCredentials(device) {
-  if (device.provisioning_user) {
-    return { user: device.provisioning_user, password: decrypt(device.provisioning_password) };
-  }
-  const user = device.sip_username;
-  const password = randomText(24);
-  db.prepare('UPDATE devices SET provisioning_user = ?, provisioning_password = ? WHERE id = ?')
-    .run(user, encrypt(password), device.id);
-  return { user, password };
-}
-
-const REDIRECT_VENDORS = new Set(['yealink']);
+const vendorOf = vendorOfDevice;
 
 /**
  * The redirection account for the caller's book, for the setup screen.

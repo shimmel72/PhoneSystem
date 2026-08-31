@@ -29,6 +29,7 @@ import { sweepInFlight as sweepFaxes, sweepDeliveries, sweepFaxRetention } from 
 import { sealPending } from './services/media-custody.js';
 import { mailer } from './services/mailer.js';
 import { sweepQuoteEmails, sweepQuoteReminders } from './services/quotes.js';
+import { drainForgotten, sweepDeviceRedirects } from './services/device-redirect.js';
 
 import { router as authRoutes } from './routes/auth.js';
 import { router as complianceRoutes } from './routes/compliance.js';
@@ -635,6 +636,58 @@ function runBillingSweep() {
 
 const billingTimer = setInterval(runBillingSweep, BILLING_SWEEP_MS);
 billingTimer.unref?.();
+
+/**
+ * Handsets the vendor's cloud has not been told about.
+ *
+ * Every path that adds or changes a device now registers it on the spot, and
+ * this is the net under that. It catches three things the request path cannot:
+ *
+ *   a phone added while the vendor's API was down or slow, which failed and
+ *   would otherwise stay failed until somebody opened its page;
+ *
+ *   a phone that became registrable afterwards -- the API key entered a week
+ *   after the handsets were loaded in, the account's provisioning URL switched
+ *   on later;
+ *
+ *   every device that existed before any of this was written, which has never
+ *   been attempted at all.
+ *
+ * A quarter of an hour, and fifty at a time. The rate matters: the third case
+ * is a whole estate at once on first run, and firing a few hundred calls at a
+ * supplier in one burst is how an API key gets rate-limited. Fifty per pass
+ * works through it in minutes and stays quiet forever after, because a device
+ * that registers leaves the query.
+ */
+const REDIRECT_SWEEP_MS = Number(process.env.REDIRECT_SWEEP_MINUTES || 15) * 60_000;
+
+async function runRedirectSweep() {
+  try {
+    const { registered, failed } = await sweepDeviceRedirects();
+    // Silent when there was nothing to do, which is the steady state. A line
+    // every fifteen minutes saying "0 registered" is how the ones that matter
+    // stop being read.
+    if (registered || failed) {
+      console.log(`[redirect] sweep registered ${registered}, ${failed} still failing`);
+    }
+  } catch (err) {
+    console.error(`[redirect] sweep failed: ${err.message}`);
+  }
+  try {
+    // The other direction: handsets deleted here that the vendor is still
+    // pointing at us. Queued at delete time because those paths are deep in
+    // synchronous teardown code, and drained here.
+    const { forgotten, failed } = await drainForgotten();
+    if (forgotten || failed) {
+      console.log(`[redirect] unregistered ${forgotten}, ${failed} still pending`);
+    }
+  } catch (err) {
+    console.error(`[redirect] drain failed: ${err.message}`);
+  }
+}
+
+const redirectTimer = setInterval(runRedirectSweep, REDIRECT_SWEEP_MS);
+redirectTimer.unref?.();
 
 /**
  * Shutting down, in a bounded amount of time.

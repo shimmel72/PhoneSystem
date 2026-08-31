@@ -1,0 +1,345 @@
+import { test, describe, before, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+/**
+ * Telling the vendor's cloud about a handset without anybody remembering to.
+ *
+ * Registration used to be a button on the provisioning page. It worked, and it
+ * was only ever pressed for phones added on the screen next to it -- so a
+ * handset added as a resource, or one whose MAC was typed in a day later,
+ * reached the customer's desk pointing at nothing. The phone comes up blank at
+ * a site nobody here can reach, which is the failure this whole feature exists
+ * to prevent.
+ *
+ * What is asserted here is the *decision*, not the vendor call: a recording
+ * stub stands in for Yealink, so these can say what was sent, how often, and
+ * what happened when it refused. The live call has no test and cannot have
+ * one; it has the Test connection button instead.
+ */
+
+const ROOT = path.join(import.meta.dirname, '..');
+let db;
+let svc;
+let stub;
+let YEALINK;
+let POLYCOM;
+
+/**
+ * A vendor that says what it was asked, and can be told to refuse.
+ *
+ * Recording every call rather than only the last is what lets the idempotence
+ * claim be tested at all -- "registering twice is harmless" is unfalsifiable
+ * against a stub that keeps one value.
+ */
+class RecordingVendor {
+  constructor() {
+    this.calls = [];
+    this.fail = null;
+  }
+
+  get vendor() {
+    return 'yealink';
+  }
+
+  async register(args) {
+    this.calls.push({ op: 'register', ...args });
+    if (this.fail) throw new Error(this.fail);
+    return { ok: true };
+  }
+
+  async unregister(args) {
+    this.calls.push({ op: 'unregister', ...args });
+    if (this.fail) throw new Error(this.fail);
+    return { ok: true };
+  }
+
+  async test() {
+    return { ok: true };
+  }
+
+  registered(mac) {
+    return this.calls.filter((c) => c.op === 'register' && c.mac === mac);
+  }
+}
+
+const rowOf = (id) => db.prepare('SELECT * FROM devices WHERE id = ?').get(id);
+
+/** A desk phone, by default a Yealink with a MAC -- the registrable case. */
+let nextId = 100;
+function makeDevice({ mac = '001565000001', model = YEALINK, kind = 'desk_phone', tenant = 1 } = {}) {
+  const id = ++nextId;
+  db.prepare(
+    `INSERT INTO devices (id,tenant_id,extension_id,label,kind,mac_address,phone_model_id,
+                          sip_username,sip_password)
+     VALUES (?,?,11,'Phone',?,?,?,?,'x')`,
+  ).run(id, tenant, kind, mac, model, `u-${id}`);
+  return id;
+}
+
+before(async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redirect-'));
+  process.env.DB_PATH = path.join(dir, 'test.db');
+  process.env.PUBLIC_BASE_URL = 'https://portal.example.com';
+  process.env.SECRET_KEY = 'k'.repeat(48);
+
+  const dbmod = await import('../src/db/index.js');
+  db = dbmod.db;
+  dbmod.migrate();
+  svc = await import('../src/services/device-redirect.js');
+  const provider = await import('../src/services/redirect-provider.js');
+
+  stub = new RecordingVendor();
+  provider.__setRedirectDriver(stub);
+
+  db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+  db.prepare(
+    `INSERT INTO tenants (id,reseller_id,name,slug,sip_domain,provisioning_token)
+     VALUES (1,1,'Acme','acme','a.x','tok-acme-0000000000000000')`,
+  ).run();
+  // A second account with no provisioning URL switched on: there is nowhere to
+  // point a phone, and saying so is better than registering it at a 404.
+  db.prepare(
+    `INSERT INTO tenants (id,reseller_id,name,slug,sip_domain,provisioning_token)
+     VALUES (2,1,'Initech','initech','i.x','')`,
+  ).run();
+  db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (11,1,'1001','Dana')").run();
+  // Ids are looked up, not pinned: migrate() seeds starter templates, so the
+  // low ids are already taken and a fixture that assumes otherwise fails in
+  // the before hook where nothing explains why.
+  YEALINK = Number(
+    db.prepare(`INSERT INTO phone_models (vendor,model,file_pattern,format,template)
+                VALUES ('Yealink','T54W','{mac}.cfg','text','x')`).run().lastInsertRowid,
+  );
+  POLYCOM = Number(
+    db.prepare(`INSERT INTO phone_models (vendor,model,file_pattern,format,template)
+                VALUES ('Polycom','VVX450','{mac}.cfg','text','x')`).run().lastInsertRowid,
+  );
+  db.prepare(
+    `INSERT INTO redirect_accounts (reseller_id,vendor,access_key_id,access_key,status)
+     VALUES (1,'yealink','AK-test','key-test','ok')`,
+  ).run();
+});
+
+beforeEach(() => {
+  stub.calls = [];
+  stub.fail = null;
+});
+
+describe('what gets registered, and what is left alone', () => {
+  test('a Yealink with a MAC is registered, pointed at its account URL', async () => {
+    const id = makeDevice({ mac: '001565aa0001' });
+    const res = await svc.syncDeviceRedirect(id);
+
+    assert.equal(res.ok, true);
+    assert.equal(rowOf(id).redirect_status, 'registered');
+
+    const [call] = stub.registered('001565aa0001');
+    assert.ok(call, 'the vendor was told about this MAC');
+    // The account's own URL, token and all. A phone sent to the wrong
+    // account's URL is refused, and looks identical to one never registered.
+    assert.equal(call.url, 'https://portal.example.com/prov/tok-acme-0000000000000000/');
+    assert.equal(call.model, 'T54W');
+  });
+
+  test('the phone is given credentials to present, not registered without them', async () => {
+    // The failure this prevents: a device registered with an empty password is
+    // redirected correctly, asks for its file, and is refused -- which on
+    // every screen looks exactly like a redirect that never happened.
+    const id = makeDevice({ mac: '001565aa0002' });
+    await svc.syncDeviceRedirect(id);
+
+    const [call] = stub.registered('001565aa0002');
+    assert.ok(call.user, 'a username was sent');
+    assert.ok(call.password && call.password.length >= 16, 'a real password was sent');
+    // And kept, so the phone is served whenever it eventually boots.
+    assert.ok(rowOf(id).provisioning_user);
+    assert.ok(rowOf(id).provisioning_password);
+  });
+
+  test('a softphone is not attempted, and is not recorded as failed', async () => {
+    // Every app install in the estate would otherwise show as failed forever.
+    //
+    // Given a MAC on purpose, though a real app install has none: without one
+    // this passes on the no-MAC rule and says nothing about the rule it is
+    // named for -- which is what it did on the first run, and it went on
+    // passing with the softphone check deleted.
+    const id = makeDevice({ mac: '001565ee0001', kind: 'mobile' });
+    const res = await svc.syncDeviceRedirect(id);
+
+    assert.equal(res.attempted, false);
+    assert.equal(stub.calls.length, 0);
+    assert.equal(rowOf(id).redirect_status ?? '', '');
+  });
+
+  test('a phone with no MAC yet is not attempted', async () => {
+    const id = makeDevice({ mac: '' });
+    const res = await svc.syncDeviceRedirect(id);
+    assert.equal(res.attempted, false);
+    assert.match(res.reason, /MAC/);
+    assert.equal(stub.calls.length, 0);
+  });
+
+  test('another make is refused by name, so the reason is actionable', async () => {
+    const id = makeDevice({ mac: '0004f2000001', model: POLYCOM });
+    const res = await svc.syncDeviceRedirect(id);
+    assert.equal(res.attempted, false);
+    assert.match(res.reason, /polycom/i);
+    assert.equal(stub.calls.length, 0);
+  });
+
+  test('an account with no provisioning URL is refused rather than pointed nowhere', async () => {
+    const id = makeDevice({ mac: '001565aa0003', tenant: 2 });
+    const res = await svc.syncDeviceRedirect(id);
+    assert.equal(res.attempted, false);
+    assert.match(res.reason, /provisioning token/);
+    assert.equal(stub.calls.length, 0);
+  });
+});
+
+describe('when the vendor will not play', () => {
+  test('the failure is recorded in the vendor\'s own words', async () => {
+    const id = makeDevice({ mac: '001565bb0001' });
+    stub.fail = 'device not found in your account';
+    const res = await svc.syncDeviceRedirect(id);
+
+    assert.equal(res.ok, false);
+    const row = rowOf(id);
+    assert.equal(row.redirect_status, 'failed');
+    // Kept verbatim: "register failed" sends somebody to the wrong place,
+    // "device not found in your account" is a conversation with a supplier.
+    assert.equal(row.redirect_error, 'device not found in your account');
+  });
+
+  test('it never throws, so the action that triggered it still succeeds', async () => {
+    const id = makeDevice({ mac: '001565bb0002' });
+    stub.fail = 'the cloud is on fire';
+    // No rejection: adding a phone must work when a third party is down.
+    await assert.doesNotReject(() => svc.syncDeviceRedirect(id));
+  });
+
+  test('the sweep retries what failed, and stops once it takes', async () => {
+    const id = makeDevice({ mac: '001565bb0003' });
+    stub.fail = 'temporary';
+    await svc.syncDeviceRedirect(id);
+    assert.equal(rowOf(id).redirect_status, 'failed');
+
+    stub.fail = null;
+    stub.calls = [];
+    const first = await svc.sweepDeviceRedirects();
+    assert.ok(first.registered >= 1);
+    assert.equal(rowOf(id).redirect_status, 'registered');
+
+    // And is not touched again: a registered device leaves the query, which is
+    // what keeps a quarter-hourly sweep from being a standing load on the
+    // vendor's API.
+    stub.calls = [];
+    await svc.sweepDeviceRedirects();
+    assert.equal(stub.registered('001565bb0003').length, 0);
+  });
+
+  test('the sweep picks up devices that predate any of this', async () => {
+    // redirect_status '' is the state of every row that existed before the
+    // feature was written. These are exactly the ones that used to sit
+    // unregistered forever, because nothing ever looked at them again.
+    const id = makeDevice({ mac: '001565cc0001' });
+    assert.equal(rowOf(id).redirect_status ?? '', '');
+    await svc.sweepDeviceRedirects();
+    assert.equal(rowOf(id).redirect_status, 'registered');
+  });
+});
+
+describe('forgetting a MAC', () => {
+  test('a deleted handset stops being pointed here', async () => {
+    await svc.forgetDeviceRedirect({ tenantId: 1, vendor: 'yealink', mac: '001565dd0001' });
+    const [call] = stub.calls;
+    assert.equal(call.op, 'unregister');
+    assert.equal(call.mac, '001565dd0001');
+  });
+
+  test('a vendor that refuses does not stop the portal removing its own record', async () => {
+    stub.fail = 'no such device';
+    const res = await svc.forgetDeviceRedirect({ tenantId: 1, vendor: 'yealink', mac: '001565dd0002' });
+    // A stale pointer at the vendor is untidy. A portal that cannot delete a
+    // row because a supplier said no is worse.
+    assert.equal(res.ok, false);
+  });
+
+  test('nothing is sent for a make with no redirection service', async () => {
+    await svc.forgetDeviceRedirect({ tenantId: 1, vendor: 'polycom', mac: '0004f2000002' });
+    assert.equal(stub.calls.length, 0);
+  });
+});
+
+describe('MACs that could not be forgotten yet', () => {
+  /**
+   * The part that used to be impossible. Unregistering happened inside the
+   * delete and its failure was swallowed -- and it had to be, because a portal
+   * that cannot remove its own record while a supplier is down is worse than a
+   * stale pointer. But the device row was gone by then, so nothing remembered
+   * the MAC and no retry could ever happen: the vendor went on redirecting a
+   * handset the customer no longer has, permanently, with nothing anywhere
+   * saying so.
+   */
+  // Scoped to one MAC rather than counting the whole table: these share a
+  // database with the suites above, and a queue that is not empty for reasons
+  // of their own is not this test's business.
+  const pending = (mac) => db.prepare('SELECT * FROM redirect_orphans WHERE mac = ?').get(mac) ?? null;
+
+  test('a refused unregister is kept, and drained later', async () => {
+    stub.fail = 'vendor unavailable';
+    await svc.forgetDeviceRedirect({ tenantId: 1, vendor: 'yealink', mac: '001565ff0001' });
+    assert.equal(pending('001565ff0001')?.last_error, 'vendor unavailable');
+
+    stub.fail = null;
+    await svc.drainForgotten();
+    assert.equal(pending('001565ff0001'), null);
+  });
+
+  test('a successful unregister leaves nothing behind', async () => {
+    await svc.forgetDeviceRedirect({ tenantId: 1, vendor: 'yealink', mac: '001565ff0002' });
+    assert.equal(pending('001565ff0002'), null);
+  });
+
+  test('a MAC back in service is dropped from the queue, not unregistered', async () => {
+    // The race that would otherwise cost a customer a working phone: a handset
+    // deleted while the vendor was down, then re-added and registered, then
+    // unregistered by the drain moments later -- and every screen here would
+    // go on saying it was registered.
+    stub.fail = 'vendor unavailable';
+    await svc.forgetDeviceRedirect({ tenantId: 1, vendor: 'yealink', mac: '001565ff0003' });
+    assert.ok(pending('001565ff0003'));
+
+    stub.fail = null;
+    const id = makeDevice({ mac: '001565ff0003' });
+    await svc.syncDeviceRedirect(id);
+    assert.equal(pending('001565ff0003'), null, 'registering it again cleared the pending forget');
+
+    stub.calls = [];
+    await svc.drainForgotten();
+    assert.equal(
+      stub.calls.filter((c) => c.op === 'unregister').length,
+      0,
+      'the drain unregistered a MAC that is back in service',
+    );
+  });
+
+  test('deleting a phone through the teardown helpers queues its MAC', async () => {
+    // These run deep inside synchronous transactions -- deleting the person who
+    // held the line -- so they cannot await the vendor. They queue instead, and
+    // used to do nothing at all.
+    const teardown = await import('../src/lib/line-teardown.js');
+    db.prepare(
+      `INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id,account_kind)
+       VALUES (900,'gone@a.x','Gone','x','customer_user',1,1,'phone')`,
+    ).run();
+    const id = makeDevice({ mac: '001565ff0004' });
+    db.prepare('UPDATE devices SET user_id = 900 WHERE id = ?').run(id);
+
+    teardown.deleteLinesHeldBy(900, 1);
+    assert.equal(db.prepare('SELECT * FROM devices WHERE id = ?').get(id), undefined);
+    assert.ok(pending('001565ff0004'), 'the deleted handset was left pointing here forever');
+  });
+});

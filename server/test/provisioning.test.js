@@ -883,6 +883,81 @@ describe('registering a phone with the vendor, so it never has to be touched', (
     assert.equal(status.body.data.redirect.yealink, true);
   });
 
+  /**
+   * The same thing, without the button.
+   *
+   * The suite above proves the manual register works, which it always did.
+   * These prove the wiring: that a phone added or corrected through the
+   * ordinary device screens is registered without anybody going to the
+   * provisioning page afterwards. That gap is the whole reason a handset ever
+   * reached a customer pointing at nothing.
+   */
+  const deviceRow = async (id) => {
+    const Database = (await import('better-sqlite3')).default;
+    const d = new Database(dbPath4, { readonly: true });
+    const row = d.prepare('SELECT * FROM devices WHERE id = ?').get(id);
+    d.close();
+    return row;
+  };
+
+  test('adding a phone registers it, with nobody pressing anything', async () => {
+    const res = await api4('/devices', {
+      method: 'POST',
+      body: { label: 'Reception', mac_address: '00:15:65:00:99:01', phone_model_id: 1 },
+    });
+    assert.equal(res.status, 201);
+    assert.equal(res.body.redirect?.ok, true);
+    assert.equal((await deviceRow(res.body.data.id)).redirect_status, 'registered');
+  });
+
+  test('a phone added without a MAC is not a failure, and registers when the MAC arrives', async () => {
+    // The commonest order of events: the phone is created when the order is
+    // placed and the sticker is read a week later when the box is opened.
+    const made = await api4('/devices', { method: 'POST', body: { label: 'Spare' } });
+    assert.equal(made.body.redirect?.attempted, false);
+    assert.equal((await deviceRow(made.body.data.id)).redirect_status ?? '', '');
+
+    const fixed = await api4(`/devices/${made.body.data.id}`, {
+      method: 'PATCH',
+      body: { mac_address: '00:15:65:00:99:02', phone_model_id: 1 },
+    });
+    assert.equal(fixed.body.redirect?.ok, true);
+    assert.equal((await deviceRow(made.body.data.id)).redirect_status, 'registered');
+  });
+
+  test('correcting a mistyped MAC clears the old registration', async () => {
+    const made = await api4('/devices', {
+      method: 'POST',
+      body: { label: 'Typo', mac_address: '00:15:65:00:99:03', phone_model_id: 1 },
+    });
+    const id = made.body.data.id;
+
+    const fixed = await api4(`/devices/${id}`, {
+      method: 'PATCH',
+      body: { mac_address: '00:15:65:00:99:04' },
+    });
+    assert.equal(fixed.body.redirect?.ok, true);
+    assert.equal(fixed.body.redirect.mac, '001565009904');
+    // The row describes the MAC it now carries, not the one it used to.
+    assert.equal((await deviceRow(id)).mac_address, '001565009904');
+    assert.equal((await deviceRow(id)).redirect_status, 'registered');
+  });
+
+  test('renaming a phone does not go back to the vendor', async () => {
+    // Idempotent or not, an edit form that fires a supplier API call per save
+    // is a rate limit waiting to happen.
+    const made = await api4('/devices', {
+      method: 'POST',
+      body: { label: 'Before', mac_address: '00:15:65:00:99:05', phone_model_id: 1 },
+    });
+    const res = await api4(`/devices/${made.body.data.id}`, {
+      method: 'PATCH',
+      body: { label: 'After' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.redirect, undefined);
+  });
+
   test('a MAC and a key never appear in the redirect audit detail', async () => {
     // The key is the credential; the MAC is fine, but the secret must never be.
     const Database = (await import('better-sqlite3')).default;

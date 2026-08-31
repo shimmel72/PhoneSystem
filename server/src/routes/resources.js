@@ -18,6 +18,7 @@ import { mediaToken, verifyMediaToken } from '../lib/media-token.js';
 import { throttle } from '../middleware/throttle.js';
 import { assertTenantServed } from '../lib/service.js';
 import { releaseNumbers } from '../lib/numbering.js';
+import { forgetDeviceRedirect, syncDeviceRedirect, vendorOfDevice } from '../services/device-redirect.js';
 
 export const router = Router();
 
@@ -197,7 +198,14 @@ router.post(
       },
     });
 
-    res.status(201).json({ data: made });
+    // An ATA or a paging adapter is a device with a MAC like any other, and
+    // gets told to the vendor's cloud the same way a desk phone does. After
+    // the transaction, so nothing is registered that was not committed.
+    const redirect = made.device_id
+      ? await syncDeviceRedirect(made.device_id, { reason: 'created' })
+      : undefined;
+
+    res.status(201).json({ data: made, ...(redirect ? { redirect } : {}) });
   }),
 );
 
@@ -270,6 +278,17 @@ router.delete(
     // The extension and its adapter go with it: an ATA left registered to a
     // line nothing points at is a credential nobody is watching.
     if (line.extension_id) {
+      // Read before the delete: after it there is nothing left to say which
+      // MAC the vendor's cloud is still pointing at this account.
+      for (const gone of db
+        .prepare('SELECT * FROM devices WHERE extension_id = ?')
+        .all(line.extension_id)) {
+        await forgetDeviceRedirect({
+          tenantId: gone.tenant_id,
+          vendor: vendorOfDevice(gone),
+          mac: gone.mac_address,
+        });
+      }
       db.prepare('DELETE FROM devices WHERE extension_id = ?').run(line.extension_id);
       // This deletes an extension without going through the extensions route,
       // so it has to do what that route does: hand back the numbers pointing

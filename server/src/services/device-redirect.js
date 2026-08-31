@@ -1,0 +1,368 @@
+import { db } from '../db/index.js';
+import { decrypt, encrypt } from '../lib/secrets.js';
+import { randomText } from '../lib/slug.js';
+import { redirectDriver, redirectDriverOverride } from './redirect-provider.js';
+
+/**
+ * Keeping the vendor's cloud told about every handset, automatically.
+ *
+ * ---------------------------------------------------------------------------
+ * What actually happens, because it is easy to get backwards
+ *
+ * The vendor's cloud does *not* fetch anything from this portal. It holds one
+ * fact per MAC: "when this handset asks, send it to <url>". The phone boots,
+ * asks the cloud, is told the URL, and then fetches its own configuration
+ * directly from here over HTTPS with its own credentials.
+ *
+ * So the portal must be reachable from wherever the *phone* is -- a customer's
+ * office -- and not from the vendor. A firewall that allows the vendor's
+ * addresses and nothing else would produce a phone that is redirected
+ * correctly and still comes up blank.
+ * ---------------------------------------------------------------------------
+ *
+ * Registration used to be a button somebody had to remember to press, on one
+ * screen, after adding the phone. Every other way a device can appear -- a
+ * resource created from the Resources page, a MAC typed in later on the edit
+ * form, a handset moved to a different person -- left the cloud knowing
+ * nothing, and the phone came up blank at a site nobody was standing at.
+ *
+ * This is the one place that decides. Every path that creates or changes a
+ * device calls syncDeviceRedirect and the right thing happens or is recorded
+ * as not having happened; nothing has to remember a button.
+ *
+ * Three rules shape it:
+ *
+ *   It never fails the action. Adding a phone must work when the vendor's
+ *   cloud is down, slow, or misconfigured -- the device row is the portal's
+ *   own record and a third party must not be able to stop it being written.
+ *   A failure is recorded on the row and retried by the sweep.
+ *
+ *   It is idempotent. Registering a MAC that is already registered to the same
+ *   URL is a no-op at the vendor, and this runs on every edit, so a phone
+ *   whose label changed does not churn the cloud.
+ *
+ *   It says what it did. `redirect_status` is '' (never attempted), pending,
+ *   registered or failed, with the vendor's own words in `redirect_error` --
+ *   because "the phone came up blank" has half a dozen causes and the portal
+ *   should be able to rule this one in or out without anybody running a
+ *   script.
+ */
+
+/**
+ * Vendors with a redirection service the portal can talk to.
+ *
+ * Exported so the manual register button and the automatic paths cannot come
+ * to different conclusions about the same handset -- a second copy of this set
+ * elsewhere is a button that says "not available for this make" about a phone
+ * the sweep is busy registering.
+ */
+export const REDIRECT_VENDORS = new Set(['yealink']);
+
+/** The vendor a device implies: its phone model's make, else its own field. */
+export function vendorOfDevice(device) {
+  const model = device.phone_model_id
+    ? db.prepare('SELECT vendor FROM phone_models WHERE id = ?').get(device.phone_model_id)
+    : null;
+  return String(model?.vendor || device.vendor || '')
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)[0] || '';
+}
+
+/** The redirection account that covers this tenant, if one is set up. */
+function accountFor(tenant, vendor) {
+  return (
+    db
+      .prepare(
+        `SELECT * FROM redirect_accounts
+          WHERE vendor = ? AND (reseller_id IS NULL OR reseller_id = ?)
+          ORDER BY reseller_id IS NULL LIMIT 1`,
+      )
+      .get(vendor, tenant.reseller_id ?? -1) ?? null
+  );
+}
+
+/**
+ * Whether this device is one the portal should be registering at all, and if
+ * not, why -- so a caller can say so rather than silently doing nothing.
+ */
+export function redirectEligibility(deviceId) {
+  const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(Number(deviceId));
+  if (!device) return { ok: false, reason: 'no such device' };
+  // A softphone has no MAC and no cloud to be redirected by; it is configured
+  // by signing in.
+  if (device.kind === 'mobile') return { ok: false, reason: 'an app install is not redirected' };
+  if (!device.mac_address) return { ok: false, reason: 'no MAC address yet' };
+
+  const vendor = vendorOfDevice(device);
+  if (!REDIRECT_VENDORS.has(vendor)) {
+    return { ok: false, reason: `${vendor || 'this make'} has no redirection service here` };
+  }
+
+  const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(device.tenant_id);
+  if (!tenant) return { ok: false, reason: 'the account no longer exists' };
+  if (!tenant.provisioning_token) return { ok: false, reason: 'the account has no provisioning token' };
+
+  const base = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+  if (!base) return { ok: false, reason: 'PUBLIC_BASE_URL is not set, so there is no address to send the phone to' };
+
+  const account = accountFor(tenant, vendor);
+  if (!account?.access_key_id) return { ok: false, reason: `no ${vendor} API key is set up` };
+
+  return {
+    ok: true,
+    device,
+    tenant,
+    vendor,
+    account,
+    url: `${base}/prov/${tenant.provisioning_token}/`,
+  };
+}
+
+/** Records the outcome on the row, which is what every screen reads. */
+function record(deviceId, status, error = '') {
+  db.prepare(
+    `UPDATE devices SET redirect_status = ?, redirect_error = ?, redirect_at = datetime('now')
+      WHERE id = ?`,
+  ).run(status, String(error).slice(0, 500), deviceId);
+}
+
+/**
+ * The credentials the phone will present back when it fetches its config,
+ * minted on first use and kept.
+ *
+ * They have to be *created* here, not merely read. This is what makes the
+ * provisioning URL safe to leave permanently reachable: the URL alone is a
+ * token in a path, and a phone that presented nothing could be any phone. The
+ * first version of this read the columns and registered whatever it found, so
+ * a device that had never been through the provisioning screen was registered
+ * with an empty password -- the phone would be redirected correctly, ask for
+ * its file, and be refused. Which looks exactly like a redirect that never
+ * happened.
+ *
+ * Lives here rather than in the provisioning route because both that route and
+ * every automatic path need it, and two places inventing credentials for one
+ * device is two places that can disagree about what the phone was told.
+ */
+export function ensureDeviceCredentials(device) {
+  if (device.provisioning_user) {
+    return { user: device.provisioning_user, password: decrypt(device.provisioning_password) };
+  }
+  const user = device.sip_username;
+  const password = randomText(24);
+  db.prepare('UPDATE devices SET provisioning_user = ?, provisioning_password = ? WHERE id = ?')
+    .run(user, encrypt(password), device.id);
+  return { user, password };
+}
+
+/**
+ * Tells the vendor's cloud about this device. Never throws.
+ *
+ * Returns what happened so a route can put it in its response, and records the
+ * same on the row so a screen opened later says the same thing.
+ */
+export async function syncDeviceRedirect(deviceId, { reason = 'changed' } = {}) {
+  const check = redirectEligibility(deviceId);
+  if (!check.ok) {
+    // Not an error and not recorded as one: a device with no MAC yet, or a
+    // Polycom, is in a perfectly ordinary state. Only a real attempt writes a
+    // status, or every softphone in the estate would show as failed.
+    return { attempted: false, ...check };
+  }
+
+  const { device, tenant, vendor, account, url } = check;
+  const driver =
+    redirectDriverOverride() ||
+    redirectDriver({
+      vendor: account.vendor,
+      keyId: account.access_key_id,
+      secret: account.access_key ? decrypt(account.access_key) : '',
+      baseUrl: account.base_url,
+    });
+  if (!driver) return { attempted: false, ok: false, reason: `no driver for ${vendor}` };
+
+  const creds = ensureDeviceCredentials(device);
+  const model = device.phone_model_id
+    ? db.prepare('SELECT model FROM phone_models WHERE id = ?').get(device.phone_model_id)?.model
+    : undefined;
+
+  try {
+    await driver.register({ mac: device.mac_address, url, user: creds.user, password: creds.password, model });
+    record(deviceId, 'registered');
+    // A MAC that is in service is not one to forget. Without this, a handset
+    // deleted and re-added while the vendor was unreachable could be
+    // unregistered by the drain right after being registered here.
+    unqueueForget({ tenantId: device.tenant_id, vendor, mac: device.mac_address });
+    console.log(`[redirect] ${device.mac_address} -> ${tenant.name} (${reason})`);
+    return { attempted: true, ok: true, mac: device.mac_address, url };
+  } catch (err) {
+    // The vendor's own words, kept. "Register failed" sends somebody to the
+    // wrong place; "device not found in your account" is a conversation with
+    // a supplier, and the two look identical once summarised.
+    record(deviceId, 'failed', err.message);
+    console.error(`[redirect] ${device.mac_address} failed: ${err.message}`);
+    return { attempted: true, ok: false, error: err.message };
+  }
+}
+
+/**
+ * Notes that a MAC should stop being pointed here, without doing it yet.
+ *
+ * Synchronous, so it can be called from inside a transaction and from the
+ * teardown helpers that delete a person's handsets along with their line --
+ * paths that are several layers deep in synchronous code and cannot be made to
+ * await a supplier's API.
+ *
+ * The queue is what makes the unregister survivable. Doing it inline and
+ * swallowing the failure -- which is what this used to be -- meant that a
+ * vendor that happened to be down at that moment left a permanent stale
+ * pointer, because the device row was already gone and nothing remembered the
+ * MAC to retry with.
+ */
+export function queueForget({ tenantId, vendor, mac }) {
+  if (!mac || !REDIRECT_VENDORS.has(vendor)) return false;
+  db.prepare(
+    `INSERT INTO redirect_orphans (tenant_id, vendor, mac) VALUES (?,?,?)
+       ON CONFLICT(tenant_id, vendor, mac) DO NOTHING`,
+  ).run(tenantId, vendor, mac);
+  return true;
+}
+
+/** Drops a queued forget, for a MAC that has come back into service. */
+function unqueueForget({ tenantId, vendor, mac }) {
+  db.prepare('DELETE FROM redirect_orphans WHERE tenant_id = ? AND vendor = ? AND mac = ?')
+    .run(tenantId, vendor, mac);
+}
+
+/** A live driver for whichever account covers this tenant, or null. */
+function driverFor(tenant, vendor) {
+  const account = accountFor(tenant, vendor);
+  if (!account?.access_key_id) return null;
+  return (
+    redirectDriverOverride() ||
+    redirectDriver({
+      vendor: account.vendor,
+      keyId: account.access_key_id,
+      secret: account.access_key ? decrypt(account.access_key) : '',
+      baseUrl: account.base_url,
+    })
+  );
+}
+
+/**
+ * Stops the cloud pointing a MAC anywhere. Never throws.
+ *
+ * Takes the MAC rather than a device id because the commonest callers are a
+ * device being deleted and a MAC being replaced -- in both, the row either no
+ * longer exists or no longer carries the MAC that needs forgetting.
+ *
+ * Queued first, then attempted. A vendor that refuses leaves the MAC on the
+ * queue for the sweep; one that agrees clears it.
+ */
+export async function forgetDeviceRedirect({ tenantId, vendor, mac }) {
+  if (!queueForget({ tenantId, vendor, mac })) return { attempted: false };
+  const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
+  if (!tenant) return { attempted: false };
+  const driver = driverFor(tenant, vendor);
+  if (!driver) return { attempted: false };
+
+  try {
+    await driver.unregister({ mac });
+    unqueueForget({ tenantId, vendor, mac });
+    console.log(`[redirect] ${mac} unregistered`);
+    return { attempted: true, ok: true };
+  } catch (err) {
+    // Deliberately not thrown. A handset that could not be unregistered is a
+    // stale pointer at the vendor; failing the delete over it would leave the
+    // portal unable to remove its own record, which is worse. It stays on the
+    // queue, so unlike before, it is not lost.
+    db.prepare(
+      `UPDATE redirect_orphans SET attempts = attempts + 1, last_error = ?
+        WHERE tenant_id = ? AND vendor = ? AND mac = ?`,
+    ).run(String(err.message).slice(0, 500), tenantId, vendor, mac);
+    console.error(`[redirect] ${mac} could not be unregistered: ${err.message}`);
+    return { attempted: true, ok: false, error: err.message };
+  }
+}
+
+/**
+ * Works through the MACs still waiting to be forgotten.
+ *
+ * A queued MAC that some live device now carries is dropped rather than sent:
+ * a handset deleted and re-added while the vendor was unreachable would
+ * otherwise be unregistered by the drain moments after being registered by the
+ * sync, and the phone would come up blank with every screen here saying it was
+ * fine.
+ */
+export async function drainForgotten({ limit = 50 } = {}) {
+  const rows = db
+    .prepare('SELECT * FROM redirect_orphans ORDER BY created_at LIMIT ?')
+    .all(limit);
+
+  let forgotten = 0;
+  let failed = 0;
+  for (const row of rows) {
+    // The stored row spells it tenant_id and everything that acts on a MAC
+    // takes tenantId. Translated once, here: passing the row straight through
+    // silently loses the account, and both the insert and the delete then
+    // operate on nothing -- so a queued MAC could never be drained *or*
+    // dropped, and the drain would work on the same row every quarter hour
+    // forever.
+    const item = { tenantId: row.tenant_id, vendor: row.vendor, mac: row.mac };
+
+    const live = db
+      .prepare('SELECT id FROM devices WHERE tenant_id = ? AND mac_address = ?')
+      .get(row.tenant_id, row.mac);
+    if (live) {
+      unqueueForget(item);
+      continue;
+    }
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(row.tenant_id);
+    // No tenant, or no account to ask any more: there is nothing this can ever
+    // do about it, and a row that can never be drained would be retried every
+    // quarter of an hour forever.
+    if (!tenant || !driverFor(tenant, row.vendor)) {
+      unqueueForget(item);
+      continue;
+    }
+    const res = await forgetDeviceRedirect(item);
+    if (res.ok) forgotten += 1;
+    else failed += 1;
+  }
+  return { considered: rows.length, forgotten, failed };
+}
+
+/**
+ * Retries the ones that did not take.
+ *
+ * The point of the whole arrangement: a phone added while the vendor's cloud
+ * was down is not lost, and nobody has to notice. Also picks up devices that
+ * became eligible after the fact -- a MAC typed in before the API key was
+ * entered, an account that had no provisioning token yet.
+ *
+ * `''` (never attempted) is included on purpose: it is the state of every
+ * device that existed before this ran, and of any created by a path that does
+ * not call the sync. Those are exactly the ones that used to sit unregistered
+ * forever.
+ */
+export async function sweepDeviceRedirects({ limit = 50 } = {}) {
+  const rows = db
+    .prepare(
+      `SELECT id FROM devices
+        WHERE mac_address != '' AND kind != 'mobile'
+          AND (redirect_status IS NULL OR redirect_status IN ('', 'failed', 'pending'))
+        ORDER BY coalesce(redirect_at, created_at)
+        LIMIT ?`,
+    )
+    .all(limit);
+
+  let registered = 0;
+  let failed = 0;
+  for (const row of rows) {
+    const res = await syncDeviceRedirect(row.id, { reason: 'sweep' });
+    if (!res.attempted) continue;
+    if (res.ok) registered += 1;
+    else failed += 1;
+  }
+  return { considered: rows.length, registered, failed };
+}

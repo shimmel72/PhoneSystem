@@ -133,26 +133,55 @@ trail.
 
 ### Per phone
 
-1. Enter the phone's make, model and **MAC** under **Devices** (the MAC is on
-   the label underneath the handset, or on the box — you can read it off before
-   you ship).
-2. Set its **provisioning template**, and make sure the account's
-   **Provisioning URL** is turned on.
-3. On **Phone provisioning**, press **Register** on that phone (or **Register
-   all** to do the whole account at once).
+1. Make sure the account's **Provisioning URL** is turned on (once per account,
+   not per phone).
+2. Enter the phone's make, model and **MAC** under **Devices** — or add it as a
+   resource, or type the MAC onto a phone you created earlier. It does not
+   matter which.
+3. Ship the phone. The customer plugs it in. It boots, contacts Yealink, is
+   redirected here, authenticates with its own password, and provisions itself.
 
-Registering does three things: it tells Yealink to send that MAC to this
+**There is no register step.** Every path that adds a phone or changes its MAC,
+model or holder tells Yealink about it in the same action, and the phone's row
+shows **registered** under Zero-touch straight away. That was once a button on
+the Phone provisioning page, and the button was only ever pressed for phones
+added on the screen next to it — so a handset added any other way went out of
+the door pointing at nothing, and came up blank at a site nobody here could
+reach.
+
+Registration does three things: it tells Yealink to send that MAC to this
 account's URL, it gives the handset its own HTTP password, and it records the
-result. The password matters — a registered phone may fetch its file *whenever
-it boots*, which is any time from now until the customer unplugs it, so the
-credential is what keeps that permanently-reachable URL from being a standing
-way to read a SIP password. You do not set the "let phones fetch at any time"
-switch for this; a registered phone is servable on its own, by its password.
+result on the phone's row. The password matters — a registered phone may fetch
+its file *whenever it boots*, which is any time from now until the customer
+unplugs it, so the credential is what keeps that permanently-reachable URL from
+being a standing way to read a SIP password. You do not set the "let phones
+fetch at any time" switch for this; a registered phone is servable on its own,
+by its password.
 
-4. Ship the phone. The customer plugs it in. It boots, contacts Yealink, gets
-   redirected here, authenticates with its password, and provisions itself. The
-   phone's row shows **registered** under Zero-touch and, once it has fetched,
-   a timestamp under Last fetched.
+**If Yealink is unreachable when you add the phone, adding it still works.** The
+failure is recorded on the row, in Yealink's own words, and retried every
+fifteen minutes (`REDIRECT_SWEEP_MINUTES`) until it takes. The same sweep picks
+up phones that only became registrable later — a MAC typed in before the API
+key was entered, an account whose provisioning URL was switched on afterwards —
+and, on the first run after upgrading, every phone that predates any of this.
+Fifty at a time, so a large estate works through in minutes rather than firing
+a few hundred calls at Yealink at once.
+
+**Register** is still on the phone's row, for an operator who does not want to
+wait for the next sweep. **Register all** does the account in one go.
+
+**Deleting a phone, or correcting a mistyped MAC, unregisters the old one** —
+otherwise Yealink goes on pointing a handset you no longer control at this
+account's URL.
+
+> The direction is worth being clear about, because it is easy to get backwards:
+> **Yealink never fetches anything from this portal.** It holds one fact per MAC
+> — "when this handset asks, send it to `<url>`". The phone asks Yealink, is
+> told the URL, and then fetches its configuration *directly from here*. So this
+> portal has to be reachable from wherever the **phone** is — a customer's
+> office — and not from Yealink. A firewall that allows Yealink's addresses and
+> nothing else gives you a phone that is redirected perfectly and still comes up
+> blank.
 
 ### When it does not work
 

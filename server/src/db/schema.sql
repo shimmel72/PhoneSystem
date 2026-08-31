@@ -600,6 +600,37 @@ CREATE TABLE IF NOT EXISTS redirect_accounts (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_redirect_account_unique
   ON redirect_accounts(COALESCE(reseller_id, 0), vendor);
 
+-- MACs the vendor's cloud should stop pointing at us, kept until it agrees.
+--
+-- A handset that is deleted here, or whose MAC is corrected, has to be
+-- unregistered at the vendor -- otherwise their cloud goes on redirecting a
+-- phone we no longer control to this account's URL. The obvious place to do
+-- that is in the delete itself, and it half works: the call is made, and if the
+-- vendor is down or slow it is logged and dropped, because refusing to delete
+-- our own row because a supplier said no would be worse.
+--
+-- Dropped is the problem. The device row is gone, so nothing remembers the MAC,
+-- and no retry is possible however long the vendor stays down -- the pointer is
+-- stale forever and nothing anywhere says so. So the MAC is written here first
+-- and removed only once the vendor has confirmed; the sweep drains what is
+-- left.
+--
+-- Deliberately not a foreign key to devices: the whole point is that it
+-- outlives the row.
+CREATE TABLE IF NOT EXISTS redirect_orphans (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  vendor     TEXT    NOT NULL,
+  mac        TEXT    NOT NULL,
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT    NOT NULL DEFAULT '',
+  created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+-- One pending forget per MAC. A phone deleted, re-added and deleted again is
+-- still one thing to tell the vendor.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_redirect_orphan_unique
+  ON redirect_orphans(tenant_id, vendor, mac);
+
 -- ------------------------------------------------------- E911 locations
 -- Where a *device* physically is, so an emergency call can be dispatched to
 -- whoever is using it.

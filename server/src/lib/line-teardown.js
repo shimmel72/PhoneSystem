@@ -1,6 +1,25 @@
 import { db } from '../db/index.js';
 import { releaseNumbers } from './numbering.js';
 import { syncDeviceLines } from './device-lines.js';
+import { queueForget, vendorOfDevice } from '../services/device-redirect.js';
+
+/**
+ * Notes that a handset about to be deleted should stop being redirected here.
+ *
+ * Queued rather than done, because everything in this file is synchronous and
+ * runs inside transactions -- there is nowhere here to await a supplier's API,
+ * and there should not be: a delete that a third party can hold up is a delete
+ * that can fail. The sweep drains the queue.
+ *
+ * Called before the DELETE, on purpose. Afterwards there is nothing left to
+ * read the MAC or the make off, which is exactly why these paths used to leave
+ * the vendor pointing a handset the customer no longer has at this account.
+ */
+function forgetOnDelete(deviceId) {
+  const row = db.prepare('SELECT * FROM devices WHERE id = ?').get(deviceId);
+  if (!row?.mac_address) return;
+  queueForget({ tenantId: row.tenant_id, vendor: vendorOfDevice(row), mac: row.mac_address });
+}
 
 /**
  * Taking a line out of service, completely.
@@ -67,7 +86,10 @@ export function deleteLine(ext) {
     const row = db.prepare('SELECT extension_id FROM devices WHERE id = ?').get(id);
     return row && row.extension_id === null;
   });
-  for (const id of stranded) db.prepare('DELETE FROM devices WHERE id = ?').run(id);
+  for (const id of stranded) {
+    forgetOnDelete(id);
+    db.prepare('DELETE FROM devices WHERE id = ?').run(id);
+  }
 
   // Unrouted rather than dangling: a number that points at a row which is
   // gone reads as healthy on every screen and reaches nobody.
@@ -163,6 +185,7 @@ export function deleteLinesHeldBy(userId, tenantId = null) {
   const scope = tenantId == null ? null : Number(tenantId);
   const { lines, devices: phones } = heldBy(id, scope);
   if (phones.length) {
+    for (const phone of phones) forgetOnDelete(phone.id);
     if (scope == null) db.prepare(`DELETE FROM devices WHERE user_id = ?`).run(id);
     else db.prepare(`DELETE FROM devices WHERE user_id = ? AND tenant_id = ?`).run(id, scope);
   }

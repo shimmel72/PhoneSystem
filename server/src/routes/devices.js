@@ -17,6 +17,7 @@ import {
 } from '../lib/phone-keys.js';
 import { assertEndpointUser, assertHoldsLine } from '../lib/endpoint-users.js';
 import { assertTenantServed } from '../lib/service.js';
+import { forgetDeviceRedirect, syncDeviceRedirect, vendorOfDevice } from '../services/device-redirect.js';
 
 export const router = Router();
 
@@ -267,7 +268,13 @@ router.post(
       tenantId: tenant.id,
       detail: { label: body.label, kind: body.kind ?? 'desk_phone' },
     });
-    res.status(201).json({ data: publicDevice(info.lastInsertRowid) });
+
+    // Told to the vendor's cloud now, not when somebody remembers to press a
+    // button on another screen. Never fails the creation: the device row is
+    // this portal's own record, and a supplier being down must not stop it
+    // being written. Whatever happened is on the row and in the response.
+    const redirect = await syncDeviceRedirect(info.lastInsertRowid, { reason: 'created' });
+    res.status(201).json({ data: publicDevice(info.lastInsertRowid), redirect });
   }),
 );
 
@@ -321,6 +328,13 @@ router.patch(
     }
     if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
     params.push(device.id);
+
+    // What the phone was told before, captured while the old row is still
+    // readable. A MAC being corrected is the common case -- somebody typed one
+    // digit wrong on the sticker -- and the wrong MAC has to stop pointing
+    // here, or a handset that is not ours keeps being sent our configuration.
+    const before = { mac: device.mac_address, vendor: vendorOfDevice(device) };
+
     db.prepare(`UPDATE devices SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 
     audit(req, {
@@ -330,7 +344,33 @@ router.patch(
       tenantId: device.tenant_id,
       detail: body,
     });
-    res.json({ data: publicDevice(device.id) });
+
+    const after = db.prepare('SELECT * FROM devices WHERE id = ?').get(device.id);
+    const macChanged = after.mac_address !== before.mac;
+    // A rename changes nothing the cloud holds; a MAC, a model (which decides
+    // the make) or the person (which decides the credentials the phone will
+    // present) all do. Re-syncing on a rename would be harmless but would
+    // churn a third party's API on every keystroke of an edit form.
+    const touched =
+      macChanged
+      || body.phone_model_id !== undefined
+      || body.vendor !== undefined
+      || moving;
+
+    let redirect;
+    if (touched) {
+      if (macChanged && before.mac) {
+        await forgetDeviceRedirect({ tenantId: device.tenant_id, vendor: before.vendor, mac: before.mac });
+        // The old MAC's outcome does not describe the new one. Cleared rather
+        // than left, so a MAC removed entirely stops the row claiming to be
+        // registered -- which is exactly the row somebody reads when a phone
+        // will not come up.
+        db.prepare("UPDATE devices SET redirect_status = '', redirect_error = '' WHERE id = ?").run(device.id);
+      }
+      redirect = await syncDeviceRedirect(device.id, { reason: 'changed' });
+    }
+
+    res.json({ data: publicDevice(device.id), ...(redirect ? { redirect } : {}) });
   }),
 );
 
@@ -362,6 +402,15 @@ router.delete(
   wrap(async (req, res) => {
     const device = loadDevice(req);
     requireCustomerAdmin(req);
+    // Before the row goes, while there is still something to read the MAC and
+    // the make off. A handset removed here and left pointing at us would be
+    // sent this account's configuration the next time it was plugged in
+    // anywhere in the world.
+    await forgetDeviceRedirect({
+      tenantId: device.tenant_id,
+      vendor: vendorOfDevice(device),
+      mac: device.mac_address,
+    });
     db.prepare('DELETE FROM devices WHERE id = ?').run(device.id);
     audit(req, {
       action: 'device.deleted',

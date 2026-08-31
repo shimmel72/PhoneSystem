@@ -384,7 +384,7 @@ function createOne(tenant, kind, { number, label, deliverTo, faxMode, email, har
   if (kind === 'fax_ata' || kind === 'paging') {
     const deviceKind = kind === 'fax_ata' ? 'fax_ata' : 'paging';
     const username = nextSipUsername(tenant.slug, number);
-    db.prepare(
+    const made = db.prepare(
       `INSERT INTO devices (tenant_id, extension_id, label, kind, vendor, model, mac_address,
                             sip_username, sip_password, codecs, fax_mode)
        VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
@@ -404,7 +404,14 @@ function createOne(tenant, kind, { number, label, deliverTo, faxMode, email, har
       'ulaw,alaw',
       kind === 'fax_ata' ? faxMode || 't38' : '',
     );
-    const line = { kind, id: ext, number, name: label, sip_username: username };
+    // Carried out so the caller can tell the vendor's cloud about it. Not done
+    // here: this runs inside a transaction, and a handset must not be
+    // registered against a row that a later failure rolls back -- the cloud
+    // would go on pointing that MAC at an account with nothing in it.
+    const line = {
+      kind, id: ext, number, name: label, sip_username: username,
+      device_id: Number(made.lastInsertRowid),
+    };
 
     if (kind === 'fax_ata') {
       line.fax_line_id = Number(

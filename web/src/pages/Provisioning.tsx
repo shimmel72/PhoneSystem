@@ -267,6 +267,12 @@ export function Provisioning() {
       // Only meaningful for a make the portal can register automatically; the
       // rest say "manual", because the phone still has to be pointed here, just
       // not from in here.
+      //
+      // Registration happens by itself now, on every path that adds or changes
+      // a phone, with a sweep behind it. So the two unregistered states read as
+      // progress rather than as chores: a failure is being retried, and a phone
+      // that has not been attempted is waiting its turn. The Retry button stays
+      // for the operator who does not want to wait a quarter of an hour.
       key: 'redirect',
       header: 'Zero-touch',
       render: (p) =>
@@ -276,11 +282,13 @@ export function Provisioning() {
             registered
           </Badge>
         ) : p.redirect_status === 'failed' ? (
-          <Badge tone="critical" title={p.redirect_error}>
+          <Badge tone="critical" title={`${p.redirect_error} — retried automatically`}>
             failed
           </Badge>
         ) : canAutoRegister(p.vendor) ? (
-          <span className="text-xs text-slate-400">not registered</span>
+          <span className="text-xs text-slate-400" title="Registered automatically; this one has not been done yet">
+            queued
+          </span>
         ) : (
           <span className="text-xs text-slate-400" title="Point this MAC here in the vendor's console">
             manual
