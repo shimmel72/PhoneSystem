@@ -285,6 +285,12 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed' } = {}) 
       // registers exactly as it did rather than being refused for a field it
       // never had.
       serial: device.serial_number || '',
+      // This MAC already has a record at the vendor and something about it has
+      // changed. The driver tries a plain add first and only replaces the
+      // record if the vendor refuses one -- see YmcsRedirect.register. Read
+      // from the row rather than passed in, so every caller gets it right
+      // without having to know the rule.
+      replace: device.redirect_status === 'registered',
     });
     // Registered, but say so with the caveat when there is one. The phone will
     // be redirected either way, so this is not a failure -- but a handset that

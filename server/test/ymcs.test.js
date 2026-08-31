@@ -90,6 +90,12 @@ const handler = (req, res) => {
       if (seen.refuseDeviceAlways) {
         return reply(400, { code: '900404', message: 'Device not found in your account' });
       }
+      // A cloud that will not accept a second add for a MAC it already holds.
+      // Cleared by the delete, so the retry after one succeeds.
+      if (seen.refuseDuplicate && seen.held) {
+        return reply(400, { code: '900409', message: 'Device already exists' });
+      }
+      seen.held = true;
       if (seen.refuseDeviceWithSerial && 'machineId' in sent) {
         return reply(400, {
           code: '900444',
@@ -99,7 +105,10 @@ const handler = (req, res) => {
       }
       return reply(200, { id: 7 });
     }
-    if (url.pathname === '/v2/rps/deleteDevices') return reply(200, {});
+    if (url.pathname === '/v2/rps/deleteDevices') {
+      seen.held = false;
+      return reply(200, {});
+    }
     if (url.pathname === '/v2/rps/listDevices') {
       const known = JSON.parse(body || '{}').filter?.mac === '805ec0112233';
       return reply(200, { total: known ? 1 : 0, data: known ? [{ id: 9 }] : [] });
@@ -327,6 +336,51 @@ describe('what goes on the wire to YMCS', () => {
     assert.equal(adds[0].machineId, 'SN-12345');
     assert.ok(!('machineId' in adds[1]));
     seen.refuseDeviceWithSerial = false;
+  });
+
+  test('an update the cloud will not take as an add replaces the record', async () => {
+    // The question behind this: does a changed serial go to YMCS as an update,
+    // or does the record have to be replaced? Their API does not say, and
+    // guessing either way is wrong half the time -- so it does not guess. The
+    // add is tried, and only when YMCS refuses it is the old record removed
+    // and a new one put in its place.
+    seen.length = 0;
+    seen.serverExists = true;
+    seen.refuseDuplicate = true;
+
+    const res = await driver().register({
+      mac: '805ec0112233',
+      url: 'https://portal.example/prov/tok/',
+      user: 'u',
+      password: 'p',
+      serial: 'SN-NEW',
+      replace: true,
+    });
+
+    assert.equal(res.replaced, true);
+    // Delete, then add -- and in that order, not before it. Removing first
+    // would leave a phone unregistered whenever the add then failed.
+    const order = seen.filter((r) => r.path.startsWith('/v2/rps/')).map((r) => r.path);
+    assert.deepEqual(order.slice(-3), ['/v2/rps/devices', '/v2/rps/deleteDevices', '/v2/rps/devices']);
+    const last = JSON.parse(seen.at(-1).body);
+    assert.equal(last.machineId, 'SN-NEW');
+    seen.refuseDuplicate = false;
+  });
+
+  test('nothing is deleted when the add is simply accepted', async () => {
+    // The happy path must not churn the vendor. An edit that YMCS takes as an
+    // update should never briefly leave a handset with no record at all.
+    seen.length = 0;
+    seen.serverExists = true;
+    await driver().register({
+      mac: '805ec0112233',
+      url: 'https://portal.example/prov/tok/',
+      user: 'u',
+      password: 'p',
+      serial: 'SN-NEW',
+      replace: true,
+    });
+    assert.ok(!seen.some((r) => r.path === '/v2/rps/deleteDevices'), 'it deleted a record it did not need to');
   });
 
   test('but a refusal that has nothing to do with the serial still stands', async () => {

@@ -299,9 +299,22 @@ export class YealinkRedirect {
     return String(id);
   }
 
-  async register({ mac, url, user, password, model, serial }) {
+  /** @param replace  See YmcsRedirect.register -- same reasoning, same order. */
+  async register({ mac, url, user, password, model, serial, replace = false }) {
     if (!mac) throw new HttpError(422, 'A MAC address is required to register a phone');
     const serverId = await this.#ensureServer({ url, user, password });
+    try {
+      await this.#addDevice({ mac, serverId, model, serial });
+      return { ok: true, mac, url, server_id: serverId };
+    } catch (err) {
+      if (!replace || err.details?.retry) throw err;
+      await this.unregister({ mac });
+      await this.#addDevice({ mac, serverId, model, serial });
+      return { ok: true, mac, url, server_id: serverId, replaced: true };
+    }
+  }
+
+  async #addDevice({ mac, serverId, model, serial }) {
     await this.#call('POST', this.paths.deviceAdd, {
       body: {
         mac,
@@ -316,7 +329,6 @@ export class YealinkRedirect {
         ...(model ? { device_model: model } : {}),
       },
     });
-    return { ok: true, mac, url, server_id: serverId };
   }
 
   async unregister({ mac }) {
@@ -542,38 +554,31 @@ export class YmcsRedirect {
     return String(id);
   }
 
-  async register({ mac, url, user, password, serial }) {
-    if (!mac) throw new HttpError(422, 'A MAC address is required to register a phone');
-    const serverId = await this.#ensureServer({ url, user, password });
-    // YMCS's own console labels this "Machine ID" and asks for the serial
-    // number from the sticker underneath the phone. Sent only when we have
-    // one: a device recorded before the portal collected serials still
-    // registers exactly as it did, rather than being refused for a field it
-    // never had.
-    const body = { mac, serverId, ...(serial ? { [YMCS_SERIAL_FIELD]: serial } : {}) };
-
+  /**
+   * One device record, with the serial dropped if YMCS will not take the field.
+   *
+   * The field name is the one thing here that could not be verified against a
+   * live account, and getting it wrong must not be able to stop a phone being
+   * redirected at all. If YMCS *answered* and refused a request carrying the
+   * serial, try once more without it: a handset pointed here without its
+   * Machine ID is a smaller problem than an estate that stops registering
+   * because of a spelling.
+   *
+   * Only on an answer, never on a network failure -- retrying a timeout
+   * without a field diagnoses nothing and doubles the wait.
+   */
+  async #addDevice({ mac, serverId, serial }) {
     try {
-      await this.#call('POST', '/v2/rps/devices', body);
-      return { ok: true, mac, url, server_id: serverId };
+      await this.#call('POST', '/v2/rps/devices', {
+        mac,
+        serverId,
+        ...(serial ? { [YMCS_SERIAL_FIELD]: serial } : {}),
+      });
+      return {};
     } catch (err) {
-      // The field name is the one thing here that could not be verified
-      // against a live account, and getting it wrong must not be able to stop
-      // a phone being redirected at all. If YMCS *answered* and refused a
-      // request carrying the serial, try once more without it: a handset
-      // pointed here without its Machine ID is a smaller problem than an
-      // estate that stops registering because of a spelling.
-      //
-      // Only on an answer, never on a network failure -- retrying a timeout
-      // without a field diagnoses nothing and doubles the wait.
-      const answered = !err.details?.retry;
-      if (!serial || !answered) throw err;
-
+      if (!serial || err.details?.retry) throw err;
       await this.#call('POST', '/v2/rps/devices', { mac, serverId });
       return {
-        ok: true,
-        mac,
-        url,
-        server_id: serverId,
         // Carried back rather than swallowed. The phone is redirected, so this
         // is not a failure -- but a pre-2018 handset needs the Machine ID and
         // will refuse without it, and nothing else would ever say why.
@@ -581,6 +586,32 @@ export class YmcsRedirect {
           `YMCS refused "${YMCS_SERIAL_FIELD}" (${err.message}), so ${mac} is registered without its `
           + 'serial number. Set YMCS_SERIAL_FIELD to the name your account uses.',
       };
+    }
+  }
+
+  /**
+   * @param replace  This MAC already has a record at YMCS and the details have
+   *   changed. Whether their API treats a second add as an update or refuses
+   *   it as a duplicate is not something this can know, so it does not guess:
+   *   the add is tried, and only if YMCS refuses it is the old record removed
+   *   and a new one put in its place. Nothing is deleted on the happy path,
+   *   and an edit never costs a working registration for the sake of one.
+   */
+  async register({ mac, url, user, password, serial, replace = false }) {
+    if (!mac) throw new HttpError(422, 'A MAC address is required to register a phone');
+    const serverId = await this.#ensureServer({ url, user, password });
+
+    try {
+      const { warning } = await this.#addDevice({ mac, serverId, serial });
+      return { ok: true, mac, url, server_id: serverId, ...(warning ? { warning } : {}) };
+    } catch (err) {
+      if (!replace || err.details?.retry) throw err;
+      // Deliberately in this order. Removing first and adding second would
+      // leave a phone unregistered whenever the add then failed -- and the add
+      // is the half that can fail for reasons of its own.
+      await this.unregister({ mac });
+      const { warning } = await this.#addDevice({ mac, serverId, serial });
+      return { ok: true, mac, url, server_id: serverId, replaced: true, ...(warning ? { warning } : {}) };
     }
   }
 

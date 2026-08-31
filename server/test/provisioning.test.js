@@ -764,6 +764,7 @@ describe('registering a phone with the vendor, so it never has to be touched', (
                      VALUES (3,1,11,'Desk one','001565008801',?,'acme-cc33dd','sip-secret-3')\`).run(m.lastInsertRowid);
          db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,mac_address,phone_model_id,sip_username,sip_password)
                      VALUES (4,1,11,'Desk two','001565008802',?,'acme-dd44ee','sip-secret-4')\`).run(m.lastInsertRowid);
+         db.prepare("UPDATE devices SET serial_number='SN-OLD' WHERE id=4").run();
          // Nothing provisions these, so somebody has to type their password.
          db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,sip_username,sip_password)
                      VALUES (5,1,11,'Bare softphone','acme-ee55ff','sip-secret-5')\`).run();
@@ -1094,6 +1095,21 @@ describe('registering a phone with the vendor, so it never has to be touched', (
         body: { phone_model_id: 1, mac_address: '00:15:65:00:77:04', serial_number: 'SN-770004' },
       });
       assert.equal(ok.status, 200);
+    });
+
+    test('correcting a serial is saved and re-sent to the vendor', async () => {
+      // A serial is half of what identifies the handset to Yealink, so a
+      // corrected one has to reach them. Storing it here and leaving the
+      // vendor holding the old number is, on a pre-2018 phone, the difference
+      // between provisioning and not -- and every screen would say the device
+      // was registered throughout.
+      const res = await api4('/devices/4', {
+        method: 'PATCH',
+        body: { serial_number: 'SN-CORRECTED' },
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.data.serial_number, 'SN-CORRECTED');
+      assert.equal(res.body.redirect?.ok, true, 'the vendor was not told about the new serial');
     });
 
     test('clearing the serial on a phone that needs one is refused', async () => {

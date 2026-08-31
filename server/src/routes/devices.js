@@ -384,7 +384,11 @@ router.patch(
     // readable. A MAC being corrected is the common case -- somebody typed one
     // digit wrong on the sticker -- and the wrong MAC has to stop pointing
     // here, or a handset that is not ours keeps being sent our configuration.
-    const before = { mac: device.mac_address, vendor: vendorOfDevice(device) };
+    const before = {
+      mac: device.mac_address,
+      vendor: vendorOfDevice(device),
+      serial: device.serial_number,
+    };
 
     db.prepare(`UPDATE devices SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 
@@ -398,12 +402,18 @@ router.patch(
 
     const after = db.prepare('SELECT * FROM devices WHERE id = ?').get(device.id);
     const macChanged = after.mac_address !== before.mac;
+    const serialChanged = after.serial_number !== before.serial;
     // A rename changes nothing the cloud holds; a MAC, a model (which decides
     // the make) or the person (which decides the credentials the phone will
     // present) all do. Re-syncing on a rename would be harmless but would
     // churn a third party's API on every keystroke of an edit form.
     const touched =
       macChanged
+      // The serial is half of what identifies the handset to the vendor, so
+      // correcting a mistyped one has to reach them. Without this it was
+      // stored here and the vendor went on holding the wrong number -- which
+      // on a pre-2018 phone is the difference between provisioning and not.
+      || serialChanged
       || body.phone_model_id !== undefined
       || body.vendor !== undefined
       || moving;

@@ -242,6 +242,19 @@ The field appears only for models where it goes somewhere:
 Which models require it comes from the server with the model list, so the form
 that asks and the server that refuses cannot come to different conclusions.
 
+**Editing a serial re-sends it.** The Edit form carries the same field, and a
+corrected serial goes back to Yealink in the same save — as does a changed MAC,
+model, or the person the phone belongs to. A rename does not, deliberately: it
+changes nothing the vendor holds, and firing a supplier's API on every keystroke
+of an edit form is how a key gets rate-limited.
+
+**Whether that lands as an update or a replacement is not guessed.** Yealink's
+API does not say whether a second add for a MAC it already holds is an update or
+a duplicate, so the portal tries the plain add first and only removes the old
+record if the vendor refuses one. Nothing is deleted on the happy path, and the
+delete happens *before* the new add rather than after, so an edit never costs a
+working registration.
+
 **Phones added before this existed keep working.** Their serial is blank, the
 field is simply left out of the vendor call, and they register exactly as they
 did — one new form field must not stop an estate provisioning.

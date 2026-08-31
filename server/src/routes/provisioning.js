@@ -855,7 +855,18 @@ router.post(
     const model = db.prepare('SELECT model FROM phone_models WHERE id=?').get(device.phone_model_id)?.model;
 
     try {
-      await driver.register({ mac: device.mac_address, url, user: creds.user, password: creds.password, model });
+      await driver.register({
+        mac: device.mac_address,
+        url,
+        user: creds.user,
+        password: creds.password,
+        model,
+        serial: device.serial_number || '',
+        // Pressing Register on a phone that is already registered is a
+        // deliberate "make the vendor's record match this one" -- which is
+        // most of why somebody presses it. See YmcsRedirect.register.
+        replace: device.redirect_status === 'registered',
+      });
       db.prepare(`UPDATE devices SET redirect_status='registered', redirect_error='', redirect_at=datetime('now') WHERE id=?`)
         .run(device.id);
       audit(req, {
@@ -949,7 +960,15 @@ router.post(
       ensureDeviceCredentials(device);
       const model = db.prepare('SELECT model FROM phone_models WHERE id=?').get(device.phone_model_id)?.model;
       try {
-        await driver.register({ mac: device.mac_address, url, user: creds.user, password: creds.password, model });
+        await driver.register({
+          mac: device.mac_address,
+          url,
+          user: creds.user,
+          password: creds.password,
+          model,
+          serial: device.serial_number || '',
+          replace: device.redirect_status === 'registered',
+        });
         db.prepare(`UPDATE devices SET redirect_status='registered', redirect_error='', redirect_at=datetime('now') WHERE id=?`)
           .run(device.id);
         registered.push({ device_id: device.id, label: device.label });
