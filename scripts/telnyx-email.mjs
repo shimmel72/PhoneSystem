@@ -4,6 +4,8 @@
  * back, so the parts that cannot be settled by reading are settled with your
  * own key instead.
  *
+ *   sudo node scripts/telnyx-email.mjs --domain yourdomain.com
+ *   sudo node scripts/telnyx-email.mjs --domain yourdomain.com --create
  *   sudo node scripts/telnyx-email.mjs --to you@example.com
  *   sudo node scripts/telnyx-email.mjs --to you@example.com --attach
  *
@@ -42,10 +44,15 @@ const flag = (name) => {
 
 const to = typeof flag('to') === 'string' ? flag('to') : null;
 const attaching = Boolean(flag('attach'));
+const domain = typeof flag('domain') === 'string' ? flag('domain') : null;
+const creating = Boolean(flag('create'));
 
 console.log('');
-if (!to) {
-  console.log('  Who should receive the test? Pass --to you@example.com');
+if (!to && !domain) {
+  console.log('  Nothing to do. Two modes:');
+  console.log('');
+  console.log('    --domain yourdomain.com   set up and check your own sending domain');
+  console.log('    --to you@example.com      send one real message through it');
   console.log('');
   process.exit(1);
 }
@@ -53,6 +60,21 @@ if (!to) {
 const key = process.env.TELNYX_API_KEY || '';
 const from = process.env.MAIL_FROM || '';
 const base = process.env.TELNYX_API_URL || 'https://api.telnyx.com';
+
+/**
+ * Where sending domains live. Order is preference, not truth -- see the note
+ * in domainMode about why this is a list rather than a constant.
+ */
+const DOMAIN_PATHS = ['/v2/email_domains', '/v2/sending_domains', '/v2/email/domains'];
+
+
+// After the credentials are read, not before: domainMode needs them, and a
+// dispatch above their declarations is a temporal-dead-zone crash rather than
+// the "TELNYX_API_KEY is not set" it is trying to report.
+if (domain) {
+  await domainMode(domain);
+  process.exit(0);
+}
 
 console.log('  Sending one message through Telnyx');
 console.log(`    key           ${key ? `${key.slice(0, 8)}…` : 'MISSING -- set TELNYX_API_KEY'}`);
@@ -171,3 +193,254 @@ console.log('');
 console.log(`    fields sent: ${Object.keys(body).join(', ')}`);
 console.log('');
 process.exit(1);
+
+
+// ------------------------------------------------------------- your domain --
+
+/**
+ * Getting your own domain sending, rather than a shared one.
+ *
+ * Telnyx will send on a shared domain immediately, which is why so many
+ * deployments never move off it -- and mail from a shared domain inherits
+ * whatever reputation everybody else on it has earned that week. Your own
+ * domain is the whole point of this mode.
+ *
+ * The endpoint is discovered rather than assumed. Their email docs are not
+ * reachable from every network, their API is young enough to have moved, and
+ * this project has already paid once for a vendor path that was written from
+ * inference and looked right -- so the candidates are tried with your key and
+ * the one that answers is reported. A wrong guess then costs a line of output
+ * instead of a silent misconfiguration.
+ */
+async function domainMode(name) {
+  const step = (n, label, ok, detail) =>
+    console.log(`    ${ok ? 'ok  ' : 'FAIL'}  ${n}. ${String(label).padEnd(24)} ${detail ?? ''}`);
+
+  console.log(`  Setting up ${name} as your sending domain`);
+  console.log('');
+
+  if (!key) {
+    step(1, 'TELNYX_API_KEY', false, 'not set');
+    console.log('');
+    console.log('  Nothing here can run without it. It is the same key numbers and SMS use.');
+    console.log('');
+    process.exit(1);
+  }
+
+  // 1. Does the key work against the Email API at all? Sending domains and
+  //    messages are the same product, so a key that cannot list is a key that
+  //    could not have sent either.
+  const found = await findDomainsPath();
+  if (!found) {
+    step(1, 'the email API', false, 'no sending-domain endpoint answered');
+    console.log('');
+    console.log('  Tried: ' + DOMAIN_PATHS.join(', '));
+    console.log('');
+    console.log('  Either the Email API is not enabled on this account -- it is enabled per');
+    console.log('  account in the Telnyx portal, separately from numbers -- or the path has');
+    console.log('  moved. If you can see Email in your portal, add the current path to');
+    console.log('  DOMAIN_PATHS in scripts/telnyx-email.mjs and it will be used from then on.');
+    console.log('');
+    process.exit(1);
+  }
+  step(1, 'the email API', true, `${found.path} answered`);
+
+  // 2. Is this domain already on the account?
+  let mine = pickDomain(found.rows, name);
+  if (!mine && creating) {
+    const made = await createDomain(found.path, name);
+    if (!made.ok) {
+      step(2, 'the domain', false, made.detail);
+      console.log('');
+      console.log('  Add it by hand in the Telnyx portal under Email, then run this again');
+      console.log('  without --create to read back the DNS records.');
+      console.log('');
+      process.exit(1);
+    }
+    mine = made.row;
+    step(2, 'the domain', true, 'created just now');
+  } else if (!mine) {
+    step(2, 'the domain', false, 'not on this account');
+    console.log('');
+    console.log(`  Add it: re-run with --create, or add ${name} in the Telnyx portal under`);
+    console.log('  Email. Until it exists there, Telnyx will not send as it and the only');
+    console.log('  alternative is their shared domain.');
+    if (found.rows.length) {
+      console.log('');
+      console.log('  Domains already on this account:');
+      for (const row of found.rows) {
+        console.log(`    ${nameOf(row).padEnd(32)} ${statusOf(row) || '(no status given)'}`);
+      }
+    }
+    console.log('');
+    process.exit(1);
+  } else {
+    step(2, 'the domain', true, statusOf(mine) || 'present');
+  }
+
+  // 3. The records Telnyx wants published, and whether they are actually
+  //    live. Asked of DNS from this machine rather than taken on trust: a
+  //    record that was pasted into the wrong zone, or is still propagating,
+  //    looks identical in a dashboard to one that was never added.
+  const records = recordsOf(mine);
+  console.log('');
+  if (!records.length) {
+    console.log('  Telnyx returned no DNS records for it. The raw record is below -- if the');
+    console.log('  records are in there under a name this does not know, that is the field to');
+    console.log('  add to recordsOf() in this script.');
+    console.log('');
+    console.log(`    ${JSON.stringify(mine).slice(0, 900)}`);
+  } else {
+    console.log('  DNS records to publish, and whether they resolve from here');
+    for (const rec of records) {
+      const live = await resolves(rec);
+      console.log(`    ${live ? 'live' : 'MISSING'}  ${String(rec.type).padEnd(5)} ${rec.name}`);
+      console.log(`            ${String(rec.value).slice(0, 150)}`);
+    }
+    console.log('');
+    console.log('  MISSING means this machine could not find it. That is usually propagation');
+    console.log('  (wait, then re-run) or the record landing in the wrong zone -- publishing');
+    console.log('  "mail.example.com" inside the example.com zone gives you');
+    console.log('  mail.example.com.example.com, which resolves nowhere and reads as a typo');
+    console.log('  nobody can see.');
+  }
+
+  // 4. Does the address the portal actually sends as live on this domain?
+  //    Every record above can be perfect and this one line still wrong.
+  console.log('');
+  const configured = (process.env.MAIL_FROM || '').trim();
+  const sendingAs = fromDomainOf(configured);
+  if (!configured) {
+    step(3, 'MAIL_FROM', false, 'not set');
+    console.log('');
+    console.log(`    Set it in server/.env:  MAIL_FROM="Skyway <no-reply@${name}>"`);
+  } else if (sendingAs !== String(name).toLowerCase()) {
+    step(3, 'MAIL_FROM', false, `sends as ${sendingAs || '(no domain)'}, not ${name}`);
+    console.log('');
+    console.log('    Everything above can be right and this still sends on the wrong domain.');
+  } else {
+    step(3, 'MAIL_FROM', true, configured);
+  }
+
+  const driver = (process.env.MAIL_DRIVER || '').toLowerCase();
+  step(4, 'MAIL_DRIVER', driver === 'telnyx', driver || 'not set -- add MAIL_DRIVER=telnyx');
+
+  console.log('');
+  console.log('  When every line above is ok, send a real one:');
+  console.log(`    sudo node scripts/telnyx-email.mjs --to you@example.com`);
+  console.log('');
+}
+
+async function findDomainsPath() {
+  for (const p of DOMAIN_PATHS) {
+    const res = await call('GET', p);
+    // 200 is the endpoint. 401/403 means the path is right and the key or the
+    // product is not, which is worth reporting as such rather than moving on
+    // to try paths that will fail identically.
+    if (res.status === 401 || res.status === 403) {
+      console.log(`    ${p} answered ${res.status} -- the path exists, the key or the product does not.`);
+      return null;
+    }
+    if (res.ok) return { path: p, rows: rowsOf(res.json) };
+  }
+  return null;
+}
+
+async function createDomain(p, name) {
+  // Both spellings, because which field names the domain is the one thing
+  // here that could not be read from the documentation.
+  for (const body of [{ name }, { domain: name }]) {
+    const res = await call('POST', p, body);
+    if (res.ok) return { ok: true, row: rowsOf(res.json)[0] ?? res.json?.data ?? res.json };
+    // A field complaint means try the other spelling; anything else is a real
+    // refusal and repeating it just gets the same answer.
+    if (!/field|param|attribute|required/i.test(JSON.stringify(res.json ?? {}))) {
+      return { ok: false, detail: refusal(res) };
+    }
+  }
+  return { ok: false, detail: 'neither {name} nor {domain} was accepted' };
+}
+
+async function call(method, p, body) {
+  try {
+    const res = await fetch(`${base}${p}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${key}`,
+        accept: 'application/json',
+        ...(body ? { 'content-type': 'application/json' } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const text = await res.text();
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      // Not JSON; the status still decides.
+    }
+    return { ok: res.ok, status: res.status, json, text };
+  } catch (err) {
+    return { ok: false, status: 0, json: null, text: err.message };
+  }
+}
+
+function refusal(res) {
+  const first = res.json?.errors?.[0];
+  return first ? [first.title, first.detail].filter(Boolean).join(' -- ') : String(res.text).slice(0, 200);
+}
+
+function rowsOf(json) {
+  const data = json?.data ?? json;
+  return Array.isArray(data) ? data : data ? [data] : [];
+}
+
+function nameOf(row) {
+  return String(row?.name ?? row?.domain ?? row?.domain_name ?? '');
+}
+function statusOf(row) {
+  return String(row?.status ?? row?.state ?? row?.verification_status ?? '');
+}
+function pickDomain(rows, name) {
+  return rows.find((r) => nameOf(r).toLowerCase() === String(name).toLowerCase()) ?? null;
+}
+
+/** The DNS records on a domain record, whichever way they are nested. */
+function recordsOf(row) {
+  const raw = row?.dns_records ?? row?.records ?? row?.dns ?? row?.verification_records ?? [];
+  return (Array.isArray(raw) ? raw : []).map((r) => ({
+    type: r.type ?? r.record_type ?? '?',
+    name: r.name ?? r.host ?? r.record_name ?? '',
+    value: r.value ?? r.data ?? r.record_value ?? r.content ?? '',
+  }));
+}
+
+/**
+ * Whether a record is actually published, asked of real DNS.
+ *
+ * Only whether *something* of that type is there under that name -- not
+ * whether the value matches. A DKIM key wraps across strings and a resolver
+ * hands it back joined differently from how it was pasted, so comparing values
+ * produces confident false alarms; presence is the part worth reporting.
+ */
+async function resolves(rec) {
+  const dns = await import('node:dns/promises');
+  const type = String(rec.type).toUpperCase();
+  const host = String(rec.name).replace(/\.$/, '');
+  if (!host) return false;
+  try {
+    const answers = await dns.resolve(host, type === 'CNAME' ? 'CNAME' : type === 'MX' ? 'MX' : 'TXT');
+    return Array.isArray(answers) && answers.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** The domain half of a From, in either shape people write it. */
+function fromDomainOf(value) {
+  const angled = /<([^>]*)>/.exec(String(value ?? ''));
+  const address = (angled ? angled[1] : String(value ?? '')).trim();
+  const at = address.lastIndexOf('@');
+  return at < 0 ? '' : address.slice(at + 1).trim().toLowerCase();
+}

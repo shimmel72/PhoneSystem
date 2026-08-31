@@ -102,6 +102,35 @@ export function nextDeliveryState({ attempts, error, driver }) {
 const envelopeFrom = () => process.env.MAIL_FROM || 'Skyway <no-reply@localhost>';
 
 /**
+ * The domain the portal sends as, out of whatever shape MAIL_FROM is in.
+ *
+ * Accepts both spellings people write: a bare address, and a display name with
+ * the address in angle brackets. Returns '' when there is no usable domain,
+ * which is the answer the Telnyx driver refuses on.
+ */
+export function fromDomain(value = envelopeFrom()) {
+  const angled = /<([^>]*)>/.exec(String(value ?? ''));
+  const address = (angled ? angled[1] : String(value ?? '')).trim();
+  const at = address.lastIndexOf('@');
+  if (at < 0) return '';
+  return address.slice(at + 1).trim().toLowerCase();
+}
+
+/**
+ * Whether a From address is one a hosted email API will actually send.
+ *
+ * The default is `no-reply@localhost`, which exists so a fresh checkout has a
+ * value at all. Handing it to Telnyx produces a refusal about the domain --
+ * true, unhelpful, and easy to read as "their API is broken" rather than "this
+ * deployment never set MAIL_FROM". A single-label domain has the same problem
+ * and the same cause.
+ */
+function usableSendingFrom(value = envelopeFrom()) {
+  const domain = fromDomain(value);
+  return domain !== '' && domain !== 'localhost' && domain.includes('.');
+}
+
+/**
  * Turns a nodemailer failure into "try again" or "stop trying".
  *
  * The SMTP reply code decides whenever there is one, and it has to be checked
@@ -362,10 +391,30 @@ function telnyxDriver() {
 
   return {
     name: 'telnyx',
-    configured: Boolean(key),
-    describe: `Telnyx Email as ${envelopeFrom()}`,
+    // Both, not just the key. A hosted email API sends as a domain it has
+    // verified, so a deployment with a key and no MAIL_FROM is not configured
+    // for this driver however complete it looks -- and saying so here is what
+    // keeps the screens from reporting mail as working.
+    configured: Boolean(key) && usableSendingFrom(),
+    describe: usableSendingFrom()
+      ? `Telnyx Email as ${envelopeFrom()}`
+      : `Telnyx Email, but MAIL_FROM is ${process.env.MAIL_FROM ? 'not a sendable address' : 'not set'}`,
     async send(message) {
       if (!key) throw new MailError('TELNYX_API_KEY is not set', { permanent: true });
+      // Refused here rather than at Telnyx. Sending `no-reply@localhost` -- the
+      // default that exists so a fresh checkout has a value -- comes back as a
+      // complaint about the domain, which reads as their API being wrong
+      // instead of this deployment never having set MAIL_FROM.
+      if (!usableSendingFrom()) {
+        throw new MailError(
+          `MAIL_FROM is ${process.env.MAIL_FROM ? `"${process.env.MAIL_FROM}", which has no sendable domain` : 'not set'}. `
+            + 'Telnyx sends only as a domain verified on your account, so set MAIL_FROM to an address '
+            + 'on your own domain -- for example MAIL_FROM="Skyway <no-reply@yourdomain.com>" -- and '
+            + 'add that domain under Email in the Telnyx portal. '
+            + '`node scripts/telnyx-email.mjs --domain yourdomain.com` walks the whole chain.',
+          { permanent: true },
+        );
+      }
 
       const body = JSON.stringify({
         from: envelopeFrom(),

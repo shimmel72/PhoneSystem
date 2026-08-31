@@ -264,3 +264,86 @@ describe('choosing Telnyx is a decision, not a default', () => {
     await assert.rejects(() => driver.send({ to: 'x@example.com' }), /TELNYX_API_KEY/);
   });
 });
+
+describe('sending as your own domain rather than a shared one', () => {
+  /**
+   * A hosted email API sends as a domain it has verified. The portal's default
+   * From is `no-reply@localhost`, which exists so a fresh checkout has a value
+   * at all -- and handing it to Telnyx comes back as a complaint about the
+   * domain. True, and read by almost everybody as "their API is broken" rather
+   * than "this deployment never set MAIL_FROM".
+   */
+  let mailer;
+  let fromDomain;
+
+  before(async () => {
+    ({ mailer, fromDomain } = await import('../src/services/mailer.js'));
+  });
+
+  const withEnv = async (env, fn) => {
+    const saved = { ...process.env };
+    Object.assign(process.env, env);
+    try {
+      return await fn();
+    } finally {
+      for (const k of Object.keys(env)) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    }
+  };
+
+  test('the domain is read out of either shape a From is written in', () => {
+    assert.equal(fromDomain('no-reply@Example.COM'), 'example.com');
+    assert.equal(fromDomain('Skyway <no-reply@example.com>'), 'example.com');
+    // A display name containing an @ must not be mistaken for the address.
+    assert.equal(fromDomain('a@b <no-reply@example.com>'), 'example.com');
+    assert.equal(fromDomain('nonsense'), '');
+    assert.equal(fromDomain(''), '');
+  });
+
+  test('the default From is refused before it reaches Telnyx', async () => {
+    await withEnv({ MAIL_DRIVER: 'telnyx', TELNYX_API_KEY: 'KEY123', MAIL_FROM: '' }, async () => {
+      const driver = mailer();
+      assert.equal(driver.name, 'telnyx');
+      // Not configured, so every screen says so rather than reporting mail as
+      // working right up until the first message matters.
+      assert.equal(driver.configured, false);
+      await assert.rejects(
+        () => driver.send({ to: 'x@example.com', subject: 's', text: 't' }),
+        (err) => {
+          assert.match(err.message, /MAIL_FROM is not set/);
+          // Nothing to retry: no amount of waiting sets an environment
+          // variable, so this must not sit in the queue backing off.
+          assert.equal(err.permanent, true);
+          return true;
+        },
+      );
+    });
+  });
+
+  test('a From with no sendable domain is refused the same way', async () => {
+    await withEnv(
+      { MAIL_DRIVER: 'telnyx', TELNYX_API_KEY: 'KEY123', MAIL_FROM: 'Skyway <no-reply@localhost>' },
+      async () => {
+        const driver = mailer();
+        assert.equal(driver.configured, false);
+        await assert.rejects(
+          () => driver.send({ to: 'x@example.com', subject: 's', text: 't' }),
+          /no sendable domain/,
+        );
+      },
+    );
+  });
+
+  test('a real domain is configured, and says which one it sends as', async () => {
+    await withEnv(
+      { MAIL_DRIVER: 'telnyx', TELNYX_API_KEY: 'KEY123', MAIL_FROM: 'Skyway <no-reply@skyway.example>' },
+      async () => {
+        const driver = mailer();
+        assert.equal(driver.configured, true);
+        assert.match(driver.describe, /no-reply@skyway\.example/);
+      },
+    );
+  });
+});
