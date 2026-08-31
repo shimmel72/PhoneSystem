@@ -92,6 +92,26 @@ const serverAuthOf = (s) =>
   s?.authName ?? s?.auth_name ?? s?.username ?? s?.userName ?? s?.provision_username ?? '';
 
 /**
+ * Whether a vendor's refusal is "there is already a record for this MAC".
+ *
+ * Deliberately a narrow string match, and deliberately the *only* thing that
+ * permits a delete. Every other refusal -- a rejected field, a permission, an
+ * outage, a MAC that is not in the account -- leaves the existing record
+ * exactly where it is.
+ *
+ * The direction of the mistake is what matters here. Matching too little means
+ * a stale record at the vendor and a loud failure on the row: recoverable, and
+ * the phone still redirects. Matching too much means deleting a record and
+ * then failing to put it back, because whatever refused the first add refuses
+ * the second one identically -- the handset disappears from the vendor's
+ * console and stops provisioning. So this errs toward doing nothing, and no
+ * amount of new vendor wording can make it delete something it should not.
+ */
+function looksLikeDuplicate(err) {
+  return /already|duplicate|exist/i.test(String(err?.message ?? ''));
+}
+
+/**
  * Whether an existing server entry is the one we would have made.
  *
  * The URL alone used to decide, and that was enough while the credential on
@@ -308,6 +328,12 @@ export class YealinkRedirect {
       return { ok: true, mac, url, server_id: serverId };
     } catch (err) {
       if (!replace || err.details?.retry) throw err;
+      // Only when the refusal is about a duplicate and Yealink really does
+      // hold this MAC -- see YmcsRedirect.register for what deleting on a
+      // guess cost.
+      if (!looksLikeDuplicate(err)) throw err;
+      const held = await this.checkMac(mac).catch(() => ({ known: false }));
+      if (!held.known) throw err;
       await this.unregister({ mac });
       await this.#addDevice({ mac, serverId, model, serial });
       return { ok: true, mac, url, server_id: serverId, replaced: true };
@@ -593,9 +619,21 @@ export class YmcsRedirect {
    * @param replace  This MAC already has a record at YMCS and the details have
    *   changed. Whether their API treats a second add as an update or refuses
    *   it as a duplicate is not something this can know, so it does not guess:
-   *   the add is tried, and only if YMCS refuses it is the old record removed
-   *   and a new one put in its place. Nothing is deleted on the happy path,
-   *   and an edit never costs a working registration for the sake of one.
+   *   the add is tried, and only if YMCS refuses it *because a record is
+   *   already there* is the old one removed and a new one put in its place.
+   *
+   * That last clause is load-bearing and was missing. Any refusal used to be
+   * treated as "it must already exist", so a MAC the add was failing on for an
+   * entirely different reason -- a rejected field, a permission, an outage --
+   * got deleted and then not re-added, because the second add failed exactly
+   * like the first. Editing a phone made it vanish from the vendor's console
+   * altogether: strictly worse than the stale record the replacement was for.
+   *
+   * So the question is asked rather than assumed. If YMCS does not hold this
+   * MAC, the refusal is about something else and must stand with nothing
+   * deleted. If the re-add still fails after a delete, the row is recorded
+   * failed and the sweep puts it back within the quarter hour -- it is no
+   * longer `registered`, so it comes back as a plain add.
    */
   async register({ mac, url, user, password, serial, replace = false }) {
     if (!mac) throw new HttpError(422, 'A MAC address is required to register a phone');
@@ -606,9 +644,14 @@ export class YmcsRedirect {
       return { ok: true, mac, url, server_id: serverId, ...(warning ? { warning } : {}) };
     } catch (err) {
       if (!replace || err.details?.retry) throw err;
-      // Deliberately in this order. Removing first and adding second would
-      // leave a phone unregistered whenever the add then failed -- and the add
-      // is the half that can fail for reasons of its own.
+      // Two conditions, both required, and both erring toward doing nothing.
+      // The refusal has to actually be about a record that already exists, and
+      // YMCS has to confirm it holds this MAC. A checkMac that itself fails
+      // answers "no", which leaves the existing record alone.
+      if (!looksLikeDuplicate(err)) throw err;
+      const held = await this.checkMac(mac).catch(() => ({ known: false }));
+      if (!held.known) throw err;
+
       await this.unregister({ mac });
       const { warning } = await this.#addDevice({ mac, serverId, serial });
       return { ok: true, mac, url, server_id: serverId, replaced: true, ...(warning ? { warning } : {}) };

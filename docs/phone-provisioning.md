@@ -250,10 +250,18 @@ of an edit form is how a key gets rate-limited.
 
 **Whether that lands as an update or a replacement is not guessed.** Yealink's
 API does not say whether a second add for a MAC it already holds is an update or
-a duplicate, so the portal tries the plain add first and only removes the old
-record if the vendor refuses one. Nothing is deleted on the happy path, and the
-delete happens *before* the new add rather than after, so an edit never costs a
-working registration.
+a duplicate, so the portal tries the plain add first. It removes and re-creates
+the record only when **both** are true: the refusal actually says a record
+already exists, *and* Yealink confirms it holds that MAC. Any other refusal —
+a rejected field, a permission, an outage — leaves the existing record alone and
+reports the failure.
+
+That pairing matters. An earlier version treated any refusal as "it must already
+be there", so a MAC whose add was failing for an unrelated reason got deleted and
+then not re-added — the second add failed exactly like the first, and editing a
+phone made it vanish from the Yealink console altogether. If that has happened to
+you, the phone's row will read **failed**, and the quarter-hourly sweep puts the
+record back on its own; **Register** does it immediately.
 
 **Phones added before this existed keep working.** Their serial is blank, the
 field is simply left out of the vendor call, and they register exactly as they

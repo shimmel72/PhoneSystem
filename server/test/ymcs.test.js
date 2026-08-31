@@ -1,4 +1,4 @@
-import { test, describe, before, after } from 'node:test';
+import { test, describe, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {
@@ -161,6 +161,19 @@ describe('which Yealink cloud a base URL belongs to', () => {
 });
 
 describe('what goes on the wire to YMCS', () => {
+  // Reset before each rather than after. Clearing these at the end of a test
+  // body does not happen when an assertion fails, so one broken test silently
+  // reconfigured the stub for every test after it -- and three failures were
+  // reported for one bug.
+  beforeEach(() => {
+    seen.length = 0;
+    seen.refuse = false;
+    seen.refuseDeviceAlways = false;
+    seen.refuseDeviceWithSerial = false;
+    seen.refuseDuplicate = false;
+    seen.held = false;
+  });
+
   before(async () => {
     seen = [];
     tokensIssued = 0;
@@ -335,7 +348,6 @@ describe('what goes on the wire to YMCS', () => {
     assert.equal(adds.length, 2);
     assert.equal(adds[0].machineId, 'SN-12345');
     assert.ok(!('machineId' in adds[1]));
-    seen.refuseDeviceWithSerial = false;
   });
 
   test('an update the cloud will not take as an add replaces the record', async () => {
@@ -344,9 +356,11 @@ describe('what goes on the wire to YMCS', () => {
     // guessing either way is wrong half the time -- so it does not guess. The
     // add is tried, and only when YMCS refuses it is the old record removed
     // and a new one put in its place.
-    seen.length = 0;
     seen.serverExists = true;
     seen.refuseDuplicate = true;
+    // The vendor already holds this MAC -- which is the only situation in
+    // which anything may be deleted.
+    seen.held = true;
 
     const res = await driver().register({
       mac: '805ec0112233',
@@ -360,11 +374,61 @@ describe('what goes on the wire to YMCS', () => {
     assert.equal(res.replaced, true);
     // Delete, then add -- and in that order, not before it. Removing first
     // would leave a phone unregistered whenever the add then failed.
+    // Ask first, then delete, then add. The listDevices in the middle is the
+    // whole point: nothing is removed until YMCS confirms it holds this MAC.
     const order = seen.filter((r) => r.path.startsWith('/v2/rps/')).map((r) => r.path);
-    assert.deepEqual(order.slice(-3), ['/v2/rps/devices', '/v2/rps/deleteDevices', '/v2/rps/devices']);
+    assert.deepEqual(order.slice(-4), [
+      '/v2/rps/devices',
+      '/v2/rps/listDevices',
+      '/v2/rps/deleteDevices',
+      '/v2/rps/devices',
+    ]);
     const last = JSON.parse(seen.at(-1).body);
     assert.equal(last.machineId, 'SN-NEW');
-    seen.refuseDuplicate = false;
+  });
+
+  test('an add that keeps failing never deletes the record it could not replace', async () => {
+    // The regression this exists for. Any refusal used to mean "it must
+    // already be there", so a MAC the add was failing on for an unrelated
+    // reason was deleted and then not re-added -- the second add failed
+    // exactly like the first. Editing a phone made it vanish from the vendor's
+    // console entirely, which is strictly worse than the stale record the
+    // replacement was for.
+    seen.serverExists = true;
+    seen.refuseDeviceAlways = true;
+
+    await assert.rejects(() =>
+      driver().register({
+        mac: '805ec0112233',
+        url: 'https://portal.example/prov/tok/',
+        user: 'u',
+        password: 'p',
+        replace: true,
+      }));
+
+    assert.ok(
+      !seen.some((r) => r.path === '/v2/rps/deleteDevices'),
+      'it deleted a device record it was never going to put back',
+    );
+  });
+
+  test('and does not delete one the vendor does not hold', async () => {
+    // The other half of the same rule. A MAC YMCS has never heard of cannot be
+    // the reason an add was refused, so there is nothing to replace -- and the
+    // real refusal has to reach the operator instead of being buried under a
+    // delete-and-retry.
+    seen.serverExists = true;
+    seen.refuseDeviceAlways = true;
+
+    await assert.rejects(() =>
+      driver().register({
+        mac: 'aabbccddeeff', // not the MAC the stub admits to holding
+        url: 'https://portal.example/prov/tok/',
+        user: 'u',
+        password: 'p',
+        replace: true,
+      }));
+    assert.ok(!seen.some((r) => r.path === '/v2/rps/deleteDevices'));
   });
 
   test('nothing is deleted when the add is simply accepted', async () => {
@@ -401,7 +465,6 @@ describe('what goes on the wire to YMCS', () => {
         }),
       /not found/i,
     );
-    seen.refuseDeviceAlways = false;
   });
 
   test('and creates one when the account has none', async () => {
