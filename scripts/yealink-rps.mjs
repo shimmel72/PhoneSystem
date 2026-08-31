@@ -46,7 +46,7 @@ requireDatabase({ serverDir, envFile, what: 'The Yealink RPS check' });
 process.chdir(serverDir);
 const { db } = await import(path.join(serverDir, 'src/db/index.js'));
 const { decrypt } = await import(path.join(serverDir, 'src/lib/secrets.js'));
-const { YealinkRedirect, YmcsRedirect, cloudForBaseUrl } =
+const { YealinkRedirect, YmcsRedirect, cloudForBaseUrl, sameProvisioningUrl } =
   await import(path.join(serverDir, 'src/services/redirect-provider.js'));
 // For --show-signing, which rebuilds the signed string from what was sent.
 const { canonicalString } = await import(path.join(serverDir, 'src/lib/yealink-sig.js'));
@@ -181,7 +181,7 @@ const mac = flag('mac');
  *   5  the server entry     does Yealink hold a record pointing at it
  *
  * Read-only throughout. The server entry is created by registering a phone
- * from the portal, because the entry has to carry the per-phone provisioning
+ * from the portal, because the entry has to carry the account's provisioning
  * credentials and only the portal knows those -- a copy made here would point
  * at the right URL with the wrong password, which is worse than none.
  */
@@ -247,7 +247,7 @@ async function linkCheck() {
   const wanted = flag('tenant');
   const tenants = db
     .prepare(
-      `SELECT id, name, slug, provisioning_token FROM tenants
+      `SELECT id, name, slug, provisioning_token, provisioning_user FROM tenants
         WHERE status = 'active' AND provisioning_token != ''
         ORDER BY id`,
     )
@@ -265,12 +265,26 @@ async function linkCheck() {
 
   for (const t of tenants) {
     const url = `${base}/prov/${t.provisioning_token}/`;
-    const known = servers.find((s) => (s.url ?? s.serverUrl ?? s.server_url) === url);
+    // The same loose compare the driver uses, not an exact string match. The
+    // clouds echo back what they stored rather than what was sent -- a
+    // trailing slash dropped, a host lower-cased -- so an exact compare here
+    // reported "NOT linked" about accounts that are linked, and sent somebody
+    // looking for a problem that was in this line.
+    const known = servers.find((s) => sameProvisioningUrl(s.url ?? s.serverUrl ?? s.server_url, url));
     console.log(`    ${t.name}`);
     console.log(`      ${url}`);
     console.log(
       `      ${known ? `linked -- Yealink server id ${known.id ?? known.serverId}` : 'NOT linked in Yealink'}`,
     );
+    // Which credential the entry carries, when the cloud says. It has to be
+    // the account's -- one server entry serves every phone on the account, so
+    // an entry still holding some individual handset's username means every
+    // other phone is redirected correctly and then refused.
+    const theirs = known?.authName ?? known?.auth_name ?? known?.username ?? known?.provision_username ?? '';
+    if (known && theirs && t.provisioning_user && theirs !== t.provisioning_user) {
+      console.log(`      WRONG CREDENTIAL -- entry has "${theirs}", this account uses "${t.provisioning_user}"`);
+      console.log('      Delete that server entry in the console and register a phone again.');
+    }
   }
 
   if (servers.length) {
@@ -282,14 +296,14 @@ async function linkCheck() {
   }
 
   console.log('');
-  console.log('  A server entry is created automatically the first time you register a phone');
-  console.log('  from the portal -- Devices > a phone > Register for zero-touch. There is');
-  console.log('  nothing to create by hand here, and no reason to: the entry has to carry the');
-  console.log('  per-phone credentials, which only the portal knows.');
+  console.log('  A server entry is created automatically the first time a phone on that');
+  console.log('  account is registered, which now happens as soon as one is added. There is');
+  console.log('  nothing to create by hand, and no reason to: the entry has to carry the');
+  console.log("  account's provisioning credentials, which only the portal knows.");
   console.log('');
   console.log('  What to do next:');
   console.log('    1. Check Yealink has the handset:  --mac 805ec0112233');
-  console.log('    2. Register it from the portal, which creates the server entry if needed');
+  console.log('    2. Add it in the portal, or wait for the sweep. Nothing to press.');
   console.log('    3. Factory reset the phone. It asks Yealink on boot and is sent here.');
 }
 

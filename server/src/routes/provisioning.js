@@ -26,7 +26,7 @@ import { redirectDriver, redirectDriverOverride } from '../services/redirect-pro
 // registration that also needs it, so both cannot disagree about what the
 // phone was told. See services/device-redirect.js.
 import {
-  REDIRECT_VENDORS, ensureDeviceCredentials, vendorOfDevice,
+  REDIRECT_VENDORS, ensureDeviceCredentials, ensureTenantCredentials, vendorOfDevice,
 } from '../services/device-redirect.js';
 
 export const router = Router();
@@ -599,6 +599,35 @@ router.post(
   }),
 );
 
+/**
+ * The account's own provisioning credential -- the one the vendor holds.
+ *
+ * Worth being able to see, because it is the credential that is actually in
+ * play for every zero-touch phone. Both Yealink clouds keep it on the RPS
+ * server entry, which is one per URL and so one per account, and this is what
+ * was put there. When a phone is refused its file, the question is whether
+ * what the vendor is sending matches this -- and without somewhere to read it,
+ * that question cannot be answered from either end.
+ *
+ * Also the credential to type in by hand when a handset is being configured
+ * from its own web page rather than shipped.
+ */
+router.get(
+  '/account-credentials',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    const creds = ensureTenantCredentials(tenant);
+    audit(req, {
+      action: 'provisioning.account_credentials_read',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+    });
+    res.json({ data: creds });
+  }),
+);
+
 // ---------------------------------------------------- vendor redirection --
 
 /**
@@ -814,7 +843,11 @@ router.post(
     const base = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
     if (!base) throw new HttpError(422, 'PUBLIC_BASE_URL is not set, so there is no address to send the phone to.');
     const url = `${base}/prov/${tenant.provisioning_token}/`;
-    const creds = ensureDeviceCredentials(device);
+    // The account's credential, not this handset's -- both Yealink clouds keep
+    // it on the RPS server entry, which is one per URL. See
+    // ensureTenantCredentials. The handset still gets its own as well.
+    const creds = ensureTenantCredentials(tenant);
+    ensureDeviceCredentials(device);
     const model = db.prepare('SELECT model FROM phone_models WHERE id=?').get(device.phone_model_id)?.model;
 
     try {
@@ -828,7 +861,7 @@ router.post(
         tenantId: device.tenant_id,
         detail: { vendor, mac: device.mac_address },
       });
-      res.json({ data: publicState(device.id), vendor });
+      res.json({ data: publicState(device.id), vendor, credential_user: creds.user });
     } catch (err) {
       db.prepare(`UPDATE devices SET redirect_status='failed', redirect_error=? WHERE id=?`)
         .run(String(err.message).slice(0, 500), device.id);
@@ -889,6 +922,11 @@ router.post(
       .prepare(`SELECT * FROM devices WHERE tenant_id = ? AND status = 'active' AND mac_address != ''`)
       .all(tenant.id);
 
+    // One credential for the whole account, taken once outside the loop --
+    // which is the point of it. Per handset, the last phone registered would
+    // set the shared server entry's password and the rest would be refused.
+    const creds = ensureTenantCredentials(tenant);
+
     const registered = [];
     const failed = [];
     for (const device of rows) {
@@ -904,7 +942,7 @@ router.post(
         }
         continue;
       }
-      const creds = ensureDeviceCredentials(device);
+      ensureDeviceCredentials(device);
       const model = db.prepare('SELECT model FROM phone_models WHERE id=?').get(device.phone_model_id)?.model;
       try {
         await driver.register({ mac: device.mac_address, url, user: creds.user, password: creds.password, model });

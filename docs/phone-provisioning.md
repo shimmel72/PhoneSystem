@@ -131,6 +131,51 @@ trail.
 > Only a reseller or the platform operator sets this up — it is your account
 > with the hardware vendor. Customers never see it.
 
+### What has to be true on the YMCS side
+
+If your base URL is a `*-api.ymcs.yealink.com` host, you are on YMCS rather
+than the RPS JSON API — a different product with a different protocol, picked
+automatically from the host. Four things have to be true in *your* YMCS
+account, and none of them is something this portal can do for you:
+
+1. **An API client exists, and it is enabled.** YMCS issues an access key ID
+   and secret for machine access; that pair is what goes in the portal. **Test
+   connection** proves it.
+2. **That client may write, not only read.** Registering a phone is three
+   calls — list the RPS servers, create one if there is none, then add the
+   device. A read-only client passes **Test connection** (which only lists) and
+   then fails on the first phone. If the console offers a role or permission
+   set for the API user, it needs RPS server and device management, not just
+   viewing.
+3. **The handsets are in your account.** YMCS will only redirect MACs it knows
+   as yours — bought through your Yealink channel, or claimed/imported into the
+   account. A phone that is not there is refused with something like *device
+   not found*, and no amount of correcting this end fixes it. Check one before
+   you order a batch:
+
+   ```
+   sudo node scripts/yealink-rps.mjs --mac 805ec0112233
+   ```
+
+4. **No conflicting RPS server entry for the same URL.** The portal keeps one
+   entry per account URL and reuses it. If you created one by hand pointing at
+   the same address, it will be adopted — and if it carries a different
+   username, phones will be refused. Delete hand-made entries and let the
+   portal make its own; `--link` reports the mismatch by name.
+
+**There is nothing to create in YMCS by hand.** The RPS server entry is made on
+the first registration, carrying the account's provisioning URL and credential.
+A copy made in the console would point at the right URL with the wrong password,
+which is worse than none at all.
+
+The rest is on your side of the wire, not Yealink's: `PUBLIC_BASE_URL` must be
+**https**, publicly resolvable, and presented with a certificate the *phone*
+trusts. Older Yealink firmware ships an outdated CA bundle and can reject a
+certificate a browser accepts — if a phone is redirected correctly and still
+fetches nothing, update its firmware before suspecting the portal. `--link`
+checks reachability and scheme from here, which is necessary but not sufficient:
+the phone makes the same request from much further away.
+
 ### Per phone
 
 1. Make sure the account's **Provisioning URL** is turned on (once per account,
@@ -150,13 +195,26 @@ the door pointing at nothing, and came up blank at a site nobody here could
 reach.
 
 Registration does three things: it tells Yealink to send that MAC to this
-account's URL, it gives the handset its own HTTP password, and it records the
-result on the phone's row. The password matters — a registered phone may fetch
-its file *whenever it boots*, which is any time from now until the customer
-unplugs it, so the credential is what keeps that permanently-reachable URL from
-being a standing way to read a SIP password. You do not set the "let phones
-fetch at any time" switch for this; a registered phone is servable on its own,
-by its password.
+account's URL, it gives Yealink the HTTP credential the phone will present
+back, and it records the result on the phone's row. The credential matters — a
+registered phone may fetch its file *whenever it boots*, which is any time from
+now until the customer unplugs it, so it is what keeps that
+permanently-reachable URL from being a standing way to read a SIP password. You
+do not set the "let phones fetch at any time" switch for this; a registered
+phone is servable on its own, by its credential.
+
+**The credential Yealink holds is the account's, not the handset's**, and that
+is forced by how their cloud is shaped rather than chosen. Both Yealink clouds
+keep the username and password on the RPS *server entry*, and a server entry is
+one URL — which carries the account's provisioning token, so there is exactly
+one per account however many phones it has. There is nowhere in their model to
+put a per-phone password. Read it under **Phone provisioning → Account
+credentials** when you need to compare it against what the Yealink console
+shows, or to type into a handset being set up by hand.
+
+Each handset still gets its own credential as well, and the portal prefers it —
+it is what you hand an installer for one phone, and it names the handset in the
+audit trail. The provisioning URL accepts either.
 
 **If Yealink is unreachable when you add the phone, adding it still works.** The
 failure is recorded on the row, in Yealink's own words, and retried every
@@ -194,6 +252,21 @@ account's URL.
   Yealink, or Yealink is not redirecting it. Confirm the MAC in the Yealink
   console points at your URL, and that the phone has internet and its clock is
   set (TLS fails on a phone whose date is wrong).
+- **One phone works and the rest are refused.** The RPS server entry in Yealink
+  is carrying the wrong credential. There is one entry per account URL and it
+  has to hold the *account's* username — an entry left over from an earlier
+  setup may hold a single handset's instead, and then only that handset can
+  fetch. `--link` names it:
+
+  ```
+  WRONG CREDENTIAL -- entry has "acme-aa11bb", this account uses "prov-acme"
+  ```
+
+  Delete that server entry in the Yealink console. The next registration
+  recreates it correctly, and the sweep will do that within fifteen minutes.
+- **Refused with 401, on every phone.** Compare **Phone provisioning → Account
+  credentials** against the username on the server entry in the Yealink console.
+  If they differ, the entry is stale — delete it as above.
 - **Test connection fails.** The key, the region, or the base URL. The message
   is Yealink's own, and they read differently:
   - *"Could not reach"* — the host or the port. Run `--probe`.

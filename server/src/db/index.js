@@ -284,6 +284,21 @@ const ADDED_COLUMNS = [
   // switch has to present rather than verify.
   ['devices', 'provisioning_user', "TEXT NOT NULL DEFAULT ''"],
   ['devices', 'provisioning_password', "TEXT NOT NULL DEFAULT ''"],
+  // The same thing one level up, for the vendor's redirection service.
+  //
+  // Both Yealink clouds hold credentials on the *server entry*, which is per
+  // URL -- and the URL carries the account's provisioning token, so there is
+  // exactly one entry per account however many handsets it has. A per-device
+  // credential cannot be expressed there: the first phone registered would set
+  // the entry's password and every later phone would be sent that one, present
+  // it, and be refused, because the fetch is checked against the row for the
+  // MAC that asked. Only the first phone on each account would ever provision.
+  //
+  // So the credential the vendor is given is the account's. A device's own
+  // credential still works and is still preferred for anything the portal
+  // hands out directly.
+  ['tenants', 'provisioning_user', "TEXT NOT NULL DEFAULT ''"],
+  ['tenants', 'provisioning_password', "TEXT NOT NULL DEFAULT ''"],
   // Whether this handset's MAC has been registered with the vendor's
   // redirection service, so a phone shipped to a site nobody can reach still
   // finds its way here. '' means never attempted; the error is kept because

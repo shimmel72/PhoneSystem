@@ -144,6 +144,32 @@ describe('what gets registered, and what is left alone', () => {
     assert.equal(call.model, 'T54W');
   });
 
+  test('every phone on an account is registered with the same credential', async () => {
+    // Not a tidiness point -- it is the difference between one working phone
+    // and all of them.
+    //
+    // Both Yealink clouds hold the HTTP credential on the RPS *server entry*,
+    // and a server entry is one URL, which means one per account. Sending each
+    // handset's own credential put the first phone's password on the shared
+    // entry; every later phone was handed that password, presented it, and was
+    // refused, because a fetch is checked against the row for the MAC that
+    // asked. Redirected perfectly, and blank.
+    const one = makeDevice({ mac: '001565a10001' });
+    const two = makeDevice({ mac: '001565a10002' });
+    await svc.syncDeviceRedirect(one);
+    await svc.syncDeviceRedirect(two);
+
+    const [a] = stub.registered('001565a10001');
+    const [b] = stub.registered('001565a10002');
+    assert.equal(a.user, b.user);
+    assert.equal(a.password, b.password);
+
+    // And it is the account's, not either handset's.
+    const acme = db.prepare('SELECT * FROM tenants WHERE id = 1').get();
+    assert.equal(a.user, acme.provisioning_user);
+    assert.notEqual(a.user, db.prepare('SELECT * FROM devices WHERE id = ?').get(one).provisioning_user);
+  });
+
   test('the phone is given credentials to present, not registered without them', async () => {
     // The failure this prevents: a device registered with an empty password is
     // redirected correctly, asks for its file, and is refused -- which on
@@ -154,7 +180,8 @@ describe('what gets registered, and what is left alone', () => {
     const [call] = stub.registered('001565aa0002');
     assert.ok(call.user, 'a username was sent');
     assert.ok(call.password && call.password.length >= 16, 'a real password was sent');
-    // And kept, so the phone is served whenever it eventually boots.
+    // The handset still gets one of its own as well -- it is what an installer
+    // is given for a single phone, and it names the handset in the audit trail.
     assert.ok(rowOf(id).provisioning_user);
     assert.ok(rowOf(id).provisioning_password);
   });

@@ -74,6 +74,32 @@ const deadline = () => AbortSignal.timeout(REDIRECT_TIMEOUT_MS);
 /** The URL a server row carries, whichever spelling the cloud uses. */
 const serverUrlOf = (s) => s?.url ?? s?.serverUrl ?? s?.server_url ?? '';
 
+/** The HTTP username on a server row, whichever spelling the cloud uses. */
+const serverAuthOf = (s) =>
+  s?.authName ?? s?.auth_name ?? s?.username ?? s?.userName ?? s?.provision_username ?? '';
+
+/**
+ * Whether an existing server entry is the one we would have made.
+ *
+ * The URL alone used to decide, and that was enough while the credential on
+ * the entry was fixed. It is not: an entry created before the credential
+ * became the account's carries some individual handset's password, and reusing
+ * it means the vendor keeps handing that out -- every phone but one is
+ * redirected correctly and then refused, which is indistinguishable from a
+ * redirect that never happened.
+ *
+ * The username is only compared when the cloud actually returns one. Treating
+ * an absent field as a mismatch would create a fresh entry on every single
+ * registration, which is precisely the runaway that matching on URL exists to
+ * prevent -- so when they do not tell us, we reuse, exactly as before.
+ */
+function serverMatches(row, url, user) {
+  if (!sameProvisioningUrl(serverUrlOf(row), url)) return false;
+  const theirs = String(serverAuthOf(row) || '');
+  if (!theirs || !user) return true;
+  return theirs === String(user);
+}
+
 /**
  * The simulated service, for tests and for a fresh install with no vendor
  * account. It remembers what it was told in memory so the portal can be walked
@@ -237,7 +263,7 @@ export class YealinkRedirect {
     // entry on every registration.
     const list = await this.#call('POST', this.paths.serverList, { body: { key: '' } }).catch(() => null);
     const rows = Array.isArray(list) ? list : (list?.list ?? list?.servers ?? []);
-    const found = (rows || []).find((s) => sameProvisioningUrl(serverUrlOf(s), url));
+    const found = (rows || []).find((s) => serverMatches(s, url, user));
     if (found) return String(found.id ?? found.server_id);
 
     const made = await this.#call('POST', this.paths.serverAdd, {
@@ -484,7 +510,7 @@ export class YmcsRedirect {
       autoCount: true,
     }).catch(() => null);
     const rows = list?.data ?? list?.list ?? [];
-    const found = (rows || []).find((s) => sameProvisioningUrl(serverUrlOf(s), url));
+    const found = (rows || []).find((s) => serverMatches(s, url, user));
     if (found) return String(found.id ?? found.serverId);
 
     const made = await this.#call('POST', '/v2/rps/servers', {

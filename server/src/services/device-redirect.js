@@ -156,6 +156,38 @@ export function ensureDeviceCredentials(device) {
 }
 
 /**
+ * The credentials handed to the *vendor*, which are the account's, not a
+ * handset's.
+ *
+ * This is forced by how both Yealink clouds are shaped. Credentials live on
+ * the RPS *server entry*, and a server entry is one URL -- which carries the
+ * account's provisioning token, so there is one per account no matter how many
+ * phones it has. There is nowhere to put a per-phone password.
+ *
+ * The first version of this sent the registering device's own credential, and
+ * it looked right because the first phone worked. It could only ever be the
+ * first: that phone's password went onto the shared server entry, and every
+ * later handset was sent it, presented it, and was refused -- because a fetch
+ * is checked against the row for the MAC that asked. A second phone on an
+ * account was redirected perfectly and came up blank, which is the exact
+ * failure this whole feature exists to prevent.
+ *
+ * Minted once per account and then stable. Stability matters: the entry is
+ * matched by URL and reused, so a credential that changed would leave the
+ * vendor handing out an old password with nothing here saying so.
+ */
+export function ensureTenantCredentials(tenant) {
+  if (tenant.provisioning_user) {
+    return { user: tenant.provisioning_user, password: decrypt(tenant.provisioning_password) };
+  }
+  const user = `prov-${tenant.slug}`;
+  const password = randomText(24);
+  db.prepare('UPDATE tenants SET provisioning_user = ?, provisioning_password = ? WHERE id = ?')
+    .run(user, encrypt(password), tenant.id);
+  return { user, password };
+}
+
+/**
  * Tells the vendor's cloud about this device. Never throws.
  *
  * Returns what happened so a route can put it in its response, and records the
@@ -181,7 +213,12 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed' } = {}) 
     });
   if (!driver) return { attempted: false, ok: false, reason: `no driver for ${vendor}` };
 
-  const creds = ensureDeviceCredentials(device);
+  // The account's credential goes to the vendor -- see ensureTenantCredentials
+  // for why it cannot be the handset's. The handset still gets its own, which
+  // is what the portal hands to an installer and what keeps a phone servable
+  // if somebody configures it by hand.
+  const creds = ensureTenantCredentials(tenant);
+  ensureDeviceCredentials(device);
   const model = device.phone_model_id
     ? db.prepare('SELECT model FROM phone_models WHERE id = ?').get(device.phone_model_id)?.model
     : undefined;
@@ -194,7 +231,10 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed' } = {}) 
     // unregistered by the drain right after being registered here.
     unqueueForget({ tenantId: device.tenant_id, vendor, mac: device.mac_address });
     console.log(`[redirect] ${device.mac_address} -> ${tenant.name} (${reason})`);
-    return { attempted: true, ok: true, mac: device.mac_address, url };
+    // The username, never the password. It is what the vendor's server entry
+    // should show, so it is the one field that lets somebody compare the two
+    // consoles without either of them printing a secret.
+    return { attempted: true, ok: true, mac: device.mac_address, url, credential_user: creds.user };
   } catch (err) {
     // The vendor's own words, kept. "Register failed" sends somebody to the
     // wrong place; "device not found in your account" is a conversation with

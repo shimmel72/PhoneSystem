@@ -757,6 +757,13 @@ describe('registering a phone with the vendor, so it never has to be touched', (
          // A phone with no MAC, to prove bulk names the ones it cannot do.
          db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,phone_model_id,sip_username,sip_password)
                      VALUES (2,1,11,'No MAC phone',?,'acme-bb22cc','sip-secret-2')\`).run(m.lastInsertRowid);
+         // Two more on the same account, both fully renderable. The credential
+         // the vendor is given is per account, so "does the second phone get
+         // served" is a question that needs a second phone.
+         db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,mac_address,phone_model_id,sip_username,sip_password)
+                     VALUES (3,1,11,'Desk one','001565008801',?,'acme-cc33dd','sip-secret-3')\`).run(m.lastInsertRowid);
+         db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,mac_address,phone_model_id,sip_username,sip_password)
+                     VALUES (4,1,11,'Desk two','001565008802',?,'acme-dd44ee','sip-secret-4')\`).run(m.lastInsertRowid);
          // The reseller's Yealink account. The key is never really used --
          // REDIRECT_FORCE_SIMULATED stands in for the live call -- but its
          // presence is what says "this vendor is set up".
@@ -899,6 +906,37 @@ describe('registering a phone with the vendor, so it never has to be touched', (
     d.close();
     return row;
   };
+
+  test('a second phone on the account is actually served, not just registered', async () => {
+    // The end of the chain, walked for real: two phones added, both registered,
+    // both fetching with the credential the vendor was given -- which is the
+    // account's, because the vendor keeps it on one server entry per URL.
+    //
+    // With a per-handset credential this passed for the first phone and failed
+    // for every other one, and the row said "registered" throughout. That is
+    // the shape of failure this whole feature exists to prevent, so it is
+    // pinned end to end rather than at the register call.
+    const creds = await api4('/provisioning/account-credentials');
+    const account = creds.body.data;
+
+    for (const id of [3, 4]) {
+      const reg = await api4(`/provisioning/devices/${id}/redirect`, { method: 'POST' });
+      assert.equal(reg.status, 200, `device ${id} was not registered`);
+      // The link that makes the rest of this mean anything: the credential the
+      // *vendor* was handed. Without this the fetches below prove only that
+      // the portal accepts a credential it was asked about, not that it is the
+      // one a phone will actually arrive holding.
+      assert.equal(reg.body.credential_user, account.user, `device ${id} gave the vendor its own credential`);
+    }
+
+    const token = await token4();
+    const auth = `Basic ${Buffer.from(`${account.user}:${account.password}`).toString('base64')}`;
+
+    for (const mac of ['001565008801', '001565008802']) {
+      const res = await fetch(`${base4}/prov/${token}/${mac}.cfg`, { headers: { authorization: auth } });
+      assert.equal(res.status, 200, `${mac} was refused its configuration`);
+    }
+  });
 
   test('adding a phone registers it, with nobody pressing anything', async () => {
     const res = await api4('/devices', {

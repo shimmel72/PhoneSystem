@@ -268,7 +268,7 @@ router.get('/:token/:file', (req, res) => {
   // *Without credentials* -- the installer-at-a-desk case. Nothing
   // authenticates the request, so time is the gate: served only inside a
   // window somebody opened, which closes on the first fetch.
-  const hasCredentials = Boolean(device.provisioning_user);
+  const hasCredentials = Boolean(device.provisioning_user || tenant.provisioning_user);
   if (hasCredentials) {
     const header = String(req.get('authorization') ?? '');
     const [scheme, encoded] = header.split(' ');
@@ -277,9 +277,27 @@ router.get('/:token/:file', (req, res) => {
       : ':'
     ).split(/:(.*)/s);
 
+    // Either the handset's own credential, or the account's.
+    //
+    // The account's is what the vendor's cloud sends, and it has to be: both
+    // Yealink clouds keep credentials on the RPS server entry, which is one
+    // per URL and therefore one per account. There is nowhere in their model
+    // for a per-phone password, so requiring one here would refuse every
+    // handset on an account but the first -- redirected correctly, and blank.
+    //
+    // The per-device credential is still checked first and still issued,
+    // because it is the stronger of the two: it is what the portal hands to an
+    // installer for one phone, and it names the handset in the audit trail.
+    // What the account credential can reach is bounded by the same rules as
+    // before it -- this account's active devices, by MAC, at a URL that
+    // already carries this account's token. It is not a way into anybody
+    // else's configuration.
+    const matches = (u, p) => sameSecret(user, u) && sameSecret(password, p);
     const ok =
-      sameSecret(user, device.provisioning_user) &&
-      sameSecret(password, decrypt(device.provisioning_password));
+      (device.provisioning_user &&
+        matches(device.provisioning_user, decrypt(device.provisioning_password))) ||
+      (tenant.provisioning_user &&
+        matches(tenant.provisioning_user, decrypt(tenant.provisioning_password)));
     if (!ok) {
       record({
         req,
