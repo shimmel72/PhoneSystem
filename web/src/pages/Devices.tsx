@@ -269,7 +269,7 @@ export function Devices() {
         actions={canEdit && <Button variant="primary" onClick={() => setCreating(true)}>Add device</Button>}
       />
 
-      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile label="Devices" value={String(devices.length)} sub="Everything that registers" />
         <StatTile
           label="People with several"

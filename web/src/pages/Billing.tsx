@@ -39,7 +39,7 @@ export function Billing() {
     <>
       <PageHeader title="Billing" subtitle="Who is subscribed, what it costs, invoices and payment methods" />
 
-      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile label="Current estimate" value={money(usage.estimated_total_cents)} sub="Including tax, so far this period" />
         <StatTile
           label="Balance due"

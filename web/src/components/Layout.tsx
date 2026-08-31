@@ -364,6 +364,12 @@ export function Layout() {
             )}
             <Button
               size="sm"
+              // The account name beside it can be long, and a flex row shares
+              // the shortfall out -- so "Sign out" wrapped to two lines and
+              // made the header taller than the content it sits above. It is
+              // two words and should stay on one line; the name truncates
+              // instead, which is what truncation is for.
+              className="shrink-0 whitespace-nowrap"
               onClick={() => {
                 logout();
                 navigate('/login');

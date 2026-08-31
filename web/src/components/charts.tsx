@@ -302,15 +302,27 @@ export function StatTile({
     critical: 'text-red-600 dark:text-red-400',
   };
   return (
-    <Card className="p-4">
+    // Tighter on a phone, where these sit two to a row and each has about
+    // 180px to work with. The label is the part that suffers -- "ASSIGNED BUT
+    // SILENT" at 12px wraps to three lines and pushes the number it describes
+    // off the bottom of the tile -- so it drops a step there and returns to
+    // full size the moment there is room.
+    <Card className="p-3 sm:p-4">
       <div className="flex items-start justify-between gap-2">
-        <p className="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-neutral-400">{label}</p>
+        <p className="text-[10px] font-medium tracking-wide text-slate-500 uppercase sm:text-xs dark:text-neutral-400">
+          {label}
+        </p>
         {icon && <span className="text-slate-400 dark:text-neutral-500">{icon}</span>}
       </div>
-      <p className={cx('tnum mt-2 text-2xl font-semibold text-slate-900 dark:text-neutral-50', tone && toneClass[tone])}>
+      <p
+        className={cx(
+          'tnum mt-1.5 text-xl font-semibold text-slate-900 sm:mt-2 sm:text-2xl dark:text-neutral-50',
+          tone && toneClass[tone],
+        )}
+      >
         {value}
       </p>
-      {sub && <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">{sub}</p>}
+      {sub && <p className="mt-1 text-[11px] text-slate-500 sm:text-xs dark:text-neutral-400">{sub}</p>}
     </Card>
   );
 }

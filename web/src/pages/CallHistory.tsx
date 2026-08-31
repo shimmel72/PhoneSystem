@@ -60,7 +60,7 @@ export function CallHistory() {
         }
       />
 
-      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile label="Calls" value={number(summary?.calls)} sub={`${number(summary?.inbound)} in · ${number(summary?.outbound)} out`} />
         <StatTile label="Talk time" value={duration(summary?.billsec)} sub={`Avg ${duration(summary?.avg_billsec)} per answered call`} />
         <StatTile

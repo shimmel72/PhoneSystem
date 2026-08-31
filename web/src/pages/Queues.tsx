@@ -363,7 +363,7 @@ function AgentsTab({ queue }: { queue: any }) {
     <div className="space-y-4">
       <ErrorNote error={add.error || remove.error || pause.error} />
 
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         <StatTile label="Available now" value={String(queue.available)} tone={queue.available ? 'good' : 'critical'} sub={queue.ready ? 'Calls will be answered' : (queue.reason ?? '')} />
         <StatTile label="Paused" value={String(queue.paused)} sub="On a break or auto-paused" />
         <StatTile label="Unreachable" value={String(queue.unreachable)} tone={queue.unreachable ? 'warning' : undefined} sub="No registered device" />
@@ -770,7 +770,7 @@ function PerformanceTab({ id }: { id: number }) {
         </Select>
       </Field>
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         <StatTile
           label="Service level"
           value={stats.service_level_pct === null ? '—' : `${stats.service_level_pct}%`}

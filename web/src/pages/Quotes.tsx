@@ -249,7 +249,7 @@ export function Quotes() {
         }
       />
 
-      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile label="Open pipeline" value={money(summary?.pipeline_cents ?? 0)} sub="Monthly, drafts and sent" />
         <StatTile label="Won" value={money(summary?.won_cents ?? 0)} sub="Monthly, accepted" />
         <StatTile label="Quotes" value={number(summary?.total ?? 0)} sub="In this view" />

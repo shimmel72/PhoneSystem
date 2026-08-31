@@ -96,6 +96,16 @@ export function Button({ variant = 'secondary', size = 'md', className, as, ...p
         'inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition',
         'focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-1',
         'disabled:cursor-not-allowed disabled:opacity-60 dark:focus-visible:ring-offset-neutral-900',
+        // Bigger where the pointer is a finger. A `sm` button is about 26px
+        // tall, which is comfortable with a mouse and a coin-toss with a
+        // thumb -- and these are the Delete and Revoke buttons, so a mis-tap
+        // is not a cosmetic problem.
+        //
+        // Keyed off `pointer: coarse` rather than a width breakpoint, because
+        // the question is what is doing the pointing, not how wide the screen
+        // is: a touchscreen laptop needs the bigger target and a narrow
+        // desktop window does not.
+        '[@media(pointer:coarse)]:min-h-11',
         size === 'sm' ? 'px-2.5 py-1.5 text-xs' : 'px-3.5 py-2 text-sm',
         variants[variant],
         className,
@@ -229,7 +239,37 @@ export type Column<T> = {
   render: (row: T) => ReactNode;
   align?: 'left' | 'right' | 'center';
   className?: string;
+  /**
+   * What this column becomes on a phone, where the table is a list of cards.
+   *
+   * Left unset it is inferred, and the inference is right for almost every
+   * table here -- see `mobileRole`. Set it where it is not:
+   *
+   *   title    the heading of the card. The first column by default.
+   *   actions  buttons, laid along the bottom. Any column with no header.
+   *   hide     dropped on a phone. For a column that is genuinely secondary --
+   *            not for one that is merely wide, which is what the card layout
+   *            is for.
+   *   field    a labelled value. Everything else.
+   */
+  mobile?: 'title' | 'actions' | 'hide' | 'field';
 };
+
+/**
+ * What a column turns into on a narrow screen when the page has not said.
+ *
+ * The default has to be right without 36 pages being edited, and it can be,
+ * because the tables here already share a shape: something identifying first,
+ * and an unlabelled column of buttons last. So the first column is the card's
+ * heading and a column with no header is its actions -- both read off what the
+ * pages already declare rather than needing a new one.
+ */
+function mobileRole<T>(column: Column<T>, index: number): 'title' | 'actions' | 'hide' | 'field' {
+  if (column.mobile) return column.mobile;
+  if (index === 0) return 'title';
+  // An empty header is this codebase's spelling of "these are the buttons".
+  return column.header === '' || column.header == null ? 'actions' : 'field';
+}
 
 export const PAGE_SIZES = [10, 25, 50, 100];
 export const DEFAULT_PAGE_SIZE = 10;
@@ -370,7 +410,60 @@ export function DataTable<T>({
   }
   return (
     <>
-    <div className="overflow-x-auto">
+    {/*
+      A phone gets cards, not a table. Eight columns on a 390px screen is a
+      horizontal scroll in which the name of a row and its buttons can never be
+      on screen at the same time -- so reading one row means scrolling right,
+      losing the label, and scrolling back to check which row it was.
+
+      Same data, same order, same renderers. Only the frame changes, which is
+      what keeps this from becoming a second table that drifts from the first.
+    */}
+    <ul className="divide-y divide-slate-100 md:hidden dark:divide-neutral-800">
+      {shown.map((row, i) => {
+        const roles = columns.map((c, index) => [c, mobileRole(c, index)] as const);
+        const title = roles.filter(([, r]) => r === 'title');
+        const fields = roles.filter(([, r]) => r === 'field');
+        const actions = roles.filter(([, r]) => r === 'actions');
+        return (
+          <li
+            key={rowKey(row, i)}
+            onClick={onRowClick ? () => onRowClick(row) : undefined}
+            className={cx('px-4 py-3.5', onRowClick && 'cursor-pointer active:bg-slate-50 dark:active:bg-neutral-800/60')}
+          >
+            {title.map(([c]) => (
+              <div key={c.key} className="text-sm font-medium text-slate-900 dark:text-neutral-100">
+                {c.render(row)}
+              </div>
+            ))}
+            {fields.length > 0 && (
+              // Two columns of label-over-value. A definition list on one
+              // column runs a six-field row down most of a screen; paired, a
+              // card stays a card.
+              <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2">
+                {fields.map(([c]) => (
+                  <div key={c.key} className="min-w-0">
+                    <dt className="text-[11px] tracking-wide text-slate-400 uppercase dark:text-neutral-500">
+                      {c.header}
+                    </dt>
+                    <dd className="mt-0.5 text-sm text-slate-700 dark:text-neutral-300">{c.render(row)}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+            {actions.length > 0 && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                {actions.map(([c]) => (
+                  <div key={c.key} className="contents">{c.render(row)}</div>
+                ))}
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+
+    <div className="hidden overflow-x-auto md:block">
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-slate-200 text-left dark:border-neutral-800">
@@ -501,10 +594,19 @@ export function Modal({
 
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/40 p-4 backdrop-blur-sm sm:p-8">
+    <div
+      className={cx(
+        'fixed inset-0 z-50 flex justify-center bg-slate-900/40 backdrop-blur-sm',
+        // A sheet on a phone: no gutter to waste, anchored to the bottom so
+        // the buttons sit under the thumb rather than off the top of a long
+        // form. A centred dialog from sm: up, as before.
+        'items-end p-0 sm:items-start sm:overflow-y-auto sm:p-8',
+      )}
+    >
       <div
         className={cx(
-          'my-auto w-full rounded-xl border border-slate-200 bg-white shadow-xl',
+          'flex max-h-full w-full flex-col rounded-t-2xl border border-slate-200 bg-white shadow-xl',
+          'sm:my-auto sm:rounded-xl',
           'dark:border-neutral-800 dark:bg-neutral-900',
           wide ? 'max-w-3xl' : 'max-w-lg',
         )}
@@ -512,11 +614,39 @@ export function Modal({
         aria-modal="true"
         aria-label={title}
       >
-        <div className="border-b border-slate-200 px-5 py-4 dark:border-neutral-800">
-          <h2 className="text-base font-semibold text-slate-900 dark:text-neutral-50">{title}</h2>
-          {description && <p className="mt-1 text-sm text-slate-500 dark:text-neutral-400">{description}</p>}
+        <div className="flex items-start gap-3 border-b border-slate-200 px-5 py-4 dark:border-neutral-800">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-neutral-50">{title}</h2>
+            {description && <p className="mt-1 text-sm text-slate-500 dark:text-neutral-400">{description}</p>}
+          </div>
+          {/*
+            A phone has no Escape key, and the backdrop here does not dismiss.
+            Every dialog but one happens to carry a Cancel button in its
+            footer, so this was survivable on a desktop and a trap on a phone:
+            open the one without a footer and there is no way out but reloading
+            the page. A close control belongs on the dialog rather than on the
+            goodwill of each caller to supply one.
+          */}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="-m-1.5 shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 [@media(pointer:coarse)]:m-0 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-300"
+          >
+            <svg viewBox="0 0 24 24" className="mx-auto h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2}>
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
         </div>
-        <div className="max-h-[65vh] overflow-y-auto px-5 py-4">{children}</div>
+        {/*
+          Flex rather than a fixed 65vh. On a phone the viewport shrinks when
+          the keyboard opens, and a body measured against the whole screen then
+          scrolls inside a box taller than what is left -- the field being
+          typed into ends up under the keyboard with no way to reach it.
+        */}
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 sm:max-h-[65vh]">
+          {children}
+        </div>
         {footer && (
           <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3 dark:border-neutral-800">
             {footer}

@@ -186,7 +186,7 @@ export function Resources() {
         }
       />
 
-      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile label="Fax lines" value={(data?.counts.fax_ata ?? 0) + (data?.counts.web_fax ?? 0)}
           sub={`${data?.counts.web_fax ?? 0} web, ${data?.counts.fax_ata ?? 0} on an adapter`} />
         <StatTile label="Virtual extensions" value={data?.counts.virtual ?? 0} sub="Numbers with no handset" />

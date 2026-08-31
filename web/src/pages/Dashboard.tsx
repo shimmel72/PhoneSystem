@@ -74,7 +74,7 @@ function PlatformView({ d }: { d: any }) {
         }
       />
 
-      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile
           label="Monthly recurring"
           value={moneyShort(d.mrr_cents)}
@@ -156,7 +156,7 @@ function ResellerView({ d }: { d: any }) {
         }
       />
 
-      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile label="Customers" value={number(d.totals.tenants)}
           sub={`${d.totals.active_tenants} active · ${d.totals.trials} trial · ${d.totals.suspended} suspended`} />
         <StatTile
@@ -258,7 +258,7 @@ function CustomerView({ d }: { d: any }) {
         subtitle={`${d.tenant.name} · ${number(u.seats)} subscribed users · support ${d.tenant.support_phone || d.tenant.support_email}`}
       />
 
-      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile label="Calls today" value={number(d.today.calls)}
           sub={`${d.today.inbound} in · ${d.today.outbound} out · ${minutes(d.today.minutes * 60)}`} />
         <StatTile label="Missed today" value={number(d.today.missed)}

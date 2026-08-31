@@ -208,7 +208,7 @@ export function Porting() {
         }
       />
 
-      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile label="In flight" value={String(inFlight.length)} sub="Submitted and not yet finished" />
         <StatTile
           label="Numbers moving"
