@@ -124,6 +124,7 @@ describe('no credential is committed', () => {
     // stated reason rather than to quieten the test.
     const NOT_SECRET = new Set([
       'TOKEN_TTL', // a duration, "12h"
+      'APP_TOKEN_TTL', // the same, for handsets: "180d"
       'DEMO_PASSWORD', // the published demo login; it is in the README
       'PARK_KEY_START', // a line key number on a desk phone, "2"
     ]);

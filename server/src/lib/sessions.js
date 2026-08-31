@@ -37,7 +37,36 @@ const idleMinutes = (raw, fallback) => {
  * the rule actually names. Fifteen minutes is the number every hospital
  * security questionnaire asks for.
  */
-export function idleLimitFor(user) {
+export function idleLimitFor(user, audience = 'portal') {
+  /*
+   * A handset is idle when it is working.
+   *
+   * An idle timeout asks "has this been left unattended?", and on a console
+   * that is a fair question. On a phone in a pocket the answer is yes, always,
+   * and it is not evidence of anything: the whole point is that it sits there
+   * doing nothing until somebody rings it. Applying the portal's rule to the
+   * app signed the softphone out mid-afternoon and the caller heard voicemail.
+   *
+   * That got worse when the app stopped holding a foreground service open,
+   * because a backgrounded app now makes no requests at all -- so nothing
+   * touches the session, and the clock runs uninterrupted.
+   *
+   * Off for the app by default, and separately settable. A deployment that
+   * genuinely wants handsets to re-authenticate can set APP_IDLE_MINUTES, and
+   * should know it is choosing missed calls: what a phone does after being
+   * signed out is nothing.
+   *
+   * This is deliberately not conditioned on PHI. The control an idle timeout
+   * provides is against an unattended screen, and on a phone that is what the
+   * device lock is for; the controls that matter for a lost handset --
+   * revoking the install, disabling the account, changing the password -- are
+   * all checked on every request and are unaffected by this. A deployment that
+   * has been asked for automatic logoff by a questionnaire should set
+   * APP_IDLE_MINUTES and accept the consequence knowingly, rather than have it
+   * arrive as a phone nobody can reach.
+   */
+  if (audience === 'app') return idleMinutes(process.env.APP_IDLE_MINUTES, 0);
+
   const global = idleMinutes(process.env.IDLE_MINUTES, 0);
   const phi = idleMinutes(process.env.PHI_IDLE_MINUTES, 15);
   const health = Boolean(user?.tenant_id) && carriesPhi(user.tenant_id);
@@ -107,7 +136,10 @@ export function touchSession(id, user) {
   if (!row) return 'unknown';
   if (row.ended_at) return row.ended_reason || 'ended';
 
-  const limit = idleLimitFor(user);
+  // From the session's own row rather than from the caller: the door a session
+  // came in by is recorded when it opens, and is not something a later request
+  // gets to restate.
+  const limit = idleLimitFor(user, row.audience);
   const seen = Date.parse(`${row.last_seen_at}Z`);
   const idleFor = Number.isFinite(seen) ? Date.now() - seen : 0;
 

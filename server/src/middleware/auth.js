@@ -8,6 +8,28 @@ export const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-secret-change-me';
 export const TOKEN_TTL = process.env.TOKEN_TTL || '12h';
 
 /**
+ * How long a handset's token lasts, which is not how long a browser's should.
+ *
+ * Twelve hours is right for the portal: an administrator's console, on a shared
+ * or borrowed machine, where a session left open is a real exposure. It was
+ * being applied to the app as well, and on a phone it means something else
+ * entirely -- the softphone signed itself out once a day, and a signed-out
+ * softphone does not ring. Somebody's desk phone does not ask them to log in
+ * every morning, and neither should the thing replacing it.
+ *
+ * Long is safe here because the token's lifetime is not what revokes it.
+ * authenticate() re-reads the account and the session row on EVERY request, so
+ * disabling an account, revoking an install, ending a session and changing a
+ * password all take effect on the next call regardless of how long the token
+ * had left. The expiry is a backstop for a token that escapes with no session
+ * behind it, and a backstop is allowed to be generous.
+ */
+export const APP_TOKEN_TTL = process.env.APP_TOKEN_TTL || '180d';
+
+/** Which of the two a token issued at this door gets. */
+export const ttlFor = (audience) => (audience === 'app' ? APP_TOKEN_TTL : TOKEN_TTL);
+
+/**
  * `audience` records which door the token came in by: the portal, or the
  * desktop app. It is on the token rather than inferred from the role because
  * the two populations are told apart at the door, and a token should say what
@@ -33,7 +55,7 @@ export function signToken(user, audience = 'portal', { req = null, mfaOk = true 
       actor: user.is_staff ? 'staff' : 'user',
     },
     JWT_SECRET,
-    { expiresIn: TOKEN_TTL },
+    { expiresIn: ttlFor(audience) },
   );
 }
 
@@ -113,6 +135,9 @@ export function authenticate(req, _res, next) {
   // A token with no jti was issued before sessions existed. It cannot be
   // checked against anything, so it is refused rather than trusted -- the same
   // call as the actor check above, and for the same reason.
+  // The audience is not passed in: touchSession reads it off the session row,
+  // which is the session's own record of the door it came in by rather than a
+  // claim the caller repeats.
   const over = touchSession(claims.jti, user);
   if (over) {
     return next(new HttpError(401, SESSION_MESSAGES[over] ?? SESSION_MESSAGES.ended));
