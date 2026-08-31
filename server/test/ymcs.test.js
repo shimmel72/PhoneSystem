@@ -1,7 +1,9 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { YmcsRedirect, cloudForBaseUrl, redirectDriver } from '../src/services/redirect-provider.js';
+import {
+  YmcsRedirect, cloudForBaseUrl, redirectDriver, sameProvisioningUrl,
+} from '../src/services/redirect-provider.js';
 
 /**
  * Yealink's *other* cloud.
@@ -198,6 +200,39 @@ describe('what goes on the wire to YMCS', () => {
     const res = await d.test();
     assert.ok(res.ok);
     assert.ok(seen.some((r) => r.path === '/v2/token'), 'it did not re-authenticate');
+  });
+
+  test('an existing server is matched however the cloud spelled the URL back', async () => {
+    // Yealink echoes back what it stored, not what was sent. An exact string
+    // compare misses a dropped trailing slash or a lower-cased host, and the
+    // miss is silent and cumulative: a second server entry is created, and
+    // again on the next registration, until the account is full of near
+    // identical entries and each phone points at whichever was made that day.
+    const url = 'https://Portal.Example/prov/tok/';
+    for (const asStored of [
+      'https://Portal.Example/prov/tok/',
+      'https://Portal.Example/prov/tok',      // trailing slash dropped
+      'https://portal.example/prov/tok/',     // host lower-cased
+      'https://portal.example:443/prov/tok',  // default port spelled out
+    ]) {
+      assert.ok(sameProvisioningUrl(asStored, url), `${asStored} did not match`);
+    }
+  });
+
+  test('but a different account is never matched', async () => {
+    // The provisioning token lives in the path and is the only thing that
+    // distinguishes two accounts, so the path is compared exactly apart from
+    // its trailing slash. Matching loosely here would point one company's
+    // phones at another company's configuration.
+    for (const other of [
+      'https://portal.example/prov/DIFFERENT/',
+      'https://portal.example/prov/tok/extra',
+      'https://elsewhere.example/prov/tok/',
+      'http://portal.example/prov/tok/',      // a different scheme is a different address
+      '',
+    ]) {
+      assert.ok(!sameProvisioningUrl(other, 'https://portal.example/prov/tok/'), `${other} matched`);
+    }
   });
 
   test('registering finds the existing server rather than making another', async () => {

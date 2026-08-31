@@ -26,6 +26,41 @@ import { signedHeaders } from '../lib/yealink-sig.js';
  */
 
 /**
+ * Whether two provisioning URLs are the same address.
+ *
+ * Compared loosely on the parts a cloud is entitled to normalise and strictly
+ * on the part that identifies the account. Yealink echoes back what it stored,
+ * not what was sent -- a trailing slash dropped, a host lower-cased, a default
+ * port removed -- and #ensureServer decides from this whether a server entry
+ * already exists.
+ *
+ * An exact string compare is what that used to be, and the failure is silent
+ * and cumulative: the match misses, a second server entry is created, and it
+ * happens again on every registration. An account slowly fills with near
+ * identical entries and each phone points at whichever one was made that day.
+ * That is precisely what keeping one server per URL exists to prevent.
+ *
+ * The path is compared exactly apart from its trailing slash, because the
+ * account's provisioning token lives in it and two accounts differ only there.
+ */
+export function sameProvisioningUrl(a, b) {
+  const parse = (raw) => {
+    try {
+      const u = new URL(String(raw ?? ''));
+      return `${u.protocol}//${u.host.toLowerCase()}${u.pathname.replace(/\/+$/, '')}`;
+    } catch {
+      // Not a URL at all -- compare what we were given rather than throwing on
+      // a malformed row the far end sent us.
+      return String(raw ?? '').replace(/\/+$/, '');
+    }
+  };
+  return Boolean(a) && Boolean(b) && parse(a) === parse(b);
+}
+
+/** The URL a server row carries, whichever spelling the cloud uses. */
+const serverUrlOf = (s) => s?.url ?? s?.serverUrl ?? s?.server_url ?? '';
+
+/**
  * The simulated service, for tests and for a fresh install with no vendor
  * account. It remembers what it was told in memory so the portal can be walked
  * end to end -- register, see it registered, unregister -- and marks
@@ -187,7 +222,7 @@ export class YealinkRedirect {
     // entry on every registration.
     const list = await this.#call('POST', this.paths.serverList, { body: { key: '' } }).catch(() => null);
     const rows = Array.isArray(list) ? list : (list?.list ?? list?.servers ?? []);
-    const found = (rows || []).find((s) => (s.url ?? s.server_url) === url);
+    const found = (rows || []).find((s) => sameProvisioningUrl(serverUrlOf(s), url));
     if (found) return String(found.id ?? found.server_id);
 
     const made = await this.#call('POST', this.paths.serverAdd, {
@@ -433,7 +468,7 @@ export class YmcsRedirect {
       autoCount: true,
     }).catch(() => null);
     const rows = list?.data ?? list?.list ?? [];
-    const found = (rows || []).find((s) => (s.url ?? s.serverUrl) === url);
+    const found = (rows || []).find((s) => sameProvisioningUrl(serverUrlOf(s), url));
     if (found) return String(found.id ?? found.serverId);
 
     const made = await this.#call('POST', '/v2/rps/servers', {
