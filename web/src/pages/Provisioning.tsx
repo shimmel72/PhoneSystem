@@ -289,6 +289,14 @@ export function Provisioning() {
             <StatusDot tone="good" />
             registered
           </Badge>
+        ) : p.redirect_status === 'blocked' ? (
+          // Not this phone's fault and not a vendor refusal: something on the
+          // account or the deployment means nothing can be registered. Shown
+          // in full rather than on hover, because it names one setting that
+          // fixes every handset here at once.
+          <Badge tone="warning" title={p.redirect_error}>
+            not set up
+          </Badge>
         ) : p.redirect_status === 'failed' ? (
           <Badge tone="critical" title={`${p.redirect_error} — retried automatically`}>
             failed

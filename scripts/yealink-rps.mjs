@@ -295,6 +295,40 @@ async function linkCheck() {
     }
   }
 
+  // 6. Every handset the portal has an opinion about, and what that opinion
+  //    is. The chain above can be perfect and a phone still be sitting
+  //    unregistered for a reason that belongs to the phone -- no MAC, a make
+  //    with no redirection service, a refusal from the vendor last time.
+  console.log('');
+  console.log('  What the portal thinks of each handset');
+  const devices = db
+    .prepare(
+      `SELECT d.id, d.label, d.mac_address, d.kind, d.redirect_status, d.redirect_error,
+              d.tenant_id, t.name AS tenant, t.slug AS tenant_slug
+         FROM devices d JOIN tenants t ON t.id = d.tenant_id
+        WHERE d.kind != 'mobile' AND t.status = 'active'
+        ORDER BY d.redirect_status = 'registered', t.name, d.label`,
+    )
+    .all()
+    // Same --tenant argument as the URLs above, matched the same way, so one
+    // flag narrows the whole report rather than half of it.
+    .filter((d) => !wanted || String(d.tenant_id) === String(wanted) || d.tenant_slug === wanted);
+
+  if (!devices.length) {
+    console.log('    No desk phones on this platform yet.');
+  } else {
+    const counts = {};
+    for (const d of devices) counts[d.redirect_status || 'never tried'] = (counts[d.redirect_status || 'never tried'] ?? 0) + 1;
+    console.log(`    ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ')}`);
+    console.log('');
+    // Registered ones are the boring majority; the ones worth printing are
+    // the ones somebody would otherwise have to go looking for.
+    for (const d of devices.filter((x) => x.redirect_status !== 'registered').slice(0, 25)) {
+      console.log(`    ${(d.mac_address || '(no MAC)').padEnd(14)} ${(d.label || '').slice(0, 24).padEnd(26)} ${d.redirect_status || 'never tried'}`);
+      if (d.redirect_error) console.log(`      ${d.redirect_error.slice(0, 150)}`);
+    }
+  }
+
   console.log('');
   console.log('  A server entry is created automatically the first time a phone on that');
   console.log('  account is registered, which now happens as soon as one is added. There is');

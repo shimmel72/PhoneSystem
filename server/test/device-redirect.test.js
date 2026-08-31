@@ -241,12 +241,51 @@ describe('what gets registered, and what is left alone', () => {
     assert.equal(stub.calls.length, 0);
   });
 
-  test('an account with no provisioning URL is refused rather than pointed nowhere', async () => {
+  test('an account with no provisioning URL is refused, and says so on the row', async () => {
+    // A configuration problem, not a device problem: nothing on this account
+    // can be registered until somebody switches the provisioning URL on. That
+    // has to be recorded, or the phone reads as merely queued for ever and
+    // the one setting that fixes every handset is named nowhere.
     const id = makeDevice({ mac: '001565aa0003', tenant: 2 });
     const res = await svc.syncDeviceRedirect(id);
+
     assert.equal(res.attempted, false);
-    assert.match(res.reason, /provisioning token/);
+    assert.equal(res.blocking, true);
+    assert.match(res.reason, /provisioning URL/i);
     assert.equal(stub.calls.length, 0);
+
+    const row = rowOf(id);
+    assert.equal(row.redirect_status, 'blocked');
+    assert.match(row.redirect_error, /provisioning URL/i);
+  });
+
+  test('a device that is simply not the sort we register stays silent', async () => {
+    // The other half of the same rule, and the reason it is a rule. A Polycom
+    // and an app install are in an ordinary state; recording a problem on
+    // them would light up most of the estate and bury the accounts that
+    // genuinely are misconfigured.
+    for (const id of [
+      makeDevice({ mac: '0004f2000009', model: POLYCOM }),
+      makeDevice({ mac: '001565ee0009', kind: 'mobile' }),
+      makeDevice({ mac: '' }),
+    ]) {
+      const res = await svc.syncDeviceRedirect(id);
+      assert.equal(res.blocking, false, res.reason);
+      assert.equal(rowOf(id).redirect_status ?? '', '');
+    }
+  });
+
+  test('a blocked device is picked up again once the account is fixed', async () => {
+    // Blocked is a waiting room, not a verdict. Nothing else revisits these,
+    // so leaving them out of the sweep would mean switching the setting on
+    // fixed nothing until each phone was edited by hand.
+    const id = makeDevice({ mac: '001565aa0004', tenant: 2 });
+    await svc.syncDeviceRedirect(id);
+    assert.equal(rowOf(id).redirect_status, 'blocked');
+
+    db.prepare("UPDATE tenants SET provisioning_token = 'tok-initech-000000000000' WHERE id = 2").run();
+    await svc.sweepDeviceRedirects();
+    assert.equal(rowOf(id).redirect_status, 'registered');
   });
 });
 

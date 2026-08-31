@@ -123,27 +123,55 @@ function accountFor(tenant, vendor) {
  * not, why -- so a caller can say so rather than silently doing nothing.
  */
 export function redirectEligibility(deviceId) {
+  // Two kinds of "no", and they must not be reported the same way.
+  //
+  // `ordinary` is a device that is not the sort of thing this registers: an
+  // app install, a handset with no MAC typed in yet, a make with no
+  // redirection service. Nothing is wrong and nobody needs to act.
+  //
+  // `blocking` is a deployment or an account that cannot register *anything*
+  // -- no API key, no provisioning URL, no address to send a phone to. Every
+  // handset on it silently fails to reach the vendor, and somebody has to fix
+  // one setting for all of them.
+  //
+  // Both used to return the same shape and neither was recorded, so a portal
+  // with no PUBLIC_BASE_URL added phones, told the vendor nothing, and showed
+  // every one of them as queued for ever with no reason anywhere. That is the
+  // exact silence this whole feature exists to remove, and it had been left
+  // sitting in the gate at the front of it.
+  const ordinary = (reason) => ({ ok: false, blocking: false, reason });
+  const blocking = (reason) => ({ ok: false, blocking: true, reason });
+
   const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(Number(deviceId));
-  if (!device) return { ok: false, reason: 'no such device' };
+  if (!device) return ordinary('no such device');
   // A softphone has no MAC and no cloud to be redirected by; it is configured
   // by signing in.
-  if (device.kind === 'mobile') return { ok: false, reason: 'an app install is not redirected' };
-  if (!device.mac_address) return { ok: false, reason: 'no MAC address yet' };
+  if (device.kind === 'mobile') return ordinary('an app install is not redirected');
+  if (!device.mac_address) return ordinary('no MAC address yet');
 
   const vendor = vendorOfDevice(device);
   if (!REDIRECT_VENDORS.has(vendor)) {
-    return { ok: false, reason: `${vendor || 'this make'} has no redirection service here` };
+    return ordinary(`${vendor || 'this make'} has no redirection service here`);
   }
 
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(device.tenant_id);
-  if (!tenant) return { ok: false, reason: 'the account no longer exists' };
-  if (!tenant.provisioning_token) return { ok: false, reason: 'the account has no provisioning token' };
+  if (!tenant) return ordinary('the account no longer exists');
+  if (!tenant.provisioning_token) {
+    return blocking('this account has no provisioning URL, so there is nowhere to send the phone. '
+      + 'Turn it on under Phone provisioning.');
+  }
 
   const base = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
-  if (!base) return { ok: false, reason: 'PUBLIC_BASE_URL is not set, so there is no address to send the phone to' };
+  if (!base) {
+    return blocking('PUBLIC_BASE_URL is not set in server/.env, so there is no address to send the '
+      + 'phone to. No handset on this deployment can be registered until it is.');
+  }
 
   const account = accountFor(tenant, vendor);
-  if (!account?.access_key_id) return { ok: false, reason: `no ${vendor} API key is set up` };
+  if (!account?.access_key_id) {
+    return blocking(`no ${vendor} API key is set up, so the portal cannot tell them about this phone. `
+      + 'Add it under Phone provisioning.');
+  }
 
   return {
     ok: true,
@@ -246,9 +274,14 @@ export function ensureTenantCredentials(tenant) {
 export async function syncDeviceRedirect(deviceId, { reason = 'changed' } = {}) {
   const check = redirectEligibility(deviceId);
   if (!check.ok) {
-    // Not an error and not recorded as one: a device with no MAC yet, or a
-    // Polycom, is in a perfectly ordinary state. Only a real attempt writes a
-    // status, or every softphone in the estate would show as failed.
+    // A device with no MAC yet, or a Polycom, is in a perfectly ordinary
+    // state and writes no status -- otherwise every softphone in the estate
+    // would show as a problem.
+    //
+    // Something that stops the whole account registering is recorded, because
+    // it is actionable and it is the answer to "why is nothing reaching the
+    // vendor". Left silent it was invisible on every screen.
+    if (check.blocking) record(deviceId, 'blocked', check.reason);
     return { attempted: false, ...check };
   }
 
@@ -461,7 +494,7 @@ export async function sweepDeviceRedirects({ limit = 50 } = {}) {
     .prepare(
       `SELECT id FROM devices
         WHERE mac_address != '' AND kind != 'mobile'
-          AND (redirect_status IS NULL OR redirect_status IN ('', 'failed', 'pending'))
+          AND (redirect_status IS NULL OR redirect_status IN ('', 'failed', 'pending', 'blocked'))
         ORDER BY coalesce(redirect_at, created_at)
         LIMIT ?`,
     )
