@@ -68,6 +68,19 @@ export function sameProvisioningUrl(a, b) {
  */
 const REDIRECT_TIMEOUT_MS = Number(process.env.REDIRECT_TIMEOUT_MS || 10_000);
 
+/**
+ * What YMCS calls the serial number on its device record.
+ *
+ * Their console labels the field "Machine ID" and asks for the serial from the
+ * body sticker, so that is the default. Configurable because this has not been
+ * run against a live YMCS account here and a wrong guess is invisible in the
+ * worst way -- an unknown field is quietly ignored, the device is created
+ * without its Machine ID, and everything reports success until a phone that
+ * needed one refuses to redirect. An operator who finds that should be able to
+ * correct a name rather than wait for a release.
+ */
+const YMCS_SERIAL_FIELD = process.env.YMCS_SERIAL_FIELD || 'machineId';
+
 /** An AbortSignal that fires at the timeout, for a fetch that would otherwise hang. */
 const deadline = () => AbortSignal.timeout(REDIRECT_TIMEOUT_MS);
 
@@ -286,13 +299,18 @@ export class YealinkRedirect {
     return String(id);
   }
 
-  async register({ mac, url, user, password, model }) {
+  async register({ mac, url, user, password, model, serial }) {
     if (!mac) throw new HttpError(422, 'A MAC address is required to register a phone');
     const serverId = await this.#ensureServer({ url, user, password });
     await this.#call('POST', this.paths.deviceAdd, {
       body: {
         mac,
         server_id: serverId,
+        // The serial from the sticker -- Yealink's second identifier for the
+        // same handset, and the one a pre-2018 phone will not redirect
+        // without. Both spellings, as with the server fields above, and only
+        // when we have one.
+        ...(serial ? { sn: serial, device_sn: serial } : {}),
         // Yealink wants a model on the device; it is cosmetic in the console
         // but rejected as missing on some tenants, so it is sent when known.
         ...(model ? { device_model: model } : {}),
@@ -524,10 +542,19 @@ export class YmcsRedirect {
     return String(id);
   }
 
-  async register({ mac, url, user, password }) {
+  async register({ mac, url, user, password, serial }) {
     if (!mac) throw new HttpError(422, 'A MAC address is required to register a phone');
     const serverId = await this.#ensureServer({ url, user, password });
-    await this.#call('POST', '/v2/rps/devices', { mac, serverId });
+    await this.#call('POST', '/v2/rps/devices', {
+      mac,
+      serverId,
+      // YMCS's own console labels this "Machine ID" and asks for the serial
+      // number from the sticker underneath the phone. Sent only when we have
+      // one: a device recorded before the portal collected serials still
+      // registers exactly as it did, rather than being refused for a field it
+      // never had.
+      ...(serial ? { [YMCS_SERIAL_FIELD]: serial } : {}),
+    });
     return { ok: true, mac, url, server_id: serverId };
   }
 

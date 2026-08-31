@@ -18,7 +18,9 @@ import {
 } from '../lib/phone-keys.js';
 import { assertEndpointUser, assertHoldsLine } from '../lib/endpoint-users.js';
 import { assertTenantServed } from '../lib/service.js';
-import { forgetDeviceRedirect, syncDeviceRedirect, vendorOfDevice } from '../services/device-redirect.js';
+import {
+  forgetDeviceRedirect, modelNeedsSerial, syncDeviceRedirect, vendorOfDevice,
+} from '../services/device-redirect.js';
 
 export const router = Router();
 
@@ -62,7 +64,8 @@ router.get(
     const rows = db
       .prepare(
         `SELECT d.id, d.tenant_id, d.user_id, d.extension_id, d.label, d.kind, d.vendor,
-                d.model, d.mac_address, d.transport, d.codecs, d.max_contacts, d.status,
+                d.model, d.mac_address, d.serial_number, d.transport, d.codecs, d.max_contacts,
+                d.status,
                 d.last_seen_at, d.created_at, d.sip_username, d.phone_model_id,
                 d.install_id, d.app_seen_at,
                 u.name AS user_name, u.email AS user_email,
@@ -198,6 +201,10 @@ const deviceSchema = z.object({
   // vendor/model above describes the hardware; this is what can be rendered.
   phone_model_id: optionalId(),
   mac_address: z.string().optional(),
+  // The number on the sticker underneath -- Yealink's console calls it the
+  // Machine ID. Required for a model the portal registers with a vendor cloud;
+  // see assertSerialFor.
+  serial_number: z.string().optional(),
   transport: z.enum(['transport-udp', 'transport-tcp', 'transport-tls', 'transport-wss']).optional(),
   /**
    * Which codecs, in preference order.
@@ -249,12 +256,17 @@ router.post(
       assertHoldsLine(body.user_id, tenant.id, { doing: 'add their phone' });
     }
 
+    // Before the insert, so a phone that cannot be registered without a serial
+    // is refused while somebody still has the box in front of them -- rather
+    // than created, shipped, and found unregistrable at a customer site.
+    const serial = assertSerialFor(body.phone_model_id, body.serial_number);
+
     const info = db
       .prepare(
         `INSERT INTO devices (tenant_id, user_id, extension_id, label, kind, vendor, model,
-                              phone_model_id, mac_address, sip_username, sip_password, transport,
-                              codecs, max_contacts, status)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                              phone_model_id, mac_address, serial_number, sip_username, sip_password,
+                              transport, codecs, max_contacts, status)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         tenant.id,
@@ -266,6 +278,7 @@ router.post(
         body.model ?? '',
         assertModelUsable(body.phone_model_id, tenant.id),
         normalizeMac(body.mac_address),
+        serial,
         nextSipUsername(tenant.slug),
         // Encrypted on the way in, not on the next restart. migrate() sweeps
         // plaintext credentials into ciphertext, which meant a device created
@@ -321,8 +334,8 @@ router.patch(
     const allowed =
       req.user.role === 'customer_user'
         ? ['label']
-        : ['label', 'kind', 'vendor', 'model', 'phone_model_id', 'mac_address', 'transport',
-           'codecs', 'max_contacts', 'status', 'user_id'];
+        : ['label', 'kind', 'vendor', 'model', 'phone_model_id', 'mac_address', 'serial_number',
+           'transport', 'codecs', 'max_contacts', 'status', 'user_id'];
 
     const sets = [];
     const params = [];
@@ -334,7 +347,13 @@ router.patch(
           ? normalizeMac(body[key])
           : key === 'phone_model_id'
             ? assertModelUsable(body[key], device.tenant_id)
-            : body[key],
+            // Trimmed on the way in, as on create. A serial pasted off a label
+            // carries whitespace and the vendor compares it as a string, so an
+            // untrimmed one is a device that looks right here and does not
+            // match the record at the far end.
+            : key === 'serial_number'
+              ? String(body[key] ?? '').trim()
+              : body[key],
       );
     }
     // Handing a phone to somebody else moves which line it rings, in the same
@@ -345,6 +364,20 @@ router.patch(
       params.push(impliedExtensionFor(body.user_id, device.tenant_id));
     }
     if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+
+    // Checked against what the row will *become*, not what was sent. Setting a
+    // template that needs a serial on a phone that has none has to be refused
+    // even though the serial is not in this request -- and clearing the serial
+    // on a phone that needs one is the same mistake from the other direction.
+    // An edit that touches neither field passes untouched, so a rename never
+    // trips over a serial that was missing before any of this existed.
+    if (body.phone_model_id !== undefined || body.serial_number !== undefined) {
+      assertSerialFor(
+        body.phone_model_id !== undefined ? body.phone_model_id : device.phone_model_id,
+        body.serial_number !== undefined ? body.serial_number : device.serial_number,
+      );
+    }
+
     params.push(device.id);
 
     // What the phone was told before, captured while the old row is still
@@ -630,6 +663,37 @@ function assertOwnsDevice(req, device) {
   throw new HttpError(403, 'That device belongs to someone else');
 }
 
+/**
+ * The serial number, for a model that cannot be registered without one.
+ *
+ * Yealink's RPS device record takes two identifiers -- the MAC and the Machine
+ * ID, which is the serial from the sticker underneath the phone -- and a
+ * handset made before 2018 will not accept a redirection with only the first.
+ * Asked for at the point the phone is added, because that is when somebody has
+ * the box in front of them. A week later it is on a desk in another state.
+ *
+ * Refused rather than warned, and only for models this actually applies to: a
+ * make with no redirection service, or one whose template renders nothing, is
+ * set up by hand and has nowhere for a serial to go.
+ *
+ * `normalize` returns what to store, so a blank on a model that does not need
+ * one stays blank rather than becoming the string "undefined".
+ */
+function assertSerialFor(phoneModelId, serial, { field = 'serial_number' } = {}) {
+  const value = String(serial ?? '').trim();
+  const model = phoneModelId
+    ? db.prepare('SELECT * FROM phone_models WHERE id = ?').get(Number(phoneModelId))
+    : null;
+  if (!modelNeedsSerial(model) || value) return value;
+  throw new HttpError(
+    422,
+    `A ${model.vendor} ${model.model} is registered with ${model.vendor} by MAC *and* serial number, `
+      + 'so it needs the serial from the sticker underneath the phone. It is also in the handset\'s '
+      + 'own status menu, shown there as the Machine ID.',
+    { [field]: 'Required for this model' },
+  );
+}
+
 function assertUserInTenant(userId, tenantId) {
   const user = db.prepare('SELECT id, tenant_id FROM users WHERE id = ?').get(Number(userId));
   if (!user || user.tenant_id !== tenantId) throw new HttpError(422, 'That user is not on this account');
@@ -641,7 +705,8 @@ function publicDevice(id) {
   return db
     .prepare(
       `SELECT id, tenant_id, user_id, extension_id, label, kind, vendor, model, phone_model_id,
-              mac_address, sip_username, transport, codecs, max_contacts, status, created_at
+              mac_address, serial_number, sip_username, transport, codecs, max_contacts, status,
+              created_at
          FROM devices WHERE id = ?`,
     )
     .get(id);

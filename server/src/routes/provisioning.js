@@ -26,7 +26,7 @@ import { redirectDriver, redirectDriverOverride } from '../services/redirect-pro
 // registration that also needs it, so both cannot disagree about what the
 // phone was told. See services/device-redirect.js.
 import {
-  REDIRECT_VENDORS, ensureDeviceCredentials, ensureTenantCredentials, vendorOfDevice,
+  REDIRECT_VENDORS, ensureDeviceCredentials, ensureTenantCredentials, modelNeedsSerial, vendorOfDevice,
 } from '../services/device-redirect.js';
 
 export const router = Router();
@@ -86,7 +86,11 @@ router.get(
   '/models',
   wrap(async (req, res) => {
     res.json({
-      data: visibleModels(req.scope),
+      // `needs_serial` travels with each model because the Add device form has
+      // to know before a device exists, and because it is one rule -- the form
+      // asking for a serial and the server refusing without one must not be
+      // able to disagree about which models they apply to.
+      data: visibleModels(req.scope).map((m) => ({ ...m, needs_serial: modelNeedsSerial(m) })),
       // The template editor needs to know what it may refer to, and a list
       // that lives only in the source is one that goes stale on the screen.
       variables: VARIABLES.map(([name, description]) => ({ name, description })),

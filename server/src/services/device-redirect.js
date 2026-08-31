@@ -58,6 +58,42 @@ import { redirectDriver, redirectDriverOverride } from './redirect-provider.js';
  */
 export const REDIRECT_VENDORS = new Set(['yealink']);
 
+/**
+ * Whether a handset on this model has to have its serial number recorded.
+ *
+ * Yealink's RPS device form takes two identifiers, not one: the MAC and the
+ * Machine ID, which is the serial number on the sticker underneath the phone.
+ * A handset made before 2018 will not accept a redirection without it at all.
+ * So for anything the portal registers with a vendor cloud, the serial is part
+ * of identifying the hardware rather than a note somebody might add later.
+ *
+ * Asked of the *model*, because the form has to know before the device exists.
+ *
+ * Two conditions, and both matter:
+ *
+ *   the make has a redirection service here -- a Polycom with a template
+ *   provisions itself perfectly well and has no cloud record to carry a serial,
+ *   so demanding one would block an add for a field nothing reads;
+ *
+ *   the template can actually render -- a model with an empty or disabled
+ *   template provisions nothing, so the phone is set up by hand and there is no
+ *   zero-touch flow for the serial to be part of.
+ */
+export function modelNeedsSerial(model) {
+  if (!model) return false;
+  const vendor = String(model.vendor || '').trim().toLowerCase().split(/\s+/)[0];
+  if (!REDIRECT_VENDORS.has(vendor)) return false;
+  return model.status === 'active' && Boolean(String(model.template || '').trim());
+}
+
+/** The same question about a device, once it exists. */
+export function deviceNeedsSerial(device) {
+  if (!device || device.kind === 'mobile' || !device.phone_model_id) return false;
+  return modelNeedsSerial(
+    db.prepare('SELECT * FROM phone_models WHERE id = ?').get(device.phone_model_id),
+  );
+}
+
 /** The vendor a device implies: its phone model's make, else its own field. */
 export function vendorOfDevice(device) {
   const model = device.phone_model_id
@@ -224,7 +260,18 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed' } = {}) 
     : undefined;
 
   try {
-    await driver.register({ mac: device.mac_address, url, user: creds.user, password: creds.password, model });
+    await driver.register({
+      mac: device.mac_address,
+      url,
+      user: creds.user,
+      password: creds.password,
+      model,
+      // The vendor's second identifier for the same handset. Sent when known
+      // and left out when not, so a device recorded before this existed still
+      // registers exactly as it did rather than being refused for a field it
+      // never had.
+      serial: device.serial_number || '',
+    });
     record(deviceId, 'registered');
     // A MAC that is in service is not one to forget. Without this, a handset
     // deleted and re-added while the vendor was unreachable could be

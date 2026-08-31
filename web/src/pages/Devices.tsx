@@ -22,6 +22,7 @@ type Device = {
   phone_model_id: number | null;
   phone_model_name: string | null;
   mac_address: string;
+  serial_number: string;
   sip_username: string;
   transport: string;
   codecs: string;
@@ -415,6 +416,7 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
       model: '',
       phone_model_id: '',
       mac_address: '',
+      serial_number: '',
       transport: 'transport-udp',
       // Opus first, matching the server's DEFAULT_DEVICE_CODECS. A picker that
       // opened on a different order from the one the server would write is a
@@ -460,6 +462,13 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
       .filter((e: any) => String(e.user_id) === String(userId) && e.status === 'active')
       .sort((a: any, b: any) => Number(a.number) - Number(b.number))[0]?.number ?? null;
   const ringsAs = form.user_id ? lineFor(form.user_id) : null;
+
+  // Whether this handset's template is one the vendor's cloud has to be told
+  // about by MAC *and* serial. The server decides and says so on each model;
+  // this only reads the answer.
+  const chosenModel = phoneModels.find((m: any) => String(m.id) === String(form.phone_model_id));
+  const needsSerial = Boolean(chosenModel?.needs_serial);
+  const serialVendor = chosenModel?.vendor ?? 'This vendor';
 
   const save = useAction({
     request: (body: any) => {
@@ -590,6 +599,31 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
               <Field label="MAC address" hint="The phone asks for a file named after this — it is on the label underneath">
                 <Input value={form.mac_address} onChange={(e) => set({ mac_address: e.target.value })} placeholder="001565abcdef" />
               </Field>
+              {/* Only for models the portal registers with the vendor's cloud,
+                  because that record takes two identifiers and this is the
+                  second. Asked here rather than later on purpose: this is the
+                  one moment somebody has the box in front of them, and a week
+                  from now the sticker is on a desk in another state.
+
+                  Which models need it comes from the server with the model
+                  list, so this field and the refusal behind it cannot come to
+                  different conclusions. */}
+              {needsSerial && (
+                <Field
+                  label="Serial number"
+                  hint={
+                    `${serialVendor} registers a phone by MAC and serial number both. It is on the same `
+                    + "sticker underneath, and in the handset's own status menu, where it is called the "
+                    + 'Machine ID.'
+                  }
+                >
+                  <Input
+                    value={form.serial_number ?? ''}
+                    onChange={(e) => set({ serial_number: e.target.value })}
+                    placeholder="1234567890123"
+                  />
+                </Field>
+              )}
               <Field label="Transport">
                 <Select value={form.transport} onChange={(e) => set({ transport: e.target.value })}>
                   <option value="transport-udp">UDP</option>

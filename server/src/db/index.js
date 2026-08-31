@@ -284,6 +284,12 @@ const ADDED_COLUMNS = [
   // switch has to present rather than verify.
   ['devices', 'provisioning_user', "TEXT NOT NULL DEFAULT ''"],
   ['devices', 'provisioning_password', "TEXT NOT NULL DEFAULT ''"],
+  // The number on the sticker underneath the phone, which Yealink's console
+  // calls the Machine ID. Their RPS device form takes MAC *and* this, and a
+  // handset built before 2018 will not accept a redirection without it -- so
+  // for anything the portal registers with a vendor cloud it is part of
+  // identifying the hardware, not an optional note.
+  ['devices', 'serial_number', "TEXT NOT NULL DEFAULT ''"],
   // The same thing one level up, for the vendor's redirection service.
   //
   // Both Yealink clouds hold credentials on the *server entry*, which is per

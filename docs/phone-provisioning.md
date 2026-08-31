@@ -182,7 +182,8 @@ the phone makes the same request from much further away.
    not per phone).
 2. Enter the phone's make, model and **MAC** under **Devices** — or add it as a
    resource, or type the MAC onto a phone you created earlier. It does not
-   matter which.
+   matter which. If the template you pick is one Yealink redirects, the form
+   also asks for the **serial number**; see below.
 3. Ship the phone. The customer plugs it in. It boots, contacts Yealink, is
    redirected here, authenticates with its own password, and provisions itself.
 
@@ -215,6 +216,42 @@ shows, or to type into a handset being set up by hand.
 Each handset still gets its own credential as well, and the portal prefers it —
 it is what you hand an installer for one phone, and it names the handset in the
 audit trail. The provisioning URL accepts either.
+
+### The serial number
+
+Yealink's RPS record identifies a handset by **two** things, not one: the MAC,
+and what their console calls the **Machine ID** — the serial number on the
+sticker underneath the phone. A handset made before 2018 will not accept a
+redirection without it at all.
+
+So the Add device form asks for the serial whenever the chosen template is one
+the portal registers with Yealink, and **refuses to save without it**. It is
+asked there rather than later because that is the one moment somebody has the
+box in front of them; a week afterwards the sticker is on a desk in another
+state. The serial is also in the handset's own status menu, shown as Machine ID.
+
+The field appears only for models where it goes somewhere:
+
+- **A make with no redirection service here** (Polycom, Grandstream) is never
+  asked. Those phones provision themselves from the template and have no cloud
+  record for a serial to sit on, so demanding one would block an add for a field
+  nothing reads.
+- **A model whose template is empty or disabled** is never asked. It provisions
+  nothing, so the phone is set up by hand and there is no zero-touch flow.
+
+Which models require it comes from the server with the model list, so the form
+that asks and the server that refuses cannot come to different conclusions.
+
+**Phones added before this existed keep working.** Their serial is blank, the
+field is simply left out of the vendor call, and they register exactly as they
+did — one new form field must not stop an estate provisioning.
+
+> The portal sends the serial to YMCS as `machineId`, matching the label on
+> their own device form. If your account's API expects a different name, set
+> `YMCS_SERIAL_FIELD` in `server/.env` rather than waiting for a release — an
+> unknown field is quietly ignored, so the device would be created without its
+> Machine ID and every screen would report success until a phone that needed one
+> refused to redirect.
 
 **If Yealink is unreachable when you add the phone, adding it still works.** The
 failure is recorded on the row, in Yealink's own words, and retried every

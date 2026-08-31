@@ -170,6 +170,30 @@ describe('what gets registered, and what is left alone', () => {
     assert.notEqual(a.user, db.prepare('SELECT * FROM devices WHERE id = ?').get(one).provisioning_user);
   });
 
+  test('the serial number goes to the vendor with the MAC', async () => {
+    // Yealink's RPS record identifies a handset by both. Storing the serial
+    // and not sending it would be the worst of the options: the portal shows a
+    // complete record and the vendor holds half of one.
+    const id = makeDevice({ mac: '001565a20001' });
+    db.prepare("UPDATE devices SET serial_number = 'SN-A20001' WHERE id = ?").run(id);
+    await svc.syncDeviceRedirect(id);
+
+    const [call] = stub.registered('001565a20001');
+    assert.equal(call.serial, 'SN-A20001');
+  });
+
+  test('a device recorded before serials were collected still registers', async () => {
+    // The upgrade case. Every handset that predates the field has an empty
+    // serial, and the sweep is about to try all of them -- refusing those
+    // would turn one new form field into an estate that stops provisioning.
+    const id = makeDevice({ mac: '001565a20002' });
+    const res = await svc.syncDeviceRedirect(id);
+
+    assert.equal(res.ok, true);
+    const [call] = stub.registered('001565a20002');
+    assert.equal(call.serial, '');
+  });
+
   test('the phone is given credentials to present, not registered without them', async () => {
     // The failure this prevents: a device registered with an empty password is
     // redirected correctly, asks for its file, and is refused -- which on

@@ -249,6 +249,43 @@ describe('what goes on the wire to YMCS', () => {
     assert.ok(seen.some((r) => r.path === '/v2/rps/devices'));
   });
 
+  test('the serial goes on the device record as the Machine ID', async () => {
+    // YMCS identifies a handset by MAC and Machine ID -- their label for the
+    // serial on the sticker underneath -- and a phone built before 2018 will
+    // not accept a redirection with only the first. Pinned on the wire rather
+    // than at the driver's edge, because the failure this guards is a field
+    // sent under a name YMCS does not read: the device is created without it,
+    // the call returns success, and nothing is wrong until a phone refuses.
+    seen.length = 0;
+    seen.serverExists = true;
+    await driver().register({
+      mac: '805ec0112233',
+      url: 'https://portal.example/prov/tok/',
+      user: 'u',
+      password: 'p',
+      serial: 'SN-12345',
+    });
+    const add = seen.find((r) => r.path === '/v2/rps/devices');
+    assert.equal(JSON.parse(add.body).machineId, 'SN-12345');
+  });
+
+  test('and is left out entirely when there is none', async () => {
+    // Not sent as an empty string. A blank Machine ID is a value YMCS may
+    // reject or store, and either is worse than the field being absent -- this
+    // is every handset recorded before the portal collected serials.
+    seen.length = 0;
+    seen.serverExists = true;
+    await driver().register({
+      mac: '805ec0112233',
+      url: 'https://portal.example/prov/tok/',
+      user: 'u',
+      password: 'p',
+      serial: '',
+    });
+    const add = seen.find((r) => r.path === '/v2/rps/devices');
+    assert.ok(!('machineId' in JSON.parse(add.body)));
+  });
+
   test('and creates one when the account has none', async () => {
     seen.length = 0;
     seen.serverExists = false;

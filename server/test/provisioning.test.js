@@ -952,7 +952,7 @@ describe('registering a phone with the vendor, so it never has to be touched', (
   test('adding a phone registers it, with nobody pressing anything', async () => {
     const res = await api4('/devices', {
       method: 'POST',
-      body: { label: 'Reception', mac_address: '00:15:65:00:99:01', phone_model_id: 1 },
+      body: { label: 'Reception', mac_address: '00:15:65:00:99:01', phone_model_id: 1, serial_number: 'SN-9901' },
     });
     assert.equal(res.status, 201);
     assert.equal(res.body.redirect?.ok, true);
@@ -968,7 +968,7 @@ describe('registering a phone with the vendor, so it never has to be touched', (
 
     const fixed = await api4(`/devices/${made.body.data.id}`, {
       method: 'PATCH',
-      body: { mac_address: '00:15:65:00:99:02', phone_model_id: 1 },
+      body: { mac_address: '00:15:65:00:99:02', phone_model_id: 1, serial_number: 'SN-9902' },
     });
     assert.equal(fixed.body.redirect?.ok, true);
     assert.equal((await deviceRow(made.body.data.id)).redirect_status, 'registered');
@@ -977,7 +977,7 @@ describe('registering a phone with the vendor, so it never has to be touched', (
   test('correcting a mistyped MAC clears the old registration', async () => {
     const made = await api4('/devices', {
       method: 'POST',
-      body: { label: 'Typo', mac_address: '00:15:65:00:99:03', phone_model_id: 1 },
+      body: { label: 'Typo', mac_address: '00:15:65:00:99:03', phone_model_id: 1, serial_number: 'SN-9903' },
     });
     const id = made.body.data.id;
 
@@ -997,7 +997,7 @@ describe('registering a phone with the vendor, so it never has to be touched', (
     // is a rate limit waiting to happen.
     const made = await api4('/devices', {
       method: 'POST',
-      body: { label: 'Before', mac_address: '00:15:65:00:99:05', phone_model_id: 1 },
+      body: { label: 'Before', mac_address: '00:15:65:00:99:05', phone_model_id: 1, serial_number: 'SN-9905' },
     });
     const res = await api4(`/devices/${made.body.data.id}`, {
       method: 'PATCH',
@@ -1005,6 +1005,109 @@ describe('registering a phone with the vendor, so it never has to be touched', (
     });
     assert.equal(res.status, 200);
     assert.equal(res.body.redirect, undefined);
+  });
+
+  /**
+   * The serial number, asked for where the box is.
+   *
+   * Yealink's RPS record identifies a handset by MAC *and* Machine ID -- the
+   * serial from the sticker underneath -- and a phone made before 2018 will not
+   * accept a redirection without it. So it is collected when the phone is
+   * added, which is the one moment somebody is holding the box. A week later
+   * the sticker is on a desk in another state.
+   *
+   * Refused, not warned. A warning on this produces a device that looks
+   * complete on every screen and cannot be registered, discovered at a customer
+   * site by somebody with no way to read the sticker.
+   */
+  describe('the serial number a vendor record needs', () => {
+    test('a Yealink with a template cannot be added without one', async () => {
+      const res = await api4('/devices', {
+        method: 'POST',
+        body: { label: 'No serial', mac_address: '00:15:65:00:77:01', phone_model_id: 1 },
+      });
+      assert.equal(res.status, 422);
+      assert.match(res.body.error, /serial/i);
+      // Named where it goes, so the form can mark the field rather than
+      // showing a sentence at the top and leaving somebody hunting.
+      assert.equal(res.body.details.serial_number, 'Required for this model');
+    });
+
+    test('with one, it is stored and sent to the vendor', async () => {
+      const res = await api4('/devices', {
+        method: 'POST',
+        body: {
+          label: 'Has serial',
+          mac_address: '00:15:65:00:77:02',
+          phone_model_id: 1,
+          serial_number: '  SN-770002  ',
+        },
+      });
+      assert.equal(res.status, 201);
+      // Trimmed: a serial pasted from a label carries whitespace, and the
+      // vendor compares it as a string.
+      assert.equal(res.body.data.serial_number, 'SN-770002');
+      assert.equal(res.body.redirect?.ok, true);
+    });
+
+    test('a make with no redirection service is not asked for one', async () => {
+      // A Polycom provisions itself perfectly well and has no cloud record for
+      // a serial to go on. Demanding one would block an add for a field
+      // nothing ever reads.
+      const models = await api4('/provisioning/models');
+      const polycom = models.body.data.find((m) => m.vendor === 'Polycom');
+      assert.equal(polycom.needs_serial, false);
+      const res = await api4('/devices', {
+        method: 'POST',
+        body: { label: 'Polycom', mac_address: '00:04:f2:00:77:03', phone_model_id: polycom.id },
+      });
+      assert.equal(res.status, 201);
+    });
+
+    test('a phone set up by hand is not asked for one', async () => {
+      const res = await api4('/devices', { method: 'POST', body: { label: 'Manual' } });
+      assert.equal(res.status, 201);
+    });
+
+    test('the form is told which models need one', async () => {
+      // One rule, read by both sides. A form that asks on a different set of
+      // models from the server that refuses is a form somebody cannot submit.
+      const models = await api4('/provisioning/models');
+      const yealink = models.body.data.find((m) => m.id === 1);
+      assert.equal(yealink.needs_serial, true);
+    });
+
+    test('setting such a template on a phone that has no serial is refused', async () => {
+      // The other way in. Without this, the rule is enforced on the add form
+      // and walked straight around by an edit.
+      const made = await api4('/devices', { method: 'POST', body: { label: 'Later' } });
+      const res = await api4(`/devices/${made.body.data.id}`, {
+        method: 'PATCH',
+        body: { phone_model_id: 1, mac_address: '00:15:65:00:77:04' },
+      });
+      assert.equal(res.status, 422);
+      assert.match(res.body.error, /serial/i);
+
+      // And accepted with one.
+      const ok = await api4(`/devices/${made.body.data.id}`, {
+        method: 'PATCH',
+        body: { phone_model_id: 1, mac_address: '00:15:65:00:77:04', serial_number: 'SN-770004' },
+      });
+      assert.equal(ok.status, 200);
+    });
+
+    test('clearing the serial on a phone that needs one is refused', async () => {
+      const res = await api4('/devices/3', { method: 'PATCH', body: { serial_number: '' } });
+      assert.equal(res.status, 422);
+    });
+
+    test('an unrelated edit is not blocked by a serial that was never there', async () => {
+      // Device 1 predates the field. Renaming it must not demand a sticker
+      // nobody can reach -- the rule applies when the model or the serial is
+      // being changed, not to every save.
+      const res = await api4('/devices/1', { method: 'PATCH', body: { label: 'Dana desk renamed' } });
+      assert.equal(res.status, 200);
+    });
   });
 
   /**
