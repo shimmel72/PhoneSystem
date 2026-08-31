@@ -843,6 +843,31 @@ Rotate password** invalidates whatever is in an already-served file, so it is
 how you recover from one having been exposed. Regenerate and re-serve
 afterwards.
 
+### Where a SIP password is, and is not, shown
+
+The portal will not print a device's SIP password when nothing needs a human to
+type one — a handset with a working provisioning template, and an app install.
+The first reads its credential out of the file it fetches; the second is handed
+one when somebody signs in. The button on those rows reads **SIP details**
+rather than SIP setup, and shows everything except the password: the username,
+the registrar, the extension, the transport and the codecs, which is what that
+screen is for once nobody is copying from it.
+
+This is enforced by the server, not hidden by the page — the password is not in
+the response at all, so it is not on the wire, in the browser, or in anything
+that logs a response body.
+
+Two things deliberately still work:
+
+- **A phone whose model has no usable template still shows its password.** It
+  provisions nothing, so somebody has to configure it by hand, and withholding
+  the credential would take away the only thing that could get it working. The
+  test is whether the template can actually render, not whether a model is set.
+- **Rotate password still works on every device**, because cutting off a lost
+  or stolen handset must never be blocked. On a self-provisioning device the
+  new secret is not read back — the phone picks it up when it next fetches its
+  configuration, or the app when it next signs in.
+
 ---
 
 ## What the refusals mean

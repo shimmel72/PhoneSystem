@@ -316,6 +316,48 @@ export function deviceVariables(deviceId) {
 }
 
 /**
+ * Whether this device gets its own SIP credential without a human typing it.
+ *
+ * Two ways that happens, and they are the two cases where printing a password
+ * on a screen is all cost and no use:
+ *
+ *   a handset with a provisioning template -- it fetches a config file that
+ *   already contains the credential, so nobody ever reads one off the portal;
+ *
+ *   an app install -- the credential is issued to the app when somebody signs
+ *   in, and there is no field on the phone to type it into.
+ *
+ * The template has to be usable, not merely chosen: a model with an empty or
+ * disabled template provisions nothing, and a phone pointed at one still needs
+ * somebody to configure it by hand. Answering "yes" for those would withhold
+ * the one thing that could get that handset working.
+ *
+ * @returns {{ yes: boolean, how: string }} `how` is for saying so on screen --
+ *   "it is provisioned automatically" and "the app has it" send somebody to
+ *   very different places when a phone will not register.
+ */
+export function selfProvisions(device) {
+  if (!device) return { yes: false, how: '' };
+  if (device.kind === 'mobile') {
+    return {
+      yes: true,
+      how: 'The app is given its own credential when somebody signs in, and there is nowhere to type one.',
+    };
+  }
+  const model = device.phone_model_id
+    ? db.prepare('SELECT * FROM phone_models WHERE id = ?').get(device.phone_model_id)
+    : null;
+  if (model && model.status === 'active' && String(model.template || '').trim()) {
+    return {
+      yes: true,
+      how: `This phone is provisioned automatically from the ${model.vendor} ${model.model} template, `
+        + 'so its credential is in the file it fetches.',
+    };
+  }
+  return { yes: false, how: '' };
+}
+
+/**
  * The whole file for one device, or the reasons there isn't one.
  *
  * Problems are collected rather than thrown one at a time, because they are

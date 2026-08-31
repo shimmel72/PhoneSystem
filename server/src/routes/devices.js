@@ -11,6 +11,7 @@ import { requireCustomerAdmin } from './extensions.js';
 import { sipSecret } from '../lib/slug.js';
 import { normalizeMac } from '../lib/mac.js';
 import { impliedExtensionFor } from '../lib/device-lines.js';
+import { selfProvisions } from '../services/provisioning.js';
 import {
   BUTTON_COUNT, RESERVED_POSITIONS, buttonsFor, fullKeyPlan, isKeyKind, keysFor, kindSpec,
   keyKindCatalogue, targetsFor, TARGETS, nightProfile,
@@ -94,6 +95,16 @@ router.get(
 /**
  * SIP credentials, fetched one device at a time rather than in the list, so
  * reading a password is a deliberate act that shows up in the audit log.
+ *
+ * The password itself is withheld from anything that configures itself -- a
+ * handset with a provisioning template, and an app install. Those get their
+ * credential from a config file or from signing in, so nobody has ever needed
+ * to read one here; it was a SIP password on a screen, in a support call, and
+ * in whatever the person copying it pasted it into, in exchange for nothing.
+ *
+ * Everything else on this screen stays. It is also the page somebody opens to
+ * find out what the endpoint is called and where it registers, and that
+ * question is just as good for a phone that provisions itself.
  */
 router.get(
   '/:id/credentials',
@@ -104,12 +115,14 @@ router.get(
     const ext = device.extension_id
       ? db.prepare('SELECT number FROM extensions WHERE id=?').get(device.extension_id)
       : null;
+    const auto = selfProvisions(device);
 
     audit(req, {
       action: 'device.credentials_viewed',
       entity: 'device',
       entityId: device.id,
       tenantId: device.tenant_id,
+      detail: { password_shown: !auto.yes },
     });
 
     // Normalised, because a phone parses this into a URI and fails at the URI
@@ -121,7 +134,12 @@ router.get(
     res.json({
       data: {
         sip_username: device.sip_username,
-        sip_password: decrypt(device.sip_password),
+        // Withheld, not blanked and not sent-then-hidden. A field a client is
+        // trusted to conceal is a field that is still on the wire, in the
+        // browser's memory, and in anything that logs a response body.
+        ...(auto.yes
+          ? { password_withheld: true, password_reason: auto.how }
+          : { sip_password: decrypt(device.sip_password) }),
         // Two different things that were being printed as one.
         //
         // `domain` is the account's SIP identity, invented from its slug when
@@ -374,26 +392,38 @@ router.patch(
   }),
 );
 
-/** Rotating a secret is how a lost or stolen handset is cut off. */
+/**
+ * Rotating a secret is how a lost or stolen handset is cut off.
+ *
+ * Still allowed for everything, including phones that provision themselves --
+ * cutting off a stolen handset is exactly the case that must not be blocked.
+ * What changes is the answer: a device that configures itself never needed the
+ * new secret read out, so it is not sent back. Returning one would have put a
+ * live SIP password on a screen for the sake of a field nobody types into.
+ */
 router.post(
   '/:id/regenerate-secret',
   wrap(async (req, res) => {
     const device = loadDevice(req);
     requireCustomerAdmin(req);
+    const auto = selfProvisions(device);
     const secret = sipSecret();
-    // Stored encrypted, returned in clear: the caller is the administrator
-    // who asked for it and has to type it into a handset. Same reasoning as
-    // the create route above -- the at-rest sweep is not what protects a
-    // credential minted a second ago.
+    // Stored encrypted, returned in clear only where a human has to type it.
+    // Same reasoning as the create route above -- the at-rest sweep is not
+    // what protects a credential minted a second ago.
     db.prepare('UPDATE devices SET sip_password = ? WHERE id = ?').run(encrypt(secret), device.id);
     audit(req, {
       action: 'device.secret_rotated',
       entity: 'device',
       entityId: device.id,
       tenantId: device.tenant_id,
-      detail: { label: device.label },
+      detail: { label: device.label, password_shown: !auto.yes },
     });
-    res.json({ data: { sip_password: secret } });
+    res.json({
+      data: auto.yes
+        ? { password_withheld: true, password_reason: auto.how }
+        : { sip_password: secret },
+    });
   }),
 );
 

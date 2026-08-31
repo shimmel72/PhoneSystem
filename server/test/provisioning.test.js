@@ -764,6 +764,17 @@ describe('registering a phone with the vendor, so it never has to be touched', (
                      VALUES (3,1,11,'Desk one','001565008801',?,'acme-cc33dd','sip-secret-3')\`).run(m.lastInsertRowid);
          db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,mac_address,phone_model_id,sip_username,sip_password)
                      VALUES (4,1,11,'Desk two','001565008802',?,'acme-dd44ee','sip-secret-4')\`).run(m.lastInsertRowid);
+         // Nothing provisions these, so somebody has to type their password.
+         db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,sip_username,sip_password)
+                     VALUES (5,1,11,'Bare softphone','acme-ee55ff','sip-secret-5')\`).run();
+         const empty = db.prepare(\`INSERT INTO phone_models (vendor,model,file_pattern,format,template)
+                                   VALUES ('Yealink','T31P','{mac}.cfg','text','')\`).run();
+         db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,mac_address,phone_model_id,sip_username,sip_password)
+                     VALUES (6,1,11,'Model but no template','001565008803',?,'acme-ff66gg','sip-secret-6')\`)
+           .run(empty.lastInsertRowid);
+         // An app install, which is handed its credential at sign-in.
+         db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,kind,install_id,sip_username,sip_password)
+                     VALUES (7,1,11,'Dana iPhone','mobile','inst-1','acme-gg77hh','sip-secret-7')\`).run();
          // The reseller's Yealink account. The key is never really used --
          // REDIRECT_FORCE_SIMULATED stands in for the live call -- but its
          // presence is what says "this vendor is set up".
@@ -994,6 +1005,85 @@ describe('registering a phone with the vendor, so it never has to be touched', (
     });
     assert.equal(res.status, 200);
     assert.equal(res.body.redirect, undefined);
+  });
+
+  /**
+   * A SIP password is only shown where somebody has to type one.
+   *
+   * A handset with a working template reads its credential out of the file it
+   * fetches, and the app is handed one at sign-in. Printing a password for
+   * either was a live SIP credential on a screen, in a support call, and in
+   * whatever the person copying it pasted it into, bought for nothing.
+   *
+   * The line is drawn at *can this actually be provisioned*, not at "has a
+   * model set" -- the case that decides it is device 6 below, which is pointed
+   * at a template that renders nothing. That phone still has to be configured
+   * by hand, and withholding its password would take away the only thing that
+   * could get it working.
+   */
+  describe('passwords for devices that configure themselves', () => {
+    const creds = (id) => api4(`/devices/${id}/credentials`);
+
+    test('a phone with a working template is not given one', async () => {
+      const res = await creds(3);
+      assert.equal(res.status, 200);
+      assert.equal(res.body.data.sip_password, undefined);
+      assert.equal(res.body.data.password_withheld, true);
+      assert.match(res.body.data.password_reason, /provisioned automatically/i);
+      // The rest of the panel is still there -- it is also the screen somebody
+      // opens to find out what the endpoint is called.
+      assert.equal(res.body.data.sip_username, 'acme-cc33dd');
+      assert.ok(res.body.data.server);
+    });
+
+    test('an app install is not given one', async () => {
+      const res = await creds(7);
+      assert.equal(res.body.data.sip_password, undefined);
+      assert.match(res.body.data.password_reason, /signs in/i);
+    });
+
+    test('a device nothing provisions still is', async () => {
+      const res = await creds(5);
+      assert.ok(res.body.data.sip_password?.length > 8);
+      assert.equal(res.body.data.password_withheld, undefined);
+    });
+
+    test('a model whose template renders nothing still is', async () => {
+      // The one that would strand somebody. This phone has a model set and
+      // provisions nothing, so it is configured by hand like any other.
+      const res = await creds(6);
+      assert.ok(res.body.data.sip_password?.length > 8, 'a phone that cannot provision was left with no password');
+    });
+
+    test('rotating still works, and hands back nothing it should not', async () => {
+      // Cutting off a stolen handset must never be blocked -- but the new
+      // secret is only read out where somebody has to type it.
+      //
+      // Compared before and against after, not against the seeded literal:
+      // migrate() sweeps plaintext credentials into ciphertext at startup, so
+      // "it is no longer 'sip-secret-3'" is true whether or not anything
+      // rotated. That version of this test passed with the rotation deleted.
+      const stored = async (id) => {
+        const Database = (await import('better-sqlite3')).default;
+        const d = new Database(dbPath4, { readonly: true });
+        const row = d.prepare('SELECT sip_password FROM devices WHERE id = ?').get(id);
+        d.close();
+        return row.sip_password;
+      };
+
+      const before = await stored(3);
+      const auto = await api4('/devices/3/regenerate-secret', { method: 'POST' });
+      assert.equal(auto.status, 200);
+      assert.equal(auto.body.data.sip_password, undefined);
+      assert.equal(auto.body.data.password_withheld, true);
+      // A withheld password must not mean a rotation that did not happen --
+      // that is a stolen handset still registering while the operator is told
+      // it was cut off.
+      assert.notEqual(await stored(3), before, 'the secret was not actually rotated');
+
+      const manual = await api4('/devices/5/regenerate-secret', { method: 'POST' });
+      assert.ok(manual.body.data.sip_password?.length > 8);
+    });
   });
 
   test('a MAC and a key never appear in the redirect audit detail', async () => {

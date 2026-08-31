@@ -53,6 +53,20 @@ const isAppInstall = (d: Device) => d.kind === 'mobile' && !!d.install_id;
  */
 const isSignedOut = (d: Device) => isAppInstall(d) && d.status === 'disabled';
 
+/**
+ * Whether this device gets its SIP credential without anybody typing it.
+ *
+ * A handset with a provisioning template reads it out of the config file it
+ * fetches; the app is handed one when somebody signs in. Neither has ever
+ * needed a password shown here, so neither gets one -- the server withholds
+ * it, and this only decides what the button says.
+ *
+ * Deliberately not the whole of the server's test, which also checks the
+ * template is usable. This is a label; the server's answer is the one that
+ * decides, and it says why in `password_reason`.
+ */
+const selfProvisions = (d: Device) => d.kind === 'mobile' || d.phone_model_id !== null;
+
 const KINDS: Record<string, string> = {
   desk_phone: 'Desk phone',
   softphone: 'Softphone',
@@ -208,8 +222,12 @@ export function Devices() {
       render: (d) =>
         mayTouch(d) && (
           <div className="flex justify-end gap-1.5">
+            {/* Still the way to see what this endpoint is called and where it
+                registers, which is as useful for a phone that provisions
+                itself as for one somebody types into. It just no longer hands
+                out a password for the ones that never needed it read. */}
             <Button size="sm" onClick={() => setCredentials(d)}>
-              SIP setup
+              {selfProvisions(d) ? 'SIP details' : 'SIP setup'}
             </Button>
             {/* Not for an app install: the keys are line keys beside a
                 screen, and a softphone has none to program. */}
@@ -610,18 +628,30 @@ function CredentialsModal({ device, onClose }: { device: Device; onClose: () => 
     queryFn: () => api<any>(`/devices/${device.id}/credentials`),
   });
 
+  // The server's answer, not this page's guess. It knows whether the template
+  // is actually usable -- a phone pointed at an empty or disabled one still
+  // has to be configured by hand, and withholding its password would take away
+  // the only thing that could get it working.
+  const auto = Boolean(data?.password_withheld);
+
   const rotate = useAction({
     request: () => post(`/devices/${device.id}/regenerate-secret`),
     invalidate: [['device-credentials', device.id] as any],
-    success: 'New password generated — reprovision this device',
+    success: auto
+      ? 'New password generated — this device will pick it up when it next fetches its configuration'
+      : 'New password generated — reprovision this device',
   });
 
   return (
     <Modal
       open
       onClose={onClose}
-      title={`SIP setup — ${device.label}`}
-      description="Enter these on the handset or in the softphone"
+      title={`${auto ? 'SIP details' : 'SIP setup'} — ${device.label}`}
+      description={
+        auto
+          ? 'What this endpoint is called and where it registers'
+          : 'Enter these on the handset or in the softphone'
+      }
       footer={
         <>
           <Button onClick={onClose}>Close</Button>
@@ -630,8 +660,15 @@ function CredentialsModal({ device, onClose }: { device: Device; onClose: () => 
               variant="ghost"
               disabled={rotate.isPending}
               onClick={() =>
-                confirm('Generate a new password? This device will stop registering until it is reprovisioned.') &&
-                rotate.mutate(undefined)
+                confirm(
+                  // Still offered for a phone that provisions itself: cutting
+                  // off a stolen handset is exactly the case that must not be
+                  // blocked. What differs is what happens next.
+                  auto
+                    ? 'Generate a new password? This device stops registering until it fetches its ' +
+                        'configuration again.'
+                    : 'Generate a new password? This device will stop registering until it is reprovisioned.',
+                ) && rotate.mutate(undefined)
               }
             >
               Rotate password
@@ -651,7 +688,11 @@ function CredentialsModal({ device, onClose }: { device: Device; onClose: () => 
               // is not called "SIP username" on any phone -- and the one it
               // gets put in by mistake is the one holding the extension.
               ['SIP username (User ID and Auth ID)', data.sip_username],
-              ['Password', data.sip_password],
+              // The password is absent from the response for anything that
+              // configures itself, so there is nothing here to hide -- the row
+              // is simply not built. Why is said below, where there is room
+              // for it.
+              ...(auto ? [] : [['Password', data.sip_password] as [string, string]]),
               // Said separately, because they are separate and printing them
               // as one produced instructions that could not work: the server
               // is what the handset connects to, the domain is who the
@@ -687,20 +728,26 @@ function CredentialsModal({ device, onClose }: { device: Device; onClose: () => 
             </p>
           )}
           {/*
-            The mistake this prevents is the most common one there is. A phone
-            has two username fields and the extension looks like it belongs in
-            the first, so it goes there — and the switch then looks for an
-            endpoint named after the extension, finds none, and refuses a
-            handset whose credentials are entirely correct.
+            The two username fields note only matters to somebody typing into a
+            handset. For a phone that provisions itself the useful thing is
+            where its password actually comes from, because that is where to
+            look when it will not register.
           */}
+          {auto ? (
+            <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
+              No password is shown, because nothing here has to type one. {data.password_reason}
+            </p>
+          ) : (
+            <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
+              Most phones have two username fields — <em>SIP User ID</em> and <em>Authenticate ID</em> on
+              Grandstream, <em>User Name</em> and <em>Register Name</em> on Yealink. Put the SIP username in
+              both. The extension is what people dial to reach this phone, not something the handset sends.
+            </p>
+          )}
           <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
-            Most phones have two username fields — <em>SIP User ID</em> and <em>Authenticate ID</em> on
-            Grandstream, <em>User Name</em> and <em>Register Name</em> on Yealink. Put the SIP username in
-            both. The extension is what people dial to reach this phone, not something the handset sends.
-          </p>
-          <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
-            These credentials belong to this device alone. Rotating them cuts off a lost or stolen handset
-            without touching the other devices on the same line.
+            {auto ? 'This credential belongs' : 'These credentials belong'} to this device alone. Rotating
+            {auto ? ' it' : ' them'} cuts off a lost or stolen handset without touching the other devices on
+            the same line.
           </p>
         </div>
       )}
