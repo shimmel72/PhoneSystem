@@ -17,6 +17,22 @@ import { verifyTelnyxSignature } from '../src/lib/telnyx-signature.js';
 const PORT = 4123;
 const BASE = `http://127.0.0.1:${PORT}/api`;
 const DB_PATH = path.join(os.tmpdir(), `phonesystem-test-${Date.now()}.db`);
+// Point this process at it too, not just the server it spawns.
+//
+// Almost everything here talks to the server over HTTP, so the throwaway
+// database only had to reach the child. But a couple of tests import a src
+// module directly -- and that module opens the database named by DB_PATH in
+// *this* process, which was nobody's, so it fell back to the real
+// server/data/phonesystem.db.
+//
+// On any machine that has ever run the server that file exists and is fully
+// migrated, so the query worked and the test passed. On a fresh checkout it
+// does not exist, better-sqlite3 creates an empty one, and the query dies
+// with "no such table: dids". In CI it was worse than a plain failure: it
+// depended on whether some other test file, running in parallel, happened to
+// create and migrate that file first -- so it passed or failed on timing, and
+// changing an unrelated test's duration was enough to flip it.
+process.env.DB_PATH = DB_PATH;
 // Recording audio is written to disk, so the suite needs its own directory --
 // otherwise seeding with --force would wipe the developer's real recordings.
 const RECORDINGS_DIR = path.join(os.tmpdir(), `phonesystem-test-rec-${Date.now()}`);
