@@ -54,6 +54,35 @@ const setPortalPin = (pin, changedAt) => {
   );
 };
 
+/**
+ * Run `body` with the mailbox directory reporting a different owner.
+ *
+ * The real case is a spool owned by asterisk and a portal that is not root.
+ * Standing that up for real needs root -- only root can give a directory
+ * away -- and these tests did exactly that, so they passed on a dev container
+ * running as uid 0 and failed on CI with EPERM before reaching anything they
+ * assert. A test that only runs as root is a test that does not run.
+ *
+ * So the ownership is reported rather than performed. writeSpoolPin learns
+ * who Asterisk is from a single stat of the mailbox directory, so that is the
+ * only call that has to lie; every other stat -- including the one on the
+ * file whose readability is the actual subject -- goes through untouched.
+ */
+function ownedBySomeoneElse(dirPath, { uid, gid }, body) {
+  const realStat = fs.statSync;
+  fs.statSync = (target, ...rest) => {
+    const real = realStat(target, ...rest);
+    if (path.resolve(String(target)) !== path.resolve(dirPath)) return real;
+    // Prototype preserved: callers may still ask it isDirectory().
+    return Object.assign(Object.create(Object.getPrototypeOf(real)), real, { uid, gid });
+  };
+  try {
+    return body();
+  } finally {
+    fs.statSync = realStat;
+  }
+}
+
 describe('the portal PIN and the switch PIN', () => {
   before(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vmpin-'));
@@ -231,17 +260,17 @@ describe('the portal PIN and the switch PIN', () => {
     // to somebody else, and a process that cannot chown.
     const dirOf = path.dirname(secret('1001'));
     fs.rmSync(secret('1001'), { force: true });
-    const original = fs.statSync(dirOf);
     const realGetuid = process.getuid;
     const realChown = fs.chownSync;
     try {
-      fs.chownSync(dirOf, 1, 1);
       process.getuid = () => 12345;
       fs.chownSync = () => {
         throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
       };
 
-      const out = vm.writeSpoolPin(box(), '778899');
+      const out = ownedBySomeoneElse(dirOf, { uid: 1, gid: 1 }, () =>
+        vm.writeSpoolPin(box(), '778899'),
+      );
       assert.equal(out.ok, false);
       assert.match(out.reason, /readable by Asterisk/i);
       assert.equal(
@@ -252,7 +281,6 @@ describe('the portal PIN and the switch PIN', () => {
     } finally {
       process.getuid = realGetuid;
       fs.chownSync = realChown;
-      fs.chownSync(dirOf, original.uid, original.gid);
     }
   });
 
@@ -267,52 +295,57 @@ describe('the portal PIN and the switch PIN', () => {
     // the check goes -- with no secret.conf the PIN in voicemail.conf applies
     // and the mailbox still opens.
     //
-    // Standing this up takes two stubs because the test process really is
-    // root: root hands the file over outright, which is the *working* path.
-    // What is under test is the fallback a portal running as itself takes.
+    // Two stubs, standing in for a root process the test does not need to be:
+    // giving the file away is the working path and is what root alone can do,
+    // and what is under test is the fallback a portal running as itself takes.
     const dirOf = path.dirname(secret('1001'));
     fs.rmSync(secret('1001'), { force: true });
-    const original = fs.statSync(dirOf);
     const realGetuid = process.getuid;
     const realChown = fs.chownSync;
     try {
-      // A directory owned by "Asterisk" (uid 1) with a group uid 1 is not in.
-      fs.chownSync(dirOf, 1, 0);
       process.getuid = () => 0;
-      fs.chownSync = (target, uid, gid) => {
-        // Giving the file away is what root can do and the portal cannot.
+      fs.chownSync = (target, uid) => {
+        // Handing it to Asterisk fails, as it does for a portal that is not
+        // root. The weaker fallback -- keep it, give it Asterisk's group --
+        // is allowed to succeed without touching anything, because what
+        // decides the outcome is the readability check afterwards, and the
+        // file really is left unreadable by uid 1 either way.
         if (uid !== 0) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
-        return realChown(target, uid, gid);
       };
 
-      const out = vm.writeSpoolPin(box(), '778899');
+      // A directory owned by "Asterisk" (uid 1), group 0, which uid 1 is not in.
+      const out = ownedBySomeoneElse(dirOf, { uid: 1, gid: 0 }, () =>
+        vm.writeSpoolPin(box(), '778899'),
+      );
       assert.equal(out.ok, false, 'a file uid 1 cannot read was accepted');
       assert.match(out.reason, /readable by Asterisk/i);
       assert.equal(fs.existsSync(secret('1001')), false, 'the locked file was left behind');
     } finally {
       process.getuid = realGetuid;
       fs.chownSync = realChown;
-      fs.chownSync(dirOf, original.uid, original.gid);
     }
   });
 
   test('readableBy answers for another user, since we cannot become them', () => {
     // The portal cannot setuid to test this, and the question is about the
     // user Asterisk runs as. Owner, group and other, each checked.
-    const file = path.join(dir, 'perm-probe');
-    fs.writeFileSync(file, 'x');
+    //
+    // Against stat-shaped objects rather than real files. readableBy reads
+    // uid, gid and mode and nothing else, while building these cases on disk
+    // means chowning files to users we are not -- which needs root, and made
+    // this pass only on a root dev container. It also reaches the group arm,
+    // which the file-backed version never could.
+    const statOf = (uid, gid, mode) => ({ uid, gid, mode });
 
-    fs.chownSync(file, 0, 0);
-    fs.chmodSync(file, 0o600);
-    assert.equal(vm.readableBy(0, fs.statSync(file)), true, 'the owner can read its own 0600');
-    assert.equal(vm.readableBy(1, fs.statSync(file)), false, 'nobody else can');
-
-    fs.chmodSync(file, 0o604);
-    assert.equal(vm.readableBy(1, fs.statSync(file)), true, 'world-readable is readable by anyone');
-
-    fs.chmodSync(file, 0o640);
-    fs.chownSync(file, 0, 0);
-    assert.equal(vm.readableBy(1, fs.statSync(file)), false, 'uid 1 is not in group 0 here');
+    assert.equal(vm.readableBy(0, statOf(0, 0, 0o600)), true, 'the owner can read its own 0600');
+    assert.equal(vm.readableBy(1, statOf(0, 0, 0o600)), false, 'nobody else can');
+    assert.equal(vm.readableBy(1, statOf(0, 0, 0o604)), true, 'world-readable is readable by anyone');
+    assert.equal(vm.readableBy(1, statOf(0, 0, 0o640)), false, 'uid 1 is not in group 0 here');
+    // root really is in group 0, so the group bit is what answers here.
+    assert.equal(vm.readableBy(0, statOf(1, 0, 0o040)), true, 'a uid in the file group may read it');
+    // No uid to check against is not a reason to call a file unreadable --
+    // that is the platform-without-getuid case handOverToAsterisk relies on.
+    assert.equal(vm.readableBy(null, statOf(0, 0, 0o000)), true, 'no uid means no objection');
   });
 
   // ------------------------------------ telling the switch to read it back ---
