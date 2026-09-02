@@ -32,6 +32,16 @@ export function Login() {
    */
   const [step, setStep] = useState<'password' | 'required' | 'enrol'>('password');
   const [code, setCode] = useState('');
+  /**
+   * Ticked by default.
+   *
+   * A second factor demanded every single morning is one people turn off, or
+   * write beside the screen. The default that keeps it switched on is the one
+   * that asks rarely -- and it costs little, because what is remembered is one
+   * browser for thirty days, it is not a session, and it is forgotten the
+   * moment the password changes or the authenticator is removed.
+   */
+  const [remember, setRemember] = useState(true);
 
   const { data: demo } = useQuery({
     queryKey: ['demo-accounts'],
@@ -58,7 +68,7 @@ export function Login() {
     setBusy(true);
     setError(null);
     try {
-      await verifyMfa(code.trim());
+      await verifyMfa(code.trim(), remember);
       navigate('/');
     } catch (err) {
       setError(err);
@@ -105,6 +115,23 @@ export function Login() {
                   onChange={(e) => setCode(e.target.value)} placeholder="123456"
                 />
               </Field>
+              <label className="flex cursor-pointer items-start gap-2.5 text-sm text-slate-600 [@media(pointer:coarse)]:py-1 dark:text-neutral-300">
+                <input
+                  type="checkbox"
+                  checked={remember}
+                  onChange={(e) => setRemember(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-600 dark:border-neutral-700"
+                />
+                <span>
+                  Don't ask for a code on this browser for 30 days
+                  {/* Said plainly rather than left to be discovered. Somebody
+                      who ticks this on a shared or borrowed machine has made a
+                      decision they should be making knowingly. */}
+                  <span className="mt-0.5 block text-xs text-slate-400 dark:text-neutral-500">
+                    Only on a device that is yours. You can undo it in Settings.
+                  </span>
+                </span>
+              </label>
               <ErrorNote error={error} />
               <Button type="submit" variant="primary" className="w-full" disabled={busy}>
                 {busy ? 'Checking...' : 'Continue'}

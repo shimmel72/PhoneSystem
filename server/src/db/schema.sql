@@ -159,6 +159,37 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_actor ON sessions(actor, actor_id, ended_at);
 
+-- ------------------------------------------------------- remembered devices
+--
+-- "Don't ask me for a code on this browser again."
+--
+-- A row here converts *password correct* into *second factor satisfied*, for
+-- one browser, for a limited time. It is deliberately not a session and not a
+-- bearer credential: it is presented alongside the password at sign-in and
+-- reaches nothing on its own, so a stolen one is worth exactly one factor --
+-- the same amount as a stolen authenticator, and less than a stolen session
+-- token.
+--
+-- The secret is stored hashed, like a password, and the id is a separate
+-- lookup handle. Storing the token itself would make this table a list of
+-- working credentials, which is the thing that makes "remember me" a bad idea
+-- when it is done badly.
+CREATE TABLE IF NOT EXISTS trusted_devices (
+  id           TEXT    PRIMARY KEY,          -- selector, sent in the clear
+  actor        TEXT    NOT NULL,             -- user | staff
+  actor_id     INTEGER NOT NULL,
+  secret_hash  TEXT    NOT NULL,             -- sha-256 of the half never stored
+  label        TEXT    NOT NULL DEFAULT '',
+  ip           TEXT    NOT NULL DEFAULT '',
+  user_agent   TEXT    NOT NULL DEFAULT '',
+  created_at   TEXT    NOT NULL DEFAULT (datetime('now')),
+  last_used_at TEXT,
+  expires_at   TEXT    NOT NULL,
+  revoked_at   TEXT,
+  revoked_reason TEXT  NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_trusted_actor ON trusted_devices(actor, actor_id, revoked_at);
+
 -- -------------------------------------------------------------------- staff
 --
 -- Who runs the platform: the operator and their resellers. A separate table

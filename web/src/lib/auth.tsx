@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { api, setToken, getToken } from './api';
+import { api, setToken, getToken, getDeviceToken, setDeviceToken } from './api';
 import { setViewerZone } from './format';
 
 export type Role =
@@ -48,7 +48,7 @@ type AuthValue = {
    */
   login: (email: string, password: string) => Promise<'done' | 'required' | 'enrol'>;
   /** The second step: the code, or a backup code. */
-  verifyMfa: (code: string) => Promise<void>;
+  verifyMfa: (code: string, remember?: boolean) => Promise<void>;
   /** Turning it on, from the sign-in page or from a profile. */
   completeMfaEnrolment: (user: User) => void;
   /** Take a session the server issued without a sign-in — see below. */
@@ -105,7 +105,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       async login(email, password) {
         const res = await api<{ token: string; user: User; mfa?: 'required' | 'enrol' }>(
           '/auth/login',
-          { method: 'POST', body: { email, password } },
+          // The remembered-browser token rides along with the password. The
+          // server ignores it unless this account has an authenticator
+          // enrolled, and a stale or forgotten one simply produces the code
+          // prompt -- there is no error state to handle here.
+          { method: 'POST', body: { email, password, device_token: getDeviceToken() } },
         );
         setToken(res.token);
         // Not signed in yet when a second factor is outstanding: the user is
@@ -115,11 +119,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         arrive(res.user);
         return 'done';
       },
-      async verifyMfa(code) {
-        const res = await api<{ user: User }>('/auth/mfa/verify', {
+      async verifyMfa(code, remember = false) {
+        const res = await api<{ user: User; device_token?: string }>('/auth/mfa/verify', {
           method: 'POST',
-          body: { code },
+          body: { code, remember },
         });
+        // Only ever replaces what is stored -- never cleared here. Somebody
+        // who verified a code without ticking the box on a machine they had
+        // already remembered has not asked to be forgotten on it.
+        if (res.device_token) setDeviceToken(res.device_token);
         arrive(res.user);
       },
       completeMfaEnrolment(next: User) {

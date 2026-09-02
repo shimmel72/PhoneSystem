@@ -534,6 +534,13 @@ function SecondFactorCard() {
     queryKey: ['sessions'],
     queryFn: () => api<{ data: any[] }>('/auth/sessions'),
   });
+  // Browsers that will not be asked for a code. Only meaningful with an
+  // authenticator on, and the server refuses the route without one.
+  const devices = useQuery({
+    queryKey: ['trusted-devices'],
+    queryFn: () => api<{ data: any[]; days: number }>('/auth/devices'),
+    enabled: Boolean(me.data?.user?.mfa_enabled),
+  });
   const on = Boolean(me.data?.user?.mfa_enabled);
 
   const disable = useAction({
@@ -549,6 +556,18 @@ function SecondFactorCard() {
     request: () => post('/auth/sessions/end-others', {}),
     success: 'Every other session ended',
     onDone: () => sessions.refetch(),
+  });
+
+  const forget = useAction({
+    request: (d: any) => del(`/auth/devices/${d.id}`),
+    success: 'That browser will be asked for a code',
+    onDone: () => devices.refetch(),
+  });
+
+  const forgetAll = useAction({
+    request: () => post('/auth/devices/forget-all', {}),
+    success: 'Every browser will be asked for a code',
+    onDone: () => devices.refetch(),
   });
 
   return (
@@ -592,6 +611,43 @@ function SecondFactorCard() {
             </Button>
           </>
         )}
+
+        {on && devices.data?.data?.length ? (
+          <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">
+            <div className="mb-1 text-sm font-medium">Browsers that skip the code</div>
+            {/* The expiry is shown rather than left implicit. Being asked for a
+                code one morning after weeks of not being asked reads as a bug
+                unless somebody was told when the trust runs out. */}
+            <p className="mb-2 text-xs text-slate-500 dark:text-neutral-400">
+              Each is remembered for {devices.data.days ?? 30} days from when you ticked the box.
+              Signing out does not forget one; changing your password does.
+            </p>
+            <ul className="space-y-2 text-sm text-slate-600 dark:text-neutral-300">
+              {devices.data.data.map((d: any) => (
+                <li key={d.id} className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="truncate font-mono text-xs">{d.label || 'Unknown browser'}</div>
+                    <div className="text-xs text-slate-400 dark:text-neutral-500">
+                      {d.ip ? `${d.ip} — ` : ''}until {relative(d.expires_at)}
+                      {d.last_used_at ? `, last used ${relative(d.last_used_at)}` : ''}
+                    </div>
+                  </div>
+                  <Button disabled={forget.isPending} onClick={() => forget.mutate(d)}>
+                    Forget
+                  </Button>
+                </li>
+              ))}
+            </ul>
+            <ErrorNote error={forget.error ?? forgetAll.error} />
+            <Button
+              className="mt-3"
+              disabled={forgetAll.isPending}
+              onClick={() => forgetAll.mutate(undefined)}
+            >
+              Forget every browser
+            </Button>
+          </div>
+        ) : null}
 
         {sessions.data?.data?.length ? (
           <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">

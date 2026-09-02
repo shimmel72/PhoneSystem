@@ -10,6 +10,10 @@ import {
   newSecret, newBackupCodes, hashBackupCode, spendBackupCode, otpauthUri, verifyTotp,
 } from '../lib/totp.js';
 import { endSession, endAllSessions, markMfaOk, liveSessions } from '../lib/sessions.js';
+import {
+  rememberDevice, deviceIsTrusted, forgetAllDevices, listDevices, revoke as revokeDevice,
+  TRUST_DAYS,
+} from '../lib/trusted-devices.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { throttle } from '../middleware/throttle.js';
@@ -103,6 +107,25 @@ router.post(
     // right for no gain.
     const needs = mfaRequiredFor(user);
     if (user.mfa_enabled || needs) {
+      // A browser this person has already proved themselves on.
+      //
+      // Only where an authenticator is actually enrolled: a trust token stands
+      // in for *presenting* the second factor, never for *having* one. An
+      // account that is required to enrol and has not still has to, or
+      // "remember me" would become the way to never set it up.
+      //
+      // Checked after the password, never instead of it. The token opens
+      // nothing on its own -- it turns a correct password into a full session
+      // rather than a challenge -- so a stolen one is worth one factor, which
+      // is what a stolen phone is worth too.
+      if (user.mfa_enabled && deviceIsTrusted({ user, token: req.body?.device_token, req })) {
+        audit(req, {
+          action: 'auth.mfa_remembered_device',
+          entity: user.is_staff ? 'staff' : 'user',
+          entityId: user.id,
+        });
+        return res.json({ token: signToken(user, 'portal', { req }), user: publicUser(user) });
+      }
       return res.json({
         token: signToken(user, 'portal', { req, mfaOk: false }),
         user: publicUser(user),
@@ -194,13 +217,22 @@ router.post(
   authenticate,
   throttle({ name: 'mfa-verify', limit: 10, windowMs: 60_000, keyBy: (r) => r.user?.id ?? r.ip }),
   wrap(async (req, res) => {
-    const { code } = parse(z.object({ code: z.string().min(6).max(20) }), req.body);
+    const { code, remember } = parse(
+      z.object({ code: z.string().min(6).max(20), remember: z.coerce.boolean().optional() }),
+      req.body,
+    );
     if (!req.user.mfa_enabled) throw new HttpError(409, 'This account has no authenticator set up.');
+
+    // Issued only on the way out of a *successful* check, below, and only when
+    // asked for. Minting it before the code is verified would hand a token to
+    // whoever guessed at the form.
+    const remembered = () =>
+      remember ? { device_token: rememberDevice({ user: req.user, req }), device_days: TRUST_DAYS } : {};
 
     const secret = req.user.mfa_secret ? decrypt(req.user.mfa_secret) : '';
     if (secret && verifyTotp(secret, code)) {
       markMfaOk(req.sessionId);
-      return res.json({ ok: true, user: publicUser(req.user) });
+      return res.json({ ok: true, user: publicUser(req.user), ...remembered() });
     }
 
     // A backup code, which is spent rather than reused.
@@ -224,7 +256,12 @@ router.post(
         entityId: req.user.id,
         detail: { remaining: spent.remaining.length },
       });
-      return res.json({ ok: true, user: publicUser(req.user), backup_codes_left: spent.remaining.length });
+      return res.json({
+        ok: true,
+        user: publicUser(req.user),
+        backup_codes_left: spent.remaining.length,
+        ...remembered(),
+      });
     }
 
     audit(req, {
@@ -233,6 +270,69 @@ router.post(
       entityId: req.user.id,
     });
     throw new HttpError(401, 'That code is not right.');
+  }),
+);
+
+/**
+ * Which browsers will not be asked for a code, and forgetting one.
+ *
+ * A remembered browser is a standing waiver of the second factor, so it has to
+ * be visible to the person it was granted for and removable in one click --
+ * otherwise "remember me" is a decision made once and never reviewable, which
+ * is how a laptop sold on a marketplace stays signed in.
+ *
+ * requireMfaComplete on both: managing what stands in for the second factor is
+ * not something a half-signed-in session may do.
+ */
+router.get(
+  '/devices',
+  authenticate,
+  requireMfaComplete,
+  wrap(async (req, res) => {
+    res.json({ data: listDevices(req.user), days: TRUST_DAYS });
+  }),
+);
+
+router.delete(
+  '/devices/:id',
+  authenticate,
+  requireMfaComplete,
+  wrap(async (req, res) => {
+    // Scoped by looking it up in this person's own list rather than deleting
+    // by id. The id is the half of the token that travels in the clear, so
+    // trusting it as an authorisation would let anyone signed in forget
+    // anybody else's browser.
+    const mine = listDevices(req.user).some((d) => d.id === req.params.id);
+    if (!mine) throw new HttpError(404, 'That device is not on this account');
+    revokeDevice(req.params.id, 'revoked by the account holder');
+    audit(req, {
+      action: 'auth.trusted_device_revoked',
+      entity: req.user.is_staff ? 'staff' : 'user',
+      entityId: req.user.id,
+      detail: { device: req.params.id },
+    });
+    res.json({ ok: true });
+  }),
+);
+
+/** Forgetting all of them at once, which is what somebody does when a laptop goes. */
+router.post(
+  '/devices/forget-all',
+  authenticate,
+  requireMfaComplete,
+  wrap(async (req, res) => {
+    // Sessions are deliberately left alone. This says "ask for a code next
+    // time", not "sign everybody out now" -- those are separate buttons
+    // because they answer separate worries, and conflating them means the
+    // cautious click also boots the person who made it off their own desk.
+    const forgotten = forgetAllDevices(req.user, 'forgotten by the account holder');
+    audit(req, {
+      action: 'auth.trusted_devices_forgotten',
+      entity: req.user.is_staff ? 'staff' : 'user',
+      entityId: req.user.id,
+      detail: { count: forgotten },
+    });
+    res.json({ ok: true, forgotten });
   }),
 );
 
@@ -257,12 +357,18 @@ router.post(
         ? `UPDATE staff SET mfa_secret = '', mfa_enabled = 0, mfa_backup_codes = '' WHERE id = ?`
         : `UPDATE users SET mfa_secret = '', mfa_enabled = 0, mfa_backup_codes = '' WHERE id = ?`,
     ).run(req.user.id);
+    // Every remembered browser was a standing waiver of a factor that no
+    // longer exists. Leaving the rows behind would mean that turning the
+    // authenticator back on tomorrow silently re-honoured trust granted
+    // against the old secret.
+    const forgotten = forgetAllDevices(req.user, 'mfa_disabled');
     audit(req, {
       action: 'auth.mfa_disabled',
       entity: req.user.is_staff ? 'staff' : 'user',
       entityId: req.user.id,
+      detail: { devices_forgotten: forgotten },
     });
-    res.json({ ok: true });
+    res.json({ ok: true, devices_forgotten: forgotten });
   }),
 );
 
@@ -604,10 +710,18 @@ router.post(
         ? `UPDATE staff SET password_hash = ?, password_changed_at = datetime('now') WHERE id = ?`
         : `UPDATE users SET password_hash = ?, password_changed_at = datetime('now') WHERE id = ?`,
     ).run(bcrypt.hashSync(new_password, 10), req.user.id);
+    // And every remembered browser. Somebody changing their password because
+    // they were phished expects the other machine to be shut out, and a
+    // remembered browser is precisely a machine that will not be asked for a
+    // code -- so leaving those rows behind would mean the attacker needed only
+    // the new password, which is the one thing a password change does not
+    // protect against on its own.
+    const forgotten = forgetAllDevices(req.user, 'password_changed');
     audit(req, {
       action: 'auth.password_changed',
       entity: req.user.is_staff ? 'staff' : 'user',
       entityId: req.user.id,
+      detail: { devices_forgotten: forgotten },
     });
     // Including the one being used to make the change, so a fresh one comes
     // back with the response. Without it, changing your own password signs you
@@ -628,6 +742,10 @@ router.post(
     res.json({
       ok: true,
       token: signToken(req.user.is_staff ? asActor(fresh) : fresh, req.tokenAudience ?? 'portal', { req }),
+      // Reported rather than done quietly. Somebody who had four machines
+      // remembered has just made all four ask for a code again, and finding
+      // that out at a laptop in another office is worse than being told here.
+      devices_forgotten: forgotten,
     });
   }),
 );

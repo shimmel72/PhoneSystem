@@ -4,6 +4,25 @@ export const getToken = () => localStorage.getItem(TOKEN_KEY);
 export const setToken = (t: string | null) =>
   t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY);
 
+/**
+ * The "don't ask me for a code on this browser" token.
+ *
+ * Kept separate from the session token and deliberately *not* cleared on sign
+ * out -- that is the whole feature. Signing out and back in on your own laptop
+ * should not mean typing a code again; what should is thirty days passing, and
+ * the server decides that.
+ *
+ * It is not a credential on its own: it is sent with the password at sign-in
+ * and opens nothing by itself. Somebody who reads it out of this browser's
+ * storage still needs the password, which is exactly what they would need if
+ * they had stolen the phone with the authenticator app on it.
+ */
+const DEVICE_KEY = 'phonesystem.device';
+
+export const getDeviceToken = () => localStorage.getItem(DEVICE_KEY);
+export const setDeviceToken = (t: string | null) =>
+  t ? localStorage.setItem(DEVICE_KEY, t) : localStorage.removeItem(DEVICE_KEY);
+
 export class ApiError extends Error {
   status: number;
   details?: Record<string, string>;
