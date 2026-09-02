@@ -123,6 +123,34 @@ const A = {
   // up believing a figure you reverse-engineered.
   priceCents: num('price', 0),
 
+  // Domestic is not one rate, and a deck will not tell you the split.
+  //
+  // Telnyx's US deck prices 329 prefixes at the headline half a cent and
+  // fifteen thousand above it: 8,848 "High Cost (Zone 4)" at 1c, 6,819
+  // "Zone 5" at 7c -- fourteen times the headline -- and a handful of Zone 6
+  // at 18.1c. Those are rural exchanges with high terminating access charges,
+  // and they are real numbers a real customer dials.
+  //
+  // Prefix *count* is not traffic share: rural exchanges have few subscribers,
+  // so most business calling lands in Zone 1. But it is not nothing either,
+  // and the model treated domestic as one flat headline rate -- which is the
+  // flattering direction, and the direction that produces a surprising first
+  // invoice. These are the shares of domestic minutes that go above the base
+  // rate. Guesses, and stated as such; your own CDRs replace them.
+  highCostShare: num('high-cost-share', 0.02),
+  midCostShare: num('mid-cost-share', 0.05),
+
+  // Billing granularity, which the model ignored entirely.
+  //
+  // This deck is 60/60: a one-minute minimum and then whole minutes. A call
+  // of 3 minutes 1 second bills as 4. Averaged over calls whose length is not
+  // conveniently round, that is an extra half-increment every call -- about
+  // 17% on a three-minute average, and more on a business that makes lots of
+  // short ones. Nothing in a rate sheet shows it and it is charged on every
+  // call you make.
+  incrementSec: num('increment', 60),
+  avgCallMin: num('avg-call', 3),
+
   // Infrastructure as a real monthly bill, not a per-seat guess.
   //
   // --platform-cost is per seat, which quietly assumes your hosting scales
@@ -148,6 +176,26 @@ const A = {
   accounts: Math.max(1, num('accounts', 1)),
 };
 A.totalSeats = A.totalSeats || A.seats;
+
+/**
+ * What a minute of talking actually bills, given the increment.
+ *
+ * A call is rounded up to the next whole increment, with one increment as the
+ * minimum. Assuming call lengths are not aligned to the increment, the average
+ * overage is half an increment per call -- so the uplift is that half divided
+ * by the average call length. A six-second deck is negligible; a sixty-second
+ * one, which is what Telnyx's US trunking deck is, adds about a sixth to every
+ * metered line in this model.
+ */
+function incrementUplift() {
+  const inc = Math.max(1, A.incrementSec) / 60;
+  const avg = Math.max(0.01, A.avgCallMin);
+  // A call shorter than one increment bills the whole increment.
+  if (avg <= inc) return inc / avg;
+  return (avg + inc / 2) / avg;
+}
+
+const UPLIFT = incrementUplift();
 
 /**
  * Capacity a population of seats actually needs.
@@ -225,12 +273,24 @@ function channelCost(channels) {
  * the international exposure reported separately rather than averaged away --
  * averaging it away is exactly how an unlimited plan gets priced into a loss.
  */
-const MIX = [
-  { prefix: '1', share: num('domestic-share', 0.97), label: 'US & Canada' },
-  { prefix: '44', share: 0.01, label: 'UK' },
-  { prefix: '52', share: 0.01, label: 'Mexico' },
-  { prefix: '', share: 0.01, label: 'other international' },
-];
+const MIX = (() => {
+  const domestic = Math.max(0, Math.min(1, num('domestic-share', 0.97)));
+  const intl = [
+    { prefix: '44', weight: 1, label: 'UK' },
+    { prefix: '52', weight: 1, label: 'Mexico' },
+    { prefix: '', weight: 1, label: 'other international' },
+  ];
+  // The international shares scale to whatever domestic leaves, so the mix
+  // always sums to one. Fixed at 1% each, setting --domestic-share 1.0 to
+  // model blocked international still charged 3% of minutes to it -- which is
+  // the one thing that setting is meant to say does not happen.
+  const rest = 1 - domestic;
+  const total = intl.reduce((t, i) => t + i.weight, 0);
+  return [
+    { prefix: '1', share: domestic, label: 'US & Canada' },
+    ...intl.map((i) => ({ prefix: i.prefix, share: (rest * i.weight) / total, label: i.label })),
+  ].filter((m) => m.share > 0);
+})();
 
 /**
  * Chargeable extras, and what each one costs you to provide.
@@ -315,9 +375,12 @@ function fromCsv(file) {
     const want = flag(opt);
     return want ? header.findIndex((h) => h === String(want).toLowerCase()) : -1;
   };
-  const iPrefix = named('prefix-col') >= 0 ? named('prefix-col') : pickColumn(header, PREFIX_NAMES);
-  const iRate = named('rate-col') >= 0 ? named('rate-col') : pickColumn(header, RATE_NAMES);
-  const iLabel = named('label-col') >= 0 ? named('label-col') : pickColumn(header, LABEL_NAMES, [iPrefix, iRate]);
+  const sample = lines.slice(1, 200).map(splitCsv);
+  const iPrefix =
+    named('prefix-col') >= 0 ? named('prefix-col') : pickColumn(header, PREFIX_NAMES, [], sample);
+  const iRate = named('rate-col') >= 0 ? named('rate-col') : pickColumn(header, RATE_NAMES, [], sample);
+  const iLabel =
+    named('label-col') >= 0 ? named('label-col') : pickColumn(header, LABEL_NAMES, [iPrefix, iRate], sample);
   if (iPrefix < 0 || iRate < 0) {
     throw new Error(
       `Could not find a prefix and a rate column in: ${header.join(', ')}\n` +
@@ -399,17 +462,28 @@ function splitCsv(line) {
  * So candidates are ranked by how specific the match is, not by where the
  * column sits: an exact header name beats a prefix match beats a substring.
  */
-const PREFIX_NAMES = ['prefix', 'destination code', 'dial code', 'dialcode', 'dial prefix', 'code'];
+const PREFIX_NAMES = [
+  'destination prefixes', 'destination prefix', 'destination code', 'dial code', 'dialcode',
+  'dial prefix', 'prefix', 'code',
+];
 const RATE_NAMES = [
   'rate per minute', 'price per minute', 'per minute', 'per_minute', 'rate', 'price', 'cost',
 ];
 const LABEL_NAMES = ['destination', 'description', 'country', 'name'];
 
-function pickColumn(header, names, exclude = []) {
+function pickColumn(header, names, exclude = [], sample = []) {
+  // A column that is empty in every row it was shown is not the column,
+  // whatever it is called. Telnyx's US deck carries "Origination Prefixes"
+  // beside "Destination Prefixes" and leaves the first one blank on all
+  // sixteen thousand rows -- so a name match alone picks the empty one, every
+  // row is skipped, and the deck reads as unusable.
+  const populated = (i) =>
+    !sample.length || sample.some((row) => String(row[i] ?? '').trim() !== '');
+
   let best = -1;
   let bestScore = 0;
   for (let i = 0; i < header.length; i++) {
-    if (exclude.includes(i)) continue;
+    if (exclude.includes(i) || !populated(i)) continue;
     const h = header[i];
     for (let n = 0; n < names.length; n++) {
       const name = names[n];
@@ -606,12 +680,72 @@ if (flag('summarise') !== null || flag('summarize') !== null) {
   process.exit(0);
 }
 
+/**
+ * What domestic really costs, across the deck's own tiers.
+ *
+ * The base rate is the one at the shortest domestic prefix -- the headline.
+ * Everything above it in the same country is a high-cost tier: rural
+ * exchanges whose terminating access charges the carrier passes on. This
+ * takes the deck's distinct domestic rates, calls the top one "high cost" and
+ * the middle of the rest "mid", and blends them at the shares in A.
+ *
+ * Derived from the deck, weighted by an assumption, and both halves said out
+ * loud -- because the deck knows the rates and only your CDRs know the split.
+ */
+function domesticTiers(deck) {
+  const dom = deck.rates.filter((r) => r.prefix.startsWith('1'));
+  if (!dom.length) return null;
+  const base = rateFor(deck, '1');
+  if (base === null) return null;
+  // Tiers weighted by how many prefixes sit in each, not by where they fall
+  // in a sorted list. Telnyx's US deck has a 4.5c tier that is the whole of
+  // the Virgin Islands -- 64 prefixes -- and an 18.1c tier with 36. Taking the
+  // middle of the sorted distinct rates picked the Virgin Islands as the
+  // typical high-cost destination and doubled the blended domestic rate.
+  // The two tiers that actually matter are the two with the most exchanges in
+  // them: Zone 4 at 1c with 8,848, and Zone 5 at 7c with 6,819.
+  const counts = new Map();
+  for (const r of dom) {
+    if (r.centsPerMin > base) counts.set(r.centsPerMin, (counts.get(r.centsPerMin) ?? 0) + 1);
+  }
+  const above = [...counts.keys()].sort((a, b) => a - b);
+  if (!above.length) return { base, mid: base, high: base, blended: base, tiers: 1, worst: base };
+
+  const worst = above[above.length - 1];
+  // A tier counts as typical only if a real share of the above-base exchanges
+  // sit in it. Taking the two most common regardless still picked a one-prefix
+  // tier whenever a deck had only two above the base -- which is the same skew
+  // in a smaller deck.
+  const aboveTotal = [...counts.values()].reduce((t, n) => t + n, 0);
+  const common = [...counts.entries()]
+    .filter(([, n]) => n / aboveTotal >= 0.05)
+    .map(([c]) => c)
+    .sort((a, b) => a - b);
+  // Nothing common enough: the whole above-base tail is rare, so treat the
+  // cheapest of it as typical rather than pricing 2% of domestic at an outlier.
+  const pick = common.length ? common : [above[0]];
+  const mid = pick[0];
+  const high = pick[pick.length - 1];
+  const hs = Math.max(0, Math.min(1, A.highCostShare));
+  const ms = Math.max(0, Math.min(1 - hs, A.midCostShare));
+  return {
+    base,
+    mid,
+    high,
+    tiers: above.length + 1,
+    worst,
+    blended: base * (1 - hs - ms) + mid * ms + high * hs,
+  };
+}
+
+const DOM = domesticTiers(deck);
+
 // The blended outbound rate, and the tail that the blend hides.
 let blended = 0;
 let mixKnown = true;
 console.log('  Where the minutes go, and what they cost');
 for (const m of MIX) {
-  const rate = m.prefix ? rateFor(deck, m.prefix) : catchAllRate(deck);
+  const rate = m.prefix === '1' && DOM ? DOM.blended : m.prefix ? rateFor(deck, m.prefix) : catchAllRate(deck);
   if (rate === null) {
     mixKnown = false;
     console.log(`    ${String(Math.round(m.share * 100) + '%').padStart(4)} ${m.label.padEnd(20)} no rate in this deck`);
@@ -620,6 +754,26 @@ for (const m of MIX) {
   blended += rate * m.share;
   const how = m.prefix ? '' : '  (median of the non-domestic rates)';
   console.log(`    ${String(Math.round(m.share * 100) + '%').padStart(4)} ${m.label.padEnd(20)} ${rate.toFixed(4)}c/min${how}`);
+}
+if (DOM && DOM.tiers > 1) {
+  console.log('');
+  console.log('  Domestic is not one rate -- this deck has ' + DOM.tiers + ' tiers');
+  console.log(`    base (Zone 1)        ${DOM.base.toFixed(4)}c/min`);
+  console.log(`    common mid tier      ${DOM.mid.toFixed(4)}c/min   at ${Math.round(A.midCostShare * 100)}% of domestic minutes`);
+  console.log(`    common high-cost     ${DOM.high.toFixed(4)}c/min   at ${Math.round(A.highCostShare * 100)}% (${(DOM.high / DOM.base).toFixed(0)}x the base)`);
+  console.log(`    worst in the deck    ${DOM.worst.toFixed(4)}c/min   (${(DOM.worst / DOM.base).toFixed(0)}x, not blended in -- too few exchanges to be typical)`);
+  console.log(`    blended domestic     ${DOM.blended.toFixed(4)}c/min  (${((DOM.blended / DOM.base - 1) * 100).toFixed(0)}% above the headline)`);
+  console.log('');
+  console.log('    Those are rural exchanges with high terminating charges, and they');
+  console.log('    are numbers real customers dial. The shares are guesses -- prefix');
+  console.log('    count is not traffic share -- so set --high-cost-share and');
+  console.log('    --mid-cost-share once your own CDRs can answer it.');
+}
+if (A.incrementSec !== 6) {
+  console.log('');
+  console.log(`  Billed in ${A.incrementSec}s increments, ${A.incrementSec}s minimum`);
+  console.log(`    a ${A.avgCallMin}-minute average call bills ${(UPLIFT * A.avgCallMin).toFixed(2)} minutes` +
+    `  (+${((UPLIFT - 1) * 100).toFixed(0)}% on every metered minute below)`);
 }
 if (!mixKnown) {
   console.log('');
@@ -642,7 +796,7 @@ const infraCents = A.fixedCostCents > 0 ? A.fixedCostCents / A.totalSeats : A.pl
 const fixedCents = didCents + infraCents;
 
 // Metered: every minute is billed, so cost rises with how much people talk.
-const meteredMinuteCents = totalMin * blended;
+const meteredMinuteCents = totalMin * blended * UPLIFT;
 const meteredSeat = meteredMinuteCents + fixedCents;
 
 // Channels: **inbound** domestic capacity is flat. Everything else is not.
@@ -662,10 +816,10 @@ const meteredSeat = meteredMinuteCents + fixedCents;
 // buy is worse than no model.
 const intlShare = MIX.filter((m) => m.prefix !== '1').reduce((t, m) => t + m.share, 0);
 const intlRate = catchAllRate(deck) ?? blended;
-const intlSeatCents = totalMin * intlShare * intlRate;
+const intlSeatCents = totalMin * intlShare * intlRate * UPLIFT;
 
 // Outbound domestic, still metered under either model.
-const outboundSeatCents = outMin * (1 - intlShare) * blended;
+const outboundSeatCents = outMin * (1 - intlShare) * blended * UPLIFT;
 
 const platformChannels = channelsFor(A.totalSeats);
 const channelSeatCents = channelCost(platformChannels) / A.totalSeats;
@@ -675,7 +829,7 @@ console.log('');
 console.log(`  One seat, at ${outMin} outbound + ${Math.round(inMin)} inbound minutes`);
 console.log('');
 console.log('                          per minute      channels');
-console.log(`    inbound calling    ${money(inMin * (1 - intlShare) * blended).padStart(12)}  ${money(channelSeatCents).padStart(12)}`);
+console.log(`    inbound calling    ${money(inMin * (1 - intlShare) * blended * UPLIFT).padStart(12)}  ${money(channelSeatCents).padStart(12)}`);
 console.log(`    outbound calling   ${money(outboundSeatCents).padStart(12)}  ${money(outboundSeatCents).padStart(12)}`);
 console.log(`    international      ${money(intlSeatCents).padStart(12)}  ${money(intlSeatCents).padStart(12)}`);
 console.log(`    numbers            ${money(didCents).padStart(12)}  ${money(didCents).padStart(12)}`);

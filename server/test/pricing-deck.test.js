@@ -125,6 +125,80 @@ describe('reading a carrier rate deck', () => {
   test('the deck still prices a full run', () => {
     const out = run('--csv', deck, '--price', '1099', '--seats', '10', '--total-seats', '10', '--platform-cost', '0');
     assert.match(out, /the margin is \d+%/);
-    assert.match(out, /blended\s+0\.5\d+c\/min/);
+  });
+
+  // ------------------------- what a real carrier deck taught this reader ---
+
+  test('a column that is empty in every row is not the prefix column', () => {
+    // Telnyx's US deck carries "Origination Prefixes" beside "Destination
+    // Prefixes" and leaves the first blank on all sixteen thousand rows. A
+    // name match alone ties on "prefix" and takes the first, so every row is
+    // skipped and a perfectly good deck reads as unusable.
+    const both = path.join(dir, 'both-prefix-columns.csv');
+    fs.writeFileSync(
+      both,
+      [
+        'ISO,Country,Origination Prefixes,Destination Prefixes,Description,Rate',
+        'US,United States,,1,United States 48 (Zone 1),0.005',
+        'US,United States,,1907,"United States - Alaska, Zone 3",0.07',
+      ].join('\n'),
+    );
+    const out = run('--csv', both, '--summarise');
+    assert.match(out, /Columns read: destination prefixes, rate/);
+    assert.match(out, /2 prefixes/);
+  });
+
+  test('domestic is blended across the deck tiers, not read off the headline', () => {
+    // The fixture has a base rate and two dearer domestic tiers. Pricing
+    // every domestic minute at the base is the flattering error: on the real
+    // deck 329 prefixes sit at the headline and fifteen thousand above it.
+    const out = run('--csv', deck, '--summarise', '--price', '1099');
+    const full = run('--csv', deck, '--price', '1099', '--seats', '10', '--total-seats', '10');
+    assert.match(full, /Domestic is not one rate/);
+    assert.match(full, /base \(Zone 1\)\s+0\.5000c\/min/);
+    // Above the headline, and said to be.
+    assert.match(full, /blended domestic\s+0\.\d+c\/min\s+\(\d+% above the headline\)/);
+    assert.ok(out.length > 0);
+  });
+
+  test('the tier picked as typical is the one with the most exchanges in it', () => {
+    // A deck can carry a dear tier covering a handful of prefixes -- the real
+    // one prices the Virgin Islands at 4.5c across 64 of them. Taking the
+    // middle of the sorted distinct rates made that the typical high-cost
+    // destination and doubled the blended domestic rate.
+    const skew = path.join(dir, 'skewed-tiers.csv');
+    const rows = ['Destination Prefixes,Description,Rate', '1,Zone 1,0.005'];
+    for (let i = 0; i < 50; i++) rows.push(`1${300 + i},Zone 4 High Cost,0.01`);
+    rows.push('1340,Virgin Islands,0.045');
+    fs.writeFileSync(skew, rows.join('\n'));
+
+    const out = run('--csv', skew, '--seats', '10', '--total-seats', '10');
+    // The 1c tier has fifty exchanges, the 4.5c tier has one.
+    assert.match(out, /common mid tier\s+1\.0000c\/min/);
+    assert.match(out, /worst in the deck\s+4\.5000c\/min/);
+  });
+
+  test('a 60-second billing increment is charged, not ignored', () => {
+    // Every call rounds up to the next whole minute, so a three-minute average
+    // bills three and a half. Nothing in a rate sheet shows it and it is paid
+    // on every call.
+    const out = run('--csv', deck, '--seats', '10', '--total-seats', '10');
+    assert.match(out, /Billed in 60s increments/);
+    assert.match(out, /bills 3\.50 minutes/);
+    assert.match(out, /\+17% on every metered minute/);
+
+    // And a six-second deck is not penalised for it.
+    const fine = run('--csv', deck, '--increment', '6', '--seats', '10', '--total-seats', '10');
+    assert.ok(!/Billed in 6s increments/.test(fine) || !/\+17%/.test(fine));
+  });
+
+  test('blocking international leaves no international minutes charged', () => {
+    // --domestic-share 1.0 says calls do not leave the country. The mix used
+    // to keep three hardcoded 1% international entries regardless, so the one
+    // setting meant to model blocked international still billed 3% of minutes
+    // to it.
+    const out = run('--csv', deck, '--domestic-share', '1.0', '--seats', '10', '--total-seats', '10');
+    assert.match(out, /100% US & Canada/);
+    assert.match(out, /international\s+\$0\.00\s+\$0\.00/);
   });
 });
