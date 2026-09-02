@@ -14,6 +14,7 @@ import { syncDeviceLines } from '../lib/device-lines.js';
 import { deleteLine } from '../lib/line-teardown.js';
 import { assertTenantServed, lineHasService } from '../lib/service.js';
 import { applyMailboxPin, boxForExtension, ensureBoxForExtension } from '../services/voicemail.js';
+import { reconcileTenantBilling } from '../services/voice-billing.js';
 import {
   ASSIGNMENT_TYPES,
   assignmentTargets,
@@ -418,6 +419,13 @@ router.patch(
     // line that is no longer theirs -- which is the half that gets forgotten,
     // because the screen you are looking at is the new holder's.
     if (reassigning) syncDeviceLines(ext.tenant_id, [ext.user_id, nextUser]);
+
+    // A line's caller ID decides how the number it presents is billed: Telnyx
+    // rejects outbound calls from a channel-billed number, so the number this
+    // line now presents has to be on pay-per-minute before it is next dialled
+    // from. The whole account is re-checked because the number this line
+    // *stopped* presenting may now be free to go back onto a channel.
+    if (body.outbound_cid !== undefined) await reconcileTenantBilling(ext.tenant_id);
 
     // Voicemail switched on is a mailbox promised: the dialplan will generate
     // VoiceMail() for this line on the next sync, and a caller will be

@@ -9,6 +9,7 @@ import {
   normalizeE164, presentableNumbers,
 } from '../services/caller-id.js';
 import { refreshListing, submitListing } from '../services/cnam-store.js';
+import { reconcileTenantBilling } from '../services/voice-billing.js';
 
 export const router = Router();
 
@@ -77,6 +78,13 @@ router.put(
 
     const before = tenant.default_outbound_cid;
     db.prepare('UPDATE tenants SET default_outbound_cid = ? WHERE id = ?').run(wanted, tenant.id);
+
+    // The number just chosen has to come off channel billing before the next
+    // outbound call, which Telnyx would otherwise reject; the one it replaced
+    // can go back on. Both, therefore, and in that order -- which is what
+    // reconciling the whole account does.
+    await reconcileTenantBilling(tenant.id);
+
     audit(req, {
       action: 'caller_id.default_changed',
       entity: 'tenant',

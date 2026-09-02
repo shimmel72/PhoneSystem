@@ -42,46 +42,62 @@ dialling a premium or satellite number can cost more in an afternoon than the
 account pays in a month. Meter international, or block it and sell it as an
 add-on. The script prints your deck's worst rate for exactly this reason.
 
-**2. Buy capacity flat.** Channel billing, not per-minute.
+**2. Buy inbound capacity flat.** Channel billing, for the half it covers.
 
-At Telnyx's **$12 per channel carrying 10 simultaneous calls**, this is not a
-close call — it is roughly a 4× difference on the calling line, and the gap
-widens as you grow:
+Telnyx's channel billing is worth having, and it is worth being precise about
+what it is, because two things about it are easy to get backwards and both
+mistakes are expensive:
+
+- **One channel carries one simultaneous inbound call.** Not ten. Their price
+  list reads *"first 10 channels $12.00 each"*, which reads naturally as $12
+  buying ten calls. It does not. A platform sized on that misreading has a
+  tenth of the capacity it needs, and the symptom is busy signals at the hour
+  customers most want to call.
+- **It covers inbound only.** The API endpoint is literally
+  `/inbound_channels`. Outbound minutes are still bought by the minute, and
+  **Telnyx rejects outbound calls originated from a number set to channel
+  billing** — the call is refused before it is placed.
+
+So this is a saving on the larger half of the bill, not on all of it:
 
 | | per minute | channels |
 |---|---|---|
-| calling, per seat | $4.82 | $0.22 |
-| what happens at 1000 min/seat | **loss** | unchanged |
+| inbound calling, per seat | $2.55 | **$1.08** |
+| outbound calling, per seat | $2.12 | $2.12 |
+| international | $0.26 | $0.26 |
+| **cost per seat** | **$5.82** | **$4.46** |
 
-But the cost is the smaller half of the argument. Selling unlimited on metered
-wholesale means taking an open-ended liability and hedging it with nothing.
-Channels convert a variable cost into a fixed one — *the same transformation
-you are selling your customer* — so your exposure and theirs move together
-instead of against each other.
+Worth doing — it takes the open-ended half of the liability and makes it
+fixed, which is the same transformation you are selling the customer — but it
+does not make calling free, and it does not retire the rate deck. Your
+outbound minutes are still priced off it.
 
-**Buy channels once, platform-wide.** A channel is a minimum of ten
-simultaneous calls, which is more than a small account will ever use, so
-buying per account wastes most of what you pay for. Pooled across every seat
-you have, the price per seat keeps falling:
+Telnyx's US channel price is tiered and the script uses the tiers: $12 each
+for the first 10, $11 for the next 40, $9 for the next 200, $8 beyond that.
+Pass `--channel-cost` to price a flat contract instead.
+
+**Buy channels once, platform-wide.** Pooled across every seat you have, the
+price per seat keeps falling — partly because headroom grows as the square
+root of load, partly because the price is tiered:
 
 | Platform seats | Channels | Cost per seat |
 |---|---|---|
-| 25 | 1 | $0.48 |
-| 100 | 3 | $0.36 |
-| 500 | 9 | $0.22 |
-| 1000 | 17 | $0.20 |
+| 25 | 4 | $1.92 |
+| 100 | 12 | $1.42 |
+| 500 | 48 | $1.08 |
+| 1000 | 92 | $0.94 |
 
-**Size capacity above the mean, not at it.** Required channels are computed as
-offered load plus 1.5×√load — square-root staffing, a close enough stand-in
-for Erlang-B. Traffic arrives in bursts, and a pool sized to the average turns
-every burst into a busy signal. What improves with scale is the *margin*: the
-square-root term grows slower than the load, which is where the pooling
-benefit above actually comes from.
+**Size capacity above the mean, not at it.** Required capacity is offered load
+plus 1.5×√load — square-root staffing, a close enough stand-in for Erlang-B —
+and then the inbound share of that, since only inbound needs channels.
+Traffic arrives in bursts, and a pool sized to the average turns every burst
+into a busy signal.
 
-Pass `--channel-cost`, `--calls-per-channel` and `--total-seats` to model your
-own contract. They are separate flags on purpose — carriers do not agree on
-what "a channel" means, and a misread price list should be a one-flag fix
-rather than a costing that is wrong tenfold in the flattering direction.
+**In the portal**, none of this has to be managed by hand. Set
+`TELNYX_CHANNEL_BILLING=true` and the portal puts each number on the right
+method by itself, under one rule: *a number is billed by the channel unless
+the account can present it on an outbound call.* See
+[voice-billing.md](voice-billing.md).
 
 **3. Price the seat, cap the account.** A per-seat price with no account-level
 ceiling is an invitation. A fair-use limit somewhere above the break-even —
@@ -122,30 +138,33 @@ the assumption it replaced because nobody argues with it.
 
 ## Reading the output
 
-**On channels, the break-even stops being about minutes at all**, and the
-script switches what it reports:
+**On channels there are two break-evens, and only one of them is a cliff:**
 
 ```
   Where that price stops working
-    minutes            no longer the constraint -- domestic is flat
-    concurrency        1520 simultaneous calls before the price is a loss
-    needed now         88.0  (17x headroom)
+    inbound minutes    no longer the constraint -- channels are flat
+    outbound minutes   1476 min/seat before the price is a loss (5.9x)
+    inbound concurrency 512 simultaneous calls, vs 48.0 needed (11x)
 ```
 
-That is the trade: unlimited minutes cost you nothing extra, and a concurrency
-spike costs you a channel. Because channels come in blocks of ten, the risk is
-a step rather than a slope — you do not drift into a loss, you buy another $12
-channel.
-
-On metered it reports minutes instead, and **headroom under about 1.5× is
-thin** — one heavy account puts the plan underwater with nothing in a monthly
-total to show it.
+Inbound minutes are free, and a concurrency spike costs one more channel — a
+step, not a slope. Outbound minutes are still bought by the minute, so an
+account that dials out heavily is the thing that can still put the plan
+underwater. **Headroom under about 1.5× is thin** on either line: one heavy
+account puts the plan underwater with nothing in a monthly total to show it.
 
 ```
   Sensitivity -- profit per seat if the usage guess is wrong
-     250 min   cost   $5.82   profit   $13.57   70%
-    1000 min   cost  $20.26   profit   $-0.88   -5%  LOSS
+  (both columns at the $14.88 price above, which was set from channels)
+                     per minute            channels
+     250 min          $9.06             $10.41
+    1000 min         $-5.38 LOSS         $3.25
+    2000 min        $-24.65 LOSS        $-6.30 LOSS
 ```
+
+Note that the channel column goes negative too, at 2000 minutes. Channels do
+not make usage risk disappear — they halve it.
+
 
 This is the table to look at before agreeing a price. It answers "what if I am
 wrong about usage", which — given you do not yet have traffic — you might be.

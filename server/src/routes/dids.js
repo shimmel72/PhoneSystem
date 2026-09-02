@@ -11,6 +11,12 @@ import { cnamState } from '../services/caller-id.js';
 import { numberProvider } from '../services/number-provider.js';
 import { syncOwnedNumbers, carrierInventory, claimCarrierNumber } from '../services/number-sync.js';
 import { idleNumbers } from '../services/idle-numbers.js';
+import {
+  applyVoiceBilling,
+  reconcileTenantBilling,
+  channelBillingEnabled,
+  intendedBilling,
+} from '../services/voice-billing.js';
 import { ensureConnection } from './tenants.js';
 import { throttle } from '../middleware/throttle.js';
 
@@ -435,6 +441,16 @@ router.post(
       }
     })();
 
+    // Put what was just bought onto the right billing method.
+    //
+    // After the rows are committed, and unable to fail the request. The
+    // numbers are bought and paid for the moment the carrier accepts the
+    // order; a follow-up call that times out must not be able to lose them.
+    // What it can do is report, which is what `billing` carries back -- and
+    // the sweep picks up anything that did not land.
+    const billing = [];
+    for (const did of bought) billing.push(await applyVoiceBilling(did));
+
     audit(req, {
       action: 'did.ordered',
       entity: 'did',
@@ -443,6 +459,7 @@ router.post(
         order_id: result.order_id,
         bought: bought.map((d) => d.e164),
         failed,
+        billing: billing.filter((b) => b.changed || b.error),
       },
     });
 
@@ -451,6 +468,7 @@ router.post(
       failed,
       order_id: result.order_id,
       provider: provider.name,
+      billing,
       // The order is accepted, not necessarily finished. Said out loud so a
       // number that is not routable for another minute is not a surprise.
       settling: /pending|processing/i.test(result.status),
@@ -563,6 +581,20 @@ router.patch(
     params.push(did.id);
     db.prepare(`UPDATE dids SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 
+    // Moving a number between accounts, or suspending it, changes what each
+    // side can present outbound -- so both sides are re-checked, not just the
+    // number that moved. The account that lost it may now be falling back to a
+    // different number, which has to come off channel billing before its next
+    // outbound call is rejected.
+    if (movingTenant || body.status !== undefined) {
+      for (const tenantId of new Set([did.tenant_id, body.tenant_id].filter(Boolean))) {
+        await reconcileTenantBilling(tenantId);
+      }
+      if (!did.tenant_id && !body.tenant_id) {
+        await applyVoiceBilling(db.prepare('SELECT * FROM dids WHERE id=?').get(did.id));
+      }
+    }
+
     audit(req, {
       action: 'did.updated',
       entity: 'did',
@@ -574,14 +606,63 @@ router.patch(
   }),
 );
 
+/**
+ * Removes a number from the inventory, and from the customer's trunk.
+ *
+ * Deleting the row used to be the whole of this, and that left the number
+ * attached to the account's connection at Telnyx. The consequences are all
+ * silent: the number keeps arriving at that customer's dialplan with no row
+ * here to say why, it keeps being billed, it cannot be handed to anybody else
+ * because Telnyx already has it on a connection, and it is what makes the
+ * connection undeletable when the account is eventually closed. Nothing in
+ * the portal shows any of it -- the number is simply gone from the screen.
+ *
+ * Detached, not released. Those are different acts and only one of them is
+ * reversible: detaching takes the number off the trunk and leaves it owned, so
+ * it can be re-imported or given to another account; releasing hands it back
+ * to Telnyx, stops the billing, and somebody else can buy it minutes later.
+ * "Delete this row" is not authority to give a number away for good, so this
+ * takes the reversible half and leaves the number in the account's carrier
+ * inventory, where the sync will find it again.
+ *
+ * The detach runs before the delete and is allowed to fail the request. The
+ * alternative -- delete the row, then try -- is how a number ends up on a
+ * trunk with nothing anywhere recording that it is there, which is precisely
+ * the state this is fixing.
+ */
 router.delete(
   '/:id',
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
     const did = loadDid(req);
+
+    const provider = numberProvider();
+    let detached = null;
+    try {
+      detached = await provider.detach({ e164: did.e164 });
+    } catch (err) {
+      throw new HttpError(
+        err.status === 422 ? 422 : 502,
+        `${did.e164} could not be taken off its connection at ${provider.name}, so it has not been ` +
+          `deleted -- it would have kept receiving calls with nothing here recording it. ${err.message}`,
+      );
+    }
+
     db.prepare('DELETE FROM dids WHERE id = ?').run(did.id);
-    audit(req, { action: 'did.deleted', entity: 'did', entityId: did.id, detail: { e164: did.e164 } });
-    res.json({ ok: true });
+    audit(req, {
+      action: 'did.deleted',
+      entity: 'did',
+      entityId: did.id,
+      tenantId: did.tenant_id,
+      detail: { e164: did.e164, provider: provider.name, detached },
+    });
+
+    // The account has one fewer number, so what its lines fall back to
+    // presenting may have just changed -- and the number they now present has
+    // to be off channel billing.
+    if (did.tenant_id) await reconcileTenantBilling(did.tenant_id);
+
+    res.json({ ok: true, detached });
   }),
 );
 
@@ -596,7 +677,27 @@ function loadDid(req) {
   return did;
 }
 
-/** Resolves destination_id into something a UI can print. */
+/**
+ * Resolves destination_id into something a UI can print, and says how the
+ * number is billed.
+ *
+ * The billing method here is the one the number *should* have, computed from
+ * this database, not the one the carrier currently has it on -- asking the
+ * carrier is a request per number and this renders a list. The two agree
+ * unless something failed, which is what the sweep is for.
+ *
+ * It carries its reason because "pay-per-minute" with nothing beside it looks
+ * like an oversight. It is usually the opposite: a deliberate refusal to put a
+ * number on channel billing because the account presents it on outbound calls,
+ * and Telnyx rejects outbound calls from a channel-billed number.
+ */
 function withDestinationLabel(did) {
-  return did ? { ...did, destination_label: didDestinationLabel(did) } : did;
+  if (!did) return did;
+  const billing = channelBillingEnabled() ? intendedBilling(did) : null;
+  return {
+    ...did,
+    destination_label: didDestinationLabel(did),
+    voice_billing: billing?.method ?? '',
+    voice_billing_reason: billing?.reason ?? '',
+  };
 }

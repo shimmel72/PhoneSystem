@@ -230,6 +230,85 @@ class TelnyxNumbers {
   }
 
   /**
+   * How a number's inbound minutes are paid for.
+   *
+   * Telnyx bills voice one of two ways per number, and this is the switch:
+   * `pay-per-minute` charges for every inbound minute, `channel` charges
+   * nothing per minute and draws on the account's pool of inbound channels
+   * instead. It is its own sub-resource -- `/phone_numbers/{id}/voice`, not
+   * the number itself -- so it cannot be set in the same PATCH that attaches
+   * a connection.
+   *
+   * The thing to know before calling this with 'channel': **Telnyx rejects
+   * outbound calls originated from a number whose billing method is channel**,
+   * before the call is placed. Channels are an inbound product -- the endpoint
+   * that provisions them is literally `/inbound_channels` -- and a number set
+   * this way is inbound-only. Deciding which numbers may safely take it is
+   * therefore not this driver's business; see services/voice-billing.js, which
+   * owns that rule and is the only thing that should call this.
+   */
+  async setVoiceBilling({ e164, id, method }) {
+    if (method !== 'channel' && method !== 'pay-per-minute') {
+      throw new HttpError(422, `Unknown voice billing method: ${method}`);
+    }
+    const numberId = id || (await this.#idOf(e164));
+    if (!numberId) {
+      return { e164, method: '', changed: false, reason: 'not on the account' };
+    }
+    const voice = await this.#call('PATCH', `/phone_numbers/${numberId}/voice`, {
+      usage_payment_method: method,
+    });
+    return { e164, id: String(numberId), method: voice?.usage_payment_method ?? method, changed: true };
+  }
+
+  /** How this number is billed today, or '' if the carrier does not have it. */
+  async voiceBillingOf({ e164, id }) {
+    const numberId = id || (await this.#idOf(e164));
+    if (!numberId) return '';
+    const voice = await this.#call('GET', `/phone_numbers/${numberId}/voice`);
+    return voice?.usage_payment_method ?? '';
+  }
+
+  /** Telnyx keys numbers by its own id; everything here is given an E.164. */
+  async #idOf(e164) {
+    if (!e164) return '';
+    const rows = await this.#call(
+      'GET',
+      `/phone_numbers?filter[phone_number]=${encodeURIComponent(e164)}`,
+    );
+    const found = Array.isArray(rows) ? rows[0] : rows;
+    return found?.id ? String(found.id) : '';
+  }
+
+  /**
+   * How many concurrent inbound calls the account has bought.
+   *
+   * One channel carries **one** simultaneous inbound call -- not ten. Ten
+   * channels carry ten. This is worth stating in the code because Telnyx's
+   * price list reads "first 10 channels $12.00 each", which is easy to read as
+   * a channel costing $12 and carrying 10 calls, and that misreading sizes a
+   * platform at a tenth of the capacity it needs.
+   */
+  async inboundChannels() {
+    const found = await this.#call('GET', '/inbound_channels');
+    return Number(found?.channels ?? 0);
+  }
+
+  /**
+   * Buys or releases inbound channels. Billable, and takes effect at once.
+   *
+   * Not called automatically anywhere. Capacity is the one number here whose
+   * correct value is a business decision -- too few is busy signals, too many
+   * is money -- so it is set deliberately by a person, not inferred by a sweep
+   * that watched traffic for an afternoon.
+   */
+  async setInboundChannels(channels) {
+    const n = Math.max(0, Math.floor(Number(channels) || 0));
+    const found = await this.#call('PATCH', '/inbound_channels', { channels: n });
+    return Number(found?.channels ?? n);
+  }
+
+  /**
    * Creates a connection for one customer, and points it at this switch.
    *
    * Two calls, because that is how Telnyx models it: the connection is the
@@ -437,6 +516,15 @@ function money(value) {
  */
 const simOff = new Set();
 
+/**
+ * How the simulated carrier bills each number, and how many channels the
+ * account has bought. In memory for the same reason as `simOff`: it exists so
+ * one request can observe an earlier one, and a fresh process is
+ * indistinguishable from an account nobody has configured yet.
+ */
+const simBilling = new Map();
+let simChannels = 0;
+
 class SimulatedNumbers {
   get name() {
     return 'simulated';
@@ -556,6 +644,44 @@ class SimulatedNumbers {
   }
 
   /**
+   * Records the billing method, and can be told to refuse.
+   *
+   * NUMBER_SIMULATED_UNBILLABLE is a comma-separated list of numbers or
+   * endings the simulated carrier will not move onto channel billing -- a real
+   * one refuses for toll-free and international numbers, which have no channel
+   * product. Without a way to provoke that, the path where a purchase succeeds
+   * and its billing change does not is only reachable by buying a toll-free
+   * number at a real carrier, and an unreachable path is an untested one.
+   */
+  async setVoiceBilling({ e164, method }) {
+    if (method !== 'channel' && method !== 'pay-per-minute') {
+      throw new HttpError(422, `Unknown voice billing method: ${method}`);
+    }
+    const refuse = (process.env.NUMBER_SIMULATED_UNBILLABLE || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (method === 'channel' && refuse.some((r) => e164 === r || e164.endsWith(r))) {
+      throw new HttpError(422, `${e164} cannot use channel billing`);
+    }
+    simBilling.set(e164, method);
+    return { e164, method, changed: true, simulated: true };
+  }
+
+  async voiceBillingOf({ e164 }) {
+    return simBilling.get(e164) ?? 'pay-per-minute';
+  }
+
+  async inboundChannels() {
+    return simChannels;
+  }
+
+  async setInboundChannels(channels) {
+    simChannels = Math.max(0, Math.floor(Number(channels) || 0));
+    return simChannels;
+  }
+
+  /**
    * A connection id shaped like a real one, so the uniqueness and attachment
    * paths are exercised without creating anything at a carrier.
    */
@@ -610,9 +736,24 @@ class SimulatedNumbers {
   }
 
   async detach({ e164 }) {
-    // Detaching always works. It is the carrier forgetting a routing
-    // association, not giving up an asset, and there is nothing for it to
-    // refuse -- which is exactly why it is the fallback when release fails.
+    // A carrier has no *business* reason to refuse a detach -- it is forgetting
+    // a routing association, not giving up an asset, which is exactly why it is
+    // the fallback when release fails. It can still fail: the request has to
+    // reach Telnyx, and an API that is down or a key that has been rotated
+    // fails it like anything else.
+    //
+    // NUMBER_SIMULATED_UNDETACHABLE reaches that. It matters because the delete
+    // path refuses to remove a number it could not take off the connection --
+    // deleting the row anyway is how a number ends up receiving a customer's
+    // calls with nothing anywhere recording that it exists -- and a guard that
+    // is never exercised is a guard nobody knows is inverted.
+    const refuse = (process.env.NUMBER_SIMULATED_UNDETACHABLE || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (refuse.some((r) => e164 === r || e164.endsWith(r))) {
+      throw new HttpError(502, `the carrier did not answer for ${e164}`);
+    }
     simOff.add(e164);
     return { e164, detached: true, simulated: true };
   }
@@ -660,4 +801,7 @@ export function numberProvider() {
 /** Tests switch drivers between cases. */
 export function resetNumberProvider() {
   driver = null;
+  simOff.clear();
+  simBilling.clear();
+  simChannels = 0;
 }

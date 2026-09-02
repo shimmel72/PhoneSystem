@@ -8,6 +8,8 @@ import { listRates, rateFor, rateReview, upsertRate } from '../services/tax.js';
 import { wholesaleDeck, rerateTenant, tenantsPricedBy } from '../services/rating.js';
 import { asterisk } from '../services/asterisk.js';
 import { loadTrunkProvider, adoptConnectionForTenant, outboundProfileId } from '../services/trunk-provider.js';
+import { numberProvider } from '../services/number-provider.js';
+import { sweepVoiceBilling, channelBillingEnabled } from '../services/voice-billing.js';
 
 export const router = Router();
 
@@ -618,5 +620,99 @@ router.put(
       },
     });
     res.json({ data: rate });
+  }),
+);
+
+// ------------------------------------------------------- inbound channels ---
+
+/** Planning figure: peak simultaneous calls per active seat. */
+const CONCURRENCY_PER_SEAT = Number(process.env.CONCURRENCY_PER_SEAT || 0.15);
+
+/**
+ * Inbound capacity, and whether there is enough of it.
+ *
+ * Channel billing buys concurrency, not minutes: **one channel carries one
+ * simultaneous inbound call**. Unlimited minutes are then free, and the only
+ * way to run out is to have more calls arriving at once than channels bought
+ * -- at which point Telnyx returns busy to the caller. Nothing in the portal
+ * would otherwise show that, because every individual call looks fine and the
+ * ones that never connected leave no CDR.
+ *
+ * So this reports what is bought against what is needed, and the needed figure
+ * is deliberately above the mean. Traffic arrives in bursts; a pool sized to
+ * the average turns every burst into a busy signal.
+ */
+router.get(
+  '/inbound-channels',
+  requireRole('super_admin'),
+  wrap(async (_req, res) => {
+    const provider = numberProvider();
+    const seats = db
+      .prepare(`SELECT COUNT(*) AS n FROM extensions WHERE status = 'active'`)
+      .get().n;
+
+    let channels = null;
+    let error = null;
+    try {
+      channels = await provider.inboundChannels();
+    } catch (err) {
+      error = err.message;
+    }
+
+    const load = seats * CONCURRENCY_PER_SEAT;
+    // Square-root staffing, a close enough stand-in for Erlang-B. The margin
+    // over the mean is what absorbs bursts, and it grows more slowly than the
+    // load, which is why pooling across the whole platform is cheaper per seat
+    // than buying per account.
+    const needed = seats ? Math.ceil(load + 1.5 * Math.sqrt(load)) : 0;
+
+    res.json({
+      data: {
+        provider: provider.name,
+        enabled: channelBillingEnabled(),
+        channels,
+        error,
+        seats,
+        concurrency_per_seat: CONCURRENCY_PER_SEAT,
+        needed,
+        short_by: channels === null ? null : Math.max(0, needed - channels),
+        calls_per_channel: 1,
+      },
+    });
+  }),
+);
+
+router.put(
+  '/inbound-channels',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const body = parse(z.object({ channels: z.coerce.number().int().min(0).max(10_000) }), req.body);
+    const provider = numberProvider();
+    const before = await provider.inboundChannels().catch(() => null);
+    const channels = await provider.setInboundChannels(body.channels);
+    audit(req, {
+      action: 'inbound_channels.set',
+      entity: 'platform',
+      detail: { provider: provider.name, from: before, to: channels },
+    });
+    res.json({ data: { channels, provider: provider.name } });
+  }),
+);
+
+/**
+ * Re-checks every number's billing method against the carrier.
+ *
+ * The backstop for the per-number calls being best-effort, and the only thing
+ * that catches numbers which arrived by a route that never ordered them --
+ * ported in, or bought in the Telnyx console and picked up by the sync. Those
+ * are on whatever the carrier defaulted them to, which is pay-per-minute.
+ */
+router.post(
+  '/voice-billing/sweep',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const result = await sweepVoiceBilling();
+    audit(req, { action: 'voice_billing.swept', entity: 'platform', detail: result });
+    res.json({ data: result });
   }),
 );
