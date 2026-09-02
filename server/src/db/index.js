@@ -158,6 +158,12 @@ const ADDED_COLUMNS = [
   ['dids', 'cnam_registered_at', 'TEXT'],
   // The number an account presents when the line placing the call has none.
   ['tenants', 'default_outbound_cid', "TEXT NOT NULL DEFAULT ''"],
+  // Where an account may dial. Both default to off, and both backfill that way
+  // on an existing platform -- which is the safe direction: switching a
+  // permission on is a decision somebody makes, switching it off retroactively
+  // is a customer discovering their calls stopped working.
+  ['tenants', 'international_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  ['tenants', 'premium_enabled', 'INTEGER NOT NULL DEFAULT 0'],
   // What a line is for. Everything that exists today is a user line -- that
   // was the only kind there was -- so the default backfills correctly and
   // nothing changes behaviour.

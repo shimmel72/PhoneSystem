@@ -188,6 +188,73 @@ the Asterisk log.
 
 ---
 
+## Where an account may dial
+
+Separate from the ceiling, and the two work together: the ceiling bounds *how
+many* calls at once, this bounds *where* they go.
+
+**"Block international" is three rules, and the one that gets missed is the
+one that gets used.**
+
+A call to Jamaica is dialled `1 876 …` — eleven digits, no `011`, identical at
+the keypad to a call to Denver. A platform that blocks `011` and stops there
+has bolted the front door and left the side one open, and NANP Caribbean
+numbers are the classic toll-fraud destination for exactly that reason.
+
+So there are three gates, checked on the **normalised** number (`+E.164` after
+`normaliseLines`, so one rule covers ten digits, eleven, `011` and `+` alike):
+
+| | Blocked unless | Hangup |
+|---|---|---|
+| `011…` and `+<not 1>` | `international_enabled` | 21, call rejected |
+| `+1` into a NANP country not on the allow-list | `international_enabled` | 21 |
+| `+1900` / `+1976` premium | `premium_enabled` | 21 |
+
+Cause **21, call rejected** — a deliberate refusal by policy. Not 34
+(congestion), which says *try again later* and invites a retry loop against a
+number that will never be allowed.
+
+Premium has its own flag on purpose: those are US numbers, and turning
+international on later must not quietly turn 1-900 on with it.
+
+### The allow-list, and why Canada is not on it
+
+`NANP_ALLOWED` in `lib/dial-permissions.js` is an **allow-list, inverted by the
+dialplan** — not a block-list. New area codes are assigned every year, and a
+block-list admits each one as domestic the day it comes into service. That is
+the wrong direction for a rule whose failure mode is an unpriced call. An
+allow-list refuses the unknown, which is a support call rather than a bill.
+
+What is on it is decided by the **rate deck, not by geography**. Telnyx's
+United States trunking deck prices the 48 states, Alaska, Hawaii, toll-free
+and the US Virgin Islands (4.5¢/min) — and nothing else.
+
+**Canada, Puerto Rico and Guam are not in it.** However domestic they feel,
+there is no priced rate, and selling unlimited calling to a destination whose
+cost you do not know is the mistake the pricing model exists to prevent. Add
+their area codes to `NANP_ALLOWED` once you hold a deck that prices them; that
+is the whole change.
+
+### Switching it on later
+
+`PATCH /tenants/:id` with `international_enabled` or `premium_enabled`.
+Upstream roles only — deliberately absent from the customer-editable list,
+because what an account may dial decides what it can cost, and a permission
+the party being billed can grant themselves is not a control.
+
+An account with a permission granted carries **no gate at all** in its
+context. A check that is always open should not cost every call an evaluation.
+
+### One gap, stated in the config
+
+With `OUTBOUND_DIAL_FORMAT=raw` there is no normalisation, so `DIALNUM` is
+whatever was keyed and these checks would be testing a format that is not
+guaranteed. The generator emits a `NoOp` saying permissions are **not**
+enforced rather than skipping them silently — a missing permission gate is not
+something to find out from a bill.
+
+---
+
 ## Not yet done
 
 Nothing alerts on a *near miss*. An account running at 80% of its ceiling for

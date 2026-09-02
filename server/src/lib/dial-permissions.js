@@ -1,0 +1,143 @@
+/**
+ * Where an account is allowed to dial.
+ *
+ * "Block international" sounds like one rule and is three, because the North
+ * American Numbering Plan does not line up with what anybody means by
+ * "domestic". A call to Jamaica is dialled `1 876 …` -- eleven digits, no
+ * `011`, indistinguishable from a call to Denver at the keypad -- and it is
+ * international, expensive, and the single most common destination for toll
+ * fraud on a compromised PBX. Blocking `011` alone and calling it done leaves
+ * the door that gets used.
+ *
+ * So three gates:
+ *
+ *   1. `011…` and `+<not 1>` -- ordinary international dialling.
+ *   2. `+1` into a NANP country that is not the United States -- Canada, the
+ *      Caribbean, and the territories. Same cost exposure, no `011` to catch.
+ *   3. Premium and pay-per-call ranges. Not international at all, and blocked
+ *      separately for that reason: turning international on later must not
+ *      quietly turn 1-900 numbers on with it.
+ *
+ * What counts as "not international" here is decided by the rate deck, not by
+ * geography or sentiment. The United States deck covers the 48 states, Alaska,
+ * Hawaii, toll-free and the US Virgin Islands. **Canada and Puerto Rico are
+ * not in it.** However domestic they feel, there is no priced rate for them,
+ * and selling unlimited calling to a destination whose cost you do not know is
+ * the mistake this whole area exists to prevent. Add the area codes to
+ * NANP_ALLOWED once you hold a deck that prices them.
+ */
+
+/**
+ * NANP area codes this platform treats as domestic.
+ *
+ * Deliberately an allow-list rather than a block-list. New area codes are
+ * assigned every year, and a block-list silently admits each one as domestic
+ * the day it is created -- which is the wrong direction for a rule whose
+ * failure mode is an unpriced call. An allow-list refuses the unknown, which
+ * is a support call rather than a bill.
+ *
+ * US 50 states + DC, plus the US Virgin Islands, which the deck prices at
+ * 4.5c/min. Every other NANP code -- Canada, Puerto Rico, Guam, the Caribbean
+ * -- is treated as international until a deck prices it.
+ */
+export const NANP_ALLOWED = [
+  // Alabama through Wyoming, the 50 states and DC.
+  '205', '251', '256', '334', '659', '938', // AL
+  '907', // AK
+  '480', '520', '602', '623', '928', // AZ
+  '327', '479', '501', '870', // AR
+  '209', '213', '279', '310', '323', '341', '350', '408', '415', '424', '442', '510', '530',
+  '559', '562', '619', '626', '628', '650', '657', '661', '669', '707', '714', '747', '760',
+  '805', '818', '820', '831', '840', '858', '909', '916', '925', '949', '951', // CA
+  '303', '719', '720', '970', '983', // CO
+  '203', '475', '860', '959', // CT
+  '302', // DE
+  '202', // DC
+  '239', '305', '321', '324', '352', '386', '407', '448', '561', '645', '656', '689', '727',
+  '728', '754', '772', '786', '813', '850', '863', '904', '941', '954', // FL
+  '229', '404', '470', '478', '678', '706', '762', '770', '912', '943', // GA
+  '808', // HI
+  '208', '986', // ID
+  '217', '224', '309', '312', '331', '447', '464', '618', '630', '708', '730', '773', '779',
+  '815', '847', '872', // IL
+  '219', '260', '317', '463', '574', '765', '812', '930', // IN
+  '319', '515', '563', '641', '712', // IA
+  '316', '620', '785', '913', // KS
+  '270', '364', '502', '606', '859', // KY
+  '225', '318', '337', '504', '985', // LA
+  '207', // ME
+  '227', '240', '301', '410', '443', '667', // MD
+  '339', '351', '413', '508', '617', '774', '781', '857', '978', // MA
+  '231', '248', '269', '313', '517', '586', '616', '679', '734', '810', '906', '947', '989', // MI
+  '218', '320', '507', '612', '651', '763', '924', '952', // MN
+  '228', '601', '662', '769', // MS
+  '235', '314', '417', '557', '573', '636', '660', '816', '975', // MO
+  '406', // MT
+  '308', '402', '531', // NE
+  '702', '725', '775', // NV
+  '603', // NH
+  '201', '551', '609', '640', '732', '848', '856', '862', '908', '973', // NJ
+  '505', '575', // NM
+  '212', '315', '329', '332', '347', '363', '516', '518', '585', '607', '624', '631', '646',
+  '680', '716', '718', '838', '845', '914', '917', '929', '934', // NY
+  '252', '336', '472', '704', '743', '828', '910', '919', '980', '984', // NC
+  '701', // ND
+  '216', '220', '234', '283', '326', '330', '380', '419', '436', '440', '513', '567', '614',
+  '740', '937', // OH
+  '405', '539', '572', '580', '918', // OK
+  '458', '503', '541', '971', // OR
+  '215', '223', '267', '272', '412', '445', '484', '570', '582', '610', '717', '724', '814',
+  '835', '878', // PA
+  '401', // RI
+  '803', '821', '839', '843', '854', '864', // SC
+  '605', // SD
+  '423', '615', '629', '731', '865', '901', '931', // TN
+  '210', '214', '254', '281', '325', '346', '361', '409', '430', '432', '463', '469', '512',
+  '682', '713', '726', '737', '806', '817', '830', '832', '903', '915', '936', '940', '945',
+  '956', '972', '979', // TX
+  '385', '435', '801', // UT
+  '802', // VT
+  '276', '434', '540', '571', '686', '703', '757', '804', '826', '948', // VA
+  '206', '253', '360', '425', '509', '564', // WA
+  '304', '681', // WV
+  '262', '274', '353', '414', '534', '608', '715', '920', // WI
+  '307', // WY
+  // Priced in the United States deck at 4.5c/min.
+  '340', // US Virgin Islands
+];
+
+/**
+ * Ranges that are never dialled without somebody deciding to.
+ *
+ * Premium rate and pay-per-call. Not international -- these are US numbers --
+ * so they are blocked on their own gate, because enabling international later
+ * must not quietly enable these along with it. There is no ordinary business
+ * reason for a desk phone to reach one, and there is an obvious fraudulent
+ * one: the fraudster owns the premium number and is paid by the minute for
+ * every call your customer's compromised extension makes to it.
+ */
+export const PREMIUM_AREA_CODES = ['900', '976'];
+
+/** Whether this account may dial outside the allow-list. */
+export const internationalAllowed = (tenant) => Boolean(tenant?.international_enabled);
+
+/** Whether this account may dial premium ranges. Separate, and off by default. */
+export const premiumAllowed = (tenant) => Boolean(tenant?.premium_enabled);
+
+/**
+ * An Asterisk REGEX() body matching the NANP codes that are *not* allowed.
+ *
+ * Built as the complement of the allow-list rather than as a block-list, so a
+ * newly assigned area code is refused until somebody adds it -- which is a
+ * support call, where admitting it silently is an unpriced bill.
+ *
+ * Expressed as "+1, then three digits that are not one of ours". Asterisk's
+ * REGEX() is POSIX extended, which has no negative lookahead, so the allowed
+ * set is listed and the match is inverted by the dialplan's GotoIf instead.
+ */
+export const nanpAllowedRegex = (allowed = NANP_ALLOWED) =>
+  `^\\+1(${[...new Set(allowed)].sort().join('|')})[0-9]{7}$`;
+
+/** The same for the premium ranges, which are matched positively. */
+export const premiumRegex = (codes = PREMIUM_AREA_CODES) =>
+  `^\\+1(${codes.join('|')})[0-9]{7}$`;

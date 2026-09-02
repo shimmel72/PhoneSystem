@@ -168,6 +168,16 @@ describe('the outbound fraud ceiling', () => {
     assert.match(raised.reason, /configured/);
   });
 
+  test('a raised ceiling reaches the dialplan, not just the function', async () => {
+    // This test exists because its absence hid a real bug. The one above
+    // passes a whole tenant row to outboundCeiling by hand; the generator was
+    // selecting `id, name` only, so max_channels arrived undefined and the
+    // configured 400 was silently ignored in the file Asterisk actually
+    // loads. Checking the function and never the output is how a projection
+    // narrower than its readers goes unnoticed.
+    assert.equal(ceilingInDialplan(asterisk.renderOutbound(), 4), 400);
+  });
+
   test('disabled seats do not inflate the ceiling', async () => {
     const { outboundCeiling } = await import('../src/lib/outbound-ceiling.js');
     const before = outboundCeiling(db.prepare('SELECT * FROM tenants WHERE id = 2').get());

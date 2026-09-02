@@ -4,6 +4,9 @@ import { db } from '../db/index.js';
 import { blockPatterns, describeBlock } from '../lib/call-blocks.js';
 import { FEATURE_CODES } from '../lib/feature-codes.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
+import {
+  internationalAllowed, premiumAllowed, nanpAllowedRegex, premiumRegex,
+} from '../lib/dial-permissions.js';
 import { recordCeilingHit } from './ceiling-alerts.js';
 import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spam.js';
 import { recordQuality } from './call-quality.js';
@@ -5263,6 +5266,46 @@ function normaliseLines(label) {
   ];
 }
 
+/**
+ * The permission gate, as dialplan lines.
+ *
+ * Runs after normalisation and before the Dial. Nothing is emitted for a
+ * permission that is granted, so an account allowed everywhere carries no
+ * check at all -- a gate that is always open should not cost a call two
+ * evaluations on every dial.
+ *
+ * REGEX() is POSIX extended and has no negative lookahead, so the allowed NANP
+ * set is matched positively and the *absence* of a match is what routes to
+ * `intl`. That keeps the list an allow-list: an area code assigned next year
+ * is refused until somebody prices it, rather than admitted as domestic the
+ * day it exists.
+ */
+function permissionLines(tenant) {
+  const out = [];
+  if (dialFormat() === 'raw') {
+    // Without normalisation DIALNUM is whatever was keyed, and the checks
+    // below would be testing a format that is not guaranteed. Said in the
+    // config rather than silently skipped, because a missing permission gate
+    // is not something to discover from a bill.
+    if (!internationalAllowed(tenant) || !premiumAllowed(tenant)) {
+      out.push(
+        ' same => n,NoOp(OUTBOUND_DIAL_FORMAT=raw -- dial permissions are NOT enforced)',
+      );
+    }
+    return out;
+  }
+  if (!premiumAllowed(tenant)) {
+    out.push(` same => n,GotoIf($[\${REGEX("${premiumRegex()}" \${DIALNUM})}]?premium,1)`);
+  }
+  if (!internationalAllowed(tenant)) {
+    // Anything that is not +1 at all: 011 dialling and +<country>.
+    out.push(' same => n,GotoIf($["${DIALNUM:0:2}" != "+1"]?intl,1)');
+    // And +1 into a NANP country that is not priced.
+    out.push(` same => n,GotoIf($[!\${REGEX("${nanpAllowedRegex()}" \${DIALNUM})}]?intl,1)`);
+  }
+  return out;
+}
+
 /** The trunk an account's outbound calls leave by, or null. */
 export function outboundTrunkFor(tenantId) {
   return (
@@ -5330,6 +5373,18 @@ function renderOutboundForTenant(tenant) {
       ` same => n,Set(GROUP(outbound)=tenant-${tenant.id})`,
       ` same => n,GotoIf($[\${GROUP_COUNT(tenant-${tenant.id}@outbound)} > ${cap.ceiling}]?ceiling,1)`,
       ...normaliseLines('dial'),
+      // Where this account may dial, checked on the *normalised* number.
+      //
+      // After normaliseLines, DIALNUM is +E.164 whatever was keyed -- ten
+      // digits, eleven, 011, or a + -- so one check covers every way of
+      // dialling the same place. Checking the keyed digits instead would mean
+      // four rules and a gap between them.
+      //
+      // The NANP test is an allow-list inverted, not a block-list. A call to
+      // Jamaica is `1 876 ...`: eleven digits, no 011, and identical at the
+      // keypad to a call to Denver. Blocking 011 alone leaves the door that
+      // toll fraud actually uses.
+      ...permissionLines(tenant),
       // DIALOPTS carries the recording announcement and the one-touch option
       // out of the tenant context. A call that skips it is a call the account
       // believes is being recorded and is not.
@@ -5371,6 +5426,30 @@ function renderOutboundForTenant(tenant) {
     ' same => n,Hangup(34)',
     '',
   );
+
+  if (!internationalAllowed(tenant)) {
+    L.push(
+      'exten => intl,1,NoOp(International dialling is not enabled for this account)',
+      ` same => n,Verbose(0,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) tried \${DIALNUM}, ` +
+        'which is outside the numbers this platform prices)',
+      // 21, "call rejected": a deliberate refusal by policy, which is exactly
+      // what this is. Not 34 (congestion), which says try again later and
+      // invites a retry loop against a number that will never be allowed.
+      ' same => n,Playback(ss-noservice)',
+      ' same => n,Hangup(21)',
+      '',
+    );
+  }
+  if (!premiumAllowed(tenant)) {
+    L.push(
+      'exten => premium,1,NoOp(Premium-rate dialling is not enabled for this account)',
+      ` same => n,Verbose(0,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) tried premium ` +
+        'number ${DIALNUM})',
+      ' same => n,Playback(ss-noservice)',
+      ' same => n,Hangup(21)',
+      '',
+    );
+  }
   return L;
 }
 
@@ -5387,7 +5466,16 @@ function renderOutboundForTenant(tenant) {
  */
 export function renderOutbound() {
   const tenants = db
-    .prepare(`SELECT id, name FROM tenants WHERE status != 'cancelled' ORDER BY id`)
+    // Whole rows, not id and name.
+    //
+    // renderOutboundForTenant reads three things off the tenant now -- the
+    // outbound ceiling's max_channels, and the two dial permissions -- and a
+    // projection that predates all of them handed each one `undefined`. The
+    // ceiling silently ignored a configured max_channels, and an account with
+    // international switched on still had the block generated into its
+    // context. Both failures are of the kind that look like the feature not
+    // working and give no clue that the row simply never carried the column.
+    .prepare(`SELECT * FROM tenants WHERE status != 'cancelled' ORDER BY id`)
     .all();
 
   const dispatch = () => [

@@ -100,6 +100,19 @@ CREATE TABLE IF NOT EXISTS tenants (
   -- number that has since been moved to another customer must stop being
   -- presented rather than quietly keep going out.
   default_outbound_cid TEXT NOT NULL DEFAULT '',
+  -- Where this account may dial. Off by default, both of them.
+  --
+  -- International is off because there is no rate deck priced for it: the
+  -- United States deck covers the 48 states, Alaska, Hawaii, toll-free and the
+  -- US Virgin Islands, and nothing else -- not Canada, not Puerto Rico. Selling
+  -- unlimited calling to a destination whose cost you do not know is the
+  -- mistake the whole pricing model exists to avoid.
+  --
+  -- Premium is separate rather than folded into international, because these
+  -- are US numbers and turning international on later must not quietly turn
+  -- 1-900 on with it. See lib/dial-permissions.js.
+  international_enabled INTEGER NOT NULL DEFAULT 0,
+  premium_enabled       INTEGER NOT NULL DEFAULT 0,
   -- Loop protection. See ADDED_COLUMNS in db/index.js for why this exists:
   -- routing is a graph the customer draws, nothing stops them drawing a
   -- cycle, and Asterisk has no hop count of its own. 0 disables the cap.

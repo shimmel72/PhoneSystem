@@ -243,6 +243,10 @@ const tenantSchema = z.object({
     .optional(),
   after_hours_id: optionalId(),
   max_channels: z.coerce.number().min(1).max(1000).optional(),
+  // Off by default and upstream-only. Switching either on is a decision to
+  // carry a cost the platform has not priced -- see lib/dial-permissions.js.
+  international_enabled: z.coerce.boolean().optional(),
+  premium_enabled: z.coerce.boolean().optional(),
   // The Telnyx connection this account's numbers terminate on. Set by the
   // reseller or the platform; not by the customer, who does not administer
   // the carrier account it belongs to.
@@ -418,8 +422,13 @@ router.patch(
          'after_hours_type', 'after_hours_id']
       // billing_state is not in the customer's list. It decides what tax they
       // are charged, which is not a field the party being charged sets.
+      // international_enabled and premium_enabled are deliberately absent from
+      // the customer list above. What an account may dial decides what it can
+      // cost, and a permission the party being billed can grant themselves is
+      // not a control.
       : ['name', 'billing_email', 'phone', 'address', 'billing_state', 'timezone', 'status',
          'max_channels', 'plan_id', 'emergency_notify', 'phi_mode', 'telnyx_connection_id',
+         'international_enabled', 'premium_enabled',
          'voicemail_retention_days', 'operator_type', 'operator_id',
          'max_hops', 'hop_limit_type', 'hop_limit_id',
          'after_hours_type', 'after_hours_id'];
