@@ -10,6 +10,7 @@ import { asterisk } from '../services/asterisk.js';
 import { loadTrunkProvider, adoptConnectionForTenant, outboundProfileId } from '../services/trunk-provider.js';
 import { numberProvider } from '../services/number-provider.js';
 import { sweepVoiceBilling, channelBillingEnabled } from '../services/voice-billing.js';
+import { recentHits } from '../services/ceiling-alerts.js';
 
 export const router = Router();
 
@@ -714,5 +715,37 @@ router.post(
     const result = await sweepVoiceBilling();
     audit(req, { action: 'voice_billing.swept', entity: 'platform', detail: result });
     res.json({ data: result });
+  }),
+);
+
+/**
+ * Recent outbound-ceiling refusals across the platform.
+ *
+ * The screen behind the email. An alert says one account hit its ceiling; the
+ * question that follows is always "which accounts, how often, dialling what",
+ * and answering that from the Asterisk log means having shell access at the
+ * moment somebody is deciding whether to suspend a customer.
+ */
+router.get(
+  '/ceiling-hits',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const minutes = Math.min(43_200, Math.max(1, Number(req.query.minutes) || 1440));
+    const rows = db
+      .prepare(
+        `SELECT h.tenant_id, t.name AS tenant_name, count(*) AS hits,
+                max(h.ceiling) AS ceiling, min(h.at) AS first_at, max(h.at) AS last_at,
+                max(h.alerted_at) AS last_alert_at
+           FROM outbound_ceiling_hits h
+           LEFT JOIN tenants t ON t.id = h.tenant_id
+          WHERE h.at >= datetime('now', ?)
+          GROUP BY h.tenant_id
+          ORDER BY hits DESC`,
+      )
+      .all(`-${minutes} minutes`);
+    res.json({
+      data: rows.map((r) => ({ ...r, ...recentHits(r.tenant_id, minutes) })),
+      window_minutes: minutes,
+    });
   }),
 );

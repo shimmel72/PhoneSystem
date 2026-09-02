@@ -190,6 +190,32 @@ CREATE TABLE IF NOT EXISTS trusted_devices (
 );
 CREATE INDEX IF NOT EXISTS idx_trusted_actor ON trusted_devices(actor, actor_id, revoked_at);
 
+-- ------------------------------------------------- outbound ceiling hits
+--
+-- Every call the outbound ceiling refused.
+--
+-- Two readers with different needs. A person wants "did this account hit its
+-- ceiling, when, and dialling what" -- which is the difference between a
+-- ceiling set too low and a compromised extension walking a premium number
+-- range. The alerting wants to know when it last emailed about an account, so
+-- a fraud burst producing hundreds of refusals a minute produces one message
+-- rather than hundreds; an alert that floods is an alert that gets filtered
+-- into a folder nobody opens, which is the same silent failure as no alert.
+CREATE TABLE IF NOT EXISTS outbound_ceiling_hits (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL,
+  ceiling     INTEGER NOT NULL,
+  dialled     TEXT    NOT NULL DEFAULT '',
+  caller_id   TEXT    NOT NULL DEFAULT '',
+  endpoint    TEXT    NOT NULL DEFAULT '',
+  at          TEXT    NOT NULL DEFAULT (datetime('now')),
+  -- When an email actually went out for this one. Most rows carry nothing:
+  -- they were inside the cooldown of an earlier alert.
+  alerted_at  TEXT,
+  alert_error TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_ceiling_hits ON outbound_ceiling_hits(tenant_id, at);
+
 -- -------------------------------------------------------------------- staff
 --
 -- Who runs the platform: the operator and their resellers. A separate table

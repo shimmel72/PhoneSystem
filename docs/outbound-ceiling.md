@@ -122,9 +122,79 @@ while the carrier's is lower. **Raise the Telnyx limits first**, then let this
 one be the thing that actually binds — it is the only one of the four that
 knows which customer a call belongs to.
 
+## The alert
+
+Every refusal is recorded. **At most one email per account per hour** goes out.
+
+That second half is the whole design. A compromised extension dialling flat
+out hits the ceiling on every attempt, hundreds of times a minute — emailing
+each one produces a mailbox nobody can read, and the reliable consequence is a
+filter rule, after which the alert fires forever and is never seen again. That
+is the same silent failure as having no alert, reached by a different route and
+harder to notice.
+
+So the email carries the **count over the window** rather than describing one
+call: *"412 calls refused in the last 60 minutes"* is the fact that separates
+fraud from a busy Tuesday, and no single refusal can tell you which you have.
+It also lists the numbers dialled, which is what actually identifies a theft.
+
+The message gives **both readings and asserts neither**, because the portal
+cannot see which one it is:
+
+- *Fraud* — high count in a short window, numbers nobody at that account would
+  call, refusals outside working hours. Suspend first, ask later.
+- *A ceiling set too low* — modest count in business hours, ordinary numbers.
+  Raise `max_channels`.
+
+Raising the ceiling during the first case is the expensive mistake, so the
+message says so.
+
+### How it gets there
+
+The dialplan raises `UserEvent(OutboundCeiling, ...)` and the portal's existing
+AMI listener picks it up — the same path `CallQuality` and `PushWake` already
+use. Not `CURL()` or `System()` from the dialplan: those block the channel on a
+network round trip while somebody is waiting to hear something, and they would
+need portal credentials sitting in a generated config file. The UserEvent costs
+the channel nothing.
+
+`recordCeilingHit` **never throws**, and there is a test that breaks the
+database to prove it. It runs on the AMI event loop, where an exception takes
+down the handling of every other event on the connection — registrations
+included. A failed alert must not cost the portal its view of which handsets
+are up.
+
+### Who hears
+
+The reseller who sold the account (`resellers.support_email`), then the
+platform (`ALERT_EMAIL`, falling back to `MAIL_FROM`). Deduplicated, so a
+platform that is its own reseller does not send twice.
+
+**Never the customer.** They cannot act on either cause — they do not set the
+ceiling, and if this is fraud they may be the compromised party. Telling them
+first turns an investigation into an argument.
+
+| Knob | Env | Default |
+|---|---|---|
+| Minutes between emails per account | `CEILING_ALERT_COOLDOWN_MIN` | 60 |
+| Where platform alerts go | `ALERT_EMAIL` | falls back to `MAIL_FROM` |
+
+### Seeing it
+
+`GET /platform/ceiling-hits?minutes=1440` — which accounts hit their ceiling,
+how often, and what they were dialling. The screen behind the email, so
+deciding whether to suspend a customer does not require shell access to read
+the Asterisk log.
+
+---
+
 ## Not yet done
 
-The ceiling refuses calls but nothing alerts on it. The `Verbose(0)` line is
-in the Asterisk log and nowhere else, so today you find out by reading logs or
-by a customer telling you. An account hitting its ceiling is exactly the event
-worth an email, and it is not wired to one.
+Nothing alerts on a *near miss*. An account running at 80% of its ceiling for
+an hour is about to start getting busy signals, and nothing says so until it
+does. The data is there (`outbound_ceiling_hits` plus the live channel count);
+the watcher is not.
+
+The ceiling also still needs its Telnyx counterpart raised by hand. See above:
+their account-level default is 2 concurrent outbound calls, and no limit in
+this portal matters while the carrier's is lower.

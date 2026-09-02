@@ -4,6 +4,7 @@ import { db } from '../db/index.js';
 import { blockPatterns, describeBlock } from '../lib/call-blocks.js';
 import { FEATURE_CODES } from '../lib/feature-codes.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
+import { recordCeilingHit } from './ceiling-alerts.js';
 import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spam.js';
 import { recordQuality } from './call-quality.js';
 import { AmiClient } from './ami.js';
@@ -542,6 +543,10 @@ export class AmiDriver {
         // The dialplan is holding the caller for a moment while this happens;
         // see renderMobileWake().
         else if (e.UserEvent === 'PushWake') this.#pushWake(e);
+        // An account's outbound ceiling refused a call. Recorded always,
+        // emailed at most once per cooldown -- see services/ceiling-alerts.js
+        // for why the second half is not "email every one".
+        else if (e.UserEvent === 'OutboundCeiling') this.#ceilingHit(e);
         break;
       // Registration. See #onContactStatus.
       case 'ContactStatus':
@@ -604,6 +609,25 @@ export class AmiDriver {
    * from -- and the contact's id begins with the AOR, which is the device's
    * SIP username. That is the join back to the row.
    */
+  /**
+   * A call the outbound ceiling turned away.
+   *
+   * Deliberately not awaited. This runs on the AMI event loop, and holding it
+   * open on an SMTP round trip stalls every other event behind it --
+   * registrations included. `recordCeilingHit` never throws, so the floating
+   * promise cannot become an unhandled rejection; the catch is belt and braces
+   * for a future edit that makes it possible.
+   */
+  #ceilingHit(e) {
+    recordCeilingHit({
+      tenantId: Number(e.Tenant),
+      ceiling: Number(e.Ceiling),
+      dialled: e.Dialled ?? '',
+      callerId: e.CallerID ?? '',
+      endpoint: e.Endpoint ?? '',
+    }).catch(() => {});
+  }
+
   #onContactStatus(e) {
     // The two sources spell everything differently, which is why both are
     // read here rather than at the call sites. A ContactStatus *event* has
@@ -5325,6 +5349,20 @@ function renderOutboundForTenant(tenant) {
     // switched off entirely instead of corrected.
     ` same => n,Verbose(0,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) hit its outbound ` +
       `ceiling of ${cap.ceiling} simultaneous calls dialling \${DIALNUM} -- ${cap.reason})`,
+    // And tell the portal, which is the half that reaches a person.
+    //
+    // A UserEvent over AMI rather than CURL() or System() from the dialplan:
+    // those block the channel on a network round trip while somebody is
+    // waiting to hear something, and they would need portal credentials
+    // sitting in a generated config file. This costs the channel nothing and
+    // the portal is already listening -- see the UserEvent case in #onEvent.
+    //
+    // What is carried is what an investigation needs: which account, what it
+    // was dialling, which line placed it and what it was presenting. The
+    // number and the endpoint together are what separate a compromised
+    // extension from an account that has grown into its ceiling.
+    ` same => n,UserEvent(OutboundCeiling,Tenant: ${tenant.id},Ceiling: ${cap.ceiling},` +
+      'Dialled: ${DIALNUM},CallerID: ${CALLERID(num)},Endpoint: ${CHANNEL(endpoint)})',
     // 34, "no circuit available": congestion. The caller hears fast busy,
     // which is what running out of lines has always sounded like, and any
     // retry logic upstream treats it as temporary rather than as a bad
