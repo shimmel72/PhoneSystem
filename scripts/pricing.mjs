@@ -86,14 +86,58 @@ const A = {
   // it rather than trust it.
   platformCents: num('platform-cost', 75),
 
-  // Monthly cost of one concurrent channel, if you buy capacity that way
-  // instead of per minute. Left at zero because it varies by carrier and
-  // commitment; pass the real figure to make the comparison meaningful.
-  channelCostCents: num('channel-cost', 0),
+  // Buying capacity flat instead of per minute.
+  //
+  // Two numbers, not one, because a "channel" is not a unit anybody agrees
+  // on. Telnyx sells a channel that carries ten simultaneous calls; other
+  // carriers sell one call per channel and mean something ten times smaller
+  // by the same word. Keeping them separate means a misread price list is a
+  // one-flag correction rather than a costing that is wrong by an order of
+  // magnitude in the flattering direction.
+  channelCostCents: num('channel-cost', 1200),
+  callsPerChannel: num('calls-per-channel', 10),
 
   seats: num('seats', 25),
+
+  // Seats across the whole platform, not just this account.
+  //
+  // This is what channels are actually bought against. Ten accounts of
+  // twenty-five seats do not peak at the same moment, so capacity pooled at
+  // the platform level costs far less per seat than the same capacity bought
+  // per account -- and that difference is most of the margin at this price.
+  totalSeats: num('total-seats', 0),
+
   margin: num('margin', 0.7),
 };
+A.totalSeats = A.totalSeats || A.seats;
+
+/**
+ * Capacity a population of seats actually needs.
+ *
+ * Offered load is seats x concurrency -- the calls up at an average busy
+ * moment. Capacity has to exceed that, because traffic arrives in bursts and a
+ * pool sized to the mean turns every burst into a busy signal. The usual
+ * engineering answer is square-root staffing: load plus a safety margin of
+ * about 1.5 times its square root, which is a close enough stand-in for
+ * Erlang-B at the blocking probabilities anyone actually wants.
+ *
+ * Note the direction. This is *more* than the mean, not less. An earlier
+ * version of this damped the number downwards on the theory that big pools
+ * peak together less often -- true of the ratio, false of the total, and it
+ * sized a thousand seats at three channels. Under-buying voice capacity is not
+ * a rounding error in a spreadsheet; it is customers getting busy signals at
+ * the hour they most want to make calls.
+ *
+ * What genuinely improves with scale is the *margin*: the square-root term
+ * grows slower than the load, so a big pool pays proportionally less for its
+ * headroom. That is the pooling benefit, and it is real without being wishful.
+ */
+function requiredCalls(seats) {
+  const load = seats * A.concurrency;
+  return load + 1.5 * Math.sqrt(load);
+}
+
+const channelsFor = (seats) => Math.max(1, Math.ceil(requiredCalls(seats) / A.callsPerChannel));
 
 /**
  * Where the minutes actually go.
@@ -371,88 +415,112 @@ console.log(`    most expensive     ${worst.centsPerMin.toFixed(4)}c/min  ${wors
 // --------------------------------------------------------------- cost a seat
 const outMin = A.minutes;
 const inMin = A.minutes * A.inboundRatio;
-const minuteCents = (outMin + inMin) * blended;
+const totalMin = outMin + inMin;
 const didCents = A.didsPerSeat * A.didCostCents;
-const seatCost = minuteCents + didCents + A.platformCents;
+const fixedCents = didCents + A.platformCents;
+
+// Metered: every minute is billed, so cost rises with how much people talk.
+const meteredMinuteCents = totalMin * blended;
+const meteredSeat = meteredMinuteCents + fixedCents;
+
+// Channels: domestic capacity is flat, and only the international tail stays
+// metered. That last part matters and is the assumption most worth checking
+// against your contract -- flat channel pricing is normally domestic only, so
+// the expensive destinations are still billed by the minute and are still the
+// thing that can hurt.
+const intlShare = MIX.filter((m) => m.prefix !== '1').reduce((t, m) => t + m.share, 0);
+const intlRate = catchAllRate(deck) ?? blended;
+const intlSeatCents = totalMin * intlShare * intlRate;
+
+const platformChannels = channelsFor(A.totalSeats);
+const channelSeatCents = (platformChannels * A.channelCostCents) / A.totalSeats;
+const channelSeat = channelSeatCents + intlSeatCents + fixedCents;
 
 console.log('');
-console.log(`  What one seat costs you, at ${outMin} outbound + ${Math.round(inMin)} inbound minutes`);
-console.log(`    minutes            ${money(minuteCents).padStart(8)}`);
-console.log(`    numbers            ${money(didCents).padStart(8)}   ${A.didsPerSeat} DID/seat at ${money(A.didCostCents)}`);
-console.log(`    platform           ${money(A.platformCents).padStart(8)}`);
-console.log(`    ---------------------------`);
-console.log(`    cost per seat      ${money(seatCost).padStart(8)}`);
+console.log(`  One seat, at ${outMin} outbound + ${Math.round(inMin)} inbound minutes`);
+console.log('');
+console.log('                          per minute      channels');
+console.log(`    calling            ${money(meteredMinuteCents).padStart(12)}  ${money(channelSeatCents).padStart(12)}`);
+console.log(`    international         ${'included'.padStart(9)}  ${money(intlSeatCents).padStart(12)}`);
+console.log(`    numbers            ${money(didCents).padStart(12)}  ${money(didCents).padStart(12)}`);
+console.log(`    platform           ${money(A.platformCents).padStart(12)}  ${money(A.platformCents).padStart(12)}`);
+console.log('    ------------------------------------------------');
+console.log(`    cost per seat      ${money(meteredSeat).padStart(12)}  ${money(channelSeat).padStart(12)}`);
+
+const cheaper = channelSeat <= meteredSeat ? 'channels' : 'per minute';
+const seatCost = Math.min(channelSeat, meteredSeat);
+console.log('');
+console.log(`    ${platformChannels} channel(s) at ${money(A.channelCostCents)} covers ${platformChannels * A.callsPerChannel} concurrent calls`);
+console.log(`    across ${A.totalSeats} platform seat(s), needing about ${requiredCalls(A.totalSeats).toFixed(1)} with headroom`);
 
 const price = seatCost / (1 - A.margin);
 console.log('');
-console.log(`  To make a ${Math.round(A.margin * 100)}% gross margin, sell it at ${money(price)}/seat/month`);
+console.log(`  On ${cheaper}, a ${Math.round(A.margin * 100)}% margin means ${money(price)}/seat/month`);
 console.log(`    gross profit       ${money(price - seatCost).padStart(8)} per seat`);
 console.log(`    on ${A.seats} seats        ${money((price - seatCost) * A.seats).padStart(8)} a month`);
 
 // ------------------------------------------------------------- the break-even
 //
-// The number this script exists for. Everything above assumes the usage
-// guess; this says how wrong the guess can be before the price is a loss.
-const fixed = didCents + A.platformCents;
-const breakEvenTotal = (price - fixed) / blended;
-const breakEvenOut = breakEvenTotal / (1 + A.inboundRatio);
-
+// Which question this is depends on how capacity is bought, and that is the
+// whole point of buying it flat: on channels, minutes stop being the thing
+// that can ruin the plan and concurrency takes over. Reporting minutes for a
+// flat-rate plan would be reporting a risk that is no longer there, and
+// missing the one that is.
 console.log('');
 console.log('  Where that price stops working');
-console.log(`    break-even         ${Math.round(breakEvenOut)} outbound min/seat (${Math.round(breakEvenTotal)} total)`);
-console.log(`    headroom           ${(breakEvenOut / outMin).toFixed(1)}x your assumption`);
-if (breakEvenOut < outMin * 1.5) {
+if (cheaper === 'channels') {
+  const perSeatBudget = price - fixedCents - intlSeatCents;
+  const affordableChannels = Math.floor((perSeatBudget * A.totalSeats) / A.channelCostCents);
+  const affordableCalls = affordableChannels * A.callsPerChannel;
+  const headroomX = affordableCalls / Math.max(requiredCalls(A.totalSeats), 0.01);
+  console.log(`    minutes            no longer the constraint -- domestic is flat`);
+  console.log(`    concurrency        ${affordableCalls} simultaneous calls before the price is a loss`);
+  console.log(`    needed now         ${requiredCalls(A.totalSeats).toFixed(1)}  (${headroomX.toFixed(0)}x headroom)`);
   console.log('');
-  console.log('    That is thin. A single heavy account puts the plan underwater, and');
-  console.log('    nothing in a monthly total would show it. Raise the price, cap the');
-  console.log('    minutes, or price that customer separately.');
+  console.log('    That is the trade you have made: unlimited minutes cost you nothing');
+  console.log('    extra, and a concurrency spike costs you a channel. Channels are');
+  console.log('    bought in blocks, so the risk is a step rather than a slope.');
+  console.log('');
+  console.log('    What is still metered is international. At the mix above that is');
+  console.log(`    ${money(intlSeatCents)}/seat; at ten times the international share it would be`);
+  console.log(`    ${money(intlSeatCents * 10)}. Meter it or block it -- see docs/pricing.md.`);
+} else {
+  const breakEvenTotal = (price - fixedCents) / blended;
+  const breakEvenOut = breakEvenTotal / (1 + A.inboundRatio);
+  console.log(`    break-even         ${Math.round(breakEvenOut)} outbound min/seat (${Math.round(breakEvenTotal)} total)`);
+  console.log(`    headroom           ${(breakEvenOut / outMin).toFixed(1)}x your assumption`);
+  if (breakEvenOut < outMin * 1.5) {
+    console.log('');
+    console.log('    That is thin. A single heavy account puts the plan underwater, and');
+    console.log('    nothing in a monthly total would show it.');
+  }
 }
 
 console.log('');
 console.log('  Sensitivity -- profit per seat if the usage guess is wrong');
-for (const m of [100, 150, 250, 400, 600, 1000]) {
-  const cost = (m * (1 + A.inboundRatio)) * blended + fixed;
-  const profit = price - cost;
-  const pct = (profit / price) * 100;
-  const flag = profit < 0 ? '  LOSS' : pct < 40 ? '  thin' : '';
-  console.log(`    ${String(m).padStart(4)} min   cost ${money(cost).padStart(7)}   profit ${money(profit).padStart(8)}  ${pct.toFixed(0).padStart(3)}%${flag}`);
+console.log(`  (both columns at the ${money(price)} price above, which was set from ${cheaper})`);
+console.log('                     per minute            channels');
+for (const m of [100, 250, 500, 1000, 2000]) {
+  const mMetered = price - ((m * (1 + A.inboundRatio)) * blended + fixedCents);
+  const mChannel = price - (channelSeatCents + (m * (1 + A.inboundRatio)) * intlShare * intlRate + fixedCents);
+  const mark = (v) => `${money(v).padStart(9)}${v < -1 ? ' LOSS' : '     '}`;
+  console.log(`    ${String(m).padStart(4)} min      ${mark(mMetered)}     ${mark(mChannel)}`);
 }
 
-// -------------------------------------------------- channels or per minute
+// ------------------------------------------------------- what pooling is worth
 console.log('');
-console.log('  Channel billing, or per minute');
-const channels = Math.max(1, Math.ceil(A.seats * A.concurrency));
-const meteredMonthly = (outMin + inMin) * blended * A.seats;
-if (A.channelCostCents > 0) {
-  const channelMonthly = channels * A.channelCostCents;
-  console.log(`    ${A.seats} seats needs about ${channels} channel(s) at ${A.concurrency} peak/seat`);
-  console.log(`    channels           ${money(channelMonthly).padStart(9)} a month, flat`);
-  console.log(`    per minute         ${money(meteredMonthly).padStart(9)} a month at the assumption`);
-  const breakEvenMin = (channels * A.channelCostCents) / (A.seats * blended * (1 + A.inboundRatio));
-  console.log(`    they cross at      ${Math.round(breakEvenMin)} outbound min/seat`);
-  console.log('');
-  console.log(channelMonthly < meteredMonthly
-    ? '    Channels are cheaper here, and they are also predictable -- which for an'
-    : '    Per minute is cheaper here, but it is the option that can surprise you --');
-  console.log(channelMonthly < meteredMonthly
-    ? '    unlimited plan is worth paying for on its own. Your cost stops depending'
-    : '    an unlimited plan sold on metered wholesale is an open-ended liability.');
-  console.log(channelMonthly < meteredMonthly
-    ? '    on how much your customers talk, which is the whole risk of selling'
-    : '    Once usage is real, re-run this: the crossover moves as accounts grow.');
-  if (channelMonthly < meteredMonthly) console.log('    unlimited.');
-} else {
-  console.log('    Pass --channel-cost with what one concurrent channel costs you monthly');
-  console.log('    and this compares the two properly. The general shape:');
-  console.log('');
-  console.log(`    at ${A.concurrency} peak calls per seat, ${A.seats} seats needs about ${channels} channel(s)`);
-  console.log(`    metered would cost ${money(meteredMonthly)} a month at the assumption above`);
-  console.log(`    so channels win below ${money(meteredMonthly / channels)} per channel`);
-  console.log('');
-  console.log('    For an unlimited plan the flat option is worth a premium even when it');
-  console.log('    is not the cheaper one: it makes your cost independent of how much');
-  console.log('    your customers talk, which is the entire risk you are taking on.');
+console.log('  What the channel price does as the platform grows');
+console.log('    (channels are bought against every seat you have, not one account)');
+for (const n of [25, 50, 100, 250, 500, 1000]) {
+  const ch = channelsFor(n);
+  const perSeat = (ch * A.channelCostCents) / n;
+  console.log(`    ${String(n).padStart(4)} seats   ${String(ch).padStart(3)} channel(s)   ${money(perSeat).padStart(7)}/seat`);
 }
+console.log('');
+console.log('    This is where the margin is. The same capacity bought per account');
+console.log('    costs several times more, because a minimum of one channel is a');
+console.log('    minimum of ten simultaneous calls -- far more than a small account');
+console.log('    will ever use. Buy it once, platform-wide, and let accounts share it.');
 
 // --------------------------------------------------------------- the extras
 console.log('');
