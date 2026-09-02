@@ -307,9 +307,7 @@ function fromCsv(file) {
   const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter((l) => l.trim());
   if (!lines.length) throw new Error('That file is empty');
 
-  const split = (line) => line.split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
-  const header = split(lines[0]).map((h) => h.toLowerCase());
-  const find = (...names) => header.findIndex((h) => names.some((n) => h.includes(n)));
+  const header = splitCsv(lines[0]).map((h) => h.toLowerCase());
 
   // Named columns win over detection, for a deck whose headers this does not
   // recognise. Offered in the error below, so they have to exist.
@@ -317,9 +315,9 @@ function fromCsv(file) {
     const want = flag(opt);
     return want ? header.findIndex((h) => h === String(want).toLowerCase()) : -1;
   };
-  const iPrefix = named('prefix-col') >= 0 ? named('prefix-col') : find('prefix', 'code', 'dial', 'destination code');
-  const iRate = named('rate-col') >= 0 ? named('rate-col') : find('rate', 'price', 'cost', 'per minute', 'per_minute');
-  const iLabel = named('label-col') >= 0 ? named('label-col') : find('destination', 'description', 'country', 'name');
+  const iPrefix = named('prefix-col') >= 0 ? named('prefix-col') : pickColumn(header, PREFIX_NAMES);
+  const iRate = named('rate-col') >= 0 ? named('rate-col') : pickColumn(header, RATE_NAMES);
+  const iLabel = named('label-col') >= 0 ? named('label-col') : pickColumn(header, LABEL_NAMES, [iPrefix, iRate]);
   if (iPrefix < 0 || iRate < 0) {
     throw new Error(
       `Could not find a prefix and a rate column in: ${header.join(', ')}\n` +
@@ -328,15 +326,104 @@ function fromCsv(file) {
   }
 
   const rates = [];
+  let skipped = 0;
   for (const line of lines.slice(1)) {
-    const c = split(line);
-    const prefix = String(c[iPrefix] ?? '').replace(/^\+/, '');
+    const c = splitCsv(line);
+    const prefix = String(c[iPrefix] ?? '').replace(/^\+/, '').replace(/\D/g, '');
     const rate = Number(String(c[iRate] ?? '').replace(/[^0-9.]/g, ''));
-    if (!prefix || !Number.isFinite(rate)) continue;
+    if (!prefix || !Number.isFinite(rate) || !String(c[iRate] ?? '').trim()) {
+      skipped++;
+      continue;
+    }
     // A deck quotes dollars per minute. Stored as cents throughout here.
     rates.push({ prefix, label: iLabel >= 0 ? c[iLabel] : '', centsPerMin: rate * 100 });
   }
-  return { name: path.basename(file), source: `${file} (columns: ${header[iPrefix]}, ${header[iRate]})`, rates };
+
+  // A deck where most rows were unreadable is the failure this whole function
+  // is written around: it does not throw, it prices everything at zero, and
+  // that looks like a wonderful margin until the first invoice. Said out loud
+  // rather than left in the row count.
+  if (skipped > rates.length) {
+    throw new Error(
+      `Only ${rates.length} of ${rates.length + skipped} rows had a usable prefix and rate.\n` +
+      `  Columns read: prefix="${header[iPrefix]}", rate="${header[iRate]}".\n` +
+      '  That is probably the wrong pair -- pass --prefix-col and --rate-col.',
+    );
+  }
+
+  return {
+    name: path.basename(file),
+    source: `${file} (columns: ${header[iPrefix]}, ${header[iRate]}${skipped ? `; ${skipped} row(s) skipped` : ''})`,
+    rates,
+  };
+}
+
+/**
+ * Splitting a CSV line, respecting quotes.
+ *
+ * `line.split(',')` was wrong and wrong in the silent direction. Carrier decks
+ * are full of destination names with commas in them -- "United States, Alaska",
+ * "Congo, Democratic Republic" -- and a naive split shifts every column after
+ * the label by one. The rate column then reads a country name, Number() gives
+ * NaN, the row is skipped, and a deck of fifty thousand rows quietly becomes a
+ * deck of nine hundred with no error anywhere.
+ */
+function splitCsv(line) {
+  const out = [];
+  let cur = '';
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"') {
+        // A doubled quote inside a quoted field is one literal quote.
+        if (line[i + 1] === '"') { cur += '"'; i++; } else quoted = false;
+      } else cur += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') { out.push(cur.trim()); cur = ''; }
+    else cur += ch;
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+/**
+ * Which column is which, most specific name first.
+ *
+ * Substring matching in header order was the bug here. A Telnyx deck can carry
+ * "Country Code", "Destination Code" and "Currency Code", and taking the first
+ * header containing "code" picks whichever happens to come first -- which for
+ * a country code is a two-digit number that matches nothing, so every lookup
+ * silently falls through to the catch-all rate.
+ *
+ * So candidates are ranked by how specific the match is, not by where the
+ * column sits: an exact header name beats a prefix match beats a substring.
+ */
+const PREFIX_NAMES = ['prefix', 'destination code', 'dial code', 'dialcode', 'dial prefix', 'code'];
+const RATE_NAMES = [
+  'rate per minute', 'price per minute', 'per minute', 'per_minute', 'rate', 'price', 'cost',
+];
+const LABEL_NAMES = ['destination', 'description', 'country', 'name'];
+
+function pickColumn(header, names, exclude = []) {
+  let best = -1;
+  let bestScore = 0;
+  for (let i = 0; i < header.length; i++) {
+    if (exclude.includes(i)) continue;
+    const h = header[i];
+    for (let n = 0; n < names.length; n++) {
+      const name = names[n];
+      // Earlier names in the list are more specific, so they score higher --
+      // "destination code" must beat a bare "code" wherever both appear.
+      const specificity = names.length - n;
+      const score = h === name ? specificity * 3 : h.startsWith(name) ? specificity * 2 : h.includes(name) ? specificity : 0;
+      if (score > bestScore) {
+        bestScore = score;
+        best = i;
+      }
+    }
+  }
+  return best;
 }
 
 /** The rate a prefix would be billed at: longest matching prefix wins. */
@@ -463,6 +550,61 @@ if (!deck || !deck.rates.length) {
 console.log(`  Rate deck: ${deck.name}`);
 console.log(`    from ${deck.source}, ${deck.rates.length} prefixes`);
 console.log('');
+
+/**
+ * A digest small enough to paste into a message.
+ *
+ * A carrier's global rate deck is tens of thousands of rows and several
+ * megabytes, which is too big to send anywhere and is commercially sensitive
+ * besides -- it is the wholesale price of every destination on earth, and
+ * anyone holding it can work out your margin exactly.
+ *
+ * None of that needs to leave your machine. The model uses a handful of
+ * numbers out of it, and this prints exactly those: what domestic costs, what
+ * the blend works out at, the worst rate in the deck, and enough of the shape
+ * to see whether the international tail is the usual one. Paste that; keep the
+ * file.
+ */
+if (flag('summarise') !== null || flag('summarize') !== null) {
+  const sorted = [...deck.rates].sort((a, b) => a.centsPerMin - b.centsPerMin);
+  const at = (q) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))];
+  const domestic = rateFor(deck, '1');
+  const named = (prefix, label) => {
+    const r = rateFor(deck, prefix);
+    return `    ${label.padEnd(22)} ${r === null ? 'not in this deck' : `${r.toFixed(4)}c/min`}`;
+  };
+
+  console.log('  ---- paste from here ----');
+  console.log('');
+  console.log(`  Deck: ${deck.name}, ${deck.rates.length} prefixes`);
+  console.log(`  Columns read: ${deck.source.replace(/^.*\(columns: /, '').replace(/\)$/, '')}`);
+  console.log('');
+  console.log('  Key destinations');
+  console.log(named('1', 'US & Canada'));
+  console.log(named('1900', 'US premium'));
+  console.log(named('1876', 'Jamaica'));
+  console.log(named('44', 'UK'));
+  console.log(named('52', 'Mexico'));
+  console.log(named('63', 'Philippines'));
+  console.log(named('91', 'India'));
+  console.log('');
+  console.log('  Shape of the whole deck');
+  console.log(`    cheapest             ${sorted[0].centsPerMin.toFixed(4)}c/min  ${sorted[0].label}`);
+  console.log(`    25th percentile      ${at(0.25).centsPerMin.toFixed(4)}c/min`);
+  console.log(`    median               ${at(0.5).centsPerMin.toFixed(4)}c/min`);
+  console.log(`    75th percentile      ${at(0.75).centsPerMin.toFixed(4)}c/min`);
+  console.log(`    99th percentile      ${at(0.99).centsPerMin.toFixed(4)}c/min`);
+  const worst = sorted[sorted.length - 1];
+  console.log(`    most expensive       ${worst.centsPerMin.toFixed(4)}c/min  ${worst.label}`);
+  console.log('');
+  // The number that decides whether "unlimited" is safe to sell, so it is
+  // stated rather than left to be read off the percentiles.
+  console.log(`  One seat talking 250 min at the worst rate: $${((worst.centsPerMin * 250) / 100).toFixed(2)}`);
+  console.log('');
+  console.log('  ---- to here ----');
+  console.log('');
+  process.exit(0);
+}
 
 // The blended outbound rate, and the tail that the blend hides.
 let blended = 0;
