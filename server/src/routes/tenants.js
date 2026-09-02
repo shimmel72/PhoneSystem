@@ -2,6 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
+import { outboundCeiling } from '../lib/outbound-ceiling.js';
 import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
@@ -65,7 +66,14 @@ router.get(
           WHERE t.id = ?`,
       )
       .get(tenant.id);
-    res.json({ data: detail });
+    // What the outbound ceiling actually is, and why.
+    //
+    // Derived rather than stored, so it moves with the seat count on its own
+    // -- an account that doubles in size does not need somebody to remember a
+    // column. Carried on the read so the number a call is refused against is
+    // visible before anybody is refused, rather than being reconstructed from
+    // the dialplan after a complaint.
+    res.json({ data: { ...detail, outbound_ceiling: outboundCeiling(detail) } });
   }),
 );
 

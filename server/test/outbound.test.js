@@ -60,7 +60,12 @@ describe('the outbound dialplan', () => {
     const acme = conf.slice(conf.indexOf('[outbound-tenant-1]'), conf.indexOf('[outbound-tenant-2]'));
     assert.match(acme, /Dial\(PJSIP\/\$\{DIALNUM\}@trunk-7,60,\$\{DIALOPTS\}\)/);
     // And nothing anywhere dials a made-up endpoint.
-    assert.doesNotMatch(conf, /@outbound/);
+    //
+    // Narrowed from a bare /@outbound/ when the fraud ceiling arrived: that
+    // counts channels with GROUP_COUNT(tenant-N@outbound), where "@outbound"
+    // names a *counter category*, not an endpoint. The check was never about
+    // the substring -- it is about nothing being dialled that does not exist.
+    assert.doesNotMatch(conf, /Dial\(PJSIP\/[^)]*@outbound/);
     assert.doesNotMatch(conf, /trunk-primary/);
   });
 

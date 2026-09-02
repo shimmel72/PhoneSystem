@@ -3,6 +3,7 @@ import { decrypt } from '../lib/secrets.js';
 import { db } from '../db/index.js';
 import { blockPatterns, describeBlock } from '../lib/call-blocks.js';
 import { FEATURE_CODES } from '../lib/feature-codes.js';
+import { outboundCeiling } from '../lib/outbound-ceiling.js';
 import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spam.js';
 import { recordQuality } from './call-quality.js';
 import { AmiClient } from './ami.js';
@@ -3387,7 +3388,16 @@ export function renderTrunks() {
       // Direct media off: the switch stays in the path, which is what makes
       // recording, and holding a call, possible at all.
       'direct_media=no',
-      ...(t.max_channels ? [`; max_channels=${t.max_channels} is enforced by the dialplan, not PJSIP`] : []),
+      // Was: "max_channels is enforced by the dialplan, not PJSIP" -- which
+      // was untrue for as long as it was there; nothing counted anything.
+      // The ceiling is real now, lives in the outbound context, and is
+      // derived from seats rather than read from this column, so the column
+      // is only a floor somebody may raise. Said accurately, because a
+      // comment asserting a control that does not exist is worse than no
+      // comment: it is the one you stop checking.
+      ...(t.max_channels
+        ? [`; max_channels=${t.max_channels} raises the outbound ceiling; see [outbound-tenant-*]`]
+        : []),
       '',
       // Inbound identification. Matching on the carrier's host is what makes
       // an incoming INVITE belong to this endpoint rather than being an
@@ -5275,10 +5285,26 @@ function renderOutboundForTenant(tenant) {
   }
 
   const id = trunkId(trunk);
+  // A ceiling on simultaneous outbound calls for this account.
+  //
+  // GROUP() puts the channel in a counted set and GROUP_COUNT() reads how
+  // many are in it, including this one -- so `> ceiling` admits exactly
+  // `ceiling` calls and refuses the next.
+  //
+  // This is a fraud ceiling, not a capacity limit: it is set well above what
+  // the account can plausibly use, because outbound concurrency costs nothing
+  // to reserve and a limit that bites in normal use is a busy signal. See
+  // lib/outbound-ceiling.js for how the number is arrived at.
+  //
+  // The group is set *before* the count is read and after nothing else, so
+  // two calls arriving together cannot both see the pre-increment figure.
+  const cap = outboundCeiling(tenant);
   for (const pattern of DIALLED_PATTERNS) {
     L.push(
       `exten => ${pattern},1,Set(DIALNUM=\${EXTEN})`,
       ` same => n,NoOp(Outbound \${DIALNUM} for ${sanitize(tenant.name)} via ${id})`,
+      ` same => n,Set(GROUP(outbound)=tenant-${tenant.id})`,
+      ` same => n,GotoIf($[\${GROUP_COUNT(tenant-${tenant.id}@outbound)} > ${cap.ceiling}]?ceiling,1)`,
       ...normaliseLines('dial'),
       // DIALOPTS carries the recording announcement and the one-touch option
       // out of the tenant context. A call that skips it is a call the account
@@ -5288,7 +5314,25 @@ function renderOutboundForTenant(tenant) {
       ' same => n,Hangup()',
     );
   }
-  L.push('');
+
+  L.push(
+    '',
+    `; ${cap.reason}`,
+    `exten => ceiling,1,NoOp(Outbound ceiling of ${cap.ceiling} reached for ${sanitize(tenant.name)})`,
+    // Loud on purpose. Hitting this is either fraud in progress or a ceiling
+    // set too low, and both want somebody looking at it today -- a refusal
+    // that only shows up as a customer complaint is how the limit gets
+    // switched off entirely instead of corrected.
+    ` same => n,Verbose(0,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) hit its outbound ` +
+      `ceiling of ${cap.ceiling} simultaneous calls dialling \${DIALNUM} -- ${cap.reason})`,
+    // 34, "no circuit available": congestion. The caller hears fast busy,
+    // which is what running out of lines has always sounded like, and any
+    // retry logic upstream treats it as temporary rather than as a bad
+    // number worth giving up on.
+    ' same => n,Congestion(5)',
+    ' same => n,Hangup(34)',
+    '',
+  );
   return L;
 }
 
