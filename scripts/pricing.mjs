@@ -122,6 +122,30 @@ const A = {
   // answering it by fiddling --margin until the output matches is how you end
   // up believing a figure you reverse-engineered.
   priceCents: num('price', 0),
+
+  // Infrastructure as a real monthly bill, not a per-seat guess.
+  //
+  // --platform-cost is per seat, which quietly assumes your hosting scales
+  // with seats. It does not. A box running Asterisk and this portal costs the
+  // same with ten seats on it as with two hundred, and at ten seats that
+  // difference is the whole answer: $0.75/seat means $7.50/month of servers,
+  // backups and monitoring, which is not a real number for anybody.
+  //
+  // Given here, it is divided across the platform's seats and replaces
+  // --platform-cost. That makes the thing that actually hurts at low scale --
+  // fixed cost over few seats -- visible instead of assumed away.
+  fixedCostCents: num('fixed-cost', 0),
+
+  // Revenue that does not depend on seat count.
+  //
+  // Your costs are shaped as fixed-plus-per-seat: channels come in whole
+  // units, hosting is a monthly bill, minutes are per seat. Pricing purely
+  // per seat asks a small account to carry a share of the fixed half that it
+  // cannot -- which is why a pure per-seat price at ten seats has to be
+  // absurd to work at all. A base fee per account matches the price to the
+  // cost, and is what wholesale UCaaS actually does.
+  accountFeeCents: num('account-fee', 0),
+  accounts: Math.max(1, num('accounts', 1)),
 };
 A.totalSeats = A.totalSeats || A.seats;
 
@@ -470,7 +494,10 @@ const outMin = A.minutes;
 const inMin = A.minutes * A.inboundRatio;
 const totalMin = outMin + inMin;
 const didCents = A.didsPerSeat * A.didCostCents;
-const fixedCents = didCents + A.platformCents;
+// Infrastructure per seat: the real monthly bill spread across the platform
+// when one was given, otherwise the per-seat guess.
+const infraCents = A.fixedCostCents > 0 ? A.fixedCostCents / A.totalSeats : A.platformCents;
+const fixedCents = didCents + infraCents;
 
 // Metered: every minute is billed, so cost rises with how much people talk.
 const meteredMinuteCents = totalMin * blended;
@@ -510,7 +537,10 @@ console.log(`    inbound calling    ${money(inMin * (1 - intlShare) * blended).p
 console.log(`    outbound calling   ${money(outboundSeatCents).padStart(12)}  ${money(outboundSeatCents).padStart(12)}`);
 console.log(`    international      ${money(intlSeatCents).padStart(12)}  ${money(intlSeatCents).padStart(12)}`);
 console.log(`    numbers            ${money(didCents).padStart(12)}  ${money(didCents).padStart(12)}`);
-console.log(`    platform           ${money(A.platformCents).padStart(12)}  ${money(A.platformCents).padStart(12)}`);
+console.log(
+  `    platform           ${money(infraCents).padStart(12)}  ${money(infraCents).padStart(12)}` +
+    (A.fixedCostCents > 0 ? `   (${money(A.fixedCostCents)}/mo over ${A.totalSeats} seats)` : ''),
+);
 console.log('    ------------------------------------------------');
 console.log(`    cost per seat      ${money(meteredSeat).padStart(12)}  ${money(channelSeat).padStart(12)}`);
 
@@ -540,6 +570,36 @@ if (A.priceCents > 0) {
   console.log(`  On ${cheaper}, a ${Math.round(A.margin * 100)}% margin means ${money(price)}/seat/month`);
   console.log(`    gross profit       ${money(price - seatCost).padStart(8)} per seat`);
   console.log(`    on ${A.seats} seats        ${money((price - seatCost) * A.seats).padStart(8)} a month`);
+}
+
+// ---------------------------------------------------- the whole business
+//
+// Per-seat margin is a ratio, and a ratio is not what pays anybody. At small
+// scale the honest question is what the platform *makes*, in money, against
+// what it costs to run -- and that is where a healthy-looking percentage on
+// ten seats turns out to be fifty dollars a month.
+if (A.priceCents > 0) {
+  const seatRevenue = price * A.totalSeats;
+  const feeRevenue = A.accountFeeCents * A.accounts;
+  const revenue = seatRevenue + feeRevenue;
+  const cost = seatCost * A.totalSeats;
+  console.log('');
+  console.log(`  The whole platform: ${A.totalSeats} seat(s) across ${A.accounts} account(s)`);
+  console.log(`    seat revenue       ${money(seatRevenue).padStart(9)} a month`);
+  if (feeRevenue) {
+    console.log(`    account fees       ${money(feeRevenue).padStart(9)} a month  (${money(A.accountFeeCents)} x ${A.accounts})`);
+  }
+  console.log(`    total cost         ${money(cost).padStart(9)} a month`);
+  console.log(`    gross profit       ${money(revenue - cost).padStart(9)} a month   ${Math.round(((revenue - cost) / revenue) * 100)}%`);
+  if (!feeRevenue && revenue - cost < 30000) {
+    console.log('');
+    console.log('    Thin, and the per-seat percentage above hides it. Your costs are');
+    console.log('    fixed-plus-per-seat -- whole channels, one hosting bill, minutes');
+    console.log('    per seat -- so a price that is purely per seat asks a small');
+    console.log('    account to carry a share of the fixed half it cannot. Try');
+    console.log('    --account-fee, which matches the shape of the price to the');
+    console.log('    shape of the cost.');
+  }
 }
 
 // What the same price is worth as the platform grows. A price is set once and

@@ -121,6 +121,9 @@ ordinary customers and saves you from the one that isn't.
 | Seats across the platform | `--total-seats` | = `--seats` | What channels are actually bought against. Set it to your whole book, not one account. |
 | Target gross margin | `--margin` | 0.70 | 70% is a normal software-ish target. 60% is defensible with a lot of seats. |
 | A price you have already picked | `--price` | — | In cents. Runs the model backwards: what margin does this price leave, and how much talking does it survive? |
+| Hosting as a real monthly bill | `--fixed-cost` | — | In cents/month, spread across `--total-seats`. Replaces `--platform-cost`. Use this below ~100 seats, where hosting is most of the cost. |
+| Revenue per account per month | `--account-fee` | 0 | In cents. The lever that makes small accounts work. |
+| How many accounts | `--accounts` | 1 | Only used with `--account-fee`. |
 
 **These are assumptions, and the script says so.** Once you have a full month
 of ordinary traffic, replace them with a measurement:
@@ -204,6 +207,40 @@ cost is shared across more seats.
 their own retail, your margin is the first of two and does not need to be 70%;
 theirs is the second. The script says when a price is under the target rather
 than treating it as an error.
+
+---
+
+## Starting from nothing
+
+Below roughly a hundred seats, the per-seat margin is not the number that
+decides anything. Your costs are **fixed-plus-per-seat** — channels come in
+whole units, hosting is one monthly bill, only minutes are really per seat —
+so at ten seats the fixed half is most of the cost and a healthy-looking
+percentage is a rounding error in money.
+
+```bash
+node scripts/pricing.mjs --price 1099 --seats 10 --total-seats 10 \
+  --fixed-cost 5000 --account-fee 4900
+```
+
+`--fixed-cost` is the correction that matters. `--platform-cost` is per seat,
+which quietly assumes hosting scales with seats; it does not, and at ten seats
+its $0.75 default means you have assumed $7.50/month of servers, backups and
+monitoring.
+
+At 10 seats on $10.99, with hosting as a real bill:
+
+| Hosting | No base fee | + $49 base | + $99 base |
+|---|---|---|---|
+| $20/mo | $39.53 (36%) | $88.53 (56%) | $138.53 (66%) |
+| $50/mo | $9.53 (9%) | $58.53 (37%) | $108.53 (52%) |
+
+Two levers, and the base fee is the bigger one. **A price that is purely per
+seat asks a small account to carry a share of the fixed half it cannot** —
+which is why a pure per-seat number has to be absurd to work at ten seats, and
+why wholesale UCaaS charges a platform fee per account plus a price per seat.
+It also dilutes itself as an account grows, so it is easy to sell: $49 + 10
+seats is $15.89 a seat, $49 + 100 seats is $11.48.
 
 ---
 
