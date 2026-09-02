@@ -112,6 +112,16 @@ const A = {
   totalSeats: num('total-seats', 0),
 
   margin: num('margin', 0.7),
+
+  // A price you have already decided on, in cents.
+  //
+  // The script's usual direction is cost -> margin -> price. This runs it
+  // backwards: given a price somebody has picked for commercial reasons, what
+  // margin does it actually leave and how much talking does it survive? That
+  // is the question anybody with a number in mind is really asking, and
+  // answering it by fiddling --margin until the output matches is how you end
+  // up believing a figure you reverse-engineered.
+  priceCents: num('price', 0),
 };
 A.totalSeats = A.totalSeats || A.seats;
 
@@ -512,11 +522,43 @@ console.log(`    covers ${platformChannels * A.callsPerChannel} simultaneous inb
 console.log(`    across ${A.totalSeats} platform seat(s), needing about ${inboundCalls(A.totalSeats).toFixed(1)} inbound with headroom`);
 console.log(`    (of ${requiredCalls(A.totalSeats).toFixed(1)} total concurrent; the outbound half stays metered)`);
 
-const price = seatCost / (1 - A.margin);
+const price = A.priceCents > 0 ? A.priceCents : seatCost / (1 - A.margin);
+const marginAt = (p) => (p > 0 ? (p - seatCost) / p : 0);
 console.log('');
-console.log(`  On ${cheaper}, a ${Math.round(A.margin * 100)}% margin means ${money(price)}/seat/month`);
-console.log(`    gross profit       ${money(price - seatCost).padStart(8)} per seat`);
-console.log(`    on ${A.seats} seats        ${money((price - seatCost) * A.seats).padStart(8)} a month`);
+if (A.priceCents > 0) {
+  console.log(`  At ${money(price)}/seat/month on ${cheaper}, the margin is ${Math.round(marginAt(price) * 100)}%`);
+  console.log(`    cost per seat      ${money(seatCost).padStart(8)}`);
+  console.log(`    gross profit       ${money(price - seatCost).padStart(8)} per seat`);
+  console.log(`    on ${A.seats} seats        ${money((price - seatCost) * A.seats).padStart(8)} a month`);
+  if (marginAt(price) < A.margin) {
+    console.log('');
+    console.log(`    That is under the ${Math.round(A.margin * 100)}% target. Not necessarily wrong --`);
+    console.log('    a wholesale price a reseller marks up is a different trade from a');
+    console.log('    retail one -- but it is the number to have decided deliberately.');
+  }
+} else {
+  console.log(`  On ${cheaper}, a ${Math.round(A.margin * 100)}% margin means ${money(price)}/seat/month`);
+  console.log(`    gross profit       ${money(price - seatCost).padStart(8)} per seat`);
+  console.log(`    on ${A.seats} seats        ${money((price - seatCost) * A.seats).padStart(8)} a month`);
+}
+
+// What the same price is worth as the platform grows. A price is set once and
+// lived with for years, so the interesting question is not the margin today
+// but whether it improves or decays -- and on channel billing it improves,
+// because the fixed half of the cost is shared across more seats.
+if (A.priceCents > 0) {
+  console.log('');
+  console.log('    The same price as the platform grows');
+  for (const n of [25, 100, 500, 1000]) {
+    const ch = channelsFor(n);
+    const cost = channelCost(ch) / n + outboundSeatCents + intlSeatCents + fixedCents;
+    const m = (price - cost) / price;
+    console.log(
+      `      ${String(n).padStart(4)} seats   cost ${money(cost).padStart(7)}` +
+        `   profit ${money(price - cost).padStart(7)}   ${String(Math.round(m * 100)).padStart(3)}%`,
+    );
+  }
+}
 
 // ------------------------------------------------------------- the break-even
 //

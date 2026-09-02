@@ -120,6 +120,7 @@ ordinary customers and saves you from the one that isn't.
 | Calls per channel | `--calls-per-channel` | 10 | Telnyx carries ten per channel. Other carriers mean one call by the same word — check before trusting it. |
 | Seats across the platform | `--total-seats` | = `--seats` | What channels are actually bought against. Set it to your whole book, not one account. |
 | Target gross margin | `--margin` | 0.70 | 70% is a normal software-ish target. 60% is defensible with a lot of seats. |
+| A price you have already picked | `--price` | — | In cents. Runs the model backwards: what margin does this price leave, and how much talking does it survive? |
 
 **These are assumptions, and the script says so.** Once you have a full month
 of ordinary traffic, replace them with a measurement:
@@ -168,6 +169,41 @@ not make usage risk disappear — they halve it.
 
 This is the table to look at before agreeing a price. It answers "what if I am
 wrong about usage", which — given you do not yet have traffic — you might be.
+
+---
+
+## Checking a price you have already picked
+
+`--price` runs the model backwards. Given a number chosen for commercial
+reasons, it reports the margin that number actually leaves rather than making
+you fiddle with `--margin` until the output matches — which is how you end up
+believing a figure you reverse-engineered.
+
+```bash
+node scripts/pricing.mjs --price 1099 --total-seats 100
+```
+
+```
+  At $10.99/seat/month on channels, the margin is 56%
+    cost per seat         $4.81
+    gross profit          $6.18 per seat
+
+    The same price as the platform grows
+        25 seats   cost   $5.31   profit   $5.68    52%
+       100 seats   cost   $4.81   profit   $6.18    56%
+       500 seats   cost   $4.46   profit   $6.53    59%
+      1000 seats   cost   $4.33   profit   $6.66    61%
+```
+
+The growth table is the part worth reading. A price is set once and lived with
+for years, so the question is not the margin today but whether it improves or
+decays — and on channel billing it improves, because the fixed half of the
+cost is shared across more seats.
+
+**A wholesale price is a different trade from a retail one.** If resellers set
+their own retail, your margin is the first of two and does not need to be 70%;
+theirs is the second. The script says when a price is under the target rather
+than treating it as an error.
 
 ---
 
