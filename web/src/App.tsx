@@ -9,6 +9,7 @@ import { PublicQuote } from './pages/PublicQuote';
 import { SetPassword } from './pages/SetPassword';
 import { Dashboard } from './pages/Dashboard';
 import { StaffHome } from './pages/StaffHome';
+import { CustomerHome } from './pages/CustomerHome';
 import { Profile } from './pages/Profile';
 import { ResellerHome } from './pages/ResellerHome';
 import { Resellers } from './pages/Resellers';
@@ -82,6 +83,12 @@ export function App() {
       <Route path="/login" element={<Navigate to="/" replace />} />
       <Route element={<Layout />}>
         <Route index element={<Home />} />
+        {/* The charts, which used to be what the root path showed. Still
+            here, still useful, and now on a route of its own so that home
+            can be the thing somebody signing in actually wants — see
+            pages/CustomerHome.tsx. Anyone who had bookmarked the dashboard
+            was bookmarking "/", which still resolves. */}
+        <Route path="dashboard" element={<Dashboard />} />
         {/* Extensions folded into Users: one screen makes a person, their
             line and their number. Kept as a redirect so bookmarks and any
             link still land somewhere useful rather than on a blank page. */}
@@ -143,13 +150,21 @@ export function App() {
 /**
  * What the root path shows, which depends on where you are.
  *
- * Staff standing in their own console get the short list of things they came
- * to do. Inside a customer's phone system -- and for a customer, who is only
- * ever inside their own -- it is that account's dashboard. One route, because
- * "home" is one idea; two answers, because they are two places.
+ * Tiles either way now. Staff standing in their own console get the short list
+ * of things a reseller does; inside a customer's phone system -- and for a
+ * customer, who is only ever inside their own -- it is the list of things you
+ * do to a phone system. One route, because "home" is one idea; two answers,
+ * because they are two places.
+ *
+ * It used to be tiles for staff and the *dashboard* for everybody else, and
+ * that was the wrong split. The dashboard answers "how is it going", which is
+ * a fine question and not the one anybody has at the moment they sign in --
+ * nobody opens their phone system to look at a chart. They came to add a
+ * person, point a number somewhere else, or find out who rang. The charts are
+ * one click away on /dashboard, and are the first tile.
  */
 function Home() {
   const { entered } = useTenant();
   const { user } = useAuth();
-  return user?.is_staff && !entered ? <StaffHome /> : <Dashboard />;
+  return user?.is_staff && !entered ? <StaffHome /> : <CustomerHome />;
 }

@@ -91,9 +91,14 @@ describe('the idle clock, and who it runs for', () => {
     assert.equal(idleLimitFor(person, 'app'), 60);
   });
 
-  test('and asking for it on the phones does not shorten the consoles', () => {
-    process.env.APP_IDLE_MINUTES = '60';
-    assert.equal(idleLimitFor(person, 'portal'), 0);
+  test('and asking for it on the phones does not change the consoles', () => {
+    // 60 is the console default, and it is reached here by *not being
+    // touched* rather than by APP_IDLE_MINUTES leaking across -- which is
+    // what the assertion is for. Setting APP_IDLE_MINUTES to something other
+    // than the portal default is what makes the two distinguishable.
+    process.env.APP_IDLE_MINUTES = '45';
+    assert.equal(idleLimitFor(person, 'app'), 45);
+    assert.equal(idleLimitFor(person, 'portal'), 60);
   });
 
   test('still defaults to the portal when nobody says which door', () => {
@@ -102,9 +107,14 @@ describe('the idle clock, and who it runs for', () => {
   });
 
   test('a nonsense value falls back rather than disabling the clock silently', () => {
+    // This test's name only became true when the console default stopped
+    // being zero. It used to assert that "soon" and "-5" both produced 0 --
+    // which is what the name calls disabling the clock silently, and was
+    // indistinguishable from the default. Now the fallback is a real limit,
+    // so a typo in the env file loses the setting rather than the control.
     process.env.APP_IDLE_MINUTES = 'soon';
-    assert.equal(idleLimitFor(person, 'app'), 0);
+    assert.equal(idleLimitFor(person, 'app'), 0); // the phone default, and it is off on purpose
     process.env.IDLE_MINUTES = '-5';
-    assert.equal(idleLimitFor(person, 'portal'), 0);
+    assert.equal(idleLimitFor(person, 'portal'), 60);
   });
 });

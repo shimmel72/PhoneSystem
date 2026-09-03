@@ -148,6 +148,12 @@ describe('signing in, and staying signed in', () => {
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
+        // This rig signs the same two accounts in a dozen times in a few
+        // seconds, which is a credential-stuffing run as far as the limiter
+        // is concerned. Raised rather than worked around by testing less --
+        // see the note on `perAccount` in routes/auth.js.
+        LOGIN_ACCOUNT_RATE_LIMIT: '200',
+        AUTH_RATE_LIMIT: '500',
       },
       stdio: 'ignore',
     });
@@ -270,7 +276,7 @@ describe('signing in, and staying signed in', () => {
     assert.equal(after.status, 401);
   });
 
-  test('a session left alone past the limit is over', async () => {
+  test('an ordinary session survives a coffee break', async () => {
     const { body } = await login('garage@example.com');
     assert.equal((await api('/dashboard', { token: body.token })).status, 200);
 
@@ -279,10 +285,70 @@ describe('signing in, and staying signed in', () => {
     sql(`const { db } = await import('./src/db/index.js');
          db.prepare("UPDATE sessions SET last_seen_at = datetime('now','-40 minutes') WHERE ended_at IS NULL").run();`);
 
-    // The garage is not a PHI account, so this only bites because IDLE_MINUTES
-    // is not set... which means it should NOT bite. Off by default is
-    // deliberate: an idle timeout on an ordinary phone system is a nuisance.
+    // Forty minutes is inside the hour. This half matters as much as the
+    // other: a timeout tight enough to catch somebody who stepped away from
+    // their desk is one that gets switched off.
     assert.equal((await api('/dashboard', { token: body.token })).status, 200);
+  });
+
+  test('and does not survive an afternoon of nothing', async () => {
+    // This is the change. It used to be off for ordinary accounts, and these
+    // consoles sit on shared desks -- a signed-in one is every extension,
+    // every recording and every invoice.
+    const { body } = await login('garage@example.com');
+    assert.equal((await api('/dashboard', { token: body.token })).status, 200);
+
+    sql(`const { db } = await import('./src/db/index.js');
+         db.prepare("UPDATE sessions SET last_seen_at = datetime('now','-70 minutes') WHERE ended_at IS NULL").run();`);
+
+    const after = await api('/dashboard', { token: body.token });
+    assert.equal(after.status, 401);
+    assert.match(after.body.error ?? after.body.message ?? '', /inactivity/i);
+  });
+
+  // ------------------------------------------------------ the absolute cap ---
+
+  test('a session that is used constantly still ends eventually', async () => {
+    // The one the idle clock cannot catch. A console clicked once an hour is
+    // never idle, so without a ceiling that session never ends -- and it was
+    // the token's expiry holding the line, which is a side effect rather than
+    // a decision: raise TOKEN_TTL for any reason and the ceiling moves with
+    // it, silently.
+    const { body } = await login('garage@example.com');
+    assert.equal((await api('/dashboard', { token: body.token })).status, 200);
+
+    // Old, but touched a moment ago -- which is exactly the state the idle
+    // clock has nothing to say about.
+    sql(`const { db } = await import('./src/db/index.js');
+         db.prepare(\`UPDATE sessions SET created_at = datetime('now','-13 hours'),
+                                          last_seen_at = datetime('now')
+                      WHERE ended_at IS NULL\`).run();`);
+
+    const after = await api('/dashboard', { token: body.token });
+    assert.equal(after.status, 401);
+    // Not reported as inactivity, because it was not: saying "you were away"
+    // to somebody who was working all afternoon is the kind of wrong message
+    // that produces a support ticket.
+    assert.match(after.body.error ?? after.body.message ?? '', /signed in for a while/i);
+  });
+
+  test('a session inside the ceiling is left alone', async () => {
+    const { body } = await login('garage@example.com');
+    sql(`const { db } = await import('./src/db/index.js');
+         db.prepare(\`UPDATE sessions SET created_at = datetime('now','-11 hours'),
+                                          last_seen_at = datetime('now')
+                      WHERE ended_at IS NULL\`).run();`);
+    assert.equal((await api('/dashboard', { token: body.token })).status, 200);
+  });
+
+  test('the limits are reported, so the screen can state them', async () => {
+    // A timeout nobody was told about is indistinguishable from a bug: being
+    // signed out at four o'clock reads as the portal having dropped you.
+    const { body } = await login('garage@example.com');
+    const res = await api('/auth/sessions', { token: body.token });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.limits.idle_minutes, 60);
+    assert.equal(res.body.limits.max_hours, 12);
   });
 
   test('and for an account that reaches health information, it does bite', async () => {

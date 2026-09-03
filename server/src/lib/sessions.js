@@ -31,11 +31,21 @@ const idleMinutes = (raw, fallback) => {
 /**
  * The idle limit for this person.
  *
- * Off by default, because an idle timeout on an ordinary business phone system
- * is a nuisance that buys very little -- and on by default for anyone with
- * access to an account carrying health information, where it is the control
- * the rule actually names. Fifteen minutes is the number every hospital
- * security questionnaire asks for.
+ * **On by default now, at an hour.** It used to be off, on the reasoning that
+ * an idle timeout on an ordinary business phone system is a nuisance that buys
+ * very little -- and that was half right. What it missed is where these
+ * consoles actually sit: on a shared desk in a back office, or on a reception
+ * machine that a dozen people walk past. A signed-in portal on one of those is
+ * every extension, every recording and every invoice, and "nobody touched it
+ * for an hour" is decent evidence that the person who signed in has gone.
+ *
+ * An hour rather than fifteen minutes, because the failure of a timeout that
+ * is too tight is not inconvenience -- it is that somebody turns it off, or
+ * stops using the portal and rings support instead. Fifteen is right where the
+ * rule names it and wrong as a default for a receptionist adding an extension
+ * between calls.
+ *
+ * `IDLE_MINUTES=0` turns it off, and a deployment that wants that can say so.
  */
 export function idleLimitFor(user, audience = 'portal') {
   /*
@@ -67,7 +77,7 @@ export function idleLimitFor(user, audience = 'portal') {
    */
   if (audience === 'app') return idleMinutes(process.env.APP_IDLE_MINUTES, 0);
 
-  const global = idleMinutes(process.env.IDLE_MINUTES, 0);
+  const global = idleMinutes(process.env.IDLE_MINUTES, 60);
   const phi = idleMinutes(process.env.PHI_IDLE_MINUTES, 15);
   const health = Boolean(user?.tenant_id) && carriesPhi(user.tenant_id);
   if (!health) return global;
@@ -75,6 +85,40 @@ export function idleLimitFor(user, audience = 'portal') {
   // than the PHI one is not loosened by being a PHI account.
   return global > 0 ? Math.min(global, phi) : phi;
 }
+
+/**
+ * The longest a session may live, however busy it is.
+ *
+ * The idle clock answers "has this been left unattended". This answers a
+ * different question that nothing was asking: **how long may somebody stay
+ * signed in on the strength of one authentication?** Without it, a console
+ * that is clicked once an hour is never idle and never ends -- so a browser on
+ * a machine that changed hands, or a session opened before somebody's access
+ * was meant to be reviewed, simply carries on.
+ *
+ * It looked as though the token's own expiry covered this, and that is exactly
+ * the kind of coverage worth being suspicious of: it is a side effect rather
+ * than a decision. Raise TOKEN_TTL for any reason -- a complaint about being
+ * signed out mid-afternoon is the usual one -- and the absolute ceiling moves
+ * with it, silently, because nothing else was holding one.
+ *
+ * Twelve hours on the portal, which is a shift. The app is deliberately far
+ * longer: what a softphone does after being signed out is miss calls, and
+ * re-authenticating a handset is a person finding their password rather than
+ * clicking through a form they were already looking at.
+ */
+const MAX_HOURS = () => {
+  const raw = Number(process.env.SESSION_MAX_HOURS);
+  return Number.isFinite(raw) && raw >= 0 ? raw : 12;
+};
+
+const APP_MAX_HOURS = () => {
+  const raw = Number(process.env.APP_SESSION_MAX_HOURS);
+  return Number.isFinite(raw) && raw >= 0 ? raw : 24 * 180;
+};
+
+export const maxLifetimeFor = (audience = 'portal') =>
+  audience === 'app' ? APP_MAX_HOURS() : MAX_HOURS();
 
 /** Opens a session and returns its id, which goes on the token as `jti`. */
 export function startSession({ user, audience = 'portal', req, mfaOk = true }) {
@@ -147,6 +191,20 @@ export function touchSession(id, user) {
     endSession(id, 'idle');
     return 'idle';
   }
+
+  // And the ceiling, checked whether or not anything has been idle. This is
+  // the one an active session cannot dodge by being used: a console clicked
+  // once an hour is never idle, and without this it never ends either.
+  //
+  // Checked after the idle clock so that a session which is both stale and old
+  // is reported as idle, which is the more useful of the two answers to the
+  // person reading it -- "you were away" rather than "time's up".
+  const maxHours = maxLifetimeFor(row.audience);
+  const born = Date.parse(`${row.created_at}Z`);
+  if (maxHours > 0 && Number.isFinite(born) && Date.now() - born > maxHours * 60 * MINUTE) {
+    endSession(id, 'expired');
+    return 'expired';
+  }
   if (idleFor > MINUTE) {
     db.prepare(`UPDATE sessions SET last_seen_at = datetime('now') WHERE id = ?`).run(String(id));
   }
@@ -156,6 +214,10 @@ export function touchSession(id, user) {
 /** What to tell somebody whose session is over, in their words rather than ours. */
 export const SESSION_MESSAGES = {
   idle: 'You were signed out after a period of inactivity. Please sign in again.',
+  // Said as a fact about time rather than as a fault, because it is one:
+  // nothing has gone wrong and nobody did anything. A message that reads as
+  // an error sends people to support.
+  expired: 'You have been signed in for a while, so please sign in again.',
   revoked: 'This session was ended by an administrator. Please sign in again.',
   signed_out: 'You are signed out. Please sign in again.',
   password_changed: 'Your password was changed -- please sign in again.',

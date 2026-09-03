@@ -533,7 +533,8 @@ function SecondFactorCard() {
   const me = useQuery({ queryKey: ['me'], queryFn: () => api<{ user: any }>('/auth/me') });
   const sessions = useQuery({
     queryKey: ['sessions'],
-    queryFn: () => api<{ data: any[] }>('/auth/sessions'),
+    queryFn: () =>
+      api<{ data: any[]; limits: { idle_minutes: number; max_hours: number } }>('/auth/sessions'),
   });
   // Browsers that will not be asked for a code. Only meaningful with an
   // authenticator on, and the server refuses the route without one.
@@ -701,7 +702,25 @@ function SecondFactorCard() {
 
         {sessions.data?.data?.length ? (
           <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">
-            <div className="mb-2 text-sm font-medium">Where you are signed in</div>
+            <div className="mb-1 text-sm font-medium">Where you are signed in</div>
+            {/* The limits, said plainly.
+                A timeout nobody was told about is indistinguishable from a
+                bug: being signed out at four o'clock reads as the portal
+                having dropped you, and the person it happens to files a
+                ticket rather than shrugging. */}
+            <p className="mb-2 text-xs text-slate-500 dark:text-neutral-400">
+              {[
+                sessions.data?.limits?.idle_minutes
+                  ? `Signed out after ${sessions.data.limits.idle_minutes} minutes without activity`
+                  : null,
+                sessions.data?.limits?.max_hours
+                  ? `and after ${sessions.data.limits.max_hours} hours either way`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(' ') || 'This session has no time limit set.'}
+              .
+            </p>
             <ul className="space-y-1 text-sm text-slate-600 dark:text-neutral-300">
               {sessions.data.data.map((s: any, i: number) => (
                 <li key={i}>

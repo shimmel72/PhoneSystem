@@ -1,0 +1,202 @@
+import { useQuery } from '@tanstack/react-query';
+import { api } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { number } from '../lib/format';
+import { LoadingBlock, PageHeader } from '../components/ui';
+import { TileGrid, type Tile } from '../components/Tiles';
+
+/**
+ * Where everybody who is inside a phone system lands after signing in.
+ *
+ * Staff standing in their own console have had a page like this since it was
+ * built; a customer got the dashboard instead — thirty days of call volume,
+ * a missed-call rate, a chart of minutes. That is a good screen and it is the
+ * wrong first one, because it answers *how is it going* and the question
+ * somebody has at the moment they sign in is *what did I come here to do*.
+ * Nobody signs into a phone system to look at a chart. They came to add a
+ * person, point a number somewhere else, or find out who rang.
+ *
+ * The dashboard is still there, on /dashboard, and it is the first tile.
+ *
+ * Each tile carries one live number, and the number is the one that would
+ * send somebody into that screen: unheard voicemail, phones that are not
+ * registered, calls missed today. A grid of identical cards is a menu; the
+ * numbers are what make it worth reading on the way past.
+ */
+export function CustomerHome() {
+  const { user } = useAuth();
+  const plain = user?.role === 'customer_user';
+  // Staff who have entered a customer see this page too, and a couple of the
+  // destinations are not the same route on their side of the platform.
+  const staffHere = Boolean(user?.is_staff);
+
+  const { data: d, isLoading } = useQuery({
+    queryKey: ['dashboard'],
+    queryFn: () => api<any>('/dashboard'),
+  });
+  // The one number the dashboard does not carry and the one most likely to be
+  // why somebody opened the portal at all.
+  const vm = useQuery({
+    queryKey: ['voicemail-summary'],
+    queryFn: () => api<{ data: any }>('/voicemail/summary', { envelope: true }),
+  });
+
+  const counts = d?.counts ?? {};
+  const today = d?.today ?? {};
+  const unheard = vm.data?.data?.unheard ?? 0;
+  const owing = (d?.open_invoices ?? []).length;
+
+  // A tile whose query has not answered says so rather than showing a zero.
+  // "0 phones registered" on a working switch sends somebody hunting a fault
+  // that is not there — the same trap the staff page documents.
+  const settled = (q: { isSuccess: boolean }, value: string) => (q.isSuccess ? value : '—');
+  const dashQ = { isSuccess: Boolean(d) };
+
+  /**
+   * What a plain user sees.
+   *
+   * Their own voicemail, their own call history, and their settings. Not a
+   * shorter version of an administrator's page: a customer_user cannot add a
+   * person or move a number, and the API refuses both, so a tile for either
+   * is a tile that leads to a refusal.
+   */
+  const mine: Tile[] = [
+    {
+      to: '/voicemail',
+      title: 'Voicemail',
+      blurb: 'Messages waiting for you',
+      stat: settled(vm, number(unheard)),
+      statLabel: unheard === 1 ? 'unheard message' : 'unheard messages',
+      icon: 'voicemail',
+    },
+    {
+      to: '/calls',
+      title: 'Call history',
+      blurb: 'Who rang, when, and how long you spoke',
+      stat: settled(dashQ, number(today.calls ?? 0)),
+      statLabel: 'today',
+      icon: 'history',
+    },
+    {
+      to: '/devices',
+      title: 'My phones',
+      blurb: 'Desk phones and apps signed in as you',
+      icon: 'devices',
+    },
+    {
+      to: '/settings',
+      title: 'Settings',
+      blurb: 'Your password, your second factor and your timezone',
+      icon: 'settings',
+    },
+  ];
+
+  /** Running the phone system, which is a customer administrator's job. */
+  const running: Tile[] = [
+    {
+      to: '/dashboard',
+      title: 'Dashboard',
+      blurb: 'Call volume, minutes and what was missed',
+      stat: settled(dashQ, number(today.missed ?? 0)),
+      statLabel: (today.missed ?? 0) === 1 ? 'missed today' : 'missed today',
+      icon: 'dashboard',
+    },
+    {
+      to: '/users',
+      title: 'People',
+      blurb: 'Add somebody, give them a line and a number',
+      stat: settled(dashQ, number(counts.extensions ?? 0)),
+      statLabel: (counts.extensions ?? 0) === 1 ? 'extension' : 'extensions',
+      icon: 'people',
+    },
+    {
+      to: '/numbers',
+      title: 'Phone numbers',
+      blurb: 'What you own, and where each one rings',
+      stat: settled(dashQ, number(counts.dids ?? 0)),
+      statLabel: (counts.dids ?? 0) === 1 ? 'number' : 'numbers',
+      icon: 'numbers',
+    },
+    {
+      to: '/routing',
+      title: 'Call routing',
+      blurb: 'Menus, ring groups and opening hours',
+      stat: settled(dashQ, number((counts.ivrs ?? 0) + (counts.ring_groups ?? 0))),
+      statLabel: 'menus and groups',
+      icon: 'routing',
+    },
+    {
+      to: '/devices',
+      title: 'Phones',
+      blurb: 'Handsets and apps, and whether the switch can see them',
+      // Registered against total, because either number alone is misleading:
+      // "12 phones" says nothing about whether any of them can ring.
+      stat: settled(dashQ, `${number(counts.registered ?? 0)} of ${number(counts.total_endpoints ?? 0)}`),
+      statLabel: 'registered',
+      icon: 'devices',
+    },
+    {
+      to: '/voicemail',
+      title: 'Voicemail',
+      blurb: 'Every mailbox on the account',
+      stat: settled(vm, number(unheard)),
+      statLabel: unheard === 1 ? 'unheard message' : 'unheard messages',
+      icon: 'voicemail',
+    },
+    {
+      to: '/calls',
+      title: 'Call history',
+      blurb: 'Every call in and out, and what it cost',
+      stat: settled(dashQ, number(today.calls ?? 0)),
+      statLabel: today.calls === 1 ? 'call today' : 'calls today',
+      icon: 'history',
+    },
+    {
+      to: '/recordings',
+      title: 'Recordings',
+      blurb: 'What was kept, and for how long',
+      icon: 'recordings',
+    },
+    // Billing is the one destination here that is not the same route for
+    // everybody looking at this page. /billing is a customer's self-service
+    // view and is not registered for staff at all, so a staff member who had
+    // entered a customer would have got a tile that bounced them back to the
+    // page they clicked it from. They get the invoices screen instead, which
+    // is where the same question is answered on their side.
+    staffHere
+      ? {
+        to: '/invoices',
+        title: 'Invoices',
+        blurb: 'What this account has been billed, and what is outstanding',
+        stat: settled(dashQ, number(owing)),
+        statLabel: owing === 1 ? 'open invoice' : 'open invoices',
+        icon: 'billing',
+      }
+      : {
+        to: '/billing',
+        title: 'Billing',
+        blurb: 'Your plan, your invoices and what is outstanding',
+        stat: settled(dashQ, number(owing)),
+        statLabel: owing === 1 ? 'open invoice' : 'open invoices',
+        icon: 'billing',
+      },
+  ];
+
+  const tiles = plain ? mine : running;
+
+  return (
+    <>
+      <PageHeader
+        title={`Welcome back, ${user?.name?.split(' ')[0] ?? ''}`.trim()}
+        subtitle={user?.tenant?.name ?? 'Your phone system'}
+      />
+      {isLoading ? (
+        <LoadingBlock />
+      ) : (
+        <div className="mx-auto max-w-4xl">
+          <TileGrid tiles={tiles} />
+        </div>
+      )}
+    </>
+  );
+}

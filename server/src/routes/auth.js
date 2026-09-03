@@ -9,7 +9,9 @@ import { encrypt, decrypt } from '../lib/secrets.js';
 import {
   newSecret, newBackupCodes, hashBackupCode, spendBackupCode, otpauthUri, verifyTotp,
 } from '../lib/totp.js';
-import { endSession, endAllSessions, markMfaOk, liveSessions } from '../lib/sessions.js';
+import {
+  endSession, endAllSessions, markMfaOk, liveSessions, idleLimitFor, maxLifetimeFor,
+} from '../lib/sessions.js';
 import {
   rememberDevice, deviceIsTrusted, forgetAllDevices, listDevices, revoke as revokeDevice,
   TRUST_DAYS,
@@ -644,6 +646,17 @@ router.get(
         // puts a session identifier somewhere it has no reason to be.
         id: undefined,
       })),
+      // The limits, so the screen can state them.
+      //
+      // A timeout nobody was told about is indistinguishable from a bug: being
+      // signed out at 4pm reads as the portal having dropped you, and the
+      // person it happened to files a ticket rather than shrugging. Both are
+      // read from the same functions the enforcement uses, so the page cannot
+      // describe a rule the server is not applying.
+      limits: {
+        idle_minutes: idleLimitFor(req.user, req.tokenAudience ?? 'portal'),
+        max_hours: maxLifetimeFor(req.tokenAudience ?? 'portal'),
+      },
     });
   }),
 );

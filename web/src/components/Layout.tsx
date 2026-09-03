@@ -23,7 +23,17 @@ const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
   {
     section: 'Overview',
     mode: 'both',
-    items: [{ to: '/', label: 'Dashboard', icon: 'grid' }],
+    items: [
+      // "Home", because it is not the dashboard any more -- it is the tiles.
+      // Leaving the old label on it would have been the nav describing a page
+      // that no longer exists at that address, which is the kind of small lie
+      // that makes somebody stop trusting the menu.
+      { to: '/', label: 'Home', icon: 'grid' },
+      // The charts, on their own route now. Kept in the nav rather than only
+      // as a tile: somebody who lives on this screen should not have to go
+      // via home every time.
+      { to: '/dashboard', label: 'Dashboard', icon: 'chart' },
+    ],
   },
   {
     section: 'Platform',
@@ -130,6 +140,7 @@ const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
 
 const ICONS: Record<string, ReactNode> = {
   grid: <path d="M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z" />,
+  chart: <path d="M3 3v18h18M7 15l4-4 3 3 5-6" />,
   building: <path d="M3 21h18M5 21V5a2 2 0 012-2h10a2 2 0 012 2v16M9 7h2M13 7h2M9 11h2M13 11h2M9 15h2M13 15h2" />,
   users: <path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75" />,
   user: <path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2M12 11a4 4 0 100-8 4 4 0 000 8z" />,

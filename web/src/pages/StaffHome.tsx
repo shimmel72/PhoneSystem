@@ -1,9 +1,9 @@
-import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { moneyShort, number } from '../lib/format';
-import { Card, LoadingBlock, PageHeader } from '../components/ui';
+import { LoadingBlock, PageHeader } from '../components/ui';
+import { TileGrid, type Tile } from '../components/Tiles';
 
 /**
  * Where staff land after signing in.
@@ -17,29 +17,6 @@ import { Card, LoadingBlock, PageHeader } from '../components/ui';
  * the number is what makes it worth looking at on the way past, and it is the
  * number that would send you into that screen.
  */
-
-type Tile = {
-  to: string;
-  title: string;
-  blurb: string;
-  stat?: string;
-  statLabel?: string;
-  icon: string;
-  needs?: 'pricing';
-};
-
-const ICONS: Record<string, string> = {
-  accounts: 'M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75',
-  quotes: 'M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6M9 13h6M9 17h4',
-  pricing: 'M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82zM7 7h.01',
-  reports: 'M3 3v18h18M7 15l4-4 3 3 5-6',
-  resellers: 'M3 21h18M5 21V5a2 2 0 012-2h10a2 2 0 012 2v16M9 7h2M13 7h2M9 11h2M13 11h2M9 15h2M13 15h2',
-  trunks: 'M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71',
-  rates: 'M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82zM7 7h.01',
-  tax: 'M19 5L5 19M6.5 9a2.5 2.5 0 100-5 2.5 2.5 0 000 5zM17.5 20a2.5 2.5 0 100-5 2.5 2.5 0 000 5z',
-  security: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM12 8v4M12 16h.01',
-  provisioning: 'M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3',
-};
 
 export function StaffHome() {
   const { user, canPrice, isSuper } = useAuth();
@@ -252,14 +229,14 @@ export function StaffHome() {
         <LoadingBlock />
       ) : (
         <div className="mx-auto max-w-4xl space-y-8">
-          <Grid tiles={tiles} />
+          <TileGrid tiles={tiles} />
           {/* Running the platform, kept apart from selling on it. */}
           {isSuper && platform.length > 0 && (
             <div>
               <p className="mb-3 text-[11px] font-semibold tracking-wider text-slate-400 uppercase dark:text-neutral-500">
                 Platform
               </p>
-              <Grid tiles={platform} />
+              <TileGrid tiles={platform} />
             </div>
           )}
         </div>
@@ -268,35 +245,3 @@ export function StaffHome() {
   );
 }
 
-/** One row of tiles. Extracted so the two groups cannot drift apart. */
-function Grid({ tiles }: { tiles: Tile[] }) {
-  return (
-    <div className="grid gap-4 sm:grid-cols-2">
-      {tiles.map((t) => (
-        <Link key={t.to} to={t.to} className="group">
-          <Card className="h-full p-6 transition group-hover:border-brand-300 group-hover:shadow-sm dark:group-hover:border-brand-800">
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={1.6}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="mb-3 h-7 w-7 text-brand-600 dark:text-brand-400"
-            >
-              <path d={ICONS[t.icon]} />
-            </svg>
-            <p className="text-base font-semibold text-slate-900 dark:text-neutral-100">{t.title}</p>
-            <p className="mt-0.5 text-sm text-slate-500 dark:text-neutral-400">{t.blurb}</p>
-            {t.stat !== undefined && (
-              <p className="mt-4 flex items-baseline gap-1.5">
-                <span className="tnum text-2xl font-semibold text-slate-900 dark:text-neutral-50">{t.stat}</span>
-                <span className="text-xs text-slate-500 dark:text-neutral-400">{t.statLabel}</span>
-              </p>
-            )}
-          </Card>
-        </Link>
-      ))}
-    </div>
-  );
-}
