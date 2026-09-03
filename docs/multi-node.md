@@ -6,20 +6,30 @@ What is in place, what is not, and what can never be.
 
 ## Read this first
 
-**You cannot run two portal nodes against this database today.**
+**Two nodes cannot serve at the same time. One can serve while another stands
+by, and that is failover.**
 
-The portal talks to SQLite through `better-sqlite3` — a synchronous,
-SQLite-specific driver. A SQLite file is a single-machine thing, and SQLite's
-own documentation names network filesystems as a way to corrupt one. Postgres
-is the answer, [`postgres-migration.md`](postgres-migration.md) migrates the
-**data**, and it is explicit that the **application port is not done**: every
-query site is synchronous and SQLite-shaped, and moving to `pg` means making
-them all async.
+That distinction is the shape of everything below:
 
-So this document describes groundwork, not high availability. What has been
-built is the part that would otherwise **corrupt data silently** on the first
-morning a second node came up — and it is worth having in place now precisely
-because that failure gives no warning.
+| | Needs | Gets you |
+|---|---|---|
+| **Active/passive** | what is in this repo now | the next call answered after a failure |
+| **Active/active** | the Postgres application port | throughput, and a shared load |
+
+The portal talks to SQLite through `better-sqlite3` — synchronous and
+SQLite-specific. A SQLite file is a single-machine thing, so two nodes cannot
+*both* hold it open. But exactly one node holding it open is fine, and that is
+what active/passive is: the standby has no database until it is promoted, and
+[Litestream](https://litestream.io) keeps its copy current to the second.
+
+So **failover is available now**. Active/active is what waits on the port —
+and at ten to a hundred seats it is a throughput answer to an availability
+question.
+
+What was built first is the part that would otherwise **corrupt data silently**
+on the first morning a second node came up, under either topology — and it is
+worth having before that morning precisely because the failure gives no
+warning.
 
 ---
 
@@ -107,34 +117,125 @@ implying calls survive.
 
 ---
 
-## What is still missing before a second node works
+## The five gaps, and where each one stands
 
-In rough order of how much stands between you and a working pair:
+| | Gap | State |
+|---|---|---|
+| 1 | The database | **Active/passive works now.** Active/active needs the Postgres port |
+| 2 | Shared media | **Checked at boot** — it is a mount, not a driver (below) |
+| 3 | Asterisk failover | **Configs shipped** in `deploy/ha/` |
+| 4 | Per-process rate limiter | **Done** — shared in the database when clustered |
+| 5 | Session affinity | **Already fine** — sessions are rows, so round-robin works |
 
-1. **The Postgres application port.** The blocker. Until it lands, node two
-   has no database to share.
-2. **Shared media storage.** Recordings, voicemail and fax images are on
-   local disk. Two nodes need object storage or a shared mount, or half the
-   recordings are unreadable depending on which node answers.
-3. **Asterisk itself.** One SIP registration lives in one Asterisk instance.
-   Two switches need either a SIP proxy in front (Kamailio/OpenSIPS) or
-   active/passive with a floating IP. Telnyx also needs somewhere to deliver
-   inbound: multiple FQDN records on the connection, or SRV.
-4. **The rate limiter is per-process** (`middleware/throttle.js` says so in
-   its own header). Two nodes allow twice what one does. Minor, and the
-   header explains why it is acceptable — but it stops being acceptable if the
-   limiter is ever load-bearing.
-5. **Session affinity is not required** — sessions are rows in the database,
-   not memory — so the load balancer can be round-robin. That one is already
-   fine.
+Run `node scripts/ha-check.mjs` to see where your own deployment stands. It
+answers what it can from one node and says plainly what it cannot.
 
-## Load balancing, when you get there
+---
 
-Nothing here needs sticky sessions. Point the balancer at `/api/health` and
-require `ok: true`; do **not** health-check on `cluster.leader`, or you will
-take the followers out of rotation and defeat the point — followers serve the
-API perfectly well, they simply do not sweep.
+### 1. The database — and the reframe that matters
 
-The one thing to get right is that **both nodes must have `CLUSTER_ENABLED=true`**.
-A node with it unset does not participate in the election and runs every sweep
-alongside the leader, which is the exact doubling this was built to prevent.
+The Postgres port is **706 query sites across 83 files**, every one of them
+synchronous. Converting `better-sqlite3` to `pg` means `await` at each site,
+`async` on every function containing one, and that cascades transitively —
+including `renderOutbound()` and the other dialplan generators, which are
+called synchronously and return strings today. It is weeks of work with a
+large blast radius, and a half-converted async codebase fails in the worst
+way available: a missed `await` yields a Promise where a row was expected,
+which reads as `undefined` rather than as an error.
+
+**But you almost certainly do not need it**, and this is the important part:
+
+> The Postgres port is required for **active/active**, not for **failover**.
+
+Active/passive — one node serving, one warm standby — needs no port at all.
+SQLite is fine when exactly one process has the database open, which is what
+active/passive *is*. [Litestream](https://litestream.io) streams the WAL to
+object storage continuously; the standby restores from it on promotion.
+`deploy/ha/litestream.yml` is the config, with `sync-interval: 1s`, so a
+failover loses at most a second of writes.
+
+The lease already built supports this exactly: the standby boots, finds the
+lease held, stays a follower, and takes over when the primary stops renewing.
+
+At ten to a hundred seats, active/passive is the right architecture anyway.
+Load balancing two nodes is a throughput answer, and throughput is not your
+problem — a single node serves this workload with room to spare. Revisit the
+port when concurrency, not availability, is what is hurting.
+
+### 2. Shared media — a mount, not a driver
+
+Recordings, voicemail and fax images are files, and when they are not shared
+the failure is **per file and invisible**: node A writes a recording, the
+balancer sends the play request to node B, node B looks on its own disk and
+reports it missing. Half the library works depending on who answered.
+
+The tempting fix is an S3 backend. It is the wrong fix, and the reason is not
+obvious until you look at who writes the files: **Asterisk writes most of
+them.** MixMonitor writes recordings, app_voicemail writes messages and
+greetings. Those are C applications writing to a POSIX path in
+`asterisk.conf`; they cannot be pointed at an object store. A driver in this
+portal would cover the portal's own writes, leave everything Asterisk produced
+exactly as unshared as before, and look like the problem had been solved.
+
+So the requirement is a filesystem every node **and the switch** can see —
+NFS, a clustered filesystem, or replicated block storage — and what belongs in
+the code is the thing that catches it being got wrong. `lib/shared-storage.js`
+runs in preflight: with `CLUSTER_ENABLED` on and `MEDIA_SHARED` unset, boot
+says so loudly.
+
+`MEDIA_SHARED=true` is an **acknowledgement, not a measurement**. There is no
+portable way to ask "is this really a network filesystem" from Node, and a
+check that pretended to detect it would be trusted more than it deserved. You
+know whether you mounted NFS; this process does not.
+
+### 3. Asterisk failover
+
+Phones register to an address and Telnyx delivers to an address, and neither
+re-resolves DNS quickly enough to be a failover mechanism. So **the address
+moves**, not the name. `deploy/ha/keepalived.conf` holds a floating IP on the
+healthy node.
+
+The health check is what makes it work rather than decorate.
+`deploy/ha/ha-check.sh` tests two things and nothing else:
+
+- the portal answers `/api/health` — not "the port is open", because a Node
+  process wedged on a stalled disk holds its listener and answers nothing;
+- Asterisk answers `core show version` — not `systemctl is-active`, which
+  reports a process that is running, not one that is working.
+
+Without a `track_script` the VIP moves only when the host *dies*, which is the
+rarest failure. The common one is a host that is up with Asterisk dead, and it
+keeps the address and answers nothing.
+
+On the Telnyx side, put **both node addresses on the connection's FQDN list**
+so inbound has somewhere to go either way, and set the outbound authentication
+to accept both.
+
+### 4. The rate limiter — done
+
+Counted in a shared table when `CLUSTER_ENABLED` is on, in memory otherwise.
+One `INSERT … ON CONFLICT … RETURNING`, so two nodes racing the same key
+cannot both read the pre-increment count. A single node keeps the map — a
+database write per throttled request buys nothing when there is one counter.
+
+A storage failure falls back to the local counter rather than letting the
+request through. A limiter that opens when its storage hiccups is not one.
+
+### 5. Session affinity — already fine
+
+Sessions and remembered devices are rows, and tokens are validated against
+them, so any node can serve any request. Use round-robin. Do **not** health
+check on `cluster.leader` — that drops the followers out of rotation and
+defeats the point.
+
+---
+
+## Getting there from one server
+
+1. Mount shared storage for `server/data/`; set `MEDIA_SHARED=true`.
+2. Install Litestream, point `deploy/ha/litestream.yml` at your bucket.
+3. Set `CLUSTER_ENABLED=true` — on **both** nodes, before the second boots.
+4. Install keepalived from `deploy/ha/`; set a real `auth_pass`.
+5. Add both node addresses to the Telnyx connection.
+6. Run `node scripts/ha-check.mjs` on each node until it is clean.
+7. Test the failover by killing the primary, not by assuming.

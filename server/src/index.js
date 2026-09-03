@@ -65,6 +65,7 @@ import { router as platformRoutes } from './routes/platform.js';
 import { router as systemRoutes } from './routes/system.js';
 import { router as appRoutes } from './routes/app.js';
 import { startLeadership, clusterState, leaderOnly, isLeader, release } from './lib/cluster.js';
+import { pruneRateLimits } from './middleware/throttle.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4000);
@@ -367,6 +368,14 @@ app.use(errorHandler);
 const RETENTION_INTERVAL_MS = Number(process.env.RECORDING_SWEEP_MINUTES || 60) * 60_000;
 
 function runRetentionSweep() {
+  try {
+    // Rate-limit rows for windows that closed. Housekeeping rather than
+    // retention, but it wants the same thing: a leader-gated timer that is
+    // already running, rather than a ninth one of its own.
+    pruneRateLimits();
+  } catch (err) {
+    console.error(`[throttle] prune failed: ${err.message}`);
+  }
   try {
     const result = sweepExpired();
     if (result.removed || result.failed) {

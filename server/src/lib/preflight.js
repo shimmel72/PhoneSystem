@@ -5,6 +5,7 @@ import { appTransport } from './mobile.js';
 import { db } from '../db/index.js';
 import { parseRegistrarHost, isEncrypted, switchHasTls } from './sip.js';
 import { ENV_FILE, envFileProblems } from './env.js';
+import { sharedStorageProblems } from './shared-storage.js';
 
 /**
  * What is wrong with this deployment, checked at boot.
@@ -361,6 +362,11 @@ export function preflight(env = process.env) {
   if (isProduction(env) && driverKind(env) !== 'ami') {
     incomplete.push('ASTERISK_DRIVER is not "ami", so this is a simulated switch. No real call will be placed.');
   }
+
+  // Media that more than one node must be able to read. Only ever a fault
+  // when there is more than one node -- see lib/shared-storage.js for why this
+  // is a check rather than a storage driver.
+  for (const problem of sharedStorageProblems(env).problems) incomplete.push(problem);
 
   return { unsafe, incomplete, production: isProduction(env) };
 }

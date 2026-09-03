@@ -252,6 +252,23 @@ CREATE TABLE IF NOT EXISTS cluster_nodes (
   stopped_at   TEXT
 );
 
+-- ------------------------------------------------------------ rate limits
+--
+-- The fixed-window counters, shared so a limit means the same thing however
+-- many nodes are answering.
+--
+-- In memory this counted per process, which is fine on one node and stops
+-- being fine the moment there are two: a limit of ten becomes twenty, and it
+-- does so silently. Written here only when the cluster is on -- a single node
+-- keeps the in-memory version, because paying a database write on every
+-- throttled request buys nothing when there is only one counter anyway.
+CREATE TABLE IF NOT EXISTS rate_limits (
+  key      TEXT PRIMARY KEY,
+  count    INTEGER NOT NULL DEFAULT 0,
+  reset_at TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rate_limits_reset ON rate_limits(reset_at);
+
 CREATE TABLE IF NOT EXISTS cluster_leases (
   name        TEXT PRIMARY KEY,              -- 'singleton-work'
   owner       TEXT NOT NULL DEFAULT '',      -- cluster_nodes.id

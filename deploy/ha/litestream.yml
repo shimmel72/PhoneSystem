@@ -1,0 +1,35 @@
+# Continuous replication of the portal's SQLite database.
+#
+# This is what makes active/passive failover possible without porting the
+# application to Postgres. Litestream streams the WAL to object storage as it
+# is written; the standby restores from there when it is promoted.
+#
+# It is replication, not clustering. Only one node may have the database open
+# for writing at a time -- which is exactly the active/passive topology, and
+# is why the cluster lease matters even with one node running: the standby
+# comes up, finds the lease held, and stays a follower until it is not.
+#
+#   dnf install litestream        # or the .rpm from litestream.io
+#   systemctl enable --now litestream
+#
+# Replace the bucket and credentials. The path must match DB_PATH.
+
+dbs:
+  - path: /opt/phonesystem/server/data/app.db
+    replicas:
+      - type: s3
+        bucket: YOUR-BUCKET
+        path: phonesystem/app.db
+        region: us-east-1
+        # Credentials come from the environment, not from this file, so the
+        # file can live in git and the secret cannot.
+        #   LITESTREAM_ACCESS_KEY_ID / LITESTREAM_SECRET_ACCESS_KEY
+        #
+        # How much data a failover can lose is this number. One second of
+        # writes is a click somebody made and will make again; a minute is a
+        # customer wondering where their change went.
+        sync-interval: 1s
+        # Enough history to restore to a point before a bad migration, not so
+        # much that the bill is a surprise.
+        retention: 168h
+        snapshot-interval: 6h

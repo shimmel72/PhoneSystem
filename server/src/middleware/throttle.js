@@ -1,19 +1,27 @@
 import { HttpError } from '../lib/http.js';
+import { db } from '../db/index.js';
+import { clusterEnabled } from '../lib/cluster.js';
 
 /**
  * A fixed-window limiter for the handful of routes a stranger can reach.
- *
- * In memory, and that is a deliberate limit rather than an oversight: it
- * counts per process, so two instances behind a load balancer allow twice
- * what one does. Anything stronger needs shared state, and a portal running
- * one process -- which this one is designed to -- gets the real benefit
- * without it. Said out loud here so nobody discovers it during an incident.
  *
  * What it is for is not stopping a determined attacker. Sign-in is protected
  * by bcrypt and quote links by 256 bits of randomness; neither falls to
  * volume. It is for the ordinary case: a broken client retrying in a loop, a
  * scanner walking the API, somebody working through a password list slowly
  * enough that nothing else notices.
+ *
+ * Counted in memory on one node and in the database on several.
+ *
+ * The in-memory version used to be the only one, and its header said so:
+ * "two instances behind a load balancer allow twice what one does". That was
+ * a fair thing to write down while there was one process, and it stops being
+ * fair the moment somebody adds a node -- the limit silently doubles, and the
+ * place it shows up is a log nobody is reading during an incident.
+ *
+ * So with CLUSTER_ENABLED the counter moves into a table and is shared. A
+ * single node keeps the map, because a database write on every throttled
+ * request buys nothing when there is only one counter to begin with.
  */
 
 const buckets = new Map();
@@ -46,6 +54,49 @@ function hit(key, limit, windowMs) {
 }
 
 /**
+ * The same window, counted in a row every node can see.
+ *
+ * One statement, so two nodes racing on the same key cannot both read the
+ * pre-increment count. The CASE handles the window rolling over inside the
+ * same statement: an expired row is reset to 1 rather than deleted and
+ * re-inserted, which would be two statements and a gap between them.
+ *
+ * RETURNING gives back what the row became, so there is no read-after-write
+ * either -- the value this request is judged on is the value it wrote.
+ */
+function hitShared(key, limit, windowMs) {
+  const resetAt = new Date(Date.now() + windowMs).toISOString().replace('T', ' ').slice(0, 19);
+  const row = db
+    .prepare(
+      `INSERT INTO rate_limits (key, count, reset_at) VALUES (?, 1, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           count = CASE WHEN reset_at <= datetime('now') THEN 1 ELSE count + 1 END,
+           reset_at = CASE WHEN reset_at <= datetime('now') THEN excluded.reset_at ELSE reset_at END
+       RETURNING count, reset_at`,
+    )
+    .get(key, resetAt);
+
+  const left = Math.max(0, limit - row.count);
+  if (row.count > limit) {
+    const secs = Math.max(
+      1,
+      Math.ceil((Date.parse(`${row.reset_at.replace(' ', 'T')}Z`) - Date.now()) / 1000),
+    );
+    return { allowed: false, remaining: 0, retryAfter: secs };
+  }
+  return { allowed: true, remaining: left, retryAfter: 0 };
+}
+
+/**
+ * Rows for windows that closed. Cheap, and only ever run by the leader -- see
+ * the sweep that calls it, which is gated like every other periodic job.
+ */
+export function pruneRateLimits() {
+  return db.prepare(`DELETE FROM rate_limits WHERE reset_at <= datetime('now', '-1 hour')`).run()
+    .changes;
+}
+
+/**
  * @param name    groups the counter, so two routes do not share a budget
  * @param limit   requests allowed per window
  * @param windowMs
@@ -55,7 +106,17 @@ export function throttle({ name, limit = 30, windowMs = 60_000, keyBy }) {
   return (req, res, next) => {
     // `trust proxy` is on, so req.ip is the client rather than the balancer.
     const who = keyBy ? keyBy(req) : req.ip;
-    const { allowed, remaining, retryAfter } = hit(`${name}:${who}`, limit, windowMs);
+    const key = `${name}:${who}`;
+    // Shared when there is more than one node to share it with. A failure
+    // here falls back to the local counter rather than letting the request
+    // through: a limiter that opens when its storage hiccups is not one.
+    let result;
+    try {
+      result = clusterEnabled() ? hitShared(key, limit, windowMs) : hit(key, limit, windowMs);
+    } catch {
+      result = hit(key, limit, windowMs);
+    }
+    const { allowed, remaining, retryAfter } = result;
 
     res.setHeader('RateLimit-Limit', String(limit));
     res.setHeader('RateLimit-Remaining', String(Math.max(0, remaining)));
@@ -67,7 +128,14 @@ export function throttle({ name, limit = 30, windowMs = 60_000, keyBy }) {
 }
 
 /** Only used by tests, which would otherwise inherit each other's counters. */
-export const resetThrottles = () => buckets.clear();
+export const resetThrottles = () => {
+  buckets.clear();
+  try {
+    db.prepare('DELETE FROM rate_limits').run();
+  } catch {
+    // A test that never opened a database has nothing to clear.
+  }
+};
 
 /**
  * Headers every response carries.
