@@ -108,6 +108,10 @@ describe('provisioning a phone', () => {
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
+        // Not a test about the second factor. Enrolment is required platform-wide
+        // by default now, and it would hold every sign-in below at the enrol
+        // step -- see mfaRequirement() in middleware/auth.js.
+        MFA_REQUIRED: 'false',
         SIP_REGISTRAR_HOST: 'sip.example.com',
       },
       stdio: 'ignore',
@@ -496,6 +500,10 @@ pass = {{sip_password}}')\`).run();
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
+        // Not a test about the second factor. Enrolment is required platform-wide
+        // by default now, and it would hold every sign-in below at the enrol
+        // step -- see mfaRequirement() in middleware/auth.js.
+        MFA_REQUIRED: 'false',
         SIP_REGISTRAR_HOST: 'sip.example.com',
         PUBLIC_BASE_URL: 'https://portal.example.com',
         // The lab switch, so these can run over plain HTTP on the loopback --
@@ -797,6 +805,10 @@ describe('registering a phone with the vendor, so it never has to be touched', (
         // A lab config must not claim production -- see the suite above.
         DEMO_MODE: '',
         SKIP_WEB_BUILD: '1',
+        // Not a test about the second factor. Enrolment is required platform-wide
+        // by default now, and it would hold every sign-in below at the enrol
+        // step -- see mfaRequirement() in middleware/auth.js.
+        MFA_REQUIRED: 'false',
         SIP_REGISTRAR_HOST: 'sip.example.com',
         PUBLIC_BASE_URL: 'https://portal.example.com',
         PROVISIONING_ALLOW_HTTP: 'true',
@@ -1243,6 +1255,10 @@ describe('provisioning over plain HTTP', () => {
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
+        // Not a test about the second factor. Enrolment is required platform-wide
+        // by default now, and it would hold every sign-in below at the enrol
+        // step -- see mfaRequirement() in middleware/auth.js.
+        MFA_REQUIRED: 'false',
         PROVISIONING_ALLOW_HTTP: '',
       },
       stdio: 'ignore',

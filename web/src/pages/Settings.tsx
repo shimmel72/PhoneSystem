@@ -544,6 +544,7 @@ function SecondFactorCard() {
     enabled: Boolean(me.data?.user?.mfa_enabled),
   });
   const on = Boolean(me.data?.user?.mfa_enabled);
+  const required = Boolean(me.data?.user?.mfa_required);
   // The other channel. `available` is the platform's answer rather than this
   // account's: offering "text me a code" on a deployment with no SMS provider
   // is offering a button that fails at the worst moment.
@@ -608,16 +609,31 @@ function SecondFactorCard() {
             <p className="text-sm text-slate-600 dark:text-neutral-300">
               Signing in on a new browser asks for a code from your authenticator app.
             </p>
-            <ErrorNote error={disable.error} />
-            <Field label="Password" hint="Needed to remove it">
-              <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
-            </Field>
-            <Button
-              disabled={disable.isPending || password.length < 1}
-              onClick={() => disable.mutate(undefined)}
-            >
-              Remove the authenticator
-            </Button>
+            {/* No removal form where it is required. The server refuses it
+                either way, and a button whose only outcome is a 403 reads as
+                the portal being broken rather than as a policy — so the rule
+                is stated instead, in the server's own words for it. */}
+            {required ? (
+              <p className="text-sm text-slate-500 dark:text-neutral-400">
+                {me.data?.user?.mfa_required_reason} It cannot be removed.
+              </p>
+            ) : (
+              <>
+                <ErrorNote error={disable.error} />
+                <Field label="Password" hint="Needed to remove it">
+                  <Input
+                    type="password" value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                  />
+                </Field>
+                <Button
+                  disabled={disable.isPending || password.length < 1}
+                  onClick={() => disable.mutate(undefined)}
+                >
+                  Remove the authenticator
+                </Button>
+              </>
+            )}
           </>
         ) : (
           <>

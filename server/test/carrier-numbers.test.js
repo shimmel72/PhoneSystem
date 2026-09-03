@@ -129,6 +129,10 @@ describe('reconciling against the carrier', () => {
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
+        // Not a test about the second factor. Enrolment is required platform-wide
+        // by default now, and it would hold every sign-in below at the enrol
+        // step -- see mfaRequirement() in middleware/auth.js.
+        MFA_REQUIRED: 'false',
         NUMBER_PROVIDER: 'simulated',
         NUMBER_SIMULATED_OWNED: OWNED,
         NUMBER_SIMULATED_CONNECTIONS: CONNECTIONS,

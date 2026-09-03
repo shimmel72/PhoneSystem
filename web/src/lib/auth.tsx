@@ -62,7 +62,7 @@ type AuthValue = {
   login: (
     email: string,
     password: string,
-  ) => Promise<{ next: 'done' | 'required' | 'enrol'; methods: MfaMethod[] }>;
+  ) => Promise<{ next: 'done' | 'required' | 'enrol'; methods: MfaMethod[]; reason: string }>;
   /** The second step: the code, or a backup code. */
   verifyMfa: (code: string, remember?: boolean) => Promise<void>;
   /** Turning it on, from the sign-in page or from a profile. */
@@ -124,6 +124,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           user: User;
           mfa?: 'required' | 'enrol';
           mfa_methods?: MfaMethod[];
+          mfa_reason?: string;
         }>(
           '/auth/login',
           // The remembered-browser token rides along with the password. The
@@ -136,9 +137,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Not signed in yet when a second factor is outstanding: the user is
         // held back until it is presented, so nothing renders a console the
         // server will refuse to answer for.
-        if (res.mfa) return { next: res.mfa, methods: res.mfa_methods ?? ['totp'] };
+        if (res.mfa) {
+          return {
+            next: res.mfa,
+            methods: res.mfa_methods ?? ['totp'],
+            reason: res.mfa_reason ?? '',
+          };
+        }
         arrive(res.user);
-        return { next: 'done', methods: [] };
+        return { next: 'done', methods: [], reason: '' };
       },
       async verifyMfa(code, remember = false) {
         const res = await api<{ user: User; device_token?: string }>('/auth/mfa/verify', {

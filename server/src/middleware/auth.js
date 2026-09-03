@@ -150,23 +150,79 @@ export function authenticate(req, _res, next) {
 }
 
 /**
- * Whether this account has to have a second factor.
+ * Whether this account has to have a second factor, and why.
  *
- * Anyone with access to an account carrying health information, because that
- * is where a stolen password reaches PHI -- and optionally the staff who can
- * reach every account on the platform, which is the other place a single
- * password is worth too much.
+ * **Everyone, by default.** This used to be PHI accounts plus optionally
+ * staff, on the reasoning that a blanket requirement produces a support queue
+ * rather than security. What that argument missed is that the exemption was
+ * not a policy anybody had chosen -- it was the reason an ordinary login was
+ * never once asked to enrol, so the second factor existed, worked perfectly,
+ * and protected nobody who had not gone looking for it in Settings. A control
+ * that only guards the people who opt in is a control that guards the people
+ * who were not the risk.
  *
- * Not a blanket requirement: turning MFA on for an estate of desk-phone users
- * who have never seen an authenticator app produces a support queue, not
- * security.
+ * The support-queue worry was also aimed at the wrong population. Desk-phone
+ * users do not sign in here: a phone account is refused at the portal door
+ * (isPhoneAccount, above) and uses the app. Everybody who reaches this
+ * function is somebody administering a phone system -- their own or somebody
+ * else's -- and a stolen password for one of those is every extension, every
+ * recording, every number and the ability to place calls on the account.
+ *
+ * ---------------------------------------------------------------------------
+ * What this does NOT cover, said plainly
+ * ---------------------------------------------------------------------------
+ *
+ * The softphone doors -- /auth/app/login and /auth/mobile/login -- have no
+ * second factor and are not given one here. That is a real gap and it is
+ * deliberate rather than overlooked: a handset that cannot complete a TOTP
+ * challenge is a handset that cannot register, and what a phone does when it
+ * cannot register is miss calls. A desk-phone user may also have no
+ * smartphone to enrol on at all. The controls that do reach those sessions are
+ * revoking the install, disabling the account and changing the password, all
+ * checked on every request. Worth closing later with a per-install credential
+ * flow; not worth closing by breaking the phones.
+ *
+ * Returns the reason as well as the answer, because three separate screens
+ * have to explain this to somebody and a hardcoded sentence in each of them
+ * goes stale the moment the rule changes. "Your administrator requires this"
+ * is the difference between somebody enrolling and somebody filing a ticket.
  */
-export function mfaRequiredFor(user) {
-  if (!user) return false;
-  if (user.tenant_id && carriesPhi(user.tenant_id)) return true;
-  const staffRule = String(process.env.MFA_REQUIRE_STAFF || '').toLowerCase() === 'true';
-  return Boolean(staffRule && user.is_staff);
+export function mfaRequirement(user) {
+  if (!user) return { required: false, reason: '' };
+
+  // PHI first, because it is the one that cannot be switched off. Even a
+  // deployment that sets MFA_REQUIRED=false keeps it here.
+  if (user.tenant_id && carriesPhi(user.tenant_id)) {
+    return {
+      required: true,
+      reason: 'This account can reach health information, so it needs an authenticator app.',
+    };
+  }
+
+  // On unless somebody has deliberately turned it off. Absent means on: a
+  // security control that has to be switched on is one that is off on every
+  // deployment where nobody read the file.
+  const global = String(process.env.MFA_REQUIRED ?? 'true').toLowerCase() !== 'false';
+  if (global) {
+    return {
+      required: true,
+      reason:
+        'Every login on this platform needs an authenticator app. Set one up now — it takes about a minute.',
+    };
+  }
+
+  if (String(process.env.MFA_REQUIRE_STAFF || '').toLowerCase() === 'true' && user.is_staff) {
+    return {
+      required: true,
+      reason: 'Staff logins on this platform need an authenticator app.',
+    };
+  }
+
+  return { required: false, reason: '' };
 }
+
+/** The answer on its own, for the callers that only need the boolean. */
+export const mfaRequiredFor = (user) => mfaRequirement(user).required;
 
 /**
  * Refuses a session that has the password behind it and not the second factor.

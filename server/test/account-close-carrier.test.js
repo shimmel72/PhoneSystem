@@ -98,6 +98,10 @@ describe('closing an account at the carrier', () => {
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
+        // Not a test about the second factor. Enrolment is required platform-wide
+        // by default now, and it would hold every sign-in below at the enrol
+        // step -- see mfaRequirement() in middleware/auth.js.
+        MFA_REQUIRED: 'false',
         // The carrier will not release this one, the way it will not release a
         // number that is mid-port.
         NUMBER_SIMULATED_UNRELEASABLE: '5557777',

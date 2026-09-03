@@ -41,6 +41,8 @@ export function Login() {
    * halfway through signing in.
    */
   const [methods, setMethods] = useState<MfaMethod[]>([]);
+  /** Why this login is being made to enrol, in the server's words. */
+  const [reason, setReason] = useState('');
   const [texted, setTexted] = useState('');
   const [sending, setSending] = useState(false);
   /**
@@ -66,6 +68,7 @@ export function Login() {
     try {
       const res = await login(creds?.email ?? email, creds?.password ?? password);
       setMethods(res.methods);
+      setReason(res.reason);
       if (res.next === 'done') navigate('/');
       else setStep(res.next);
     } catch (err) {
@@ -198,7 +201,12 @@ export function Login() {
           ) : step === 'enrol' ? (
             <MfaEnrolment
               onDone={() => navigate('/')}
-              intro="This account can reach health information, so it needs an authenticator app before you can go any further."
+              // The server's own words for why, not this page's guess at
+              // them. The sentence that used to be hardcoded here talked
+              // about health information, which stopped being the reason
+              // when the requirement went platform-wide — and nothing would
+              // have caught that, because it renders perfectly either way.
+              intro={reason || 'This login needs an authenticator app before you can go any further.'}
             />
           ) : (
           <form onSubmit={submit} className="space-y-4">

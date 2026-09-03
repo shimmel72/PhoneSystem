@@ -140,6 +140,10 @@ describe('the mobile softphone', () => {
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
+        // Not a test about the second factor. Enrolment is required platform-wide
+        // by default now, and it would hold every sign-in below at the enrol
+        // step -- see mfaRequirement() in middleware/auth.js.
+        MFA_REQUIRED: 'false',
         SIP_REGISTRAR_HOST: 'pbx.example.com',
         // Nothing is sent; the point is that the chain runs end to end.
         PUSH_PROVIDER: 'simulated',

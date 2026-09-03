@@ -84,6 +84,10 @@ async function boot(extraEnv) {
       JWT_SECRET: 'a'.repeat(48),
       DEMO_MODE: 'false',
       SKIP_WEB_BUILD: '1',
+      // Not a test about the second factor. Enrolment is required platform-wide
+      // by default now, and it would hold every sign-in below at the enrol
+      // step -- see mfaRequirement() in middleware/auth.js.
+      MFA_REQUIRED: 'false',
       SIP_REGISTRAR_HOST: REGISTRAR,
       // The setting under test. Without it an app is issued a TLS line it
       // cannot open, and says only that it failed to register.

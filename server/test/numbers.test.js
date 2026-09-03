@@ -94,6 +94,10 @@ describe('buying numbers from the carrier', () => {
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
+        // Not a test about the second factor. Enrolment is required platform-wide
+        // by default now, and it would hold every sign-in below at the enrol
+        // step -- see mfaRequirement() in middleware/auth.js.
+        MFA_REQUIRED: 'false',
         // The carrier refuses this one, the way a real race with another
         // buyer does.
         NUMBER_SIMULATED_UNAVAILABLE: '5550999',

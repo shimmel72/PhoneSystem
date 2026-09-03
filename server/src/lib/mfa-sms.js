@@ -3,6 +3,7 @@ import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { sendSms, toE164 } from '../services/sms.js';
 import { smsProvider } from '../services/sms-provider.js';
+import { mfaRequirement } from '../middleware/auth.js';
 
 /**
  * A second factor sent as a text.
@@ -86,13 +87,21 @@ export const newCode = () => String(crypto.randomInt(0, 1_000_000)).padStart(6, 
 /**
  * Whether this account's second factor has to be the strong kind.
  *
- * Mirrors mfaRequiredFor() in the auth middleware: the accounts that are made
- * to have a factor are the ones where a SIM swap would be a breach, so they
- * are the ones that may not rely on a texted code alone.
+ * Delegates to mfaRequirement() rather than restating it, and that is the
+ * point: the two rules are the same rule. An account that is *made* to have a
+ * second factor is one where a SIM swap would be a breach, so it is exactly
+ * the account that may not lean on a texted code. When this file first
+ * mirrored the logic by hand it was a copy of a rule that then changed
+ * underneath it -- the requirement went platform-wide and this stayed reading
+ * MFA_REQUIRE_STAFF, so it would have quietly let a texted code stand alone
+ * for everybody.
+ *
+ * `phi` is still accepted so a caller that has already looked it up need not
+ * look again, and is now only an override upward.
  */
 export function requiresStrongFactor(user, { phi = false } = {}) {
   if (phi) return true;
-  return String(process.env.MFA_REQUIRE_STAFF || '').toLowerCase() === 'true' && Boolean(user?.is_staff);
+  return mfaRequirement(user).required;
 }
 
 /** Whether texting a code is possible at all on this deployment. */

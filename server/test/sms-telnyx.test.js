@@ -6,6 +6,7 @@ import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { totp } from '../src/lib/totp.js';
 
 /**
  * Telnyx as the platform's messaging carrier, and a second factor sent over it.
@@ -434,12 +435,26 @@ describe('the SMS spine', () => {
       assert.ok(!masked.includes('415'));
     });
 
-    test('the required accounts may not lean on a texted code', () => {
+    test('nobody may lean on a texted code alone', () => {
       // A SIM swap costs an attacker a fake ID and twenty minutes. An account
       // that is *made* to have a second factor is one where that would be a
-      // breach, so it has the app and may keep a number beside it.
+      // breach, so it has the app and may keep a number beside it -- and since
+      // an authenticator is required of every login, that is everybody.
       assert.equal(mfaSms.requiresStrongFactor({ is_staff: false }, { phi: true }), true);
-      assert.equal(mfaSms.requiresStrongFactor({ is_staff: false }, { phi: false }), false);
+      assert.equal(mfaSms.requiresStrongFactor({ is_staff: false }, { phi: false }), true);
+    });
+
+    test('and a PHI account still may not, even where the rule is switched off', () => {
+      // The one that survives a deployment turning the global requirement off.
+      // This is checked separately because it is the assertion that would go
+      // green for the wrong reason if it sat beside the one above.
+      process.env.MFA_REQUIRED = 'false';
+      try {
+        assert.equal(mfaSms.requiresStrongFactor({ is_staff: false }, { phi: false }), false);
+        assert.equal(mfaSms.requiresStrongFactor({ is_staff: false }, { phi: true }), true);
+      } finally {
+        delete process.env.MFA_REQUIRED;
+      }
     });
   });
 });
@@ -554,10 +569,33 @@ describe('signing in with a texted code', () => {
   const login = (email) =>
     api('/auth/login', { method: 'POST', body: { email, password: 'test-password-1234' } });
 
+  /**
+   * Signs in and enrols an authenticator, returning the now-complete token.
+   *
+   * Needed because an authenticator is required of every login: a texted code
+   * is an additional channel and never the only one, so an account that wants
+   * to test the SMS path has to have the app first. That ordering is the rule
+   * rather than a test detail -- see lib/mfa-sms.js.
+   */
+  const enrolTotp = async (email) => {
+    const res = await login(email);
+    assert.equal(res.body.mfa, 'enrol', `expected ${email} to be told to enrol`);
+    const token = res.body.token;
+    const setup = await api('/auth/mfa/setup', { method: 'POST', token });
+    const on = await api('/auth/mfa/enable', {
+      method: 'POST',
+      token,
+      body: { secret: setup.body.secret, code: totp(setup.body.secret) },
+    });
+    assert.equal(on.status, 200, `enrolling ${email} failed: ${JSON.stringify(on.body)}`);
+    return token;
+  };
+
   test('a number is not stored until a code sent to it comes back', async () => {
-    const first = await login('garage@example.com');
-    assert.equal(first.body.mfa, undefined, 'this account should sign straight in for now');
-    const token = first.body.token;
+    // Enrol the app first, because a texted code is now strictly an extra
+    // channel: an authenticator is required of every login, so nobody can be
+    // SMS-only and this rig must not pretend otherwise.
+    const token = await enrolTotp('garage@example.com');
 
     out = [];
     const started = await api('/auth/mfa/sms/start', {
@@ -576,9 +614,12 @@ describe('signing in with a texted code', () => {
     assert.ok(code, 'no code was texted');
     const done = await api('/auth/mfa/sms/confirm', { method: 'POST', token, body: { code } });
     assert.equal(done.status, 200);
-    // Backup codes, because this account now has a factor and no other way in
-    // on the day the number goes.
-    assert.equal(done.body.backup_codes?.length, 10);
+    // No fresh backup codes: this account got its set when it enrolled the
+    // authenticator a moment ago, and issuing new ones here would silently
+    // invalidate the card in somebody's drawer. The other branch -- an account
+    // with none, which gets a set -- cannot happen now that an authenticator
+    // is required first, and stays for a deployment with MFA_REQUIRED=false.
+    assert.equal(done.body.backup_codes, null);
 
     const me = await api('/auth/me', { token });
     assert.equal(me.body.user.mfa_sms_enabled, true);
@@ -588,7 +629,9 @@ describe('signing in with a texted code', () => {
   test('the next sign-in asks for a code and says a text is one of the ways', async () => {
     const res = await login('garage@example.com');
     assert.equal(res.body.mfa, 'required');
-    assert.deepEqual(res.body.mfa_methods, ['sms']);
+    // Both, and the app first. The order is the order they should be picked
+    // in -- see lib/mfa-sms.js on why these are not interchangeable.
+    assert.deepEqual(res.body.mfa_methods, ['totp', 'sms']);
   });
 
   test('and the texted code completes it', async () => {
@@ -630,7 +673,9 @@ describe('signing in with a texted code', () => {
   test('an account that must have a factor is not let off with a number', async () => {
     // The rule the whole feature turns on. A SIM swap must not be enough to
     // reach health information, so this account is still told to enrol an app
-    // even after a mobile is verified on it.
+    // even after a mobile is verified on it -- and since an authenticator is
+    // now required of everybody, that holds for every account, not only this
+    // one. The clinic is kept as the case that survives MFA_REQUIRED=false.
     const first = await login('clinic@example.com');
     assert.equal(first.body.mfa, 'enrol');
     const token = first.body.token;

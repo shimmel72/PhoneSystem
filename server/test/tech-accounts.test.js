@@ -74,7 +74,7 @@ describe('reseller technical accounts', () => {
     BASE = `http://127.0.0.1:${port}/api`;
     proc = spawn(process.execPath, ['src/index.js'], {
       cwd: ROOT,
-      env: { ...process.env, DB_PATH: dbPath, PORT: String(port), JWT_SECRET: 'a'.repeat(48), DEMO_MODE: 'false', SKIP_WEB_BUILD: '1' },
+      env: { ...process.env, DB_PATH: dbPath, PORT: String(port), JWT_SECRET: 'a'.repeat(48), DEMO_MODE: 'false', SKIP_WEB_BUILD: '1', MFA_REQUIRED: 'false' },
       stdio: 'ignore',
     });
     for (let i = 0; i < 80; i++) {

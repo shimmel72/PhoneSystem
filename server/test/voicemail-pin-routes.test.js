@@ -124,6 +124,10 @@ describe('a voicemail PIN, from every screen that sets one', () => {
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
+        // Not a test about the second factor. Enrolment is required platform-wide
+        // by default now, and it would hold every sign-in below at the enrol
+        // step -- see mfaRequirement() in middleware/auth.js.
+        MFA_REQUIRED: 'false',
         AUTH_RATE_LIMIT: '500',
         LOGIN_ACCOUNT_RATE_LIMIT: '500',
       },

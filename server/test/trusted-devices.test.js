@@ -104,6 +104,12 @@ describe('remembering a browser', () => {
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
+        // This file is about what a remembered browser is worth, and one of
+        // its cases has to be able to remove an authenticator to prove the
+        // trust goes with it. Enrolment is required platform-wide by default
+        // now, which refuses removal -- correctly, and that refusal has its
+        // own test in mfa-sessions.test.js.
+        MFA_REQUIRED: 'false',
         MFA_TRUST_DAYS: '30',
         // This test signs the same account in dozens of times, which is what
         // the per-account throttle exists to stop a human doing. Raised rather

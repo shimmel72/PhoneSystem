@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import {
-  signToken, authenticate, isPhoneAccount, asActor, mfaRequiredFor, requireMfaComplete,
+  signToken, authenticate, isPhoneAccount, asActor, mfaRequirement, requireMfaComplete,
 } from '../middleware/auth.js';
 import { encrypt, decrypt } from '../lib/secrets.js';
 import {
@@ -118,15 +118,18 @@ router.post(
     // second factor is one where a SIM swap would be a breach, and a texted
     // code is exactly what a SIM swap defeats -- so those accounts enrol an
     // app, and may keep a number beside it. See lib/mfa-sms.js.
-    const needs = mfaRequiredFor(user);
-    if (needs && !user.mfa_enabled) {
+    const needs = mfaRequirement(user);
+    if (needs.required && !user.mfa_enabled) {
       return res.json({
         token: signToken(user, 'portal', { req, mfaOk: false }),
         user: publicUser(user),
         mfa: 'enrol',
-        // Said plainly, because "your administrator requires this" is the
-        // difference between somebody enrolling and somebody filing a ticket.
-        mfa_reason: 'This account can reach health information, so it needs an authenticator app.',
+        // The reason comes from the rule rather than being written here.
+        // Three screens have to explain this, and a sentence hardcoded in
+        // each goes stale the moment the rule changes -- which is exactly
+        // what happened to the one that used to live on this line, when the
+        // requirement stopped being about health information.
+        mfa_reason: needs.reason,
       });
     }
     if (hasFactor(user)) {
@@ -596,11 +599,12 @@ router.post(
     if (!bcrypt.compareSync(password, req.user.password_hash)) {
       throw new HttpError(401, 'That password is not right.');
     }
-    if (mfaRequiredFor(req.user)) {
-      throw new HttpError(
-        403,
-        'This account can reach health information, so its authenticator cannot be removed.',
-      );
+    // Refused wherever it is required, and the refusal says which rule is
+    // doing the refusing rather than guessing at health information -- that
+    // guess has been wrong since the requirement went platform-wide.
+    const needs = mfaRequirement(req.user);
+    if (needs.required) {
+      throw new HttpError(403, `${needs.reason} It cannot be removed.`);
     }
     db.prepare(
       req.user.is_staff
@@ -1086,6 +1090,14 @@ export function publicUser(u) {
     // hashes never leave the server -- this is only what the screen needs to
     // decide between "set one up" and "remove it".
     mfa_enabled: !!u.mfa_enabled,
+    // And whether this login is allowed to be without one. The Settings page
+    // offered "Remove the authenticator" to everybody and let the server
+    // answer 403, which is a button whose only job is to produce an error --
+    // and reads as the portal being broken rather than as a policy.
+    ...(() => {
+      const needs = mfaRequirement(u);
+      return { mfa_required: needs.required, mfa_required_reason: needs.reason };
+    })(),
     // And whether a code can be texted. The number itself never travels: the
     // last four is what somebody needs to recognise their own handset, and the
     // whole number on a settings page is a shopping list for the SIM swap that

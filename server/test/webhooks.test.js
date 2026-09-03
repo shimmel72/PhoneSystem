@@ -212,6 +212,10 @@ describe('carrier number webhooks', () => {
       JWT_SECRET: 'a'.repeat(48),
       DEMO_MODE: 'false',
       SKIP_WEB_BUILD: '1',
+      // Not a test about the second factor. Enrolment is required platform-wide
+      // by default now, and it would hold every sign-in below at the enrol
+      // step -- see mfaRequirement() in middleware/auth.js.
+      MFA_REQUIRED: 'false',
       // A real carrier, pointed at the stub. Reconciling is gated on this, so
       // with the simulated driver none of the accepting cases would do
       // anything at all.

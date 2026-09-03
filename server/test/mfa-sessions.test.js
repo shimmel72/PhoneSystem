@@ -175,15 +175,81 @@ describe('signing in, and staying signed in', () => {
   const login = (email) =>
     api('/auth/login', { method: 'POST', body: { email, password: 'test-password-1234' } });
 
-  test('an ordinary account signs in and is done', () => {
-    // The second factor is not a blanket requirement: turning it on for an
-    // estate of people who have never seen an authenticator app produces a
-    // support queue, not security.
-    return login('garage@example.com').then((res) => {
-      assert.equal(res.status, 200);
-      assert.ok(res.body.token);
-      assert.equal(res.body.mfa, undefined);
+  /** The secret an account is actually enrolled with, read out of the database. */
+  const secretOf = (id) =>
+    sql(`const { db } = await import('./src/db/index.js');
+         const { decrypt } = await import('./src/lib/secrets.js');
+         const u = db.prepare('SELECT mfa_secret FROM users WHERE id = ?').get(${id});
+         process.stdout.write('@@' + decrypt(u.mfa_secret));`).split('@@')[1];
+
+  /**
+   * All the way in: password, then the code.
+   *
+   * The session tests below are about sessions and want a token that works.
+   * Now that enrolment is required of everybody, getting one means going
+   * through the second step -- so this does, rather than the tests reaching
+   * around the requirement they are not testing. It also means the sign-in
+   * path is exercised on every one of them for free.
+   */
+  const signIn = async (email) => {
+    const res = await login(email);
+    if (!res.body.mfa) return res.body.token;
+    if (res.body.mfa === 'enrol') {
+      const setup = await api('/auth/mfa/setup', { method: 'POST', token: res.body.token });
+      await api('/auth/mfa/enable', {
+        method: 'POST',
+        token: res.body.token,
+        body: { secret: setup.body.secret, code: totp(setup.body.secret) },
+      });
+      return res.body.token;
+    }
+    const id = email.startsWith('clinic') ? 1 : 2;
+    await api('/auth/mfa/verify', {
+      method: 'POST',
+      token: res.body.token,
+      body: { code: totp(secretOf(id)) },
     });
+    return res.body.token;
+  };
+
+  test('every account is made to enrol, not only the ones reaching health data', async () => {
+    // This is the change, and it is the whole reason the second factor was
+    // doing nothing: the requirement fired for PHI accounts and optionally
+    // staff, so an ordinary login was never once asked to enrol. The control
+    // existed, worked perfectly, and guarded only the people who had gone
+    // looking for it in Settings -- who were not the risk.
+    const res = await login('garage@example.com');
+    assert.equal(res.status, 200);
+    assert.ok(res.body.token, 'no half-signed-in token to enrol with');
+    assert.equal(res.body.mfa, 'enrol');
+    // And it says which rule, in the server's words. The reason used to be a
+    // sentence hardcoded on the route about health information, which is not
+    // why this account is being asked.
+    assert.match(res.body.mfa_reason, /Every login on this platform/);
+    assert.ok(
+      !/health information/.test(res.body.mfa_reason),
+      'an ordinary account was told it reaches health information',
+    );
+  });
+
+  test('and that token still reaches nothing until it has enrolled', async () => {
+    const { body } = await login('garage@example.com');
+    const blocked = await api('/dashboard', { token: body.token });
+    assert.equal(blocked.status, 401);
+  });
+
+  test('a required authenticator cannot be removed', async () => {
+    // The other half of a requirement. Enforcing it at sign-in and letting
+    // somebody switch it off from their profile afterwards is not a
+    // requirement, it is a suggestion with an extra step.
+    const token = await signIn('garage@example.com');
+    const off = await api('/auth/mfa/disable', {
+      method: 'POST',
+      token,
+      body: { password: 'test-password-1234' },
+    });
+    assert.equal(off.status, 403);
+    assert.match(off.body.error ?? '', /cannot be removed/);
   });
 
   test('an account that can reach health information is told to enrol', async () => {
@@ -265,20 +331,20 @@ describe('signing in, and staying signed in', () => {
   // ------------------------------------------------------------- idle time ---
 
   test('signing out ends the session rather than forgetting the token', async () => {
-    const { body } = await login('garage@example.com');
-    assert.equal((await api('/dashboard', { token: body.token })).status, 200);
+    const token = await signIn('garage@example.com');
+    assert.equal((await api('/dashboard', { token })).status, 200);
 
-    await api('/auth/logout', { method: 'POST', token: body.token });
+    await api('/auth/logout', { method: 'POST', token });
 
     // The token is still signed and still unexpired. It is the session that is
     // over, which is the thing a bearer token cannot express on its own.
-    const after = await api('/dashboard', { token: body.token });
+    const after = await api('/dashboard', { token });
     assert.equal(after.status, 401);
   });
 
   test('an ordinary session survives a coffee break', async () => {
-    const { body } = await login('garage@example.com');
-    assert.equal((await api('/dashboard', { token: body.token })).status, 200);
+    const token = await signIn('garage@example.com');
+    assert.equal((await api('/dashboard', { token })).status, 200);
 
     // Wound back rather than waited out: the clock is the point, not the
     // patience of whoever runs the tests.
@@ -288,20 +354,20 @@ describe('signing in, and staying signed in', () => {
     // Forty minutes is inside the hour. This half matters as much as the
     // other: a timeout tight enough to catch somebody who stepped away from
     // their desk is one that gets switched off.
-    assert.equal((await api('/dashboard', { token: body.token })).status, 200);
+    assert.equal((await api('/dashboard', { token })).status, 200);
   });
 
   test('and does not survive an afternoon of nothing', async () => {
     // This is the change. It used to be off for ordinary accounts, and these
     // consoles sit on shared desks -- a signed-in one is every extension,
     // every recording and every invoice.
-    const { body } = await login('garage@example.com');
-    assert.equal((await api('/dashboard', { token: body.token })).status, 200);
+    const token = await signIn('garage@example.com');
+    assert.equal((await api('/dashboard', { token })).status, 200);
 
     sql(`const { db } = await import('./src/db/index.js');
          db.prepare("UPDATE sessions SET last_seen_at = datetime('now','-70 minutes') WHERE ended_at IS NULL").run();`);
 
-    const after = await api('/dashboard', { token: body.token });
+    const after = await api('/dashboard', { token });
     assert.equal(after.status, 401);
     assert.match(after.body.error ?? after.body.message ?? '', /inactivity/i);
   });
@@ -314,8 +380,8 @@ describe('signing in, and staying signed in', () => {
     // the token's expiry holding the line, which is a side effect rather than
     // a decision: raise TOKEN_TTL for any reason and the ceiling moves with
     // it, silently.
-    const { body } = await login('garage@example.com');
-    assert.equal((await api('/dashboard', { token: body.token })).status, 200);
+    const token = await signIn('garage@example.com');
+    assert.equal((await api('/dashboard', { token })).status, 200);
 
     // Old, but touched a moment ago -- which is exactly the state the idle
     // clock has nothing to say about.
@@ -324,7 +390,7 @@ describe('signing in, and staying signed in', () => {
                                           last_seen_at = datetime('now')
                       WHERE ended_at IS NULL\`).run();`);
 
-    const after = await api('/dashboard', { token: body.token });
+    const after = await api('/dashboard', { token });
     assert.equal(after.status, 401);
     // Not reported as inactivity, because it was not: saying "you were away"
     // to somebody who was working all afternoon is the kind of wrong message
@@ -333,19 +399,19 @@ describe('signing in, and staying signed in', () => {
   });
 
   test('a session inside the ceiling is left alone', async () => {
-    const { body } = await login('garage@example.com');
+    const token = await signIn('garage@example.com');
     sql(`const { db } = await import('./src/db/index.js');
          db.prepare(\`UPDATE sessions SET created_at = datetime('now','-11 hours'),
                                           last_seen_at = datetime('now')
                       WHERE ended_at IS NULL\`).run();`);
-    assert.equal((await api('/dashboard', { token: body.token })).status, 200);
+    assert.equal((await api('/dashboard', { token })).status, 200);
   });
 
   test('the limits are reported, so the screen can state them', async () => {
     // A timeout nobody was told about is indistinguishable from a bug: being
     // signed out at four o'clock reads as the portal having dropped you.
-    const { body } = await login('garage@example.com');
-    const res = await api('/auth/sessions', { token: body.token });
+    const token = await signIn('garage@example.com');
+    const res = await api('/auth/sessions', { token });
     assert.equal(res.status, 200);
     assert.equal(res.body.limits.idle_minutes, 60);
     assert.equal(res.body.limits.max_hours, 12);

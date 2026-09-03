@@ -67,6 +67,11 @@ const env = {
   // per account, against a stuffing run from many addresses -- cannot be
   // exercised from one address at all, and has its own unit test.
   AUTH_RATE_LIMIT: '60',
+  // Enrolment is required platform-wide by default now, so without this every
+  // login() below would come back half-signed-in at the enrol step and every
+  // assertion in the file would fail for one reason that has nothing to do
+  // with what any of them are about. The second factor has its own suite.
+  MFA_REQUIRED: 'false',
   CNAM_SIMULATED_PROPAGATION_SECONDS: '1',
   // The sweep would otherwise race the tests, flipping a listing to live
   // between the assertion that it is pending and the one that it is not.

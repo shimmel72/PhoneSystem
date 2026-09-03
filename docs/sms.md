@@ -104,15 +104,22 @@ So it is an **additional channel**, never a replacement:
 
 | | May use a texted code | Must have the app |
 |---|---|---|
-| An ordinary account | yes, alone or beside the app | no |
-| PHI (`phi_mode`) | beside the app | **yes** |
-| Staff under `MFA_REQUIRE_STAFF` | beside the app | **yes** |
+| Every portal login (`MFA_REQUIRED`, default on) | beside the app | **yes** |
+| PHI (`phi_mode`) | beside the app | **yes**, and cannot be exempted |
+| An ordinary account with `MFA_REQUIRED=false` | yes, alone or beside the app | no |
 
 An account that is *made* to have a second factor is one where a SIM swap would
-be a breach. Letting a texted code satisfy that requirement would trade a HIPAA
+be a breach. Letting a texted code satisfy that requirement would trade the
 control for a convenience — so `/auth/login` returns `mfa: 'enrol'` for those
 accounts until an authenticator is enrolled, whatever number is on the row, and
 `/auth/mfa/sms/remove` refuses to take away the last factor.
+
+Since an authenticator is now required of every portal login by default, **a
+texted code is in practice always the second channel and never the only one.**
+`requiresStrongFactor()` delegates to `mfaRequirement()` rather than restating
+the rule, so the two cannot drift — when it did mirror the logic by hand, the
+requirement went platform-wide and this file kept reading `MFA_REQUIRE_STAFF`,
+which would have quietly let a texted code stand alone for everybody.
 
 The Settings page says this to the person choosing, in those words. Somebody
 picking between the two is making a security decision and should be able to
@@ -173,7 +180,9 @@ POST /auth/mfa/sms/remove   { password } → forgets it
 POST /auth/mfa/verify       { code }     → accepts TOTP, a texted code, or a backup code
 ```
 
-`/auth/mfa/sms/confirm` issues backup codes **when the account has none**.
+`/auth/mfa/sms/confirm` issues backup codes **when the account has none** —
+which, with the requirement on, means never, since the authenticator path has
+already handed them out. It stays for a deployment running `MFA_REQUIRED=false`.
 Somebody whose only factor is a texted code is one lost number away from being
 locked out of their own phone system; the authenticator path has handed these
 out at enrolment since it shipped and this one now does the same. An account

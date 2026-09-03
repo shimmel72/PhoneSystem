@@ -114,6 +114,10 @@ describe('provisioning a trunk at the carrier', () => {
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
+        // Not a test about the second factor. Enrolment is required platform-wide
+        // by default now, and it would hold every sign-in below at the enrol
+        // step -- see mfaRequirement() in middleware/auth.js.
+        MFA_REQUIRED: 'false',
         TRUNK_STUB: stub,
         TRUNK_PROVIDER_MODULE: './trunk-provider-stub.mjs',
         TELNYX_OUTBOUND_VOICE_PROFILE_ID: 'ovp-configured',
