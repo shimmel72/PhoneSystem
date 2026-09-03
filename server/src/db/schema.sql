@@ -229,6 +229,39 @@ CREATE TABLE IF NOT EXISTS outbound_ceiling_hits (
 );
 CREATE INDEX IF NOT EXISTS idx_ceiling_hits ON outbound_ceiling_hits(tenant_id, at);
 
+-- ------------------------------------------------------------ the cluster
+--
+-- Which copies of the portal are running, and which one does the work that
+-- must only happen once.
+--
+-- Seven periodic sweeps and the AMI event stream are singleton work. Two
+-- nodes running the billing sweep draft two invoices; two on AMI send two
+-- fraud alerts for one event. None of that errors -- it just happens. The
+-- lease below is what stops it: one conditional UPDATE, atomic here and in
+-- Postgres, and the holder is the only node that sweeps.
+--
+-- See lib/cluster.js, and read the note there about the database itself not
+-- being shareable yet.
+CREATE TABLE IF NOT EXISTS cluster_nodes (
+  id           TEXT    PRIMARY KEY,          -- CLUSTER_NODE_ID, or host-pid-rand
+  host         TEXT    NOT NULL DEFAULT '',
+  pid          INTEGER NOT NULL DEFAULT 0,
+  version      TEXT    NOT NULL DEFAULT '',
+  started_at   TEXT    NOT NULL DEFAULT (datetime('now')),
+  last_seen_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  stopped_at   TEXT
+);
+
+CREATE TABLE IF NOT EXISTS cluster_leases (
+  name        TEXT PRIMARY KEY,              -- 'singleton-work'
+  owner       TEXT NOT NULL DEFAULT '',      -- cluster_nodes.id
+  acquired_at TEXT,
+  renewed_at  TEXT,
+  -- The only field that decides anything. A node holds the lease while this
+  -- is in the future and it is the owner; everything else is for reading.
+  expires_at  TEXT NOT NULL
+);
+
 -- -------------------------------------------------------------------- staff
 --
 -- Who runs the platform: the operator and their resellers. A separate table

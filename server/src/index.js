@@ -64,6 +64,7 @@ import { router as webhookRoutes } from './routes/webhooks.js';
 import { router as platformRoutes } from './routes/platform.js';
 import { router as systemRoutes } from './routes/system.js';
 import { router as appRoutes } from './routes/app.js';
+import { startLeadership, clusterState, leaderOnly, isLeader, release } from './lib/cluster.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4000);
@@ -179,6 +180,13 @@ app.get('/api/health', (_req, res) =>
     // of the process works on "ami" is a difference somebody has to chase.
     asterisk_driver: driverKind(),
     demo_mode: process.env.DEMO_MODE === 'true',
+    // Which node answered, and whether it is the one doing the periodic work.
+    //
+    // On the health endpoint rather than tucked behind an admin route so a
+    // load balancer's own probe carries it: "which node served this" is the
+    // first question in every multi-node incident, and answering it should
+    // not need a login.
+    cluster: clusterState(),
     providers: providerHealth(),
     // What preflight found, minus the prose. `ok` above is about the process
     // being up; this is about the deployment being finished, and they are
@@ -520,6 +528,9 @@ async function runCnamSweep() {
   }
 }
 
+/** Stops renewing the lease. Set when the server binds, cleared on shutdown. */
+let stopLeadership = () => {};
+
 const server = app.listen(PORT, () => {
   console.log(`[api] listening on http://localhost:${PORT}`);
   console.log(`[api] database ${DB_PATH}`);
@@ -534,21 +545,50 @@ const server = app.listen(PORT, () => {
         : `[${name}] set to ${state.mode} but TELNYX_API_KEY is missing -- every request will fail`,
     );
   }
-  asterisk(); // start the PBX driver (and the demo call simulator)
-  runRetentionSweep();
-  runCnamSweep();
-  runFaxSweep();
-  runVoicemailSweep();
+  // Leadership before anything periodic. registerNode() refuses to start if
+  // another live node already answers to this id -- a duplicate is the one
+  // failure that produces two leaders silently, and boot is where it is
+  // cheap to catch.
+  //
+  // The work that is not a timer goes in onAcquire, so a node promoted after
+  // the leader dies picks it up rather than holding the lease and doing
+  // nothing. The AMI stream is exactly that: opened once, and singleton --
+  // two nodes on it record every outbound-ceiling refusal twice and send two
+  // fraud alerts for one event.
+  stopLeadership = startLeadership({
+    onAcquire: () => {
+      console.log('[cluster] this node is now the leader');
+      asterisk(); // the PBX driver, and the demo call simulator
+      runRetentionSweep();
+      runCnamSweep();
+      runFaxSweep();
+      runVoicemailSweep();
+    },
+    onLose: () => console.log('[cluster] leadership lost -- periodic work stops here'),
+  });
+
+  const state = clusterState();
+  if (state.enabled) {
+    console.log(`[cluster] node ${state.node} on ${state.host}, leader=${state.leader}`);
+    if (!state.leader) console.log('[cluster] follower -- serving the API, not sweeping');
+  } else {
+    // Single-node: no lease, no election, everything runs here.
+    asterisk();
+    runRetentionSweep();
+    runCnamSweep();
+    runFaxSweep();
+    runVoicemailSweep();
+  }
 });
 
-const retentionTimer = setInterval(runRetentionSweep, RETENTION_INTERVAL_MS);
+const retentionTimer = setInterval(leaderOnly('runRetentionSweep', runRetentionSweep), RETENTION_INTERVAL_MS);
 retentionTimer.unref?.();
 
 // Faster than retention on purpose: a listing going live is a state somebody
 // is actively waiting on, and an hour of the screen saying otherwise is an
 // hour of them thinking it did not work.
 const CNAM_INTERVAL_MS = Number(process.env.CNAM_SWEEP_MINUTES || 15) * 60_000;
-const cnamTimer = setInterval(runCnamSweep, CNAM_INTERVAL_MS);
+const cnamTimer = setInterval(leaderOnly('runCnamSweep', runCnamSweep), CNAM_INTERVAL_MS);
 cnamTimer.unref?.();
 
 // Much faster than the others: a fax settles in minutes, not days, and
@@ -556,7 +596,7 @@ cnamTimer.unref?.();
 // that asks the carrier, so the screen cannot show a fax as delivered any
 // sooner than this — at 30s a send that already landed still read as queued.
 const FAX_INTERVAL_MS = Number(process.env.FAX_SWEEP_SECONDS || 10) * 1000;
-const faxTimer = setInterval(runFaxSweep, FAX_INTERVAL_MS);
+const faxTimer = setInterval(leaderOnly('runFaxSweep', runFaxSweep), FAX_INTERVAL_MS);
 faxTimer.unref?.();
 
 // Somewhere between fax and CNAM. A voicemail notification that arrives three
@@ -564,7 +604,7 @@ faxTimer.unref?.();
 // the person ringing back. The cost of a pass is a directory walk over the
 // spool -- no network, no carrier, no money -- so it can be frequent.
 const VOICEMAIL_SWEEP_MS = Number(process.env.VOICEMAIL_SWEEP_SECONDS || 60) * 1000;
-const voicemailTimer = setInterval(runVoicemailSweep, VOICEMAIL_SWEEP_MS);
+const voicemailTimer = setInterval(leaderOnly('runVoicemailSweep', runVoicemailSweep), VOICEMAIL_SWEEP_MS);
 voicemailTimer.unref?.();
 
 // Slower than fax and CNAM: a number appearing at the carrier is not
@@ -574,9 +614,12 @@ voicemailTimer.unref?.();
 // which is what this is for. Real time needs a webhook; this is the floor
 // under it, and stays useful afterwards because webhooks get missed.
 const NUMBER_SWEEP_MS = Number(process.env.NUMBER_SWEEP_MINUTES || 5) * 60_000;
-const numberTimer = setInterval(() => {
-  sweepOwnedNumbers().catch((err) => console.error(`[numbers] sweep failed: ${err.message}`));
-}, NUMBER_SWEEP_MS);
+const numberTimer = setInterval(
+  leaderOnly('numbers', () => {
+    sweepOwnedNumbers().catch((err) => console.error(`[numbers] sweep failed: ${err.message}`));
+  }),
+  NUMBER_SWEEP_MS,
+);
 numberTimer.unref?.();
 
 /**
@@ -634,7 +677,7 @@ function runBillingSweep() {
   }
 }
 
-const billingTimer = setInterval(runBillingSweep, BILLING_SWEEP_MS);
+const billingTimer = setInterval(leaderOnly('runBillingSweep', runBillingSweep), BILLING_SWEEP_MS);
 billingTimer.unref?.();
 
 /**
@@ -686,7 +729,7 @@ async function runRedirectSweep() {
   }
 }
 
-const redirectTimer = setInterval(runRedirectSweep, REDIRECT_SWEEP_MS);
+const redirectTimer = setInterval(leaderOnly('runRedirectSweep', runRedirectSweep), REDIRECT_SWEEP_MS);
 redirectTimer.unref?.();
 
 /**
@@ -718,6 +761,17 @@ function shutdown(signal) {
   clearInterval(retentionTimer);
   clearInterval(cnamTimer);
   clearInterval(faxTimer);
+
+  // Hand the lease back rather than letting it time out. Without this a
+  // planned restart leaves the other node waiting a full lease period before
+  // it takes over, which is a self-inflicted gap in exactly the situation
+  // where there did not need to be one.
+  try {
+    stopLeadership();
+    release();
+  } catch {
+    // A database already closing is not a reason to hang on the way out.
+  }
 
   let done = false;
   const finish = (code) => {
