@@ -4,6 +4,7 @@ import { wrap } from '../lib/http.js';
 import { verifyTelnyxSignature } from '../lib/telnyx-signature.js';
 import { applyStatus, recordEvent, fromTelnyxStatus, isFinal } from '../services/porting.js';
 import { reconcileForCarrierEvent } from '../services/number-sync.js';
+import { recordReceipt, fromTelnyxDeliveryStatus } from '../services/sms.js';
 
 export const router = Router();
 
@@ -64,6 +65,10 @@ router.post(
         case 'portout.status_changed':
         case 'portout.new_request':
           handlePortOut(record);
+          break;
+        case 'message.sent':
+        case 'message.finalized':
+          handleMessageStatus(record);
           break;
         default:
           if (NUMBER_EVENT.test(event ?? '')) {
@@ -137,6 +142,57 @@ function handleNumberEvent(event, record) {
     // fix. The sweep picks it up.
     console.error(`[webhook] reconcile after ${event} failed: ${err.message}`);
   });
+}
+
+/**
+ * What actually became of a text.
+ *
+ * This is the only place the truth about a message arrives. `POST /messages`
+ * returning 200 means Telnyx accepted it for delivery, which is a different
+ * claim from a handset having buzzed -- and the gap between the two is where
+ * the expensive silent failure lives: a US long code that is not registered
+ * for messaging accepts every send and delivers none of them, indefinitely,
+ * with a 200 each time.
+ *
+ * Telnyx reports each message twice. `message.sent` says it left them;
+ * `message.finalized` carries the carrier's verdict, which is the one that
+ * matters. Neither is promised in order, so recordReceipt() refuses to walk a
+ * delivered message backwards.
+ *
+ * A receipt naming a message we have no row for is ignored, not inserted --
+ * the same rule the port handlers follow. The body says what happened, never
+ * who it happened to.
+ */
+function handleMessageStatus(record) {
+  // Telnyx puts the per-recipient outcome on `to[]`, because one message can
+  // have several. Ours never do, but reading `record.to[0]` rather than
+  // assuming a top-level status is what makes this right either way.
+  const recipient = Array.isArray(record?.to) ? record.to[0] : null;
+  const raw = recipient?.status ?? record?.status;
+  const status = fromTelnyxDeliveryStatus(raw);
+  if (!status) {
+    // Not an error, and deliberately not a guess. An unrecognised status must
+    // not be allowed to mark a delivered message failed.
+    console.log(`[webhook] Telnyx message status '${raw}' is not one this maps; leaving the row alone`);
+    return;
+  }
+
+  const errors = Array.isArray(record?.errors)
+    ? record.errors.map((e) => e.detail || e.title).filter(Boolean).join('; ')
+    : '';
+  const row = recordReceipt({ providerId: record?.id, status, error: errors });
+  if (!row) {
+    console.warn(`[webhook] delivery receipt for message ${record?.id}, which is not one we sent`);
+    return;
+  }
+  if (status === 'failed') {
+    // Worth a line of its own. A failed second-factor code is somebody unable
+    // to sign in, and a failed voicemail notification on a number that keeps
+    // failing is a number that is not registered for messaging.
+    console.warn(
+      `[webhook] text to ${row.to_number} (${row.purpose || 'no purpose'}) failed: ${errors || raw}`,
+    );
+  }
 }
 
 /** Whatever the event calls its numbers, in the +E.164 form the DIDs table uses. */

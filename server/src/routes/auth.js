@@ -14,6 +14,11 @@ import {
   rememberDevice, deviceIsTrusted, forgetAllDevices, listDevices, revoke as revokeDevice,
   TRUST_DAYS,
 } from '../lib/trusted-devices.js';
+import {
+  sendCode, verifyCode, forgetNumber, maskNumber, smsFactorAvailable, requiresStrongFactor,
+} from '../lib/mfa-sms.js';
+import { toE164 } from '../services/sms.js';
+import { carriesPhi } from '../lib/phi.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { throttle } from '../middleware/throttle.js';
@@ -105,20 +110,36 @@ router.post(
     // below and nothing else on the platform (requireMfaComplete). Issuing a
     // separate kind of challenge credential would be a second thing to get
     // right for no gain.
+    //
+    // `needs` is specifically a need for the *authenticator*, which is why it
+    // is not satisfied by a mobile number. An account that is made to have a
+    // second factor is one where a SIM swap would be a breach, and a texted
+    // code is exactly what a SIM swap defeats -- so those accounts enrol an
+    // app, and may keep a number beside it. See lib/mfa-sms.js.
     const needs = mfaRequiredFor(user);
-    if (user.mfa_enabled || needs) {
+    if (needs && !user.mfa_enabled) {
+      return res.json({
+        token: signToken(user, 'portal', { req, mfaOk: false }),
+        user: publicUser(user),
+        mfa: 'enrol',
+        // Said plainly, because "your administrator requires this" is the
+        // difference between somebody enrolling and somebody filing a ticket.
+        mfa_reason: 'This account can reach health information, so it needs an authenticator app.',
+      });
+    }
+    if (hasFactor(user)) {
       // A browser this person has already proved themselves on.
       //
-      // Only where an authenticator is actually enrolled: a trust token stands
-      // in for *presenting* the second factor, never for *having* one. An
-      // account that is required to enrol and has not still has to, or
-      // "remember me" would become the way to never set it up.
+      // Only where a factor is actually enrolled: a trust token stands in for
+      // *presenting* the second factor, never for *having* one. An account
+      // that is required to enrol and has not still has to, or "remember me"
+      // would become the way to never set it up.
       //
       // Checked after the password, never instead of it. The token opens
       // nothing on its own -- it turns a correct password into a full session
       // rather than a challenge -- so a stolen one is worth one factor, which
       // is what a stolen phone is worth too.
-      if (user.mfa_enabled && deviceIsTrusted({ user, token: req.body?.device_token, req })) {
+      if (deviceIsTrusted({ user, token: req.body?.device_token, req })) {
         audit(req, {
           action: 'auth.mfa_remembered_device',
           entity: user.is_staff ? 'staff' : 'user',
@@ -129,18 +150,41 @@ router.post(
       return res.json({
         token: signToken(user, 'portal', { req, mfaOk: false }),
         user: publicUser(user),
-        mfa: user.mfa_enabled ? 'required' : 'enrol',
-        // Said plainly, because "your administrator requires this" is the
-        // difference between somebody enrolling and somebody filing a ticket.
-        mfa_reason: user.mfa_enabled
-          ? ''
-          : 'This account can reach health information, so it needs an authenticator app.',
+        mfa: 'required',
+        mfa_reason: '',
+        // Which challenges this account can actually answer, so the sign-in
+        // screen offers the ones that exist rather than a code box and a
+        // "text me" button that 409s. Not a secret: whoever is here has
+        // already presented the password for this account.
+        mfa_methods: factorsFor(user),
       });
     }
 
     res.json({ token: signToken(user, 'portal', { req }), user: publicUser(user) });
   }),
 );
+
+/**
+ * Whether this login has a second factor at all, and which kinds.
+ *
+ * Two channels now: an authenticator app, and a code texted to a verified
+ * mobile. They are deliberately not interchangeable -- see lib/mfa-sms.js on
+ * why an account that is *required* to have a factor must have the app -- but
+ * for the question "does signing in here need a second step", either counts.
+ */
+const hasTotp = (u) => Boolean(u?.mfa_enabled);
+const hasSmsFactor = (u) => Boolean(u?.mfa_sms_enabled && u?.mfa_sms_number);
+const hasFactor = (u) => hasTotp(u) || hasSmsFactor(u);
+
+const factorsFor = (u) => {
+  const methods = [];
+  if (hasTotp(u)) methods.push('totp');
+  // Offered only when the platform can actually send one. A "text me a code"
+  // button on a deployment with no SMS provider is a button that fails, and
+  // the person pressing it is halfway through signing in.
+  if (hasSmsFactor(u) && smsFactorAvailable()) methods.push('sms');
+  return methods;
+};
 
 /**
  * Everything about the second factor.
@@ -221,7 +265,7 @@ router.post(
       z.object({ code: z.string().min(6).max(20), remember: z.coerce.boolean().optional() }),
       req.body,
     );
-    if (!req.user.mfa_enabled) throw new HttpError(409, 'This account has no authenticator set up.');
+    if (!hasFactor(req.user)) throw new HttpError(409, 'This account has no second factor set up.');
 
     // Issued only on the way out of a *successful* check, below, and only when
     // asked for. Minting it before the code is verified would hand a token to
@@ -229,10 +273,33 @@ router.post(
     const remembered = () =>
       remember ? { device_token: rememberDevice({ user: req.user, req }), device_days: TRUST_DAYS } : {};
 
-    const secret = req.user.mfa_secret ? decrypt(req.user.mfa_secret) : '';
+    const secret = req.user.mfa_enabled && req.user.mfa_secret ? decrypt(req.user.mfa_secret) : '';
     if (secret && verifyTotp(secret, code)) {
       markMfaOk(req.sessionId);
       return res.json({ ok: true, user: publicUser(req.user), ...remembered() });
+    }
+
+    // A code we texted. Checked here rather than on a route of its own so that
+    // one box on the sign-in screen accepts whichever of the three things
+    // somebody has in front of them -- and so that the single place a factor
+    // is accepted stays single.
+    if (hasSmsFactor(req.user)) {
+      const texted = verifyCode({ user: req.user, code, purpose: 'login' });
+      if (texted.ok) {
+        markMfaOk(req.sessionId);
+        audit(req, {
+          action: 'auth.mfa_sms_used',
+          entity: req.user.is_staff ? 'staff' : 'user',
+          entityId: req.user.id,
+          // The last four, never the number. An audit log is read by more
+          // people than the account holder.
+          detail: { to: maskNumber(texted.to) },
+        });
+        return res.json({ ok: true, user: publicUser(req.user), ...remembered() });
+      }
+      // Falls through to the backup codes and then to the 401 below. Every way
+      // of failing gets the same answer, which is what stops the form being
+      // used to find out whether a guess was close.
     }
 
     // A backup code, which is spent rather than reused.
@@ -270,6 +337,187 @@ router.post(
       entityId: req.user.id,
     });
     throw new HttpError(401, 'That code is not right.');
+  }),
+);
+
+/**
+ * A code, texted.
+ *
+ * Three routes: prove a number, send a code at sign-in, and take the number
+ * off. All of them are the same one message from Telnyx and the same six
+ * digits; what differs is where the message may go, and that is the whole
+ * security question. See lib/mfa-sms.js.
+ *
+ * Every send is throttled twice over -- here by request, and inside sendCode()
+ * by a per-account cooldown and a daily ceiling. Both, because they answer
+ * different things: the limiter here stops one client hammering the route, and
+ * the cooldown stops a thousand clients each sending one text to the same
+ * account. That second shape is what SMS pumping fraud actually looks like.
+ */
+const smsCodeThrottle = throttle({
+  name: 'mfa-sms-send',
+  limit: Number(process.env.MFA_SMS_RATE_LIMIT || 5),
+  windowMs: 60_000,
+  keyBy: (r) => `${r.user?.is_staff ? 'staff' : 'user'}:${r.user?.id ?? r.ip}`,
+});
+
+/**
+ * Texts a code to a number somebody has just typed, to find out whether it is
+ * theirs.
+ *
+ * This is the one place a destination comes from the request rather than from
+ * the account, which makes it the one place that could be turned into a way of
+ * sending texts to arbitrary numbers. What keeps it from being one: it needs a
+ * signed-in session (so bcrypt has already been paid), it is capped per
+ * account per day rather than per request, and services/sms.js will not send
+ * outside North America. A verified number is not stored until a code comes
+ * back from it, so a typo costs one message and never becomes a lockout.
+ */
+router.post(
+  '/mfa/sms/start',
+  authenticate,
+  smsCodeThrottle,
+  wrap(async (req, res) => {
+    const { number } = parse(z.object({ number: z.string().min(7).max(24) }), req.body);
+    const parsed = toE164(number);
+    if (!parsed.ok) throw new HttpError(422, parsed.reason);
+
+    const sent = await sendCode({
+      user: req.user,
+      purpose: 'enrol',
+      to: parsed.number,
+      tenantId: req.user.tenant_id ?? null,
+    });
+    audit(req, {
+      action: 'auth.mfa_sms_enrol_started',
+      entity: req.user.is_staff ? 'staff' : 'user',
+      entityId: req.user.id,
+      detail: { to: sent.masked },
+    });
+    // The masked form, not the number: this response is what a screen renders,
+    // and echoing the whole number back is how it ends up in a screenshot.
+    res.json({ ok: true, masked: sent.masked, expires_in_minutes: sent.expires_in_minutes });
+  }),
+);
+
+/** The code came back, so the handset is real and the number is stored. */
+router.post(
+  '/mfa/sms/confirm',
+  authenticate,
+  throttle({ name: 'mfa-sms-confirm', limit: 10, windowMs: 60_000, keyBy: (r) => r.user?.id ?? r.ip }),
+  wrap(async (req, res) => {
+    const { code } = parse(z.object({ code: z.string().min(6).max(8) }), req.body);
+    const check = verifyCode({ user: req.user, code, purpose: 'enrol' });
+    if (!check.ok) {
+      throw new HttpError(422, 'That code did not match. Ask for another one and try again.');
+    }
+
+    const table = req.user.is_staff ? 'staff' : 'users';
+    db.prepare(
+      `UPDATE ${table} SET mfa_sms_number = ?, mfa_sms_enabled = 1,
+                           mfa_sms_verified_at = datetime('now') WHERE id = ?`,
+    ).run(check.to, req.user.id);
+
+    // Backup codes, if this account has none.
+    //
+    // Somebody whose only factor is a texted code is one lost number away from
+    // being locked out of their own phone system -- a number changed, a carrier
+    // switched, a handset stolen. The authenticator path hands these out at
+    // enrolment for exactly that reason and this path had no equivalent, so it
+    // gets the same one. An account that already has codes keeps them: issuing
+    // fresh ones would silently invalidate the card in somebody's drawer.
+    let codes = null;
+    if (!String(req.user.mfa_backup_codes || '').trim() || req.user.mfa_backup_codes === '[]') {
+      codes = newBackupCodes();
+      db.prepare(`UPDATE ${table} SET mfa_backup_codes = ? WHERE id = ?`)
+        .run(JSON.stringify(codes.map(hashBackupCode)), req.user.id);
+    }
+
+    // This session has now presented the factor -- which matters for somebody
+    // enrolling from the half-signed-in state rather than from their profile.
+    markMfaOk(req.sessionId);
+    audit(req, {
+      action: 'auth.mfa_sms_enabled',
+      entity: req.user.is_staff ? 'staff' : 'user',
+      entityId: req.user.id,
+      detail: { to: maskNumber(check.to) },
+    });
+    res.json({ ok: true, masked: maskNumber(check.to), backup_codes: codes });
+  }),
+);
+
+/**
+ * "Text me a code", at sign-in.
+ *
+ * The destination is read from the account and never from the request, which
+ * is the property that makes this safe to expose to a half-signed-in session:
+ * whoever holds the password can cost us one message a minute and cannot
+ * choose where it goes.
+ */
+router.post(
+  '/mfa/sms/send',
+  authenticate,
+  smsCodeThrottle,
+  wrap(async (req, res) => {
+    if (!hasSmsFactor(req.user)) {
+      throw new HttpError(409, 'This account has no verified mobile number.');
+    }
+    const sent = await sendCode({
+      user: req.user,
+      purpose: 'login',
+      tenantId: req.user.tenant_id ?? null,
+    });
+    audit(req, {
+      action: 'auth.mfa_sms_sent',
+      entity: req.user.is_staff ? 'staff' : 'user',
+      entityId: req.user.id,
+      detail: { to: sent.masked },
+    });
+    res.json({ ok: true, masked: sent.masked, expires_in_minutes: sent.expires_in_minutes });
+  }),
+);
+
+/**
+ * Taking the number off, which needs the password.
+ *
+ * The password, because removing a factor is a change an attacker sitting on a
+ * stolen session would want to make -- and because somebody who has just been
+ * SIM-swapped removing the number is precisely the right thing to happen
+ * quickly. requireMfaComplete rather than the half-signed-in state: this is
+ * not part of signing in.
+ */
+router.post(
+  '/mfa/sms/remove',
+  authenticate,
+  requireMfaComplete,
+  wrap(async (req, res) => {
+    const { password } = parse(z.object({ password: z.string().min(1) }), req.body);
+    if (!bcrypt.compareSync(password, req.user.password_hash)) {
+      throw new HttpError(401, 'That password is not right.');
+    }
+    // Refused where it would leave the account with no factor at all and one
+    // is required. Removing the app is already refused for these accounts; the
+    // same rule has to cover the other channel or it is not a rule.
+    if (
+      !req.user.mfa_enabled &&
+      requiresStrongFactor(req.user, {
+        phi: Boolean(req.user.tenant_id && carriesPhi(req.user.tenant_id)),
+      })
+    ) {
+      throw new HttpError(
+        403,
+        'This account needs a second factor, so its only one cannot be removed. Set up an ' +
+          'authenticator app first.',
+      );
+    }
+    forgetNumber(req.user);
+    audit(req, {
+      action: 'auth.mfa_sms_removed',
+      entity: req.user.is_staff ? 'staff' : 'user',
+      entityId: req.user.id,
+      detail: { to: maskNumber(req.user.mfa_sms_number) },
+    });
+    res.json({ ok: true });
   }),
 );
 
@@ -825,6 +1073,15 @@ export function publicUser(u) {
     // hashes never leave the server -- this is only what the screen needs to
     // decide between "set one up" and "remove it".
     mfa_enabled: !!u.mfa_enabled,
+    // And whether a code can be texted. The number itself never travels: the
+    // last four is what somebody needs to recognise their own handset, and the
+    // whole number on a settings page is a shopping list for the SIM swap that
+    // is the reason this channel is the weaker one.
+    mfa_sms_enabled: !!u.mfa_sms_enabled,
+    mfa_sms_masked: u.mfa_sms_enabled ? maskNumber(u.mfa_sms_number) : '',
+    // Whether the platform can send one at all, so the screen offers enrolling
+    // a number only where doing so would produce a working factor.
+    mfa_sms_available: smsFactorAvailable(),
   };
 }
 

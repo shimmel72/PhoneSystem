@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
-import { useAuth } from '../lib/auth';
+import { useAuth, type MfaMethod } from '../lib/auth';
 import { Button, Card, ErrorNote, Field, Input, cx } from '../components/ui';
 import { MfaEnrolment } from '../components/MfaEnrolment';
 import { SkywayLockup } from '../components/Brand';
@@ -33,6 +33,17 @@ export function Login() {
   const [step, setStep] = useState<'password' | 'required' | 'enrol'>('password');
   const [code, setCode] = useState('');
   /**
+   * Which challenges this account can answer.
+   *
+   * Straight from the server rather than assumed, so the "text me a code"
+   * button appears only where there is a verified number and a provider able
+   * to reach it. A button that 409s is worse than no button when somebody is
+   * halfway through signing in.
+   */
+  const [methods, setMethods] = useState<MfaMethod[]>([]);
+  const [texted, setTexted] = useState('');
+  const [sending, setSending] = useState(false);
+  /**
    * Ticked by default.
    *
    * A second factor demanded every single morning is one people turn off, or
@@ -53,9 +64,10 @@ export function Login() {
     setBusy(true);
     setError(null);
     try {
-      const next = await login(creds?.email ?? email, creds?.password ?? password);
-      if (next === 'done') navigate('/');
-      else setStep(next);
+      const res = await login(creds?.email ?? email, creds?.password ?? password);
+      setMethods(res.methods);
+      if (res.next === 'done') navigate('/');
+      else setStep(res.next);
     } catch (err) {
       setError(err);
     } finally {
@@ -75,6 +87,29 @@ export function Login() {
       setCode('');
     } finally {
       setBusy(false);
+    }
+  };
+
+  /**
+   * Asks the server to text a code to the number already on the account.
+   *
+   * Nothing here says where it goes — the destination is read from the
+   * account, server-side, and no field on this page can influence it. That is
+   * what keeps a sign-in form from being a way to send texts to strangers.
+   */
+  const textMe = async () => {
+    setSending(true);
+    setError(null);
+    try {
+      const res = await api<{ masked: string; expires_in_minutes: number }>('/auth/mfa/sms/send', {
+        method: 'POST',
+      });
+      setTexted(`Sent to ${res.masked}. It expires in ${res.expires_in_minutes} minutes.`);
+    } catch (err) {
+      setError(err);
+      setTexted('');
+    } finally {
+      setSending(false);
     }
   };
 
@@ -103,8 +138,10 @@ export function Login() {
           {step === 'required' ? (
             <form onSubmit={submitCode} className="space-y-4">
               <p className="text-sm text-slate-600 dark:text-neutral-300">
-                Enter the six-digit code from your authenticator app. If you have lost the
-                phone, one of your backup codes works here instead.
+                {methods.includes('totp')
+                  ? 'Enter the six-digit code from your authenticator app.'
+                  : 'Enter the six-digit code we text you.'}{' '}
+                If you have lost the phone, one of your backup codes works here instead.
               </p>
               <Field label="Code">
                 <Input
@@ -115,6 +152,27 @@ export function Login() {
                   onChange={(e) => setCode(e.target.value)} placeholder="123456"
                 />
               </Field>
+              {methods.includes('sms') && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={textMe}
+                    disabled={sending}
+                    className="text-sm text-brand-600 hover:underline disabled:opacity-60 dark:text-brand-400"
+                  >
+                    {sending
+                      ? 'Sending...'
+                      : texted
+                        ? 'Send another code'
+                        : methods.includes('totp')
+                          ? 'Text me a code instead'
+                          : 'Text me a code'}
+                  </button>
+                  {texted && (
+                    <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">{texted}</p>
+                  )}
+                </div>
+              )}
               <label className="flex cursor-pointer items-start gap-2.5 text-sm text-slate-600 [@media(pointer:coarse)]:py-1 dark:text-neutral-300">
                 <input
                   type="checkbox"

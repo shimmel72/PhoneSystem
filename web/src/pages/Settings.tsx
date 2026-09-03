@@ -10,6 +10,7 @@ import {
 } from '../components/ui';
 import { currentZone, duration, relative } from '../lib/format';
 import { MfaEnrolment } from '../components/MfaEnrolment';
+import { SmsFactor } from '../components/SmsFactor';
 import { zoneLabel, zonesFor } from '../lib/timezones';
 
 /**
@@ -542,12 +543,27 @@ function SecondFactorCard() {
     enabled: Boolean(me.data?.user?.mfa_enabled),
   });
   const on = Boolean(me.data?.user?.mfa_enabled);
+  // The other channel. `available` is the platform's answer rather than this
+  // account's: offering "text me a code" on a deployment with no SMS provider
+  // is offering a button that fails at the worst moment.
+  const smsOn = Boolean(me.data?.user?.mfa_sms_enabled);
+  const smsAvailable = Boolean(me.data?.user?.mfa_sms_available);
+  const [smsPassword, setSmsPassword] = useState('');
 
   const disable = useAction({
     request: () => post('/auth/mfa/disable', { password }),
     success: 'Authenticator removed',
     onDone: () => {
       setPassword('');
+      me.refetch();
+    },
+  });
+
+  const removeSms = useAction({
+    request: () => post('/auth/mfa/sms/remove', { password: smsPassword }),
+    success: 'That number will no longer receive codes',
+    onDone: () => {
+      setSmsPassword('');
       me.refetch();
     },
   });
@@ -574,7 +590,9 @@ function SecondFactorCard() {
     <Card>
       <CardHeader
         title="Two-factor authentication"
-        subtitle={on ? 'On for this login' : 'A code from an app, as well as your password'}
+        subtitle={
+          on || smsOn ? 'On for this login' : 'A code as well as your password'
+        }
       />
       <div className="space-y-4 p-5">
         {enrolling ? (
@@ -611,6 +629,38 @@ function SecondFactorCard() {
             </Button>
           </>
         )}
+
+        {/* The other channel, offered under the app rather than beside it --
+            the order on the page is the order they should be chosen in. */}
+        {smsAvailable && !enrolling ? (
+          <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">
+            <div className="mb-2 text-sm font-medium">
+              A code by text {smsOn ? '' : '(optional)'}
+            </div>
+            {smsOn ? (
+              <div className="space-y-3">
+                <p className="text-sm text-slate-600 dark:text-neutral-300">
+                  Codes can be texted to {me.data?.user?.mfa_sms_masked}.
+                </p>
+                <ErrorNote error={removeSms.error} />
+                <Field label="Password" hint="Needed to remove the number">
+                  <Input
+                    type="password" value={smsPassword}
+                    onChange={(e) => setSmsPassword(e.target.value)}
+                  />
+                </Field>
+                <Button
+                  disabled={removeSms.isPending || smsPassword.length < 1}
+                  onClick={() => removeSms.mutate(undefined)}
+                >
+                  Remove the number
+                </Button>
+              </div>
+            ) : (
+              <SmsFactor masked="" onChanged={() => me.refetch()} />
+            )}
+          </div>
+        ) : null}
 
         {on && devices.data?.data?.length ? (
           <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">

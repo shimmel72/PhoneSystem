@@ -61,6 +61,18 @@ const ADDED_COLUMNS = [
   ['staff', 'mfa_enabled', 'INTEGER NOT NULL DEFAULT 0'],
   ['staff', 'mfa_backup_codes', "TEXT NOT NULL DEFAULT ''"],
   ['staff', 'mfa_enrolled_at', 'TEXT'],
+  // A second factor by text, as a channel beside the authenticator rather than
+  // a replacement for it. Two columns and not one: the number is stored only
+  // once a code sent to it has come back, so `mfa_sms_enabled` means "this
+  // handset answered", and a number typed into a form means nothing until it
+  // does. Storing the number without that distinction is how a typo becomes a
+  // lockout nobody can explain.
+  ['users', 'mfa_sms_number', "TEXT NOT NULL DEFAULT ''"],
+  ['users', 'mfa_sms_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  ['users', 'mfa_sms_verified_at', 'TEXT'],
+  ['staff', 'mfa_sms_number', "TEXT NOT NULL DEFAULT ''"],
+  ['staff', 'mfa_sms_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  ['staff', 'mfa_sms_verified_at', 'TEXT'],
   // A received fax is frequently the most sensitive document in the building,
   // and it was the one kind of stored media with neither a hash nor a
   // retention clock. Both arrive here.

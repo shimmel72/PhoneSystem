@@ -213,13 +213,33 @@ export function preflight(env = process.env) {
   // Every send needs either a number on the account registered for messaging
   // or a messaging profile to pick one from; with neither, the API refuses and
   // no voicemail notification is ever texted.
-  if ((env.SMS_PROVIDER || '').toLowerCase() === 'telnyx'
+  // Unset now means Telnyx wherever a key exists, so the check has to ask the
+  // same question the driver does rather than reading the variable literally --
+  // otherwise it goes quiet on exactly the deployments it is for.
+  const smsKind = (env.SMS_PROVIDER || '').trim().toLowerCase()
+    || (env.TELNYX_API_KEY ? 'telnyx' : 'simulated');
+  if (smsKind === 'telnyx'
       && !(env.TELNYX_MESSAGING_PROFILE_ID || '').trim()
       && !(env.SMS_FROM_NUMBER || '').trim()) {
     incomplete.push(
-      'SMS_PROVIDER is telnyx with neither TELNYX_MESSAGING_PROFILE_ID nor SMS_FROM_NUMBER set. A text ' +
-        'can only be sent for an account that has its own number marked for messaging; every other ' +
-        'account\'s voicemail notifications will fail.',
+      'This platform texts through Telnyx with neither TELNYX_MESSAGING_PROFILE_ID nor SMS_FROM_NUMBER ' +
+        'set. A text can only be sent for an account that has its own number marked for messaging; ' +
+        'every other account\'s voicemail notifications will fail, and no second-factor code can be ' +
+        'sent for a staff login at all -- those have no account number to fall back on.',
+    );
+  }
+
+  // A production platform quietly writing its texts to a log file.
+  //
+  // Said only where it costs something. A second-factor code that goes to
+  // journalctl instead of a handset is a person who cannot sign in, and the
+  // symptom -- "the text never came" -- points at the carrier rather than at
+  // this.
+  if (isProduction(env) && smsKind === 'simulated' && (env.SMS_PROVIDER || '').trim()) {
+    incomplete.push(
+      'SMS_PROVIDER is simulated in production, so every text is written to the log and none is sent. ' +
+        'Voicemail notifications and second-factor codes will silently go nowhere. Set ' +
+        'SMS_PROVIDER=telnyx, or SMS_PROVIDER=off to say the platform deliberately does not text.',
     );
   }
 

@@ -66,6 +66,8 @@ import { router as systemRoutes } from './routes/system.js';
 import { router as appRoutes } from './routes/app.js';
 import { startLeadership, clusterState, leaderOnly, isLeader, release } from './lib/cluster.js';
 import { pruneRateLimits } from './middleware/throttle.js';
+import { pruneSmsMessages } from './services/sms.js';
+import { pruneMfaCodes } from './lib/mfa-sms.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4000);
@@ -375,6 +377,16 @@ function runRetentionSweep() {
     pruneRateLimits();
   } catch (err) {
     console.error(`[throttle] prune failed: ${err.message}`);
+  }
+  try {
+    // The SMS outbox and the second-factor codes, on the same timer for the
+    // same reason: both are logs, and a log nobody prunes fills a disk. The
+    // codes go first and go sooner -- a spent one is worth nothing to anybody
+    // and there is no reason to keep a month of them either.
+    pruneMfaCodes(Number(process.env.MFA_CODE_RETENTION_DAYS || 30));
+    pruneSmsMessages(Number(process.env.SMS_RETENTION_DAYS || 180));
+  } catch (err) {
+    console.error(`[sms] prune failed: ${err.message}`);
   }
   try {
     const result = sweepExpired();

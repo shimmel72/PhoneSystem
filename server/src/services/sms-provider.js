@@ -93,9 +93,24 @@ const notConfigured = () => ({
 
 let driver;
 
+/**
+ * Which driver, and what happens when nobody said.
+ *
+ * Telnyx is the platform's messaging carrier, so an unset `SMS_PROVIDER` on a
+ * deployment that already has a Telnyx key means Telnyx -- there is no second
+ * carrier to be ambiguous about, and defaulting to `simulated` there produces
+ * the worst outcome available: every text written to a log file, nothing sent,
+ * and no error anywhere. Somebody waiting for a second-factor code would sit
+ * there while the code they needed scrolled past in journalctl.
+ *
+ * The default is only ever taken when the variable is *absent*. `simulated`
+ * and `off` are explicit choices and are honoured as written -- which is what
+ * keeps a test rig and a demo from texting anybody.
+ */
 export function smsProvider() {
   if (driver) return driver;
-  const kind = (process.env.SMS_PROVIDER || 'simulated').toLowerCase();
+  const set = String(process.env.SMS_PROVIDER ?? '').trim().toLowerCase();
+  const kind = set || (process.env.TELNYX_API_KEY ? 'telnyx' : 'simulated');
   if (kind === 'simulated') return (driver = new SimulatedSms());
   if (kind === 'telnyx') {
     return (driver = new TelnyxSms({

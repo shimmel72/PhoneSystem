@@ -759,6 +759,11 @@ falling back to `SMS_FROM_NUMBER` and then to the messaging profile's pool. A
 notification older than `VOICEMAIL_SMS_STALE_MINUTES` is dropped rather than
 sent: unlike an email, a text that arrives an hour late is worse than none.
 
+Every send now goes through one outbox and carries a delivery receipt from the
+carrier, so "accepted" and "arrived" are separate facts rather than one
+optimistic one. Second-factor codes go the same way. See
+[docs/sms.md](sms.md).
+
 ### Transcription
 
 Asterisk is not involved. The portal reads the WAV out of the spool and posts

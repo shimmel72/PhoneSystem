@@ -203,6 +203,80 @@ CREATE TABLE IF NOT EXISTS trusted_devices (
 );
 CREATE INDEX IF NOT EXISTS idx_trusted_actor ON trusted_devices(actor, actor_id, revoked_at);
 
+-- ------------------------------------------------------------ the outbox
+--
+-- Every text this platform has ever asked the carrier to send.
+--
+-- Written because "the send succeeded" and "the text arrived" are different
+-- facts, and only the first one is knowable at the moment of sending. A US
+-- long code that is not registered for messaging accepts the API call and
+-- delivers nothing; a handset that has blocked the sender does the same. With
+-- no row anywhere, both look exactly like a customer who did not check their
+-- phone -- and the person investigating has the carrier's console and a guess.
+--
+-- `status` is therefore two facts in one column, and the order matters:
+--
+--   queued -> sent      we handed it to Telnyx and it took it
+--          -> delivered the handset acknowledged it (webhook)
+--          -> failed    the carrier refused it, or gave up (webhook)
+--
+-- **`body` is not always the message.** A second-factor code written down here
+-- would put a live credential in the database and in every backup of it, for
+-- the ten minutes it is worth stealing -- so those rows store a description
+-- instead and `redacted` says so. A column that is *sometimes* a secret is
+-- worse than one that never is.
+CREATE TABLE IF NOT EXISTS sms_messages (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  -- Which account this was on behalf of. Null for platform business -- a
+  -- second factor for a staff login belongs to nobody's account.
+  tenant_id   INTEGER,
+  purpose     TEXT    NOT NULL DEFAULT '',   -- voicemail | mfa | ...
+  to_number   TEXT    NOT NULL,
+  from_number TEXT    NOT NULL DEFAULT '',
+  body        TEXT    NOT NULL DEFAULT '',
+  redacted    INTEGER NOT NULL DEFAULT 0,
+  segments    INTEGER NOT NULL DEFAULT 1,
+  provider    TEXT    NOT NULL DEFAULT '',
+  provider_id TEXT    NOT NULL DEFAULT '',   -- the carrier's message id
+  status      TEXT    NOT NULL DEFAULT 'queued',
+  error       TEXT    NOT NULL DEFAULT '',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  sent_at     TEXT,
+  settled_at  TEXT                            -- delivered or failed, from the carrier
+);
+CREATE INDEX IF NOT EXISTS idx_sms_provider_id ON sms_messages(provider_id);
+CREATE INDEX IF NOT EXISTS idx_sms_created ON sms_messages(created_at);
+CREATE INDEX IF NOT EXISTS idx_sms_tenant ON sms_messages(tenant_id, created_at);
+
+-- ----------------------------------------------------- second-factor codes
+--
+-- The six digits texted to somebody signing in.
+--
+-- Stored as a SHA-256 digest and never in the clear, for the same reason the
+-- backup codes are: this table is read by anybody who can read the database,
+-- and a live code sitting in it is a working second factor. The digest is
+-- enough to check one and useless for producing one.
+--
+-- `attempts` is the field that makes six digits safe. A million combinations
+-- is a lot for a person and nothing for a script, so a code that could be
+-- guessed at indefinitely inside its ten-minute life is not a factor at all.
+-- Five wrong answers and the row is spent, exactly as if it had been used.
+CREATE TABLE IF NOT EXISTS mfa_codes (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor       TEXT    NOT NULL,               -- user | staff
+  actor_id    INTEGER NOT NULL,
+  purpose     TEXT    NOT NULL,               -- login | enrol
+  code_hash   TEXT    NOT NULL,
+  to_number   TEXT    NOT NULL,
+  sms_id      INTEGER,                        -- the outbox row, for tracing a code nobody got
+  attempts    INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  expires_at  TEXT    NOT NULL,
+  consumed_at TEXT,
+  spent_reason TEXT   NOT NULL DEFAULT ''     -- used | superseded | too many attempts
+);
+CREATE INDEX IF NOT EXISTS idx_mfa_codes_actor ON mfa_codes(actor, actor_id, purpose, consumed_at);
+
 -- ------------------------------------------------- outbound ceiling hits
 --
 -- Every call the outbound ceiling refused.

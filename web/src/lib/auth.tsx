@@ -9,6 +9,15 @@ export type Role =
   | 'customer_admin'
   | 'customer_user';
 
+/**
+ * A challenge this account can answer.
+ *
+ * 'totp' is an authenticator app; 'sms' is a code texted to a verified mobile.
+ * They are not equivalent — see server/src/lib/mfa-sms.js — and the sign-in
+ * screen offers the app first for that reason.
+ */
+export type MfaMethod = 'totp' | 'sms';
+
 export type User = {
   id: number;
   email: string;
@@ -39,14 +48,21 @@ type AuthValue = {
   /**
    * Signs in, and says whether that is the whole of it.
    *
-   * 'required' means this account has an authenticator and the code has not
-   * been given yet; 'enrol' means it must set one up before it can go
-   * anywhere. In both cases a token is stored and it reaches the two-factor
-   * routes and nothing else -- the server refuses everything until the second
-   * step, so a client that ignored this would simply find every screen
-   * answering 401.
+   * 'required' means this account has a second factor and it has not been
+   * given yet; 'enrol' means it must set one up before it can go anywhere. In
+   * both cases a token is stored and it reaches the two-factor routes and
+   * nothing else -- the server refuses everything until the second step, so a
+   * client that ignored this would simply find every screen answering 401.
+   *
+   * `methods` is which challenges this account can actually answer, so the
+   * screen offers "text me a code" only where a number is enrolled and the
+   * platform can send one. Not a secret: whoever is reading it has already
+   * presented the password for the account it describes.
    */
-  login: (email: string, password: string) => Promise<'done' | 'required' | 'enrol'>;
+  login: (
+    email: string,
+    password: string,
+  ) => Promise<{ next: 'done' | 'required' | 'enrol'; methods: MfaMethod[] }>;
   /** The second step: the code, or a backup code. */
   verifyMfa: (code: string, remember?: boolean) => Promise<void>;
   /** Turning it on, from the sign-in page or from a profile. */
@@ -103,7 +119,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       loading,
       async login(email, password) {
-        const res = await api<{ token: string; user: User; mfa?: 'required' | 'enrol' }>(
+        const res = await api<{
+          token: string;
+          user: User;
+          mfa?: 'required' | 'enrol';
+          mfa_methods?: MfaMethod[];
+        }>(
           '/auth/login',
           // The remembered-browser token rides along with the password. The
           // server ignores it unless this account has an authenticator
@@ -115,9 +136,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Not signed in yet when a second factor is outstanding: the user is
         // held back until it is presented, so nothing renders a console the
         // server will refuse to answer for.
-        if (res.mfa) return res.mfa;
+        if (res.mfa) return { next: res.mfa, methods: res.mfa_methods ?? ['totp'] };
         arrive(res.user);
-        return 'done';
+        return { next: 'done', methods: [] };
       },
       async verifyMfa(code, remember = false) {
         const res = await api<{ user: User; device_token?: string }>('/auth/mfa/verify', {

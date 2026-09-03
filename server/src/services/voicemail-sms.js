@@ -1,6 +1,7 @@
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
-import { smsProvider, senderFor } from './sms-provider.js';
+import { smsProvider } from './sms-provider.js';
+import { sendSms } from './sms.js';
 import { callerLabel, duration, receivedIn } from './voicemail-delivery.js';
 import { minutesSince } from './voicemail.js';
 import { carriesPhi, PHI_REFUSALS } from '../lib/phi.js';
@@ -120,10 +121,18 @@ export async function notifyBySms(id) {
   }
 
   const attempts = msg.sms_attempts + 1;
-  const from = senderFor(msg.tenant_id);
 
   try {
-    await driver.send({ to: msg.sms_notify, from, text: composeSms(msg) });
+    // Through the outbox rather than straight at the driver. The notification
+    // is the one text a customer receives regularly, so it is the one whose
+    // silent non-delivery gets noticed last -- and the outbox is what turns
+    // "the portal says it was sent" into "the carrier never confirmed it".
+    await sendSms({
+      tenantId: msg.tenant_id,
+      to: msg.sms_notify,
+      text: composeSms(msg),
+      purpose: 'voicemail',
+    });
     return settleSms(msg.id, { status: 'sent', error: '', attempts, to: msg.sms_notify });
   } catch (err) {
     if (attempts >= MAX_ATTEMPTS()) {
