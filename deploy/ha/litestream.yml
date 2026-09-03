@@ -9,6 +9,16 @@
 # is why the cluster lease matters even with one node running: the standby
 # comes up, finds the lease held, and stays a follower until it is not.
 #
+# Verified, not assumed: this config shape was run against litestream v0.3.13
+# with a database the portal built, a row written *while replication was
+# running*, and a restore into a separate file. Both rows came back, including
+# the one written mid-stream -- which is the property a failover depends on.
+#
+# The prerequisite that would silently break it is journal_mode. Litestream
+# replicates the WAL, so a database in any other mode streams nothing. The
+# portal sets WAL at server/src/db/index.js:25 and install-ha.sh checks the
+# live file rather than trusting that.
+#
 #   dnf install litestream        # or the .rpm from litestream.io
 #   systemctl enable --now litestream
 #

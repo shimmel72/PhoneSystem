@@ -232,10 +232,39 @@ defeats the point.
 
 ## Getting there from one server
 
+`deploy/ha/install-ha.sh` does the installing. Run it **on the machine that
+runs Asterisk** — it refuses in a container, because VRRP needs a real
+interface and replicating a throwaway database achieves nothing.
+
+```bash
+sudo ./deploy/ha/install-ha.sh --check        # look, change nothing
+sudo ./deploy/ha/install-ha.sh --all          # install and validate
+```
+
 1. Mount shared storage for `server/data/`; set `MEDIA_SHARED=true`.
-2. Install Litestream, point `deploy/ha/litestream.yml` at your bucket.
+2. `--litestream`, then edit `/etc/litestream.yml` for your bucket. Put the
+   credentials in `/etc/default/litestream` (mode 0600), never in the config.
 3. Set `CLUSTER_ENABLED=true` — on **both** nodes, before the second boots.
-4. Install keepalived from `deploy/ha/`; set a real `auth_pass`.
+4. `--keepalived`, then set a real `auth_pass` and your VIP.
 5. Add both node addresses to the Telnyx connection.
-6. Run `node scripts/ha-check.mjs` on each node until it is clean.
+6. `node scripts/ha-check.mjs` on each node until it is clean.
 7. Test the failover by killing the primary, not by assuming.
+
+**The script installs keepalived and does not start it**, deliberately.
+Starting it claims a virtual IP on your network — a network change on a live
+phone system — and it achieves nothing until phones and Telnyx point at that
+VIP, which is a migration with a maintenance window rather than a side effect
+of running a setup script. It prints the one command that commits.
+
+### What has actually been run
+
+The Litestream config shape was tested end to end against litestream v0.3.13:
+a database built by the portal, a row written **while replication was
+running**, and a restore into a separate file. Both rows came back, including
+the mid-stream one. `journal_mode` was confirmed `wal`, which Litestream
+requires and without which it replicates nothing.
+
+The keepalived side has **not** been run against a real pair — there is one
+server. The config and the health check are written and syntax-checked; the
+failover itself is untested until you have two machines and pull the plug on
+one.
