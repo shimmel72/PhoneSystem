@@ -225,6 +225,61 @@ export function mfaRequirement(user) {
 export const mfaRequiredFor = (user) => mfaRequirement(user).required;
 
 /**
+ * How hard the softphone doors push, which is not the same question.
+ *
+ * The paragraph above used to say these doors deliberately had no second
+ * factor. They have one now, and the reasoning that kept it off was sound
+ * about the risk and wrong about the remedy: a handset that cannot answer a
+ * challenge cannot register, and what a phone does then is miss calls -- so
+ * the answer is a challenge the app can actually complete, not no challenge.
+ *
+ * Three settings, because the middle one is what a live estate needs on the
+ * day this ships:
+ *
+ *   required  ask for a factor, and make somebody enrol one if they have none.
+ *             Matches the portal. The default.
+ *   challenge ask only where a factor is already enrolled. Nobody is ever
+ *             blocked by not having one, so no phone goes dark -- the setting
+ *             to run while apps are being updated.
+ *   off       what this was before.
+ *
+ * **An app that does not understand the two-step response will stop working
+ * when this is anything but `off`.** That is worth saying out loud rather than
+ * discovering from a customer: the sign-in reply no longer carries `config`
+ * until the factor is presented, and an app that reads `config` from the login
+ * response will find it missing. See docs/mobile-softphone.md.
+ */
+export function appFactorPolicy() {
+  const set = String(process.env.MFA_APP ?? '').trim().toLowerCase();
+  if (set === 'off' || set === 'false') return 'off';
+  if (set === 'challenge') return 'challenge';
+  return 'required';
+}
+
+/**
+ * What the app door should do about this person, and why.
+ *
+ * Returns null when there is nothing to ask for, so the caller reads as
+ * "if there is a challenge, issue it".
+ */
+export function appChallengeFor(user) {
+  const policy = appFactorPolicy();
+  if (policy === 'off') return null;
+
+  const hasFactor = Boolean(user?.mfa_enabled) || Boolean(user?.mfa_sms_enabled && user?.mfa_sms_number);
+  if (hasFactor) return { step: 'required', reason: '' };
+
+  // Nothing enrolled. Under `challenge` that is the end of it -- the whole
+  // point of that setting is that a person with no authenticator is never
+  // locked out of their own telephone.
+  if (policy === 'challenge') return null;
+
+  const needs = mfaRequirement(user);
+  if (!needs.required) return null;
+  return { step: 'enrol', reason: needs.reason };
+}
+
+/**
  * Refuses a session that has the password behind it and not the second factor.
  *
  * The challenge session exists so enrolment and verification can be done by

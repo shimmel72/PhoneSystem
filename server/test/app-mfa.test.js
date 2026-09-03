@@ -1,0 +1,443 @@
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+
+import { totp } from '../src/lib/totp.js';
+
+/**
+ * A second factor on the softphone doors.
+ *
+ * These doors took a password alone until now, and the argument for leaving
+ * them that way was real: a handset that cannot answer a challenge cannot
+ * register, and what a phone does then is miss calls. The answer turns out to
+ * be a challenge the app can complete rather than no challenge.
+ *
+ * ---------------------------------------------------------------------------
+ * The thing that makes this real rather than decorative
+ * ---------------------------------------------------------------------------
+ *
+ * **SIP registration does not go through this API.** The sign-in response
+ * carries `config`, and inside it a SIP username and password; once the app
+ * holds those, the handset registers straight with Asterisk and rings, and no
+ * amount of refusing API calls afterwards takes that back.
+ *
+ * So a challenge that still handed over `config` at step one would be a screen
+ * somebody clicks past while the phone works regardless -- and it would look
+ * exactly like a working second factor from every angle except the one that
+ * matters. Most of this file is about that one property.
+ *
+ * The second, quieter property: nothing is *minted* at the password step
+ * either. deviceForInstall() creates a SIP credential and evicts this person's
+ * oldest install to stay under the cap, so running it before the factor would
+ * let somebody holding a stolen password deregister a colleague's working
+ * handset without ever getting past the code box.
+ */
+
+const ROOT = path.join(import.meta.dirname, '..');
+const PASSWORD = 'test-password-1234';
+
+let dir;
+let dbPath;
+let proc;
+let BASE;
+
+const api = async (p, { method = 'GET', body, token } = {}) => {
+  const res = await fetch(`${BASE}${p}`, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  return { status: res.status, body: await res.json().catch(() => ({})) };
+};
+
+const sql = (source) =>
+  execFileSync(process.execPath, ['--input-type=module', '-e', source], {
+    cwd: ROOT,
+    env: { ...process.env, DB_PATH: dbPath },
+    stdio: 'pipe',
+    encoding: 'utf8',
+  });
+
+/** Reads something the routes do not expose. */
+const query = (source) => {
+  const out = sql(
+    `const { db } = await import('./src/db/index.js');
+     process.stdout.write('@@' + JSON.stringify((() => { ${source} })()));`,
+  );
+  return JSON.parse(out.slice(out.indexOf('@@') + 2));
+};
+
+/** The secret an account is enrolled with, so a real code can be produced. */
+const secretOf = (id) =>
+  sql(`const { db } = await import('./src/db/index.js');
+       const { decrypt } = await import('./src/lib/secrets.js');
+       const u = db.prepare('SELECT mfa_secret FROM users WHERE id = ?').get(${id});
+       process.stdout.write('@@' + decrypt(u.mfa_secret));`).split('@@')[1];
+
+const mobileLogin = (extra = {}) =>
+  api('/auth/mobile/login', {
+    method: 'POST',
+    body: { email: 'dana@acme.com', password: PASSWORD, ...extra },
+  });
+
+const installs = () =>
+  query("return db.prepare(\"SELECT count(*) AS n FROM devices WHERE kind='mobile'\").get().n");
+
+describe('the app asks for a code too', () => {
+  before(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'appmfa-'));
+    dbPath = path.join(dir, 'test.db');
+
+    sql(`const { db, migrate } = await import('./src/db/index.js');
+         const bcrypt = (await import('bcryptjs')).default;
+         const { encrypt } = await import('./src/lib/secrets.js');
+         const { newSecret } = await import('./src/lib/totp.js');
+         migrate();
+         const h = bcrypt.hashSync('${PASSWORD}', 4);
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+         db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain,timezone)
+                     VALUES (1,1,'Acme','acme','acme.example.com','America/Chicago')\`).run();
+         db.prepare(\`INSERT INTO plans (id,reseller_id,name,monthly_price_cents,max_extensions)
+                     VALUES (1,1,'Std',2500,25)\`).run();
+         // A phone account: no portal to enrol from, which is why the app has
+         // to be able to do it.
+         db.prepare(\`INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id,
+                                        plan_id,account_kind,mfa_secret,mfa_enabled)
+                     VALUES (10,'dana@acme.com','Dana Reyes',?,'customer_user',1,1,1,'phone',?,1)\`)
+           .run(h, encrypt(newSecret()));
+         // One with nothing enrolled, for the settings that must not lock a
+         // telephone out of existence.
+         db.prepare(\`INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id,
+                                        plan_id,account_kind)
+                     VALUES (11,'chris@acme.com','Chris Lane',?,'customer_user',1,1,1,'phone')\`)
+           .run(h);
+         db.prepare('INSERT INTO endpoint_users (tenant_id,user_id) VALUES (1,10),(1,11)').run();
+         db.prepare(\`INSERT INTO extensions (id,tenant_id,user_id,number,display_name)
+                     VALUES (1,1,10,'1001','Dana Reyes'),(2,1,11,'1002','Chris Lane')\`).run();`);
+
+    const port = await new Promise((resolve) => {
+      const s = net.createServer();
+      s.listen(0, () => {
+        const { port: p } = s.address();
+        s.close(() => resolve(p));
+      });
+    });
+    BASE = `http://127.0.0.1:${port}/api`;
+    proc = spawn(process.execPath, ['src/index.js'], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath,
+        PORT: String(port),
+        JWT_SECRET: 'a'.repeat(48),
+        DEMO_MODE: 'false',
+        SKIP_WEB_BUILD: '1',
+        ASTERISK_DRIVER: 'mock',
+        // Deliberately NOT set: this suite runs on the real defaults, which is
+        // the whole point of it.
+        LOGIN_ACCOUNT_RATE_LIMIT: '200',
+        AUTH_RATE_LIMIT: '500',
+      },
+      stdio: 'ignore',
+    });
+    for (let i = 0; i < 80; i += 1) {
+      try {
+        await fetch(`${BASE}/health`);
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+  });
+
+  after(() => {
+    proc?.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // ------------------------------------------------- the credential itself ---
+
+  test('the password alone does not get the SIP credential', async () => {
+    // The assertion this file exists for. `config` carries the SIP username
+    // and password; handing it over before the factor means the handset
+    // registers and rings whatever the API does afterwards.
+    const res = await mobileLogin({ install_id: 'phone-1' });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.mfa, 'required');
+    assert.equal(res.body.config, null, 'the SIP credential was handed out before the factor');
+    assert.ok(res.body.token, 'no token to complete the challenge with');
+  });
+
+  test('and nothing is minted by the attempt either', async () => {
+    // The quieter half. deviceForInstall() creates a credential and evicts the
+    // oldest install to stay under the per-person cap -- so calling it on a
+    // password alone would let a stolen password deregister a colleague's
+    // working handset without ever answering the code box.
+    assert.equal(installs(), 0, 'a challenged sign-in created an install anyway');
+  });
+
+  test('the half-signed-in token reaches nothing, including the config route', async () => {
+    const { body } = await mobileLogin({ install_id: 'phone-1' });
+    const blocked = await api('/mobile/config?install_id=phone-1', { token: body.token });
+    assert.equal(blocked.status, 401, 'the config could be fetched without the factor');
+  });
+
+  test('a wrong code is refused, and still hands over nothing', async () => {
+    const { body } = await mobileLogin({ install_id: 'phone-1' });
+    const bad = await api('/auth/mobile/verify', {
+      method: 'POST',
+      token: body.token,
+      body: { code: '000000', install_id: 'phone-1' },
+    });
+    assert.equal(bad.status, 401);
+    assert.equal(bad.body.config, undefined);
+    assert.equal(installs(), 0);
+  });
+
+  test('the code completes it, and the configuration comes back with it', async () => {
+    // One response, not two. An app that has to make a second call to become
+    // usable can be signed in and unregistered, and that state is
+    // indistinguishable from a phone that is broken.
+    const { body } = await mobileLogin({ install_id: 'phone-1', label: "Dana's iPhone" });
+    const done = await api('/auth/mobile/verify', {
+      method: 'POST',
+      token: body.token,
+      body: { code: totp(secretOf(10)), install_id: 'phone-1', label: "Dana's iPhone" },
+    });
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    assert.ok(done.body.config?.sip?.username, 'no SIP username in the response');
+    assert.ok(done.body.config?.sip?.password, 'no SIP password in the response');
+    assert.equal(installs(), 1, 'the install was not created at the verify step');
+  });
+
+  test('and the token now reaches the rest of the app API', async () => {
+    const { body } = await mobileLogin({ install_id: 'phone-1' });
+    await api('/auth/mobile/verify', {
+      method: 'POST',
+      token: body.token,
+      body: { code: totp(secretOf(10)), install_id: 'phone-1' },
+    });
+    const config = await api('/mobile/config?install_id=phone-1', { token: body.token });
+    assert.equal(config.status, 200);
+  });
+
+  test('signing in again on the same install returns the same credential', async () => {
+    // The property the whole install_id scheme exists for, checked across the
+    // new two-step shape: a second credential per sign-in would leave
+    // endpoints behind that all ring forever.
+    const before = query(
+      "return db.prepare(\"SELECT sip_username FROM devices WHERE install_id='phone-1'\").get().sip_username",
+    );
+    const { body } = await mobileLogin({ install_id: 'phone-1' });
+    const done = await api('/auth/mobile/verify', {
+      method: 'POST',
+      token: body.token,
+      body: { code: totp(secretOf(10)), install_id: 'phone-1' },
+    });
+    assert.equal(done.body.config.sip.username, before);
+    assert.equal(installs(), 1);
+  });
+
+  // ------------------------------------------------------ the desktop door ---
+
+  test('the desktop app is challenged as well', async () => {
+    const res = await api('/auth/app/login', {
+      method: 'POST',
+      body: { email: 'dana@acme.com', password: PASSWORD },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.mfa, 'required');
+    // It has no config to withhold; what matters is that the token it gets is
+    // the half-signed-in kind and reaches nothing.
+    const blocked = await api('/mobile/config?install_id=phone-1', { token: res.body.token });
+    assert.equal(blocked.status, 401);
+  });
+
+  // ------------------------------------------- a phone account with no app ---
+
+  test('somebody with no authenticator is told to enrol, not refused', async () => {
+    // A phone account cannot sign in to the portal at all, so if the app did
+    // not offer enrolment there would be no way for this person to ever have
+    // a factor -- and the requirement would be a locked door with no key.
+    const res = await api('/auth/mobile/login', {
+      method: 'POST',
+      body: { email: 'chris@acme.com', password: PASSWORD, install_id: 'phone-2' },
+    });
+    assert.equal(res.body.mfa, 'enrol');
+    assert.equal(res.body.config, null);
+    assert.match(res.body.mfa_reason, /authenticator app/);
+  });
+
+  test('and can enrol one through the app door, then finish signing in', async () => {
+    const first = await api('/auth/mobile/login', {
+      method: 'POST',
+      body: { email: 'chris@acme.com', password: PASSWORD, install_id: 'phone-2' },
+    });
+    const token = first.body.token;
+
+    // The portal's enrolment routes, reached with an app token. They are the
+    // only authenticated routes without requireMfaComplete, which is what
+    // makes the half-signed-in state usable for exactly this.
+    const setup = await api('/auth/mfa/setup', { method: 'POST', token });
+    assert.equal(setup.status, 200);
+    const on = await api('/auth/mfa/enable', {
+      method: 'POST',
+      token,
+      body: { secret: setup.body.secret, code: totp(setup.body.secret) },
+    });
+    assert.equal(on.status, 200);
+    assert.equal(on.body.backup_codes.length, 10);
+
+    // Enrolling marks the session, so the config can be claimed without a
+    // second code -- the person has just proved the factor by using it.
+    const done = await api('/auth/mobile/verify', {
+      method: 'POST',
+      token,
+      body: { code: totp(setup.body.secret), install_id: 'phone-2' },
+    });
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    assert.ok(done.body.config?.sip?.password);
+  });
+});
+
+// ===========================================================================
+// The settings that decide how hard this pushes
+// ===========================================================================
+
+describe('how hard the app door pushes', () => {
+  let dir2;
+  let db2;
+  let proc2;
+  let BASE2;
+
+  const start = async (env) => {
+    const port = await new Promise((resolve) => {
+      const s = net.createServer();
+      s.listen(0, () => {
+        const { port: p } = s.address();
+        s.close(() => resolve(p));
+      });
+    });
+    BASE2 = `http://127.0.0.1:${port}/api`;
+    proc2 = spawn(process.execPath, ['src/index.js'], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        DB_PATH: db2,
+        PORT: String(port),
+        JWT_SECRET: 'a'.repeat(48),
+        DEMO_MODE: 'false',
+        SKIP_WEB_BUILD: '1',
+        ASTERISK_DRIVER: 'mock',
+        LOGIN_ACCOUNT_RATE_LIMIT: '200',
+        AUTH_RATE_LIMIT: '500',
+        ...env,
+      },
+      stdio: 'ignore',
+    });
+    for (let i = 0; i < 80; i += 1) {
+      try {
+        await fetch(`${BASE2}/health`);
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+  };
+
+  /**
+   * Idempotent on purpose.
+   *
+   * Each test stops its own server so the next one starts clean, and `after`
+   * stops it again in case a test failed before getting there. Waiting on
+   * 'exit' from a process that has already exited waits forever -- which the
+   * runner reports as "the event loop has already resolved" and blames on the
+   * suite rather than on the hook, so it is worth not doing.
+   */
+  const stop = () => {
+    const p = proc2;
+    proc2 = null;
+    if (!p || p.exitCode !== null || p.signalCode !== null) return Promise.resolve();
+    return new Promise((resolve) => {
+      p.once('exit', resolve);
+      p.kill();
+    });
+  };
+
+  const signIn = () =>
+    fetch(`${BASE2}/auth/mobile/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'chris@acme.com', password: PASSWORD, install_id: 'p' }),
+    }).then((r) => r.json());
+
+  before(() => {
+    dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'appmfa2-'));
+    db2 = path.join(dir2, 'test.db');
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         const bcrypt = (await import('bcryptjs')).default;
+         migrate();
+         const h = bcrypt.hashSync('${PASSWORD}', 4);
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+         db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain)
+                     VALUES (1,1,'Acme','acme','acme.example.com')\`).run();
+         db.prepare(\`INSERT INTO plans (id,reseller_id,name,monthly_price_cents,max_extensions)
+                     VALUES (1,1,'Std',2500,25)\`).run();
+         db.prepare(\`INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id,
+                                        plan_id,account_kind)
+                     VALUES (11,'chris@acme.com','Chris Lane',?,'customer_user',1,1,1,'phone')\`)
+           .run(h);
+         db.prepare('INSERT INTO endpoint_users (tenant_id,user_id) VALUES (1,11)').run();
+         db.prepare(\`INSERT INTO extensions (id,tenant_id,user_id,number,display_name)
+                     VALUES (2,1,11,'1002','Chris Lane')\`).run();`,
+      ],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: db2 }, stdio: 'pipe' },
+    );
+  });
+
+  after(async () => {
+    await stop();
+    fs.rmSync(dir2, { recursive: true, force: true });
+  });
+
+  test('challenge never blocks somebody who has no authenticator', async () => {
+    // The setting a live estate needs on the day this ships. Somebody with no
+    // factor signs in exactly as before, so no phone goes dark while apps are
+    // being updated -- and anybody who *does* have a factor is still asked.
+    await start({ MFA_APP: 'challenge' });
+    const res = await signIn();
+    assert.equal(res.mfa, undefined, 'a person with no factor was blocked under `challenge`');
+    assert.ok(res.config?.sip?.password, 'no config for an unchallenged sign-in');
+    await stop();
+  });
+
+  test('off is the behaviour this had before, exactly', async () => {
+    await start({ MFA_APP: 'off' });
+    const res = await signIn();
+    assert.equal(res.mfa, undefined);
+    assert.ok(res.config?.sip?.password);
+    await stop();
+  });
+
+  test('required makes the same person enrol', async () => {
+    // The default. Checked last so the two above cannot pass by leaving state
+    // behind that makes this one true for the wrong reason.
+    await start({ MFA_APP: 'required' });
+    const res = await signIn();
+    assert.equal(res.mfa, 'enrol');
+    assert.equal(res.config, null);
+    await stop();
+  });
+});

@@ -121,6 +121,73 @@ looks exactly like a phone that is broken.
 `token` is a bearer token for every other call. Send it as
 `Authorization: Bearer …`.
 
+### The second factor
+
+**Sign-in is two steps whenever a code is wanted, and `config` does not arrive
+until the second one.** A reply that carries `mfa` carries `config: null`:
+
+```json
+{
+  "token": "eyJ…",
+  "user": { … },
+  "config": null,
+  "mfa": "required",
+  "mfa_methods": ["totp", "sms"],
+  "mfa_reason": ""
+}
+```
+
+| `mfa` | What it means | What the app does |
+|---|---|---|
+| absent | signed in | use `config` |
+| `"required"` | a factor is enrolled | ask for a code, then `/auth/mobile/verify` |
+| `"enrol"` | a factor is needed and there is none | enrol, then `/auth/mobile/verify` |
+
+```
+POST /api/auth/mobile/verify        Authorization: Bearer <the token above>
+
+{ "code": "123456", "install_id": "8f1c…", "label": "Dana's iPhone", "platform": "ios" }
+→ { "ok": true, "user": { … }, "config": { … } }
+```
+
+The code may be from an authenticator, a text, or a backup code — one box
+accepts all three, and `mfa_methods` says which this account can produce.
+`/auth/mobile/verify` returns the whole configuration for the same reason
+`/auth/mobile/login` does: a second step that leaves the app still needing
+another call is a phone that looks broken.
+
+**Enrolling from the app.** A phone account cannot sign in to the portal at
+all, so `mfa: "enrol"` would be a locked door with no key if the app could not
+do it. It can: `POST /auth/mfa/setup` returns a secret and an `otpauth://` URI,
+and `POST /auth/mfa/enable` with `{ secret, code }` turns it on and returns ten
+backup codes — shown once. Both accept the half-signed-in token. Enrolling
+also satisfies the challenge, so the app goes straight on to
+`/auth/mobile/verify`.
+
+#### Why `config` is withheld rather than the API being refused
+
+Worth stating, because it is the whole design: **SIP registration does not go
+through this API.** Once the app holds the username and password in `config`,
+the handset registers straight with Asterisk and rings, and refusing API calls
+afterwards takes none of that back. A challenge that still returned `config` at
+step one would look like a working second factor from every angle except the
+one that matters.
+
+Nothing is created at step one either. The install and its SIP credential are
+minted by `/auth/mobile/verify`, because minting them earlier would let
+somebody holding a stolen password evict a colleague's working install — the
+per-person cap drops the oldest one to make room.
+
+#### Rolling this out
+
+`MFA_APP` decides how hard the door pushes: `required` (the default),
+`challenge` (ask only where a factor is already enrolled, so nobody without one
+is blocked), or `off`.
+
+**An app that reads `config` straight out of the login response will stop
+registering the moment this is anything but `off`.** Ship the app update first,
+run `MFA_APP=challenge` while installs catch up, then move to `required`.
+
 ### Who may sign in
 
 Anyone on a customer account who has a line to ring. That is **both**

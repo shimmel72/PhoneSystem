@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import {
   signToken, authenticate, isPhoneAccount, asActor, mfaRequirement, requireMfaComplete,
+  appChallengeFor,
 } from '../middleware/auth.js';
 import { encrypt, decrypt } from '../lib/secrets.js';
 import {
@@ -278,72 +279,98 @@ router.post(
     const remembered = () =>
       remember ? { device_token: rememberDevice({ user: req.user, req }), device_days: TRUST_DAYS } : {};
 
-    const secret = req.user.mfa_enabled && req.user.mfa_secret ? decrypt(req.user.mfa_secret) : '';
-    if (secret && verifyTotp(secret, code)) {
-      markMfaOk(req.sessionId);
-      return res.json({ ok: true, user: publicUser(req.user), ...remembered() });
-    }
-
-    // A code we texted. Checked here rather than on a route of its own so that
-    // one box on the sign-in screen accepts whichever of the three things
-    // somebody has in front of them -- and so that the single place a factor
-    // is accepted stays single.
-    if (hasSmsFactor(req.user)) {
-      const texted = verifyCode({ user: req.user, code, purpose: 'login' });
-      if (texted.ok) {
-        markMfaOk(req.sessionId);
-        audit(req, {
-          action: 'auth.mfa_sms_used',
-          entity: req.user.is_staff ? 'staff' : 'user',
-          entityId: req.user.id,
-          // The last four, never the number. An audit log is read by more
-          // people than the account holder.
-          detail: { to: maskNumber(texted.to) },
-        });
-        return res.json({ ok: true, user: publicUser(req.user), ...remembered() });
-      }
-      // Falls through to the backup codes and then to the 401 below. Every way
-      // of failing gets the same answer, which is what stops the form being
-      // used to find out whether a guess was close.
-    }
-
-    // A backup code, which is spent rather than reused.
-    let hashes = [];
-    try {
-      hashes = JSON.parse(req.user.mfa_backup_codes || '[]');
-    } catch {
-      hashes = [];
-    }
-    const spent = spendBackupCode(hashes, code);
-    if (spent.found) {
-      db.prepare(
-        req.user.is_staff
-          ? 'UPDATE staff SET mfa_backup_codes = ? WHERE id = ?'
-          : 'UPDATE users SET mfa_backup_codes = ? WHERE id = ?',
-      ).run(JSON.stringify(spent.remaining), req.user.id);
-      markMfaOk(req.sessionId);
+    const accepted = acceptFactor(req, code);
+    if (!accepted) {
       audit(req, {
-        action: 'auth.mfa_backup_code_used',
+        action: 'auth.mfa_failed',
         entity: req.user.is_staff ? 'staff' : 'user',
         entityId: req.user.id,
-        detail: { remaining: spent.remaining.length },
       });
-      return res.json({
-        ok: true,
-        user: publicUser(req.user),
-        backup_codes_left: spent.remaining.length,
-        ...remembered(),
-      });
+      throw new HttpError(401, 'That code is not right.');
     }
 
-    audit(req, {
-      action: 'auth.mfa_failed',
-      entity: req.user.is_staff ? 'staff' : 'user',
-      entityId: req.user.id,
+    res.json({
+      ok: true,
+      user: publicUser(req.user),
+      // Only when one was spent, so an ordinary sign-in does not carry a
+      // number that reads as a warning.
+      ...(accepted.backup_codes_left !== undefined
+        ? { backup_codes_left: accepted.backup_codes_left }
+        : {}),
+      ...remembered(),
     });
-    throw new HttpError(401, 'That code is not right.');
   }),
 );
+
+/**
+ * The one place a second factor is accepted.
+ *
+ * Three things are offered and any of them will do: a code from an
+ * authenticator, a code we texted, or a backup code. One function rather than
+ * a branch at each caller, because there are two callers now -- the portal and
+ * the mobile app -- and a factor check that exists twice is one that will
+ * eventually accept different things in the two places.
+ *
+ * Returns falsy for every kind of failure, and the callers report one sentence
+ * for all of them. Telling "expired" apart from "wrong" at the form is a way
+ * to find out whether a guess was close, and there is nothing a person does
+ * differently on hearing one rather than the other.
+ *
+ * Marks the session on success, which is what actually converts a
+ * half-signed-in token into a working one -- see requireMfaComplete.
+ */
+function acceptFactor(req, code) {
+  const secret = req.user.mfa_enabled && req.user.mfa_secret ? decrypt(req.user.mfa_secret) : '';
+  if (secret && verifyTotp(secret, code)) {
+    markMfaOk(req.sessionId);
+    return { via: 'totp' };
+  }
+
+  if (hasSmsFactor(req.user)) {
+    const texted = verifyCode({ user: req.user, code, purpose: 'login' });
+    if (texted.ok) {
+      markMfaOk(req.sessionId);
+      audit(req, {
+        action: 'auth.mfa_sms_used',
+        entity: req.user.is_staff ? 'staff' : 'user',
+        entityId: req.user.id,
+        // The last four, never the number. An audit log is read by more
+        // people than the account holder.
+        detail: { to: maskNumber(texted.to) },
+      });
+      return { via: 'sms' };
+    }
+    // Falls through to the backup codes rather than returning: somebody who
+    // has both channels may well type the app's code while a texted one is
+    // outstanding, and refusing it there would be refusing a correct answer.
+  }
+
+  // A backup code, which is spent rather than reused.
+  let hashes = [];
+  try {
+    hashes = JSON.parse(req.user.mfa_backup_codes || '[]');
+  } catch {
+    hashes = [];
+  }
+  const spent = spendBackupCode(hashes, code);
+  if (spent.found) {
+    db.prepare(
+      req.user.is_staff
+        ? 'UPDATE staff SET mfa_backup_codes = ? WHERE id = ?'
+        : 'UPDATE users SET mfa_backup_codes = ? WHERE id = ?',
+    ).run(JSON.stringify(spent.remaining), req.user.id);
+    markMfaOk(req.sessionId);
+    audit(req, {
+      action: 'auth.mfa_backup_code_used',
+      entity: req.user.is_staff ? 'staff' : 'user',
+      entityId: req.user.id,
+      detail: { remaining: spent.remaining.length },
+    });
+    return { via: 'backup', backup_codes_left: spent.remaining.length };
+  }
+
+  return null;
+}
 
 /**
  * A code, texted.
@@ -712,6 +739,24 @@ router.post(
     req.user = user;
     audit(req, { action: 'auth.app_login', entity: 'user', entityId: user.id });
 
+    // The second factor, on this door too.
+    //
+    // A phone account has no portal to enrol from -- it is refused there --
+    // so the enrolment routes have to be reachable with this token, and they
+    // are: they are the only authenticated routes without requireMfaComplete.
+    // Everything else on the platform refuses a half-signed-in session, which
+    // is what makes the challenge real rather than a screen to click through.
+    const challenge = appChallengeFor(user);
+    if (challenge) {
+      return res.json({
+        token: signToken(user, 'app', { req, mfaOk: false }),
+        user: publicUser(user),
+        mfa: challenge.step,
+        mfa_reason: challenge.reason,
+        mfa_methods: factorsFor(user),
+      });
+    }
+
     res.json({ token: signToken(user, 'app', { req }), user: publicUser(user) });
   }),
 );
@@ -772,6 +817,45 @@ router.post(
     // will type it again all afternoon.
     assertCanUseApp(user);
 
+    // The second factor, before anything is minted.
+    //
+    // This is the whole reason the challenge is worth having on this door, and
+    // it is easy to get wrong in a way that looks right: **SIP registration
+    // does not go through this API.** Once the app holds the credential in
+    // `config`, the handset registers straight with Asterisk and rings, and no
+    // amount of refusing API calls afterwards takes that back. A challenge
+    // that still handed over `config` at step one would be a screen somebody
+    // clicks past while the phone works regardless.
+    //
+    // So the config is withheld, and deviceForInstall() is not called at all.
+    // Not calling it matters on its own: it mints a SIP credential and evicts
+    // this person's oldest install to stay under the cap, so running it on a
+    // password alone would let somebody with a stolen password deregister a
+    // colleague's working handset without ever getting past the code box.
+    const challenge = appChallengeFor(user);
+    if (challenge) {
+      db.prepare(`UPDATE users SET last_login_at = datetime('now') WHERE id = ?`).run(user.id);
+      req.user = user;
+      audit(req, {
+        action: 'auth.mobile_challenged',
+        entity: 'user',
+        entityId: user.id,
+        tenantId: user.tenant_id,
+        detail: { step: challenge.step },
+      });
+      return res.json({
+        token: signToken(user, 'mobile', { req, mfaOk: false }),
+        user: publicUser(user),
+        mfa: challenge.step,
+        mfa_reason: challenge.reason,
+        mfa_methods: factorsFor(user),
+        // Said explicitly rather than left as an absence, so an app author
+        // reading a response cannot mistake this for a login that half
+        // worked. The config arrives from /auth/mobile/verify.
+        config: null,
+      });
+    }
+
     const { device, created } = deviceForInstall(user, body);
     db.prepare(`UPDATE users SET last_login_at = datetime('now') WHERE id = ?`).run(user.id);
 
@@ -791,6 +875,71 @@ router.post(
       user: publicUser(user),
       // Everything needed to register, in the same response. See appConfig().
       config: appConfig(user, device),
+    });
+  }),
+);
+
+/**
+ * The mobile app's second step: the code, and then the configuration.
+ *
+ * Its own route rather than the portal's /auth/mfa/verify, for the reason the
+ * sign-in above gives: **the response is the whole configuration**. An app
+ * that has to make a second call to become usable can be signed in and
+ * unregistered, and that state is indistinguishable from a phone that is
+ * broken -- so a two-call second step would reintroduce exactly the failure
+ * /mobile/login was shaped to avoid.
+ *
+ * The install is created *here*, not at the password step. That ordering is
+ * the security property: minting a SIP credential is what makes a handset
+ * able to ring, and doing it before the factor would mean the challenge
+ * guarded the API while the phone worked anyway. It also keeps somebody with
+ * a stolen password from evicting a colleague's install, which
+ * deviceForInstall() does to stay under the per-person cap.
+ *
+ * The code itself is checked by the same function the portal uses, so an
+ * authenticator code, a texted code and a backup code all work here without a
+ * second implementation of any of them.
+ */
+router.post(
+  '/mobile/verify',
+  authenticate,
+  throttle({ name: 'mobile-mfa', limit: 10, windowMs: 60_000, keyBy: (r) => r.user?.id ?? r.ip }),
+  wrap(async (req, res) => {
+    const body = parse(
+      mobileLoginSchema
+        .omit({ email: true, password: true })
+        .extend({ code: z.string().min(6).max(20) }),
+      req.body,
+    );
+
+    // Re-checked rather than assumed from the token. A line can be taken away
+    // between the two calls, and the answer to "may this login have a phone"
+    // must be the one that is true when the credential is handed over.
+    assertCanUseApp(req.user);
+
+    if (!acceptFactor(req, body.code)) {
+      audit(req, {
+        action: 'auth.mobile_mfa_failed',
+        entity: 'user',
+        entityId: req.user.id,
+        tenantId: req.user.tenant_id,
+      });
+      throw new HttpError(401, 'That code is not right.');
+    }
+
+    const { device, created } = deviceForInstall(req.user, body);
+    audit(req, {
+      action: created ? 'auth.mobile_enrolled' : 'auth.mobile_login',
+      entity: 'device',
+      entityId: device.id,
+      tenantId: device.tenant_id,
+      detail: { label: device.label, sip_username: device.sip_username },
+    });
+
+    res.json({
+      ok: true,
+      user: publicUser(req.user),
+      config: appConfig(req.user, device),
     });
   }),
 );

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { lastMail } from './helpers/mail.js';
 
 /**
  * Reading a voicemail out into text.
@@ -176,14 +177,43 @@ describe('transcribing a voicemail', () => {
 
   test('the transcript reaches the notification email', async () => {
     // The reason the email waits for it at all.
+    //
+    // Asserted against the *decoded* body, not the file. This test spent a
+    // long time red for no reason: the transcript was in the email, correct
+    // and complete, and quoted-printable had wrapped the line after "as best "
+    // so the phrase was unmatchable as raw bytes. Reading the wire format and
+    // calling it the message is the bug, and it is in the test rather than in
+    // anything a customer would see. See test/helpers/mail.js.
     const msg = leave(boxOf('1001'));
     await transcribe.sweepTranscripts();
     await delivery.sweepDeliveries();
 
-    const file = fs.readdirSync(outbox).sort().pop();
-    const mail = fs.readFileSync(path.join(outbox, file), 'utf8');
-    assert.match(mail, /as best a machine could make out/);
-    assert.ok(mail.includes(rowFor(msg.id).transcript.split(',')[0]), 'the text is not in the email');
+    const mail = lastMail(outbox);
+    assert.match(mail.text, /as best a machine could make out/);
+    // The whole transcript, not the first clause. Checking a fragment was the
+    // other half of the same weakness -- a short one happens to survive the
+    // encoding, so it passed while the assertion beside it failed.
+    assert.ok(
+      mail.text.includes(rowFor(msg.id).transcript),
+      'the transcript is not in the email in full',
+    );
+  });
+
+  test('and the subject reads as words, not as an encoded header', async () => {
+    // The other encoding between the message and the person. A subject with
+    // an em-dash in it goes out as =?UTF-8?Q?...?= across folded lines, so
+    // "does the subject say who rang" cannot be answered by matching the file
+    // either -- and a test that did would break the first time somebody put a
+    // curly quote in the copy.
+    leave(boxOf('1001'));
+    await transcribe.sweepTranscripts();
+    await delivery.sweepDeliveries();
+
+    const mail = lastMail(outbox);
+    assert.match(mail.subject, /Voicemail from Dana Whitfield \(2165550123\)/);
+    assert.match(mail.subject, /0:27/);
+    assert.ok(!mail.subject.includes('=?UTF-8?'), 'the subject came back still encoded');
+    assert.ok(!mail.subject.includes('_'), 'RFC 2047 underscores were left as underscores');
   });
 
   test('a pending transcript holds the email, and only for so long', async () => {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { lastMail } from './helpers/mail.js';
 
 /**
  * Telling somebody a voicemail is waiting for them.
@@ -41,10 +42,6 @@ const leave = (box, over = {}) =>
   });
 
 const sent = () => fs.readdirSync(outbox).filter((f) => f.endsWith('.eml'));
-const lastEmail = () => {
-  const files = sent().sort();
-  return fs.readFileSync(path.join(outbox, files[files.length - 1]), 'utf8');
-};
 
 describe('emailing a voicemail on', () => {
   before(async () => {
@@ -119,12 +116,16 @@ describe('emailing a voicemail on', () => {
     assert.equal(after.delivery_status, 'filed');
     assert.ok(after.delivered_at);
 
-    const mail = lastEmail();
-    assert.match(mail, /^To: dana@example\.com$/m);
-    assert.match(mail, /filename=voicemail-2165550123-/);
-    // The subject is MIME-encoded because of the em dash, so it is checked by
-    // composing rather than by reading it out of the wire format.
-    assert.match(mail, /Subject: =\?UTF-8\?Q\?Voicemail_from_Dana_Whitfield/);
+    const mail = lastMail(outbox);
+    assert.equal(mail.headers.to, 'dana@example.com');
+    // Still against the raw bytes, and correctly so: that an attachment is
+    // present with the right filename is a fact about the wire format.
+    assert.match(mail.raw, /filename=voicemail-2165550123-/);
+    // The subject as a person reads it. It goes out MIME-encoded because of
+    // the em dash, and this used to assert on that encoding -- which passes
+    // for the wrong reason and breaks the day the copy changes length. The
+    // sibling suite spent months red on exactly that.
+    assert.match(mail.subject, /^Voicemail from Dana Whitfield \(2165550123\)/);
   });
 
   test('a mailbox set not to send audio says so instead of silently omitting it', () => {
