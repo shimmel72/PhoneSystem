@@ -66,6 +66,7 @@ import { router as systemRoutes } from './routes/system.js';
 import { router as appRoutes } from './routes/app.js';
 import { startLeadership, clusterState, leaderOnly, isLeader, release } from './lib/cluster.js';
 import { pruneRateLimits } from './middleware/throttle.js';
+import { webBuildState, warnIfWebIsStale } from './lib/web-build.js';
 import { pruneSmsMessages } from './services/sms.js';
 import { pruneMfaCodes } from './lib/mfa-sms.js';
 
@@ -198,6 +199,14 @@ app.get('/api/health', (_req, res) =>
       const { unsafe, incomplete, production } = preflight();
       return { production, unsafe: unsafe.length, incomplete: incomplete.length };
     })(),
+    // Whether the interface being served was built from this code.
+    //
+    // Read live rather than cached at boot, because the answer changes without
+    // a restart: somebody rebuilding while the service runs should be able to
+    // curl this and see it go clean. It is on health, unauthenticated, because
+    // the whole difficulty is that the stale interface cannot report its own
+    // staleness -- a banner would be drawn by the old bundle.
+    web: webBuildState(),
     uptime_seconds: Math.round(process.uptime()),
   }),
 );
@@ -306,6 +315,12 @@ app.use('/api', secured);
 // Serve the built SPA when it exists, so one process can host everything.
 const webDist = path.join(__dirname, '..', '..', 'web', 'dist');
 if (fs.existsSync(webDist)) {
+  // Serving a bundle older than the code it was built from is the one failure
+  // here with no symptom: the service is up, the log is clean, the API runs
+  // the new code, and the browser gets the old interface. See lib/web-build.js
+  // -- the deployed unit runs node directly and sets SKIP_WEB_BUILD=1, so
+  // nothing rebuilds on a plain `git pull` and restart.
+  warnIfWebIsStale();
   app.use(express.static(webDist));
   app.get(/^(?!\/api).*/, (_req, res) => res.sendFile(path.join(webDist, 'index.html')));
 } else {

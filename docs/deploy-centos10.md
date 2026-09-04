@@ -1129,13 +1129,48 @@ call out at all.
 ## 10. Upgrades
 
 ```bash
+sudo /opt/phonesystem/app/scripts/update.sh
+```
+
+That is the whole thing, and it is the recommended way because it does the
+steps in the order that works. By hand:
+
+```bash
 cd /opt/phonesystem/app
 sudo -u phonesystem git pull
 sudo -u phonesystem npm ci
-sudo -u phonesystem npm run build
+sudo -u phonesystem npm run build      # ← see below. Skipping this is silent.
 sudo -u phonesystem npm prune --omit=dev
 sudo systemctl restart phonesystem
 ```
+
+> **`git pull` and `systemctl restart` on their own are not an upgrade.**
+>
+> They look like one. The service comes up, the log is clean, the API serves
+> the new code, migrations run — and the browser is handed the **old
+> interface**, because nothing rebuilt `web/dist`.
+>
+> Two reasonable decisions cause it together: the unit in §4 runs `node`
+> directly rather than `npm start`, so the prestart hook that would rebuild
+> never fires; and it sets `SKIP_WEB_BUILD=1`, because §2 prunes the
+> devDependency (`vite`) that does the building.
+>
+> The symptom is a fix that "did not work", investigated in code nobody is
+> running. Since 2026-09 the server notices and says so at boot:
+>
+> ```
+> [web] ***** the interface in web/dist is OLDER than web/src *****
+> ```
+>
+> and `/api/health` carries it, so a check can catch it without reading logs:
+>
+> ```bash
+> curl -s localhost:4000/api/health | jq .web
+> { "present": true, "stale": true, "built_at": "...", "source_at": "..." }
+> ```
+>
+> The stale interface cannot warn you itself — the banner would be drawn by
+> the old bundle — which is why both of these are server-side.
 
 Migrations run on boot and are idempotent; new columns are added in place.
 Take a copy of the SQLite file first anyway — it is one file, and the cost of
