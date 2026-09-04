@@ -1,7 +1,7 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
 import { useAuth } from './lib/auth';
 import { useTenant } from './lib/tenant';
-import { Layout } from './components/Layout';
+import { Layout, PBX_ONLY_PATHS } from './components/Layout';
 import { LoadingBlock } from './components/ui';
 
 import { Login } from './pages/Login';
@@ -82,6 +82,7 @@ export function App() {
       <Route path="/set-password" element={<SetPassword />} />
       <Route path="/login" element={<Navigate to="/" replace />} />
       <Route element={<Layout />}>
+        <Route element={<NeedsAnAccount />}>
         <Route index element={<Home />} />
         {/* The charts, which used to be what the root path showed. Still
             here, still useful, and now on a route of its own so that home
@@ -142,9 +143,38 @@ export function App() {
         {user.role === 'super_admin' && <Route path="security" element={<Security />} />}
 
         <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
       </Route>
     </Routes>
   );
+}
+
+/**
+ * A phone system's pages need a phone system to be about.
+ *
+ * Staff used to be dropped into one of their customers on sign-in, so this
+ * could not arise: something was always selected. Nothing is now -- an account
+ * is opened because somebody opened it -- and that leaves one new state worth
+ * handling rather than discovering: a reseller standing in their own console
+ * following a bookmark to /users.
+ *
+ * Sent home rather than shown an empty page, because home is where the
+ * accounts are and picking one is what they need to do. The nav does not offer
+ * these links from the console at all; this is for the link that came from
+ * somewhere else.
+ */
+function NeedsAnAccount() {
+  const { entered, loading } = useTenant();
+  const { user } = useAuth();
+  const { pathname } = useLocation();
+
+  // Never while the answer is still arriving: redirecting on a "no" that is
+  // really a "not yet" throws somebody out of the page they asked for.
+  if (loading) return <LoadingBlock label="Loading" />;
+  if (user?.is_staff && !entered && PBX_ONLY_PATHS.has(pathname)) {
+    return <Navigate to="/" replace />;
+  }
+  return <Outlet />;
 }
 
 /**
@@ -164,7 +194,12 @@ export function App() {
  * one click away on /dashboard, and are the first tile.
  */
 function Home() {
-  const { entered } = useTenant();
+  const { entered, loading } = useTenant();
   const { user } = useAuth();
+  // Decided only once the list of accounts has arrived. Answering "where am
+  // I" before then answers it wrongly and then flips, which is how somebody
+  // sees a customer's page for a moment on the way to their own console --
+  // and, on a browser holding a stale selection, whose page it was.
+  if (user?.is_staff && loading) return <LoadingBlock label="Loading your console" />;
   return user?.is_staff && !entered ? <StaffHome /> : <CustomerHome />;
 }

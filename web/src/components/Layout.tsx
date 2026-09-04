@@ -19,7 +19,7 @@ type NavItem = {
   needs?: 'pricing';
 };
 
-const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
+export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
   {
     section: 'Overview',
     mode: 'both',
@@ -400,3 +400,25 @@ export function Layout() {
     </div>
   );
 }
+
+/**
+ * Paths that only mean something inside a customer's phone system.
+ *
+ * Derived from the nav rather than listed again, so a section added there
+ * cannot quietly become a page a reseller can land on with no account
+ * selected. That state used to be impossible because one was always selected
+ * for them; now that nothing is selected until somebody chooses, a direct link
+ * to /users as a reseller standing in their own console is a screen with no
+ * account to be about -- see App.tsx.
+ */
+export const PBX_ONLY_PATHS = (() => {
+  const inPbx = NAV.filter((s) => s.mode === 'pbx').flatMap((s) => s.items.map((i) => i.to));
+  // Minus anything that is also reachable from the console. /provisioning is
+  // in both sections on purpose -- the templates belong to the reseller, not
+  // to any one customer -- and treating it as customer-only would take a
+  // reseller's own screen away from them.
+  const elsewhere = new Set(
+    NAV.filter((s) => s.mode !== 'pbx').flatMap((s) => s.items.map((i) => i.to)),
+  );
+  return new Set(inPbx.filter((to) => !elsewhere.has(to)));
+})();

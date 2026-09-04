@@ -41,16 +41,27 @@ export function CustomerHome() {
     queryFn: () => api<{ data: any }>('/voicemail/summary', { envelope: true }),
   });
 
-  const counts = d?.counts ?? {};
-  const today = d?.today ?? {};
+  // Only a customer's dashboard is read here.
+  //
+  // /dashboard answers three shapes -- platform, reseller, customer -- and
+  // this page reads `counts`, `today` and `open_invoices`, which only the
+  // customer one has. Rendering a reseller's payload through it produced a
+  // confident zero on every tile: numbers that were not theirs, for an account
+  // they could not see, with no error anywhere. That should be impossible now
+  // that nobody is put inside an account they did not choose, and it is
+  // checked here as well because a silent wrong number is the one kind of
+  // failure worth refusing to guess at twice.
+  const own = d?.scope === 'customer' ? d : null;
+  const counts = own?.counts ?? {};
+  const today = own?.today ?? {};
   const unheard = vm.data?.data?.unheard ?? 0;
-  const owing = (d?.open_invoices ?? []).length;
+  const owing = (own?.open_invoices ?? []).length;
 
   // A tile whose query has not answered says so rather than showing a zero.
   // "0 phones registered" on a working switch sends somebody hunting a fault
   // that is not there — the same trap the staff page documents.
   const settled = (q: { isSuccess: boolean }, value: string) => (q.isSuccess ? value : '—');
-  const dashQ = { isSuccess: Boolean(d) };
+  const dashQ = { isSuccess: Boolean(own) };
 
   /**
    * What a plain user sees.

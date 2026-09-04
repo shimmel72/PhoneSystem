@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from './api';
+import { api, WORKING_IN_KEY, forgetTenantSelection } from './api';
 import { useAuth } from './auth';
 
 export type TenantSummary = {
@@ -33,76 +33,158 @@ type TenantValue = {
 };
 
 const TenantContext = createContext<TenantValue>(null!);
-const STORE_KEY = 'phonesystem.tenant';
-const ENTERED_KEY = 'phonesystem.entered';
+const STORE_KEY = WORKING_IN_KEY;
 
 /**
- * Admins work "inside" one customer at a time. This holds that selection so
- * every tenant-scoped page sends the same ?tenantId=, and remembers it
- * across reloads.
+ * Which customer's phone system the screens are acting on.
+ *
+ * Two rules, and both of them were broken in ways that only show up on a
+ * machine somebody else has used.
+ *
+ * ---------------------------------------------------------------------------
+ * 1. Nothing is selected until a person selects it
+ * ---------------------------------------------------------------------------
+ *
+ * Staff used to be dropped into `tenants[0]` on sign-in -- "so the PBX pages
+ * aren't blank", which is a real problem solved the wrong way round. It means
+ * every reseller opens the portal already standing inside one of their
+ * customers, chosen alphabetically by the database, with that customer's
+ * extensions and recordings on screen and nothing saying why that one. On a
+ * platform where the whole point is that accounts are separate, picking one at
+ * random on somebody's behalf is the last thing this should do.
+ *
+ * The blank-page worry does not arise: the PBX section of the nav only appears
+ * once somebody has entered an account, and home is the console until then.
+ *
+ * ---------------------------------------------------------------------------
+ * 2. A selection belongs to the person who made it
+ * ---------------------------------------------------------------------------
+ *
+ * The selection and the "I am inside an account" flag were two bare
+ * localStorage keys, and localStorage does not end when a session does. So:
+ * one reseller signs in, opens a customer, signs out; a *different* reseller
+ * signs in on the same browser and is still inside the first one's customer.
+ *
+ * The API refuses the data -- every scoped endpoint checks -- so no records
+ * cross. What crosses is worse in a way, because it is not obviously wrong:
+ * the second reseller lands on a customer home page rendering a *reseller*
+ * dashboard, whose payload has none of the fields that page reads, so every
+ * tile shows a confident zero. Numbers that are not theirs, for an account
+ * they cannot see, with no error anywhere.
+ *
+ * So the stored selection carries who stored it and is ignored by anybody
+ * else, and `entered` is *derived* rather than trusted: you are inside an
+ * account only when that account is one your own book actually contains.
  */
+
+type Stored = { who: string; tenantId: number | null; entered: boolean };
+
+/** Who a selection belongs to. Staff and customer ids overlap, so both parts matter. */
+const whoOf = (user: { id: number; is_staff?: boolean } | null | undefined) =>
+  user ? `${user.is_staff ? 'staff' : 'user'}:${user.id}` : '';
+
+function readStored(who: string): Stored | null {
+  if (!who) return null;
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Stored;
+    // Somebody else's, or from before this was keyed at all. Either way it is
+    // not this person's to resume.
+    if (parsed?.who !== who) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export function TenantProvider({ children }: { children: ReactNode }) {
   const { user, isCustomer } = useAuth();
-  const [tenantId, setTenantIdState] = useState<number | null>(() => {
-    const saved = localStorage.getItem(STORE_KEY);
-    return saved ? Number(saved) : null;
-  });
+  const who = whoOf(user);
+
+  const [tenantId, setTenantIdState] = useState<number | null>(null);
+  const [enteredFlag, setEnteredFlag] = useState(false);
 
   const { data: tenants = [], isLoading } = useQuery({
-    queryKey: ['tenants'],
+    queryKey: ['tenants', who],
     queryFn: () => api<TenantSummary[]>('/tenants'),
     enabled: !!user,
   });
 
+  // Restore this person's own selection, and only theirs. Runs on a change of
+  // who is signed in, which is what makes signing out and back in as somebody
+  // else start from nothing rather than from where the last person was.
   useEffect(() => {
-    if (isCustomer && user?.tenant_id) {
-      setTenantIdState(user.tenant_id);
+    if (!who) {
+      setTenantIdState(null);
+      setEnteredFlag(false);
       return;
     }
-    // Default admins into their first customer so the PBX pages aren't blank.
-    if (!isCustomer && tenants.length && !tenants.some((t) => t.id === tenantId)) {
-      setTenantIdState(tenants[0].id);
-    }
-  }, [isCustomer, user?.tenant_id, tenants, tenantId]);
+    const saved = readStored(who);
+    setTenantIdState(saved?.tenantId ?? null);
+    setEnteredFlag(Boolean(saved?.entered));
+  }, [who]);
+
+  // A customer has exactly one account and is always in it. This is not a
+  // selection -- there is nothing to choose between -- so it is not stored and
+  // not forgettable.
+  const effectiveId = isCustomer ? (user?.tenant_id ?? null) : tenantId;
+
+  const current = tenants.find((t) => t.id === effectiveId) ?? null;
+
+  const persist = (next: Partial<Stored>) => {
+    if (!who) return;
+    const merged: Stored = {
+      who,
+      tenantId: next.tenantId !== undefined ? next.tenantId : tenantId,
+      entered: next.entered !== undefined ? next.entered : enteredFlag,
+      ...{},
+    };
+    if (merged.tenantId === null) localStorage.removeItem(STORE_KEY);
+    else localStorage.setItem(STORE_KEY, JSON.stringify(merged));
+  };
 
   const setTenantId = (id: number | null) => {
     setTenantIdState(id);
-    if (id) localStorage.setItem(STORE_KEY, String(id));
-    else localStorage.removeItem(STORE_KEY);
+    if (id === null) setEnteredFlag(false);
+    persist({ tenantId: id, ...(id === null ? { entered: false } : {}) });
   };
 
-  // Whether staff are *inside* a customer's phone system rather than looking
-  // at their own console. Not the same question as which account is selected:
-  // a reseller always has one selected, and being in their own console with a
-  // customer highlighted is a different place from being in that customer's
-  // PBX. Remembered, so a reload does not throw you out of an account you
-  // were working in.
-  const [entered, setEntered] = useState(() => localStorage.getItem(ENTERED_KEY) === '1');
   const enter = (id: number) => {
-    setTenantId(id);
-    setEntered(true);
-    localStorage.setItem(ENTERED_KEY, '1');
+    setTenantIdState(id);
+    setEnteredFlag(true);
+    persist({ tenantId: id, entered: true });
   };
+
   const leave = () => {
-    setEntered(false);
-    localStorage.removeItem(ENTERED_KEY);
+    // The selection goes with it. Leaving an account and having it stay
+    // highlighted in the console is the state that made "which customer am I
+    // looking at" ambiguous in the first place.
+    setTenantIdState(null);
+    setEnteredFlag(false);
+    persist({ tenantId: null, entered: false });
   };
 
   const value = useMemo<TenantValue>(
     () => ({
-      tenantId,
+      tenantId: effectiveId,
       setTenantId,
       tenants,
-      current: tenants.find((t) => t.id === tenantId) ?? null,
+      current,
       switchable: !isCustomer,
+      // Still loading counts as loading: a screen that decides where it is
+      // before the list of accounts has arrived decides wrongly, and then
+      // flips -- which is how a reseller sees one customer's page for a
+      // moment on the way to another's.
       loading: isLoading,
-      // A customer is always inside their own phone system; there is nowhere
-      // else for them to be.
-      entered: isCustomer || entered,
+      // Derived, never merely restored. Being *inside* an account requires
+      // that account to be one this login can actually see, so a stale or
+      // foreign id cannot put anybody anywhere.
+      entered: isCustomer || (enteredFlag && current !== null),
       enter,
       leave,
     }),
-    [tenantId, tenants, isCustomer, isLoading, entered],
+    [effectiveId, tenants, current, isCustomer, isLoading, enteredFlag, who],
   );
 
   return <TenantContext.Provider value={value}>{children}</TenantContext.Provider>;
@@ -110,10 +192,19 @@ export function TenantProvider({ children }: { children: ReactNode }) {
 
 export const useTenant = () => useContext(TenantContext);
 
-/** Query-string fragment for tenant-scoped endpoints. */
+/**
+ * Query-string fragment for tenant-scoped endpoints.
+ *
+ * Sends the id only when the account is one this login can see. Sending a
+ * remembered id that is not in their book asks a scoped endpoint about
+ * somebody else's account -- which is correctly refused, and produces a screen
+ * full of errors rather than the honest "nothing is selected".
+ */
 export function useTenantParam() {
-  const { tenantId, switchable } = useTenant();
-  return switchable && tenantId ? { tenantId } : {};
+  const { tenantId, switchable, current, loading } = useTenant();
+  if (!switchable) return {};
+  if (loading || !current) return {};
+  return tenantId ? { tenantId } : {};
 }
 
 /**
@@ -125,9 +216,13 @@ export function useTenantParam() {
  * should wait for `ready`.
  */
 export function useTenantScope() {
-  const { tenantId, switchable } = useTenant();
+  const { tenantId, switchable, current, loading } = useTenant();
   return {
-    params: switchable && tenantId ? { tenantId } : {},
-    ready: !switchable || tenantId !== null,
+    params: switchable && current ? { tenantId } : {},
+    ready: !switchable || (!loading && current !== null),
   };
 }
+
+
+/** Re-exported so callers reach it from the module that owns the idea. */
+export { forgetTenantSelection };

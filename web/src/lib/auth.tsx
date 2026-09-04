@@ -1,5 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { api, setToken, getToken, getDeviceToken, setDeviceToken } from './api';
+import {
+  api, setToken, getToken, getDeviceToken, setDeviceToken, forgetTenantSelection,
+} from './api';
 import { setViewerZone } from './format';
 
 export type Role =
@@ -178,6 +180,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // merely being forgotten here. Best effort: a failed call must not
         // leave somebody looking at a console they pressed "sign out" on.
         api('/auth/logout', { method: 'POST' }).catch(() => {});
+        // And forget which customer was being worked in. The stored selection
+        // is keyed to the person who made it and would be ignored for anybody
+        // else anyway -- this is so it is not sitting on a shared machine at
+        // all, and so signing back in as yourself starts from the console
+        // rather than wherever you happened to leave off.
+        forgetTenantSelection();
         setToken(null);
         arrive(null);
       },

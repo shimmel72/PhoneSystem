@@ -23,6 +23,34 @@ export const getDeviceToken = () => localStorage.getItem(DEVICE_KEY);
 export const setDeviceToken = (t: string | null) =>
   t ? localStorage.setItem(DEVICE_KEY, t) : localStorage.removeItem(DEVICE_KEY);
 
+/**
+ * Which customer somebody was working in. Read and written by lib/tenant.tsx.
+ *
+ * The key lives here, beside the other things this browser remembers about a
+ * session, so that signing out can forget it without auth.tsx having to import
+ * the tenant module -- which imports auth.tsx, and a cycle between the two is
+ * a bug waiting for a bundler to reorder something.
+ *
+ * What is stored carries *who* stored it. localStorage does not end when a
+ * session does, and a bare tenant id here meant one reseller signing out and
+ * another signing in on the same machine landed inside the first one's
+ * customer. See the note in lib/tenant.tsx.
+ */
+export const WORKING_IN_KEY = 'phonesystem.workingin';
+
+export function forgetTenantSelection() {
+  try {
+    localStorage.removeItem(WORKING_IN_KEY);
+    // The keys this replaced. Somebody who has used the portal before has one
+    // of these sitting in their browser, holding a selection made under the
+    // old rules -- unkeyed, and therefore everybody's.
+    localStorage.removeItem('phonesystem.tenant');
+    localStorage.removeItem('phonesystem.entered');
+  } catch {
+    // A browser with storage blocked has nothing to forget.
+  }
+}
+
 export class ApiError extends Error {
   status: number;
   details?: Record<string, string>;
