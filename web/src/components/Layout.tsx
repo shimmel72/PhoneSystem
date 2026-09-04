@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth, ROLE_LABEL } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
 import { Badge, Button, cx, Select, StatusDot } from './ui';
@@ -20,28 +20,15 @@ type NavItem = {
 };
 
 export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
-  {
-    // Home stands alone, above every group and without a heading of its own.
-    //
-    // It was one of two links under "Overview", which put the landing page and
-    // the charts side by side as though they were the same kind of thing. They
-    // are not: home is where a sign-in lands and where everything is reachable
-    // from, and the dashboard is one of the places it leads. Filing them
-    // together made home look like a view of the dashboard rather than the page
-    // in front of it.
-    //
-    // An empty section name is the signal to render the items bare -- see the
-    // nav below.
-    section: '',
-    mode: 'both',
-    items: [
-      // "Home", because it is not the dashboard any more -- it is the tiles.
-      // Leaving the old label on it would have been the nav describing a page
-      // that no longer exists at that address, which is the kind of small lie
-      // that makes somebody stop trusting the menu.
-      { to: '/', label: 'Home', icon: 'grid' },
-    ],
-  },
+  //
+  // There is deliberately no "Home" entry here.
+  //
+  // Home is not one destination among the others -- it is the page a sign-in
+  // lands on and the index every one of these links is also on. A tab for it
+  // put the whole into the list beside its own parts, which is why it kept
+  // reading as just another view. The way back is the mark at the top of this
+  // sidebar, which is where every product on the web puts it and where people
+  // click without being told.
   {
     section: 'Overview',
     mode: 'both',
@@ -248,7 +235,21 @@ export function Layout() {
           the Skyway mark. So the logo appears where it is the truth and not
           anywhere else, which is the whole point of the white label.
         */}
-        <div className="flex items-center gap-2.5 px-5 py-4">
+        {/*
+          And the way home.
+
+          There is no Home tab: the landing page is the index these links sit
+          on, not one of them. So the mark carries it, which is where people
+          already click -- and it is the one element on the page that is
+          present in every state, including inside a customer's phone system
+          where the console's own nav is not.
+        */}
+        <Link
+          to="/"
+          onClick={() => setMobileOpen(false)}
+          aria-label="Home"
+          className="flex items-center gap-2.5 rounded-lg px-5 py-4 transition hover:bg-slate-50 dark:hover:bg-neutral-800/60"
+        >
           {branded ? (
             <>
               <span
@@ -275,20 +276,14 @@ export function Layout() {
               </div>
             </>
           )}
-        </div>
+        </Link>
 
         <nav className="px-3 pb-6">
           {sections.map((section) => (
             <div key={section.section} className="mb-4">
-              {/* A section with no name renders bare. Home is the only one, and
-                  a heading over a single link that says the same word twice is
-                  noise -- it also visually files home under a category, which
-                  is the thing being undone. */}
-              {section.section && (
-                <p className="px-2 pb-1 text-[10px] font-semibold tracking-wider text-slate-400 uppercase dark:text-neutral-500">
-                  {section.section}
-                </p>
-              )}
+              <p className="px-2 pb-1 text-[10px] font-semibold tracking-wider text-slate-400 uppercase dark:text-neutral-500">
+                {section.section}
+              </p>
               {section.items.map((item) => (
                 <NavLink
                   key={item.to}
