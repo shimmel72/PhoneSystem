@@ -9,6 +9,7 @@ import {
 import { encrypt, decrypt } from '../lib/secrets.js';
 import {
   newSecret, newBackupCodes, hashBackupCode, spendBackupCode, otpauthUri, verifyTotp,
+  driftSteps, STEP_SECONDS,
 } from '../lib/totp.js';
 import {
   endSession, endAllSessions, markMfaOk, liveSessions, idleLimitFor, maxLifetimeFor,
@@ -286,7 +287,7 @@ router.post(
         entity: req.user.is_staff ? 'staff' : 'user',
         entityId: req.user.id,
       });
-      throw new HttpError(401, 'That code is not right.');
+      throw new HttpError(401, refusalFor(req.user, code));
     }
 
     res.json({
@@ -370,6 +371,59 @@ function acceptFactor(req, code) {
   }
 
   return null;
+}
+
+/**
+ * What to say about a code that was refused.
+ *
+ * ---------------------------------------------------------------------------
+ * "It says my code is wrong and it is not"
+ *
+ * Which is a real report, and until now the only answer to it was to disbelieve
+ * the person. A TOTP check is two clocks agreeing; when they drift more than a
+ * step apart every code is refused, and the refusal is word for word the one a
+ * typo gets. Nobody can act on that -- least of all the person typing, whose
+ * authenticator is working perfectly and says so on screen.
+ *
+ * So a code that is genuinely this account's, minted a few minutes either side
+ * of now, is still refused and is told why. It costs nothing to be right about:
+ * saying so needs the secret, which means there is only ever something to say
+ * to somebody who already holds the authenticator, and being told the clock is
+ * out does not sign anybody in.
+ *
+ * Deliberately silent about everything else. "Expired" told apart from "wrong"
+ * is a way to find out whether a guess was close, and there is nothing a person
+ * does differently on hearing one rather than the other -- but there is
+ * something they do about a clock, which is why this one case is worth a
+ * sentence of its own.
+ * ---------------------------------------------------------------------------
+ */
+function refusalFor(user, code) {
+  const plain = 'That code is not right.';
+  if (!hasTotp(user) || !user.mfa_secret) return plain;
+
+  let secret;
+  try {
+    secret = decrypt(user.mfa_secret);
+  } catch {
+    return plain;
+  }
+
+  const drift = driftSteps(secret, code);
+  // Inside the window is not possible here -- the check has already failed --
+  // but a null and a near-zero both mean there is nothing to report.
+  if (drift === null || Math.abs(drift) <= 1) return plain;
+
+  const minutes = Math.max(1, Math.round((Math.abs(drift) * STEP_SECONDS) / 60));
+  const unit = minutes === 1 ? 'minute' : 'minutes';
+  // A positive drift means the code was minted later than this machine thinks
+  // it is now: the phone is ahead of the server, or the server is behind.
+  const sense = drift > 0 ? 'behind' : 'ahead of';
+  return (
+    `That code is this account's, and it was refused because the clock here is about ` +
+    `${minutes} ${unit} ${sense} the clock on your phone. Nothing is wrong with your ` +
+    `authenticator -- whoever runs this phone system needs to correct its time.`
+  );
 }
 
 /**
@@ -917,6 +971,28 @@ router.post(
     // must be the one that is true when the credential is handed over.
     assertCanUseApp(req.user);
 
+    /*
+     * Nothing to check against, said as itself.
+     *
+     * The portal's door has always had this and this one did not, and the
+     * difference was a dead end: an account with no factor enrolled reached
+     * acceptFactor(), matched nothing -- because there is nothing to match --
+     * and was told "That code is not right." Which is not true and, worse, is
+     * not actionable: the person types a fresh code from a working
+     * authenticator, is told the same thing, and there is no way out of the
+     * screen. /auth/mobile/login already said `mfa: 'enrol'` and sent an empty
+     * mfa_methods, so this is only reached by an app that did not act on it --
+     * and the answer it needs is which thing is missing, not a verdict on a
+     * code nobody could have got right.
+     */
+    if (!hasFactor(req.user)) {
+      throw new HttpError(
+        409,
+        'This account has no authenticator set up yet, so there is no code to check ' +
+          'against. Set one up to finish signing in.',
+      );
+    }
+
     if (!acceptFactor(req, body.code)) {
       audit(req, {
         action: 'auth.mobile_mfa_failed',
@@ -924,7 +1000,7 @@ router.post(
         entityId: req.user.id,
         tenantId: req.user.tenant_id,
       });
-      throw new HttpError(401, 'That code is not right.');
+      throw new HttpError(401, refusalFor(req.user, body.code));
     }
 
     const { device, created } = deviceForInstall(req.user, body);

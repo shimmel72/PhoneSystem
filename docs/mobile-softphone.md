@@ -152,6 +152,19 @@ POST /api/auth/mobile/verify        Authorization: Bearer <the token above>
 
 The code may be from an authenticator, a text, or a backup code — one box
 accepts all three, and `mfa_methods` says which this account can produce.
+
+A refusal says **which kind** it is, because a code box cannot tell them apart
+and two of the three are not about the code at all:
+
+| Reply | What it means |
+|---|---|
+| `401 That code is not right.` | wrong code; ask for another |
+| `401 …the clock here is about N minutes behind/ahead of the clock on your phone…` | the code *is* this account's, and the two clocks disagree by more than the window. Retyping cannot help — say so rather than asking again |
+| `409 This account has no authenticator set up yet…` | there is nothing to check a code against. Enrol, below |
+
+`mfa_methods: ["sms"]` means the account's factor is a **texted** code, and
+nothing is sent until `POST /auth/mfa/sms/send` is called. A screen that does
+not offer to ask for one is a screen somebody waits at.
 `/auth/mobile/verify` returns the whole configuration for the same reason
 `/auth/mobile/login` does: a second step that leaves the app still needing
 another call is a phone that looks broken.

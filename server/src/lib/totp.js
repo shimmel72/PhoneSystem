@@ -115,6 +115,52 @@ export function verifyTotp(secret, code, { window = 1, at = Date.now() } = {}) {
 }
 
 /**
+ * How far out a code is, when it is a real code for this secret and the window
+ * refused it anyway.
+ *
+ * ---------------------------------------------------------------------------
+ * Why a rejected code is worth looking at twice
+ *
+ * TOTP is a clock agreeing with a clock. When the two drift more than a step
+ * apart, every code a person types is refused and the failure is
+ * indistinguishable from typing the wrong one -- which is exactly how it gets
+ * reported: "it says my code is wrong and it is not". Nothing in the sign-in
+ * can tell them otherwise, because the check that failed has no vocabulary for
+ * "right code, wrong minute".
+ *
+ * So this searches wider than the window accepts and returns the offset, in
+ * steps, for a caller that wants to *say* what happened. It never accepts
+ * anything: the code is still refused, and only the sentence changes.
+ *
+ * Safe to reach only after a real check has already failed, and it is: the
+ * search is ten minutes either way, so a guess that lands in it is 41 chances
+ * in a million of being told a clock is out rather than that the code was
+ * wrong -- and neither answer signs anybody in. What it needs is the secret,
+ * which means it only ever has something to say to somebody who already holds
+ * the authenticator.
+ * ---------------------------------------------------------------------------
+ *
+ * A positive result means the code was minted *later* than this machine thinks
+ * it is now -- the phone is ahead, or this clock is behind.
+ */
+export function driftSteps(secret, code, { search = 20, at = Date.now() } = {}) {
+  const given = String(code ?? '').replace(/\D/g, '');
+  if (given.length !== 6) return null;
+
+  const now = Math.floor(at / 1000 / STEP);
+  for (let drift = -search; drift <= search; drift += 1) {
+    const expected = hotp(secret, now + drift);
+    const a = Buffer.from(expected);
+    const b = Buffer.from(given);
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) return drift;
+  }
+  return null;
+}
+
+/** Seconds in a step, for a caller turning a drift into a sentence. */
+export const STEP_SECONDS = STEP;
+
+/**
  * The string that goes into a QR code, or is typed in by hand.
  *
  * The label carries the account so somebody with logins at three systems can

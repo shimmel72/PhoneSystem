@@ -275,6 +275,73 @@ describe('the app asks for a code too', () => {
     assert.match(res.body.mfa_reason, /authenticator app/);
   });
 
+  test('and posting a code for an account with none says so, rather than "wrong code"', async () => {
+    /*
+     * The dead end this exists to close. An account with nothing enrolled has
+     * nothing to check a code against, and saying "That code is not right"
+     * about it is both untrue and unactionable: the person reads a fresh code
+     * off a working authenticator, is told the same thing, and there is no way
+     * out of the screen. It was reported exactly that way -- "it says my
+     * authentication code is incorrect when it is in fact correct".
+     *
+     * The portal's own /auth/mfa/verify has always answered this properly and
+     * this door did not, which is the whole of the difference.
+     */
+    const first = await api('/auth/mobile/login', {
+      method: 'POST',
+      body: { email: 'chris@acme.com', password: PASSWORD, install_id: 'phone-2' },
+    });
+    const res = await api('/auth/mobile/verify', {
+      method: 'POST',
+      token: first.body.token,
+      body: { code: '123456', install_id: 'phone-2' },
+    });
+    assert.equal(res.status, 409, JSON.stringify(res.body));
+    assert.match(res.body.error, /no authenticator set up/i);
+    assert.doesNotMatch(res.body.error, /not right/i);
+    // And still nothing minted, which is the property the 401 path also has.
+    assert.equal(installs(), 1, 'a refused verify created an install');
+  });
+
+  test('a code from a phone whose clock disagrees is told which clock', async () => {
+    /*
+     * The other way a correct code is refused, and the one nobody can diagnose
+     * from the outside: TOTP is two clocks agreeing, the window is thirty
+     * seconds either side, and past that every code a person types is refused
+     * with the same sentence a typo gets. Their authenticator is working and
+     * says so on screen, so the only reading left is that the system is lying.
+     *
+     * Minted five minutes ahead here, which is indistinguishable from a server
+     * five minutes behind -- the direction of the drift is the whole content
+     * of the message.
+     */
+    const { body } = await mobileLogin({ install_id: 'phone-1' });
+    const secret = secretOf(10);
+    const res = await api('/auth/mobile/verify', {
+      method: 'POST',
+      token: body.token,
+      body: { code: totp(secret, Date.now() + 5 * 60_000), install_id: 'phone-1' },
+    });
+    assert.equal(res.status, 401, 'a code outside the window was accepted');
+    assert.match(res.body.error, /clock/i);
+    assert.match(res.body.error, /5 minutes behind/);
+    assert.match(res.body.error, /nothing is wrong with your authenticator/i);
+  });
+
+  test('and an ordinary wrong code still gets the plain sentence', async () => {
+    // The counterweight. The clock message must be reachable only by somebody
+    // holding the real secret, or it is a way to find out whether a guess was
+    // close.
+    const { body } = await mobileLogin({ install_id: 'phone-1' });
+    const res = await api('/auth/mobile/verify', {
+      method: 'POST',
+      token: body.token,
+      body: { code: '000000', install_id: 'phone-1' },
+    });
+    assert.equal(res.status, 401);
+    assert.equal(res.body.error, 'That code is not right.');
+  });
+
   test('and can enrol one through the app door, then finish signing in', async () => {
     const first = await api('/auth/mobile/login', {
       method: 'POST',
