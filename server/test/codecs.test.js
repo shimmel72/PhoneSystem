@@ -261,7 +261,14 @@ describe('every built-in template is told the codecs', () => {
   /** The upgrade only replaces a row nobody has edited, and only by exact match. */
   test('keeps the previous wording so an untouched row still upgrades', () => {
     for (const model of STARTER_PHONE_MODELS) {
-      assert.ok(model.supersedes?.length, `${model.vendor} lost its supersedes list`);
+      // An array, always -- but an empty one is legitimate. A template that
+      // has never shipped has no earlier wording to recognise, and saying so
+      // explicitly is different from the accident this catches, which is the
+      // property going missing when somebody edits the entry.
+      assert.ok(
+        Array.isArray(model.supersedes),
+        `${model.vendor} ${model.model} lost its supersedes list`,
+      );
       assert.ok(
         !model.supersedes.includes(model.template),
         `${model.vendor} supersedes itself, so it would be rewritten every boot`,

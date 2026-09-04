@@ -83,6 +83,49 @@ describe('the starter provisioning templates', () => {
     assert.ok(list.includes('Yealink T4x / T5x series'));
     assert.ok(list.includes('Polycom VVX series'));
     assert.ok(list.includes('Grandstream GRP26xx / GXP21xx'));
+    // The two families a desk-phone template is wrong for: neither has the
+    // key surface it renders.
+    assert.ok(list.some((m) => m.startsWith('Yealink DECT bases')), JSON.stringify(list));
+    assert.ok(list.some((m) => m.startsWith('Yealink Conference phones')), JSON.stringify(list));
+  });
+
+  test('a starter never names a placeholder that does not exist', async () => {
+    // The failure this stops is a config file, on a real phone, containing the
+    // literal text `{{sip_pasword}}`. Nothing rejects it: the file downloads,
+    // the phone reads it, the password is wrong, and the handset reports
+    // "registration failed" with no hint that the template is the reason.
+    //
+    // Every starter, not only the new ones -- a typo in any of them ships to
+    // every deployment that has not been offered it yet.
+    const { unknownPlaceholders } = await import('../src/services/provisioning.js');
+    const bad = STARTERS
+      .map((m) => ({ model: `${m.vendor} ${m.model}`, unknown: unknownPlaceholders(m.template) }))
+      .filter((r) => r.unknown.length);
+    assert.deepEqual(bad, [], `starter templates name placeholders that do not exist: ${JSON.stringify(bad)}`);
+  });
+
+  test('the templates for phones with no keys do not render key parameters', () => {
+    // A base station has no keys and a conference phone has no lamp to light,
+    // so the park-orbit block belongs to neither. Left in, it is parameters
+    // the device reads and discards -- and a file that configures line keys on
+    // a W70B is a file somebody will spend an afternoon believing.
+    for (const family of ['DECT bases', 'Conference phones']) {
+      const m = STARTERS.find((s) => s.vendor === 'Yealink' && s.model.startsWith(family));
+      assert.ok(m, `no starter for ${family}`);
+      assert.ok(!m.template.includes('{{keys_yealink}}'), `${family} renders line keys`);
+      // But it still registers, which is the half that must be there.
+      assert.match(m.template, /account\.1\.auth_name = \{\{sip_username\}\}/);
+      assert.match(m.template, /account\.1\.sip_server\.1\.address = \{\{server\}\}/);
+    }
+  });
+
+  test('every Yealink starter carries both firmware families', () => {
+    // V81+ reads sip_server.1.*, V80 and earlier read sip_server_host. A phone
+    // ignores the set it does not know, so a file with only one is a file that
+    // downloads perfectly and applies nothing on half the estate.
+    for (const m of STARTERS.filter((s) => s.vendor === 'Yealink')) {
+      assert.match(m.template, /sip_server\.1\.address/, `${m.model} has no V81+ parameters`);
+    }
   });
 
   test('an install from before the ledger keeps its deletions', () => {

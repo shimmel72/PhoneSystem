@@ -177,6 +177,17 @@ export function Provisioning() {
             {m.reseller_name ? `${m.reseller_name}'s own` : 'Platform template'}
             {m.status !== 'active' && ' · disabled'}
           </p>
+          {/* The first sentence of the notes, which is where each template
+              says which handsets it covers. Without it somebody holding a
+              T43U has no way to tell from this list that "T4x / T5x series"
+              is their phone -- and the model string cannot simply be renamed
+              to list them, because it is the key the upgrade matches a
+              starter template on. */}
+          {m.notes ? (
+            <p className="mt-0.5 max-w-xl text-xs text-slate-400 dark:text-neutral-500">
+              {m.notes.split('. ')[0]}.
+            </p>
+          ) : null}
         </div>
       ),
     },
