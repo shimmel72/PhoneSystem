@@ -336,7 +336,10 @@ type Codec = { name: string; label: string; hint: string; wideband: boolean };
 function CodecPicker({ value, onChange }: { value: string; onChange: (next: string) => void }) {
   const { data } = useQuery({
     queryKey: ['codec-catalogue'],
-    queryFn: () => api<{ data: Codec[]; default: string }>('/devices/codecs'),
+    // envelope: true, because this endpoint answers { data, default } and the
+    // extras are the point. Without it api() unwraps to the array and
+    // `data?.data` is undefined -- an empty picker, silently.
+    queryFn: () => api<{ data: Codec[]; default: string }>('/devices/codecs', { envelope: true }),
   });
   const catalogue = data?.data ?? [];
   const byName = new Map(catalogue.map((c) => [c.name, c]));

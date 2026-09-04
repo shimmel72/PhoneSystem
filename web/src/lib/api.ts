@@ -67,6 +67,26 @@ type Options = { method?: string; body?: unknown; raw?: boolean; envelope?: bool
  * Single entry point for the API. Attaches the bearer token, unwraps the
  * `{ data }` envelope, and turns error payloads into ApiError so forms can
  * show field-level messages.
+ *
+ * ---------------------------------------------------------------------------
+ * `envelope: true` whenever the response carries anything beside `data`
+ * ---------------------------------------------------------------------------
+ *
+ * The unwrapping is a convenience that becomes a trap the moment an endpoint
+ * answers `{ data, ...extras }` -- `/auth/sessions` with its limits,
+ * `/auth/devices` with its days, `/devices/codecs` with its default. Without
+ * `envelope: true` this returns `payload.data`, so the extras are gone and
+ * `result.data` is undefined.
+ *
+ * That reads as an empty list rather than as an error, which is why four
+ * screens sat blank for months: the compliance report, the codec picker, and
+ * both the sessions and remembered-browsers sections of Settings. Nothing
+ * threw, nothing logged, and the type annotation said `{ data: T }` at every
+ * one of them -- TypeScript believed the shape it was told, because the
+ * unwrapping happens at runtime.
+ *
+ * So: if the endpoint returns more than `data`, ask for the envelope. If it
+ * returns only `data`, do not.
  */
 export async function api<T = any>(path: string, options: Options = {}): Promise<T> {
   const { method = 'GET', body, raw, envelope } = options;

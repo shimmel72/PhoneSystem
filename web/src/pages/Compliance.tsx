@@ -1,9 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { Link } from 'react-router-dom';
+import { api, qs } from '../lib/api';
+import { useTenantScope } from '../lib/tenant';
 import { post, useAction } from '../lib/hooks';
 import { relative } from '../lib/format';
 import {
-  Badge, Button, Card, CardHeader, LoadingBlock, PageHeader,
+  Badge, Button, Card, CardHeader, ErrorNote, LoadingBlock, PageHeader,
 } from '../components/ui';
 
 /**
@@ -69,19 +71,66 @@ function Row({ label, value, tone }: { label: string; value: React.ReactNode; to
 }
 
 export function Compliance() {
+  // Which account this is about.
+  //
+  // The page asked for /compliance with no tenant at all, and the route needs
+  // one for anybody who is not a customer -- so every staff login got a 400
+  // and, below, a blank page. It never worked for them, including from inside
+  // a customer's phone system.
+  const { params, ready } = useTenantScope();
+
   const report = useQuery({
-    queryKey: ['compliance'],
-    queryFn: () => api<{ data: Report }>('/compliance'),
+    queryKey: ['compliance', params],
+    // envelope: true. api() unwraps `{ data }` by default, so asking for
+    // `{ data: Report }` got the Report itself and `report.data?.data` was
+    // undefined -- which fell straight into the `return null` below. That is
+    // why this page was blank even for a customer, whose request answered 200.
+    queryFn: () => api<{ data: Report }>(`/compliance${qs(params)}`, { envelope: true }),
+    enabled: ready,
   });
 
   const verify = useAction({
-    request: () => post('/compliance/verify', {}),
+    request: () => post(`/compliance/verify${qs(params)}`, {}),
     success: 'Every stored file checked against its hash',
   });
 
+  // Staff standing in their own console, with no account open. Not an error --
+  // this report is about one company, and nobody has said which.
+  if (!ready) {
+    return (
+      <div className="space-y-6">
+        <PageHeader title="Data protection" subtitle="What this platform does with an account's information" />
+        <Card>
+          <div className="p-6 text-sm text-slate-600 dark:text-neutral-300">
+            This report is about one customer account. Open one from{' '}
+            <Link to="/customers" className="text-brand-600 hover:underline dark:text-brand-400">
+              Accounts
+            </Link>{' '}
+            and come back.
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
   if (report.isLoading) return <LoadingBlock label="Reading the account" />;
+
+  // Never a blank page.
+  //
+  // This used to `return null` on any failure, which renders nothing at all --
+  // no heading, no error, no hint that a request was even made. A page that
+  // shows nothing is indistinguishable from a page that is broken, and it is
+  // how this went unnoticed: the tab looked empty rather than failing.
   const r = report.data?.data;
-  if (!r) return null;
+  if (!r) {
+    return (
+      <div className="space-y-6">
+        <PageHeader title="Data protection" subtitle="What this platform does with an account's information" />
+        <ErrorNote error={report.error ?? new Error('The report came back empty.')} />
+        <Button onClick={() => report.refetch()}>Try again</Button>
+      </div>
+    );
+  }
 
   const clear = Object.values(r.media.per).reduce((n, k) => n + k.clear, 0);
   const sealed = Object.values(r.media.per).reduce((n, k) => n + k.sealed, 0);

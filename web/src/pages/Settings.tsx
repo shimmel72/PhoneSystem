@@ -534,13 +534,17 @@ function SecondFactorCard() {
   const sessions = useQuery({
     queryKey: ['sessions'],
     queryFn: () =>
-      api<{ data: any[]; limits: { idle_minutes: number; max_hours: number } }>('/auth/sessions'),
+      api<{ data: any[]; limits: { idle_minutes: number; max_hours: number } }>(
+        '/auth/sessions',
+        // The limits ride alongside the list, so the whole payload is wanted.
+        { envelope: true },
+      ),
   });
   // Browsers that will not be asked for a code. Only meaningful with an
   // authenticator on, and the server refuses the route without one.
   const devices = useQuery({
     queryKey: ['trusted-devices'],
-    queryFn: () => api<{ data: any[]; days: number }>('/auth/devices'),
+    queryFn: () => api<{ data: any[]; days: number }>('/auth/devices', { envelope: true }),
     enabled: Boolean(me.data?.user?.mfa_enabled),
   });
   const on = Boolean(me.data?.user?.mfa_enabled);
