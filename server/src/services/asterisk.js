@@ -121,6 +121,40 @@ class MockDriver {
       });
   }
 
+  /**
+   * Which lines have a handset actually registered right now.
+   *
+   * Separate from listRegistrations(), which asks the switch over AMI and
+   * returns a row per device. This is read on the directory request the app
+   * makes every time it comes to the front, so it costs one query and the
+   * contact map already in memory, and never a round trip.
+   *
+   * The question it answers is the one a BLF lamp cannot: dialog-info reports
+   * calls, and a phone that is unplugged has no calls in exactly the way a
+   * phone sitting idle has no calls. Asterisk renders both as a terminated
+   * dialog, so a key watching an unplugged desk phone showed it free -- and
+   * somebody rang a phone in a drawer.
+   *
+   * Returns a Set of extension numbers. A line with several handsets counts as
+   * registered if any one of them is, which is the same rule the hint uses:
+   * one line ringing in two places is reachable while either answers.
+   */
+  registeredExtensions(tenantId) {
+    const rows = db
+      .prepare(
+        `SELECT d.id, d.status, e.number
+           FROM devices d
+           JOIN extensions e ON e.id = d.extension_id
+          WHERE d.tenant_id = ?`,
+      )
+      .all(tenantId);
+    // The same deterministic rule listRegistrations() uses, so the simulated
+    // switch does not contradict itself between two screens.
+    return new Set(
+      rows.filter((r) => r.status === 'active' && (r.id * 7919) % 10 < 8).map((r) => String(r.number)),
+    );
+  }
+
   /** Registrations are per device -- a device is the thing that registers. */
   async listRegistrations(tenantIds = null) {
     const filter = tenantIds?.length
@@ -1345,6 +1379,44 @@ export class AmiDriver {
    * endpoint name on its trailing digits, which quietly mis-assigned any
    * account whose slug ends in a number.
    */
+  /**
+   * Which lines have a handset actually registered right now.
+   *
+   * Separate from listRegistrations(), which asks the switch over AMI and
+   * returns a row per device. This is read on the directory request the app
+   * makes every time it comes to the front, so it costs one query and the
+   * contact map already in memory, and never a round trip.
+   *
+   * The question it answers is the one a BLF lamp cannot: dialog-info reports
+   * calls, and a phone that is unplugged has no calls in exactly the way a
+   * phone sitting idle has no calls. Asterisk renders both as a terminated
+   * dialog, so a key watching an unplugged desk phone showed it free -- and
+   * somebody rang a phone in a drawer.
+   *
+   * Returns a Set of extension numbers. A line with several handsets counts as
+   * registered if any one of them is, which is the same rule the hint uses:
+   * one line ringing in two places is reachable while either answers.
+   */
+  registeredExtensions(tenantId) {
+    const rows = db
+      .prepare(
+        `SELECT d.sip_username, e.number
+           FROM devices d
+           JOIN extensions e ON e.id = d.extension_id
+          WHERE d.tenant_id = ? AND d.status = 'active'`,
+      )
+      .all(tenantId);
+    const live = new Set();
+    for (const r of rows) {
+      // `registered`, not `reachable`. A contact existing is what registering
+      // means; qualify failing makes a phone Unreachable while it is still a
+      // phone somebody has plugged in and signed in, and dropping those to
+      // dark would flicker every key behind a slow NAT.
+      if (this.contacts.get(r.sip_username)?.registered) live.add(String(r.number));
+    }
+    return live;
+  }
+
   async listRegistrations(tenantIds = null) {
     const res = await this.client.action({ Action: 'PJSIPShowEndpoints' });
     const onSwitch = new Map(

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
+import { asterisk } from '../services/asterisk.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { randomPin, sipSecret } from '../lib/slug.js';
@@ -67,6 +68,26 @@ router.get(
     // 'inherit' on its own does not tell anyone whether this line is being
     // recorded, and that is the thing people need to see at a glance.
     const settings = settingsFor(tenant.id);
+    /*
+     * Which lines have a handset registered, for the app's key wall.
+     *
+     * A BLF lamp is fed by dialog-info, which reports calls -- and an unplugged
+     * phone has no calls in precisely the way an idle one has no calls.
+     * Asterisk renders both as a terminated dialog, so the key showed free and
+     * somebody rang a phone in a drawer. Registration is the missing half and
+     * the switch is the only thing that knows it.
+     *
+     * In-memory on the real driver, so this costs a query rather than a round
+     * trip. If the switch is unreachable the answer is nobody, which would dark
+     * every key -- so a throw is caught and the field left off entirely, and
+     * the app treats an absent field as "no opinion" rather than as "offline".
+     */
+    let registered = null;
+    try {
+      registered = asterisk().registeredExtensions(tenant.id);
+    } catch {
+      // Left null: see above. Better no answer than a wrong one.
+    }
     res.json({
       data: rows.map((r) => {
         // Likewise: outbound_cid on its own does not say what goes out. A
@@ -81,6 +102,9 @@ router.get(
         return {
           ...r,
           is_mine: r.user_id === req.user.id,
+          // Omitted rather than false when we could not ask -- absent means
+          // "no opinion", and a client older than the field ignores it.
+          ...(registered ? { registered: registered.has(String(r.number)) } : {}),
           // Resolved here rather than left to each client to reconstruct from
           // two status columns. The app's directory got it wrong by reading
           // `status` alone and listing people whose service was off, which is
