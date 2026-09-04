@@ -82,7 +82,11 @@ export function Users() {
   // this an admin saw every login they administer at once -- the whole book
   // for a reseller, the whole platform for the operator.
   const { params, ready } = useTenantScope();
-  const { data: users = [], isLoading } = useQuery({
+  // isPending, not isLoading. `isLoading` is `isPending && isFetching`, so a
+  // query held back by `enabled` reports false -- and with `data` defaulted to
+  // an empty list, the page then states as fact that there is nothing here.
+  // "You have no users" when you have two is worse than a spinner.
+  const { data: users = [], isPending: isLoading } = useQuery({
     queryKey: ['users', params],
     queryFn: () => api<PortalUser[]>(`/users${qs(params)}`),
     enabled: ready,

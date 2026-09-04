@@ -85,7 +85,11 @@ export function Porting() {
   // is still there, behind an explicit toggle.
   const scope = scopeAll ? {} : params;
 
-  const { data: orders = [], isLoading } = useQuery({
+  // isPending, not isLoading. `isLoading` is `isPending && isFetching`, so a
+  // query held back by `enabled` reports false -- and with `data` defaulted to
+  // an empty list, the page then states as fact that there is nothing here.
+  // "You have no users" when you have two is worse than a spinner.
+  const { data: orders = [], isPending: isLoading } = useQuery({
     queryKey: ['ports', scope],
     queryFn: () => api<PortOrder[]>(`/porting${qs(scope)}`),
     enabled: ready,

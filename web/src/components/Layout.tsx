@@ -438,5 +438,13 @@ export const PBX_ONLY_PATHS = (() => {
   const elsewhere = new Set(
     NAV.filter((s) => s.mode !== 'pbx').flatMap((s) => s.items.map((i) => i.to)),
   );
-  return new Set(inPbx.filter((to) => !elsewhere.has(to)));
+  return new Set([
+    ...inPbx.filter((to) => !elsewhere.has(to)),
+    // Porting has no nav entry of its own -- it is reached from Phone numbers,
+    // which is where you are when you want a number brought in -- so deriving
+    // this set from the nav alone misses it. Both screens are about one
+    // account's numbers, and without an account they have nothing to be about.
+    '/porting',
+    '/porting/status',
+  ]);
 })();

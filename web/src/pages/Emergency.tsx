@@ -73,7 +73,11 @@ export function Emergency() {
 
   const isPlainUser = user?.role === 'customer_user';
 
-  const { data: locations = [], isLoading } = useQuery({
+  // isPending, not isLoading. `isLoading` is `isPending && isFetching`, so a
+  // query held back by `enabled` reports false -- and with `data` defaulted to
+  // an empty list, the page then states as fact that there is nothing here.
+  // "You have no users" when you have two is worse than a spinner.
+  const { data: locations = [], isPending: isLoading } = useQuery({
     queryKey: ['e911', params],
     queryFn: () => api<Location[]>(`/e911${qs(params)}`),
     enabled: ready,

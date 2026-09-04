@@ -90,7 +90,11 @@ export function Devices() {
   const [credentials, setCredentials] = useState<Device | null>(null);
   const [keys, setKeys] = useState<Device | null>(null);
 
-  const { data: devices = [], isLoading } = useQuery({
+  // isPending, not isLoading. `isLoading` is `isPending && isFetching`, so a
+  // query held back by `enabled` reports false -- and with `data` defaulted to
+  // an empty list, the page then states as fact that there is nothing here.
+  // "You have no users" when you have two is worse than a spinner.
+  const { data: devices = [], isPending: isLoading } = useQuery({
     queryKey: ['devices', params],
     queryFn: () => api<Device[]>(`/devices${qs(params)}`),
     enabled: ready,
