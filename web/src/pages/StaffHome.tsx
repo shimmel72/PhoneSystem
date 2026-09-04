@@ -81,6 +81,37 @@ export function StaffHome() {
   };
 
   const tiles: Tile[] = ([
+    // The charts, offered from the page in front of them.
+    //
+    // The customer landing page has had this tile since it was built and this
+    // one did not, so the two disagreed about whether the dashboard is
+    // something you reach from home. It is: home is where a sign-in lands, and
+    // everything worth going to should be on it -- otherwise the nav is the
+    // only way to some screens and the landing page is a partial index.
+    //
+    // Call volume rather than revenue, and not because either is a better
+    // number: the Pricing tile below already carries monthly recurring, and
+    // the same figure twice in one grid of four reads as a bug rather than as
+    // agreement. Traffic is also the more dashboard-shaped question -- it is
+    // the one that moves daily and the one the charts are mostly about.
+    {
+      to: '/dashboard',
+      title: 'Dashboard',
+      blurb: isSuper
+        ? 'Revenue, call volume and how the platform is doing'
+        : 'Revenue, call volume and how your book is doing',
+      stat: settled(
+        { isSuccess: Boolean(dashboard) },
+        number(
+          (dashboard?.calls ?? []).reduce(
+            (sum: number, day: { calls?: number }) => sum + (day.calls ?? 0),
+            0,
+          ),
+        ),
+      ),
+      statLabel: 'calls in 30 days',
+      icon: 'reports',
+    },
     {
       to: '/customers',
       title: 'Customer accounts',

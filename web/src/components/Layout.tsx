@@ -21,7 +21,18 @@ type NavItem = {
 
 export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
   {
-    section: 'Overview',
+    // Home stands alone, above every group and without a heading of its own.
+    //
+    // It was one of two links under "Overview", which put the landing page and
+    // the charts side by side as though they were the same kind of thing. They
+    // are not: home is where a sign-in lands and where everything is reachable
+    // from, and the dashboard is one of the places it leads. Filing them
+    // together made home look like a view of the dashboard rather than the page
+    // in front of it.
+    //
+    // An empty section name is the signal to render the items bare -- see the
+    // nav below.
+    section: '',
     mode: 'both',
     items: [
       // "Home", because it is not the dashboard any more -- it is the tiles.
@@ -29,9 +40,15 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // that no longer exists at that address, which is the kind of small lie
       // that makes somebody stop trusting the menu.
       { to: '/', label: 'Home', icon: 'grid' },
-      // The charts, on their own route now. Kept in the nav rather than only
-      // as a tile: somebody who lives on this screen should not have to go
-      // via home every time.
+    ],
+  },
+  {
+    section: 'Overview',
+    mode: 'both',
+    items: [
+      // The charts, on their own route. Kept in the nav rather than only as a
+      // tile: somebody who lives on this screen should not have to go via home
+      // every time.
       { to: '/dashboard', label: 'Dashboard', icon: 'chart' },
     ],
   },
@@ -263,9 +280,15 @@ export function Layout() {
         <nav className="px-3 pb-6">
           {sections.map((section) => (
             <div key={section.section} className="mb-4">
-              <p className="px-2 pb-1 text-[10px] font-semibold tracking-wider text-slate-400 uppercase dark:text-neutral-500">
-                {section.section}
-              </p>
+              {/* A section with no name renders bare. Home is the only one, and
+                  a heading over a single link that says the same word twice is
+                  noise -- it also visually files home under a category, which
+                  is the thing being undone. */}
+              {section.section && (
+                <p className="px-2 pb-1 text-[10px] font-semibold tracking-wider text-slate-400 uppercase dark:text-neutral-500">
+                  {section.section}
+                </p>
+              )}
               {section.items.map((item) => (
                 <NavLink
                   key={item.to}
