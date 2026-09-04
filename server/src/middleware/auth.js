@@ -1,7 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
-import { startSession, touchSession, SESSION_MESSAGES } from '../lib/sessions.js';
+import { startSession, touchSession, SESSION_MESSAGES, HANDSET_AUDIENCES } from '../lib/sessions.js';
 import { carriesPhi } from '../lib/phi.js';
 
 export const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-secret-change-me';
@@ -26,8 +26,8 @@ export const TOKEN_TTL = process.env.TOKEN_TTL || '12h';
  */
 export const APP_TOKEN_TTL = process.env.APP_TOKEN_TTL || '180d';
 
-/** Which of the two a token issued at this door gets. */
-export const ttlFor = (audience) => (audience === 'app' ? APP_TOKEN_TTL : TOKEN_TTL);
+/** Which of the two a token issued at this door gets. See HANDSET_AUDIENCES. */
+export const ttlFor = (audience) => (HANDSET_AUDIENCES.has(audience) ? APP_TOKEN_TTL : TOKEN_TTL);
 
 /**
  * `audience` records which door the token came in by: the portal, or the

@@ -60,7 +60,19 @@ describe('how long a token lasts at each door', () => {
     assert.ok(Number(APP_TOKEN_TTL.replace('d', '')) >= 30);
   });
 
-  test('anything that is not the app is treated as the portal', () => {
+  /**
+   * BOTH handset doors, which is the bug this test exists for. The softphone
+   * signs in at /auth/mobile/login and gets audience 'mobile'; /auth/app/login
+   * stamps 'app'. Covering only 'app' left the phone people actually carry on
+   * the portal's twelve-hour clock, and nothing failed -- a shorter session
+   * looks exactly like a working one right up until it ends.
+   */
+  test('covers the mobile door as well as the app one', () => {
+    assert.equal(ttlFor('mobile'), APP_TOKEN_TTL);
+    assert.equal(ttlFor('app'), APP_TOKEN_TTL);
+  });
+
+  test('anything that is not a handset is treated as the portal', () => {
     assert.equal(ttlFor('portal'), TOKEN_TTL);
     assert.equal(ttlFor(undefined), TOKEN_TTL);
     assert.equal(ttlFor('something-new'), TOKEN_TTL);
@@ -70,8 +82,9 @@ describe('how long a token lasts at each door', () => {
 describe('the idle clock, and who it runs for', () => {
   const person = { tenant_id: null };
 
-  test('does not run for a handset', () => {
+  test('does not run for a handset, at either door', () => {
     assert.equal(idleLimitFor(person, 'app'), 0);
+    assert.equal(idleLimitFor(person, 'mobile'), 0);
   });
 
   /**
@@ -84,6 +97,7 @@ describe('the idle clock, and who it runs for', () => {
     process.env.IDLE_MINUTES = '15';
     assert.equal(idleLimitFor(person, 'portal'), 15);
     assert.equal(idleLimitFor(person, 'app'), 0);
+    assert.equal(idleLimitFor(person, 'mobile'), 0);
   });
 
   test('runs for a handset only when asked for by name', () => {

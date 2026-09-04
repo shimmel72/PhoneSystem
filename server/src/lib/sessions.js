@@ -47,6 +47,20 @@ const idleMinutes = (raw, fallback) => {
  *
  * `IDLE_MINUTES=0` turns it off, and a deployment that wants that can say so.
  */
+/**
+ * The doors a handset comes in by.
+ *
+ * Two of them, and missing one is how this was wrong: the softphone signs in
+ * at /auth/mobile/login, which stamps 'mobile', while /auth/app/login stamps
+ * 'app'. Checking only 'app' left the phone people actually carry on the
+ * portal's clock -- the exact thing the split was for -- and nothing failed,
+ * because a shorter session looks like a working one until it ends.
+ *
+ * Declared here rather than in middleware/auth.js because that file already
+ * imports this one, and the other direction would close a cycle.
+ */
+export const HANDSET_AUDIENCES = new Set(['app', 'mobile']);
+
 export function idleLimitFor(user, audience = 'portal') {
   /*
    * A handset is idle when it is working.
@@ -75,7 +89,7 @@ export function idleLimitFor(user, audience = 'portal') {
    * APP_IDLE_MINUTES and accept the consequence knowingly, rather than have it
    * arrive as a phone nobody can reach.
    */
-  if (audience === 'app') return idleMinutes(process.env.APP_IDLE_MINUTES, 0);
+  if (HANDSET_AUDIENCES.has(audience)) return idleMinutes(process.env.APP_IDLE_MINUTES, 0);
 
   const global = idleMinutes(process.env.IDLE_MINUTES, 60);
   const phi = idleMinutes(process.env.PHI_IDLE_MINUTES, 15);
