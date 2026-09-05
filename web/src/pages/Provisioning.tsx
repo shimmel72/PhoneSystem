@@ -483,7 +483,7 @@ export function Provisioning() {
             <StatTile
               label="Vendors"
               value={String(new Set(models.map((m) => m.vendor)).size)}
-              sub="Yealink, Grandstream, Polycom…"
+              sub="Yealink, Fanvil, Grandstream, Polycom…"
             />
           </>
         ) : (
@@ -512,7 +512,8 @@ export function Provisioning() {
       {/* The vendor account that makes zero-touch possible. Reseller/platform
           only -- it is their relationship with the hardware vendor, and a
           customer never sees it. */}
-      {mayEdit && <RedirectAccountCard />}
+      {mayEdit &&
+        REDIRECT_VENDORS.map((v) => <RedirectAccountCard key={v.vendor} {...v} />)}
 
       {entered && (
         <>
@@ -603,23 +604,83 @@ export function Provisioning() {
 }
 
 /**
+ * The makes whose cloud can be told where to send a phone, and what to call
+ * the two fields on each.
+ *
+ * One card per make. A reseller may well have both -- the accounts are
+ * separate relationships with separate hardware vendors -- and each is stored
+ * against its own row, so filling one in does not disturb the other.
+ *
+ * The wording is per vendor because the words are not interchangeable. Yealink
+ * issues an "access key ID and secret" for RPS or YMCS; Fanvil issues a
+ * "client ID and secret" for FDPS. Somebody holding a Fanvil credential should
+ * find the field it goes in named the way Fanvil named it.
+ */
+const REDIRECT_VENDORS = [
+  {
+    vendor: 'yealink',
+    title: 'Yealink zero-touch (RPS / YMCS)',
+    blurb:
+      'The API key from your Yealink Device Management / RPS account. With it, registering a phone ' +
+      'here tells Yealink to send that MAC to this portal — so a handset shipped in a box ' +
+      'configures itself when the customer plugs it in, on a network you never touch.',
+    idLabel: 'Access key ID',
+    idPlaceholder: 'from Yealink → API',
+    secretLabel: 'Access key secret',
+    secretPlaceholder: 'shown once by Yealink',
+    basePlaceholder: 'https://dm.yealink.com',
+    baseHint:
+      'Leave blank for the global cloud. Set it if your Yealink account is in another region and a ' +
+      'key here is refused — a YMCS host here switches the portal to the YMCS protocol on its own.',
+  },
+  {
+    vendor: 'fanvil',
+    title: 'Fanvil zero-touch (FDPS)',
+    blurb:
+      'The client credentials from your Fanvil Device Provisioning Service account. Registering a ' +
+      'phone here puts its MAC in an FDPS configuration group pointing at this portal, so the ' +
+      'handset provisions itself the first time it is plugged in.',
+    idLabel: 'Client ID',
+    idPlaceholder: 'from Fanvil → OpenAPI',
+    secretLabel: 'Client secret',
+    secretPlaceholder: 'shown once by Fanvil',
+    basePlaceholder: 'https://fdps-eu.fanvil.com',
+    baseHint:
+      'Fanvil runs fdps-eu.fanvil.com and fdps-hk.fanvil.com, and an account exists on one of them. ' +
+      'A key issued for the other is refused exactly as though it were wrong, so set this to the ' +
+      'server your account is on. Blank uses the EU one.',
+  },
+] as const;
+
+type RedirectVendor = (typeof REDIRECT_VENDORS)[number];
+
+/**
  * The vendor account that lets a phone be pointed here without touching it.
  *
- * Yealink only for now, and set up once for the whole reseller: it is their
- * account with the hardware vendor, under which their stock is registered, not
- * anything a customer configures. The secret comes back masked and is only
- * overwritten when a new one is typed, so opening this screen and saving does
- * not wipe a working key.
+ * Set up once for the whole reseller: it is their account with the hardware
+ * vendor, under which their stock is registered, not anything a customer
+ * configures. The secret comes back masked and is only overwritten when a new
+ * one is typed, so opening this screen and saving does not wipe a working key.
  *
  * Test connection is the point of trust here: this is an integration the
  * portal cannot exercise from its own tests, and a key issued for the wrong
  * region fails exactly like a wrong key -- so the operator finds out against
- * the live service, in Yealink's own words, rather than at a customer site.
+ * the live service, in the vendor's own words, rather than at a customer site.
  */
-function RedirectAccountCard() {
+function RedirectAccountCard({
+  vendor,
+  title,
+  blurb,
+  idLabel,
+  idPlaceholder,
+  secretLabel,
+  secretPlaceholder,
+  basePlaceholder,
+  baseHint,
+}: RedirectVendor) {
   const { data, refetch } = useQuery({
-    queryKey: ['redirect-account', 'yealink'],
-    queryFn: () => api<any>('/provisioning/redirect-account?vendor=yealink'),
+    queryKey: ['redirect-account', vendor],
+    queryFn: () => api<any>(`/provisioning/redirect-account?vendor=${vendor}`),
   });
   const [form, setForm] = useState<any>(null);
   const [tested, setTested] = useState<{ ok: boolean; detail: string } | null>(null);
@@ -635,8 +696,8 @@ function RedirectAccountCard() {
   const set = (p: any) => setForm({ ...f, ...p });
 
   const save = useAction({
-    request: () => put('/provisioning/redirect-account', { vendor: 'yealink', ...f }),
-    invalidate: [['redirect-account', 'yealink'], ['provisioning-status']],
+    request: () => put('/provisioning/redirect-account', { vendor, ...f }),
+    invalidate: [['redirect-account', vendor], ['provisioning-status']],
     success: 'Saved',
     onDone: () => {
       setTested(null);
@@ -645,8 +706,8 @@ function RedirectAccountCard() {
   });
 
   const test = useAction({
-    request: () => post('/provisioning/redirect-account/test', { vendor: 'yealink' }),
-    invalidate: [['redirect-account', 'yealink']],
+    request: () => post('/provisioning/redirect-account/test', { vendor }),
+    invalidate: [['redirect-account', vendor]],
     onDone: (res: any) => setTested(res),
   });
 
@@ -654,14 +715,8 @@ function RedirectAccountCard() {
     <Card className="mb-6 p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h3 className="text-sm font-semibold text-slate-900 dark:text-neutral-100">
-            Yealink zero-touch (RPS)
-          </h3>
-          <p className="mt-0.5 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
-            The API key from your Yealink Device Management / RPS account. With it, registering a
-            phone here tells Yealink to send that MAC to this portal — so a handset shipped in a box
-            configures itself when the customer plugs it in, on a network you never touch.
-          </p>
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-neutral-100">{title}</h3>
+          <p className="mt-0.5 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">{blurb}</p>
         </div>
         {data?.configured && (
           <Badge tone={data.status === 'ok' ? 'good' : data.status === 'error' ? 'critical' : 'neutral'}>
@@ -673,23 +728,19 @@ function RedirectAccountCard() {
       <ErrorNote error={save.error ?? test.error} />
 
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
-        <Field label="Access key ID">
-          <Input value={f.access_key_id} onChange={(e) => set({ access_key_id: e.target.value })} placeholder="from Yealink → API" />
+        <Field label={idLabel}>
+          <Input value={f.access_key_id} onChange={(e) => set({ access_key_id: e.target.value })} placeholder={idPlaceholder} />
         </Field>
-        <Field label="Access key secret" hint={data?.configured ? 'A key is stored — leave blank to keep it' : undefined}>
+        <Field label={secretLabel} hint={data?.configured ? 'A key is stored — leave blank to keep it' : undefined}>
           <Input
             type="password"
             value={f.access_key}
             onChange={(e) => set({ access_key: e.target.value })}
-            placeholder={data?.configured ? '••••••••••••' : 'shown once by Yealink'}
+            placeholder={data?.configured ? '••••••••••••' : secretPlaceholder}
           />
         </Field>
-        <Field
-          label="API base URL"
-          className="sm:col-span-2"
-          hint="Leave blank for the global cloud. Set it if your Yealink account is in another region and a key here is refused."
-        >
-          <Input value={f.base_url} onChange={(e) => set({ base_url: e.target.value })} placeholder="https://api-dm.yealink.com" />
+        <Field label="API base URL" className="sm:col-span-2" hint={baseHint}>
+          <Input value={f.base_url} onChange={(e) => set({ base_url: e.target.value })} placeholder={basePlaceholder} />
         </Field>
       </div>
 

@@ -1,6 +1,6 @@
 import { db } from '../db/index.js';
 import { decrypt } from '../lib/secrets.js';
-import { codecsGrandstream, codecsPolycom, codecsYealink } from '../lib/codecs.js';
+import { codecsFanvil, codecsGrandstream, codecsPolycom, codecsYealink } from '../lib/codecs.js';
 import { registrarHost, sipPort, sdesTransport, srtpRequired } from '../lib/sip.js';
 import { orbitForPhones, orbitSlots, parkKeysYealink, parkKeysPolycom } from '../lib/parking.js';
 import { fullKeyPlan, keysYealink, keysPolycom } from '../lib/phone-keys.js';
@@ -65,6 +65,7 @@ export const VARIABLES = [
   ['port', 'The SIP port for this device’s transport'],
   ['transport', 'udp, tcp, tls or wss'],
   ['transport_yealink', 'Yealink’s numbering for the transport: 0 UDP, 1 TCP, 2 TLS'],
+  ['transport_fanvil', 'Fanvil’s numbering for the transport: 0 UDP, 1 TCP, 2 TLS'],
   [
     'srtp_yealink',
     'Yealink’s numbering for media encryption, matched to this device’s transport: ' +
@@ -85,6 +86,11 @@ export const VARIABLES = [
   [
     'codecs_grandstream',
     "This device's codecs as Grandstream preferred-vocoder P-values, P57 onward",
+  ],
+  [
+    'codecs_fanvil',
+    "This device's codecs as a Fanvil VoiceCodecMap, in the chosen order — the list is the "
+      + 'preference, so nothing else is ranked or turned off',
   ],
   ['tenant_name', 'The customer account this phone belongs to'],
   ['timezone', 'The account’s timezone — America/New_York'],
@@ -151,6 +157,7 @@ const RAW_VALUES = new Set([
   'codecs_yealink',
   'codecs_polycom',
   'codecs_grandstream',
+  'codecs_fanvil',
 ]);
 
 /** `{{name}}`, with optional spaces inside the braces. */
@@ -278,6 +285,12 @@ export function deviceVariables(deviceId) {
       // which is UDP -- so a TLS deployment quietly provisions itself
       // unencrypted.
       transport_yealink: transport === 'tls' ? '2' : transport === 'tcp' ? '1' : '0',
+      // Fanvil numbers it identically, and it is a separate variable rather
+      // than the same one because that is a coincidence, not a shared rule. A
+      // Fanvil template reading transport_yealink would keep working right up
+      // until one of the two vendors renumbered, and then provision a TLS
+      // fleet over UDP without a word.
+      transport_fanvil: transport === 'tls' ? '2' : transport === 'tcp' ? '1' : '0',
       // The same decision the endpoint makes, so the two sides of one call
       // agree. renderPjsipConf() sets media_encryption=sdes only on a TLS
       // endpoint -- SDES carries the media key inside the SDP, so on an
@@ -296,6 +309,7 @@ export function deviceVariables(deviceId) {
       codecs_yealink: codecsYealink(device.codecs),
       codecs_polycom: codecsPolycom(device.codecs),
       codecs_grandstream: codecsGrandstream(device.codecs),
+      codecs_fanvil: codecsFanvil(device.codecs),
       tenant_name: device.tenant_name,
       timezone: device.tenant_timezone || 'America/New_York',
       voicemail_number: process.env.VOICEMAIL_FEATURE_CODE || '*97',

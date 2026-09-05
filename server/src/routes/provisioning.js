@@ -708,7 +708,11 @@ router.get(
 );
 
 const redirectAccountSchema = z.object({
-  vendor: z.enum(['yealink']).optional(),
+  // The makes with a redirection service the portal can talk to. Taken from
+  // REDIRECT_VENDORS rather than written out again: a vendor listed in one
+  // place and not the other is a screen offering to register phones with a
+  // cloud whose credentials cannot be saved.
+  vendor: z.enum([...REDIRECT_VENDORS]).optional(),
   access_key_id: z.string().optional(),
   access_key: z.string().optional(),
   base_url: z.string().optional(),

@@ -34,6 +34,7 @@
  * @property {string} [yealink]      account.N.codec.X.payload_type
  * @property {string} [polycom]      the voice.codecPref.* suffix
  * @property {number} [grandstream]  the numeric vocoder id
+ * @property {string} [fanvil]       its name in a VoiceCodecMap list
  */
 
 /** @type {Codec[]} */
@@ -44,6 +45,7 @@ export const CODECS = [
     hint: 'Wideband, and the one that survives a mobile network. Needs codec_opus on the switch — check with "module show like opus" before relying on it.',
     wideband: true,
     yealink: 'opus',
+    fanvil: 'opus',
     polycom: 'Opus',
     grandstream: 123,
   },
@@ -53,6 +55,7 @@ export const CODECS = [
     hint: 'HD voice between desk phones on the same network. Every vendor here supports it.',
     wideband: true,
     yealink: 'G722',
+    fanvil: 'G722',
     polycom: 'G722',
     grandstream: 9,
   },
@@ -62,6 +65,7 @@ export const CODECS = [
     hint: 'What North American carriers speak. Keep it on any line that reaches the PSTN.',
     wideband: false,
     yealink: 'PCMU',
+    fanvil: 'PCMU',
     polycom: 'G711_Mu',
     grandstream: 0,
   },
@@ -71,6 +75,7 @@ export const CODECS = [
     hint: 'The same thing outside North America.',
     wideband: false,
     yealink: 'PCMA',
+    fanvil: 'PCMA',
     polycom: 'G711_A',
     grandstream: 8,
   },
@@ -80,6 +85,7 @@ export const CODECS = [
     hint: 'An eighth of the bandwidth and it sounds like it. For sites on a thin link.',
     wideband: false,
     yealink: 'G729',
+    fanvil: 'G729',
     polycom: 'G729_AB',
     grandstream: 18,
   },
@@ -89,6 +95,7 @@ export const CODECS = [
     hint: 'Half of G.711 without a licence. Older handsets and some ATAs.',
     wideband: false,
     yealink: 'G726-32',
+    fanvil: 'G726-32',
     grandstream: 2,
     // Polycom spells this per-rate and per-firmware, so it is left out rather
     // than guessed. See the note at the top of this file.
@@ -99,6 +106,7 @@ export const CODECS = [
     hint: 'Tolerates packet loss better than G.729. Rare on desk phones.',
     wideband: false,
     yealink: 'iLBC',
+    fanvil: 'iLBC',
     grandstream: 98,
   },
 ];
@@ -255,6 +263,35 @@ export function codecsPolycom(names) {
  * cannot do is use it, because the switch answers from allow= and that list is
  * this one exactly.
  */
+/**
+ * Fanvil's ordered list, which is one element holding comma-separated names.
+ *
+ * The simplest of the four, and the one where order does all the work: the
+ * list *is* the preference, so nothing has to be ranked, numbered or zeroed.
+ * It also means an unwritten codec is genuinely off rather than left at the
+ * phone's default, which is what the Yealink zeroes and the Polycom zeroes
+ * exist to achieve by hand.
+ *
+ * The names are the ones Fanvil's own factory default list uses -- PCMU and
+ * PCMA rather than G711U and G711A. Both spellings appear in the wild, in
+ * different open-source template sets; this is the pair the firmware writes
+ * for itself, which is the better evidence of the one it reads.
+ */
+export function codecsFanvil(names, { indent = '        ' } = {}) {
+  const chosen = renderable(names, 'fanvil');
+  if (!chosen.length) return '';
+
+  const lines = [];
+  const skipped = omitted(names, 'fanvil');
+  // No double hyphen in here, for the same reason as the Grandstream block
+  // below: it cannot appear inside an XML comment, and a file that will not
+  // parse is one the phone silently keeps its old settings from.
+  if (skipped.length) lines.push(`${indent}<!-- No Fanvil codec name for: ${skipped.join(', ')} -->`);
+
+  lines.push(`${indent}<VoiceCodecMap>${chosen.map((c) => c.fanvil).join(',')}</VoiceCodecMap>`);
+  return lines.join('\n');
+}
+
 export function codecsGrandstream(names, { first = 57, slots = 8 } = {}) {
   const chosen = renderable(names, 'grandstream').slice(0, slots);
   if (!chosen.length) return '';

@@ -18,16 +18,18 @@ screen; the per-phone half only appears when there is a customer to show it for.
 
 ## The short version
 
-1. **Phone provisioning → Add a phone model**, or use one of the four that
-   ship with the platform (Yealink T4x/T5x, Yealink T58W, Grandstream
-   GRP26xx/GXP21xx, Polycom VVX).
+1. **Phone provisioning → Add a phone model**, or use one of the seven that
+   ship with the platform (Yealink T4x/T5x, Yealink T58W, Yealink DECT bases,
+   Yealink conference phones, Fanvil X/XU, Grandstream GRP26xx/GXP21xx,
+   Polycom VVX).
 2. On each handset under **Devices**, set **Provisioning template** and the
    **MAC address**.
 3. **Turn it on** under *Provisioning URL*. Copy the address.
 4. Put that address in the phone — by hand once, by DHCP option 66, or through
    the vendor's redirection service. Where the setting lives is on each model's
-   notes: Yealink calls it *Auto Provision → Server URL*, Grandstream
-   *Config Server Path*, Polycom *Provisioning Server*.
+   notes: Yealink calls it *Auto Provision → Server URL*, Fanvil
+   *Auto Provision → Server Address*, Grandstream *Config Server Path*,
+   Polycom *Provisioning Server*.
 5. Press **Open** beside the phone and plug it in. It fetches, configures
    itself, and the window closes behind it.
 
@@ -59,7 +61,7 @@ ask*, and all four end at the same endpoint:
 |---|---|---|
 | **Type the URL into the phone** | no — one visit per handset | nothing |
 | **DHCP option 66** | on that LAN | control of the DHCP server |
-| **Vendor redirection** (Yealink RPS, Polycom ZTP, Grandstream GDMS, Snom SRAPS) | anywhere in the world | an account with the vendor, MACs registered with them |
+| **Vendor redirection** (Yealink RPS, Fanvil FDPS, Polycom ZTP, Grandstream GDMS, Snom SRAPS) | anywhere in the world | an account with the vendor, MACs registered with them |
 | **SIP NOTIFY `check-sync`** | for a phone already provisioned | the phone registered, and already holding the URL |
 
 **Recommendation.** If the phones are at customer sites whose networks you do
@@ -69,9 +71,9 @@ phone in your hand nor access to the network it will live on. DHCP option 66 is
 excellent where you *do* control the network (your own office, a site you
 install), but it is off the table when someone else runs the LAN.
 
-**Yealink redirection is wired into the portal** (see the next section). For
-the others you register the MAC in the vendor's own console by hand, pointing
-it at this account's provisioning URL.
+**Yealink and Fanvil redirection are both wired into the portal** (see the next
+two sections). For the others you register the MAC in the vendor's own console
+by hand, pointing it at this account's provisioning URL.
 
 **Re-read** in the portal is the fourth row. For a phone that is registered and
 already provisioned, it sends a SIP NOTIFY telling the handset to check for
@@ -460,6 +462,104 @@ The signature is base64 HMAC-SHA256 of that string with the access key secret.
 
 ---
 
+## Zero-touch with Fanvil (FDPS)
+
+The same idea as the Yealink section above, and it ends at the same endpoint: a
+phone in a box, plugged in at a site nobody here can reach, configures itself.
+What differs is only the cloud it asks on first boot — Fanvil's **Device
+Provisioning Service**, `fdps-eu.fanvil.com` or `fdps-hk.fanvil.com`.
+
+### One-time setup
+
+1. Open an **FDPS** account with Fanvil and ask for **OpenAPI** access. It
+   issues a **client ID** and a **client secret**.
+2. In the portal, **Phone provisioning → Fanvil zero-touch (FDPS)**, paste
+   both.
+3. Set the **API base URL** to the server your account is on. There is no
+   global one: an account lives on the EU server or the HK server, and a key
+   issued for the other is refused exactly as though it were wrong. Blank uses
+   the EU one.
+4. Press **Test connection.** This fetches a real token and lists your
+   configuration groups.
+
+`sudo node scripts/fanvil-fdps.mjs --probe` tries both servers with your real
+credentials and says which answers — worth running first if the key is refused,
+because a wrong server and a wrong key fail identically. `--link` walks the
+whole chain, `--mac 0c383e112233` asks whether Fanvil knows a handset.
+
+> **Test connection does not use `/oapi/ping`.** Fanvil documents ping as one
+> of the two endpoints that need no authentication, so it answers `pong` to
+> anybody, key or no key. The check fetches a token instead, which is the part
+> that can actually fail.
+
+### What Fanvil stores, and why it is not a URL
+
+This is the one place FDPS is shaped differently from Yealink, and it is worth
+understanding before reading its console.
+
+Yealink stores a *server*: a provisioning URL and the credentials that go with
+it. Fanvil stores a **configuration group**, which is the same idea taken
+apart — the protocol as a number, the address, and the port in three separate
+fields, plus the username and password the phone presents when it fetches.
+
+So `https://portal.example/prov/<token>/` is stored as:
+
+| Field | Value |
+|---|---|
+| `pfProt` | `5` (1 FTP, 2 TFTP, 4 HTTP, 5 HTTPS) |
+| `pfIp` | `portal.example/prov/<token>` |
+| `pfPort` | `443` |
+| `apUsername` / `apPassword` | the account's provisioning credential |
+
+**The address keeps its path**, despite the field being called *Server IP*.
+That is not optional: every account on this platform is distinguished only by
+the token in its path, so a bare host would send every customer's handsets to
+one address, where each is a MAC that account does not own and every fetch is a
+404.
+
+Groups are named `skyway-<12 hex>`, a hash of the URL. The name is a **key** —
+FDPS looks a group up by name — so it has to be unique per account, and a hash
+of the URL cannot collide unless the URLs are the same, in which case sharing
+the group is correct. Do not rename them: the portal will not bind a phone to a
+group whose address is not the one it expects, and says so rather than sending
+the handset somewhere else.
+
+**There is nothing to create in FDPS by hand.** The group is made on the first
+registration for an account, carrying the credentials that account's phones
+will actually present. One made by hand would point at the right address with
+the wrong password, and the phone would be redirected perfectly and then
+answered 401.
+
+### The one thing to watch
+
+**FDPS can add and delete a configuration group, but not edit one.** If a
+group ends up carrying a download username that is not the account's, every
+handset on that account is redirected correctly and then refused — which looks
+exactly like a redirect that never happened. The portal detects this and says
+so on the phone's row rather than failing silently, and the fix is to delete
+that group in the Fanvil console and register a phone again from the portal,
+which recreates it correctly. `scripts/fanvil-fdps.mjs --link` reports it too.
+
+### Differences from the Yealink flow
+
+- **No serial number.** A Fanvil device record is a MAC and a group id, so the
+  Add device form does not ask for one. Yealink's RPS needs the Machine ID as
+  well; see *The serial number* above, which does not apply here.
+- **Re-registering a phone moves it, rather than replacing it.** FDPS has an
+  edit endpoint, so a MAC that already has a record is repointed with one call.
+  The Yealink drivers have to delete and re-add, and a failure between the two
+  leaves the handset registered nowhere.
+- **A refusal arrives as HTTP 200.** FDPS puts the verdict in the body
+  (`code: 200` is success, `400`/`401`/`403` are not), so the status line says
+  nothing. This matters only if you are reading a packet capture and wondering
+  why a 200 did not work.
+
+Everything else is the same: registration is automatic on every path that adds
+a phone or changes its MAC, model or holder; failures are recorded on the row
+in Fanvil's own words; and the sweep retries whatever did not take.
+
+---
+
 ## Writing a template
 
 Anything in `{{double braces}}` is replaced per phone. Everything else is
@@ -550,7 +650,7 @@ Customers pick from what they are offered and write nothing.
 
 ### The starter templates
 
-Four ship with the platform. They are a head start, not an authority — each
+Seven ship with the platform. They are a head start, not an authority — each
 says so at the top of the file it generates. Check one against the vendor's own
 provisioning guide for your firmware before rolling it out to a fleet,
 particularly:
@@ -561,6 +661,17 @@ particularly:
 - **Yealink T58W / T58W Pro** is separate because the Android T5 series never
   ran firmware old enough to need the V80 names, and because three things on it
   are configured nowhere else. See below.
+- **Yealink DECT bases** and **Yealink conference phones** differ from the desk
+  phones only in what they have no keys for. Which handset takes which is in
+  [yealink-models.md](yealink-models.md), along with what none of them do —
+  notably that a DECT base registers to the switch and rings nothing until a
+  handset is paired at the base itself.
+- **Fanvil X / XU** is the XML format current firmware uses, not the older flat
+  `<<VOIP CONFIG FILE>>` text one, which Fanvil also still reads. `Phone_Number`
+  is the SIP username rather than the extension — the same trap as Yealink's
+  `user_name`, and the same symptom: a handset refused with credentials that
+  are entirely correct. Function keys and DTMF are left out; see the comment in
+  the file for why an omission beats a guess there.
 - **Grandstream** configures by numbered `P` value and the numbers are not the
   same across every family. Check them against the XML configuration template
   Grandstream publishes for your exact model.

@@ -157,6 +157,65 @@ describe('provisioning a phone', () => {
     assert.ok(res.body.variables.some((v) => v.name === 'sip_password'));
   });
 
+  // ------------------------------------------------ vendor redirection --
+
+  /**
+   * The credentials for a vendor cloud, which the portal stores per reseller.
+   *
+   * Untested until a second vendor arrived, and worth fixing then rather than
+   * later: the accepted list is now derived from the set of makes that have a
+   * driver, so a vendor present in one place and absent in the other is a card
+   * on the screen whose Save button answers 400 forever.
+   */
+  test('a redirection account can be saved and read back, per vendor', async () => {
+    for (const vendor of ['yealink', 'fanvil']) {
+      const saved = await api('/provisioning/redirect-account', {
+        method: 'PUT',
+        token: resellerToken,
+        body: { vendor, access_key_id: `${vendor}-id`, access_key: 'a-secret' },
+      });
+      assert.equal(saved.status, 200, `${vendor} was refused`);
+
+      const read = await api(`/provisioning/redirect-account?vendor=${vendor}`, { token: resellerToken });
+      assert.equal(read.body.data.access_key_id, `${vendor}-id`);
+      assert.equal(read.body.data.configured, true);
+      // Never the secret, in either direction.
+      assert.equal(read.body.data.access_key, undefined);
+    }
+  });
+
+  test('the two vendors do not overwrite each other', async () => {
+    // One row per vendor per owner. A reseller may hold both accounts, and
+    // filling in one used to be the only thing anybody could test.
+    const yealink = await api('/provisioning/redirect-account?vendor=yealink', { token: resellerToken });
+    const fanvil = await api('/provisioning/redirect-account?vendor=fanvil', { token: resellerToken });
+    assert.equal(yealink.body.data.access_key_id, 'yealink-id');
+    assert.equal(fanvil.body.data.access_key_id, 'fanvil-id');
+  });
+
+  test('a blank secret keeps the stored one rather than erasing it', async () => {
+    // The field comes back masked, so a save that echoed it would overwrite a
+    // working key with the mask.
+    const res = await api('/provisioning/redirect-account', {
+      method: 'PUT',
+      token: resellerToken,
+      body: { vendor: 'fanvil', access_key_id: 'fanvil-id-2', access_key: '' },
+    });
+    assert.equal(res.status, 200);
+    const read = await api('/provisioning/redirect-account?vendor=fanvil', { token: resellerToken });
+    assert.equal(read.body.data.access_key_id, 'fanvil-id-2');
+    assert.equal(read.body.data.configured, true, 'the secret was wiped by a blank field');
+  });
+
+  test('a make the portal cannot talk to is refused', async () => {
+    const res = await api('/provisioning/redirect-account', {
+      method: 'PUT',
+      token: resellerToken,
+      body: { vendor: 'snom', access_key_id: 'x', access_key: 'y' },
+    });
+    assert.equal(res.status, 422);
+  });
+
   test('a template that names nothing is refused, with the typo', async () => {
     // The whole reason this is checked on save. `{{sip_pasword}}` renders as
     // those literal characters, the phone stores them as its password, and
@@ -1073,6 +1132,26 @@ describe('registering a phone with the vendor, so it never has to be touched', (
       const res = await api4('/devices', {
         method: 'POST',
         body: { label: 'Polycom', mac_address: '00:04:f2:00:77:03', phone_model_id: polycom.id },
+      });
+      assert.equal(res.status, 201);
+    });
+
+    test('a make whose cloud identifies a phone by MAC alone is not asked for one', async () => {
+      // Fanvil has a redirection service here, so this is *not* the Polycom
+      // case above. Its device record is a MAC and a configuration group, and
+      // that is the whole of it -- there is nowhere for a serial to go.
+      //
+      // Worth its own test because the rule used to be "any make with a
+      // redirection service", derived from the set of them. That was right
+      // while Yealink was the only one, and the moment a second vendor arrived
+      // it would have started demanding a serial number on the add form for a
+      // field Fanvil is never sent.
+      const models = await api4('/provisioning/models');
+      const fanvil = models.body.data.find((m) => m.vendor === 'Fanvil');
+      assert.equal(fanvil.needs_serial, false);
+      const res = await api4('/devices', {
+        method: 'POST',
+        body: { label: 'Fanvil', mac_address: '0c:38:3e:00:77:05', phone_model_id: fanvil.id },
       });
       assert.equal(res.status, 201);
     });

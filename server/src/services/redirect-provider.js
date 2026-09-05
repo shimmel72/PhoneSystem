@@ -1,5 +1,5 @@
 import { HttpError } from '../lib/http.js';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { signedHeaders } from '../lib/yealink-sig.js';
 
 /**
@@ -708,6 +708,403 @@ function ymcsMessage(json) {
 }
 
 /**
+ * Fanvil's Device Provisioning Service (FDPS).
+ *
+ * -------------------------------------------------------------------------
+ * Written to the FDPS OpenAPI document, and shaped by the one way Fanvil
+ * differs from both Yealink clouds.
+ *
+ * Yealink's model is a *server*: a provisioning URL and the credentials that
+ * go with it, which devices are then assigned to. Fanvil's is a
+ * *configuration group*, which is the same idea with the URL taken apart --
+ * the group holds `pfProt` (the protocol as a number), `pfIp` (the address)
+ * and `pfPort` separately, plus `apUsername`/`apPassword`, the credentials the
+ * phone presents when it fetches its file.
+ *
+ * So this driver puts the URL back together in their vocabulary rather than
+ * sending it whole, and the shape of that translation is in fanvilServerParts.
+ *
+ * The exchange:
+ *
+ *   POST {base}/oapi/oauth/token
+ *     {"grantType":"client_credentials","clientId":...,"clientSecret":...}
+ *   -> {"code":200,"msg":"success","data":{"access_token":...,"expires_in":7200}}
+ *
+ * and then every call carries `Authorization: Bearer {access_token}`. There is
+ * no nonce and no per-request signature -- unlike either Yealink cloud.
+ *
+ * Note the envelope: success is code **200**, not 0. Reading it as Yealink's
+ * would make every successful call look like a refusal, and every refusal
+ * (code 400, 401, 403) look like a success.
+ * -------------------------------------------------------------------------
+ */
+export class FanvilRedirect {
+  get vendor() {
+    return 'fanvil';
+  }
+
+  constructor({ keyId, secret, baseUrl } = {}) {
+    // Fanvil calls these clientId and clientSecret. They are the same two
+    // fields the portal stores for every vendor, so they keep their names here
+    // and are spelled Fanvil's way only on the wire.
+    this.keyId = keyId;
+    this.secret = secret;
+    // Fanvil documents two regional servers and no global one:
+    // fdps-eu.fanvil.com and fdps-hk.fanvil.com. An account exists on one of
+    // them, and a key issued for the other is refused exactly as though it
+    // were wrong -- so this is a default to be corrected, not a fact.
+    this.baseUrl = (baseUrl || process.env.FANVIL_FDPS_BASE_URL || 'https://fdps-eu.fanvil.com')
+      .replace(/\/+$/, '');
+    this.token = null;
+    this.tokenExpires = 0;
+  }
+
+  /**
+   * A bearer token, fetched once and reused until it is nearly expired.
+   *
+   * The 60-second margin is the same one YmcsRedirect keeps and for the same
+   * reason: a token that expires between the check and the call comes back as
+   * a 401, which on screen is indistinguishable from a revoked key.
+   */
+  async #accessToken(force = false) {
+    if (!force && this.token && Date.now() < this.tokenExpires) return this.token;
+    if (!this.keyId || !this.secret) {
+      throw new HttpError(500, 'Fanvil FDPS is selected but its client credentials are not set');
+    }
+
+    const url = `${this.baseUrl}/oapi/oauth/token`;
+    const body = JSON.stringify({
+      grantType: 'client_credentials',
+      clientId: this.keyId,
+      clientSecret: this.secret,
+    });
+    this.lastRequest = {
+      method: 'POST',
+      url,
+      headers: { 'Content-Type': 'application/json' },
+      // The shape of the request without the secret in it -- this is carried
+      // into diagnostics, and the whole point of a diagnostic is that it can
+      // be pasted somewhere.
+      body: JSON.stringify({ grantType: 'client_credentials', clientId: this.keyId, clientSecret: '<redacted>' }),
+    };
+
+    let res;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: deadline(),
+        body,
+      });
+    } catch (err) {
+      throw new HttpError(502, `Could not reach Fanvil (${this.baseUrl}): ${err.message}`, { retry: true });
+    }
+
+    const json = await fanvilJson(res, '/oapi/oauth/token');
+    const data = json.data ?? {};
+    const token = data.access_token ?? data.accessToken ?? json.access_token;
+    if (!token) {
+      throw new HttpError(502, json.msg || json.message || `Fanvil refused the client credentials (${res.status})`, {
+        vendor_code: json.code ?? null,
+        http_status: res.status,
+        path: '/oapi/oauth/token',
+      });
+    }
+    this.token = token;
+    const seconds = Number(data.expires_in ?? data.expiresIn ?? 7200);
+    this.tokenExpires = Date.now() + Math.max(0, seconds - 60) * 1000;
+    return this.token;
+  }
+
+  async #call(method, path, { query = {}, body = undefined, retried = false } = {}) {
+    const token = await this.#accessToken();
+    const qs = new URLSearchParams(query).toString();
+    const url = `${this.baseUrl}${path}${qs ? `?${qs}` : ''}`;
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
+    this.lastRequest = {
+      method,
+      url,
+      headers: { ...headers, Authorization: 'Bearer <redacted>' },
+      body: payload ?? '',
+    };
+
+    let res;
+    try {
+      res = await fetch(url, { method, headers, signal: deadline(), ...(payload ? { body: payload } : {}) });
+    } catch (err) {
+      throw new HttpError(502, `Could not reach Fanvil (${this.baseUrl}): ${err.message}`, { retry: true });
+    }
+
+    // One silent retry with a fresh token, then the refusal stands -- retrying
+    // twice on a genuinely dead credential is only a slower no.
+    if (res.status === 401 && !retried) {
+      this.token = null;
+      return this.#call(method, path, { query, body, retried: true });
+    }
+
+    const json = await fanvilJson(res, path);
+    // Success is 200 in their envelope, and the envelope is the authority: FDPS
+    // answers HTTP 200 carrying code 400 for a rejected field, so trusting the
+    // status alone would read a refusal as a registration that worked.
+    const code = Number(json.code ?? (res.ok ? 200 : res.status));
+    if (code !== 200) {
+      throw new HttpError(502, json.msg || json.message || `Fanvil refused the request (code ${code})`, {
+        vendor_code: code,
+        http_status: res.status,
+        path,
+      });
+    }
+    return json.data;
+  }
+
+  /** The group by that name, or null if Fanvil does not have one. */
+  async #groupByName(groupName) {
+    const found = await this.#call('GET', '/oapi/groups/byName', { query: { groupName } }).catch((err) => {
+      // "No such group" is an answer, not a failure -- but a network problem
+      // is not an answer, and treating one as "no group" would create a second
+      // group every time the link flapped.
+      if (err.details?.retry) throw err;
+      return null;
+    });
+    if (!found || typeof found !== 'object') return null;
+    return found.id ? found : null;
+  }
+
+  /**
+   * The configuration group for this URL, created once and reused.
+   *
+   * Fanvil looks a group up by *name*, so the name has to be unique to the
+   * account whose URL it carries -- see fanvilGroupName. Two accounts sharing
+   * one name would mean the second account's phones being sent to the first
+   * account's URL, where their MACs are unknown and every fetch is a 404: a
+   * handset that redirects perfectly and comes up blank.
+   *
+   * Read back after creation rather than taken from the response. Fanvil
+   * documents the group-add response as a bare result with no fields, so there
+   * is no id in it to use, and the id is what a device is bound to.
+   */
+  async #ensureGroup({ url, user, password }) {
+    const groupName = fanvilGroupName(url);
+    const want = fanvilServerParts(url);
+
+    const existing = await this.#groupByName(groupName);
+    if (existing) return this.#useGroup(existing, groupName, want, user);
+
+    await this.#call('POST', '/oapi/groups', {
+      body: {
+        groupName,
+        json: {
+          ...want,
+        // The credentials the phone presents back to us when it fetches its
+        // file. Fanvil's own field descriptions call these the download
+        // username and password.
+        //
+          // Not optional in practice: provisioning-public.js requires HTTP
+          // Basic from any handset whose account has a credential, so a group
+          // without these is an estate of phones that are redirected correctly
+          // and then answered 401.
+          apUsername: user || '',
+          apPassword: password || '',
+        },
+      },
+    });
+
+    const made = await this.#groupByName(groupName);
+    if (!made) {
+      throw new HttpError(
+        502,
+        `Fanvil accepted the configuration group "${groupName}" but does not return it by name, so `
+          + 'there is no group id to bind this phone to.',
+      );
+    }
+    return this.#useGroup(made, groupName, want, user);
+  }
+
+  /**
+   * Checks a group is really ours before anything is bound to it.
+   *
+   * The address is compared because binding a phone to somebody else's group
+   * sends it somewhere else entirely -- so that is refused rather than
+   * warned about. The download username is only reported, because a group
+   * carrying the wrong one still points the phone here and the fix is a
+   * console action this API has no endpoint for: FDPS can add and delete a
+   * group but not edit one.
+   *
+   * Anything Fanvil does not tell us about counts as a match. Treating an
+   * absent field as a mismatch would refuse to use a group on every
+   * registration, which is worse than the thing being guarded against.
+   */
+  #useGroup(row, groupName, want, user) {
+    const value = row.configGroupValue ?? row.json ?? {};
+    const theirAddress = String(value.pfIp ?? '');
+    if (theirAddress && theirAddress !== want.pfIp) {
+      throw new HttpError(
+        502,
+        `Fanvil already has a configuration group named "${groupName}" pointing at ${theirAddress}, `
+          + `not ${want.pfIp}. Nothing has been bound to it. Rename or delete that group in the Fanvil `
+          + 'console and register again.',
+      );
+    }
+
+    const theirUser = String(value.apUsername ?? '');
+    const warning =
+      theirUser && user && theirUser !== user
+        ? `Fanvil's configuration group "${groupName}" carries the download username "${theirUser}", but this `
+          + `account provisions as "${user}". The phone will be sent here and then refused. FDPS has no `
+          + 'endpoint for editing a group: delete it in the Fanvil console and register again.'
+        : '';
+    return { id: String(row.id), warning };
+  }
+
+  /**
+   * @param replace  This MAC already has a record at Fanvil and something has
+   *   changed. As with the Yealink drivers the add is tried first and the
+   *   refusal has to actually be about a duplicate before anything is
+   *   disturbed -- deleting on a guess is what once made editing a phone
+   *   remove it from the vendor's console altogether.
+   *
+   * Where this differs, and better: Fanvil has an edit endpoint. A MAC that is
+   * already there is *moved* to the right group with one PUT, so there is no
+   * window in which the handset is registered nowhere. The Yealink drivers
+   * have to delete and re-add, and a failure between the two leaves the phone
+   * unregistered.
+   */
+  async register({ mac, url, user, password, replace = false }) {
+    if (!mac) throw new HttpError(422, 'A MAC address is required to register a phone');
+    const address = fanvilMac(mac);
+    const { id, warning } = await this.#ensureGroup({ url, user, password });
+    const carry = warning ? { warning } : {};
+
+    try {
+      await this.#call('POST', '/oapi/devices', { body: { mac: address, configId: Number(id) } });
+      return { ok: true, mac, url, server_id: id, ...carry };
+    } catch (err) {
+      if (!replace || err.details?.retry) throw err;
+      if (!looksLikeDuplicate(err)) throw err;
+      const held = await this.checkMac(mac).catch(() => ({ known: false }));
+      if (!held.known) throw err;
+
+      await this.#call('PUT', `/oapi/devices/${address}`, { body: { configId: Number(id) } });
+      return { ok: true, mac, url, server_id: id, replaced: true, ...carry };
+    }
+  }
+
+  async unregister({ mac }) {
+    if (!mac) return { ok: false };
+    await this.#call('DELETE', `/oapi/devices/${fanvilMac(mac)}`);
+    return { ok: true, mac };
+  }
+
+  /** Whether Fanvil holds this MAC in the account at all. */
+  async checkMac(mac) {
+    if (!mac) return { known: false, detail: 'no MAC given' };
+    const found = await this.#call('GET', `/oapi/devices/${fanvilMac(mac)}/exists`);
+    // Their answer shape is documented only as a result, so read it the way
+    // YealinkRedirect.checkMac reads its own: an explicit no is a no, and
+    // anything else truthy counts as known.
+    const known =
+      found === true ||
+      found === 'true' ||
+      found?.exist === true ||
+      found?.exists === true ||
+      (typeof found === 'object' && found !== null && Object.keys(found).length > 0 &&
+        found.exist !== false && found.exists !== false);
+    return { known, detail: found };
+  }
+
+  /** The configuration groups Fanvil holds, for the link check. */
+  async listGroups() {
+    const list = await this.#call('GET', '/oapi/groups');
+    return Array.isArray(list) ? list : (list?.list ?? []);
+  }
+
+  async test() {
+    // Forced, so a token cached on this instance cannot let a credential that
+    // has since been changed or revoked report as good.
+    //
+    // The token exchange is the real check: /oapi/ping is documented as one of
+    // the two endpoints that do *not* require authentication, so a driver that
+    // tested with a ping would answer "connected" to any key at all.
+    await this.#accessToken(true);
+    const groups = await this.listGroups();
+    return { ok: true, detail: `Fanvil accepted the key. ${groups.length} configuration group(s) configured.` };
+  }
+}
+
+/** Reads FDPS's JSON, or says what came back instead of it. */
+async function fanvilJson(res, path) {
+  const text = await res.text();
+  try {
+    return text ? JSON.parse(text) : {};
+  } catch {
+    throw new HttpError(502, `Fanvil returned a non-JSON response (${res.status}): ${text.slice(0, 200)}`, {
+      http_status: res.status,
+      path,
+    });
+  }
+}
+
+/**
+ * A MAC in the shape FDPS's own examples use: colon separated, upper case.
+ *
+ * Built from the hex digits rather than by inserting separators into whatever
+ * was passed, which is what makes it safe to put in a URL path -- there is
+ * nothing left in it that could be a path segment of its own.
+ */
+export function fanvilMac(mac) {
+  const hex = String(mac ?? '').replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+  return (hex.match(/.{1,2}/g) ?? []).join(':');
+}
+
+/**
+ * A provisioning URL in Fanvil's vocabulary.
+ *
+ * They do not store a URL. A configuration group holds the protocol as a
+ * number, the address, and the port as three fields, so this takes the URL
+ * apart the way their console would.
+ *
+ *   pfProt   1 FTP, 2 TFTP, 4 HTTP, 5 HTTPS -- from their own field notes
+ *   pfIp     host *and path*. The name says IP and the field is the phone's
+ *            "Server Address", which takes a path: every account here is
+ *            distinguished only by the token in its path, so a host alone
+ *            would send every customer's handsets to the same place, where
+ *            each would be a MAC the account does not own and a 404.
+ *   pfPort   kept separate, so the host must not carry it as well
+ *
+ * The scheme is deliberately not left on the front of pfIp: it is already
+ * pfProt, and a phone handed "https://host" for an address it will prefix with
+ * a scheme of its own fetches nothing.
+ */
+export function fanvilServerParts(raw) {
+  const u = new URL(String(raw));
+  const https = u.protocol === 'https:';
+  return {
+    pfProt: https ? '5' : '4',
+    // hostname, not host -- host carries the port, and the port has its own
+    // field below. Sending both spells the address host:443:443.
+    pfIp: `${u.hostname}${u.pathname.replace(/\/+$/, '')}`,
+    pfPort: u.port || (https ? '443' : '80'),
+  };
+}
+
+/**
+ * The name of the configuration group that carries one account's URL.
+ *
+ * Derived from the URL rather than from anything a person types, because
+ * Fanvil looks groups up by name and the name is therefore a key. Two accounts
+ * that agreed on a name would share a group, and the second one's phones would
+ * be sent to the first one's URL.
+ *
+ * A hash rather than the account's name for the same reason -- two customers
+ * may be called the same thing, and a hash of the URL cannot collide unless
+ * the URLs are the same, in which case sharing the group is correct.
+ */
+export function fanvilGroupName(url) {
+  return `skyway-${createHash('sha256').update(String(url)).digest('hex').slice(0, 12)}`;
+}
+
+/**
  * Which cloud a base URL belongs to.
  *
  * Read from the host rather than asked for as a separate setting. The two are
@@ -750,6 +1147,7 @@ export function redirectDriver({ vendor, keyId, secret, baseUrl } = {}) {
   if (kind === 'simulated') return new SimulatedRedirect();
   if (kind === 'ymcs') return new YmcsRedirect({ keyId, secret, baseUrl });
   if (kind === 'yealink') return new YealinkRedirect({ keyId, secret, baseUrl });
+  if (kind === 'fanvil') return new FanvilRedirect({ keyId, secret, baseUrl });
   // A vendor the portal cannot talk to is not an error here -- it is a phone
   // that has to be pointed at us some other way, and the caller decides what
   // to do about that.

@@ -3,6 +3,7 @@ import { describe, test } from 'node:test';
 
 import {
   CODECS,
+  codecsFanvil,
   codecsGrandstream,
   codecsPolycom,
   codecsYealink,
@@ -199,12 +200,14 @@ describe('every built-in template is told the codecs', () => {
     port: '5061',
     transport: 'tls',
     transport_yealink: '2',
+    transport_fanvil: '2',
     srtp_yealink: '1',
     domain: 'acme.example.test',
     codecs: CHOSEN,
     codecs_yealink: codecsYealink(CHOSEN),
     codecs_polycom: codecsPolycom(CHOSEN),
     codecs_grandstream: codecsGrandstream(CHOSEN),
+    codecs_fanvil: codecsFanvil(CHOSEN),
     tenant_name: 'Acme',
     timezone: 'America/New_York',
     voicemail_number: '*97',

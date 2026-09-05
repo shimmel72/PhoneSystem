@@ -16,6 +16,7 @@
     "idle-numbers": "node scripts/idle-numbers.mjs",
     "carrier-numbers": "node scripts/carrier-numbers.mjs",
     "yealink-rps": "node scripts/yealink-rps.mjs",
+    "fanvil-fdps": "node scripts/fanvil-fdps.mjs",
     "voicemail-pin": "node scripts/voicemail-pin.mjs",
     "telnyx-email": "node scripts/telnyx-email.mjs",
     "opus-check": "node scripts/opus-check.mjs",

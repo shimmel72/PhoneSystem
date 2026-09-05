@@ -1,0 +1,452 @@
+import { test, describe, before, beforeEach, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import {
+  FanvilRedirect, fanvilGroupName, fanvilMac, fanvilServerParts, redirectDriver,
+} from '../src/services/redirect-provider.js';
+
+/**
+ * Fanvil's Device Provisioning Service (FDPS).
+ *
+ * A third vendor cloud, and the one that is shaped least like the other two.
+ * What is pinned here is everything that would otherwise fail quietly:
+ *
+ *   *The envelope.* Success is code 200, not 0. FDPS answers HTTP 200 carrying
+ *   code 400 for a rejected field, so a driver that trusted the status would
+ *   record a refusal as a phone that had been registered -- and the handset
+ *   comes up blank at a customer site with every screen here saying it is
+ *   fine. That is the single most expensive mistake available in this file.
+ *
+ *   *The URL taken apart.* Fanvil does not store a URL. A configuration group
+ *   holds the protocol as a number, the address and the port in three separate
+ *   fields, and the address has to keep the path -- every account here is
+ *   distinguished only by the token in its path.
+ *
+ *   *One group per account, found by name.* Fanvil looks a group up by name,
+ *   so the name is a key. Two accounts sharing one would send the second one's
+ *   phones to the first one's URL.
+ *
+ *   *Nothing is disturbed on a refusal that is not a duplicate.* The same rule
+ *   the Yealink drivers carry, for the same reason it was written down there.
+ */
+
+let server;
+let base;
+let seen;
+let tokensIssued;
+
+const CLIENT = 'fdps-client';
+const SECRET = 'fdps-secret';
+const URL_A = 'https://portal.example/prov/aaaabbbbccccddddeeeeffff00001111/';
+const URL_B = 'https://portal.example/prov/1111000affffeeeeddddccccbbbbaaaa/';
+
+const handler = (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  let body = '';
+  req.on('data', (c) => (body += c));
+  req.on('end', () => {
+    seen.push({ method: req.method, path: url.pathname, query: url.searchParams, headers: req.headers, body });
+    const reply = (status, obj) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(obj));
+    };
+    /** FDPS's own envelope. Note that a refusal still comes back HTTP 200. */
+    const ok = (data) => reply(200, { code: 200, msg: 'success', data });
+    const no = (code, msg) => reply(200, { code, msg, data: null });
+
+    if (url.pathname === '/oapi/oauth/token') {
+      const sent = JSON.parse(body || '{}');
+      if (seen.revoked || sent.clientId !== CLIENT || sent.clientSecret !== SECRET) {
+        return no(401, 'client credentials are invalid');
+      }
+      tokensIssued += 1;
+      seen.liveToken = `fdps-tok-${tokensIssued}`;
+      return ok({ access_token: seen.liveToken, token_type: 'Bearer', expires_in: 7200 });
+    }
+
+    // Ping is documented as needing no authentication, which is exactly why
+    // test() must not lean on it. Answered here without checking the bearer so
+    // a driver that did would pass and be wrong.
+    if (url.pathname === '/oapi/ping') return ok('pong');
+
+    if (req.headers.authorization !== `Bearer ${seen.liveToken}`) {
+      return reply(401, { code: 401, msg: 'token invalid', data: null });
+    }
+
+    if (url.pathname === '/oapi/groups/byName') {
+      const name = url.searchParams.get('groupName');
+      const row = seen.groups.get(name);
+      return row ? ok(row) : no(400, 'group does not exist');
+    }
+    if (url.pathname === '/oapi/groups' && req.method === 'GET') {
+      return ok([...seen.groups.values()]);
+    }
+    if (url.pathname === '/oapi/groups' && req.method === 'POST') {
+      const sent = JSON.parse(body || '{}');
+      if (seen.refuseGroup) return no(400, 'group quota exceeded');
+      seen.groupId += 1;
+      seen.groups.set(sent.groupName, {
+        id: seen.groupId,
+        cfgName: sent.groupName,
+        // Read back the way FDPS describes a group: the values live under
+        // configGroupValue, not under the key they were sent as.
+        configGroupValue: { id: String(seen.groupId), ...sent.json },
+      });
+      // Documented as a bare result with no fields, which is why the driver
+      // has to read the group back by name to learn its id.
+      return ok(null);
+    }
+
+    if (url.pathname === '/oapi/devices' && req.method === 'POST') {
+      const sent = JSON.parse(body || '{}');
+      if (seen.refuseDeviceAlways) return no(403, 'mac_not_belong_to_you');
+      if (seen.held.has(sent.mac)) return no(400, 'device already exists');
+      seen.held.set(sent.mac, sent.configId);
+      return ok(null);
+    }
+
+    const one = /^\/oapi\/devices\/([0-9A-F:]{17})(\/exists)?$/.exec(url.pathname);
+    if (one) {
+      const [, mac, exists] = one;
+      if (exists) return ok(seen.held.has(mac));
+      if (req.method === 'DELETE') {
+        seen.held.delete(mac);
+        return ok(null);
+      }
+      if (req.method === 'PUT') {
+        const sent = JSON.parse(body || '{}');
+        if (!seen.held.has(mac)) return no(400, 'device does not exist');
+        seen.held.set(mac, sent.configId);
+        return ok(null);
+      }
+    }
+
+    reply(404, { code: 404, msg: 'not found', data: null });
+  });
+};
+
+before(async () => {
+  server = http.createServer(handler);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+
+after(() => server?.close());
+
+beforeEach(() => {
+  seen = [];
+  seen.groups = new Map();
+  seen.held = new Map();
+  seen.groupId = 0;
+  tokensIssued = 0;
+});
+
+const driver = () => new FanvilRedirect({ keyId: CLIENT, secret: SECRET, baseUrl: base });
+const paths = () => seen.map((r) => `${r.method} ${r.path}`);
+
+describe('taking a provisioning URL apart the way Fanvil stores one', () => {
+  test('https becomes protocol 5, and the path stays on the address', () => {
+    assert.deepEqual(fanvilServerParts('https://portal.example/prov/abc123/'), {
+      pfProt: '5',
+      // The path is the whole point. A host on its own would send every
+      // customer's handsets to one address, where each is a MAC that account
+      // does not own and every fetch is a 404.
+      pfIp: 'portal.example/prov/abc123',
+      pfPort: '443',
+    });
+  });
+
+  test('http is protocol 4', () => {
+    assert.equal(fanvilServerParts('http://portal.example/prov/abc/').pfProt, '4');
+    assert.equal(fanvilServerParts('http://portal.example/prov/abc/').pfPort, '80');
+  });
+
+  test('an explicit port goes in its own field and not on the address as well', () => {
+    const parts = fanvilServerParts('https://portal.example:8443/prov/abc/');
+    assert.equal(parts.pfIp, 'portal.example/prov/abc');
+    assert.equal(parts.pfPort, '8443');
+  });
+
+  test('the scheme is never left on the front of the address', () => {
+    // It is already pfProt. A phone that prefixes a scheme of its own to
+    // "https://host" fetches nothing at all.
+    for (const url of ['https://a.example/prov/x/', 'http://a.example:81/prov/x/']) {
+      assert.doesNotMatch(fanvilServerParts(url).pfIp, /:\/\//);
+    }
+  });
+});
+
+describe('the name of the group that carries one account URL', () => {
+  test('the same URL always names the same group', () => {
+    assert.equal(fanvilGroupName(URL_A), fanvilGroupName(URL_A));
+  });
+
+  test('two accounts never share a name', () => {
+    // Fanvil finds a group by name, so a shared name is a shared group -- and
+    // the second account's phones would be sent to the first account's URL.
+    assert.notEqual(fanvilGroupName(URL_A), fanvilGroupName(URL_B));
+  });
+});
+
+describe('the MAC as FDPS spells it', () => {
+  test('colon separated and upper case, from the hex digits alone', () => {
+    assert.equal(fanvilMac('0c383e112233'), '0C:38:3E:11:22:33');
+    assert.equal(fanvilMac('0C:38:3E:11:22:33'), '0C:38:3E:11:22:33');
+    assert.equal(fanvilMac('0c-38-3e-11-22-33'), '0C:38:3E:11:22:33');
+  });
+
+  test('nothing but hex digits survives, so it is safe in a URL path', () => {
+    // The MAC is interpolated into /oapi/devices/{mac}. Built from the hex
+    // rather than by inserting separators into what was passed, there is
+    // nothing left that could become a path segment of its own.
+    assert.equal(fanvilMac('0c383e112233/../../groups'), '0C:38:3E:11:22:33');
+  });
+});
+
+describe('registering a phone with FDPS', () => {
+  test('a token is fetched with the client credentials, then carried as a bearer', async () => {
+    await driver().register({ mac: '0c383e112233', url: URL_A, user: 'prov-acme', password: 'pw' });
+
+    const token = seen.find((r) => r.path === '/oapi/oauth/token');
+    assert.deepEqual(JSON.parse(token.body), {
+      grantType: 'client_credentials',
+      clientId: CLIENT,
+      clientSecret: SECRET,
+    });
+    // Every call after it, and nothing signed: unlike either Yealink cloud
+    // there is no nonce and no per-request signature.
+    for (const call of seen.filter((r) => r.path !== '/oapi/oauth/token')) {
+      assert.equal(call.headers.authorization, 'Bearer fdps-tok-1');
+    }
+  });
+
+  test('the group carries the URL in pieces, with the download credentials', async () => {
+    await driver().register({ mac: '0c383e112233', url: URL_A, user: 'prov-acme', password: 'pw' });
+
+    const made = seen.find((r) => r.method === 'POST' && r.path === '/oapi/groups');
+    assert.deepEqual(JSON.parse(made.body), {
+      groupName: fanvilGroupName(URL_A),
+      json: {
+        pfProt: '5',
+        pfIp: 'portal.example/prov/aaaabbbbccccddddeeeeffff00001111',
+        pfPort: '443',
+        // Without these the phone is redirected here correctly and then
+        // answered 401, because the provisioning endpoint asks for Basic auth
+        // from any handset whose account has a credential.
+        apUsername: 'prov-acme',
+        apPassword: 'pw',
+      },
+    });
+  });
+
+  test('the device is bound to the group id read back, not to a name', async () => {
+    const out = await driver().register({ mac: '0c383e112233', url: URL_A, user: 'u', password: 'p' });
+    assert.equal(out.ok, true);
+    assert.equal(out.server_id, '1');
+    assert.deepEqual([...seen.held.entries()], [['0C:38:3E:11:22:33', 1]]);
+  });
+
+  test('a second phone on the same account reuses the one group', async () => {
+    await driver().register({ mac: '0c383e112233', url: URL_A, user: 'u', password: 'p' });
+    const before = seen.filter((r) => r.method === 'POST' && r.path === '/oapi/groups').length;
+    await driver().register({ mac: '0c383e445566', url: URL_A, user: 'u', password: 'p' });
+    const after = seen.filter((r) => r.method === 'POST' && r.path === '/oapi/groups').length;
+
+    // One group per URL, not one per phone: the runaway this guards against
+    // fills a console with near identical groups, one made every registration.
+    assert.equal(before, 1);
+    assert.equal(after, 1);
+    assert.equal(seen.groups.size, 1);
+  });
+
+  test('two accounts get two groups', async () => {
+    await driver().register({ mac: '0c383e112233', url: URL_A, user: 'u', password: 'p' });
+    await driver().register({ mac: '0c383e445566', url: URL_B, user: 'u', password: 'p' });
+    assert.equal(seen.groups.size, 2);
+  });
+});
+
+describe('a refusal is a refusal even when it arrives as HTTP 200', () => {
+  test('code 400 in the envelope is not a registration', async () => {
+    seen.refuseGroup = true;
+    // The whole reason this file exists. FDPS answers 200 and puts the verdict
+    // in the body, so reading the status would record this phone as registered
+    // and leave somebody at a customer site with a blank handset and a portal
+    // insisting everything is fine.
+    await assert.rejects(
+      driver().register({ mac: '0c383e112233', url: URL_A, user: 'u', password: 'p' }),
+      /group quota exceeded/,
+    );
+    assert.equal(seen.held.size, 0);
+  });
+
+  test("the vendor's own code and the call it refused are both kept", async () => {
+    seen.refuseDeviceAlways = true;
+    const err = await driver()
+      .register({ mac: '0c383e112233', url: URL_A, user: 'u', password: 'p' })
+      .then(() => null, (e) => e);
+    assert.match(err.message, /mac_not_belong_to_you/);
+    assert.equal(err.details.vendor_code, 403);
+    assert.equal(err.details.path, '/oapi/devices');
+  });
+});
+
+describe('a MAC Fanvil already holds', () => {
+  test('is moved to the right group with an edit, never a delete and re-add', async () => {
+    await driver().register({ mac: '0c383e112233', url: URL_A, user: 'u', password: 'p' });
+    seen.length = 0;
+
+    const out = await driver().register({
+      mac: '0c383e112233', url: URL_B, user: 'u', password: 'p', replace: true,
+    });
+
+    assert.equal(out.replaced, true);
+    // A PUT and no DELETE. Fanvil has an edit endpoint, so unlike the Yealink
+    // drivers there is never a moment when the handset is registered nowhere.
+    assert.ok(paths().includes('PUT /oapi/devices/0C:38:3E:11:22:33'));
+    assert.ok(!paths().some((p) => p.startsWith('DELETE')));
+    assert.equal(seen.held.get('0C:38:3E:11:22:33'), 2);
+  });
+
+  test('is left exactly as it was when the refusal is about something else', async () => {
+    await driver().register({ mac: '0c383e112233', url: URL_A, user: 'u', password: 'p' });
+    seen.refuseDeviceAlways = true;
+    seen.length = 0;
+
+    await assert.rejects(
+      driver().register({ mac: '0c383e112233', url: URL_A, user: 'u', password: 'p', replace: true }),
+      /mac_not_belong_to_you/,
+    );
+    // Not a duplicate refusal, so nothing is touched. Acting on a guess is
+    // what once made editing a phone remove it from the vendor's console.
+    assert.ok(!paths().some((p) => p.startsWith('DELETE') || p.startsWith('PUT')));
+    assert.equal(seen.held.get('0C:38:3E:11:22:33'), 1);
+  });
+
+  test('is not repointed when replace was not asked for', async () => {
+    await driver().register({ mac: '0c383e112233', url: URL_A, user: 'u', password: 'p' });
+    seen.length = 0;
+    await assert.rejects(
+      driver().register({ mac: '0c383e112233', url: URL_B, user: 'u', password: 'p' }),
+      /already exists/,
+    );
+    assert.ok(!paths().some((p) => p.startsWith('PUT')));
+  });
+});
+
+describe('a group that is not the one we would have made', () => {
+  test('pointing somewhere else is refused, and nothing is bound to it', async () => {
+    // The name is a hash of the URL, so this cannot happen by collision -- but
+    // it can by somebody renaming a group in the console, and the cost is a
+    // fleet sent to another account's address.
+    seen.groups.set(fanvilGroupName(URL_A), {
+      id: 99,
+      configGroupValue: { pfIp: 'somebody-else.example/prov/other', pfProt: '5' },
+    });
+
+    await assert.rejects(
+      driver().register({ mac: '0c383e112233', url: URL_A, user: 'u', password: 'p' }),
+      /somebody-else\.example/,
+    );
+    assert.equal(seen.held.size, 0);
+  });
+
+  test('carrying a different download username still registers, and says so', async () => {
+    seen.groups.set(fanvilGroupName(URL_A), {
+      id: 99,
+      configGroupValue: {
+        ...fanvilServerParts(URL_A),
+        apUsername: 'prov-someone-else',
+      },
+    });
+
+    const out = await driver().register({ mac: '0c383e112233', url: URL_A, user: 'prov-acme', password: 'p' });
+    // The phone is still sent here, so this is not a failure -- but it will be
+    // answered 401 when it asks, and this warning is the only thing that could
+    // ever explain why. FDPS has no endpoint for editing a group.
+    assert.equal(out.ok, true);
+    assert.match(out.warning, /prov-someone-else/);
+    assert.match(out.warning, /delete it in the Fanvil console/);
+  });
+
+  test('a group that tells us nothing about itself is reused rather than refused', async () => {
+    // Treating an absent field as a mismatch would refuse to use a group on
+    // every single registration, which is worse than what it guards against.
+    seen.groups.set(fanvilGroupName(URL_A), { id: 99 });
+    const out = await driver().register({ mac: '0c383e112233', url: URL_A, user: 'u', password: 'p' });
+    assert.equal(out.ok, true);
+    assert.equal(out.warning, undefined);
+  });
+});
+
+describe('removing a phone', () => {
+  test('deletes the MAC and nothing else', async () => {
+    await driver().register({ mac: '0c383e112233', url: URL_A, user: 'u', password: 'p' });
+    await driver().register({ mac: '0c383e445566', url: URL_A, user: 'u', password: 'p' });
+    await driver().unregister({ mac: '0c383e112233' });
+    assert.deepEqual([...seen.held.keys()], ['0C:38:3E:44:55:66']);
+  });
+});
+
+describe('asking whether these credentials work', () => {
+  test('a good key reports the group count', async () => {
+    seen.groups.set('someone-elses', { id: 5 });
+    const out = await driver().test();
+    assert.equal(out.ok, true);
+    assert.match(out.detail, /1 configuration group/);
+  });
+
+  test('a wrong secret is refused, and ping cannot rescue it', async () => {
+    const bad = new FanvilRedirect({ keyId: CLIENT, secret: 'wrong', baseUrl: base });
+    await assert.rejects(bad.test(), /client credentials are invalid/);
+    // The point: /oapi/ping needs no authentication and answers "pong" to
+    // anybody, so a test built on it would call a dead key connected.
+    assert.ok(!paths().includes('GET /oapi/ping'));
+  });
+
+  test('a cached token cannot make a withdrawn key look good', async () => {
+    const d = driver();
+    await d.test();
+
+    // The key is revoked at Fanvil while this driver is still holding a
+    // perfectly valid bearer for it. Reusing that bearer would list the groups
+    // quite happily and report a dead credential as connected -- which is the
+    // one answer Test connection exists to give correctly.
+    seen.revoked = true;
+    await assert.rejects(d.test(), /client credentials are invalid/);
+  });
+});
+
+describe('the token', () => {
+  test('is fetched once and reused across calls', async () => {
+    const d = driver();
+    await d.register({ mac: '0c383e112233', url: URL_A, user: 'u', password: 'p' });
+    await d.register({ mac: '0c383e445566', url: URL_A, user: 'u', password: 'p' });
+    assert.equal(seen.filter((r) => r.path === '/oapi/oauth/token').length, 1);
+  });
+
+  test('is refreshed once, silently, when the far end rejects it mid-flight', async () => {
+    const d = driver();
+    await d.register({ mac: '0c383e112233', url: URL_A, user: 'u', password: 'p' });
+    // Invalidated at the far end, exactly as a revoked or expired token would
+    // be. The next call sees a 401 and should recover rather than surface it.
+    seen.liveToken = 'no-longer-valid';
+    const out = await d.register({ mac: '0c383e445566', url: URL_A, user: 'u', password: 'p' });
+    assert.equal(out.ok, true);
+    assert.equal(seen.filter((r) => r.path === '/oapi/oauth/token').length, 2);
+  });
+});
+
+describe('choosing the driver', () => {
+  test('fanvil builds the FDPS driver', () => {
+    const d = redirectDriver({ vendor: 'fanvil', keyId: 'a', secret: 'b' });
+    assert.equal(d.vendor, 'fanvil');
+    assert.ok(d instanceof FanvilRedirect);
+  });
+
+  test('and it defaults to a Fanvil host rather than a Yealink one', () => {
+    // A driver pointed at the wrong vendor's cloud fails as an authentication
+    // error, which reads like a bad key and is not one.
+    assert.match(new FanvilRedirect({}).baseUrl, /fanvil\.com$/);
+  });
+});

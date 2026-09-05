@@ -56,24 +56,35 @@ import { redirectDriver, redirectDriverOverride } from './redirect-provider.js';
  * elsewhere is a button that says "not available for this make" about a phone
  * the sweep is busy registering.
  */
-export const REDIRECT_VENDORS = new Set(['yealink']);
+export const REDIRECT_VENDORS = new Set(['yealink', 'fanvil']);
+
+/**
+ * Vendors whose cloud identifies a handset by more than its MAC.
+ *
+ * Yealink's RPS device form takes two identifiers: the MAC and the Machine ID,
+ * which is the serial number on the sticker underneath the phone. A handset
+ * made before 2018 will not accept a redirection without it.
+ *
+ * Fanvil's does not. A device record there is a MAC and the configuration
+ * group to bind it to, and that is the whole of it -- so this is its own set
+ * rather than "every vendor with a redirection service". Deriving it from
+ * REDIRECT_VENDORS was right while Yealink was the only one, and the moment a
+ * second vendor arrived it would have started demanding a serial number, on
+ * the add form, for a field Fanvil is never sent.
+ */
+const VENDORS_NEEDING_SERIAL = new Set(['yealink']);
 
 /**
  * Whether a handset on this model has to have its serial number recorded.
- *
- * Yealink's RPS device form takes two identifiers, not one: the MAC and the
- * Machine ID, which is the serial number on the sticker underneath the phone.
- * A handset made before 2018 will not accept a redirection without it at all.
- * So for anything the portal registers with a vendor cloud, the serial is part
- * of identifying the hardware rather than a note somebody might add later.
  *
  * Asked of the *model*, because the form has to know before the device exists.
  *
  * Two conditions, and both matter:
  *
- *   the make has a redirection service here -- a Polycom with a template
- *   provisions itself perfectly well and has no cloud record to carry a serial,
- *   so demanding one would block an add for a field nothing reads;
+ *   the make's cloud actually wants a serial -- a Polycom with a template
+ *   provisions itself perfectly well and has no cloud record at all, and a
+ *   Fanvil has one that carries only the MAC, so demanding a serial for either
+ *   would block an add over a field nothing reads;
  *
  *   the template can actually render -- a model with an empty or disabled
  *   template provisions nothing, so the phone is set up by hand and there is no
@@ -82,7 +93,7 @@ export const REDIRECT_VENDORS = new Set(['yealink']);
 export function modelNeedsSerial(model) {
   if (!model) return false;
   const vendor = String(model.vendor || '').trim().toLowerCase().split(/\s+/)[0];
-  if (!REDIRECT_VENDORS.has(vendor)) return false;
+  if (!VENDORS_NEEDING_SERIAL.has(vendor)) return false;
   return model.status === 'active' && Boolean(String(model.template || '').trim());
 }
 
