@@ -363,6 +363,49 @@ router.patch(
     // value rather than what was asked for -- retargeting a line away from a
     // person clears its holder even when the request said nothing about one.
     if (body.user_id !== undefined || retargeting) body.user_id = nextUser;
+
+    /*
+     * A line that stops being somebody's stops wearing their name.
+     *
+     * -----------------------------------------------------------------------
+     * The row this prevents, and why nothing downstream can cope with it
+     *
+     * Unassign a line here and what was left behind was: status 'active',
+     * user_id NULL, assigned_type 'user' -- and display_name still reading
+     * "Dana Brooks". That row is byte-for-byte a deliberate shared line: a
+     * lobby phone, a conference room and a warehouse handset are all created
+     * exactly like it, holderless and assigned_type 'user'. So lineHasService()
+     * reads it as in service, correctly, and every handset in the company gets
+     * a key labelled with somebody who no longer has a phone.
+     *
+     * There is no filter that fixes this at the other end. `kind` cannot tell
+     * them apart -- a shared desk phone is kind 'user' too, because it is not a
+     * Resource -- so any rule that hid this row would dark every conference
+     * room with it. The invariant lib/service.js relies on ("a holderless line
+     * is only ever the deliberate kind") has to be made true where the line
+     * loses its holder, which is here.
+     *
+     * The other three release paths already do this: profiles.js and users.js
+     * delete the line outright, and migrateStaffOut renames it with this exact
+     * statement (db/index.js). This route was the one that did not, and it is
+     * the one an administrator uses most -- the "Who" dropdown on the Lines
+     * screen, set back to nobody.
+     * -----------------------------------------------------------------------
+     *
+     * A rename in the same request is left alone: somebody turning a departing
+     * person's line into "Front Desk" has said what it is, and the form echoing
+     * the whole row back is not that -- hence the comparison rather than a bare
+     * `undefined` check.
+     */
+    const renamedByHand = body.display_name !== undefined && body.display_name !== ext.display_name;
+    if (reassigning && nextUser === null && ext.user_id) {
+      if (!renamedByHand) body.display_name = `Extension ${ext.number}`;
+      // Cleared here rather than left to emailFor: with no holder it returns
+      // whatever it was given, and what it would be given is the departed
+      // person's address off the existing row.
+      body.email = '';
+    }
+
     if (assigned) Object.assign(body, assigned);
 
     // Which number this line presents when it calls out. Only ever one the
@@ -423,9 +466,17 @@ router.patch(
     const touchesHolder =
       body.user_id !== undefined || body.assigned_type !== undefined || body.email !== undefined;
     if (touchesHolder && req.user.role !== 'customer_user') {
-      const holder = (body.assigned_type ?? ext.assigned_type) === 'user'
-        ? (body.user_id ?? ext.user_id)
-        : null;
+      /*
+       * The holder this line ends up with, which is already worked out above.
+       *
+       * It used to be re-derived here as `body.user_id ?? ext.user_id`, and
+       * `??` reads an explicit null as "not mentioned" -- so unassigning a line
+       * resolved the holder to the person being removed and wrote their address
+       * back onto a row they no longer hold. Their voicemail went on reaching
+       * them after their service ended, which is a disclosure rather than a
+       * stale field, and nothing on either screen would have shown it.
+       */
+      const holder = finalType === 'user' ? nextUser : null;
       sets.push('email = ?');
       params.push(emailFor(holder, body.email ?? ext.email));
     }

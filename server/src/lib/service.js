@@ -71,12 +71,22 @@ export function lineHasService(line) {
   // warehouse handset -- created as such and owned by nobody from the start.
   // It answers, so it is in service.
   //
-  // It used to be possible for this branch to catch something else: a line
-  // left behind when somebody's service was switched off, still wearing their
-  // name. No rule here could tell those apart, because the rows were
-  // identical. That is fixed at the other end instead -- a person's line is
-  // deleted with their service now, so a holderless line is only ever the
-  // deliberate kind. See deleteLinesHeldBy.
+  // This branch also catches something else if the rest of the system lets it:
+  // a line left behind when somebody's service was switched off, still wearing
+  // their name. Nothing HERE can tell those apart, and it is worth being exact
+  // about why, because the obvious guard is the dangerous one -- `kind` is
+  // 'user' for a shared desk phone too, since a shared desk phone is not a
+  // Resource, so a rule that darkened the ghost would darken every conference
+  // room with it. That is a worse bug than the one it fixes.
+  //
+  // So the invariant is kept upstream, at every point where a line stops
+  // having a holder, and there are four of them: profiles.js and users.js
+  // delete the line, migrateStaffOut renames it, and the PATCH in
+  // routes/extensions.js renames it. Rows written by older versions of those
+  // paths are swept once at start-up -- retireOrphanedPersonLines in
+  // db/index.js. This fault has been reported three times and each of the
+  // first two rounds fixed a door and left the rows already through it, which
+  // is why the sweep is part of the answer rather than a tidy-up.
   if (!line.user_id) return true;
 
   return line.user_status === 'active';

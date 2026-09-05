@@ -928,6 +928,75 @@ function migrateStaffOut() {
 }
 
 /**
+ * Lines still advertising somebody who no longer holds them.
+ *
+ * ---------------------------------------------------------------------------
+ * Why a sweep, when the write paths are already fixed
+ *
+ * This fault has been reported three times -- "the app is showing users with no
+ * service" -- and fixed twice, and it came back both times for the same reason:
+ * each round closed the door and none of them swept the floor. The release
+ * paths were changed to delete or rename the line, going forward, while every
+ * row the old ones had already written stayed exactly as it was. A directory
+ * built from those rows keeps naming people who left, however correct today's
+ * code is, and no amount of re-reading the routes explains it.
+ *
+ * What is being repaired: user_id NULL, assigned_type 'user', status 'active',
+ * and a display_name and email that still belong to a person. lib/service.js
+ * reads a holderless line as in service -- deliberately, because that is what a
+ * lobby phone, a conference room and a warehouse handset are -- so the row is
+ * offered to every handset in the company under the departed person's name.
+ *
+ * Renamed rather than deleted, which is the same choice migrateStaffOut argues
+ * for a few lines up: an unnamed holderless line is a Resource and leaving one
+ * costs a company a number it still owns, while deleting mailboxes, handsets
+ * and voicemail during an automatic upgrade, with nobody asked and nothing
+ * confirmed, costs rather more. What is wanted here is that the row stops
+ * claiming to be a person; whether the line should exist at all is a decision
+ * for whoever runs the account, on a screen, with a confirmation.
+ *
+ * The predicate is the narrow part. `email` is not a field an administrator
+ * types onto a person's line -- extensions.js derives it from the holder -- but
+ * it CAN be set by hand when a shared line is created, for a shared mailbox's
+ * notifications. So carrying an address is not enough on its own: the identity
+ * has to be one that belongs to somebody with an account on the same tenant.
+ * A conference room matches neither a person's name nor their address.
+ *
+ * The gap that leaves, stated rather than hidden: a line whose holder was
+ * deleted outright matches nothing, and nothing in the row records that it once
+ * had one. Those keep their old name until somebody clears them by hand. That
+ * is the safe direction to fail -- a stale name is worse than a renamed
+ * conference room only until you consider how much worse a renamed conference
+ * room is.
+ * ---------------------------------------------------------------------------
+ */
+function retireOrphanedPersonLines() {
+  const { changes } = db
+    .prepare(
+      `UPDATE extensions
+          SET display_name = 'Extension ' || number,
+              email = ''
+        WHERE user_id IS NULL
+          AND coalesce(assigned_type, 'user') = 'user'
+          AND email != ''
+          AND EXISTS (
+            SELECT 1 FROM users u
+             WHERE u.tenant_id = extensions.tenant_id
+               AND (lower(u.email) = lower(extensions.email)
+                    OR lower(u.name) = lower(extensions.display_name))
+          )`,
+    )
+    .run();
+
+  if (changes) {
+    console.log(
+      `[db] ${changes} line(s) were still advertising somebody who no longer holds them, and are ` +
+        'now shared lines named after their number. Delete or reassign them under Lines.',
+    );
+  }
+}
+
+/**
  * Retires extensions that only existed to point at something else.
  *
  * A ring group, a queue and a menu each carry their own number and their own
@@ -1623,6 +1692,7 @@ export function migrate() {
   }
 
   migrateStaffOut();
+  retireOrphanedPersonLines();
   migrateLegacyAssignments();
   releaseOrphanedNumbers();
   encryptStoredSecrets();
