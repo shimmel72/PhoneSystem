@@ -51,6 +51,37 @@ import { fullKeyPlan, keysYealink, keysPolycom } from '../lib/phone-keys.js';
 export const asMoment = (value) =>
   value ? Date.parse(`${String(value).replace(' ', 'T')}Z`) : null;
 
+/**
+ * The ways a handset could be served right now, as one answer.
+ *
+ * Lives here for the same reason asMoment does, and it is the same lesson
+ * learned the harder way. The endpoint decided what to serve from the device
+ * row *and* the account row; the screen described the same handset from the
+ * device row alone. So an account credential -- minted by registering any one
+ * phone with a vendor cloud, and one per account -- silently put every other
+ * handset behind a password nothing here could give it, while the screen went
+ * on saying the phone was open and needed no credentials. The two answers
+ * cannot diverge if there is only one of them.
+ *
+ * Three ways in, not two, and they are not exclusive:
+ *
+ *   own      the handset has been issued its own password. If it has one it
+ *            is *held* to it -- a window does not let a phone in that its own
+ *            credential is refusing.
+ *   account  the account's password, which is what the vendor's cloud sends.
+ *            It is a key, never a gate: a phone that was never given it is
+ *            still served by its window.
+ *   window   somebody opened one, or the account is always-available.
+ */
+export function provisioningWays(device, tenant) {
+  const until = asMoment(device.provisioning_until);
+  return {
+    own: Boolean(device.provisioning_user),
+    account: Boolean(tenant.provisioning_user),
+    window: tenant.provisioning_always === 1 || (until !== null && until > Date.now()),
+  };
+}
+
 /** Everything a template may refer to, and what it means. */
 export const VARIABLES = [
   ['mac', 'MAC address, lower case, no separators — 001565abcdef'],
@@ -380,7 +411,24 @@ export function selfProvisions(device) {
  * time is how provisioning a room full of handsets takes an afternoon.
  */
 export function renderForDevice(deviceId) {
-  const loaded = deviceVariables(deviceId);
+  let loaded;
+  try {
+    loaded = deviceVariables(deviceId);
+  } catch (err) {
+    // A stored SIP password this key cannot read. decrypt() throws rather than
+    // returning an empty string, which is right -- a config file with a blank
+    // password is a phone that registers as nobody -- but an exception from
+    // here escapes through the endpoint the *phones* talk to, which has no
+    // session and no error handler above it. That turned one unreadable row
+    // into a 500 whose body named SECRET_KEY to whatever asked, and it was
+    // written down nowhere: the phone's row kept whatever refusal it had last
+    // time, so the screen said something else entirely.
+    //
+    // A problem instead. The handset still gets a 404 it can do nothing with,
+    // and the reason lands on its row and in the audit log, where somebody is
+    // looking.
+    return { problems: [`A stored credential could not be read: ${err.message}`] };
+  }
   if (!loaded) return { problems: ['That device does not exist'] };
   const { device, registrar, vars } = loaded;
 

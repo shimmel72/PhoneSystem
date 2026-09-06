@@ -13,8 +13,8 @@ import { tar } from '../lib/tar.js';
 import { DEFAULT_DEVICE_CODECS } from '../lib/sip.js';
 import {
   VARIABLES,
-  asMoment,
   deviceVariables,
+  provisioningWays,
   render,
   renderForDevice,
   renderForTenant,
@@ -616,13 +616,21 @@ router.post(
  *
  * Also the credential to type in by hand when a handset is being configured
  * from its own web page rather than shipped.
+ *
+ * Reading it does not create it. It used to: opening this screen called
+ * ensureTenantCredentials, so looking at the account changed how the account
+ * was served -- and since the endpoint then required the account credential of
+ * every handset on it, a question turned into an outage. A credential is
+ * minted by registering a phone with a vendor, or by asking for one here.
  */
 router.get(
   '/account-credentials',
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
     requireCustomerAdmin(req);
-    const creds = ensureTenantCredentials(tenant);
+    const creds = tenant.provisioning_user
+      ? { user: tenant.provisioning_user, password: decrypt(tenant.provisioning_password) }
+      : null;
     audit(req, {
       action: 'provisioning.account_credentials_read',
       entity: 'tenant',
@@ -630,6 +638,77 @@ router.get(
       tenantId: tenant.id,
     });
     res.json({ data: creds });
+  }),
+);
+
+/**
+ * Makes one, for an account that has none.
+ *
+ * Separate from the read above, and a POST, because this is a change: from
+ * here on the vendor's cloud has a password to hand out and phones can present
+ * it. Idempotent -- an account that already has one gets the one it has, since
+ * the vendor is already holding it and a second would not reach any handset.
+ */
+router.post(
+  '/account-credentials',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    const existed = Boolean(tenant.provisioning_user);
+    const creds = ensureTenantCredentials(tenant);
+    if (!existed) {
+      audit(req, {
+        action: 'provisioning.account_credentials_created',
+        entity: 'tenant',
+        entityId: tenant.id,
+        tenantId: tenant.id,
+      });
+    }
+    res.json({ data: creds });
+  }),
+);
+
+/**
+ * Takes it away again.
+ *
+ * The way back, which there was not one of. Nothing anywhere cleared this
+ * column -- not the device-level clear, not rotating the token, not deleting
+ * the URL -- so an account that had one had it forever, and while the endpoint
+ * treated it as a gate that was an account with no way to provision a handset
+ * by hand again.
+ *
+ * It is still a real change: any phone the vendor's cloud is redirecting is
+ * being sent this password, and will be answered 401 until it is registered
+ * again. Said plainly in the response rather than left to be discovered.
+ */
+router.delete(
+  '/account-credentials',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    const affected = db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM devices
+          WHERE tenant_id = ? AND status = 'active' AND redirect_status = 'registered'`,
+      )
+      .get(tenant.id).n;
+    db.prepare(`UPDATE tenants SET provisioning_user = '', provisioning_password = '' WHERE id = ?`)
+      .run(tenant.id);
+    audit(req, {
+      action: 'provisioning.account_credentials_cleared',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: { registered_devices: affected },
+    });
+    res.json({
+      data: { user: '', password: '' },
+      registered_devices: affected,
+      note: affected
+        ? `${affected} handset(s) are registered with a vendor's cloud and are still being sent the `
+          + 'old password. Register them again to give the cloud the new one.'
+        : '',
+    });
   }),
 );
 
@@ -1034,7 +1113,7 @@ router.post(
     // it on the RPS server entry, which is one per URL. See
     // ensureTenantCredentials. The handset still gets its own as well.
     const creds = ensureTenantCredentials(tenant);
-    ensureDeviceCredentials(device);
+    const deviceCreds = ensureDeviceCredentials(device);
     const model = db.prepare('SELECT model FROM phone_models WHERE id=?').get(device.phone_model_id)?.model;
 
     try {
@@ -1063,6 +1142,12 @@ router.post(
     } catch (err) {
       db.prepare(`UPDATE devices SET redirect_status='failed', redirect_error=? WHERE id=?`)
         .run(String(err.message).slice(0, 500), device.id);
+      // Nothing at the vendor holds what this call just invented, and an
+      // account credential left behind would change how every handset on the
+      // account is served -- for a Register that failed. See
+      // ensureDeviceCredentials.
+      unmintCredentials(creds, 'tenants', tenant.id);
+      unmintCredentials(deviceCreds, 'devices', device.id);
       audit(req, {
         action: 'provisioning.redirect_failed',
         entity: 'device',
@@ -1140,7 +1225,7 @@ router.post(
         }
         continue;
       }
-      ensureDeviceCredentials(device);
+      const deviceCreds = ensureDeviceCredentials(device);
       const model = db.prepare('SELECT model FROM phone_models WHERE id=?').get(device.phone_model_id)?.model;
       try {
         await driver.register({
@@ -1158,9 +1243,15 @@ router.post(
       } catch (err) {
         db.prepare(`UPDATE devices SET redirect_status='failed', redirect_error=? WHERE id=?`)
           .run(String(err.message).slice(0, 500), device.id);
+        unmintCredentials(deviceCreds, 'devices', device.id);
         failed.push({ device_id: device.id, label: device.label, error: err.message });
       }
     }
+    // The account's is hoisted out of the loop and so cannot be undone inside
+    // it. If nothing registered at all, nothing is holding it either -- and
+    // keeping it would leave a whole account behind a password the vendor was
+    // never given, off the back of a bulk register that achieved nothing.
+    if (!registered.length) unmintCredentials(creds, 'tenants', tenant.id);
     audit(req, {
       action: 'provisioning.redirect_bulk',
       entity: 'tenant',
@@ -1392,6 +1483,19 @@ router.post(
 
 // ------------------------------------------------------------------ helpers --
 
+/**
+ * Undoes a provisioning credential that this request minted and then could not
+ * use, because the vendor refused the registration it was minted for.
+ *
+ * Only what this call created -- `minted` says so. One that already existed is
+ * the one the cloud is holding, and clearing it would break every phone that
+ * is working.
+ */
+function unmintCredentials(creds, table, id) {
+  if (!creds?.minted) return;
+  db.prepare(`UPDATE ${table} SET provisioning_user = '', provisioning_password = '' WHERE id = ?`).run(id);
+}
+
 /** What the screens show about one handset's provisioning state. */
 function publicState(id) {
   const d = db
@@ -1400,25 +1504,40 @@ function publicState(id) {
               d.provisioned_ip, d.provisioned_agent, d.provisioning_user,
               d.redirect_status, d.redirect_error, d.redirect_at,
               d.refused_at, d.refused_reason,
-              t.provisioning_always
+              t.provisioning_always, t.provisioning_user AS account_user
          FROM devices d JOIN tenants t ON t.id = d.tenant_id
         WHERE d.id = ?`,
     )
     .get(id);
-  const until = asMoment(d.provisioning_until);
-  const credentialed = Boolean(d.provisioning_user);
+  // Asked of the same function the endpoint asks, rather than worked out
+  // again here. This screen once described a handset from the device row
+  // alone and so reported "open, no credentials needed" about a phone the
+  // endpoint was answering 401 -- which left the one screen that could have
+  // explained the failure quietly agreeing that nothing was wrong.
+  const ways = provisioningWays(d, { provisioning_always: d.provisioning_always, provisioning_user: d.account_user });
   return {
     device_id: d.id,
     label: d.label,
     // A credentialed phone may fetch whenever it boots -- that is the shipped,
     // zero-touch case, and its password is the gate rather than a window.
-    open: credentialed || d.provisioning_always === 1 || (until !== null && until > Date.now()),
+    //
+    // The account's credential is deliberately not part of this. It is a key
+    // held by the vendor's cloud, not an open door: a handset that has not
+    // been told it still needs a window, so counting it here would put the
+    // Open button into the state it is supposed to describe and leave Close
+    // doing nothing visible.
+    open: ways.own || ways.window,
     always: d.provisioning_always === 1,
     open_until: d.provisioning_until,
     provisioned_at: d.provisioned_at,
     provisioned_ip: d.provisioned_ip,
     provisioned_agent: d.provisioned_agent,
-    has_credentials: credentialed,
+    has_credentials: ways.own,
+    // The account's credential, which the vendor's cloud holds. Reported
+    // separately because it is not this handset's: it is a way in for a phone
+    // that has been told it, and no reason to stop offering a window to one
+    // that has not.
+    has_account_credential: ways.account,
     // Whether the vendor's redirection service has been told where to send
     // this MAC. This is the half that makes a phone find its way here without
     // anybody touching it.

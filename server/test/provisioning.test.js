@@ -765,6 +765,74 @@ pass = {{sip_password}}')\`).run();
     await api2(`/provisioning/devices/${deviceId}/credentials`, { method: 'POST', body: { clear: true } });
   });
 
+  test('the account credential does not lock out a phone that was never given one', async () => {
+    // The account's credential belongs to the vendor's cloud. It is minted the
+    // first time anything registers a handset -- or merely reads it -- and it
+    // is one per account, so from that moment it exists for every phone on the
+    // account including the ones no cloud has ever heard of.
+    //
+    // Those phones provision through a window, and a window is the thing they
+    // have. Asking them instead for a password that was never issued to them,
+    // and that nothing in the portal can hand them, refuses a handset nobody
+    // has misconfigured -- and it happens without anyone touching a phone.
+    // Reading does not create it -- that is its own fix below. Asking does.
+    assert.equal((await api2('/provisioning/account-credentials')).body.data, null);
+    const account = await api2('/provisioning/account-credentials', { method: 'POST' });
+    assert.equal(account.status, 200);
+    assert.ok(account.body.data.user, 'the account has no credential to test against');
+
+    await api2(`/provisioning/devices/${deviceId}/open`, { method: 'POST' });
+    const bare = await call(`/prov/${token}/001565aabbcc.cfg`);
+    assert.equal(bare.status, 200, 'a window was open and the phone was still refused');
+
+    // The account's credential is still a way in -- that is what the cloud
+    // sends, and the second phone on an account has nothing else.
+    await api2(`/provisioning/devices/${deviceId}/open`, { method: 'POST' });
+    const withAccount = await call(`/prov/${token}/001565aabbcc.cfg`, {
+      auth: `${account.body.data.user}:${account.body.data.password}`,
+    });
+    assert.equal(withAccount.status, 200);
+
+    // And always-available, which lives in the same branch the credential made
+    // unreachable.
+    await api2('/provisioning/server', { method: 'PATCH', body: { always: true } });
+    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 200);
+    await api2('/provisioning/server', { method: 'PATCH', body: { always: false } });
+  });
+
+  test('the account credential can be read, made and taken away again', async () => {
+    // There was no way back. Nothing anywhere cleared this column -- not the
+    // device-level clear, not rotating the token, not deleting the URL -- so
+    // an account that had one had it for good.
+    const read = await api2('/provisioning/account-credentials');
+    assert.equal(read.status, 200);
+    assert.ok(read.body.data.user, 'the credential made above is not readable');
+
+    const cleared = await api2('/provisioning/account-credentials', { method: 'DELETE' });
+    assert.equal(cleared.status, 200);
+    assert.equal((await api2('/provisioning/account-credentials')).body.data, null);
+
+    // And made again on request, which is the only thing that makes one now.
+    const again = await api2('/provisioning/account-credentials', { method: 'POST' });
+    assert.equal(again.status, 200);
+    assert.ok(again.body.data.user);
+  });
+
+  test('a phone with its own credential is still gated by it, window or not', async () => {
+    // The other half, and the reason this cannot simply fall back to the
+    // window: a handset that has been issued a password is held to it. A
+    // leftover window must not let a phone in that the credential is refusing.
+    const made = await api2(`/provisioning/devices/${deviceId}/credentials`, { method: 'POST' });
+    const { user, password } = made.body.data;
+    await api2(`/provisioning/devices/${deviceId}/open`, { method: 'POST' });
+
+    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 401);
+    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`, { auth: `${user}:wrong` })).status, 401);
+    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`, { auth: `${user}:${password}` })).status, 200);
+
+    await api2(`/provisioning/devices/${deviceId}/credentials`, { method: 'POST', body: { clear: true } });
+  });
+
   test('always-available serves repeatedly, and only when switched on', async () => {
     // What a deployment using DHCP option 66 needs: a phone re-reads its file
     // on every boot, and a window that closed makes a factory-reset handset

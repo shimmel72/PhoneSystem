@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { timingSafeEqual } from 'node:crypto';
 import { db } from '../db/index.js';
 import { decrypt } from '../lib/secrets.js';
-import { asMoment, renderForDevice } from '../services/provisioning.js';
+import { provisioningWays, renderForDevice } from '../services/provisioning.js';
 
 export const router = Router();
 
@@ -39,6 +39,13 @@ export const router = Router();
  *      available -- phones re-fetch on every boot -- each handset can carry an
  *      HTTP user and password of its own.
  *
+ * The last two are not alternatives, and reading them as alternatives is the
+ * bug this endpoint has already shipped once. A handset that has been issued
+ * its own password is held to it and the window cannot let it in. A handset
+ * that has not is served by the window -- and stays served by the window even
+ * once the *account* has a credential, because the account's belongs to the
+ * vendor's cloud and no phone here was ever told it.
+ *
  * Basic authentication rather than Digest, deliberately. Digest's advantage is
  * that the password does not cross the wire; the response body here contains
  * the handset's SIP password in the clear, because that is what a config file
@@ -53,6 +60,30 @@ function sameSecret(a, b) {
   const right = Buffer.from(String(b ?? ''), 'utf8');
   if (left.length !== right.length) return false;
   return timingSafeEqual(left, right);
+}
+
+/**
+ * A stored credential, or null when this key cannot read it.
+ *
+ * decrypt() throws on a row the current key cannot authenticate, and that is
+ * right everywhere else -- a config file generated with a blank password is a
+ * phone that registers as nobody, which is worse than a loud failure.
+ *
+ * Here it is wrong twice over. This is the one route with no session and no
+ * error handler above it, so the throw escaped as a 500 whose body named
+ * SECRET_KEY to whatever asked; and because both credentials are read before
+ * either is compared, one unreadable row also destroyed the account
+ * credential's chance to match. An unreadable secret is simply a secret this
+ * request cannot have presented, so it is a mismatch -- recorded as one, on
+ * the phone's own row, where somebody will see it.
+ */
+function readSecret(stored) {
+  try {
+    return decrypt(stored);
+  } catch (err) {
+    console.error('[provisioning] could not read a stored credential:', err.message);
+    return null;
+  }
 }
 
 /**
@@ -256,67 +287,87 @@ router.get('/:token/:file', (req, res) => {
     return refuse(res);
   }
 
-  // Two ways a phone is allowed to be served, and which one applies depends on
-  // whether this handset carries credentials of its own.
+  // Two ways a phone is allowed to be served. They are not alternatives, and
+  // treating them as alternatives is what this used to get wrong.
   //
-  // *With credentials* -- the shipped, zero-touch case. The phone was
-  // registered with the vendor's redirection service and given an HTTP
-  // password nobody else has, so it may fetch whenever it boots, which is the
-  // point: a phone posted to a customer boots for the first time at a moment
-  // nobody here chose. The credential is the gate, so there is no window.
+  // *A credential* -- the shipped, zero-touch case. The phone was registered
+  // with the vendor's redirection service and given an HTTP password, so it
+  // may fetch whenever it boots, which is the point: a phone posted to a
+  // customer boots for the first time at a moment nobody here chose.
   //
-  // *Without credentials* -- the installer-at-a-desk case. Nothing
-  // authenticates the request, so time is the gate: served only inside a
-  // window somebody opened, which closes on the first fetch.
-  const hasCredentials = Boolean(device.provisioning_user || tenant.provisioning_user);
-  if (hasCredentials) {
-    const header = String(req.get('authorization') ?? '');
-    const [scheme, encoded] = header.split(' ');
-    const [user, password] = (scheme?.toLowerCase() === 'basic'
-      ? Buffer.from(encoded ?? '', 'base64').toString('utf8')
-      : ':'
-    ).split(/:(.*)/s);
+  // *A window* -- the installer-at-a-desk case. Nothing authenticates the
+  // request, so time is the gate: served only inside a window somebody
+  // opened, which closes on the first fetch.
+  //
+  // The credential is checked first, and a request that carries a good one is
+  // served whatever the window says. What it must not do is *replace* the
+  // window for a handset that has no credential of its own -- see below.
+  const header = String(req.get('authorization') ?? '');
+  const [scheme, encoded] = header.split(' ');
+  const [user, password] = (scheme?.toLowerCase() === 'basic'
+    ? Buffer.from(encoded ?? '', 'base64').toString('utf8')
+    : ':'
+  ).split(/:(.*)/s);
 
-    // Either the handset's own credential, or the account's.
-    //
-    // The account's is what the vendor's cloud sends, and it has to be: both
-    // Yealink clouds keep credentials on the RPS server entry, which is one
-    // per URL and therefore one per account. There is nowhere in their model
-    // for a per-phone password, so requiring one here would refuse every
-    // handset on an account but the first -- redirected correctly, and blank.
-    //
-    // The per-device credential is still checked first and still issued,
-    // because it is the stronger of the two: it is what the portal hands to an
-    // installer for one phone, and it names the handset in the audit trail.
-    // What the account credential can reach is bounded by the same rules as
-    // before it -- this account's active devices, by MAC, at a URL that
-    // already carries this account's token. It is not a way into anybody
-    // else's configuration.
-    const matches = (u, p) => sameSecret(user, u) && sameSecret(password, p);
-    const ok =
-      (device.provisioning_user &&
-        matches(device.provisioning_user, decrypt(device.provisioning_password))) ||
-      (tenant.provisioning_user &&
-        matches(tenant.provisioning_user, decrypt(tenant.provisioning_password)));
-    if (!ok) {
-      record({
-        req,
-        action: 'provisioning.refused_credentials',
-        tenantId: tenant.id,
-        deviceId: device.id,
-        detail: { file },
-      });
-      noteRefusal(device.id, 'wrong or missing provisioning credentials');
-      return res
-        .status(401)
-        .set('www-authenticate', 'Basic realm="provisioning", charset="UTF-8"')
-        .type('text/plain')
-        .send('Unauthorized\n');
-    }
-  } else {
-    const openUntil = asMoment(device.provisioning_until);
-    const open = tenant.provisioning_always === 1 || (openUntil !== null && openUntil > Date.now());
-    if (!open) {
+  // Either the handset's own credential, or the account's.
+  //
+  // The account's is what the vendor's cloud sends, and it has to be: both
+  // Yealink clouds keep credentials on the RPS server entry, which is one
+  // per URL and therefore one per account. There is nowhere in their model
+  // for a per-phone password, so requiring one here would refuse every
+  // handset on an account but the first -- redirected correctly, and blank.
+  //
+  // The per-device credential is still checked first and still issued,
+  // because it is the stronger of the two: it is what the portal hands to an
+  // installer for one phone, and it names the handset in the audit trail.
+  // What the account credential can reach is bounded by the same rules as
+  // before it -- this account's active devices, by MAC, at a URL that
+  // already carries this account's token. It is not a way into anybody
+  // else's configuration.
+  //
+  // A stored password this key cannot read is a mismatch, not an exception.
+  // readSecret returns null rather than throwing, and a null never matches:
+  // letting decrypt() throw from inside this expression took the endpoint
+  // down with a 500 that named SECRET_KEY to the handset, recorded nothing
+  // against the phone, and -- because both halves are evaluated eagerly --
+  // did it even when the *other* credential would have been accepted.
+  const matches = (u, p) => Boolean(u) && Boolean(p) && sameSecret(user, u) && sameSecret(password, p);
+  const ok =
+    matches(device.provisioning_user, readSecret(device.provisioning_password)) ||
+    matches(tenant.provisioning_user, readSecret(tenant.provisioning_password));
+
+  // Whose credential it is decides what a failure means.
+  //
+  // *The handset's own* is a gate. Once a phone has been issued a password it
+  // is what lets that phone in, and a leftover window must not: that is the
+  // shipped zero-touch case and the whole reason the credential exists.
+  //
+  // *The account's* is only ever a key. It is minted as a side effect of
+  // registering any one handset with a vendor's cloud -- and of merely
+  // reading it -- so it appears for every phone on the account at once,
+  // including the ones no cloud has ever heard of and that nothing here can
+  // hand it to. Treating it as a gate refused every window-provisioned phone
+  // on the account the moment the first Fanvil or Yealink was registered,
+  // with nobody having touched a phone. Worse, the window and
+  // provisioning_always lived in the branch it made unreachable, so an
+  // always-available account was refused too and pressing Open did nothing.
+  if (!ok && device.provisioning_user) {
+    record({
+      req,
+      action: 'provisioning.refused_credentials',
+      tenantId: tenant.id,
+      deviceId: device.id,
+      detail: { file },
+    });
+    noteRefusal(device.id, 'wrong or missing provisioning credentials');
+    return res
+      .status(401)
+      .set('www-authenticate', 'Basic realm="provisioning", charset="UTF-8"')
+      .type('text/plain')
+      .send('Unauthorized\n');
+  }
+  if (!ok) {
+    if (!provisioningWays(device, tenant).window) {
       record({
         req,
         action: 'provisioning.window_closed',

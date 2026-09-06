@@ -237,13 +237,24 @@ function record(deviceId, status, err = '') {
  */
 export function ensureDeviceCredentials(device) {
   if (device.provisioning_user) {
-    return { user: device.provisioning_user, password: decrypt(device.provisioning_password) };
+    return { user: device.provisioning_user, password: decrypt(device.provisioning_password), minted: false };
   }
   const user = device.sip_username;
   const password = randomText(24);
   db.prepare('UPDATE devices SET provisioning_user = ?, provisioning_password = ? WHERE id = ?')
     .run(user, encrypt(password), device.id);
-  return { user, password };
+  // Say whether this call is what created it. A credential that already
+  // existed belongs to the vendor and to whoever was handed it; one minted a
+  // moment ago for a registration that then failed belongs to nobody, and
+  // leaving it behind changes how the phone is served for a call that
+  // achieved nothing. See the rollback in syncDeviceRedirect.
+  return { user, password, minted: true };
+}
+
+/** Undoes a credential this call minted, for a registration that then failed. */
+function unmint(creds, table, id) {
+  if (!creds?.minted) return;
+  db.prepare(`UPDATE ${table} SET provisioning_user = '', provisioning_password = '' WHERE id = ?`).run(id);
 }
 
 /**
@@ -269,13 +280,13 @@ export function ensureDeviceCredentials(device) {
  */
 export function ensureTenantCredentials(tenant) {
   if (tenant.provisioning_user) {
-    return { user: tenant.provisioning_user, password: decrypt(tenant.provisioning_password) };
+    return { user: tenant.provisioning_user, password: decrypt(tenant.provisioning_password), minted: false };
   }
   const user = `prov-${tenant.slug}`;
   const password = randomText(24);
   db.prepare('UPDATE tenants SET provisioning_user = ?, provisioning_password = ? WHERE id = ?')
     .run(user, encrypt(password), tenant.id);
-  return { user, password };
+  return { user, password, minted: true };
 }
 
 /**
@@ -314,7 +325,7 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed' } = {}) 
   // is what the portal hands to an installer and what keeps a phone servable
   // if somebody configures it by hand.
   const creds = ensureTenantCredentials(tenant);
-  ensureDeviceCredentials(device);
+  const deviceCreds = ensureDeviceCredentials(device);
   const model = device.phone_model_id
     ? db.prepare('SELECT model FROM phone_models WHERE id = ?').get(device.phone_model_id)?.model
     : undefined;
@@ -357,6 +368,14 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed' } = {}) 
     // wrong place; "device not found in your account" is a conversation with
     // a supplier, and the two look identical once summarised.
     record(deviceId, 'failed', err);
+    // Give back the credentials this call invented. The vendor was never told
+    // them, so nothing holds them -- but an account credential is one per
+    // account and the endpoint offers it to every handset on it, so a
+    // registration that failed used to leave a password behind that changed
+    // how the whole account was served. A credential that already existed is
+    // left alone: the cloud is holding that one.
+    unmint(creds, 'tenants', tenant.id);
+    unmint(deviceCreds, 'devices', device.id);
     console.error(`[redirect] ${device.mac_address} failed: ${err.message}`);
     return { attempted: true, ok: false, error: err.message };
   }

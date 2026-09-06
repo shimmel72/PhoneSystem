@@ -1360,6 +1360,11 @@ function encryptStoredSecrets() {
     ['devices', 'provisioning_password'],
     // The API secret for a vendor's redirection service. Presented to the
     // vendor to sign a request, never verified here, so encrypted not hashed.
+    // The account-wide counterpart, which the vendor's cloud holds. A no-op on
+    // every database that exists -- the column postdates encryption and its
+    // only writer calls encrypt() -- and here so that a future one that
+    // forgets is caught rather than stored in the clear.
+    ['tenants', 'provisioning_password'],
     ['redirect_accounts', 'access_key'],
     // Where to knock to wake a mobile app. Presented to Apple or Google on
     // every call, never verified here, so encrypted rather than hashed --
