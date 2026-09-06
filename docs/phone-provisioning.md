@@ -560,6 +560,73 @@ in Fanvil's own words; and the sweep retries whatever did not take.
 
 ---
 
+## The vendor console
+
+**Phone provisioning → Vendor console**, platform operator only. It reads every
+reseller's account on the deployment at once and reports MACs and customer
+names belonging to all of them together, so it is not a reseller's screen even
+though a reseller owns one of the accounts it reads.
+
+Every other screen here reports the portal's own record. `redirect_status` says
+*registered* because a call to the vendor once returned success — a fact about
+something that happened, not about now. The two drift, both ways, and neither
+drift is visible from one side alone:
+
+| | What it means |
+|---|---|
+| **linked** | Both sides have the MAC. Nothing to do. |
+| **orphan at vendor** | The cloud still points this MAC here and no device on this portal has it. A phone deleted while the vendor was unreachable, a MAC corrected on a row, hardware moved between platforms. It keeps being redirected here and refused, and nothing else lists it. |
+| **not at vendor** | This portal says *registered* and the vendor has never heard of it. The row is wrong; the handset will boot, find nothing and come up blank, while every other screen reports it as fine. |
+
+Sorted worst first. The serial column is the portal's own for every make —
+FDPS carries no serial at all — with the vendor's shown underneath only when
+the two disagree. **Last fetched** carries the firmware from the phone's
+User-Agent, which is the first thing to check when a handset fetches its file
+and nothing changes.
+
+### What it will not claim
+
+Two counts are withheld rather than guessed, because a console that cries wolf
+is one nobody opens twice:
+
+- **"Missing at the vendor"** is a claim about *absence*, and absence can only
+  be claimed from a complete answer. If one reseller's key has expired — or no
+  account for that make is set up at all — a MAC that was not found might
+  simply be in the account that could not be asked. The tile then reads
+  **not checked**, with how many phones it cannot speak for.
+- **"Orphans at the vendor"** needs the account to be *listable*. See below.
+
+### Yealink RPS accounts, and the one inferred path
+
+Fanvil FDPS and YMCS both enumerate properly. The older **RPS JSON API** on
+`dm.yealink.com` is the exception: Yealink's own published demo ships
+`server/list` and `device/checkMac` and nothing else, and their JSON API
+document could not be checked from this project — so the device-list path is
+inferred from `server/list` as `/api/open/v1/device/list`. The *body* is not
+inferred: their demo's `GetPagedList` input is `{key, status, limit, skip,
+autoCount}`, which is what this sends.
+
+If that path is wrong for your account, the console does not go blank. It falls
+back to asking `checkMac` about every MAC the portal already knows, which:
+
+- **still answers "not at vendor"** — the more serious of the two findings —
+  because every MAC on this side was asked about individually;
+- **cannot find orphans**, because it can only report on MACs it was given. The
+  orphan tile then says *not looked for*, and the reason appears above the
+  table in Yealink's own words.
+
+The fallback is bounded (a few hundred handsets per account) so that opening a
+tab is never thousands of calls to a vendor, and it is skipped entirely when
+the failure was a network one — `checkMac` would fail identically several
+hundred times over.
+
+If you know the right path for your account, set `YEALINK_RPS_DEVICE_LIST` in
+`server/.env` and the console enumerates properly. **YMCS accounts are not
+affected**: a `*-api.ymcs.yealink.com` base URL selects the YMCS driver, whose
+`/v2/rps/listDevices` is verified.
+
+---
+
 ## Writing a template
 
 Anything in `{{double braces}}` is replaced per phone. Everything else is

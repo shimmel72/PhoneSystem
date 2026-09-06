@@ -58,6 +58,11 @@ const handler = (req, res) => {
     if (url.pathname === '/api/open/v1/device/delete' && req.method === 'POST') {
       return reply({ ret: 0, data: {} });
     }
+    if (url.pathname === '/api/open/v1/device/list' && req.method === 'POST') {
+      const sent = JSON.parse(body || '{}');
+      const all = seen.devices ?? [];
+      return reply({ ret: 0, data: all.slice(sent.skip ?? 0, (sent.skip ?? 0) + (sent.limit ?? 500)) });
+    }
     if (url.pathname === '/api/open/v1/device/checkMac' && req.method === 'GET') {
       return reply({ ret: 0, data: { exist: url.searchParams.get('mac') === '805ec0112233' } });
     }
@@ -225,6 +230,36 @@ describe('what goes on the wire to Yealink', () => {
     const wrong = driver();
     wrong.paths.serverList = '/api/open/v2/server/list';
     await assert.rejects(() => wrong.test(), /non-JSON response \(404\)/);
+  });
+
+  /**
+   * The device list, for the platform console.
+   *
+   * The body shape is not a guess: Yealink's own RPS demo posts
+   * `ServerProtocol.GetPagedList.Input` -- `{key, status, limit, skip,
+   * autoCount}` -- to server/list, so that is what this API takes for a list.
+   *
+   * The path is a guess. Their demo ships only server/list and
+   * device/checkMac, and the JSON API document could not be reached, so
+   * device/list is inferred from server/list. That is exactly why it is
+   * overridable and why the console has a second way to ask -- see
+   * vendorDevicesFor in services/device-redirect.js.
+   */
+  test('the device list is asked for the way this API asks for a list', async () => {
+    seen.devices = [{ mac: '805ec0112233' }];
+    await driver().listDevices();
+    const asked = seen.find((r) => r.path === '/api/open/v1/device/list');
+    assert.equal(asked.method, 'POST');
+    assert.deepEqual(JSON.parse(asked.body), { key: '', skip: 0, limit: 500, autoCount: true });
+  });
+
+  test('a wrong list path fails loudly rather than reporting an empty account', async () => {
+    // An empty success here would read as "the vendor holds nothing", which on
+    // the console means every registered phone is missing. The 404 is what
+    // lets the console fall back to asking about MACs one at a time instead.
+    const wrong = driver();
+    wrong.paths.deviceList = '/api/open/v1/device/nope';
+    await assert.rejects(() => wrong.listDevices(), /non-JSON response \(404\)/);
   });
 
   test('an unreachable host is told apart from a refused one', async () => {

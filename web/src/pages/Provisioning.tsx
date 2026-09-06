@@ -784,12 +784,17 @@ function VendorConsole() {
   });
 
   const rows: ConsoleRow[] = data?.data ?? [];
-  const counts = data?.counts ?? { linked: 0, vendor_only: 0, portal_only: 0, unchecked: 0 };
+  const counts = data?.counts ?? { linked: 0, vendor_only: null, portal_only: 0, unchecked: 0 };
   // Whether every account for this make was actually read. When it was not,
   // this screen must not report a count of phones missing at the vendor: it
   // did not establish one, and a screenful of red about phones that are very
   // likely fine is the one thing that would stop anybody trusting it.
   const complete: boolean = data?.complete ?? true;
+  // Whether everything an account holds could be listed. The Yealink RPS JSON
+  // API can fall back to asking about the MACs we already know, which settles
+  // what is missing but cannot discover what we never asked about -- so the
+  // orphan count is withheld rather than shown as none found.
+  const enumerated: boolean = data?.enumerated ?? true;
   const problems: string[] = data?.problems ?? [];
   const accounts: any[] = data?.accounts ?? [];
   const shown = showLinked ? rows : rows.filter((r) => r.state !== 'linked');
@@ -924,9 +929,13 @@ function VendorConsole() {
         <StatTile label="In step" value={String(counts.linked)} sub="Vendor and portal agree" />
         <StatTile
           label="Orphans at the vendor"
-          value={String(counts.vendor_only)}
-          tone={counts.vendor_only ? 'warning' : undefined}
-          sub="Pointed here, unknown to this portal"
+          value={enumerated ? String(counts.vendor_only ?? 0) : '—'}
+          tone={enumerated && counts.vendor_only ? 'warning' : undefined}
+          sub={
+            enumerated
+              ? 'Pointed here, unknown to this portal'
+              : 'Not looked for — this account cannot be listed'
+          }
         />
         <StatTile
           label="Missing at the vendor"

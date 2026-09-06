@@ -21,15 +21,13 @@ import {
   unknownPlaceholders,
   fileName,
 } from '../services/provisioning.js';
-import {
-  normaliseVendorDevice, redirectDriver, redirectDriverOverride,
-} from '../services/redirect-provider.js';
+import { redirectDriver, redirectDriverOverride } from '../services/redirect-provider.js';
 // Minting a phone's provisioning credentials lives beside the automatic
 // registration that also needs it, so both cannot disagree about what the
 // phone was told. See services/device-redirect.js.
 import {
   REDIRECT_VENDORS, ensureDeviceCredentials, ensureTenantCredentials, modelNeedsSerial,
-  reconcileVendorDevices, vendorOfDevice,
+  reconcileVendorDevices, vendorDevicesFor, vendorOfDevice,
 } from '../services/device-redirect.js';
 
 export const router = Router();
@@ -883,6 +881,16 @@ router.get(
 
     const vendorDevices = [];
     const problems = [];
+    // Two different questions, and the console answers differently to each.
+    //
+    //   readable   an answer was obtained, so "not at the vendor" may be
+    //              claimed. True for the one-at-a-time fallback as well: it
+    //              asks about every MAC this portal knows.
+    //   enumerated everything the account holds came back, so an orphan could
+    //              have been seen. False for the fallback, which can only
+    //              report on MACs it was given.
+    let readable = 0;
+    let enumerated = accounts.length > 0;
 
     if (!accounts.length) {
       problems.push(
@@ -905,28 +913,34 @@ router.get(
           secret: account.access_key ? decrypt(account.access_key) : '',
           baseUrl: account.base_url,
         });
-      if (typeof driver?.listDevices !== 'function') {
-        problems.push(`${owner}: this build cannot list devices for ${vendor}.`);
-        continue;
-      }
-
-      try {
-        for (const raw of await driver.listDevices()) {
-          vendorDevices.push({ ...normaliseVendorDevice(raw), account: owner });
-        }
-      } catch (err) {
-        // Reported, never thrown. One reseller's expired key must not blank
-        // the console for every other account on the platform -- which is
-        // exactly the failure that would stop somebody opening it at all.
-        problems.push(`${owner}: ${err.message}`);
-      }
+      // Never throws. One reseller's expired key must not blank the console
+      // for every other account on the platform -- which is exactly the
+      // failure that would stop somebody opening it at all.
+      const asked = await vendorDevicesFor({
+        driver,
+        owner,
+        // Only needed for the one-at-a-time fallback, and only this account's
+        // resellers' handsets are worth asking about.
+        macs: portalRows
+          .filter((r) => account.reseller_id === null || r.reseller_id === account.reseller_id)
+          .map((r) => r.mac_address),
+      });
+      vendorDevices.push(...asked.devices);
+      if (asked.error) problems.push(`${owner}: ${asked.error}`);
+      if (asked.readable) readable += 1;
+      // An account that could not be enumerated cannot contribute orphans, so
+      // the screen must not report "none found" as though it had looked.
+      if (!asked.enumerated) enumerated = false;
     }
 
-    // Whether every account for this make was actually read. See
-    // reconcileVendorDevices: "missing at the vendor" is a claim about
-    // absence, and one unreadable account means a MAC we did not find might
-    // simply be in the account we could not ask.
-    const complete = accounts.length > 0 && problems.length === 0;
+    // "Missing at the vendor" is a claim about absence, and absence can only be
+    // claimed from a complete answer -- one unreadable account means a MAC we
+    // did not find might simply be in the account we could not ask.
+    //
+    // It survives the one-at-a-time fallback, which asks about every MAC this
+    // portal knows and so settles that question exactly. What it does not
+    // survive is an account nothing at all could be read from.
+    const complete = accounts.length > 0 && readable === accounts.length;
     const rows = reconcileVendorDevices({ vendorDevices, portalDevices: portalRows, complete });
 
     audit(req, {
@@ -950,9 +964,13 @@ router.get(
       // screen to say "could not be checked" rather than report zero phones
       // missing -- a number nobody actually established.
       complete,
+      // False when some account could only be asked about the MACs we named,
+      // so the screen says orphans were not looked for rather than reporting
+      // none found.
+      enumerated,
       counts: {
         linked: rows.filter((r) => r.state === 'linked').length,
-        vendor_only: rows.filter((r) => r.state === 'vendor_only').length,
+        vendor_only: enumerated ? rows.filter((r) => r.state === 'vendor_only').length : null,
         portal_only: rows.filter((r) => r.state === 'portal_only').length,
         // How many rows the incomplete answer means we cannot speak for.
         unchecked: complete

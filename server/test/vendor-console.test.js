@@ -25,7 +25,7 @@ import { normaliseVendorDevice } from '../src/services/redirect-provider.js';
 
 // Imported lazily: services/device-redirect.js opens the database on import,
 // and this file has nothing to do with one.
-const { reconcileVendorDevices } = await import('../src/services/device-redirect.js');
+const { reconcileVendorDevices, vendorDevicesFor } = await import('../src/services/device-redirect.js');
 
 /** A portal device row, in the shape the console's query returns. */
 const portal = (over = {}) => ({
@@ -195,6 +195,121 @@ describe('what the vendor holds against what the portal believes', () => {
     });
     assert.equal(rows.length, 1);
     assert.equal(rows[0].mac, '001565aabbcc');
+  });
+});
+
+describe('asking an account that cannot be listed', () => {
+  /**
+   * The Yealink RPS JSON API is the reason this exists. Yealink's own demo
+   * ships `server/list` and `device/checkMac` and nothing else, and their JSON
+   * API document is not reachable from this environment -- so `device/list` is
+   * inferred from `server/list` rather than read.
+   *
+   * A wrong inference must not cost the whole screen. Asking `checkMac` about
+   * every MAC this portal already knows still settles the more serious of the
+   * two findings -- a row claiming to be registered when the vendor has never
+   * heard of the handset -- and what it cannot do is discover a MAC nobody
+   * asked about. So the fallback answers what it can and says which half it
+   * could not.
+   */
+  const lister = (rows) => ({
+    async listDevices() { return rows; },
+    async checkMac() { return { known: false }; },
+  });
+
+  const brokenLister = ({ known = [], detail = {} } = {}) => ({
+    async listDevices() {
+      const err = new Error('Yealink returned a non-JSON response (404): Not Found');
+      err.details = { http_status: 404, path: '/api/open/v1/device/list' };
+      throw err;
+    },
+    async checkMac(mac) {
+      return known.includes(mac) ? { known: true, detail: { ...detail, mac } } : { known: false };
+    },
+  });
+
+  test('a list that works is used, and counts as enumerated', async () => {
+    const out = await vendorDevicesFor({
+      driver: lister([{ mac: '00:15:65:AA:BB:CC' }]),
+      owner: 'the platform',
+      macs: [],
+    });
+    assert.equal(out.enumerated, true);
+    assert.equal(out.readable, true);
+    assert.equal(out.error, '');
+    assert.deepEqual(out.devices.map((d) => d.mac), ['001565aabbcc']);
+    assert.equal(out.devices[0].account, 'the platform');
+  });
+
+  test('a list that 404s falls back to asking about the MACs we know', async () => {
+    const out = await vendorDevicesFor({
+      driver: brokenLister({ known: ['001565aabbcc'] }),
+      owner: 'Northwind',
+      macs: ['001565aabbcc', '001565000099'],
+    });
+    // Readable, so "not at the vendor" may still be claimed -- every MAC this
+    // portal knows was asked about.
+    assert.equal(out.readable, true);
+    // Not enumerated, so an orphan could not have been seen and the screen
+    // must not report none found.
+    assert.equal(out.enumerated, false);
+    assert.deepEqual(out.devices.map((d) => d.mac), ['001565aabbcc']);
+    assert.match(out.error, /one MAC at a time/);
+    assert.match(out.error, /cannot find MACs the vendor holds/);
+  });
+
+  test('a network failure is not retried several hundred times', async () => {
+    // checkMac would fail identically on every one of them, turning a slow
+    // screen into an unusable one and hammering a vendor that is already down.
+    let asked = 0;
+    const out = await vendorDevicesFor({
+      driver: {
+        async listDevices() {
+          const err = new Error('Could not reach Yealink');
+          err.details = { retry: true };
+          throw err;
+        },
+        async checkMac() { asked += 1; return { known: true }; },
+      },
+      macs: ['001565000001', '001565000002', '001565000003'],
+    });
+    assert.equal(asked, 0);
+    assert.equal(out.readable, false);
+    assert.equal(out.enumerated, false);
+  });
+
+  test('one refusal mid-way does not lose the answers already gathered', async () => {
+    const out = await vendorDevicesFor({
+      driver: {
+        async listDevices() { throw new Error('404'); },
+        async checkMac(mac) {
+          if (mac === '001565000002') throw new Error('rate limited');
+          return { known: true, detail: { mac } };
+        },
+      },
+      macs: ['001565000001', '001565000002', '001565000003'],
+    });
+    assert.deepEqual(out.devices.map((d) => d.mac), ['001565000001', '001565000003']);
+  });
+
+  test('the one-at-a-time path is bounded, so a big estate is not thousands of calls', async () => {
+    let asked = 0;
+    await vendorDevicesFor({
+      driver: {
+        async listDevices() { throw new Error('404'); },
+        async checkMac() { asked += 1; return { known: false }; },
+      },
+      macs: Array.from({ length: 5000 }, (_, i) => String(i).padStart(12, '0')),
+      limit: 40,
+    });
+    assert.equal(asked, 40);
+  });
+
+  test('a driver with no way to list at all says so rather than looking fine', async () => {
+    const out = await vendorDevicesFor({ driver: {}, macs: ['001565000001'] });
+    assert.equal(out.readable, false);
+    assert.equal(out.enumerated, false);
+    assert.match(out.error, /cannot list devices/);
   });
 });
 

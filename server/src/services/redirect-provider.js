@@ -396,15 +396,31 @@ export class YealinkRedirect {
   /**
    * Every device in the account, for the platform console.
    *
-   * The one call in this driver whose path could not be checked against
-   * Yealink's published API from here, which is why it is its own method and
-   * its own env override: a wrong path answers 404 and surfaces as the
-   * non-JSON branch, which the console reports rather than drawing an empty
-   * table over.
+   * The body is the paged-list shape Yealink's own RPS demo uses --
+   * `ServerProtocol.GetPagedList.Input` is `{key, status, limit, skip,
+   * autoCount}`, and server/list is posted with exactly that. So the shape
+   * here is not a guess; it is the one this API takes for a list.
+   *
+   * The *path* is. Yealink's demo ships only server/list and device/checkMac,
+   * and their JSON API document is not reachable from this environment, so
+   * `device/list` is inferred from `server/list` rather than read. That is why
+   * it has its own env override and why the console has a second way to answer
+   * the same question: see checkMac and vendorDevicesFor(). A wrong path here
+   * costs the orphan half of one screen, not a registration.
    */
   async listDevices({ limit = 2000 } = {}) {
-    const list = await this.#call('POST', this.paths.deviceList, { body: { limit } });
-    const rows = Array.isArray(list) ? list : (list?.list ?? list?.devices ?? list?.data ?? []);
+    const per = 500;
+    const rows = [];
+    while (rows.length < limit) {
+      const page = await this.#call('POST', this.paths.deviceList, {
+        body: { key: '', skip: rows.length, limit: per, autoCount: true },
+      });
+      const batch = Array.isArray(page) ? page : (page?.list ?? page?.devices ?? page?.data ?? []);
+      rows.push(...batch);
+      // The caller's limit is the bound that has to hold: a cloud that ignored
+      // `skip` would answer a full page for ever.
+      if (batch.length < per) break;
+    }
     return rows.slice(0, limit);
   }
 

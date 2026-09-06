@@ -1,7 +1,9 @@
 import { db } from '../db/index.js';
 import { decrypt, encrypt } from '../lib/secrets.js';
 import { randomText } from '../lib/slug.js';
-import { redirectDriver, redirectDriverOverride } from './redirect-provider.js';
+import {
+  normaliseVendorDevice, redirectDriver, redirectDriverOverride,
+} from './redirect-provider.js';
 
 /**
  * Keeping the vendor's cloud told about every handset, automatically.
@@ -358,6 +360,78 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed' } = {}) 
     console.error(`[redirect] ${device.mac_address} failed: ${err.message}`);
     return { attempted: true, ok: false, error: err.message };
   }
+}
+
+/**
+ * What one vendor account holds, by whichever means that account supports.
+ *
+ * Two ways to ask, and they answer different amounts of the question:
+ *
+ *   *Enumerate.* `listDevices()` returns everything the account holds, which
+ *   is the only way to find a MAC the cloud points here that this portal has
+ *   no device for. Fanvil and YMCS both do this properly.
+ *
+ *   *Ask about the MACs we already know.* `checkMac()` answers "do you hold
+ *   this one" for a MAC we name. It settles whether a row claiming to be
+ *   registered really is -- which is the more serious of the two findings --
+ *   and it cannot discover anything we did not already ask about.
+ *
+ * The fallback exists because of one specific gap: on the Yealink RPS JSON
+ * API, `device/list` is inferred from `server/list` rather than read from
+ * Yealink's documentation, which is not reachable from here. If that inference
+ * is wrong the call 404s. Falling back to checkMac means a wrong guess costs
+ * the orphan half of one screen instead of the whole screen, and the console
+ * says which half it got rather than quietly reporting no orphans.
+ *
+ * checkMac is bounded because it is one request per handset: an estate of two
+ * thousand phones must not become two thousand calls to a vendor because
+ * somebody opened a tab.
+ */
+export async function vendorDevicesFor({ driver, owner = '', macs = [], limit = 400 } = {}) {
+  if (typeof driver?.listDevices === 'function') {
+    try {
+      const rows = await driver.listDevices();
+      return {
+        devices: rows.map((raw) => ({ ...normaliseVendorDevice(raw), account: owner })),
+        // Everything this account holds, so orphans can be found.
+        enumerated: true,
+        // An answer was obtained, so "not at the vendor" may be claimed.
+        readable: true,
+        error: '',
+      };
+    } catch (err) {
+      // Only worth falling back when there is another way to ask. A network
+      // failure is not one -- checkMac would fail identically, several hundred
+      // times, and turn a slow screen into an unusable one.
+      if (err.details?.retry || typeof driver.checkMac !== 'function') {
+        return { devices: [], enumerated: false, readable: false, error: err.message };
+      }
+      const found = [];
+      for (const mac of macs.slice(0, limit)) {
+        // One refusal must not lose the answers already gathered.
+        const held = await driver.checkMac(mac).catch(() => ({ known: false }));
+        if (held.known) found.push({ ...normaliseVendorDevice(held.detail ?? {}), mac, account: owner });
+      }
+      return {
+        devices: found,
+        // Only the MACs we named, so an orphan cannot be seen from here.
+        enumerated: false,
+        // But every MAC this portal knows was asked about, which settles the
+        // "not at the vendor" question exactly.
+        readable: true,
+        error:
+          `${err.message} -- so this account was checked one MAC at a time instead. That settles `
+          + 'which phones are missing at the vendor, but cannot find MACs the vendor holds that this '
+          + 'portal does not know about.',
+      };
+    }
+  }
+  return {
+    devices: [],
+    enumerated: false,
+    readable: false,
+    error: 'this build cannot list devices for that make',
+  };
 }
 
 /**
