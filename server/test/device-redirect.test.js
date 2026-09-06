@@ -310,6 +310,40 @@ describe('when the vendor will not play', () => {
     await assert.doesNotReject(() => svc.syncDeviceRedirect(id));
   });
 
+  test('a registration that failed leaves no credentials behind', async () => {
+    // The account's credential is one per account, and the endpoint offers it
+    // to every handset on it. Minting it and then failing to give it to the
+    // vendor used to leave a password nobody holds sitting on the account --
+    // off the back of a call that achieved nothing.
+    db.prepare("UPDATE tenants SET provisioning_user = '', provisioning_password = '' WHERE id = 1").run();
+    const id = makeDevice({ mac: '001565bb0009' });
+    stub.fail = 'the cloud is on fire';
+    await svc.syncDeviceRedirect(id);
+
+    assert.equal(db.prepare('SELECT * FROM tenants WHERE id = 1').get().provisioning_user, '');
+    assert.equal(rowOf(id).provisioning_user, '');
+    assert.equal(rowOf(id).redirect_status, 'failed');
+  });
+
+  test('a credential the vendor already holds survives a later failure', async () => {
+    // The other direction, and the one that matters more: clearing a
+    // credential the cloud is already handing out would break every phone
+    // that is working, to tidy up after a call that did not create it.
+    stub.fail = null;
+    const first = makeDevice({ mac: '001565bb000a' });
+    await svc.syncDeviceRedirect(first);
+    const held = db.prepare('SELECT * FROM tenants WHERE id = 1').get().provisioning_user;
+    assert.ok(held);
+
+    const second = makeDevice({ mac: '001565bb000b' });
+    stub.fail = 'the cloud is on fire again';
+    await svc.syncDeviceRedirect(second);
+
+    assert.equal(db.prepare('SELECT * FROM tenants WHERE id = 1').get().provisioning_user, held);
+    // And the handset that did register keeps its own.
+    assert.ok(rowOf(first).provisioning_user);
+  });
+
   test('the sweep retries what failed, and stops once it takes', async () => {
     const id = makeDevice({ mac: '001565bb0003' });
     stub.fail = 'temporary';

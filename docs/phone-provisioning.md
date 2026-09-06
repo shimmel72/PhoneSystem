@@ -971,6 +971,27 @@ provisioning URL (`https://user:pass@host/prov/…/`), which is how you give one
 to a phone that has never been configured. Worth setting whenever the URL is
 permanently available.
 
+A phone that has one is **held to it**: a window does not let it in, and a
+missing or wrong password is a 401 whatever else is open. That is the point of
+it, and it is why registering a handset with a vendor's cloud gives it one.
+
+**The account credential is not the same thing.** There is a second credential,
+one per account, and it exists because both Yealink clouds and Fanvil's FDPS
+keep the download password on a *server entry* or *configuration group* — one
+per URL, and therefore one per customer. There is nowhere in their model to put
+a per-phone password, so that is what the cloud hands out and what the portal
+must accept.
+
+It is a **key, not a gate**. A handset the cloud has never heard of — one
+configured by hand, or set up by an installer inside a window — was never told
+it and has no way to learn it, so it is still served by its window. Requiring it
+of every phone on the account refused all of those the moment the first Yealink
+or Fanvil was registered, with nobody having touched a phone; **that was a bug
+and is fixed.** Read it, create it or clear it under **Phone provisioning →
+account credentials**. Clearing it does not reach the vendor: any handset the
+cloud is still redirecting keeps being sent the old password until you register
+it again.
+
 Every fetch, and every refusal, is written to the activity log with the source
 address and what the phone said it was. **Last fetched** on the phone's row is
 the only record that a handset ever collected its file — a blank there beside a
@@ -1078,6 +1099,37 @@ fetch**. One phone, one file, one chance. So the second boot is turned away by
 design. Press **Open** again, or — for a phone that should be able to fetch on
 every boot for the life of the handset — **Register** it with the vendor, which
 gives it its own password and drops the window entirely.
+
+**The phone says the provisioning credentials are invalid.** The portal answered
+401, so look at which credential it was asking for. On the phone's row,
+*refused* reading **"wrong or missing provisioning credentials"** means this
+handset has one of its own and what it presented did not match — reissue it
+under the phone's **Credentials** and put the new password on the handset, or
+clear it and use a window instead.
+
+If the phone has *no* credential of its own and is still refused, that is the
+account credential being treated as a gate — the bug described under
+[The provisioning URL](#the-provisioning-url), fixed in this release. Before the
+fix, registering a single Yealink or Fanvil minted an account credential and
+every other phone on the account began reporting exactly this, unprompted. To
+confirm on an unpatched deployment:
+
+```sql
+SELECT d.label, d.mac_address,
+       CASE WHEN d.provisioning_user = '' THEN 'NONE' ELSE 'own' END AS device_cred,
+       d.redirect_status, d.refused_reason
+  FROM devices d JOIN tenants t ON t.id = d.tenant_id
+ WHERE t.provisioning_user != '' AND d.status = 'active' AND d.mac_address != '';
+```
+
+A row with `device_cred = NONE`, an empty `redirect_status` and that refusal
+reason is a phone being asked for a password nothing could have given it.
+
+**A 500 rather than a 401 is a different problem entirely** — the response body
+says `SECRET_KEY does not match…`, and it means the encryption key changed under
+a database written with the old one. Voicemail PINs and trunk passwords will be
+failing too — set `SECRET_KEY` back to the key that wrote the database, or
+restore `data/secret.key`.
 
 **The phone fetched the file and nothing changed.** The commonest cause by
 far, and it is silent by design: **a phone ignores a parameter it does not

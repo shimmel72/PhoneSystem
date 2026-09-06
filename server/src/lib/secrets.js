@@ -63,11 +63,45 @@ export function secretKey() {
   }
 
   const file = path.join(keyDir(), 'secret.key');
-  try {
-    cached = Buffer.from(fs.readFileSync(file, 'utf8').trim(), 'hex');
-    if (cached.length === 32) return cached;
-  } catch {
-    // Falls through to generating one.
+  if (fs.existsSync(file)) {
+    let text;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch (err) {
+      // There but unreadable -- almost always the wrong owner after a restore
+      // or a service that changed user. Emphatically not a first install, and
+      // generating over it is the unrecoverable move.
+      throw new Error(
+        `${file} exists but could not be read (${err.code || err.message}). Fix its ownership or ` +
+          'permissions -- the process needs to read it. Refusing to generate a new key over the ' +
+          'top of it: that would make every stored credential permanently unreadable.',
+      );
+    }
+    const found = Buffer.from(text.trim(), 'hex');
+    // Only cached once it is a key. This used to assign first and check
+    // afterwards, so a process that failed to write its replacement -- a
+    // read-only volume, a full disk -- carried on serving an undersized key
+    // for its whole life.
+    if (found.length === 32) {
+      cached = found;
+      return cached;
+    }
+    // Readable, but not a key. Still not a first install, and generating over
+    // the top of it is just as unrecoverable: every SIP password, PIN and
+    // trunk secret already written becomes permanently undecryptable.
+    //
+    // It is a real state rather than a theoretical one, because
+    // `Buffer.from(s, 'hex')` stops at the first character it cannot read
+    // instead of throwing. A key saved as base64, wrapped by an editor, kept
+    // with its `SECRET_KEY=` prefix, or short by one character all arrive
+    // here looking like a truncated key -- and the old code answered every
+    // one of them by silently replacing it and printing the reassuring
+    // first-run message.
+    throw new Error(
+      `${file} is not a 32-byte hex key (read ${found.length} bytes). Restore it from backup, or ` +
+        'set SECRET_KEY to the key that wrote the database. Refusing to generate a new one: that ' +
+        'would make every stored credential permanently unreadable.',
+    );
   }
   const made = crypto.randomBytes(32);
   fs.mkdirSync(path.dirname(file), { recursive: true });

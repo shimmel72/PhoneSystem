@@ -2,6 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -220,5 +221,78 @@ describe('credentials come from a cryptographic source', () => {
     assert.equal(seen.size, 500, 'sipSecret repeated itself');
     assert.match(randomPin(), /^\d{4}$/);
     assert.equal(new Set(Array.from({ length: 200 }, () => randomPin(8))).size, 200);
+  });
+});
+
+/**
+ * The key file itself, which is the one secret that cannot be rotated.
+ *
+ * Every stored SIP password, voicemail PIN, trunk password and carrier PIN is
+ * encrypted with it. Replacing it does not lock somebody out of one thing --
+ * it makes all of them permanently unreadable, and the deployment goes on
+ * looking healthy until a phone tries to register.
+ */
+describe('the encryption key on disk', () => {
+  const run = (dir, body) => {
+    const env = { ...process.env, DB_PATH: path.join(dir, 'data', 'test.db') };
+    delete env.SECRET_KEY;
+    return execFileSync(
+      process.execPath,
+      ['--input-type=module', '-e', `const { secretKey } = await import('./src/lib/secrets.js');\n${body}`],
+      { cwd: path.join(repo, 'server'), env, encoding: 'utf8', stdio: 'pipe' },
+    );
+  };
+
+  const scratch = () => fs.mkdtempSync(path.join(os.tmpdir(), 'secret-key-'));
+
+  test('a key that is already there is used, not replaced', () => {
+    const dir = scratch();
+    fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
+    const file = path.join(dir, 'data', 'secret.key');
+    const key = 'a'.repeat(64);
+    fs.writeFileSync(file, key);
+
+    const out = run(dir, 'console.log(secretKey().toString("hex"));');
+    assert.equal(out.trim(), key);
+    assert.equal(fs.readFileSync(file, 'utf8'), key);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a key file that cannot be read is refused, never overwritten', () => {
+    // Buffer.from(s, 'hex') stops at the first character it cannot read rather
+    // than throwing, so a key restored as base64, wrapped by an editor, kept
+    // with its variable-name prefix, or short by one character all arrive
+    // looking like a short key. Generating over the top of any of them
+    // destroys every credential in the database, irreversibly -- and the old
+    // code did exactly that, printing the ordinary first-run message.
+    for (const bad of ['not-hex-at-all', 'SECRET_KEY=' + 'a'.repeat(64), 'a'.repeat(63), '']) {
+      const dir = scratch();
+      fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
+      const file = path.join(dir, 'data', 'secret.key');
+      fs.writeFileSync(file, bad);
+
+      assert.throws(
+        () => run(dir, 'secretKey();'),
+        /is not a 32-byte hex key|Refusing to generate/,
+        `a key file containing ${JSON.stringify(bad)} was not refused`,
+      );
+      assert.equal(fs.readFileSync(file, 'utf8'), bad, 'the unreadable key file was overwritten');
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a genuine first install still generates one', () => {
+    const dir = scratch();
+    // The last line: generating one also prints the back-it-up notice, which
+    // is the point of that message and worth asserting is still there.
+    const out = run(dir, 'console.log(secretKey().length);');
+    assert.match(out, /generated an encryption key/);
+    assert.equal(out.trim().split('\n').pop(), '32');
+    const file = path.join(dir, 'data', 'secret.key');
+    assert.match(fs.readFileSync(file, 'utf8').trim(), /^[0-9a-f]{64}$/);
+    // 0600: the whole point of keeping it out of the database is that it is
+    // not readable by everything that can read the directory.
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

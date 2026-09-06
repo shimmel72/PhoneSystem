@@ -55,6 +55,10 @@ type Ready = {
   provisioned_ip: string;
   provisioned_agent: string;
   has_credentials: boolean;
+  // The account's, which the vendor's cloud holds. Not this handset's: a phone
+  // that has never been registered is still served by its window, so this is
+  // reported rather than acted on.
+  has_account_credential: boolean;
   vendor: string;
   redirect_status: string;
   redirect_error: string;
