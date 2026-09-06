@@ -571,7 +571,7 @@ function TableFooter({
 // ------------------------------------------------------------------ modals ---
 
 export function Modal({
-  open, onClose, title, description, children, footer, wide,
+  open, onClose, title, description, children, footer, wide, size,
 }: {
   open: boolean;
   onClose: () => void;
@@ -580,6 +580,14 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
   wide?: boolean;
+  /**
+   * Wider still than `wide`, for a dialog that is a table rather than a form.
+   * A column layout has a width below which it stops being a column layout:
+   * the tracks collapse, the selects clip their own labels, and the thing
+   * reads as broken. `wide` is right for a two-column form and too narrow for
+   * twenty rows of four columns.
+   */
+  size?: 'wider';
 }) {
   useEffect(() => {
     if (!open) return;
@@ -608,7 +616,7 @@ export function Modal({
           'flex max-h-full w-full flex-col rounded-t-2xl border border-slate-200 bg-white shadow-xl',
           'sm:my-auto sm:rounded-xl',
           'dark:border-neutral-800 dark:bg-neutral-900',
-          wide ? 'max-w-3xl' : 'max-w-lg',
+          size === 'wider' ? 'max-w-5xl' : wide ? 'max-w-3xl' : 'max-w-lg',
         )}
         role="dialog"
         aria-modal="true"
@@ -644,7 +652,15 @@ export function Modal({
           scrolls inside a box taller than what is left -- the field being
           typed into ends up under the keyboard with no way to reach it.
         */}
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 sm:max-h-[65vh]">
+        <div
+          className={cx(
+            'min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4',
+            // A table wants to be read as a table: at 65vh a twenty-row
+            // dialog shows eleven of them, and what is off the bottom is
+            // exactly what somebody opened this to look at.
+            size === 'wider' ? 'sm:max-h-[78vh]' : 'sm:max-h-[65vh]',
+          )}
+        >
           {children}
         </div>
         {footer && (

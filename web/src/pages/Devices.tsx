@@ -809,18 +809,43 @@ function CredentialsModal({ device, onClose }: { device: Device; onClose: () => 
  * positions are left, which is the part nobody can otherwise predict.
  */
 /**
- * The twenty buttons beside the screen.
+ * The programmable keys beside a handset's screen.
  *
- * Every one of them is listed, whether or not anything is on it. A list of the
- * three keys somebody has assigned tells nobody which button on the desk is
- * which -- and the question at this screen is always "what is the fourth one
- * down?", never "what keys exist".
+ * Twenty rows on one grid, and the grid is the whole design. The tracks are
+ * declared once and shared by the header and every row, so a step a key does
+ * not need renders as an *aligned empty cell* rather than as a missing box
+ * that shunts the next control to a new x-offset. That was the actual fault
+ * in the version this replaces: the widths were set on the controls, where
+ * `sm:w-auto` from one class string beat `sm:w-64` from another, so every
+ * declared width was dead and each select sized itself to its longest option.
+ * The wrap point then moved with the customer's data -- one tenant with a
+ * long extension name got a different layout from everybody else.
  *
- * The kinds and what each may point at both come from the API rather than
- * being written here, so the list the portal offers and the list the switch
- * understands cannot drift apart: a kind in a dropdown that key-kinds.js has
- * never heard of would save cleanly and render as nothing.
+ * The other half is what is *not* printed twenty times. A kind's explanation
+ * belongs to the kind, not to the key, so it is written once in a fixed slot
+ * under the header and follows the row being edited. Twenty copies of it,
+ * three of them identical because three keys watch three colleagues, was the
+ * bulk of what made this screen unreadable.
+ *
+ * The whole layout is still saved at once rather than a key at a time,
+ * because moving one key is a change to two of them -- and a per-key save
+ * would put both on the same position for a moment, which the unique index
+ * refuses.
  */
+
+/**
+ * The tracks, declared once.
+ *
+ * Two columns on a phone -- the number, and everything else stacked under one
+ * another. Four from `sm:` up, where `sm:contents` dissolves the stacking
+ * wrapper so its children become cells of this grid rather than a flex column
+ * inside one cell. `minmax(0, …)` on both flexible tracks is what stops a
+ * `<select>` being sized by its longest `<option>`.
+ */
+const KEY_GRID =
+  'grid grid-cols-[2rem_minmax(0,1fr)] gap-x-2 gap-y-1.5 ' +
+  'sm:grid-cols-[2.25rem_minmax(0,1fr)_minmax(0,1.15fr)_7rem] sm:items-center sm:gap-y-0';
+
 function KeysModal({ device, onClose }: { device: Device; onClose: () => void }) {
   const { data, isLoading } = useQuery({
     queryKey: ['device-keys', device.id],
@@ -828,6 +853,10 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
   });
 
   const [rows, setRows] = useState<Record<number, any> | null>(null);
+  // Which row the caret is in, so the slot under the header can explain that
+  // key rather than every key explaining itself in place.
+  const [focused, setFocused] = useState<number | null>(null);
+
   const buttons: any[] = data?.buttons ?? [];
   const kinds: any[] = data?.kinds ?? [];
   const targets: Record<string, any[]> = data?.targets ?? {};
@@ -844,9 +873,9 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
 
   /**
    * Which way a key is pointed right now, or '' while that is still to be
-   * chosen. 'typed' is the client's name for "digits somebody types" -- the
-   * API knows it only as a key with a value and no target, so it never
-   * leaves this screen.
+   * chosen. 'typed' is this screen's name for "digits somebody types" -- the
+   * API knows it only as a key with a value and no target, so it never leaves
+   * here.
    */
   const modeOf = (row: any, s: any): string => {
     if (!s) return '';
@@ -861,12 +890,18 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
   const at = (position: number) => rows?.[position] ?? buttons.find((b) => b.position === position);
 
   const set = (position: number, patchObj: any) => {
+    // The slot under the header follows the key being worked on, whether it
+    // was focused or changed: a <select> altered by keyboard need not have
+    // raised a focus event this screen saw.
+    setFocused(position);
     const prev = at(position) ?? {};
-    // Anything but a relabel changes what the key does, and what the server
-    // said it dialled is no longer true of it. Better to say nothing until it
+    // Anything but a relabel changes what the key does, so what the server
+    // said about it is no longer true of it. Better to say nothing until it
     // is saved than to show "Dials 1001" under a key now pointed at 1002.
     const onlyLabel = Object.keys(patchObj).every((k) => k === 'label');
-    const base = onlyLabel ? prev : { ...prev, dial: '', watch: null, missing: null };
+    const base = onlyLabel
+      ? prev
+      : { ...prev, dial: '', watch: null, missing: null, note: null, target_name: '' };
     setRows({ ...(rows ?? {}), [position]: { ...base, position, ...patchObj } });
   };
 
@@ -878,7 +913,7 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
           // Only what somebody set. An empty button is not a key, and the park
           // orbit fills what is left over at render time rather than being
           // written into every phone as twenty rows.
-          .filter((b: any) => b?.kind && (b.source !== 'orbit' || rows?.[b.position]))
+          .filter((b: any) => b?.kind && (b.source !== 'orbit' || rows?.[b.position]?.kind))
           .map((b: any) => ({
             position: b.position,
             kind: b.kind,
@@ -892,13 +927,58 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
     onDone: onClose,
   });
 
-  const box = 'w-full sm:w-auto';
+  /** An orbit slot is a placeholder, not a key: it shows as empty until
+   *  somebody puts something there, and goes back to the orbit if they
+   *  choose Empty again. */
+  const isOrbit = (b: any) => b.source === 'orbit' && !rows?.[b.position]?.kind;
+
+  const census = buttons.reduce(
+    (acc, b) => {
+      const row = at(b.position);
+      if (b.source === 'line') return acc;
+      if (isOrbit(b)) return { ...acc, orbit: acc.orbit + 1 };
+      if (!row?.kind) return { ...acc, empty: acc.empty + 1 };
+      return {
+        ...acc,
+        set: acc.set + 1,
+        broken: acc.broken + (row.missing ? 1 : 0),
+        unfinished: acc.unfinished + (!row.missing && row.note ? 1 : 0),
+      };
+    },
+    { set: 0, orbit: 0, empty: 0, broken: 0, unfinished: 0 },
+  );
+
+  // What the slot under the header says: the kind being edited, explained
+  // once, with what it will actually dial. Falls back to how the screen works
+  // when nothing has the caret.
+  const focusedRow = focused == null ? null : at(focused);
+  const focusedSpec = focusedRow && !isOrbit(focusedRow) ? spec(focusedRow.kind) : null;
+  const hint = focusedSpec ? (
+    <>
+      <span className="font-medium text-slate-600 dark:text-neutral-300">{focusedSpec.label}. </span>
+      {focusedSpec.blurb}
+      {focusedRow?.dial ? (
+        <span className="text-slate-400 dark:text-neutral-500">
+          {' '}
+          Dials <span className="tnum">{focusedRow.dial}</span>
+          {focusedRow.watch ? ' and lights' : ''}
+          {focusedSpec.yealink_only ? ' · Yealink handsets only' : ''}.
+        </span>
+      ) : null}
+    </>
+  ) : (
+    <>
+      Button 1 is this phone&rsquo;s own line and cannot be used. Buttons left empty are filled by the
+      account&rsquo;s park orbit, in order, from the first free one. Most handsets have 8 to 16 keys;
+      anything past that is saved and simply has no button.
+    </>
+  );
 
   return (
     <Modal
       open
       onClose={onClose}
-      wide
+      size="wider"
       title={`Keys on ${device.label || device.sip_username}`}
       footer={
         <>
@@ -912,60 +992,101 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
       {isLoading ? (
         <LoadingBlock />
       ) : (
-        <div className="space-y-2">
-          <ErrorNote error={save.error} />
-          <p className="text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
-            Button 1 is this phone&rsquo;s own line and cannot be used. Buttons left empty are
-            filled by the account&rsquo;s park orbit, in order, from the first free one. Most
-            handsets have 8 to 16 keys; anything past that is saved and simply has no button.
-          </p>
+        <>
+          {/*
+            Pinned, and offset against the body's own `px-5 py-4` so the first
+            row sits flush under it rather than beginning underneath it.
+          */}
+          <div className="sticky -top-4 z-10 -mx-5 -mt-4 border-b border-slate-200 bg-white px-5 pt-4 pb-2 dark:border-neutral-800 dark:bg-neutral-900">
+            <ErrorNote error={save.error} />
 
-          {buttons.map((b) => {
-            const row = at(b.position);
-            const reserved = b.source === 'line';
-            // An orbit slot is a placeholder, not a key: the phone gets it
-            // because nothing else was put there. It shows as empty until
-            // somebody chooses something, and goes back to being the orbit
-            // if they choose "Empty" again.
-            const fromOrbit = b.source === 'orbit' && !rows?.[b.position]?.kind;
-            const kind: string = fromOrbit ? '' : (row?.kind ?? '');
-            const s = spec(kind);
-            const mode = modeOf(row, s);
-            const asking = !!s && ways(s) > 1;
-            const picking = !!mode && mode !== 'typed';
-            const typing = mode === 'typed';
-            const quiet = reserved || fromOrbit || !kind;
+            <p className="text-xs text-slate-500 dark:text-neutral-400">
+              <span className="tnum font-medium text-slate-700 dark:text-neutral-200">{census.set}</span> set
+              {census.orbit ? <> · <span className="tnum">{census.orbit}</span> from the park orbit</> : null}
+              {census.empty ? <> · <span className="tnum">{census.empty}</span> empty</> : null}
+              {census.broken ? (
+                <> · <span className="tnum font-medium text-rose-600 dark:text-rose-400">{census.broken}</span>
+                  <span className="text-rose-600 dark:text-rose-400"> won&rsquo;t work</span></>
+              ) : null}
+              {census.unfinished ? (
+                <> · <span className="tnum font-medium text-amber-700 dark:text-amber-500">{census.unfinished}</span>
+                  <span className="text-amber-700 dark:text-amber-500"> needs setting up</span></>
+              ) : null}
+            </p>
 
-            return (
-              <div
-                key={b.position}
-                className={cx(
-                  'rounded-lg border px-3 py-2',
-                  quiet
-                    ? 'border-slate-100 bg-slate-50/60 dark:border-neutral-800 dark:bg-neutral-900/40'
-                    : 'border-slate-200 dark:border-neutral-800',
-                )}
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="w-full shrink-0 text-sm font-medium sm:w-20">Button {b.position}</div>
+            {/*
+              One fixed slot rather than a paragraph under every key. Fixed
+              height, because a slot that grew with the sentence would move
+              all twenty rows every time the caret changed row.
+            */}
+            <p className="mt-1 line-clamp-2 h-8 text-xs leading-4 text-slate-500 dark:text-neutral-400">
+              {hint}
+            </p>
+
+            <div
+              className={cx(
+                KEY_GRID,
+                'mt-2 hidden text-[11px] font-medium tracking-wide text-slate-400 uppercase sm:grid dark:text-neutral-500',
+              )}
+            >
+              <span className="text-right">#</span>
+              <span>What it does</span>
+              <span>Points at</span>
+              <span>Label</span>
+            </div>
+          </div>
+
+          <ul className="divide-y divide-slate-100 dark:divide-neutral-800/70">
+            {buttons.map((b) => {
+              const row = at(b.position);
+              const reserved = b.source === 'line';
+              const fromOrbit = isOrbit(b);
+              const kind: string = fromOrbit ? '' : (row?.kind ?? '');
+              const s = spec(kind);
+              const mode = modeOf(row, s);
+              const asking = !!s && ways(s) > 1;
+              const picking = !!mode && mode !== 'typed';
+              const typing = mode === 'typed';
+              // The night callout is the account's business, not a saved property
+              // of this key: a night key chosen a moment ago has no `note` back
+              // from the server yet, and it is exactly then that somebody needs
+              // telling that closing changes nothing until a destination is set.
+              const night = kind === 'night_mode' && data?.night;
+              const trouble = !reserved && !fromOrbit && (row?.missing || row?.note || night);
+
+              return (
+                <li
+                  key={b.position}
+                  onFocusCapture={() => setFocused(b.position)}
+                  className={cx(KEY_GRID, 'py-1.5', reserved && 'text-slate-400 dark:text-neutral-500')}
+                >
+                  <span
+                    className={cx(
+                      'tnum self-center text-right text-xs',
+                      kind ? 'font-medium text-slate-500 dark:text-neutral-400' : 'text-slate-300 dark:text-neutral-600',
+                    )}
+                  >
+                    {b.position}
+                  </span>
 
                   {reserved ? (
-                    <div className="text-sm text-slate-500 dark:text-neutral-400">
+                    <span className="col-start-2 text-sm text-slate-500 sm:col-span-3 dark:text-neutral-400">
                       This phone&rsquo;s own line. A key written over it takes the line away.
-                    </div>
+                    </span>
                   ) : (
-                    <>
-                      {/* What the key is. Everything after this box follows
-                          from the answer, and appears only once it is given. */}
+                    // Stacked under the number on a phone; four cells of the
+                    // shared grid from sm: up.
+                    <div className="col-start-2 flex flex-col gap-1.5 sm:contents">
                       <Select
-                        className={cx(box, 'sm:w-64')}
+                        aria-label={`Button ${b.position}`}
                         value={kind}
                         onChange={(e) => {
                           const next = spec(e.target.value);
                           set(b.position, {
                             kind: e.target.value,
-                            // A kind with one way of pointing needs no question,
-                            // so it is answered here. One with several waits.
+                            // A kind with one way of pointing needs no
+                            // question, so it is answered here. One with
+                            // several waits for an answer.
                             target_type: ways(next) === 1 ? (next.targets[0]?.value ?? '') : '',
                             target_id: null,
                             typed: false,
@@ -973,7 +1094,7 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
                           });
                         }}
                       >
-                        <option value="">{fromOrbit ? `Empty — park orbit puts ${b.label} here` : 'Empty'}</option>
+                        <option value="">Empty</option>
                         {kinds.map((k) => (
                           <option key={k.kind} value={k.kind}>
                             {k.label}
@@ -981,101 +1102,104 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
                         ))}
                       </Select>
 
-                      {/* Only for a kind that can point at more than one sort
-                          of thing: which sort. A busy lamp watches a person
-                          and nothing else, so it never shows this. */}
-                      {asking && (
-                        <Select
-                          className={cx(box, 'sm:w-48')}
-                          value={mode}
-                          onChange={(e) =>
-                            set(b.position, {
-                              typed: e.target.value === 'typed',
-                              target_type: e.target.value === 'typed' ? '' : e.target.value,
-                              target_id: null,
-                              value: '',
-                            })
-                          }
-                        >
-                          <option value="">Pointing at…</option>
-                          {s.targets.map((t: any) => (
-                            <option key={t.value} value={t.value}>
-                              {t.label}
-                            </option>
-                          ))}
-                          {s.free && <option value="typed">A number you type</option>}
-                        </Select>
-                      )}
-
-                      {/* Which one, of that sort. */}
-                      {picking && (
-                        <Select
-                          className={cx(box, 'sm:w-56')}
-                          value={row?.target_id ?? ''}
-                          onChange={(e) => set(b.position, { target_id: Number(e.target.value) || null })}
-                        >
-                          <option value="">Choose…</option>
-                          {(targets[mode] ?? []).map((t: any) => (
-                            <option key={t.id} value={t.id}>
-                              {t.number} — {t.name}
-                            </option>
-                          ))}
-                        </Select>
-                      )}
-
-                      {typing && (
-                        <Input
-                          className={cx(box, 'sm:w-44')}
-                          value={row?.value ?? ''}
-                          placeholder={kind === 'access_code' ? '*725551234' : '+12125550100'}
-                          onChange={(e) => set(b.position, { value: e.target.value })}
-                        />
+                      {/* Points at. An aligned empty cell where a kind needs
+                          nothing, so the columns hold their x-position. */}
+                      {fromOrbit ? (
+                        <span className="self-center truncate text-xs text-slate-400 dark:text-neutral-500">
+                          Park orbit &middot; {b.label}
+                        </span>
+                      ) : asking || picking || typing ? (
+                        <div className="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:gap-2">
+                          {asking && (
+                            <Select
+                              aria-label="Pointing at"
+                              className="min-w-0 flex-1"
+                              value={mode}
+                              onChange={(e) =>
+                                set(b.position, {
+                                  typed: e.target.value === 'typed',
+                                  target_type: e.target.value === 'typed' ? '' : e.target.value,
+                                  target_id: null,
+                                  value: '',
+                                })
+                              }
+                            >
+                              <option value="">Pointing at…</option>
+                              {s.targets.map((t: any) => (
+                                <option key={t.value} value={t.value}>
+                                  {t.label}
+                                </option>
+                              ))}
+                              {s.free && <option value="typed">A number you type</option>}
+                            </Select>
+                          )}
+                          {picking && (
+                            <Select
+                              aria-label="Which one"
+                              className="min-w-0 flex-1"
+                              value={row?.target_id ?? ''}
+                              onChange={(e) => set(b.position, { target_id: Number(e.target.value) || null })}
+                            >
+                              <option value="">Choose…</option>
+                              {(targets[mode] ?? []).map((t: any) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.number} — {t.name}
+                                </option>
+                              ))}
+                            </Select>
+                          )}
+                          {typing && (
+                            <Input
+                              aria-label="Digits to dial"
+                              className="min-w-0 flex-1 tnum"
+                              value={row?.value ?? ''}
+                              placeholder={kind === 'access_code' ? '*725551234' : '+12125550100'}
+                              onChange={(e) => set(b.position, { value: e.target.value })}
+                            />
+                          )}
+                        </div>
+                      ) : (
+                        <span className="hidden sm:block" />
                       )}
 
                       {/* A label is for a key that does something. */}
-                      {kind && (
+                      {kind ? (
                         <Input
-                          className={cx(box, 'sm:w-40')}
-                          placeholder="Label on the phone"
+                          aria-label="Label on the phone"
+                          placeholder="Label"
                           value={row?.label ?? ''}
                           onChange={(e) => set(b.position, { label: e.target.value })}
                         />
+                      ) : (
+                        <span className="hidden sm:block" />
                       )}
-                    </>
+                    </div>
                   )}
-                </div>
 
-                {!reserved && (fromOrbit || s) && (
-                  <div className="mt-1.5 space-y-1 sm:pl-22">
-                    {fromOrbit ? (
-                      <p className="text-xs text-slate-400 dark:text-neutral-500">{b.note}</p>
-                    ) : (
-                      <>
-                        <p className="text-xs text-slate-500 dark:text-neutral-400">{s.blurb}</p>
-                        {/* What is actually wrong with it, on the screen where
-                            it can be fixed. A key that points at something
-                            deleted renders as a button that does nothing,
-                            which reads as a broken phone. */}
-                        {row?.missing ? (
-                          <p className="text-xs text-rose-600">{row.missing}</p>
-                        ) : row?.dial ? (
-                          <p className="text-xs text-slate-400 dark:text-neutral-500">
-                            Dials {row.dial}
-                            {row.watch ? ' · lights' : ''}
-                            {s.yealink_only ? ' · Yealink handsets only' : ''}
-                          </p>
-                        ) : null}
-                        {kind === 'night_mode' && data?.night ? (
-                          <NightProfile night={data.night} deviceId={device.id} />
-                        ) : null}
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                  {/*
+                    What is wrong with it, or what it still needs, on the
+                    screen where it can be fixed -- and only on the rows that
+                    have something to say. A key pointing at something deleted
+                    renders as a button that does nothing, which from the desk
+                    reads as a broken phone; a night key with no after-hours
+                    destination is wired correctly and changes nothing.
+                  */}
+                  {trouble ? (
+                    <div className="col-start-2 sm:col-span-3 sm:col-start-2">
+                      {row?.missing ? (
+                        <p className="text-xs text-rose-600 dark:text-rose-400">{row.missing}</p>
+                      ) : night ? (
+                        <NightProfile night={data.night} deviceId={device.id} />
+                      ) : (
+                        <p className="text-xs text-amber-700 dark:text-amber-500">{row.note}</p>
+                      )}
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
     </Modal>
   );
