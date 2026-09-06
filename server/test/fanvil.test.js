@@ -81,6 +81,25 @@ const handler = (req, res) => {
     if (url.pathname === '/oapi/groups' && req.method === 'GET') {
       return ok([...seen.groups.values()]);
     }
+    if (url.pathname === '/oapi/devices' && req.method === 'GET') {
+      const page = Number(url.searchParams.get('page') || 1);
+      const per = Number(url.searchParams.get('limit') || 500);
+      seen.pagesAsked = (seen.pagesAsked ?? 0) + 1;
+      // A cloud that does not honour `page`: every request comes back as a
+      // full page of the same rows, and it claims there are far more. Nothing
+      // in the answer can end the loop, so only the caller's own limit can.
+      if (seen.ignoresPaging) {
+        return ok({
+          list: Array.from({ length: per }, (_, i) => ({ mac: `0C:38:3E:00:00:${String(i % 100).padStart(2, '0')}` })),
+          total: 1e6,
+          page,
+          limit: per,
+        });
+      }
+      // FDPS's paginated list, reporting a total the way the real one does.
+      const all = [...seen.held.keys()].map((mac) => ({ mac, model: 'X4U', groupName: 'skyway-x' }));
+      return ok({ list: all.slice((page - 1) * per, page * per), total: all.length, page, limit: per });
+    }
     if (url.pathname === '/oapi/groups' && req.method === 'POST') {
       const sent = JSON.parse(body || '{}');
       if (seen.refuseGroup) return no(400, 'group quota exceeded');
@@ -385,6 +404,40 @@ describe('removing a phone', () => {
     await driver().register({ mac: '0c383e445566', url: URL_A, user: 'u', password: 'p' });
     await driver().unregister({ mac: '0c383e112233' });
     assert.deepEqual([...seen.held.keys()], ['0C:38:3E:44:55:66']);
+  });
+});
+
+describe('listing what the account holds, for the platform console', () => {
+  test('every device comes back', async () => {
+    const d = driver();
+    for (const mac of ['0c383e112233', '0c383e445566', '0c383e778899']) {
+      await d.register({ mac, url: URL_A, user: 'u', password: 'p' });
+    }
+    const rows = await d.listDevices();
+    assert.deepEqual(
+      rows.map((r) => r.mac).sort(),
+      ['0C:38:3E:11:22:33', '0C:38:3E:44:55:66', '0C:38:3E:77:88:99'],
+    );
+  });
+
+  test('an empty account is an empty list, not a failure', async () => {
+    assert.deepEqual(await driver().listDevices(), []);
+  });
+
+  test('a cloud that ignores the page number cannot loop for ever', { timeout: 10_000 }, async () => {
+    // The bound that has to hold is the caller's own limit, not a page that
+    // comes back short and not the total the cloud reports -- because a cloud
+    // that ignores `page` gives neither. This one answers a full page of the
+    // same rows to every request and claims a million more, so a loop that
+    // waited to be told it was finished never would be, on a screen somebody
+    // opened to look at three phones.
+    //
+    // The timeout is the assertion. There is no value to compare against
+    // non-termination.
+    seen.ignoresPaging = true;
+    const rows = await driver().listDevices({ limit: 3 });
+    assert.equal(rows.length, 3);
+    assert.ok(seen.pagesAsked <= 2, `asked for ${seen.pagesAsked} pages`);
   });
 });
 

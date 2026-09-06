@@ -21,12 +21,15 @@ import {
   unknownPlaceholders,
   fileName,
 } from '../services/provisioning.js';
-import { redirectDriver, redirectDriverOverride } from '../services/redirect-provider.js';
+import {
+  normaliseVendorDevice, redirectDriver, redirectDriverOverride,
+} from '../services/redirect-provider.js';
 // Minting a phone's provisioning credentials lives beside the automatic
 // registration that also needs it, so both cannot disagree about what the
 // phone was told. See services/device-redirect.js.
 import {
-  REDIRECT_VENDORS, ensureDeviceCredentials, ensureTenantCredentials, modelNeedsSerial, vendorOfDevice,
+  REDIRECT_VENDORS, ensureDeviceCredentials, ensureTenantCredentials, modelNeedsSerial,
+  reconcileVendorDevices, vendorOfDevice,
 } from '../services/device-redirect.js';
 
 export const router = Router();
@@ -802,6 +805,164 @@ router.post(
       // the request to test them.
       res.json({ data: { ok: false, detail: err.message } });
     }
+  }),
+);
+
+/**
+ * What a vendor's cloud actually holds, beside what this portal believes.
+ *
+ * ---------------------------------------------------------------------------
+ * Why this is a reconciliation and not a list
+ *
+ * Every other screen here reports the portal's own opinion of a handset:
+ * `redirect_status` says registered because a call to the vendor once returned
+ * success. That is a record of something that happened, not a fact about the
+ * present, and the two drift in both directions:
+ *
+ *   *The vendor holds a MAC this portal does not.* A phone deleted here while
+ *   the vendor was unreachable, hardware moved between platforms, a MAC
+ *   corrected on the row. The vendor goes on pointing that handset at this
+ *   server for ever and nothing here lists it, so it accumulates silently and
+ *   is only ever found when somebody plugs the phone in.
+ *
+ *   *This portal says registered and the vendor has never heard of it.* The
+ *   row is simply wrong -- a record deleted in the vendor's console by hand,
+ *   an account migrated, a registration that reported success against a
+ *   different account. Every screen here says the phone is fine. It will come
+ *   up blank.
+ *
+ * Neither is visible from either side alone, which is the whole reason this
+ * exists. Listing what the vendor holds would show the first and not the
+ * second; the portal already shows the second's *claim* and cannot check it.
+ *
+ * Platform admin only. It is one call per vendor account across every
+ * reseller on the deployment, and it reads MACs and customer names belonging
+ * to all of them at once -- so it is not a reseller's screen even though a
+ * reseller owns one of the accounts it reads.
+ * ---------------------------------------------------------------------------
+ */
+router.get(
+  '/vendor-console',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const vendor = String(req.query.vendor || 'fanvil').toLowerCase();
+    if (!REDIRECT_VENDORS.has(vendor)) {
+      throw new HttpError(422, `${vendor} has no redirection service the portal can read`);
+    }
+
+    // Every account for this make, across the platform. A reseller with its
+    // own account holds its own stock, so a console that read only the
+    // platform row would report every one of that reseller's phones as an
+    // orphan.
+    const accounts = db
+      .prepare(
+        `SELECT r.*, s.name AS reseller_name FROM redirect_accounts r
+           LEFT JOIN resellers s ON s.id = r.reseller_id
+          WHERE r.vendor = ? ORDER BY r.reseller_id IS NOT NULL, r.reseller_id`,
+      )
+      .all(vendor);
+
+    // What this portal thinks, for every handset of this make. Read once and
+    // keyed by MAC, because the join happens in both directions.
+    const portalRows = db
+      .prepare(
+        `SELECT d.id, d.label, d.mac_address, d.serial_number, d.vendor AS device_vendor,
+                d.redirect_status, d.redirect_error, d.redirect_at,
+                d.provisioned_at, d.provisioned_ip, d.provisioned_agent,
+                d.refused_at, d.refused_reason, d.status,
+                m.vendor AS model_vendor, m.model AS model_name,
+                t.name AS tenant_name, s.name AS reseller_name
+           FROM devices d
+           JOIN tenants t ON t.id = d.tenant_id
+           LEFT JOIN resellers s ON s.id = t.reseller_id
+           LEFT JOIN phone_models m ON m.id = d.phone_model_id
+          WHERE d.kind != 'mobile' AND d.mac_address != ''
+            AND lower(coalesce(m.vendor, d.vendor)) LIKE ?`,
+      )
+      .all(`${vendor}%`);
+
+    const vendorDevices = [];
+    const problems = [];
+
+    if (!accounts.length) {
+      problems.push(
+        `No ${vendor} account is set up anywhere on this platform, so there is nothing to compare `
+        + 'against. Add the credentials under Phone provisioning.',
+      );
+    }
+
+    for (const account of accounts) {
+      const owner = account.reseller_name ?? 'the platform';
+      if (!account.access_key_id) {
+        problems.push(`${owner}: no ${vendor} credentials stored, so its phones cannot be checked.`);
+        continue;
+      }
+      const driver =
+        redirectDriverOverride() ||
+        redirectDriver({
+          vendor: account.vendor,
+          keyId: account.access_key_id,
+          secret: account.access_key ? decrypt(account.access_key) : '',
+          baseUrl: account.base_url,
+        });
+      if (typeof driver?.listDevices !== 'function') {
+        problems.push(`${owner}: this build cannot list devices for ${vendor}.`);
+        continue;
+      }
+
+      try {
+        for (const raw of await driver.listDevices()) {
+          vendorDevices.push({ ...normaliseVendorDevice(raw), account: owner });
+        }
+      } catch (err) {
+        // Reported, never thrown. One reseller's expired key must not blank
+        // the console for every other account on the platform -- which is
+        // exactly the failure that would stop somebody opening it at all.
+        problems.push(`${owner}: ${err.message}`);
+      }
+    }
+
+    // Whether every account for this make was actually read. See
+    // reconcileVendorDevices: "missing at the vendor" is a claim about
+    // absence, and one unreadable account means a MAC we did not find might
+    // simply be in the account we could not ask.
+    const complete = accounts.length > 0 && problems.length === 0;
+    const rows = reconcileVendorDevices({ vendorDevices, portalDevices: portalRows, complete });
+
+    audit(req, {
+      action: 'provisioning.vendor_console_read',
+      entity: 'redirect_account',
+      entityId: vendor,
+      detail: { vendor, accounts: accounts.length, rows: rows.length },
+    });
+
+    res.json({
+      data: rows,
+      vendor,
+      accounts: accounts.map((a) => ({
+        owner: a.reseller_name ?? 'the platform',
+        configured: Boolean(a.access_key_id),
+        base_url: a.base_url,
+        status: a.status,
+        last_tested_at: a.last_tested_at,
+      })),
+      // False when an account could not be read, which is what tells the
+      // screen to say "could not be checked" rather than report zero phones
+      // missing -- a number nobody actually established.
+      complete,
+      counts: {
+        linked: rows.filter((r) => r.state === 'linked').length,
+        vendor_only: rows.filter((r) => r.state === 'vendor_only').length,
+        portal_only: rows.filter((r) => r.state === 'portal_only').length,
+        // How many rows the incomplete answer means we cannot speak for.
+        unchecked: complete
+          ? 0
+          : portalRows.filter((r) => r.redirect_status === 'registered').length,
+      },
+      // Named rather than swallowed. A console that quietly drew nothing
+      // because a key expired is the thing this screen exists to prevent.
+      problems,
+    });
   }),
 );
 

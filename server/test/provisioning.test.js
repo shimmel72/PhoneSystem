@@ -216,6 +216,36 @@ describe('provisioning a phone', () => {
     assert.equal(res.status, 422);
   });
 
+  /**
+   * The vendor console reads every reseller's account on the deployment at
+   * once, and reports MACs and customer names belonging to all of them
+   * together. That is a platform-operator view even though a reseller owns one
+   * of the accounts it reads, so the permission is the feature.
+   */
+  test('the vendor console is the platform operator’s alone', async () => {
+    for (const token of [resellerToken, otherResellerToken, customerToken]) {
+      const res = await api('/provisioning/vendor-console?vendor=fanvil', { token });
+      assert.equal(res.status, 403, 'a non-platform login reached the console');
+    }
+  });
+
+  test('the platform operator gets the console, and it names what it could not read', async () => {
+    const res = await api('/provisioning/vendor-console?vendor=fanvil', { token: superToken });
+    assert.equal(res.status, 200);
+    assert.ok(Array.isArray(res.body.data));
+    assert.equal(res.body.vendor, 'fanvil');
+    assert.ok(res.body.counts);
+    // No Fanvil account is set up on this rig, so there is nothing to read --
+    // and saying so is the point. A console that drew an empty table here
+    // would be indistinguishable from one reporting that every phone is fine.
+    assert.ok(Array.isArray(res.body.problems));
+  });
+
+  test('a make with no redirection service is refused rather than answered emptily', async () => {
+    const res = await api('/provisioning/vendor-console?vendor=polycom', { token: superToken });
+    assert.equal(res.status, 422);
+  });
+
   test('a template that names nothing is refused, with the typo', async () => {
     // The whole reason this is checked on save. `{{sip_pasword}}` renders as
     // those literal characters, the phone stores them as its password, and

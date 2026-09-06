@@ -159,6 +159,14 @@ export class SimulatedRedirect {
     return { ok: this.registered.delete(mac), simulated: true, mac };
   }
 
+  async listDevices() {
+    return [...this.registered.entries()].map(([mac, held]) => ({
+      mac,
+      model: 'simulated',
+      groupName: held.url,
+    }));
+  }
+
   async test() {
     return { ok: true, simulated: true, detail: 'Simulated redirection service -- no phone is really registered.' };
   }
@@ -219,6 +227,11 @@ export class YealinkRedirect {
       // bought outside your Yealink channel is not in your account, and
       // "device/add refused" does not distinguish that from a bad key.
       deviceCheck: process.env.YEALINK_RPS_DEVICE_CHECK || '/api/open/v1/device/checkMac',
+      // Everything this account holds, for the platform console. Configurable
+      // like the rest and, unlike the rest, not exercised by anything else --
+      // so if this path is wrong for an account it fails only here, loudly,
+      // rather than affecting a registration.
+      deviceList: process.env.YEALINK_RPS_DEVICE_LIST || '/api/open/v1/device/list',
     };
   }
 
@@ -378,6 +391,21 @@ export class YealinkRedirect {
   async listServers() {
     const list = await this.#call('POST', this.paths.serverList, { body: { key: '' } });
     return Array.isArray(list) ? list : (list?.list ?? list?.servers ?? []);
+  }
+
+  /**
+   * Every device in the account, for the platform console.
+   *
+   * The one call in this driver whose path could not be checked against
+   * Yealink's published API from here, which is why it is its own method and
+   * its own env override: a wrong path answers 404 and surfaces as the
+   * non-JSON branch, which the console reports rather than drawing an empty
+   * table over.
+   */
+  async listDevices({ limit = 2000 } = {}) {
+    const list = await this.#call('POST', this.paths.deviceList, { body: { limit } });
+    const rows = Array.isArray(list) ? list : (list?.list ?? list?.devices ?? list?.data ?? []);
+    return rows.slice(0, limit);
   }
 
   async test() {
@@ -675,6 +703,30 @@ export class YmcsRedirect {
     });
     const rows = found?.data ?? [];
     return { known: rows.length > 0, detail: found };
+  }
+
+  /**
+   * Every device in the account, for the platform console.
+   *
+   * Paged with `skip`, and bounded twice: by the caller's limit and by a page
+   * that comes back short. A cloud that ignored `skip` and answered the same
+   * rows forever would otherwise loop until something ran out of memory, so
+   * the limit is the one that has to hold, not the short page.
+   */
+  async listDevices({ limit = 2000 } = {}) {
+    const per = 500;
+    const rows = [];
+    while (rows.length < limit) {
+      const page = await this.#call('POST', '/v2/rps/listDevices', {
+        skip: rows.length,
+        limit: per,
+        autoCount: true,
+      });
+      const batch = page?.data ?? [];
+      rows.push(...batch);
+      if (batch.length < per) break;
+    }
+    return rows.slice(0, limit);
   }
 
   /** The server entries YMCS holds, for the link check. */
@@ -1013,6 +1065,30 @@ export class FanvilRedirect {
     return { known, detail: found };
   }
 
+  /**
+   * Every device in the account, for the platform console.
+   *
+   * FDPS is the only one of the three with a properly paginated device list,
+   * and it reports a total, so this can stop when it has them all rather than
+   * when a page comes back short. Both bounds are kept anyway: a `total` that
+   * disagrees with what is actually returned would otherwise decide how many
+   * times this loops.
+   */
+  async listDevices({ limit = 2000 } = {}) {
+    // Their documented range is 1..1000.
+    const per = 500;
+    const rows = [];
+    for (let page = 1; rows.length < limit; page += 1) {
+      const res = await this.#call('GET', '/oapi/devices', { query: { page, limit: per } });
+      const batch = Array.isArray(res) ? res : (res?.list ?? []);
+      rows.push(...batch);
+      const total = Number(res?.total ?? 0);
+      if (batch.length < per) break;
+      if (total && rows.length >= total) break;
+    }
+    return rows.slice(0, limit);
+  }
+
   /** The configuration groups Fanvil holds, for the link check. */
   async listGroups() {
     const list = await this.#call('GET', '/oapi/groups');
@@ -1102,6 +1178,48 @@ export function fanvilServerParts(raw) {
  */
 export function fanvilGroupName(url) {
   return `skyway-${createHash('sha256').update(String(url)).digest('hex').slice(0, 12)}`;
+}
+
+/**
+ * One device row from any of the three clouds, in one shape.
+ *
+ * The console shows what a vendor holds beside what the portal holds, and it
+ * must not have to know which vendor it is looking at to do that. Three clouds
+ * name the same seven facts nine different ways, and every one of those
+ * spellings is read here rather than in the screen: a field the screen does
+ * not recognise renders as an empty column, which reads as "the vendor does
+ * not know" when it means "we asked for the wrong key".
+ *
+ * Nothing is invented. A fact a cloud does not return comes back empty, and
+ * the console fills it from the portal's own row where it can -- which is the
+ * whole reason the serial number appears at all, since FDPS does not carry
+ * one.
+ */
+export function normaliseVendorDevice(row) {
+  const pick = (...keys) => {
+    for (const key of keys) {
+      const value = row?.[key];
+      if (value !== undefined && value !== null && value !== '') return String(value);
+    }
+    return '';
+  };
+  return {
+    // Bare and lower case, because this is what the portal's own column holds
+    // and the join is on it. A vendor that answers colons and another that
+    // answers hyphens would otherwise match nothing and every row would read
+    // as an orphan.
+    mac: pick('mac', 'macAddress', 'mac_address').replace(/[^0-9a-fA-F]/g, '').toLowerCase(),
+    model: pick('model', 'deviceModel', 'device_model'),
+    ip: pick('ip', 'ipAddress', 'ip_address'),
+    // Where the cloud is sending this phone. Fanvil calls it a configuration
+    // group, both Yealink clouds call it a server; it is the same fact.
+    points_at: pick('groupName', 'cfgName', 'serverName', 'server_name', 'cfg_name'),
+    owner: pick('userName', 'username', 'user_name'),
+    // FDPS never returns one. YMCS and RPS may, under whichever name the
+    // account uses -- see YMCS_SERIAL_FIELD.
+    serial: pick('sn', 'deviceSn', 'device_sn', 'machineId', 'machine_id'),
+    created: pick('createTime', 'create_time', 'createdAt', 'created_at'),
+  };
 }
 
 /**

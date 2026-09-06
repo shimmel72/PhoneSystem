@@ -80,6 +80,10 @@ export function Provisioning() {
   const [creating, setCreating] = useState(false);
   const [viewing, setViewing] = useState<Ready | null>(null);
   const [error, setError] = useState<unknown>(null);
+  // Sub-tabs. The console is a platform-admin screen -- it reads across every
+  // reseller's account at once -- so the tab itself does not exist for anybody
+  // else rather than being a tab that answers 403.
+  const [tab, setTab] = useState<'phones' | 'console'>('phones');
 
   const { data: catalogue, isLoading } = useQuery({
     queryKey: ['phone-models'],
@@ -464,6 +468,32 @@ export function Provisioning() {
         }
       />
 
+      {isSuper && (
+        <div className="mb-4 flex flex-wrap gap-1 rounded-lg border border-slate-200 bg-white p-1 dark:border-neutral-800 dark:bg-neutral-900">
+          {([
+            { id: 'phones', label: 'Phones & templates' },
+            { id: 'console', label: 'Vendor console' },
+          ] as const).map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id)}
+              className={cx(
+                'rounded-md px-3 py-1.5 text-sm font-medium transition',
+                tab === t.id
+                  ? 'bg-brand-600 text-white'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-400 dark:hover:bg-neutral-800',
+              )}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {isSuper && tab === 'console' && <VendorConsole />}
+
+      {!(isSuper && tab === 'console') && (
+        <>
       <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile label="Phone models" value={String(models.length)} sub="Makes and models with a template" />
         {entered ? (
@@ -587,6 +617,9 @@ export function Provisioning() {
         )}
       </Card>
 
+        </>
+      )}
+
       {(creating || editing) && (
         <ModelModal
           model={editing}
@@ -667,6 +700,299 @@ type RedirectVendor = (typeof REDIRECT_VENDORS)[number];
  * region fails exactly like a wrong key -- so the operator finds out against
  * the live service, in the vendor's own words, rather than at a customer site.
  */
+type ConsoleRow = {
+  mac: string;
+  state: 'linked' | 'vendor_only' | 'portal_only';
+  vendor_account: string;
+  vendor_model: string;
+  vendor_ip: string;
+  vendor_points_at: string;
+  vendor_owner: string;
+  vendor_created: string;
+  vendor_serial: string;
+  also_in: string[];
+  device_id: number | null;
+  label: string;
+  tenant_name: string;
+  reseller_name: string;
+  serial_number: string;
+  model: string;
+  device_status: string;
+  redirect_status: string;
+  redirect_error: string;
+  redirect_at: string | null;
+  provisioned_at: string | null;
+  provisioned_ip: string;
+  provisioned_agent: string;
+  refused_at: string | null;
+  refused_reason: string;
+};
+
+/** What each state means, in the words somebody needs to act on it. */
+const STATE_COPY: Record<ConsoleRow['state'], { label: string; tone: 'good' | 'warning' | 'critical'; hint: string }> = {
+  linked: {
+    label: 'linked',
+    tone: 'good',
+    hint: 'The vendor holds this MAC and this portal knows the phone.',
+  },
+  vendor_only: {
+    label: 'orphan at vendor',
+    tone: 'warning',
+    hint:
+      'The vendor is still pointing this MAC here, and no device on this portal has it. Usually a ' +
+      'phone deleted while the vendor was unreachable, or hardware that moved. It will keep being ' +
+      'redirected here and refused.',
+  },
+  portal_only: {
+    label: 'not at vendor',
+    tone: 'critical',
+    hint:
+      'This portal says the phone is registered and the vendor has never heard of it. The row is ' +
+      'wrong: the handset will boot, find nothing, and come up blank. Press Register on it again.',
+  },
+};
+
+/**
+ * What the vendor's cloud holds, beside what this portal believes.
+ *
+ * Platform admin only, and a different question from every other panel on this
+ * screen. The rest report the portal's own record -- `redirect_status` says
+ * registered because a call once returned success, which is a record of
+ * something that happened rather than a fact about now. The two drift both
+ * ways, and neither direction is visible from one side alone:
+ *
+ *   a MAC the vendor still points here that this portal has no device for,
+ *   which accumulates silently and is found when somebody plugs the phone in;
+ *
+ *   a row that says registered about a handset the vendor does not have, which
+ *   every other screen here reports as fine.
+ *
+ * So the table is sorted worst first and the two disagreements are named in
+ * words rather than left as a status anybody has to interpret.
+ */
+function VendorConsole() {
+  const [vendor, setVendor] = useState('fanvil');
+  const [showLinked, setShowLinked] = useState(false);
+
+  const { data, isFetching, error, refetch } = useQuery({
+    queryKey: ['vendor-console', vendor],
+    queryFn: () => api<any>(`/provisioning/vendor-console?vendor=${vendor}`, { envelope: true }),
+    // One live call per reseller account to a third party, so it is not
+    // something to repeat because a window regained focus.
+    refetchOnWindowFocus: false,
+    staleTime: 60_000,
+  });
+
+  const rows: ConsoleRow[] = data?.data ?? [];
+  const counts = data?.counts ?? { linked: 0, vendor_only: 0, portal_only: 0, unchecked: 0 };
+  // Whether every account for this make was actually read. When it was not,
+  // this screen must not report a count of phones missing at the vendor: it
+  // did not establish one, and a screenful of red about phones that are very
+  // likely fine is the one thing that would stop anybody trusting it.
+  const complete: boolean = data?.complete ?? true;
+  const problems: string[] = data?.problems ?? [];
+  const accounts: any[] = data?.accounts ?? [];
+  const shown = showLinked ? rows : rows.filter((r) => r.state !== 'linked');
+
+  const columns: Column<ConsoleRow>[] = [
+    {
+      key: 'mac',
+      header: 'MAC / phone',
+      render: (r) => (
+        <div>
+          <p className="font-mono text-xs font-medium text-slate-900 dark:text-neutral-100">{r.mac}</p>
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            {r.label || <span className="italic">not on this portal</span>}
+            {r.tenant_name && ` · ${r.tenant_name}`}
+          </p>
+          {r.also_in.length > 0 && (
+            <p className="text-xs text-amber-600 dark:text-amber-400">
+              also in {r.also_in.join(', ')}
+            </p>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'state',
+      header: 'Agreement',
+      render: (r) => (
+        <div title={STATE_COPY[r.state].hint}>
+          <Badge tone={STATE_COPY[r.state].tone}>{STATE_COPY[r.state].label}</Badge>
+        </div>
+      ),
+    },
+    {
+      key: 'serial',
+      header: 'Serial',
+      render: (r) => (
+        <div className="text-xs">
+          {/* The portal's, because FDPS does not carry one at all. Where a
+              cloud does return one it is shown underneath rather than instead:
+              the two disagreeing is the interesting case, and a single column
+              would hide it. */}
+          <p className="font-mono text-slate-700 dark:text-neutral-300">
+            {r.serial_number || <span className="font-sans italic text-slate-400">none recorded</span>}
+          </p>
+          {r.vendor_serial && r.vendor_serial.toLowerCase() !== r.serial_number.toLowerCase() && (
+            <p className="font-mono text-amber-600 dark:text-amber-400">vendor: {r.vendor_serial}</p>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'model',
+      header: 'Model',
+      render: (r) => (
+        <div className="text-xs">
+          <p className="text-slate-700 dark:text-neutral-300">{r.model || '—'}</p>
+          {r.vendor_model && r.vendor_model !== r.model && (
+            <p className="text-slate-400 dark:text-neutral-500">vendor: {r.vendor_model}</p>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'points_at',
+      header: 'Vendor record',
+      render: (r) =>
+        r.state === 'portal_only' ? (
+          <span className="text-xs italic text-slate-400">no record</span>
+        ) : (
+          <div className="text-xs">
+            <p className="text-slate-700 dark:text-neutral-300">{r.vendor_points_at || '—'}</p>
+            <p className="text-slate-400 dark:text-neutral-500">
+              {r.vendor_account}
+              {r.vendor_ip && ` · last IP ${r.vendor_ip}`}
+            </p>
+          </div>
+        ),
+    },
+    {
+      key: 'portal',
+      header: 'This portal says',
+      render: (r) =>
+        r.device_id === null ? (
+          <span className="text-xs italic text-slate-400">no device</span>
+        ) : (
+          <div className="text-xs">
+            <p className="text-slate-700 dark:text-neutral-300">
+              {r.redirect_status || 'never registered'}
+              {r.device_status && r.device_status !== 'active' && ` · ${r.device_status}`}
+            </p>
+            {r.redirect_error && (
+              <p className="text-amber-600 dark:text-amber-400">{r.redirect_error}</p>
+            )}
+          </div>
+        ),
+    },
+    {
+      key: 'fetched',
+      header: 'Last fetched',
+      render: (r) => (
+        <div className="text-xs">
+          {r.provisioned_at ? (
+            <>
+              <p className="text-slate-700 dark:text-neutral-300" title={r.provisioned_at}>
+                {relative(r.provisioned_at)}
+              </p>
+              {/* The firmware, which is the first thing to check when a phone
+                  fetches its file and nothing changes: a config written for
+                  the wrong firmware family downloads perfectly, applies
+                  nothing, and reports no error. */}
+              <p className="max-w-xs truncate text-slate-400 dark:text-neutral-500" title={r.provisioned_agent}>
+                {r.provisioned_agent || r.provisioned_ip}
+              </p>
+            </>
+          ) : r.refused_at ? (
+            <p className="text-amber-600 dark:text-amber-400" title={r.refused_reason}>
+              refused {relative(r.refused_at)}
+            </p>
+          ) : (
+            <span className="italic text-slate-400">never</span>
+          )}
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <>
+      <ErrorNote error={error} />
+
+      <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+        <StatTile label="In step" value={String(counts.linked)} sub="Vendor and portal agree" />
+        <StatTile
+          label="Orphans at the vendor"
+          value={String(counts.vendor_only)}
+          tone={counts.vendor_only ? 'warning' : undefined}
+          sub="Pointed here, unknown to this portal"
+        />
+        <StatTile
+          label="Missing at the vendor"
+          value={complete ? String(counts.portal_only) : '—'}
+          tone={complete && counts.portal_only ? 'warning' : undefined}
+          sub={
+            complete
+              ? 'Said to be registered, but is not'
+              : `Not checked — ${counts.unchecked} phone(s) claim to be registered`
+          }
+        />
+        <StatTile label="Accounts read" value={String(accounts.length)} sub="Across every reseller" />
+      </div>
+
+      <Card className="mb-6">
+        <CardHeader
+          title="Vendor console"
+          subtitle="What the vendor's cloud actually holds, checked against what this portal believes"
+          action={
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={vendor} onChange={(e) => setVendor(e.target.value)}>
+                <option value="fanvil">Fanvil (FDPS)</option>
+                <option value="yealink">Yealink (RPS / YMCS)</option>
+              </Select>
+              <Button onClick={() => setShowLinked((v) => !v)}>
+                {showLinked ? 'Only disagreements' : `Show all ${rows.length}`}
+              </Button>
+              <Button variant="primary" disabled={isFetching} onClick={() => refetch()}>
+                {isFetching ? 'Reading…' : 'Refresh'}
+              </Button>
+            </div>
+          }
+        />
+
+        {/* Named rather than swallowed. A console that quietly drew nothing
+            because one reseller's key expired is exactly the silence this
+            screen exists to remove. */}
+        {problems.map((p) => (
+          <p
+            key={p}
+            className="mb-3 rounded-lg bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+          >
+            {p}
+          </p>
+        ))}
+
+        {isFetching && !rows.length ? (
+          <LoadingBlock label="Asking the vendor" />
+        ) : (
+          <DataTable
+            columns={columns}
+            rows={shown}
+            rowKey={(r) => r.mac}
+            empty={
+              rows.length
+                ? 'Every phone the vendor holds matches a device here.'
+                : 'Nothing came back. Either no phone has been registered with this vendor yet, or no account is set up.'
+            }
+            paginate="vendor-console"
+          />
+        )}
+      </Card>
+    </>
+  );
+}
+
 function RedirectAccountCard({
   vendor,
   title,

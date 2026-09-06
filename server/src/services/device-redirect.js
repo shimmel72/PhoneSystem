@@ -361,6 +361,117 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed' } = {}) 
 }
 
 /**
+ * What the vendor holds, matched against what the portal believes.
+ *
+ * Pure, and separate from the route that feeds it, because the join is the
+ * whole substance of the console and it has three outcomes that are easy to
+ * get subtly wrong:
+ *
+ *   `linked`       both sides have this MAC. Nothing to do.
+ *
+ *   `vendor_only`  the cloud still points this MAC here and no device on this
+ *                  portal has it. It accumulates in silence -- a phone deleted
+ *                  while the vendor was unreachable, a MAC corrected on a row,
+ *                  hardware moved between platforms -- and is discovered when
+ *                  somebody plugs the handset in and it is refused.
+ *
+ *   `portal_only`  a row that says `registered` about a MAC the vendor has
+ *                  never heard of. The record here is simply wrong, and every
+ *                  other screen reports the phone as fine.
+ *
+ * The asymmetry in that last one is deliberate and is the part worth stating:
+ * only devices *claiming* to be registered count. A handset that has never
+ * been registered, or whose registration failed and says so on its row, is
+ * already being reported honestly and is not a disagreement.
+ *
+ * @param vendorDevices  normalised rows, each carrying the `account` it came
+ *   from. A MAC may appear more than once -- two resellers' accounts can both
+ *   hold it, which is itself worth seeing rather than resolving silently.
+ * @param portalDevices  device rows joined to their model, tenant and reseller.
+ * @param complete  whether every configured account for this make was actually
+ *   read. `portal_only` is a claim about absence, and absence can only be
+ *   claimed from a complete answer: if one reseller's key had expired, or no
+ *   account is set up at all, then a MAC we did not find might be sitting in
+ *   the account we could not ask. Saying "missing at the vendor" there is
+ *   worse than saying nothing -- it is a screenful of red about phones that
+ *   are very likely fine, and the one thing that would destroy trust in this
+ *   console is it crying wolf. `vendor_only` and `linked` are claims about
+ *   what we *did* see, so they stand either way.
+ */
+export function reconcileVendorDevices({
+  vendorDevices = [], portalDevices = [], complete = true,
+} = {}) {
+  const byMac = new Map(portalDevices.map((r) => [r.mac_address, r]));
+
+  // Collected rather than mapped, so a MAC in two accounts keeps both.
+  const held = new Map();
+  for (const row of vendorDevices) {
+    if (!row?.mac) continue;
+    const already = held.get(row.mac);
+    if (already) {
+      // Only a *different* account is a second holder. One account listing a
+      // MAC twice is not a conflict and must not be drawn as one -- these
+      // lists are paged, and a cloud that shifts a row between pages returns
+      // the same MAC twice as a matter of course.
+      if (row.account && row.account !== already.account && !already.also_in.includes(row.account)) {
+        already.also_in.push(row.account);
+      }
+      continue;
+    }
+    held.set(row.mac, { ...row, also_in: [] });
+  }
+
+  const line = (mac, vendorSide, portalSide) => ({
+    mac,
+    state: vendorSide && portalSide ? 'linked' : vendorSide ? 'vendor_only' : 'portal_only',
+    vendor_account: vendorSide?.account ?? '',
+    vendor_model: vendorSide?.model ?? '',
+    vendor_ip: vendorSide?.ip ?? '',
+    vendor_points_at: vendorSide?.points_at ?? '',
+    vendor_owner: vendorSide?.owner ?? '',
+    vendor_created: vendorSide?.created ?? '',
+    vendor_serial: vendorSide?.serial ?? '',
+    also_in: vendorSide?.also_in ?? [],
+    device_id: portalSide?.id ?? null,
+    label: portalSide?.label ?? '',
+    tenant_name: portalSide?.tenant_name ?? '',
+    reseller_name: portalSide?.reseller_name ?? '',
+    // Always the portal's. FDPS carries no serial at all, and where a cloud
+    // does return one it is reported beside this rather than instead of it --
+    // the two disagreeing is the interesting case and one column would hide it.
+    serial_number: portalSide?.serial_number ?? '',
+    model: portalSide
+      ? `${portalSide.model_vendor ?? portalSide.device_vendor ?? ''} ${portalSide.model_name ?? ''}`.trim()
+      : '',
+    device_status: portalSide?.status ?? '',
+    redirect_status: portalSide?.redirect_status ?? '',
+    redirect_error: portalSide?.redirect_error ?? '',
+    redirect_at: portalSide?.redirect_at ?? null,
+    provisioned_at: portalSide?.provisioned_at ?? null,
+    provisioned_ip: portalSide?.provisioned_ip ?? '',
+    provisioned_agent: portalSide?.provisioned_agent ?? '',
+    refused_at: portalSide?.refused_at ?? null,
+    refused_reason: portalSide?.refused_reason ?? '',
+  });
+
+  const rows = [];
+  for (const [mac, vendorSide] of held) rows.push(line(mac, vendorSide, byMac.get(mac) ?? null));
+  if (complete) {
+    for (const portalSide of portalDevices) {
+      if (held.has(portalSide.mac_address)) continue;
+      if (portalSide.redirect_status !== 'registered') continue;
+      rows.push(line(portalSide.mac_address, null, portalSide));
+    }
+  }
+
+  // Worst first. A console somebody opens to find a problem should not make
+  // them page through the phones that are fine to reach it.
+  const order = { portal_only: 0, vendor_only: 1, linked: 2 };
+  rows.sort((a, b) => order[a.state] - order[b.state] || a.mac.localeCompare(b.mac));
+  return rows;
+}
+
+/**
  * Notes that a MAC should stop being pointed here, without doing it yet.
  *
  * Synchronous, so it can be called from inside a transaction and from the
