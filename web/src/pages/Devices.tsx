@@ -832,11 +832,43 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
   const kinds: any[] = data?.kinds ?? [];
   const targets: Record<string, any[]> = data?.targets ?? {};
 
+  const spec = (kind: string) => kinds.find((k) => k.kind === kind);
+
+  /**
+   * How many ways a kind can be pointed at something: each target type it
+   * accepts, plus typed digits where it takes them. One way means there is
+   * nothing to ask -- the next box is the thing itself. More than one means a
+   * question has to be answered before anything else can be shown.
+   */
+  const ways = (s: any) => (s?.targets?.length ?? 0) + (s?.free ? 1 : 0);
+
+  /**
+   * Which way a key is pointed right now, or '' while that is still to be
+   * chosen. 'typed' is the client's name for "digits somebody types" -- the
+   * API knows it only as a key with a value and no target, so it never
+   * leaves this screen.
+   */
+  const modeOf = (row: any, s: any): string => {
+    if (!s) return '';
+    if (row?.typed) return 'typed';
+    if (row?.target_type && s.targets.some((t: any) => t.value === row.target_type)) return row.target_type;
+    if (s.free && row?.value && !row?.target_id) return 'typed';
+    if (ways(s) === 1) return s.targets[0]?.value ?? 'typed';
+    return '';
+  };
+
   /** What is on a button right now: an unsaved edit, or what came back. */
   const at = (position: number) => rows?.[position] ?? buttons.find((b) => b.position === position);
 
-  const set = (position: number, patchObj: any) =>
-    setRows({ ...(rows ?? {}), [position]: { ...at(position), position, ...patchObj } });
+  const set = (position: number, patchObj: any) => {
+    const prev = at(position) ?? {};
+    // Anything but a relabel changes what the key does, and what the server
+    // said it dialled is no longer true of it. Better to say nothing until it
+    // is saved than to show "Dials 1001" under a key now pointed at 1002.
+    const onlyLabel = Object.keys(patchObj).every((k) => k === 'label');
+    const base = onlyLabel ? prev : { ...prev, dial: '', watch: null, missing: null };
+    setRows({ ...(rows ?? {}), [position]: { ...base, position, ...patchObj } });
+  };
 
   const save = useAction({
     request: () =>
@@ -850,8 +882,8 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
           .map((b: any) => ({
             position: b.position,
             kind: b.kind,
-            target_type: b.target_type || '',
-            target_id: b.target_id ?? null,
+            target_type: b.typed ? '' : b.target_type || '',
+            target_id: b.typed ? null : (b.target_id ?? null),
             value: b.value ?? '',
             label: b.label ?? '',
           })),
@@ -860,7 +892,7 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
     onDone: onClose,
   });
 
-  const spec = (kind: string) => kinds.find((k) => k.kind === kind);
+  const box = 'w-full sm:w-auto';
 
   return (
     <Modal
@@ -880,7 +912,7 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
       {isLoading ? (
         <LoadingBlock />
       ) : (
-        <div className="space-y-3">
+        <div className="space-y-2">
           <ErrorNote error={save.error} />
           <p className="text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
             Button 1 is this phone&rsquo;s own line and cannot be used. Buttons left empty are
@@ -890,117 +922,155 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
 
           {buttons.map((b) => {
             const row = at(b.position);
-            const kind = row?.kind ?? '';
-            const s = spec(kind);
             const reserved = b.source === 'line';
-            const fromOrbit = b.source === 'orbit' && !rows?.[b.position];
+            // An orbit slot is a placeholder, not a key: the phone gets it
+            // because nothing else was put there. It shows as empty until
+            // somebody chooses something, and goes back to being the orbit
+            // if they choose "Empty" again.
+            const fromOrbit = b.source === 'orbit' && !rows?.[b.position]?.kind;
+            const kind: string = fromOrbit ? '' : (row?.kind ?? '');
+            const s = spec(kind);
+            const mode = modeOf(row, s);
+            const asking = !!s && ways(s) > 1;
+            const picking = !!mode && mode !== 'typed';
+            const typing = mode === 'typed';
+            const quiet = reserved || fromOrbit || !kind;
 
             return (
               <div
                 key={b.position}
                 className={cx(
-                  'grid items-start gap-2 rounded-lg border p-2 sm:grid-cols-[5.5rem_14rem_minmax(0,1fr)_minmax(0,10rem)]',
-                  reserved || fromOrbit
+                  'rounded-lg border px-3 py-2',
+                  quiet
                     ? 'border-slate-100 bg-slate-50/60 dark:border-neutral-800 dark:bg-neutral-900/40'
                     : 'border-slate-200 dark:border-neutral-800',
                 )}
               >
-                <div className="pt-2 text-sm font-medium">Button {b.position}</div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="w-full shrink-0 text-sm font-medium sm:w-20">Button {b.position}</div>
 
-                {reserved ? (
-                  <div className="pt-2 text-sm text-slate-500 sm:col-span-3">
-                    This phone&rsquo;s own line. A key written over it takes the line away.
-                  </div>
-                ) : (
-                  <>
-                    <Select
-                      value={kind}
-                      onChange={(e) =>
-                        set(b.position, {
-                          kind: e.target.value,
-                          target_type: spec(e.target.value)?.targets?.[0]?.value ?? '',
-                          target_id: null,
-                          value: '',
-                        })
-                      }
-                    >
-                      <option value="">{fromOrbit ? `Park orbit — ${b.label}` : 'Empty'}</option>
-                      {kinds.map((k) => (
-                        <option key={k.kind} value={k.kind}>
-                          {k.label}
-                        </option>
-                      ))}
-                    </Select>
+                  {reserved ? (
+                    <div className="text-sm text-slate-500 dark:text-neutral-400">
+                      This phone&rsquo;s own line. A key written over it takes the line away.
+                    </div>
+                  ) : (
+                    <>
+                      {/* What the key is. Everything after this box follows
+                          from the answer, and appears only once it is given. */}
+                      <Select
+                        className={cx(box, 'sm:w-64')}
+                        value={kind}
+                        onChange={(e) => {
+                          const next = spec(e.target.value);
+                          set(b.position, {
+                            kind: e.target.value,
+                            // A kind with one way of pointing needs no question,
+                            // so it is answered here. One with several waits.
+                            target_type: ways(next) === 1 ? (next.targets[0]?.value ?? '') : '',
+                            target_id: null,
+                            typed: false,
+                            value: '',
+                          });
+                        }}
+                      >
+                        <option value="">{fromOrbit ? `Empty — park orbit puts ${b.label} here` : 'Empty'}</option>
+                        {kinds.map((k) => (
+                          <option key={k.kind} value={k.kind}>
+                            {k.label}
+                          </option>
+                        ))}
+                      </Select>
 
-                    <div className="space-y-1">
-                      {s?.targets?.length ? (
-                        <div className="flex gap-2">
-                          {s.targets.length > 1 && (
-                            <Select
-                              className="w-40"
-                              value={row?.target_type ?? s.targets[0].value}
-                              onChange={(e) =>
-                                set(b.position, { target_type: e.target.value, target_id: null })
-                              }
-                            >
-                              {s.targets.map((t: any) => (
-                                <option key={t.value} value={t.value}>
-                                  {t.label}
-                                </option>
-                              ))}
-                            </Select>
-                          )}
-                          <Select
-                            value={row?.target_id ?? ''}
-                            onChange={(e) =>
-                              set(b.position, { target_id: Number(e.target.value) || null })
-                            }
-                          >
-                            <option value="">Choose…</option>
-                            {(targets[row?.target_type ?? s.targets[0].value] ?? []).map((t: any) => (
-                              <option key={t.id} value={t.id}>
-                                {t.number} — {t.name}
-                              </option>
-                            ))}
-                          </Select>
-                        </div>
-                      ) : null}
+                      {/* Only for a kind that can point at more than one sort
+                          of thing: which sort. A busy lamp watches a person
+                          and nothing else, so it never shows this. */}
+                      {asking && (
+                        <Select
+                          className={cx(box, 'sm:w-48')}
+                          value={mode}
+                          onChange={(e) =>
+                            set(b.position, {
+                              typed: e.target.value === 'typed',
+                              target_type: e.target.value === 'typed' ? '' : e.target.value,
+                              target_id: null,
+                              value: '',
+                            })
+                          }
+                        >
+                          <option value="">Pointing at…</option>
+                          {s.targets.map((t: any) => (
+                            <option key={t.value} value={t.value}>
+                              {t.label}
+                            </option>
+                          ))}
+                          {s.free && <option value="typed">A number you type</option>}
+                        </Select>
+                      )}
 
-                      {s?.free && !row?.target_id ? (
+                      {/* Which one, of that sort. */}
+                      {picking && (
+                        <Select
+                          className={cx(box, 'sm:w-56')}
+                          value={row?.target_id ?? ''}
+                          onChange={(e) => set(b.position, { target_id: Number(e.target.value) || null })}
+                        >
+                          <option value="">Choose…</option>
+                          {(targets[mode] ?? []).map((t: any) => (
+                            <option key={t.id} value={t.id}>
+                              {t.number} — {t.name}
+                            </option>
+                          ))}
+                        </Select>
+                      )}
+
+                      {typing && (
                         <Input
+                          className={cx(box, 'sm:w-44')}
                           value={row?.value ?? ''}
-                          placeholder={kind === 'access_code' ? '*72 5551234' : '+1 212 555 0100'}
+                          placeholder={kind === 'access_code' ? '*725551234' : '+12125550100'}
                           onChange={(e) => set(b.position, { value: e.target.value })}
                         />
-                      ) : null}
+                      )}
 
-                      {s ? (
+                      {/* A label is for a key that does something. */}
+                      {kind && (
+                        <Input
+                          className={cx(box, 'sm:w-40')}
+                          placeholder="Label on the phone"
+                          value={row?.label ?? ''}
+                          onChange={(e) => set(b.position, { label: e.target.value })}
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {!reserved && (fromOrbit || s) && (
+                  <div className="mt-1.5 space-y-1 sm:pl-22">
+                    {fromOrbit ? (
+                      <p className="text-xs text-slate-400 dark:text-neutral-500">{b.note}</p>
+                    ) : (
+                      <>
                         <p className="text-xs text-slate-500 dark:text-neutral-400">{s.blurb}</p>
-                      ) : null}
-                      {/* What is actually wrong with it, on the screen where it
-                          can be fixed. A key that points at something deleted
-                          renders as a button that does nothing, which reads as
-                          a broken phone. */}
-                      {row?.missing ? (
-                        <p className="text-xs text-rose-600">{row.missing}</p>
-                      ) : row?.dial ? (
-                        <p className="text-xs text-slate-400">
-                          Dials {row.dial}
-                          {row.watch ? ' · lights' : ''}
-                          {row.yealink_only ? ' · Yealink handsets only' : ''}
-                        </p>
-                      ) : null}
-                      {kind === 'night_mode' && data?.night ? (
-                        <NightProfile night={data.night} deviceId={device.id} />
-                      ) : null}
-                    </div>
-
-                    <Input
-                      placeholder="Label on the phone"
-                      value={row?.label ?? ''}
-                      onChange={(e) => set(b.position, { label: e.target.value })}
-                    />
-                  </>
+                        {/* What is actually wrong with it, on the screen where
+                            it can be fixed. A key that points at something
+                            deleted renders as a button that does nothing,
+                            which reads as a broken phone. */}
+                        {row?.missing ? (
+                          <p className="text-xs text-rose-600">{row.missing}</p>
+                        ) : row?.dial ? (
+                          <p className="text-xs text-slate-400 dark:text-neutral-500">
+                            Dials {row.dial}
+                            {row.watch ? ' · lights' : ''}
+                            {s.yealink_only ? ' · Yealink handsets only' : ''}
+                          </p>
+                        ) : null}
+                        {kind === 'night_mode' && data?.night ? (
+                          <NightProfile night={data.night} deviceId={device.id} />
+                        ) : null}
+                      </>
+                    )}
+                  </div>
                 )}
               </div>
             );
