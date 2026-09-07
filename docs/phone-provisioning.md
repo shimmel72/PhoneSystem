@@ -84,6 +84,21 @@ reboot if something actually changed, and one with check-sync switched off
 answers "OK" and ignores it, which looks identical from this end. The portal
 reports what it sent, not what the phone did.
 
+> **Re-read needs one Asterisk module: `res_pjsip_notify.so`.** It is the only
+> thing on this platform that a single feature depends on and nothing else
+> does, so a switch can be entirely healthy — registering phones, carrying
+> calls, answering every other AMI action the portal makes — and still not have
+> it. Pressing Re-read then reports *"the PJSIPNotify action is not
+> available"*. Fix it at the Asterisk CLI:
+>
+> ```
+> module load res_pjsip_notify.so
+> ```
+>
+> and add `load => res_pjsip_notify.so` to `modules.conf` if `autoload=no`, so
+> it survives a restart. **Nothing else needs it** — phones still fetch their
+> files normally, they just cannot be told to go and re-read one.
+
 ---
 
 ## Zero-touch with Yealink (phones you never touch)

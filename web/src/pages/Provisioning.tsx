@@ -160,6 +160,12 @@ export function Provisioning() {
     request: (p: Ready) => post(`/provisioning/devices/${p.device_id}/push${qs(params)}`, {}),
     invalidate: invalidateStatus,
     success: (res: any) => res?.message ?? 'Sent',
+    // The switch answers 200 having refused to send anything -- an Asterisk
+    // with res_pjsip_notify.so unloaded says so in the body, not in the
+    // status. Toasting that green put "Invalid/unknown command: PJSIPNotify"
+    // on the screen beside a tick, which is the one thing these screens exist
+    // not to do.
+    tone: (res: any) => (res?.sent ? 'good' : 'critical'),
   });
 
   // Editing a template is the reseller's or the platform's; a customer picks

@@ -115,7 +115,23 @@ AMI line protocol — no dependency — with auto-reconnect. The driver
 | Click-to-call | `Originate` |
 | Hang up a channel | `Hangup` |
 | Reload config | `Command: module reload res_pjsip.so` |
+| Re-read (tell a phone to fetch again) | `PJSIPNotify` — **needs `res_pjsip_notify.so`**, see below |
 | CDR capture | `Cdr` event → rated and stored |
+
+**One module is not in the default set on every build: `res_pjsip_notify.so`.**
+It provides the `PJSIPNotify` action, and it is the only thing here that a
+single feature depends on and nothing else does — so a switch can be entirely
+healthy, with every row above working, and still refuse Re-read with
+*"Invalid/unknown command: PJSIPNotify"*. Load it:
+
+```
+asterisk -rx "module load res_pjsip_notify.so"
+```
+
+and add `load => res_pjsip_notify.so` to `modules.conf` if `autoload=no`.
+Nothing else needs it: phones fetch their configuration over HTTPS from the
+portal, not over AMI, so without it they simply cannot be told to go and
+re-read one.
 
 **Events only describe changes.** A switch that has been up for a week has
 every phone registered and will not say so again until each one re-registers,

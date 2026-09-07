@@ -460,6 +460,42 @@ function randomPhone() {
 
 // Exported for tests: reload() reads Asterisk's prose to decide whether the
 // command was accepted, and that decision is worth pinning.
+/**
+ * What Asterisk said when a check-sync NOTIFY did not go, in words that name
+ * the fix.
+ *
+ * The one that matters is "Invalid/unknown command: PJSIPNotify". Passed
+ * through raw it sends somebody looking for a typo, and there is none: the
+ * action is spelled correctly and does not exist on that switch, because
+ * `res_pjsip_notify.so` is not loaded.
+ *
+ * That module is the only thing on this platform that needs loading for one
+ * feature and nothing else, so a switch can be entirely healthy -- registering
+ * phones, carrying calls, answering every other AMI action here -- and still
+ * not have it. Nothing else complains, and the button that needs it reported
+ * Asterisk's sentence as though it were a result.
+ */
+export function notifyFailure(message) {
+  if (/invalid\/unknown command|unknown action/i.test(message)) {
+    return (
+      'This Asterisk cannot send a check-sync NOTIFY: the PJSIPNotify action is not available, '
+      + 'which means res_pjsip_notify.so is not loaded. At the Asterisk CLI run '
+      + '"module load res_pjsip_notify.so", and add "load => res_pjsip_notify.so" to modules.conf '
+      + 'if autoload is off, so it survives a restart. Nothing else here needs it: phones still '
+      + 'fetch their files normally, they just cannot be told to go and re-read one.'
+    );
+  }
+  // A phone that is not registered has nothing to be told, and this is the
+  // commonest ordinary failure -- worth separating from a broken switch.
+  if (/unable to find endpoint|not found/i.test(message)) {
+    return (
+      `${message} -- the phone has to be registered to be told anything, and a handset that has `
+      + 'never provisioned is not. Open it and let it fetch first.'
+    );
+  }
+  return message || 'Asterisk refused the NOTIFY without saying why';
+}
+
 export class AmiDriver {
   constructor(config) {
     this.name = 'ami';
@@ -1497,9 +1533,10 @@ export class AmiDriver {
       Variable: `Event=${event}`,
     });
     const message = String(res.Message || res.Output || '').trim();
+    const success = /success/i.test(res.Response || '');
     return {
-      success: /success/i.test(res.Response || ''),
-      message: message || 'NOTIFY sent',
+      success,
+      message: success ? message || 'NOTIFY sent' : notifyFailure(message),
     };
   }
 
