@@ -975,6 +975,63 @@ pass = {{sip_password}}
     assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 404);
   });
 
+  /**
+   * The file a Yealink actually asks for first.
+   *
+   * V81 and later request `<mac>.boot` before anything else and then download
+   * only the configuration files that boot file names. Nothing here knew that,
+   * and the file name is matched on the twelve hex digits in it -- so
+   * `001565aabbcc.boot` found the right handset and was answered with the
+   * *configuration*. The phone read that as a boot file, found no `include`
+   * statements in it, and downloaded nothing.
+   *
+   * Every screen here showed a healthy serve: 200, last-fetched moved, no
+   * refusal. Reported from a live deployment as "reached out on a factory
+   * default reboot, but it never grabbed the file".
+   */
+  test('a boot file is answered with a boot file, not with the configuration', async () => {
+    await api2(`/provisioning/devices/${deviceId}/open`, { method: 'POST' });
+    const before = (await api2('/provisioning/status')).body.data.ready
+      .find((r) => r.device_id === deviceId);
+    assert.ok(before.provisioned_at, 'expected an earlier fetch to compare against');
+
+    const res = await call(`/prov/${token}/001565aabbcc.boot`);
+    assert.equal(res.status, 200);
+    const body = await res.text();
+
+    // Verbatim, and first. Yealink ignores a boot file without this exact line,
+    // which fails the same silent way as serving the wrong file entirely.
+    assert.equal(body.split('\n')[0], '#!version:1.0.0.1');
+    // The whole point of the document: the name of the file to go and read.
+    assert.match(body, /^include:config <001565aabbcc\.cfg>$/m);
+    // And not the configuration, which is what it used to be.
+    assert.doesNotMatch(body, /sip-secret-1/);
+
+    // Serving it is not a fetch and does not spend the phone's one window. The
+    // handset has been told where its configuration is and has not yet asked
+    // for it, so recording a fetch here would be a lie -- and consuming the
+    // window would refuse the request that matters, which is the next one.
+    const after = (await api2('/provisioning/status')).body.data.ready
+      .find((r) => r.device_id === deviceId);
+    assert.equal(after.provisioned_at, before.provisioned_at, 'the boot file was recorded as a fetch');
+    assert.equal(after.open, true, 'serving the boot file spent the window');
+
+    // ...and so the request that matters still succeeds.
+    const cfg = await call(`/prov/${token}/001565aabbcc.cfg`);
+    assert.equal(cfg.status, 200);
+    assert.match(await cfg.text(), /^pass = sip-secret-1$/m);
+  });
+
+  test('and a boot file collected with no configuration behind it is visible', async () => {
+    // The state worth being able to see: the phone reached the portal, was
+    // given the list, and never came back for what was on it. Without its own
+    // record that is indistinguishable from a handset that never asked at all.
+    const log = await api2('/system/audit?limit=50');
+    const boot = log.body.data.find((a) => a.action === 'provisioning.boot_served');
+    assert.ok(boot, 'nothing recorded that the phone collected its boot file');
+    assert.doesNotMatch(boot.detail ?? '', /sip-secret/);
+  });
+
   test('rotating the token revokes the old URL immediately', async () => {
     await api2('/provisioning/server', { method: 'PATCH', body: { always: true } });
     const old = token;
