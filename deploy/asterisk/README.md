@@ -11,3 +11,9 @@ Drop-in fragments for a switch driven by this portal. Full explanation in
   listener and the app cannot connect, with nothing in the pjsip log to say so
 - `extensions.conf` — the `from-pstn` entry context that hands inbound calls to
   the tenant that owns the dialled number
+- `pjsip_notify.conf` — **required to exist**, whatever is in it.
+  `res_pjsip_notify.so` reads it at load and declines to load at all if it is
+  absent, so without this file the `PJSIPNotify` AMI action is never
+  registered and *Re-read* and *Save & restart phone* report a module that
+  looks as though it was never built. The portal does not use the presets in
+  it; it sends the Event header directly over AMI

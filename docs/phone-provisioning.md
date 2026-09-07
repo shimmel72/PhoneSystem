@@ -1452,10 +1452,26 @@ message now quotes the switch, which tells you which of these it is:
   neither `system` nor `command`. Add `system` to its `write=` line in
   `manager.conf` (the shipped file already has it; a hand-edited one may not),
   then `sudo asterisk -rx "manager reload"`.
-- *"Module not found"* / *"Unable to load module"* — the module is **not on
-  that Asterisk at all**, which is a missing module rather than a
-  misconfigured one, and the commonest outcome on a switch built from source.
-  Confirm it:
+- *"Module not found"* / *"Unable to load module"* / *"declined to load"* —
+  two different causes that Asterisk words identically over AMI. **Check the
+  config file first**, because it is the one that survives a rebuild:
+
+  **`/etc/asterisk/pjsip_notify.conf` is missing.** `res_pjsip_notify.so` reads
+  that file when it loads and **declines to load at all** if it is absent — not
+  a warning, not a module that starts with no presets; it stops, and the
+  `PJSIPNotify` AMI action is never registered. So a switch with the module
+  built and switched on reports it as unavailable, somebody rebuilds Asterisk,
+  restarts, and gets the same sentence back. This repository ships the file:
+
+  ```bash
+  sudo cp deploy/asterisk/pjsip_notify.conf /etc/asterisk/
+  sudo asterisk -rx "module load res_pjsip_notify.so"
+  ```
+
+  The portal uses nothing in it — it sends the Event header directly over AMI —
+  so the file only has to exist and parse.
+
+  **The module really is absent.** Only if the file above is already there:
 
   ```bash
   ls /usr/lib*/asterisk/modules/ | grep notify
@@ -1471,6 +1487,8 @@ message now quotes the switch, which tells you which of these it is:
   ```
 
   Then add `load => res_pjsip_notify.so` to `modules.conf` if `autoload=no`.
+
+  `node scripts/asterisk-doctor.mjs` distinguishes the two for you.
 - *"AMI is not connected"* — a switch problem, not a module one. Run
   `node scripts/asterisk-doctor.mjs`.
 

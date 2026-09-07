@@ -2632,13 +2632,40 @@ if (driverKind() !== 'ami') {
       'Add "system" to the write= line of the [portal] user in manager.conf, then: '
         + 'sudo asterisk -rx "manager reload"');
   } else if (!notifyLoaded) {
-    warn('res_pjsip_notify loaded',
-      'the module behind Re-read and Save & restart phone is not running, so a phone cannot be told '
-        + 'to go and fetch its configuration -- everything else, including phones fetching normally, '
-        + 'is unaffected',
-      'sudo asterisk -rx "module load res_pjsip_notify.so"   -- and add "load => res_pjsip_notify.so" '
-        + 'to modules.conf so it survives a restart. The portal also loads it by itself the first '
-        + 'time one of those buttons is pressed, but that load is live only');
+    // Which of the two, because they are answered completely differently and
+    // the wrong guess costs an Asterisk rebuild that changes nothing.
+    //
+    // res_pjsip_notify.so reads pjsip_notify.conf when it loads and declines
+    // to load at all if the file is absent -- see res/res_pjsip_notify.c,
+    // where a failed aco_process_config returns AST_MODULE_LOAD_DECLINE, and
+    // main/config_options.c, where a missing file is that failure. The portal
+    // does not use anything in the file; it only has to exist and parse.
+    //
+    // Reported from a live deployment: the module rebuilt and switched on, the
+    // switch restarted, and the same "action is not available" coming back,
+    // because the module was never the thing that was missing.
+    const notifyConf = path.join(ETC, 'pjsip_notify.conf');
+    if (!fs.existsSync(notifyConf)) {
+      // A warning, like the branch below it and for the same reason: a switch
+      // in this state registers phones, carries calls and answers every other
+      // AMI action. Two buttons do not work. `bad` on this report means a call
+      // does not happen.
+      warn('res_pjsip_notify loaded',
+        `the module behind Re-read and Save & restart phone is not running, and ${notifyConf} does `
+          + 'not exist -- it reads that file at load and declines to load at all without it, so the '
+          + 'module being built and switched on changes nothing until the file is there',
+        `sudo cp ${path.join(import.meta.dirname, '..', 'deploy', 'asterisk', 'pjsip_notify.conf')} `
+          + `${notifyConf} && sudo asterisk -rx "module load res_pjsip_notify.so"`);
+    } else {
+      warn('res_pjsip_notify loaded',
+        'the module behind Re-read and Save & restart phone is not running, so a phone cannot be told '
+          + 'to go and fetch its configuration -- everything else, including phones fetching normally, '
+          + 'is unaffected. Its config file is present, so this is the module itself',
+        'Check it is built: ls /usr/lib*/asterisk/modules/ | grep notify. Then '
+          + 'sudo asterisk -rx "module load res_pjsip_notify.so", and add "load => res_pjsip_notify.so" '
+          + 'to modules.conf so it survives a restart. If nothing loads, look at why: '
+          + 'sudo grep -i res_pjsip_notify /var/log/asterisk/full | tail -20');
+    }
   } else {
     ok('res_pjsip_notify loaded', 'phones can be told to re-read and to restart');
   }

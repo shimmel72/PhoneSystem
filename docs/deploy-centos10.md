@@ -434,7 +434,7 @@ In `menuselect`, make sure these are on — each backs a portal feature:
 | Module | What it is for |
 |---|---|
 | `res_pjsip*` | endpoints, the whole SIP stack |
-| `res_pjsip_notify` | **Tick it explicitly.** It is the one module a single portal feature depends on and nothing else does, so a switch built without it registers phones and carries calls perfectly and only *Re-read* and *Save & restart phone* fail — with an error that reads like a fault in the portal. Leaving it out is invisible until somebody presses one of those buttons |
+| `res_pjsip_notify` | **Tick it explicitly, and see the note below.** It is the one module a single portal feature depends on and nothing else does, so a switch built without it registers phones and carries calls perfectly and only *Re-read* and *Save & restart phone* fail — with an error that reads like a fault in the portal. Leaving it out is invisible until somebody presses one of those buttons |
 | `app_queue` | call queues |
 | `app_mixmonitor` | call recording, including one-touch |
 | `app_voicemail` | taking and playing back messages (the portal sends the email) |
@@ -442,6 +442,23 @@ In `menuselect`, make sure these are on — each backs a portal feature:
 | `res_config_odbc` | only if you go realtime (§7) |
 | `func_odbc` | inbound DID → tenant lookup |
 | `codec_opus` | opus on the handset leg, converted to G.711 for the carrier. Listed under Codec Translators as **external** — ticking it makes `make` download a build matched to this Asterisk and architecture, so the host needs to reach `downloads.digium.com` during the build |
+
+> **`res_pjsip_notify` needs a config file to start, and building it is not
+> enough.** It reads `/etc/asterisk/pjsip_notify.conf` when it loads and
+> **declines to load at all** if the file is absent — so a switch with the
+> module compiled in reports the `PJSIPNotify` action as unavailable, exactly
+> as though it had never been built. Rebuilding does not fix it. Copy the file
+> this repository ships:
+>
+> ```bash
+> sudo cp deploy/asterisk/pjsip_notify.conf /etc/asterisk/
+> sudo asterisk -rx "module load res_pjsip_notify.so"
+> ```
+>
+> `make samples` also installs a sample copy, which is why this is only ever
+> seen on a switch whose configs are managed by hand. The portal uses nothing
+> in the file — it sends the Event header directly over AMI — so it only has to
+> exist and parse.
 
 `ffmpeg` is optional and most deployments do not need it. The portal converts
 greetings in the browser — recording, and uploading a WAV, MP3, M4A or MP4 —

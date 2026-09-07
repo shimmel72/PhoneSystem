@@ -554,14 +554,23 @@ export function notifyUnloadable(remedy, why) {
 
 export function loadRemedy(said) {
   const text = String(said ?? '');
-  if (/not found|Unable to load|does not exist|No such module/i.test(text)) {
+  if (/not found|Unable to load|does not exist|No such module|declin|could not be loaded/i.test(text)) {
+    // Two causes, and Asterisk words them identically over AMI: a module that
+    // is not installed, and one that is installed and refuses to start. The
+    // config file leads because it is the one this platform causes, it is the
+    // cheaper of the two to check, and it is the cause that survives exactly
+    // the fix somebody would otherwise try -- rebuilding Asterisk with the
+    // module switched on, restarting, and getting the same sentence back.
     return (
-      'res_pjsip_notify.so is not on this switch at all, so there is nothing to load -- this is a '
-      + 'missing module rather than a misconfigured one. Check with: '
-      + 'ls /usr/lib*/asterisk/modules/ | grep notify. On a packaged Asterisk it ships in the '
-      + 'asterisk-modules package. On a source build, run "make menuselect" in the Asterisk source, '
-      + 'switch on res_pjsip_notify under Resource Modules, then "make && make install" and restart '
-      + 'Asterisk.'
+      'Check /etc/asterisk/pjsip_notify.conf exists. res_pjsip_notify.so reads that file when it '
+      + 'loads and DECLINES TO LOAD AT ALL if it is missing, so a switch that has the module '
+      + 'built still reports the action as unavailable -- and rebuilding Asterisk does not fix it. '
+      + 'Copy deploy/asterisk/pjsip_notify.conf from this repository to /etc/asterisk/, then: '
+      + 'sudo asterisk -rx "module load res_pjsip_notify.so". If the file is already there, then '
+      + 'the module really is absent: check with ls /usr/lib*/asterisk/modules/ | grep notify -- on '
+      + 'a packaged Asterisk it ships in asterisk-modules, and on a source build it needs '
+      + 'res_pjsip_notify switched on under Resource Modules in "make menuselect", then '
+      + '"make && make install" and a restart.'
     );
   }
   if (/permission|not permitted|denied/i.test(text)) {

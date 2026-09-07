@@ -339,13 +339,20 @@ describe('a missing module the portal can load instead of describing', () => {
     assert.equal(res.note, undefined);
     assert.match(res.message, /Module not found/);
     assert.match(res.message, /Unable to load module/);
-    // A missing module is a package to install or a build to redo, not a
-    // permission to grant -- and saying "add system to manager.conf" here
+    // Not a permission to grant -- saying "add system to manager.conf" here
     // sends somebody to edit a file that is already correct.
-    assert.match(res.message, /not on this switch at all/);
+    assert.doesNotMatch(res.message, /write= line/);
+    // The config file leads, because it is the cause that survives exactly the
+    // fix somebody would otherwise try. Both remedies are given, in that
+    // order, because Asterisk words the two causes identically over AMI.
+    assert.match(res.message, /pjsip_notify\.conf/);
+    assert.match(res.message, /DECLINES TO LOAD/);
     assert.match(res.message, /menuselect/);
     assert.match(res.message, /ls \/usr\/lib\*\/asterisk\/modules/);
-    assert.doesNotMatch(res.message, /write= line/);
+    assert.ok(
+      res.message.indexOf('pjsip_notify.conf') < res.message.indexOf('menuselect'),
+      'the rebuild is offered before the file that makes a rebuild pointless',
+    );
     // A Command that answers Success and reports its failure in the output is
     // Asterisk's habit for a CLI verb that ran and did not work. Reading only
     // the Response there would have called this a successful load.
@@ -360,6 +367,35 @@ describe('a missing module the portal can load instead of describing', () => {
     assert.match(loadRemedy('Module not found'), /asterisk-modules/);
     assert.match(loadRemedy('Permission denied'), /manager\.conf/);
     assert.match(loadRemedy('AMI is not connected'), /asterisk-doctor/);
+
+    /**
+     * The cause that survives a rebuild.
+     *
+     * res_pjsip_notify.so reads pjsip_notify.conf when it loads and declines
+     * to load at all if the file is absent -- see res/res_pjsip_notify.c,
+     * where a failed aco_process_config returns AST_MODULE_LOAD_DECLINE, and
+     * main/config_options.c, where a missing file is that failure.
+     *
+     * Reported from a live deployment, after being told to rebuild: the module
+     * built and switched on in menuselect, Asterisk restarted, and the same
+     * "action is not available" coming back -- because the module was never
+     * the thing that was missing, and this platform ships no such file.
+     *
+     * Asterisk words both causes identically over AMI, so every wording that
+     * means "installed but will not start" has to reach the file first.
+     */
+    for (const said of [
+      'Unable to load module res_pjsip_notify.so',
+      'Module res_pjsip_notify.so declined to load',
+      'Module could not be loaded',
+    ]) {
+      const remedy = loadRemedy(said);
+      assert.match(remedy, /pjsip_notify\.conf/, `no config-file remedy for: ${said}`);
+      assert.ok(
+        remedy.indexOf('pjsip_notify.conf') < remedy.indexOf('menuselect'),
+        `the rebuild is offered before the file that makes a rebuild pointless, for: ${said}`,
+      );
+    }
     // And a refusal this project has not seen before gets no invented advice.
     // The switch's own words are still reported; a wrong instruction is not.
     assert.equal(loadRemedy('Everything is on fire'), '');
@@ -395,6 +431,66 @@ describe('a missing module the portal can load instead of describing', () => {
     assert.equal(res.success, true);
     assert.equal(res.note, undefined);
     assert.deepEqual(d.client.sent.map((s) => s.Action), ['PJSIPNotify']);
+  });
+});
+
+describe('the config file the module refuses to start without', () => {
+  /**
+   * `res_pjsip_notify.so` reads `pjsip_notify.conf` when it loads and declines
+   * to load at all if the file is absent -- see res/res_pjsip_notify.c, where
+   * a failed `aco_process_config` returns `AST_MODULE_LOAD_DECLINE`, and
+   * main/config_options.c, where a missing file is that failure.
+   *
+   * This platform shipped no such file, so a switch built exactly as its own
+   * deploy guide says had the module installed and declining, and reported the
+   * action as unavailable -- which reads as a module that was never built.
+   * Reported live after a rebuild changed nothing, because the module was
+   * never the thing that was missing.
+   *
+   * The portal uses nothing in the file. It only has to exist and parse.
+   */
+  const CONF = path.join(import.meta.dirname, '..', '..', 'deploy', 'asterisk', 'pjsip_notify.conf');
+
+  /** The file as Asterisk reads it: `;` starts a comment unless escaped. */
+  const parse = (text) => {
+    const out = {};
+    let section = null;
+    for (const raw of text.split('\n')) {
+      let line = '';
+      for (let i = 0; i < raw.length; i++) {
+        if (raw[i] === ';' && raw[i - 1] !== '\\') break;
+        line += raw[i];
+      }
+      line = line.replace(/\\;/g, ';').trim();
+      if (!line) continue;
+      const sec = /^\[(.+)\]$/.exec(line);
+      if (sec) {
+        section = sec[1];
+        out[section] = {};
+        continue;
+      }
+      const kv = /^([^=]+)=>?(.*)$/.exec(line);
+      if (kv && section) out[section][kv[1].trim()] = kv[2].trim();
+    }
+    return out;
+  };
+
+  test('it is shipped, because without it the module will not start', () => {
+    assert.ok(fs.existsSync(CONF), 'deploy/asterisk/pjsip_notify.conf is missing');
+  });
+
+  test('and the reboot preset keeps its parameter through the comment parser', () => {
+    // The backslash is load-bearing. A semicolon starts a comment in an
+    // Asterisk config file, so an unescaped `Event=>check-sync;reboot=true` is
+    // read as plain `check-sync` -- a preset that sends the gentler
+    // instruction, works perfectly, and never restarts anything.
+    const conf = parse(fs.readFileSync(CONF, 'utf8'));
+    assert.equal(conf['check-sync']?.Event, 'check-sync');
+    assert.equal(
+      conf.reboot?.Event,
+      'check-sync;reboot=true',
+      'the reboot preset lost its parameter to an unescaped semicolon',
+    );
   });
 });
 
