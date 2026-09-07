@@ -57,7 +57,18 @@ const usable = (url, user, password) => Boolean(url && user && password);
  * a deliberate compromise -- often enough that an edit lands without anybody
  * chasing it, rare enough that a thousand handsets are not a load.
  */
-export function autoProvisionYealink({ url, user, password, minutes = 1440 } = {}) {
+export function repeatMinutes() {
+  // A day by default: often enough that an edit lands without anybody chasing
+  // it, rare enough that a thousand handsets are not a load. Configurable
+  // because "the phone is not picking up my change" is answered by this number
+  // and by nothing else -- a handset that fetched an hour ago is not broken,
+  // it is waiting, and an operator who wants a shorter leash should not need a
+  // release to get one.
+  const set = Number(process.env.PROVISIONING_REPEAT_MINUTES);
+  return Number.isFinite(set) && set > 0 ? Math.floor(set) : 1440;
+}
+
+export function autoProvisionYealink({ url, user, password, minutes = repeatMinutes() } = {}) {
   if (!usable(url, user, password)) return '';
   return [
     '## Where this phone fetches from next time, and what it presents when it',

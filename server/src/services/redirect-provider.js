@@ -106,6 +106,40 @@ export function looksLikeMissingSerial(message) {
     .test(String(message ?? ''));
 }
 
+/**
+ * What to call the server entry an account's phones are pointed at.
+ *
+ * One per account, and it has to *look* like one per account in the vendor's
+ * console. `Skyway <hostname>` was the name every account got, because the
+ * hostname is the deployment's and only the token in the path differs -- so a
+ * reseller with thirty customers had thirty entries with one name between
+ * them, and no way to tell from the console which row belonged to whom.
+ *
+ * That is bad on its own and worse when something is wrong: the question asked
+ * at that point is "which of these is this customer's, and is the phone
+ * pointed at it", and a list of identical names cannot answer it.
+ *
+ * The credential is the identifier used, because it already carries the
+ * account -- ensureTenantCredentials makes it `prov-<slug>` -- so the entry
+ * reads as the customer it belongs to rather than as an opaque id. A hash of
+ * the URL is the fallback, for the same reason Fanvil's group name is one:
+ * unique without depending on anything a person types.
+ *
+ * Only new entries are affected. #ensureServer matches on the URL, so an entry
+ * made under the old name keeps being found and reused; nothing is renamed
+ * underneath a fleet that is working.
+ */
+export function redirectServerName({ url, user } = {}) {
+  if (user) return `Skyway ${user}`;
+  let host = 'portal';
+  try {
+    host = new URL(String(url)).hostname;
+  } catch {
+    // Not a URL. The hash below still distinguishes it.
+  }
+  return `Skyway ${host} ${createHash('sha256').update(String(url ?? '')).digest('hex').slice(0, 8)}`;
+}
+
 /** An AbortSignal that fires at the timeout, for a fetch that would otherwise hang. */
 const deadline = () => AbortSignal.timeout(REDIRECT_TIMEOUT_MS);
 
@@ -376,7 +410,7 @@ export class YealinkRedirect {
         // older ones; send both so the field it reads is present either way.
         url,
         server_url: url,
-        server_name: `Skyway ${new URL(url).hostname}`,
+        server_name: redirectServerName({ url, user }),
         // The credentials the phone will present back to us. Both spellings,
         // same reason.
         username: user || '',
@@ -691,7 +725,7 @@ export class YmcsRedirect {
     if (found) return String(found.id ?? found.serverId);
 
     const made = await this.#call('POST', '/v2/rps/servers', {
-      serverName: `Skyway ${new URL(url).hostname}`,
+      serverName: redirectServerName({ url, user }),
       url,
       ...(user ? { authName: user } : {}),
       ...(password ? { password } : {}),

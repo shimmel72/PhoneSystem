@@ -2,7 +2,7 @@ import { test, describe, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {
-  YmcsRedirect, cloudForBaseUrl, redirectDriver, sameProvisioningUrl,
+  YmcsRedirect, cloudForBaseUrl, redirectDriver, redirectServerName, sameProvisioningUrl,
 } from '../src/services/redirect-provider.js';
 
 /**
@@ -389,6 +389,41 @@ describe('what goes on the wire to YMCS', () => {
     ]);
     const last = JSON.parse(seen.at(-1).body);
     assert.equal(last.sn, 'SN-NEW');
+  });
+
+  test('each account gets its own server entry, named for the account', async () => {
+    /**
+     * Every account used to get the same name: `Skyway <hostname>`, where the
+     * hostname is the deployment's and only the token in the path differs. A
+     * reseller with thirty customers had thirty entries with one name between
+     * them.
+     *
+     * Two costs. The console cannot answer "which of these is this customer's,
+     * and is the phone pointed at it" -- which is exactly the question asked
+     * when a registered phone is not fetching. And a cloud that treats the
+     * name as a key at all would have the accounts colliding.
+     */
+    await driver().register({
+      mac: '805ec0110001',
+      url: 'https://portal.example/prov/tok-acme/',
+      user: 'prov-acme',
+      password: 'p',
+    });
+    const made = seen.filter((r) => r.path === '/v2/rps/servers').map((r) => JSON.parse(r.body));
+    assert.equal(made.at(-1).serverName, 'Skyway prov-acme');
+    assert.equal(made.at(-1).url, 'https://portal.example/prov/tok-acme/');
+  });
+
+  test('two accounts on one deployment never share a server name', () => {
+    const a = redirectServerName({ url: 'https://portal.example/prov/aaa/', user: 'prov-acme' });
+    const b = redirectServerName({ url: 'https://portal.example/prov/bbb/', user: 'prov-initech' });
+    assert.notEqual(a, b);
+    // And still not when there is no credential to name them by -- the URL is
+    // what actually distinguishes two accounts, so it is what the fallback
+    // hashes.
+    const x = redirectServerName({ url: 'https://portal.example/prov/aaa/' });
+    const y = redirectServerName({ url: 'https://portal.example/prov/bbb/' });
+    assert.notEqual(x, y);
   });
 
   test('YMCS refusing because the serial is required is not retried without it', async () => {

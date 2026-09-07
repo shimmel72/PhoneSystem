@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { autoProvisionPolycom, autoProvisionYealink } from '../src/lib/auto-provision.js';
+import { autoProvisionPolycom, autoProvisionYealink, repeatMinutes } from '../src/lib/auto-provision.js';
 
 /**
  * Telling a phone where to fetch from next time.
@@ -57,6 +57,39 @@ describe('what gets written, and what deliberately does not', () => {
     const out = autoProvisionPolycom({ url: URL_A, user: 'u', password: 'a&b"c<d' });
     assert.match(out, /device\.prov\.password="a&amp;b&quot;c&lt;d"/);
     assert.doesNotMatch(out, /password="a&b"c/);
+  });
+});
+
+describe('how often a phone comes back', () => {
+  /**
+   * The number behind "the phone is not picking up my change". A handset
+   * re-reads at boot and then on this schedule, so one that fetched an hour
+   * ago is not broken -- it is waiting, and nothing on any screen distinguishes
+   * the two. An operator who edits often should be able to shorten the leash
+   * without a release.
+   */
+  test('a day by default', () => {
+    delete process.env.PROVISIONING_REPEAT_MINUTES;
+    assert.equal(repeatMinutes(), 1440);
+    assert.match(autoProvisionYealink({ url: URL_A, ...CREDS }), /repeat\.minutes = 1440$/m);
+  });
+
+  test('and whatever was asked for', () => {
+    process.env.PROVISIONING_REPEAT_MINUTES = '15';
+    assert.equal(repeatMinutes(), 15);
+    assert.match(autoProvisionYealink({ url: URL_A, ...CREDS }), /repeat\.minutes = 15$/m);
+    delete process.env.PROVISIONING_REPEAT_MINUTES;
+  });
+
+  test('nonsense falls back rather than writing it into a fleet', () => {
+    // A phone told to re-read every zero minutes, or every NaN, is a phone
+    // that either hammers the portal or stops checking -- and the value would
+    // reach every handset before anybody noticed.
+    for (const bad of ['0', '-5', 'soon', '']) {
+      process.env.PROVISIONING_REPEAT_MINUTES = bad;
+      assert.equal(repeatMinutes(), 1440, `accepted ${JSON.stringify(bad)}`);
+    }
+    delete process.env.PROVISIONING_REPEAT_MINUTES;
   });
 });
 
