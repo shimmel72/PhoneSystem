@@ -182,6 +182,48 @@ describe('what gets registered, and what is left alone', () => {
     assert.equal(call.serial, 'SN-A20001');
   });
 
+  test('a vendor refusing for a missing serial says where the number lives', async () => {
+    /**
+     * Reported from a live deployment, once the duplicate fix let the add get
+     * far enough to be judged on its contents: Yealink answered "the serial
+     * number is empty" and that sentence went onto the row unchanged.
+     *
+     * It is accurate and it leads nowhere. It does not say the field is on the
+     * device record in this portal, it does not say the number is printed on
+     * the label underneath the phone, and it does not say that filling it in
+     * is the whole of the fix because the sweep picks the row up again by
+     * itself. Somebody reading it has a true statement and no next step.
+     *
+     * The vendor's own words are kept in front, because they are the thing to
+     * quote at a supplier.
+     */
+    const id = makeDevice({ mac: '001565a2ffff' });
+    stub.fail = 'the serial number is empty';
+    await svc.syncDeviceRedirect(id);
+    stub.fail = null;
+
+    const row = rowOf(id);
+    assert.equal(row.redirect_status, 'failed');
+    assert.match(row.redirect_error, /^the serial number is empty/);
+    assert.match(row.redirect_error, /label underneath the phone/);
+    assert.match(row.redirect_error, /SN or Machine ID/);
+    // And that nothing needs pressing afterwards.
+    assert.match(row.redirect_error, /within the quarter hour/);
+  });
+
+  test('a refusal about anything else is left in the vendor\'s own words', async () => {
+    // The translation is an addition for one specific, actionable refusal --
+    // not a layer that rewrites everything a vendor says. "Device not found in
+    // your account" is a conversation with a supplier and must arrive intact.
+    const id = makeDevice({ mac: '001565a2fffe' });
+    stub.fail = 'Device not found in your account';
+    await svc.syncDeviceRedirect(id);
+    stub.fail = null;
+
+    assert.match(rowOf(id).redirect_error, /^Device not found in your account/);
+    assert.doesNotMatch(rowOf(id).redirect_error, /label underneath/);
+  });
+
   test('a device recorded before serials were collected still registers', async () => {
     // The upgrade case. Every handset that predates the field has an empty
     // serial, and the sweep is about to try all of them -- refusing those

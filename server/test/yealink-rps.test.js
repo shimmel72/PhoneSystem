@@ -232,6 +232,48 @@ describe('what goes on the wire to Yealink', () => {
     await assert.rejects(() => wrong.test(), /non-JSON response \(404\)/);
   });
 
+  test('the serial from the device record goes on the wire with the MAC', async () => {
+    /**
+     * Yealink's RPS record is two identifiers, not one: the MAC and the
+     * Machine ID from the label underneath the phone. An account configured to
+     * require it refuses the add outright -- "the serial number is empty" --
+     * so a serial recorded in the portal and then dropped on the way out would
+     * look, from every screen here, like a phone Yealink simply would not take.
+     *
+     * Both spellings, because their documents use each in different places and
+     * an unrecognised field is ignored rather than refused.
+     */
+    await driver().register({
+      mac: '805ec0112233',
+      url: 'https://portal.example/prov/tok/',
+      user: 'u',
+      password: 'p',
+      serial: 'SN-FROM-THE-STICKER',
+    });
+    const add = seen.find((r) => r.path === '/api/open/v1/device/add');
+    const sent = JSON.parse(add.body);
+    assert.equal(sent.mac, '805ec0112233');
+    assert.equal(sent.sn, 'SN-FROM-THE-STICKER');
+    assert.equal(sent.device_sn, 'SN-FROM-THE-STICKER');
+  });
+
+  test('and no serial field at all when the device has none', async () => {
+    // Not an empty string. A device that predates the field still registers on
+    // the many accounts that do not require one, and sending sn="" invites a
+    // refusal from an account that would otherwise have accepted it.
+    await driver().register({
+      mac: '805ec0112244',
+      url: 'https://portal.example/prov/tok/',
+      user: 'u',
+      password: 'p',
+      serial: '',
+    });
+    const add = seen.filter((r) => r.path === '/api/open/v1/device/add').pop();
+    const sent = JSON.parse(add.body);
+    assert.ok(!('sn' in sent), 'an empty serial was sent as a field');
+    assert.ok(!('device_sn' in sent));
+  });
+
   /**
    * The device list, for the platform console.
    *

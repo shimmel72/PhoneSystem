@@ -112,6 +112,39 @@ function looksLikeDuplicate(err) {
 }
 
 /**
+ * A vendor's refusal, in words that name the thing to do about it.
+ *
+ * The vendor's own sentence is kept -- it is the ground truth and the thing to
+ * quote at a supplier -- and what is added is the part only this portal knows:
+ * which field it means here, and where somebody types it.
+ *
+ * The serial is the one that matters in practice. Yealink's RPS record is a
+ * MAC *and* a Machine ID, the number on the label underneath the phone, and an
+ * account configured to require it answers "the serial number is empty". That
+ * is accurate and leads nowhere: it does not say the field lives on the device
+ * record in this portal, it does not say the number is on the sticker, and it
+ * does not say that filling it in is enough because the sweep will pick the
+ * row up again on its own.
+ *
+ * Deliberately *not* pre-empted by refusing to register a handset with no
+ * serial. Not every Yealink account requires one -- devices that predate the
+ * field register perfectly well on most -- and turning one form field into an
+ * estate that stops provisioning is a far worse failure than a clear message.
+ * See "a device recorded before serials were collected still registers".
+ */
+export function redirectFailure(message) {
+  const said = String(message ?? '').trim();
+  if (/serial number is empty|machine ?id is empty|\bsn\b is (empty|required)|serial.*(required|missing)/i.test(said)) {
+    return (
+      `${said} -- this handset has no serial number recorded here. It is on the label underneath `
+      + 'the phone, printed as SN or Machine ID; add it to the device under Devices and this will '
+      + 'register itself within the quarter hour, without anything being pressed.'
+    );
+  }
+  return said;
+}
+
+/**
  * Whether an existing server entry is the one we would have made.
  *
  * The URL alone used to decide, and that was enough while the credential on

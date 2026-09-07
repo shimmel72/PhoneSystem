@@ -21,7 +21,9 @@ import {
   unknownPlaceholders,
   fileName,
 } from '../services/provisioning.js';
-import { redirectDriver, redirectDriverOverride } from '../services/redirect-provider.js';
+import {
+  redirectDriver, redirectDriverOverride, redirectFailure,
+} from '../services/redirect-provider.js';
 // Minting a phone's provisioning credentials lives beside the automatic
 // registration that also needs it, so both cannot disagree about what the
 // phone was told. See services/device-redirect.js.
@@ -1155,7 +1157,10 @@ router.post(
         tenantId: device.tenant_id,
         detail: { vendor, error: err.message },
       });
-      throw new HttpError(err.status || 502, `${vendor} would not register ${device.label}: ${err.message}`);
+      throw new HttpError(
+        err.status || 502,
+        `${vendor} would not register ${device.label}: ${redirectFailure(err.message)}`,
+      );
     }
   }),
 );
@@ -1244,7 +1249,7 @@ router.post(
         db.prepare(`UPDATE devices SET redirect_status='failed', redirect_error=? WHERE id=?`)
           .run(String(err.message).slice(0, 500), device.id);
         unmintCredentials(deviceCreds, 'devices', device.id);
-        failed.push({ device_id: device.id, label: device.label, error: err.message });
+        failed.push({ device_id: device.id, label: device.label, error: redirectFailure(err.message) });
       }
     }
     // The account's is hoisted out of the loop and so cannot be undone inside

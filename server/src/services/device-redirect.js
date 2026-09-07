@@ -2,7 +2,7 @@ import { db } from '../db/index.js';
 import { decrypt, encrypt } from '../lib/secrets.js';
 import { randomText } from '../lib/slug.js';
 import {
-  normaliseVendorDevice, redirectDriver, redirectDriverOverride,
+  normaliseVendorDevice, redirectDriver, redirectDriverOverride, redirectFailure,
 } from './redirect-provider.js';
 
 /**
@@ -207,7 +207,9 @@ export function redirectEligibility(deviceId) {
  * and the one field that separates them was being dropped on the floor.
  */
 function record(deviceId, status, err = '') {
-  const message = typeof err === 'string' ? err : String(err?.message ?? '');
+  // The vendor's own sentence, plus the part only this portal knows: which
+  // field it means here and where somebody types it. See redirectFailure.
+  const message = redirectFailure(typeof err === 'string' ? err : String(err?.message ?? ''));
   const d = typeof err === 'string' ? null : err?.details;
   const where = [d?.path, d?.vendor_code ? `code ${d.vendor_code}` : '', d?.http_status ? `HTTP ${d.http_status}` : '']
     .filter(Boolean)
