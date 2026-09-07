@@ -387,6 +387,59 @@ describe('what goes on the wire to YMCS', () => {
     assert.equal(last.machineId, 'SN-NEW');
   });
 
+  test('a MAC YMCS already holds is reconciled whatever this portal believed', async () => {
+    /**
+     * Reported from a live deployment: zero-touch stuck on "resource already
+     * exists", and Retry doing nothing at all.
+     *
+     * `replace` is set from this portal's own `redirect_status`, and it used
+     * to be what permitted the replacement. Phones bought through a vendor
+     * channel frequently arrive already in the account, so the very first add
+     * is refused as a duplicate, the row is written `failed`, and every
+     * attempt after it reads that row, declines to replace, and fails
+     * identically. There is no way out: the sweep, the Retry button and the
+     * bulk register all read the same field.
+     *
+     * YMCS refusing the add *is* YMCS saying a record exists, which is better
+     * evidence than a guess made here.
+     */
+    seen.refuseDuplicate = true;
+    seen.held = true;
+
+    const res = await driver().register({
+      mac: '805ec0112233',
+      url: 'https://portal.example/prov/tok/',
+      user: 'u',
+      password: 'p',
+      // Not passed: the caller believes this MAC is not registered, which is
+      // exactly the state a first failure leaves behind.
+    });
+    assert.equal(res.replaced, true);
+  });
+
+  test('and still not when YMCS denies holding it', async () => {
+    // Both conditions that made this safe survive. A cloud refusing as a
+    // duplicate and then denying it holds the MAC is contradicting itself,
+    // and the safe reading of a contradiction is to touch nothing -- which is
+    // what stops an unrelated refusal deleting somebody's device.
+    seen.refuseDuplicate = true;
+    seen.held = true;
+    const d = driver();
+    d.checkMac = async () => ({ known: false });
+
+    await assert.rejects(
+      d.register({
+        mac: '805ec0112233',
+        url: 'https://portal.example/prov/tok/',
+        user: 'u',
+        password: 'p',
+        replace: true,
+      }),
+      /already exists/,
+    );
+    assert.ok(!seen.some((r) => r.path === '/v2/rps/deleteDevices'));
+  });
+
   test('an add that keeps failing never deletes the record it could not replace', async () => {
     // The regression this exists for. Any refusal used to mean "it must
     // already be there", so a MAC the add was failing on for an unrelated

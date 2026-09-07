@@ -333,6 +333,7 @@ export class YealinkRedirect {
   }
 
   /** @param replace  See YmcsRedirect.register -- same reasoning, same order. */
+  /* eslint-disable-next-line no-unused-vars -- kept for the callers' sake; see below. */
   async register({ mac, url, user, password, model, serial, replace = false }) {
     if (!mac) throw new HttpError(422, 'A MAC address is required to register a phone');
     const serverId = await this.#ensureServer({ url, user, password });
@@ -340,7 +341,25 @@ export class YealinkRedirect {
       await this.#addDevice({ mac, serverId, model, serial });
       return { ok: true, mac, url, server_id: serverId };
     } catch (err) {
-      if (!replace || err.details?.retry) throw err;
+      // Not gated on `replace`, and that is the point of it.
+      //
+      // `replace` says only what *this portal's row* believes. The vendor
+      // refusing the add as a duplicate is the vendor itself saying a record
+      // exists, which is better evidence than our own guess -- and gating on
+      // the row meant a MAC the vendor already held could never be reconciled
+      // at all. Phones bought through a Yealink or Fanvil channel are often
+      // already in the account when they arrive, so the very first add is
+      // refused, the row is written `failed`, and every later attempt reads
+      // that row, declines to replace, and fails identically. Reported from a
+      // live deployment as zero-touch stuck on "resource already exists" with
+      // Retry doing nothing.
+      //
+      // The two conditions that actually make this safe are still both here
+      // and still both required: the refusal has to be about a record that
+      // already exists, and the vendor has to confirm it holds this MAC. They
+      // are what stopped an unrelated refusal deleting a device, and nothing
+      // below is reached without them.
+      if (err.details?.retry) throw err;
       // Only when the refusal is about a duplicate and Yealink really does
       // hold this MAC -- see YmcsRedirect.register for what deleting on a
       // guess cost.
@@ -660,11 +679,19 @@ export class YmcsRedirect {
   }
 
   /**
-   * @param replace  This MAC already has a record at YMCS and the details have
-   *   changed. Whether their API treats a second add as an update or refuses
-   *   it as a duplicate is not something this can know, so it does not guess:
-   *   the add is tried, and only if YMCS refuses it *because a record is
-   *   already there* is the old one removed and a new one put in its place.
+   * @param replace  A hint from the caller that this MAC is expected to have a
+   *   record already. It is no longer what *permits* the replacement, and the
+   *   distinction cost a live deployment its zero-touch: it is set from this
+   *   portal's own `redirect_status`, so a MAC the vendor already held was
+   *   refused on the very first add, written `failed`, and then read back as
+   *   "not registered, so do not replace" by every attempt after it. Stuck for
+   *   good, with Retry doing nothing. Phones bought through a vendor channel
+   *   frequently arrive already in the account, so this was not an edge case.
+   *
+   *   What permits the replacement is the vendor's own answer: the add is
+   *   tried, and only if YMCS refuses it *because a record is already there*,
+   *   and only if YMCS then confirms it holds the MAC, is the old one removed
+   *   and a new one put in its place.
    *
    * That last clause is load-bearing and was missing. Any refusal used to be
    * treated as "it must already exist", so a MAC the add was failing on for an
@@ -687,7 +714,25 @@ export class YmcsRedirect {
       const { warning } = await this.#addDevice({ mac, serverId, serial });
       return { ok: true, mac, url, server_id: serverId, ...(warning ? { warning } : {}) };
     } catch (err) {
-      if (!replace || err.details?.retry) throw err;
+      // Not gated on `replace`, and that is the point of it.
+      //
+      // `replace` says only what *this portal's row* believes. The vendor
+      // refusing the add as a duplicate is the vendor itself saying a record
+      // exists, which is better evidence than our own guess -- and gating on
+      // the row meant a MAC the vendor already held could never be reconciled
+      // at all. Phones bought through a Yealink or Fanvil channel are often
+      // already in the account when they arrive, so the very first add is
+      // refused, the row is written `failed`, and every later attempt reads
+      // that row, declines to replace, and fails identically. Reported from a
+      // live deployment as zero-touch stuck on "resource already exists" with
+      // Retry doing nothing.
+      //
+      // The two conditions that actually make this safe are still both here
+      // and still both required: the refusal has to be about a record that
+      // already exists, and the vendor has to confirm it holds this MAC. They
+      // are what stopped an unrelated refusal deleting a device, and nothing
+      // below is reached without them.
+      if (err.details?.retry) throw err;
       // Two conditions, both required, and both erring toward doing nothing.
       // The refusal has to actually be about a record that already exists, and
       // YMCS has to confirm it holds this MAC. A checkMac that itself fails
@@ -1026,11 +1071,11 @@ export class FanvilRedirect {
   }
 
   /**
-   * @param replace  This MAC already has a record at Fanvil and something has
-   *   changed. As with the Yealink drivers the add is tried first and the
-   *   refusal has to actually be about a duplicate before anything is
-   *   disturbed -- deleting on a guess is what once made editing a phone
-   *   remove it from the vendor's console altogether.
+   * @param replace  A hint, not the permission -- see YmcsRedirect.register.
+   *   As with the Yealink drivers the add is tried first and the refusal has
+   *   to actually be about a duplicate, confirmed by the vendor, before
+   *   anything is disturbed. Deleting on a guess is what once made editing a
+   *   phone remove it from the vendor's console altogether.
    *
    * Where this differs, and better: Fanvil has an edit endpoint. A MAC that is
    * already there is *moved* to the right group with one PUT, so there is no
@@ -1048,7 +1093,25 @@ export class FanvilRedirect {
       await this.#call('POST', '/oapi/devices', { body: { mac: address, configId: Number(id) } });
       return { ok: true, mac, url, server_id: id, ...carry };
     } catch (err) {
-      if (!replace || err.details?.retry) throw err;
+      // Not gated on `replace`, and that is the point of it.
+      //
+      // `replace` says only what *this portal's row* believes. The vendor
+      // refusing the add as a duplicate is the vendor itself saying a record
+      // exists, which is better evidence than our own guess -- and gating on
+      // the row meant a MAC the vendor already held could never be reconciled
+      // at all. Phones bought through a Yealink or Fanvil channel are often
+      // already in the account when they arrive, so the very first add is
+      // refused, the row is written `failed`, and every later attempt reads
+      // that row, declines to replace, and fails identically. Reported from a
+      // live deployment as zero-touch stuck on "resource already exists" with
+      // Retry doing nothing.
+      //
+      // The two conditions that actually make this safe are still both here
+      // and still both required: the refusal has to be about a record that
+      // already exists, and the vendor has to confirm it holds this MAC. They
+      // are what stopped an unrelated refusal deleting a device, and nothing
+      // below is reached without them.
+      if (err.details?.retry) throw err;
       if (!looksLikeDuplicate(err)) throw err;
       const held = await this.checkMac(mac).catch(() => ({ known: false }));
       if (!held.known) throw err;

@@ -323,6 +323,13 @@ account's URL.
   need to be added to your account first, or claimed — check the phone shows up
   in the Yealink console. The exact vendor message is on the phone's row and in
   the activity log.
+- **Register failed, "resource already exists".** The MAC is already in your
+  vendor account — commonly because phones bought through a vendor channel
+  arrive already registered there. The portal now reconciles that: it repoints
+  the existing record here rather than treating it as a permanent failure, and
+  the sweep does it on its own within fifteen minutes. If you see this on a
+  build before that fix it never clears, because the retry read the row's own
+  "failed" status and declined to replace anything.
 - **The phone never fetches (Last fetched stays empty).** It never reached
   Yealink, or Yealink is not redirecting it. Confirm the MAC in the Yealink
   console points at your URL, and that the phone has internet and its clock is

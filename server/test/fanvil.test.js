@@ -342,14 +342,46 @@ describe('a MAC Fanvil already holds', () => {
     assert.equal(seen.held.get('0C:38:3E:11:22:33'), 1);
   });
 
-  test('is not repointed when replace was not asked for', async () => {
+  test('is repointed even when this portal did not think it was registered', async () => {
+    /**
+     * The row's own `redirect_status` used to be what permitted this, and that
+     * cost a live deployment its zero-touch. Phones bought through a vendor
+     * channel often arrive already in the account, so the very first add is
+     * refused as a duplicate, the row is written `failed`, and every attempt
+     * after it reads that row, declines to replace, and fails identically.
+     * Stuck for good, with Retry doing nothing.
+     *
+     * The vendor refusing the add *is* the vendor saying a record exists. That
+     * is better evidence than this portal's guess, and it is what permits the
+     * reconciliation now.
+     */
     await driver().register({ mac: '0c383e112233', url: URL_A, user: 'u', password: 'p' });
     seen.length = 0;
+
+    // replace is not passed at all -- the caller believes nothing is there.
+    const out = await driver().register({ mac: '0c383e112233', url: URL_B, user: 'u', password: 'p' });
+    assert.equal(out.ok, true);
+    assert.equal(out.replaced, true);
+    assert.ok(paths().includes('PUT /oapi/devices/0C:38:3E:11:22:33'));
+    assert.equal(seen.held.get('0C:38:3E:11:22:33'), 2);
+  });
+
+  test('but only when Fanvil confirms it actually holds the MAC', async () => {
+    // Both safety conditions survive: the refusal has to be about a duplicate,
+    // and the vendor has to say it holds this one. A cloud that refuses as a
+    // duplicate and then denies holding it is contradicting itself, and the
+    // safe reading of a contradiction is to touch nothing.
+    seen.groups.set(fanvilGroupName(URL_A), { id: 5, configGroupValue: fanvilServerParts(URL_A) });
+    const d = driver();
+    d.checkMac = async () => ({ known: false });
+    seen.held.set('0C:38:3E:11:22:33', 5);
+    seen.length = 0;
+
     await assert.rejects(
-      driver().register({ mac: '0c383e112233', url: URL_B, user: 'u', password: 'p' }),
+      d.register({ mac: '0c383e112233', url: URL_B, user: 'u', password: 'p', replace: true }),
       /already exists/,
     );
-    assert.ok(!paths().some((p) => p.startsWith('PUT')));
+    assert.ok(!paths().some((p) => p.startsWith('PUT') || p.startsWith('DELETE')));
   });
 });
 
