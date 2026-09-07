@@ -93,32 +93,68 @@ describe('how often a phone comes back', () => {
   });
 });
 
-describe('nothing at all, rather than something blank', () => {
+describe('the address is written even when there is no credential', () => {
   /**
-   * Each of these is a phone that would be *worse off* for having been sent a
-   * file. Renders to the empty string, so the parameter is simply absent and
-   * the handset keeps whatever it is already using.
+   * This block required a URL *and* a username *and* a password, and that was
+   * wrong in the direction that produces the exact symptom it exists to
+   * prevent.
+   *
+   * An account served through a window, or with "let phones fetch at any time"
+   * switched on, has no provisioning credential at all -- and on those a phone
+   * needs the address and nothing else. Demanding a password too meant the
+   * block rendered empty, the file told the handset nothing about where to
+   * fetch from, and a phone that had provisioned once never came back. From
+   * every screen here that is indistinguishable from a phone sitting idle.
+   *
+   * Reported from a live deployment: always-available on, the phone fetching
+   * once and then never again, and a reboot changing nothing.
    */
   for (const [what, args] of [
     ['no credential has ever been issued for the account', { url: URL_A, user: '', password: '' }],
     ['a username but no password', { url: URL_A, user: 'prov-acme', password: '' }],
     ['a password but no username', { url: URL_A, user: '', password: 'secret' }],
+  ]) {
+    test(`${what}: the phone is still told where to fetch from`, () => {
+      const yealink = autoProvisionYealink(args);
+      assert.match(yealink, /^static\.auto_provision\.server\.url = https:/m);
+      // A half credential is no credential: writing a username with no
+      // password would have the phone offer one it cannot complete.
+      assert.doesNotMatch(yealink, /server\.username/);
+      assert.doesNotMatch(yealink, /server\.password/);
+      // And it still comes back on a schedule, which is the other half of not
+      // provisioning exactly once.
+      assert.match(yealink, /repeat\.enable = 1/);
+
+      const polycom = autoProvisionPolycom(args);
+      assert.match(polycom, /device\.prov\.serverName="https:/);
+      assert.match(polycom, /device\.prov\.serverName\.set="1"/);
+      assert.doesNotMatch(polycom, /device\.prov\.user=/);
+      assert.doesNotMatch(polycom, /device\.prov\.password=/);
+    });
+  }
+
+  test('and with a credential, all of it is written', () => {
+    const out = autoProvisionYealink({ url: URL_A, ...CREDS });
+    assert.match(out, /server\.url = https:/);
+    assert.match(out, /server\.username = prov-acme/);
+    assert.match(out, /server\.password = a-long-random-secret/);
+  });
+});
+
+describe('nothing at all, rather than something blank', () => {
+  /**
+   * The address is the one that is never written empty. A parameter left out
+   * leaves the phone on what it already had; a blank *address* takes it away --
+   * the handset stores nothing, asks nowhere on every later boot, and has
+   * already spent its one redirection at the vendor.
+   */
+  for (const [what, args] of [
     ['no provisioning URL, because PUBLIC_BASE_URL is unset', { url: '', ...CREDS }],
     ['nothing at all', {}],
   ]) {
     test(`${what}: Yealink`, () => assert.equal(autoProvisionYealink(args), ''));
     test(`${what}: Polycom`, () => assert.equal(autoProvisionPolycom(args), ''));
   }
-
-  test('an account still on installer windows gets a file with no server block in it', () => {
-    // The common case, not an edge one: an account that has never registered a
-    // phone with a vendor has no credential, and every handset on it is served
-    // through a window somebody opens. Writing blanks here would break the one
-    // flow that still works for them.
-    const out = autoProvisionYealink({ url: URL_A, user: '', password: '' });
-    assert.equal(out, '');
-    assert.doesNotMatch(out, /auto_provision/);
-  });
 });
 
 describe('a template that asks for an address there is none of', () => {

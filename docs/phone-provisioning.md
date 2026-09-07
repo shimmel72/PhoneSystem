@@ -725,8 +725,17 @@ same reason in different words:
   the download credentials into the handset. A Fanvil set up by hand does need
   them typed in.
 
-**Blank is worse than absent.** These render to *nothing* when the account has
-no credential or `PUBLIC_BASE_URL` is unset, rather than to an empty value. A
+**The address is written even when there is no credential.** An account served
+through a window, or with *let phones fetch at any time* on, has no
+provisioning credential at all — and on those a phone needs the address and
+nothing else. Requiring a password too meant the block rendered empty, the file
+told the handset nothing about where to fetch from, and a phone that had
+provisioned once never came back. From every screen here that is
+indistinguishable from a phone sitting idle.
+
+**Blank is worse than absent.** These render to *nothing* when there is no
+`PUBLIC_BASE_URL` or no provisioning URL for the account, rather than to an
+empty value. A
 parameter left out leaves the phone on what it already had; a parameter written
 blank takes it away — the handset stores an empty address, asks nothing on
 every later boot, and has already spent its one redirection at the vendor, so

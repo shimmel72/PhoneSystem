@@ -41,8 +41,25 @@
  * whatever setting that number happens to be.
  */
 
-/** Nothing to write unless there is both somewhere to go and a way in. */
-const usable = (url, user, password) => Boolean(url && user && password);
+/**
+ * The address is the part that matters; the credential is not always needed.
+ *
+ * This required all three and that was wrong, in the direction that produces
+ * exactly the symptom the whole block exists to prevent. An account served
+ * through a window, or with "let phones fetch at any time" switched on, has no
+ * provisioning credential at all -- and on those the phone needs the *URL* and
+ * nothing else. Demanding a password too meant the block rendered empty, the
+ * file told the handset nothing about where to fetch from, and a phone that
+ * had provisioned once never came back. Which is indistinguishable, from every
+ * screen here, from a phone that is simply idle.
+ *
+ * So the URL is written whenever there is one, and the credential lines are
+ * added when there is a credential to write. A missing username line leaves
+ * the phone's own alone; a missing *address* leaves it with nowhere to go, and
+ * that is the one that is never written blank.
+ */
+const hasAddress = (url) => Boolean(url);
+const hasCredential = (user, password) => Boolean(user && password);
 
 /**
  * Yealink's provisioning server, as `static.` parameters.
@@ -69,19 +86,27 @@ export function repeatMinutes() {
 }
 
 export function autoProvisionYealink({ url, user, password, minutes = repeatMinutes() } = {}) {
-  if (!usable(url, user, password)) return '';
-  return [
-    '## Where this phone fetches from next time, and what it presents when it',
-    '## does. Without these it provisions once -- when the vendor cloud sends',
-    '## it here -- and then never checks again, silently.',
+  if (!hasAddress(url)) return '';
+  const lines = [
+    '## Where this phone fetches from next time. Without this it provisions',
+    '## once -- when the vendor cloud sends it here -- and then never checks',
+    '## again, silently.',
     `static.auto_provision.server.url = ${url}`,
-    `static.auto_provision.server.username = ${user}`,
-    `static.auto_provision.server.password = ${password}`,
+  ];
+  if (hasCredential(user, password)) {
+    lines.push(
+      '## And what it presents when it asks.',
+      `static.auto_provision.server.username = ${user}`,
+      `static.auto_provision.server.password = ${password}`,
+    );
+  }
+  lines.push(
     '## Re-read on a schedule as well as at boot, because a desk phone may not',
     '## be power-cycled for a year.',
     'static.auto_provision.repeat.enable = 1',
     `static.auto_provision.repeat.minutes = ${minutes}`,
-  ].join('\n');
+  );
+  return lines.join('\n');
 }
 
 /**
@@ -96,15 +121,17 @@ export function autoProvisionYealink({ url, user, password, minutes = repeatMinu
  * codec attributes.
  */
 export function autoProvisionPolycom({ url, user, password } = {}) {
-  if (!usable(url, user, password)) return '';
+  if (!hasAddress(url)) return '';
   const attr = (name, value) =>
     `    ${name}="${String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}"`;
-  return [
-    attr('device.prov.serverName', url),
-    attr('device.prov.serverName.set', '1'),
-    attr('device.prov.user', user),
-    attr('device.prov.user.set', '1'),
-    attr('device.prov.password', password),
-    attr('device.prov.password.set', '1'),
-  ].join('\n');
+  const lines = [attr('device.prov.serverName', url), attr('device.prov.serverName.set', '1')];
+  if (hasCredential(user, password)) {
+    lines.push(
+      attr('device.prov.user', user),
+      attr('device.prov.user.set', '1'),
+      attr('device.prov.password', password),
+      attr('device.prov.password.set', '1'),
+    );
+  }
+  return lines.join('\n');
 }
