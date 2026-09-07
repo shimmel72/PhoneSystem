@@ -654,6 +654,56 @@ use are:
 | `{{codecs_yealink}}` | Those codecs as a Yealink codec table, with the rest of the table turned off |
 | `{{codecs_polycom}}` | Those codecs as `voice.codecPref.*` attributes — chosen ones ranked, the rest zeroed |
 | `{{codecs_grandstream}}` | Those codecs as preferred-vocoder P-values, `P57` onward |
+| `{{codecs_fanvil}}` | Those codecs as a Fanvil `VoiceCodecMap` — the list *is* the preference, so nothing is ranked or zeroed |
+| `{{autoprovision_yealink}}` | **Where this phone fetches from next time**, and the credential it presents — as `static.auto_provision.*` parameters. Empty when the account has no credential, so nothing blank is ever written into a handset |
+| `{{autoprovision_polycom}}` | The same as `device.prov.*` attributes, each with the `.set="1"` companion it needs |
+| `{{provisioning_url}}` | Just the address, for a template that wants to place it itself |
+| `{{provisioning_user}}` / `{{provisioning_password}}` | Just the credential |
+
+### The file has to tell the phone where to come back to
+
+This is the one that is easy to leave out and expensive to leave out.
+
+**A vendor cloud redirects a handset once.** That is what RPS and FDPS are for:
+the phone boots, asks the cloud, is told an address, and stores it. From then
+on it uses what it stored, and most firmware never asks the cloud again unless
+the phone is factory reset.
+
+So a config file that does not write the server address down produces a phone
+that provisions perfectly on the day it is installed and **then never checks
+again**. An extension change, a new key layout, a rotated SIP password — none
+of it reaches the fleet. Nothing reports a failure, because nothing failed. The
+only symptom is a *Last fetched* date on the row that stops moving, which looks
+exactly like a phone sitting quietly doing its job.
+
+It is also the only way a phone set up **by hand or by DHCP option 66** ever
+gets a credential. Those arrive knowing a URL and nothing else — and the moment
+any handset on the account is registered with a vendor, the endpoint starts
+asking *every* device on that account for HTTP authentication. Without this
+block those phones are answered 401 for ever, having worked perfectly the day
+before.
+
+The four Yealink starters and the Polycom one carry it. Two do not, and for the
+same reason in different words:
+
+- **Grandstream** configures by numbered P-value. Every other make here *names*
+  the setting, so a name this project has wrong is simply ignored — but a wrong
+  P-value is stored against whatever setting that number happens to be. Set the
+  config server path, username and password on the phone, or add the P-values
+  from Grandstream's own template for your model.
+- **Fanvil** does not need it on the FDPS path: the configuration group *is*
+  the phone's Auto Provision page, so FDPS has already written the address and
+  the download credentials into the handset. A Fanvil set up by hand does need
+  them typed in.
+
+**Blank is worse than absent.** These render to *nothing* when the account has
+no credential or `PUBLIC_BASE_URL` is unset, rather than to an empty value. A
+parameter left out leaves the phone on what it already had; a parameter written
+blank takes it away — the handset stores an empty address, asks nothing on
+every later boot, and has already spent its one redirection at the vendor, so
+there is no way to reach it again except by hand at whatever site it was posted
+to. For the same reason, a template that uses the bare `{{provisioning_url}}`
+on a deployment with no `PUBLIC_BASE_URL` is **refused** rather than rendered.
 
 ### Codecs
 

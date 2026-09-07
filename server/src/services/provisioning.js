@@ -4,6 +4,7 @@ import { codecsFanvil, codecsGrandstream, codecsPolycom, codecsYealink } from '.
 import { registrarHost, sipPort, sdesTransport, srtpRequired } from '../lib/sip.js';
 import { orbitForPhones, orbitSlots, parkKeysYealink, parkKeysPolycom } from '../lib/parking.js';
 import { fullKeyPlan, keysYealink, keysPolycom } from '../lib/phone-keys.js';
+import { autoProvisionPolycom, autoProvisionYealink } from '../lib/auto-provision.js';
 
 /**
  * Auto-provisioning: turning a handset's settings into the file it asks for.
@@ -82,6 +83,53 @@ export function provisioningWays(device, tenant) {
   };
 }
 
+/**
+ * The credential this handset can already present, or nothing.
+ *
+ * Reads; never creates. `provisioning_user` on a device row is what the
+ * endpoint uses to decide that the phone must authenticate rather than be
+ * served inside an open window, so minting one here would quietly take the
+ * installer flow away from every device on the platform -- the Open button
+ * disappears and a phone on a desk with no credential yet cannot be served at
+ * all. Credentials are created where one is genuinely handed over: registering
+ * with a vendor, or reading them off the provisioning screen.
+ *
+ * The device's own is preferred: it is scoped to one handset and names it in
+ * the audit trail. The account's is the fallback because it is what a vendor
+ * cloud is given -- a vendor server entry is one per URL, with nowhere to put
+ * a per-phone password -- and the endpoint accepts either.
+ */
+export function provisioningCredential(device) {
+  if (device.provisioning_user && device.provisioning_password) {
+    return { user: device.provisioning_user, password: decrypt(device.provisioning_password) };
+  }
+  const tenant = db
+    .prepare('SELECT provisioning_user, provisioning_password FROM tenants WHERE id = ?')
+    .get(device.tenant_id);
+  if (tenant?.provisioning_user && tenant.provisioning_password) {
+    return { user: tenant.provisioning_user, password: decrypt(tenant.provisioning_password) };
+  }
+  // An account still on windows alone. Nothing to write, and the blocks below
+  // render to nothing rather than to a blank.
+  return { user: '', password: '' };
+}
+
+/**
+ * The address a phone fetches its own file from, or nothing.
+ *
+ * Empty rather than partial, deliberately, and the caller refuses to render a
+ * template that wanted it -- see the problems list in renderForDevice. A
+ * handset that stores half an address is worse than one that stores none: it
+ * asks the wrong place on every boot, it has already used up its one
+ * redirection from the vendor's cloud, and there is no way to reach it again
+ * except by hand, at whatever site it was posted to.
+ */
+export function provisioningUrl(token) {
+  const base = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+  if (!base || !token) return '';
+  return `${base}/prov/${token}/`;
+}
+
 /** Everything a template may refer to, and what it means. */
 export const VARIABLES = [
   ['mac', 'MAC address, lower case, no separators — 001565abcdef'],
@@ -127,6 +175,23 @@ export const VARIABLES = [
   ['timezone', 'The account’s timezone — America/New_York'],
   ['voicemail_number', 'What this phone dials to reach voicemail'],
   ['ntp_server', 'Time server, from NTP_SERVER (default pool.ntp.org)'],
+  [
+    'provisioning_url',
+    'Where this phone fetches its own config file — the account’s provisioning URL. Put it in the '
+      + 'template so the handset keeps checking after the vendor cloud has redirected it once',
+  ],
+  ['provisioning_user', 'The HTTP username this phone presents when it fetches its file'],
+  ['provisioning_password', 'The HTTP password that goes with it — this device’s alone'],
+  [
+    'autoprovision_yealink',
+    'The whole block that tells a Yealink where to fetch from next time and how to authenticate, '
+      + 'as static.auto_provision parameters. Empty when the account has no provisioning '
+      + 'credential, so nothing blank is ever written into a phone',
+  ],
+  [
+    'autoprovision_polycom',
+    'The same for a Polycom, as device.prov attributes with the .set="1" companions each one needs',
+  ],
   ['admin_password', 'The phone’s own web-interface password, from PHONE_ADMIN_PASSWORD'],
   ['park_ext', 'What this account transfers a call to in order to park it — blank if it has no orbit'],
   ['park_slots', 'The orbit’s slot numbers, comma separated — 71,72,73'],
@@ -189,6 +254,11 @@ const RAW_VALUES = new Set([
   'codecs_polycom',
   'codecs_grandstream',
   'codecs_fanvil',
+  // Several lines of settings, generated from the account's own credential and
+  // this deployment's own URL -- nothing an account can type reaches them. See
+  // lib/auto-provision.js for why they must be able to render to nothing.
+  'autoprovision_yealink',
+  'autoprovision_polycom',
 ]);
 
 /** `{{name}}`, with optional spaces inside the braces. */
@@ -271,6 +341,7 @@ export function deviceVariables(deviceId) {
     .prepare(
       `SELECT d.*, e.number AS extension_number, e.display_name AS extension_name,
               t.name AS tenant_name, t.sip_domain, t.timezone AS tenant_timezone,
+              t.provisioning_token,
               u.name AS user_name
          FROM devices d
          LEFT JOIN extensions e ON e.id = d.extension_id
@@ -291,6 +362,19 @@ export function deviceVariables(deviceId) {
   // park keys, rather than a phone full of buttons that watch nothing.
   const orbit = orbitForPhones(device.tenant_id);
   const server = registrar.host || device.sip_domain || '';
+  // Whatever credential this handset can already present, and never a new one.
+  //
+  // Minting here looked right and was badly wrong: `provisioning_user` on the
+  // row is what the endpoint reads to decide that a phone must authenticate,
+  // so creating one during a *render* silently switched every device on the
+  // platform out of the installer-window flow. The Open button vanishes, and a
+  // phone standing on a desk with no credential yet can no longer be served at
+  // all. Reading is the only safe thing to do here.
+  //
+  // The device's own is preferred over the account's because it is scoped to
+  // one handset and names it in the audit trail; the account's is what the
+  // vendor cloud hands out, and the endpoint takes either.
+  const creds = provisioningCredential(device);
   // Keys that point at something no longer on the account are dropped here
   // rather than written: the phone would subscribe to nothing and the key
   // would sit dark, which is indistinguishable from a switch that publishes
@@ -345,6 +429,39 @@ export function deviceVariables(deviceId) {
       timezone: device.tenant_timezone || 'America/New_York',
       voicemail_number: process.env.VOICEMAIL_FEATURE_CODE || '*97',
       ntp_server: process.env.NTP_SERVER || 'pool.ntp.org',
+      // Where this handset fetches from next time, and what it presents when
+      // it does.
+      //
+      // Sending these *in the file* is what makes provisioning survive its own
+      // first success. A vendor cloud redirects a phone once -- that is what
+      // RPS and FDPS are for -- and after that the handset uses whatever it
+      // stored. A file that never wrote a server down leaves a phone that
+      // provisioned perfectly on day one and then never checks again: an
+      // extension change, a new key layout, a rotated SIP password, none of it
+      // reaches the fleet, and nothing reports a failure because nothing
+      // failed. The row just shows a "last fetched" date that stops moving.
+      //
+      // It is also the only way a phone set up by hand or by DHCP option 66
+      // ever gets a credential. Those arrive knowing a URL and nothing else,
+      // and the moment any handset on the account is registered the endpoint
+      // starts demanding Basic auth from all of them -- so without this they
+      // are answered 401 for ever, having worked the day before.
+      provisioning_url: provisioningUrl(device.provisioning_token),
+      // The device's own, not the account's. Both are accepted by the
+      // endpoint, and this one is the stronger: it is scoped to one handset
+      // and it names that handset in the audit trail. The account credential
+      // stays what the vendor's cloud is given, because a vendor server entry
+      // is one per URL and has nowhere to put a per-phone password.
+      provisioning_user: creds.user,
+      provisioning_password: creds.password,
+      autoprovision_yealink: autoProvisionYealink({
+        url: provisioningUrl(device.provisioning_token),
+        ...creds,
+      }),
+      autoprovision_polycom: autoProvisionPolycom({
+        url: provisioningUrl(device.provisioning_token),
+        ...creds,
+      }),
       admin_password: process.env.PHONE_ADMIN_PASSWORD || '',
       park_ext: orbit ? String(orbit.park_ext) : '',
       park_slots: orbit ? orbitSlots(orbit).join(',') : '',
@@ -493,6 +610,18 @@ export function renderForDevice(deviceId) {
     problems.push(
       'No registrar address is configured, so the phone would be told to register to nothing. ' +
         'Set SIP_REGISTRAR_HOST in server/.env.',
+    );
+  }
+  // A template that writes the provisioning server into the phone must never
+  // write a blank one. The handset would store it, ask nothing on every later
+  // boot, and it has already spent its single redirection at the vendor -- so
+  // this is one of the few faults here that cannot be fixed from the portal
+  // afterwards. Refusing to build the file leaves the phone on whatever it had.
+  if (!vars.provisioning_url && /\{\{\s*provisioning_url\s*\}\}/i.test(model.template)) {
+    problems.push(
+      'This template tells the phone where to fetch from next time, and there is no address to '
+      + 'give it. Turn the provisioning URL on for this account, and set PUBLIC_BASE_URL in '
+      + 'server/.env.',
     );
   }
   if (problems.length) return { device, model, problems };

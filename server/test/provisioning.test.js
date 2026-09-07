@@ -565,7 +565,8 @@ describe('the endpoint the phones talk to', () => {
          db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (11,1,'1001','Dana')").run();
          const m = db.prepare(\`INSERT INTO phone_models (vendor,model,file_pattern,format,template)
                                VALUES ('Testphone','TP-1','{mac}.cfg','text','user = {{sip_username}}
-pass = {{sip_password}}')\`).run();
+pass = {{sip_password}}
+{{autoprovision_yealink}}')\`).run();
          db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,mac_address,phone_model_id,
                                           sip_username,sip_password)
                      VALUES (1,1,11,'Dana desk','001565aabbcc',?,'acme-aa11bb','sip-secret-1')\`)
@@ -831,6 +832,71 @@ pass = {{sip_password}}')\`).run();
     assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`, { auth: `${user}:${password}` })).status, 200);
 
     await api2(`/provisioning/devices/${deviceId}/credentials`, { method: 'POST', body: { clear: true } });
+  });
+
+  /**
+   * The file has to carry the phone's way back in.
+   *
+   * A vendor cloud redirects a handset once and the phone then uses whatever
+   * it stored, so a file that writes no server address produces a device that
+   * provisions perfectly on day one and never checks again -- silently, with
+   * nothing to see but a "last fetched" date that stops moving.
+   *
+   * What is proved here is the round trip rather than the presence of a
+   * string: the credential the phone is handed in its own config file is used,
+   * as a phone would use it, to fetch that file again. A block that wrote a
+   * plausible-looking credential the endpoint did not accept would pass any
+   * assertion about the text and lock a fleet out on its second boot.
+   */
+  test('the file hands the phone a server address and a credential that works', async () => {
+    const made = await api2(`/provisioning/devices/${deviceId}/credentials`, { method: 'POST' });
+    const { user, password } = made.body.data;
+    await api2('/provisioning/server', { method: 'PATCH', body: { always: true } });
+
+    const served = await call(`/prov/${token}/001565aabbcc.cfg`, { auth: `${user}:${password}` });
+    assert.equal(served.status, 200);
+    const file = await served.text();
+
+    // The address it will ask next time, and it must be this account's.
+    const url = /static\.auto_provision\.server\.url = (\S+)/.exec(file)?.[1];
+    assert.ok(url, 'the file told the phone nothing about where to fetch from');
+    assert.ok(url.includes(`/prov/${token}/`), `the phone was pointed at ${url}`);
+
+    // And the credential, used exactly as the phone would use it.
+    const fileUser = /static\.auto_provision\.server\.username = (\S+)/.exec(file)?.[1];
+    const filePass = /static\.auto_provision\.server\.password = (\S+)/.exec(file)?.[1];
+    assert.ok(fileUser && filePass, 'the file carried no credential');
+    const again = await call(`/prov/${token}/001565aabbcc.cfg`, { auth: `${fileUser}:${filePass}` });
+    assert.equal(again.status, 200, 'the credential in the file was refused by the endpoint');
+
+    await api2(`/provisioning/devices/${deviceId}/credentials`, { method: 'POST', body: { clear: true } });
+    await api2('/provisioning/server', { method: 'PATCH', body: { always: false } });
+  });
+
+  /**
+   * The regression that writing this feature caused, and the reason the block
+   * renders to nothing rather than to a blank.
+   *
+   * `provisioning_user` on the row is what the endpoint reads to decide a
+   * phone must authenticate. Creating one while *rendering* a file therefore
+   * switched every device on the platform out of the installer-window flow at
+   * a stroke: the Open button disappears, and a handset standing on a desk
+   * with no credential yet cannot be served at all.
+   */
+  test('rendering a file never gives a phone credentials it did not have', async () => {
+    const credentialed = async () =>
+      (await api2('/provisioning/status')).body.data.ready.find((p) => p.device_id === deviceId)
+        ?.has_credentials;
+    assert.equal(await credentialed(), false);
+
+    await api2(`/provisioning/devices/${deviceId}/open`, { method: 'POST' });
+    // Rendered here, and rendered again by the fetch below.
+    assert.equal((await api2(`/provisioning/devices/${deviceId}/file`)).status, 200);
+
+    assert.equal(await credentialed(), false, 'rendering minted a credential');
+
+    // And the window still works, which is the thing that broke.
+    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 200);
   });
 
   test('always-available serves repeatedly, and only when switched on', async () => {
@@ -1623,6 +1689,76 @@ describe('bringing a starter template forward on upgrade', () => {
     // The point of the change: both firmware families in one file.
     assert.match(now, /account\.1\.sip_server\.1\.address/);
     assert.match(now, /account\.1\.sip_server_host/);
+  });
+
+  test('every recorded wording, including the newest, comes forward', async () => {
+    const { STARTER_PHONE_MODELS } = await import('../src/data/phone-models.js');
+    for (const model of STARTER_PHONE_MODELS.filter((m) => m.supersedes.length)) {
+      for (const previous of model.supersedes) {
+        db4.prepare(
+          `UPDATE phone_models SET template = ?
+            WHERE reseller_id IS NULL AND vendor = ? AND model = ?`,
+        ).run(previous, model.vendor, model.model);
+        mod4.migrate();
+        const now = db4
+          .prepare('SELECT template FROM phone_models WHERE reseller_id IS NULL AND vendor = ? AND model = ?')
+          .get(model.vendor, model.model).template;
+        assert.equal(now, model.template, `${model.vendor} ${model.model} did not come forward`);
+      }
+    }
+  });
+
+  test('the wording being replaced this release is actually recorded', async () => {
+    /**
+     * The failure this catches is the quiet one, and iterating `supersedes`
+     * cannot catch it: a change that edits a starter template and forgets to
+     * record the outgoing text leaves a list that is still internally
+     * consistent. Every entry in it still upgrades, every test still passes,
+     * and not one existing deployment receives the change -- which for this
+     * release would mean a fleet that goes on never writing down where to
+     * fetch from.
+     *
+     * So this asserts the relationship instead of the list: this release added
+     * the provisioning-server block and nothing else, so removing that block
+     * from the current template has to give back, byte for byte, the version
+     * it replaced. If the last recorded entry is some older wording, it will
+     * not.
+     *
+     * A later change that edits these templates for another reason will fail
+     * here, and should: the fix is to record the outgoing text, which is
+     * exactly the step being guarded.
+     */
+    const { STARTER_PHONE_MODELS } = await import('../src/data/phone-models.js');
+    const undo = {
+      yealink: (t) => t.replace('{{autoprovision_yealink}}\n', ''),
+      polycom: (t) => t.replace('\n{{autoprovision_polycom}}', ''),
+    };
+    const carrying = STARTER_PHONE_MODELS.filter((m) =>
+      /\{\{\s*autoprovision_/.test(m.template));
+    assert.equal(carrying.length, 5, 'the set of templates carrying the block changed');
+
+    for (const model of carrying) {
+      const kind = /autoprovision_yealink/.test(model.template) ? 'yealink' : 'polycom';
+      assert.equal(
+        undo[kind](model.template),
+        model.supersedes[model.supersedes.length - 1],
+        `${model.vendor} ${model.model}: the wording this release replaced is not in supersedes, `
+          + 'so no existing deployment would receive the change',
+      );
+    }
+  });
+
+  test('every Yealink and Polycom starter now tells the phone where to fetch from', async () => {
+    // The whole point of the change. A file that does not write the server
+    // down provisions a handset once -- when the vendor cloud sends it here --
+    // and then never again, with nothing anywhere reporting a failure.
+    const { STARTER_PHONE_MODELS } = await import('../src/data/phone-models.js');
+    for (const model of STARTER_PHONE_MODELS) {
+      const vendor = model.vendor.toLowerCase();
+      const wants = vendor === 'yealink' || vendor === 'polycom';
+      const has = /\{\{\s*autoprovision_(yealink|polycom)\s*\}\}/.test(model.template);
+      assert.equal(has, wants, `${model.vendor} ${model.model}`);
+    }
   });
 
   test("a template somebody edited is left exactly as they left it", async () => {

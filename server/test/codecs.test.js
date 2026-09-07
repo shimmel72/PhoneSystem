@@ -11,6 +11,7 @@ import {
   parseCodecs,
   validateCodecs,
 } from '../src/lib/codecs.js';
+import { autoProvisionPolycom, autoProvisionYealink } from '../src/lib/auto-provision.js';
 
 /**
  * The codec set is one decision written in four spellings, and every one of
@@ -218,6 +219,20 @@ describe('every built-in template is told the codecs', () => {
     park_slot_count: '2',
     park_keys_yealink: '',
     park_keys_polycom: '',
+    // The provisioning-server block, which every shipped template but
+    // Grandstream's and Fanvil's now carries. Rendered here so this suite
+    // exercises the file a phone actually receives, rather than one with a
+    // hole where the block would be.
+    autoprovision_yealink: autoProvisionYealink({
+      url: 'https://portal.example.test/prov/aaaabbbbccccddddeeeeffff00001111/',
+      user: 'prov-acme',
+      password: 'a-secret',
+    }),
+    autoprovision_polycom: autoProvisionPolycom({
+      url: 'https://portal.example.test/prov/aaaabbbbccccddddeeeeffff00001111/',
+      user: 'prov-acme',
+      password: 'a-secret',
+    }),
   };
 
   for (const model of STARTER_PHONE_MODELS) {
