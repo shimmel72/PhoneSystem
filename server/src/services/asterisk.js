@@ -179,6 +179,16 @@ class MockDriver {
         extension: r.number ?? '',
         display_name: r.display_name ?? r.label,
         state: online ? 'Reachable' : 'Unreachable',
+        // The same two names the AMI driver returns, which it says it shares
+        // with this one so the screens need not know which switch they are
+        // looking at -- and this driver did not have them. Every caller that
+        // asked `registered` got undefined and read it as "no", so on a
+        // simulated switch the Re-read and Restart buttons refused every
+        // handset as unregistered, on the same screen that had just drawn it
+        // Reachable. Derived from `online` rather than set true, so the driver
+        // does not start contradicting its own state column instead.
+        registered: online,
+        on_switch: true,
         contact: online ? `sip:${r.sip_username}@${192 + (r.id % 60)}.0.2.${10 + (r.id % 200)}:5060` : '',
         latency_ms: online ? 8 + ((r.id * 13) % 60) : null,
         user_agent: online

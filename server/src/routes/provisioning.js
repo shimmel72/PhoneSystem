@@ -11,6 +11,7 @@ import { requireRole } from '../middleware/auth.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { tar } from '../lib/tar.js';
 import { DEFAULT_DEVICE_CODECS } from '../lib/sip.js';
+import { rebootEvent, rebootIsCertain } from '../lib/reboot-event.js';
 import {
   VARIABLES,
   deviceVariables,
@@ -1269,7 +1270,8 @@ router.post(
 );
 
 /**
- * Tells a phone that is registered right now to go and re-read its file.
+ * Tells a phone that is registered right now to go and re-read its file --
+ * and, on the route below it, to restart on the way.
  *
  * The closest thing to pushing a configuration at a handset that exists, and
  * it is worth being exact about what it does: the NOTIFY carries no settings.
@@ -1277,57 +1279,108 @@ router.post(
  * wherever it was already told to look. So it does nothing for a handset that
  * has never been provisioned -- that one does not know where to look, and is
  * not registered to be told.
+ *
+ * The half both buttons share: a phone that can be told, and a file waiting
+ * for it when it asks.
+ *
+ * `restart` is the only difference. Everything before it -- the registration,
+ * the window, the audit trail -- is the same question in both cases, and it is
+ * the *window* that makes sharing this worth doing rather than writing the
+ * route twice: telling a handset to go and re-read and then refusing it the
+ * file is worse than not telling it at all, and on a reboot it is worse again,
+ * because the phone has dropped its calls to do it.
  */
+async function tellPhoneToFetch(req, { restart }) {
+  const device = loadDevice(req);
+  requireCustomerAdmin(req);
+
+  const registrations = await asterisk()
+    .listRegistrations([device.tenant_id])
+    .catch(() => []);
+  const live = registrations.find((r) => r.endpoint === device.sip_username);
+  if (!live?.registered) {
+    throw new HttpError(
+      409,
+      `${device.label} is not registered, so there is nothing to tell. A phone can only be sent ` +
+        'for its configuration if it is already on the switch and already knows the provisioning ' +
+        'URL — for a new handset, open it for provisioning and let the phone fetch on boot.',
+    );
+  }
+
+  // Opened first: being told to re-read and then being refused the file is
+  // worse than not being told at all, and it is the mistake this button
+  // would otherwise make every time on a window-based account.
+  //
+  // Longer for a restart, because a restart is slower than a re-read by
+  // everything a phone does on the way up -- POST, network, DHCP, and on a
+  // T58W an Android boot behind that. Ten minutes was chosen for a handset
+  // that is already running and answers within seconds; a phone that comes
+  // back after it has elapsed finds the window shut, reads nothing, and
+  // returns holding exactly the configuration the reboot was meant to replace.
+  const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(device.tenant_id);
+  if (tenant.provisioning_token && tenant.provisioning_always !== 1) {
+    db.prepare(
+      `UPDATE devices SET provisioning_until = datetime('now', ?) WHERE id = ?`,
+    ).run(restart ? '+30 minutes' : '+10 minutes', device.id);
+  }
+
+  const vendor = db
+    .prepare('SELECT vendor FROM phone_models WHERE id = ?')
+    .get(device.phone_model_id)?.vendor;
+  const event = restart ? rebootEvent(vendor) : 'check-sync';
+  const result = await asterisk().notifyEndpoint(device.sip_username, event);
+  audit(req, {
+    action: restart ? 'provisioning.reboot_sent' : 'provisioning.push_sent',
+    entity: 'device',
+    entityId: device.id,
+    tenantId: device.tenant_id,
+    detail: { event, success: result.success, message: result.message },
+  });
+
+  // What was sent, never what the phone did with it. A handset with check-sync
+  // switched off answers 200 and ignores it, which looks identical from here.
+  let message = result.message;
+  if (result.success && restart) {
+    message = rebootIsCertain(vendor)
+      ? `Told ${device.label} to restart and fetch its configuration. It will be gone for a minute `
+        + 'or so, and any call on it has just been dropped.'
+      : `Told ${device.label} to fetch its configuration. Whether it restarts is a setting on the `
+        + `phone — ${vendor || 'this make'} does not take the instruction over SIP, so if it comes `
+        + 'back holding the old settings it has to be restarted from its own web interface.';
+  } else if (result.success) {
+    message =
+      `Told ${device.label} to check for a new configuration. Whether it reboots depends on `
+      + 'the phone: check-sync has to be enabled on it, and most reboot only when something changed.';
+  }
+
+  return { sent: result.success, simulated: Boolean(result.simulated), event, message };
+}
+
 router.post(
   '/devices/:id/push',
   wrap(async (req, res) => {
-    const device = loadDevice(req);
-    requireCustomerAdmin(req);
+    res.json({ data: await tellPhoneToFetch(req, { restart: false }) });
+  }),
+);
 
-    const registrations = await asterisk()
-      .listRegistrations([device.tenant_id])
-      .catch(() => []);
-    const live = registrations.find((r) => r.endpoint === device.sip_username);
-    if (!live?.registered) {
-      throw new HttpError(
-        409,
-        `${device.label} is not registered, so there is nothing to tell. A phone can only be sent ` +
-          'for its configuration if it is already on the switch and already knows the provisioning ' +
-          'URL — for a new handset, open it for provisioning and let the phone fetch on boot.',
-      );
-    }
-
-    // Opened first: being told to re-read and then being refused the file is
-    // worse than not being told at all, and it is the mistake this button
-    // would otherwise make every time on a window-based account.
-    const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(device.tenant_id);
-    if (tenant.provisioning_token && tenant.provisioning_always !== 1) {
-      db.prepare(`UPDATE devices SET provisioning_until = datetime('now', '+10 minutes') WHERE id = ?`)
-        .run(device.id);
-    }
-
-    const result = await asterisk().notifyEndpoint(device.sip_username, 'check-sync');
-    audit(req, {
-      action: 'provisioning.push_sent',
-      entity: 'device',
-      entityId: device.id,
-      tenantId: device.tenant_id,
-      detail: { success: result.success, message: result.message },
-    });
-
-    res.json({
-      data: {
-        sent: result.success,
-        simulated: Boolean(result.simulated),
-        // What was sent, not what the phone did with it. A handset with
-        // check-sync switched off answers 200 and ignores it, which looks
-        // identical from here.
-        message: result.success
-          ? `Told ${device.label} to check for a new configuration. Whether it reboots depends on ` +
-            'the phone: check-sync has to be enabled on it, and most reboot only when something changed.'
-          : result.message,
-      },
-    });
+/**
+ * Restart the handset, so it comes back holding what was just saved.
+ *
+ * The button somebody wants after changing a line key: the edit is in the
+ * portal, and the phone will not show it until it reads the file again. A
+ * re-read is the gentler instruction and is right for most changes, but it
+ * leaves a whole class of settings applied-but-not-visible -- key layouts
+ * among them, on firmware that only redraws the keys at boot.
+ *
+ * Kept as its own route rather than a flag on the one above so that the audit
+ * trail says which was done. "Somebody restarted this phone at 14:52" is the
+ * answer to a support call; "somebody pushed configuration" is not, and the
+ * two are not equally excusable when the phone was on a call at the time.
+ */
+router.post(
+  '/devices/:id/reboot',
+  wrap(async (req, res) => {
+    res.json({ data: await tellPhoneToFetch(req, { restart: true }) });
   }),
 );
 

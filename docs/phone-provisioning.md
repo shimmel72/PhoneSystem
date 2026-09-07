@@ -84,6 +84,37 @@ reboot if something actually changed, and one with check-sync switched off
 answers "OK" and ignores it, which looks identical from this end. The portal
 reports what it sent, not what the phone did.
 
+**Save & restart phone** is on the **Keys** dialog, and it is the stronger
+version of the same thing for the change that most often needs it. A key layout
+is not visible until the handset has read its file *and restarted* — the keys
+beside the screen are drawn at boot — so saving alone leaves the portal and the
+phone disagreeing with nothing on either screen saying so. The button saves the
+layout first and only then sends the phone away, because a restart pressed
+beside unsaved edits reboots the handset onto the configuration it already had,
+which reads as the change having failed. If the phone cannot be reached the
+layout is still saved and the toast says so in red, rather than losing somebody's
+work because a handset was unplugged.
+
+What goes on the wire depends on the make, because plain `check-sync` leaves the
+*restart* to a setting on the phone:
+
+| | Event sent | What the portal promises |
+|---|---|---|
+| Yealink, Fanvil, Snom | `check-sync;reboot=true` | It restarts. These document the parameter as "restart regardless of that setting" |
+| Polycom, Grandstream, anything else | `check-sync` | It fetches. Whether it restarts is that phone's own setting, and the message says so |
+
+A make that does not document the parameter is **not sent a guess**. A phone
+reaching an `Event` header it does not understand answers 200 and does nothing,
+which from this end is identical to success — so an invented parameter turns a
+button that half works into one that appears to work and never does.
+
+The restart also opens the provisioning window for **thirty** minutes rather
+than the ten a re-read gets. A restart is slower than a re-read by everything a
+phone does on the way up — POST, network, DHCP, and on a T58W an Android boot
+behind that — and a window sized for a device that answers in seconds shuts
+before the phone gets back, leaving it holding exactly the configuration the
+restart was meant to replace.
+
 > **Re-read needs one Asterisk module: `res_pjsip_notify.so`.** It is the only
 > thing on this platform that a single feature depends on and nothing else
 > does, so a switch can be entirely healthy — registering phones, carrying

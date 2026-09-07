@@ -1128,6 +1128,14 @@ describe('registering a phone with the vendor, so it never has to be touched', (
          // An app install, which is handed its credential at sign-in.
          db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,kind,install_id,sip_username,sip_password)
                      VALUES (7,1,11,'Dana iPhone','mobile','inst-1','acme-gg77hh','sip-secret-7')\`).run();
+         // A second make, because the Event header sent to a phone depends on
+         // it: Yealink documents reboot=true and Polycom does not, so a suite
+         // with one vendor in it cannot tell a mapping from a constant.
+         const vvx = db.prepare(\`INSERT INTO phone_models (vendor,model,file_pattern,format,template)
+                                 VALUES ('Polycom','VVX 450','{mac}.cfg','xml','<ALL user="{{sip_username}}"/>')\`).run();
+         db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,mac_address,phone_model_id,sip_username,sip_password)
+                     VALUES (8,1,11,'Reception VVX','0004f2001122',?,'acme-hh88ii','sip-secret-8')\`)
+           .run(vvx.lastInsertRowid);
          // The reseller's Yealink account. The key is never really used --
          // REDIRECT_FORCE_SIMULATED stands in for the live call -- but its
          // presence is what says "this vendor is set up".
@@ -1592,6 +1600,110 @@ describe('registering a phone with the vendor, so it never has to be touched', (
     const rows = d.prepare("SELECT detail FROM audit_log WHERE action LIKE 'provisioning.redirect%' OR action='redirect_account.saved'").all();
     d.close();
     for (const row of rows) assert.doesNotMatch(row.detail ?? '', /access|secret|password/i);
+  });
+
+  /**
+   * The button somebody wants after changing a line key.
+   *
+   * The edit is in the portal and the phone will not show it until it reads
+   * its file again -- and on most firmware not until it has restarted, because
+   * the keys beside the screen are drawn at boot. So a saved layout and a
+   * handset showing the old one is the ordinary state after an edit, with
+   * nothing on any screen saying the two disagree.
+   *
+   * Device 3 is registered on the simulated switch and device 1 is not; that
+   * is deterministic per device id rather than random, so both cases can be
+   * asked for by name.
+   */
+  describe('restarting a phone so it comes back holding the new file', () => {
+    const untilOf = async (id) => {
+      const Database = (await import('better-sqlite3')).default;
+      const d = new Database(dbPath4, { readonly: true });
+      const row = d
+        .prepare(
+          `SELECT (julianday(provisioning_until) - julianday('now')) * 1440 AS minutes
+             FROM devices WHERE id = ?`,
+        )
+        .get(id);
+      d.close();
+      return row.minutes;
+    };
+
+    test('a Yealink is sent the parameter that makes the restart certain', async () => {
+      const res = await api4('/provisioning/devices/3/reboot', { method: 'POST' });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.data.sent, true);
+      // Plain check-sync leaves the restart to a setting on the phone. The
+      // parameter is what makes the button mean what it says on a handset
+      // whose default has been changed.
+      assert.equal(res.body.data.event, 'check-sync;reboot=true');
+      assert.match(res.body.data.message, /restart/i);
+      // It drops any call in progress, and somebody pressing this should have
+      // been told so.
+      assert.match(res.body.data.message, /call/i);
+    });
+
+    test('a Polycom is told plainly that the restart is not this end’s to promise', async () => {
+      // Polycom does not document the parameter, so it is not sent one -- a
+      // phone reaching an Event header it does not understand answers 200 and
+      // does nothing, which from here is identical to success.
+      const res = await api4('/provisioning/devices/8/reboot', { method: 'POST' });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.data.event, 'check-sync');
+      assert.match(res.body.data.message, /setting on the phone/i);
+      assert.match(res.body.data.message, /Polycom/);
+    });
+
+    test('re-read is still a re-read, on the same handset', async () => {
+      // The gentler instruction has to stay gentle: if this quietly became a
+      // reboot, every Re-read press would drop a call.
+      const res = await api4('/provisioning/devices/3/push', { method: 'POST' });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.data.event, 'check-sync');
+    });
+
+    test('the window is opened first, and left open longer for a restart', async () => {
+      // Telling a handset to go and read and then refusing it the file is
+      // worse than not telling it at all, and on a restart it is worse again
+      // -- the phone dropped its calls to do it. A restart is also slower than
+      // a re-read by everything a phone does on the way up, so a window sized
+      // for a device that answers in seconds shuts before it gets back.
+      await api4('/provisioning/devices/3/push', { method: 'POST' });
+      const afterPush = await untilOf(3);
+      assert.ok(afterPush > 5 && afterPush <= 10, `a re-read opened ${afterPush} minutes`);
+
+      await api4('/provisioning/devices/3/reboot', { method: 'POST' });
+      const afterReboot = await untilOf(3);
+      assert.ok(afterReboot > 10, `a restart opened only ${afterReboot} minutes`);
+    });
+
+    test('a phone that is not registered is refused, not silently believed', async () => {
+      // A NOTIFY reaches a registration or nothing. Reporting "restarting" for
+      // a handset the switch has never heard of sends somebody back to a desk
+      // to wait for a reboot that was never asked for.
+      const res = await api4('/provisioning/devices/1/reboot', { method: 'POST' });
+      assert.equal(res.status, 409);
+      assert.match(JSON.stringify(res.body), /not registered/);
+    });
+
+    test('the log says which of the two was done', async () => {
+      // "Somebody restarted this phone at 14:52" is the answer to a support
+      // call. "Somebody pushed configuration" is not, and the two are not
+      // equally excusable when the phone was on a call at the time.
+      const Database = (await import('better-sqlite3')).default;
+      const d = new Database(dbPath4, { readonly: true });
+      const actions = d
+        .prepare("SELECT action, detail FROM audit_log WHERE action IN ('provisioning.reboot_sent','provisioning.push_sent')")
+        .all();
+      d.close();
+      const reboots = actions.filter((a) => a.action === 'provisioning.reboot_sent');
+      const pushes = actions.filter((a) => a.action === 'provisioning.push_sent');
+      assert.ok(reboots.length, 'a restart was not recorded as one');
+      assert.ok(pushes.length, 'a re-read was not recorded as one');
+      // And what was actually sent, so a phone that ignored it can be told
+      // apart from one that was never sent the parameter.
+      assert.match(reboots[0].detail ?? '', /check-sync;reboot=true/);
+    });
   });
 });
 

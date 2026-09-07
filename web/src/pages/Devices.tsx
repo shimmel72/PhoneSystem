@@ -5,6 +5,7 @@ import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { del, patch, post, put, useAction } from '../lib/hooks';
 import { relative } from '../lib/format';
+import { toastMessage } from '../lib/errors';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
@@ -905,25 +906,59 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
     setRows({ ...(rows ?? {}), [position]: { ...base, position, ...patchObj } });
   };
 
+  const layout = () =>
+    put(`/devices/${device.id}/keys`, {
+      keys: buttons
+        .map((b) => at(b.position))
+        // Only what somebody set. An empty button is not a key, and the park
+        // orbit fills what is left over at render time rather than being
+        // written into every phone as twenty rows.
+        .filter((b: any) => b?.kind && (b.source !== 'orbit' || rows?.[b.position]?.kind))
+        .map((b: any) => ({
+          position: b.position,
+          kind: b.kind,
+          target_type: b.typed ? '' : b.target_type || '',
+          target_id: b.typed ? null : (b.target_id ?? null),
+          value: b.value ?? '',
+          label: b.label ?? '',
+        })),
+    });
+
   const save = useAction({
-    request: () =>
-      put(`/devices/${device.id}/keys`, {
-        keys: buttons
-          .map((b) => at(b.position))
-          // Only what somebody set. An empty button is not a key, and the park
-          // orbit fills what is left over at render time rather than being
-          // written into every phone as twenty rows.
-          .filter((b: any) => b?.kind && (b.source !== 'orbit' || rows?.[b.position]?.kind))
-          .map((b: any) => ({
-            position: b.position,
-            kind: b.kind,
-            target_type: b.typed ? '' : b.target_type || '',
-            target_id: b.typed ? null : (b.target_id ?? null),
-            value: b.value ?? '',
-            label: b.label ?? '',
-          })),
-      }),
+    request: layout,
     success: 'Keys saved',
+    onDone: onClose,
+  });
+
+  /**
+   * Save, and then send the phone to fetch what was just saved.
+   *
+   * Saving and restarting are one button rather than two because they are one
+   * intention, and separating them makes the wrong order easy: a Restart
+   * pressed beside unsaved edits reboots the handset onto the configuration it
+   * already had, which reads as the change having failed. So the save happens
+   * first and the restart only if it succeeded -- `put` throws on a bad
+   * response, and nothing after it runs.
+   *
+   * The layout is saved even when the restart is refused. A phone that is not
+   * registered cannot be told anything (409), and losing somebody's key layout
+   * because the handset was unplugged would be a considerably worse answer
+   * than keeping it and saying the phone could not be reached.
+   */
+  const saveAndRestart = useAction({
+    request: async () => {
+      await layout();
+      try {
+        return { ...(await post(`/provisioning/devices/${device.id}/reboot`, {})), saved: true };
+      } catch (err: any) {
+        return { saved: true, sent: false, message: toastMessage(err) };
+      }
+    },
+    success: (d: any) => (d.sent ? `Keys saved. ${d.message}` : `Keys saved, but ${d.message}`),
+    // Not every 200 is good news: the layout is stored either way, and a
+    // restart that never left the switch must not be reported in green.
+    tone: (d: any) => (d.sent ? 'good' : 'critical'),
+    invalidate: [['device-keys', device.id]],
     onDone: onClose,
   });
 
@@ -983,7 +1018,29 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
+          {/*
+            A key layout is one of the changes a phone does not show until it
+            has read its file again, and on most firmware not until it has
+            restarted -- the keys are drawn at boot. Saving alone therefore
+            leaves the portal and the handset disagreeing, with nothing on
+            either saying so, so the restart is offered right here rather than
+            on another screen somebody has to know to visit.
+          */}
+          <Button
+            disabled={save.isPending || saveAndRestart.isPending}
+            onClick={() => saveAndRestart.mutate(undefined)}
+            title={
+              'Saves, then tells the phone to restart and fetch its configuration. It will be gone '
+              + 'for a minute, and any call on it is dropped.'
+            }
+          >
+            Save &amp; restart phone
+          </Button>
+          <Button
+            variant="primary"
+            disabled={save.isPending || saveAndRestart.isPending}
+            onClick={() => save.mutate(undefined)}
+          >
             Save
           </Button>
         </>

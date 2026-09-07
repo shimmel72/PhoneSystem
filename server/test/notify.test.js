@@ -112,6 +112,59 @@ describe('when the switch refuses', () => {
   });
 });
 
+describe('telling a phone to restart, rather than just to re-read', () => {
+  /**
+   * A NOTIFY carries no configuration -- it tells a handset something changed
+   * and the phone then fetches. So "restart the phone" is two things in order,
+   * and only the first is decided here.
+   *
+   * Plain `check-sync` leaves whether the phone restarts to a *setting on the
+   * phone*. Yealink's defaults to restart; Polycom's and Grandstream's default
+   * to re-read in place. That difference is invisible from this end -- all of
+   * them answer the NOTIFY identically whatever they then do -- so a button
+   * that sends plain check-sync and calls itself Restart is wrong about most
+   * of a mixed fleet and cannot be caught being wrong.
+   */
+  let rebootEvent;
+  let rebootIsCertain;
+
+  before(async () => {
+    ({ rebootEvent, rebootIsCertain } = await import('../src/lib/reboot-event.js'));
+  });
+
+  test('the makes that document the parameter are sent it', () => {
+    // Yealink, Fanvil and Snom all document reboot=true as "restart regardless
+    // of that setting", which is the only thing that makes the button honest
+    // on a phone whose default has been changed.
+    for (const vendor of ['Yealink', 'Fanvil', 'Snom', 'yealink', ' FANVIL ']) {
+      assert.equal(rebootEvent(vendor), 'check-sync;reboot=true', `${vendor} was not sent the parameter`);
+      assert.equal(rebootIsCertain(vendor), true);
+    }
+  });
+
+  test('the makes that do not are sent plain check-sync rather than a guess', () => {
+    // A phone reaching an Event header it does not understand does not report
+    // an error: it answers 200 and does nothing, which from here is identical
+    // to success. So an invented parameter would turn a button that half works
+    // into one that appears to work and never does.
+    for (const vendor of ['Polycom', 'Grandstream', 'Cisco', '', null, undefined]) {
+      assert.equal(rebootEvent(vendor), 'check-sync', `${vendor} was sent an invented parameter`);
+      assert.equal(rebootIsCertain(vendor), false);
+    }
+  });
+
+  test('and the event goes on the wire as one Variable', async () => {
+    // The parameter belongs inside the Event header value, not beside it: a
+    // second Variable would be a header of its own and the phone would see a
+    // bare check-sync.
+    const d = withAmi({ Response: 'Success', Message: 'NOTIFY sent' });
+    await d.notifyEndpoint('acme-0001', rebootEvent('Yealink'));
+    assert.deepEqual(d.client.sent, [
+      { Action: 'PJSIPNotify', Endpoint: 'acme-0001', Variable: 'Event=check-sync;reboot=true' },
+    ]);
+  });
+});
+
 describe('the translation on its own', () => {
   test('both spellings Asterisk uses for an action it does not have', () => {
     for (const said of [
