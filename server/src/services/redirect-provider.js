@@ -71,15 +71,40 @@ const REDIRECT_TIMEOUT_MS = Number(process.env.REDIRECT_TIMEOUT_MS || 10_000);
 /**
  * What YMCS calls the serial number on its device record.
  *
- * Their console labels the field "Machine ID" and asks for the serial from the
- * body sticker, so that is the default. Configurable because this has not been
- * run against a live YMCS account here and a wrong guess is invisible in the
- * worst way -- an unknown field is quietly ignored, the device is created
- * without its Machine ID, and everything reports success until a phone that
- * needed one refuses to redirect. An operator who finds that should be able to
- * correct a name rather than wait for a release.
+ * `sn`, and this is no longer a guess. It was `machineId` -- their console
+ * labels the field "Machine ID" and asks for the serial from the body sticker
+ * -- and that was written down at the time as unverified, with the note that a
+ * wrong name here is invisible in the worst way. It was.
+ *
+ * A live account settled it by naming the field in its own refusal:
+ *
+ *   Can not be empty -- sn: Can not be empty
+ *
+ * which is YMCS's error envelope carrying `details: [{field: 'sn', ...}]`. So
+ * a handset whose serial *was* recorded here had it sent under a name YMCS
+ * does not read, and YMCS then refused the add for the field it does read
+ * being absent. Everything on this side looked correct.
+ *
+ * Still configurable, because one account's wording is not every account's --
+ * but the default is now the one a real account asked for by name.
  */
-const YMCS_SERIAL_FIELD = process.env.YMCS_SERIAL_FIELD || 'machineId';
+const YMCS_SERIAL_FIELD = process.env.YMCS_SERIAL_FIELD || 'sn';
+
+/**
+ * Whether a vendor is refusing because the serial is missing, rather than
+ * because it did not recognise the field it was sent.
+ *
+ * The two need telling apart and the wording does not make it obvious. YMCS
+ * says "Can not be empty" with the field in a detail; Yealink's RPS says "the
+ * serial number is empty". Either way the remedy is a number typed into the
+ * device record here, and *not* a retry without the field -- which is what the
+ * unknown-field fallback does, and which against an account that requires the
+ * serial is a second call guaranteed to be refused exactly as the first was.
+ */
+export function looksLikeMissingSerial(message) {
+  return /(^|\W)(sn|serial(?: ?number)?|machine ?id)\W{0,3}(can ?not be empty|is empty|is required|must not be (?:null|empty)|required|missing)/i
+    .test(String(message ?? ''));
+}
 
 /** An AbortSignal that fires at the timeout, for a fetch that would otherwise hang. */
 const deadline = () => AbortSignal.timeout(REDIRECT_TIMEOUT_MS);
@@ -134,7 +159,7 @@ function looksLikeDuplicate(err) {
  */
 export function redirectFailure(message) {
   const said = String(message ?? '').trim();
-  if (/serial number is empty|machine ?id is empty|\bsn\b is (empty|required)|serial.*(required|missing)/i.test(said)) {
+  if (looksLikeMissingSerial(said)) {
     return (
       `${said} -- this handset has no serial number recorded here. It is on the label underneath `
       + 'the phone, printed as SN or Machine ID; add it to the device under Devices and this will '
@@ -699,6 +724,12 @@ export class YmcsRedirect {
       return {};
     } catch (err) {
       if (!serial || err.details?.retry) throw err;
+      // The fallback is for a field YMCS did not *recognise*. It must not fire
+      // when YMCS is refusing because the serial is *required*: retrying
+      // without it is a second call guaranteed to be refused exactly as the
+      // first was, and if it somehow succeeded it would register the handset
+      // without the number the account demands. Let the real reason stand.
+      if (looksLikeMissingSerial(err.message)) throw err;
       await this.#call('POST', '/v2/rps/devices', { mac, serverId });
       return {
         // Carried back rather than swallowed. The phone is redirected, so this

@@ -88,7 +88,11 @@ const handler = (req, res) => {
       // the device outright -- the two have to be told apart, because only the
       // first is safe to retry without the serial.
       if (seen.refuseDeviceAlways) {
-        return reply(400, { code: '900404', message: 'Device not found in your account' });
+        // A string stands in for the message, so a test can reproduce the
+        // exact sentence a live account produced rather than a paraphrase.
+        return typeof seen.refuseDeviceAlways === 'string'
+          ? reply(400, { code: '900400', message: seen.refuseDeviceAlways })
+          : reply(400, { code: '900404', message: 'Device not found in your account' });
       }
       // A cloud that will not accept a second add for a MAC it already holds.
       // Cleared by the delete, so the retry after one succeeds.
@@ -96,11 +100,11 @@ const handler = (req, res) => {
         return reply(400, { code: '900409', message: 'Device already exists' });
       }
       seen.held = true;
-      if (seen.refuseDeviceWithSerial && 'machineId' in sent) {
+      if (seen.refuseDeviceWithSerial && 'sn' in sent) {
         return reply(400, {
           code: '900444',
           message: 'Parameter error',
-          details: [{ field: 'machineId', message: 'unknown field' }],
+          details: [{ field: 'sn', message: 'unknown field' }],
         });
       }
       return reply(200, { id: 7 });
@@ -287,7 +291,7 @@ describe('what goes on the wire to YMCS', () => {
     assert.ok(seen.some((r) => r.path === '/v2/rps/devices'));
   });
 
-  test('the serial goes on the device record as the Machine ID', async () => {
+  test('the serial goes on the device record under the name YMCS reads', async () => {
     // YMCS identifies a handset by MAC and Machine ID -- their label for the
     // serial on the sticker underneath -- and a phone built before 2018 will
     // not accept a redirection with only the first. Pinned on the wire rather
@@ -304,7 +308,7 @@ describe('what goes on the wire to YMCS', () => {
       serial: 'SN-12345',
     });
     const add = seen.find((r) => r.path === '/v2/rps/devices');
-    assert.equal(JSON.parse(add.body).machineId, 'SN-12345');
+    assert.equal(JSON.parse(add.body).sn, 'SN-12345');
   });
 
   test('and is left out entirely when there is none', async () => {
@@ -321,10 +325,10 @@ describe('what goes on the wire to YMCS', () => {
       serial: '',
     });
     const add = seen.find((r) => r.path === '/v2/rps/devices');
-    assert.ok(!('machineId' in JSON.parse(add.body)));
+    assert.ok(!('sn' in JSON.parse(add.body)));
   });
 
-  test('a refused Machine ID field costs the serial, not the registration', async () => {
+  test('a serial field YMCS does not recognise costs the serial, not the registration', async () => {
     // The field name could not be verified against a live account, and a
     // wrong one must not be able to stop an estate registering. If YMCS
     // answers and refuses the request carrying it, the device is registered
@@ -342,12 +346,12 @@ describe('what goes on the wire to YMCS', () => {
     });
 
     assert.equal(res.ok, true, 'the phone was left unregistered over a field name');
-    assert.match(res.warning, /machineId/);
+    assert.match(res.warning, /\bsn\b/);
     // Two attempts: the second carries no serial at all.
     const adds = seen.filter((r) => r.path === '/v2/rps/devices').map((r) => JSON.parse(r.body));
     assert.equal(adds.length, 2);
-    assert.equal(adds[0].machineId, 'SN-12345');
-    assert.ok(!('machineId' in adds[1]));
+    assert.equal(adds[0].sn, 'SN-12345');
+    assert.ok(!('sn' in adds[1]));
   });
 
   test('an update the cloud will not take as an add replaces the record', async () => {
@@ -384,7 +388,43 @@ describe('what goes on the wire to YMCS', () => {
       '/v2/rps/devices',
     ]);
     const last = JSON.parse(seen.at(-1).body);
-    assert.equal(last.machineId, 'SN-NEW');
+    assert.equal(last.sn, 'SN-NEW');
+  });
+
+  test('YMCS refusing because the serial is required is not retried without it', async () => {
+    /**
+     * The wording a live account actually produced:
+     *
+     *   Can not be empty -- sn: Can not be empty
+     *
+     * which is YMCS's envelope carrying details:[{field:'sn'}]. It settled the
+     * field name -- it had been guessed as `machineId` from their console
+     * label, and a serial recorded in the portal was going out under a name
+     * YMCS does not read.
+     *
+     * It also has to be told apart from the refusal the fallback is for. That
+     * fallback drops the serial and adds the device without it, which is right
+     * when YMCS did not *recognise* the field and exactly wrong when YMCS is
+     * demanding it: the second call is refused identically, and a success
+     * would register the handset without the number the account requires.
+     */
+    seen.refuseDeviceAlways = 'Can not be empty -- sn: Can not be empty';
+
+    await assert.rejects(
+      driver().register({
+        mac: '805ec0112233',
+        url: 'https://portal.example/prov/tok/',
+        user: 'u',
+        password: 'p',
+        serial: 'SN-12345',
+      }),
+      /sn: Can not be empty/,
+    );
+
+    // One add, not two. The fallback must not have fired.
+    const adds = seen.filter((r) => r.path === '/v2/rps/devices');
+    assert.equal(adds.length, 1);
+    assert.equal(JSON.parse(adds[0].body).sn, 'SN-12345');
   });
 
   test('a MAC YMCS already holds is reconciled whatever this portal believed', async () => {

@@ -284,12 +284,19 @@ record back on its own; **Register** does it immediately.
 field is simply left out of the vendor call, and they register exactly as they
 did — one new form field must not stop an estate provisioning.
 
-> The portal sends the serial to YMCS as `machineId`, matching the label on
-> their own device form. If your account's API expects a different name, set
-> `YMCS_SERIAL_FIELD` in `server/.env` rather than waiting for a release — an
-> unknown field is quietly ignored, so the device would be created without its
-> Machine ID and every screen would report success until a phone that needed one
-> refused to redirect.
+> The portal sends the serial to YMCS as **`sn`**. It used to send `machineId`,
+> matching the label on their own device form, and that was wrong: a live
+> account refused the add with
+>
+> ```
+> Can not be empty -- sn: Can not be empty
+> ```
+>
+> which is YMCS naming the field it actually reads. A serial recorded here was
+> going out under a name YMCS ignores, and YMCS then refused the registration
+> for the field it does read being absent — with everything on this side
+> looking correct. If your account expects something else, set
+> `YMCS_SERIAL_FIELD` in `server/.env` rather than waiting for a release.
 
 **If Yealink is unreachable when you add the phone, adding it still works.** The
 failure is recorded on the row, in Yealink's own words, and retried every
