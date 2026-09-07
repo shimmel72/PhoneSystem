@@ -1547,39 +1547,83 @@ export class AmiDriver {
    * indistinguishable from success at this end -- so the portal reports what
    * it sent rather than claiming the phone acted on it.
    */
+  /**
+   * Start `res_pjsip_notify.so` on a switch that does not have it.
+   *
+   * Two actions, in this order, because they need *different AMI privileges*
+   * and only one of them is granted by the manager.conf this platform ships.
+   *
+   *   ModuleLoad  needs `system`  -- granted:     write = system,call,originate
+   *   Command     needs `command` -- not granted
+   *
+   * The first attempt at this used `Command: module load ...`, which is the
+   * line the error message tells a human to type, and it was refused on every
+   * standard install of this platform for a reason nothing reported: the
+   * portal's own AMI user has no `command` permission and never had. The
+   * button went on saying the module was not available, which was true, while
+   * the portal's attempt to fix it failed silently one layer down.
+   *
+   * `Command` is kept as the second attempt for a deployment whose manager.conf
+   * was widened by hand and narrowed elsewhere.
+   *
+   * Returns what the switch actually said when both fail. A refusal that does
+   * not name its reason is how the first version of this went unnoticed --
+   * "the module is not available" is identical whether the load was refused
+   * for permission, the module is not installed, or the code never ran.
+   */
+  async #loadNotifyModule() {
+    const refusals = [];
+    const attempts = [
+      { needs: 'system', fields: { Action: 'ModuleLoad', Module: 'res_pjsip_notify.so', LoadType: 'load' } },
+      { needs: 'command', fields: { Action: 'Command', Command: 'module load res_pjsip_notify.so' } },
+    ];
+
+    for (const attempt of attempts) {
+      const res = await this.client
+        .action(attempt.fields)
+        .catch((err) => ({ Response: 'Error', Message: err.message }));
+      const said = String(res.Output || res.Message || '').trim();
+      // `Response` is the authority: a CLI Command answers Success or, on
+      // older switches, Follows -- so this asks whether it errored rather than
+      // whether it succeeded. The prose test is for a Command that reports its
+      // failure in the output with a Success response, which is Asterisk's
+      // habit for a CLI verb that ran and did not work.
+      const refused =
+        /error/i.test(res.Response || '')
+        || /No such command|not found|Unable to|Module not found|does not exist/i.test(said);
+      if (!refused) return { loaded: true };
+      refusals.push(`${attempt.fields.Action} (needs AMI "${attempt.needs}") said "${said || 'nothing'}"`);
+    }
+    return { loaded: false, why: refusals.join(', and ') };
+  }
+
   async notifyEndpoint(endpoint, event = 'check-sync') {
     const send = () =>
       this.client.action({ Action: 'PJSIPNotify', Endpoint: endpoint, Variable: `Event=${event}` });
 
     let res = await send();
     let note = '';
+    let refused = '';
 
     // The one failure this can fix rather than describe.
     //
     // `res_pjsip_notify.so` is the only module on this platform that a single
     // feature depends on and nothing else does, so a switch can be entirely
     // healthy -- registering phones, carrying calls, answering every other AMI
-    // action here -- and simply not have it. Until now the portal answered
-    // that with a paragraph of instructions, which is a correct diagnosis and
-    // still leaves somebody to go and type it on a machine they may not be
-    // sitting at.
+    // action here -- and simply not have it. Answering that with a paragraph
+    // of instructions is a correct diagnosis that still leaves somebody to go
+    // and type it on a machine they may not be sitting at.
     //
-    // Loading it is the same command the message was asking a human to run,
-    // and this portal already issues `module reload` on the same connection
-    // every time it syncs configuration -- so this is not a new kind of power
-    // over the switch, it is the one already being used. It is additive and
-    // reversible: it starts a module that answers one AMI action, and changes
-    // nothing about call handling. Attempted exactly once, and only for this
-    // failure, so a switch that refuses cannot be asked in a loop.
+    // This portal already issues `module reload` on the same connection every
+    // time it syncs configuration, so loading one is not a new kind of power
+    // over the switch: it is the one already being used, and it is additive
+    // and reversible -- it starts a module that answers one AMI action and
+    // changes nothing about call handling. Attempted once per press, and only
+    // for this failure, so a switch that refuses is not asked in a loop and a
+    // phone that is merely unregistered never has its switch altered.
     if (!/success/i.test(res.Response || '') && missingNotifyModule(String(res.Message || res.Output || ''))) {
-      const load = await this.client
-        .action({ Action: 'Command', Command: 'module load res_pjsip_notify.so' })
-        .catch((err) => ({ Output: `could not be asked: ${err.message}` }));
-      const out = String(load.Output || load.Message || '');
-      // "Unable to" covers the module genuinely not being installed, which is
-      // a different problem from it not being loaded and must not be reported
-      // as a fix that worked.
-      if (!/No such command|not found|Unable to|could not be asked/i.test(out)) {
+      const load = await this.#loadNotifyModule();
+      if (load.loaded) {
         res = await send();
         if (/success/i.test(res.Response || '')) {
           // Loaded live, and live only. Asterisk reads modules.conf at start,
@@ -1590,6 +1634,8 @@ export class AmiDriver {
             'The switch was missing res_pjsip_notify.so and the portal loaded it. Add '
             + '"load => res_pjsip_notify.so" to modules.conf so it survives an Asterisk restart.';
         }
+      } else {
+        refused = load.why;
       }
     }
 
@@ -1597,7 +1643,11 @@ export class AmiDriver {
     const success = /success/i.test(res.Response || '');
     return {
       success,
-      message: success ? message || 'NOTIFY sent' : notifyFailure(message),
+      message: success
+        ? message || 'NOTIFY sent'
+        : refused
+          ? `${notifyFailure(message)} The portal tried to load it and the switch refused: ${refused}.`
+          : notifyFailure(message),
       ...(note ? { note } : {}),
     };
   }

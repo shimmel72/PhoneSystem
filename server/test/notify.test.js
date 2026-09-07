@@ -229,68 +229,122 @@ describe('a missing module the portal can load instead of describing', () => {
    * has -- it issues `module reload` on the same connection every time it
    * syncs configuration -- so the fix is to run it rather than to recite it.
    */
-  test('the module is loaded and the NOTIFY retried once', async () => {
-    // The switch refuses, is given the module, and answers the second time.
+  /**
+   * The privilege this got wrong the first time.
+   *
+   * The manager.conf this platform ships grants `write = system,call,originate`
+   * -- no `command`. So the first version of this, which ran the same
+   * `module load` line the error message tells a human to type, was refused on
+   * every standard install for a reason nothing reported: the button went on
+   * saying the module was not available, which was true, while the portal's
+   * attempt to fix it failed silently one layer down.
+   *
+   * ModuleLoad needs `system`, which *is* granted. Command needs `command`,
+   * which is not. Order matters, and this is the assertion that keeps it.
+   */
+  test('ModuleLoad is tried first, because it needs the privilege the platform grants', async () => {
     const d = withAmi((fields, sent) => {
-      if (fields.Action === 'Command') return { Output: 'Loaded res_pjsip_notify.so' };
-      return sent.some((s) => s.Action === 'Command')
+      if (fields.Action === 'ModuleLoad') return { Response: 'Success', Message: 'Module loaded and configured' };
+      return sent.some((s) => s.Action === 'ModuleLoad')
         ? { Response: 'Success', Message: 'NOTIFY sent' }
         : NO_MODULE;
     });
     const res = await d.notifyEndpoint('acme-0001');
 
     assert.equal(res.success, true, 'the phone was not told after the module was loaded');
-    assert.deepEqual(
-      d.client.sent.map((s) => s.Action + (s.Command ? ` ${s.Command}` : '')),
-      ['PJSIPNotify', 'Command module load res_pjsip_notify.so', 'PJSIPNotify'],
-    );
+    assert.deepEqual(d.client.sent.map((s) => s.Action), ['PJSIPNotify', 'ModuleLoad', 'PJSIPNotify']);
+    // The fields Asterisk actually reads. A LoadType of anything else, or a
+    // module name without .so, is refused -- and refused is what this whole
+    // path exists to stop being silent about.
+    const load = d.client.sent.find((s) => s.Action === 'ModuleLoad');
+    assert.equal(load.Module, 'res_pjsip_notify.so');
+    assert.equal(load.LoadType, 'load');
+    // Command is never reached when ModuleLoad works, so a switch that grants
+    // only `system` is not also asked for a permission it does not have.
+    assert.equal(d.client.sent.some((s) => s.Action === 'Command'), false);
+
     // A live load is gone at the next Asterisk restart, and this is the only
-    // moment anybody is looking. Without the line the button silently stops
-    // working again on a switch somebody now believes is fixed.
+    // moment anybody is looking.
     assert.match(res.note, /modules\.conf/);
     assert.match(res.note, /load => res_pjsip_notify\.so/);
   });
 
-  test('a switch that cannot load it is told the truth, not a fix that did not happen', async () => {
-    // "Unable to" is the module genuinely not being installed, which is a
-    // different problem from it not being loaded.
-    for (const output of [
-      'Unable to load module res_pjsip_notify.so',
-      'No such command "module load" (type "core show help module load" for other possible commands)',
-    ]) {
-      const d = withAmi((fields) => (fields.Action === 'Command' ? { Output: output } : NO_MODULE));
-      const res = await d.notifyEndpoint('acme-0001');
-      assert.equal(res.success, false, `reported success after: ${output}`);
-      assert.equal(res.note, undefined, 'claimed to have loaded a module it did not load');
-      // And falls back to the instructions, which are still the way out.
-      assert.match(res.message, /module load res_pjsip_notify\.so/);
-      // Exactly two calls: the NOTIFY, and the one attempt to load. Asked once
-      // -- a switch that refuses must not be asked in a loop -- and *not*
-      // followed by a retry, because a switch that has just said it cannot
-      // load the module will not have grown the action in the meantime. The
-      // sequence is asserted rather than the count: reading the load output
-      // and then retrying anyway passes any assertion about the result, since
-      // the retry fails too.
-      assert.deepEqual(
-        d.client.sent.map((s) => s.Action),
-        ['PJSIPNotify', 'Command'],
-        `retried a switch that could not load the module, after: ${output}`,
-      );
-    }
+  test('and Command is the fallback, for a switch that grants the other one', async () => {
+    const d = withAmi((fields, sent) => {
+      if (fields.Action === 'ModuleLoad') return { Response: 'Error', Message: 'Permission denied' };
+      if (fields.Action === 'Command') return { Response: 'Success', Output: 'Loaded res_pjsip_notify.so' };
+      return sent.some((s) => s.Action === 'Command')
+        ? { Response: 'Success', Message: 'NOTIFY sent' }
+        : NO_MODULE;
+    });
+    const res = await d.notifyEndpoint('acme-0001');
+    assert.equal(res.success, true);
+    assert.deepEqual(
+      d.client.sent.map((s) => s.Action),
+      ['PJSIPNotify', 'ModuleLoad', 'Command', 'PJSIPNotify'],
+    );
+    assert.match(res.note, /modules\.conf/);
   });
 
-  test('an AMI user without the command permission falls back rather than throwing', async () => {
-    // The portal's AMI user may legitimately not be allowed to run commands.
-    // That is a refusal to handle, not an exception to take the endpoint down
-    // with -- the button should report the same instructions as before.
+  test('when both are refused the message says what the switch actually said', async () => {
+    // The whole of why the first version went unnoticed: "the module is not
+    // available" is identical whether the load was refused for permission, the
+    // module is not installed, or the code never ran. One of those is fixed by
+    // a line in manager.conf and the other two are not.
     const d = withAmi((fields) => {
-      if (fields.Action === 'Command') throw new Error('Permission denied');
+      if (fields.Action === 'ModuleLoad') return { Response: 'Error', Message: 'Permission denied' };
+      if (fields.Action === 'Command') return { Response: 'Error', Message: 'Permission denied' };
+      return NO_MODULE;
+    });
+    const res = await d.notifyEndpoint('acme-0001');
+
+    assert.equal(res.success, false);
+    assert.equal(res.note, undefined, 'claimed to have loaded a module it did not load');
+    // Still the instructions, which are the way out...
+    assert.match(res.message, /module load res_pjsip_notify\.so/);
+    // ...and now the reason it could not do it for you, naming both the action
+    // and the permission it wanted.
+    assert.match(res.message, /Permission denied/);
+    assert.match(res.message, /ModuleLoad.*system/);
+    assert.match(res.message, /Command.*command/);
+    // Asked once each, and not retried: a switch that has just refused to load
+    // the module has not grown the action in the meantime.
+    assert.deepEqual(d.client.sent.map((s) => s.Action), ['PJSIPNotify', 'ModuleLoad', 'Command']);
+  });
+
+  test('a module that is not installed reads differently from one that is not loaded', async () => {
+    // Different problems, different remedies: one is a package to install, the
+    // other a permission to grant.
+    const d = withAmi((fields) => {
+      if (fields.Action === 'ModuleLoad') return { Response: 'Error', Message: 'Module not found' };
+      if (fields.Action === 'Command') {
+        return { Response: 'Success', Output: 'Unable to load module res_pjsip_notify.so' };
+      }
+      return NO_MODULE;
+    });
+    const res = await d.notifyEndpoint('acme-0001');
+    assert.equal(res.success, false);
+    assert.equal(res.note, undefined);
+    assert.match(res.message, /Module not found/);
+    assert.match(res.message, /Unable to load module/);
+    // A Command that answers Success and reports its failure in the output is
+    // Asterisk's habit for a CLI verb that ran and did not work. Reading only
+    // the Response there would have called this a successful load.
+    assert.deepEqual(d.client.sent.map((s) => s.Action), ['PJSIPNotify', 'ModuleLoad', 'Command']);
+  });
+
+  test('an AMI that throws is a refusal to handle, not an exception to escape', async () => {
+    // A dead socket rejects rather than answering. That must not take the
+    // endpoint down with a 500 -- the button should report the instructions.
+    const d = withAmi((fields) => {
+      if (fields.Action !== 'PJSIPNotify') throw new Error('AMI is not connected');
       return NO_MODULE;
     });
     const res = await d.notifyEndpoint('acme-0001');
     assert.equal(res.success, false);
     assert.equal(res.note, undefined);
     assert.match(res.message, /res_pjsip_notify\.so/);
+    assert.match(res.message, /AMI is not connected/);
   });
 
   test('every other failure is left alone', async () => {

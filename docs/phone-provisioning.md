@@ -122,12 +122,25 @@ restart was meant to replace.
 > portal makes — and still not have it.
 >
 > **The portal now loads it for you.** The first time one of those buttons hits
-> the missing action, it issues `module load res_pjsip_notify.so` on the same
-> AMI connection it already uses for `module reload` at every config sync, and
-> retries the NOTIFY once. It tries exactly once and only for this failure, so
-> a switch that refuses is not asked in a loop, and if the load is refused —
-> the module is not installed, or the AMI user has no `command` permission —
-> you get the instructions below instead of a fix that did not happen.
+> the missing action, it loads the module on the same AMI connection it already
+> uses for `module reload` at every config sync, and retries the NOTIFY once.
+> It tries once per press and only for this failure, so a switch that refuses
+> is not asked in a loop and a phone that is merely unregistered never has its
+> switch altered.
+>
+> Two AMI actions are tried, in this order, because they need **different
+> privileges** and the `manager.conf` this platform ships grants only one:
+>
+> | Action | Privilege | Shipped `write = system,call,originate` |
+> |---|---|---|
+> | `ModuleLoad` | `system` | granted |
+> | `Command: module load …` | `command` | **not** granted |
+>
+> The first version of this used only `Command` — the line the error message
+> tells a human to type — and was therefore refused on every standard install,
+> for a reason nothing reported. When both are refused you now get **what the
+> switch actually said**, naming the action and the permission it wanted, so
+> "not installed" and "not permitted" stop looking identical.
 >
 > **That load is live only.** Asterisk reads `modules.conf` at start, so unless
 > you add the line the button quietly stops working again at the next restart,
@@ -1432,13 +1445,21 @@ above are for.
 
 **"the PJSIPNotify action is not available".** The switch has no
 `res_pjsip_notify.so`. The portal tries to load it itself and retry, so seeing
-this sentence at all means the load was refused too: either the module is not
-installed on that Asterisk (`sudo apt install asterisk-modules`, or whatever
-your build ships it in), or the portal's AMI user has no `command` permission —
-add `command` to the `write=` line of the `[portal]` user in `manager.conf` and
-`sudo asterisk -rx "manager reload"`. **This breaks one button, not
-provisioning**: phones still fetch their files normally, they just cannot be
-told to go and read one.
+this sentence at all means the load was refused too — and the rest of the
+message now quotes the switch, which tells you which of these it is:
+
+- *"Permission denied"* from **both** actions — the `[portal]` AMI user has
+  neither `system` nor `command`. Add `system` to its `write=` line in
+  `manager.conf` (the shipped file already has it; a hand-edited one may not),
+  then `sudo asterisk -rx "manager reload"`.
+- *"Module not found"* / *"Unable to load module"* — the module is not on that
+  Asterisk at all. Install whatever package your build ships it in, or rebuild
+  with `res_pjsip_notify` selected in `menuselect`.
+- *"AMI is not connected"* — a switch problem, not a module one. Run
+  `node scripts/asterisk-doctor.mjs`.
+
+**This breaks one button, not provisioning**: phones still fetch their files
+normally, they just cannot be told to go and read one.
 
 ---
 

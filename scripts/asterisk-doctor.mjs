@@ -2617,12 +2617,21 @@ if (driverKind() !== 'ami') {
    * *permanence*: a live load is gone at the next Asterisk restart unless
    * modules.conf says otherwise.
    */
-  const notifyMod = await client.action({ Action: 'Command', Command: 'module show like res_pjsip_notify' });
-  const notifyOut = String(notifyMod.Output || '');
-  const notifyLine = notifyOut.split('\n').find((l) => /^res_pjsip_notify\.so/.test(l.trim()));
-  if (!notifyOut) {
-    // Command not permitted; nothing to say.
-  } else if (!notifyLine || !/\bRunning\b/.test(notifyLine) || /Not Running/.test(notifyLine)) {
+  // ModuleCheck, not `Command: module show like`. ModuleCheck needs the AMI
+  // `system` privilege, which the manager.conf this platform ships grants;
+  // Command needs `command`, which it does not -- so a check written the
+  // obvious way is skipped on every standard install, which is exactly the set
+  // of deployments it exists to warn.
+  const notifyMod = await client
+    .action({ Action: 'ModuleCheck', Module: 'res_pjsip_notify.so' })
+    .catch((err) => ({ Response: 'Error', Message: err.message }));
+  const notifyLoaded = !/error/i.test(notifyMod.Response || '');
+  if (/not permitted|permission/i.test(String(notifyMod.Message || ''))) {
+    warn('res_pjsip_notify loaded',
+      'could not be checked -- ModuleCheck needs the AMI "system" privilege',
+      'Add "system" to the write= line of the [portal] user in manager.conf, then: '
+        + 'sudo asterisk -rx "manager reload"');
+  } else if (!notifyLoaded) {
     warn('res_pjsip_notify loaded',
       'the module behind Re-read and Save & restart phone is not running, so a phone cannot be told '
         + 'to go and fetch its configuration -- everything else, including phones fetching normally, '
