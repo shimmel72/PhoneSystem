@@ -259,9 +259,20 @@ app.use('/api/quotes', quotePublicRouter);
 // Throttled hard and per address. A phone fetches its file once or twice per
 // boot; anything walking the token space is doing something else, and this is
 // the one route where guessing is the whole attack.
+//
+// Configurable because the key is the *address*, and a customer site is one
+// address. Thirty a minute is generous for a handful of phones rebooting and
+// too few for a floor of them coming back after a power cut -- which is
+// precisely when every handset asks at once, and precisely the moment for the
+// portal not to refuse them. A site bigger than about twenty-five desks should
+// raise this; the refusals are 429s in the log and phones that come up blank.
 app.use(
   '/prov',
-  throttle({ name: 'provisioning', limit: 30, windowMs: 60_000 }),
+  throttle({
+    name: 'provisioning',
+    limit: Math.max(1, Number(process.env.PROVISIONING_RATE_LIMIT || 30)),
+    windowMs: 60_000,
+  }),
   provisioningPublicRoutes,
 );
 

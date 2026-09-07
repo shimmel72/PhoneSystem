@@ -603,6 +603,10 @@ pass = {{sip_password}}
         // as production.
         DEMO_MODE: '',
         PROVISIONING_ALLOW_HTTP: 'true',
+        // These suites fetch far more often than a phone does, and the limiter
+        // keys on the address -- so without this, adding a test makes some
+        // later one fail with a 429 that says nothing about either.
+        PROVISIONING_RATE_LIMIT: '10000',
       },
       stdio: 'ignore',
     });
@@ -899,6 +903,66 @@ pass = {{sip_password}}
     assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 200);
   });
 
+  /**
+   * The one state a phone cannot leave on its own.
+   *
+   * Seen on a live deployment: a T58W, always-available switched on,
+   * zero-touch showing failed, and the row reading "asked 3m ago — refused,
+   * wrong or missing provisioning credentials".
+   *
+   * A handset holding its own password is held to it, and a window does not
+   * let it in. That is right for a phone that *has* the password and wrong for
+   * one that never received it -- which is what a registration that failed
+   * after the credential was minted leaves behind. The vendor never carried
+   * it, the config file it would have arrived in is refused, and the Open
+   * button is hidden precisely because the credential exists. Every door is
+   * shut, at a site nobody here can reach.
+   */
+  test('a phone held to a password it never got is told how to get out', async () => {
+    await api2(`/provisioning/devices/${deviceId}/credentials`, { method: 'POST' });
+    await api2('/provisioning/server', { method: 'PATCH', body: { always: true } });
+
+    // Always-available, and still refused: the credential is a gate.
+    const refused = await call(`/prov/${token}/001565aabbcc.cfg`);
+    assert.equal(refused.status, 401);
+
+    const row = (await api2('/provisioning/status')).body.data.ready
+      .find((p) => p.device_id === deviceId);
+    // The message has to name the way out, not restate the symptom. "wrong or
+    // missing provisioning credentials" is true and leaves somebody staring at
+    // a phone with nothing to press.
+    assert.match(row.refused_reason, /never been given/);
+    assert.match(row.refused_reason, /clear the password/i);
+
+    // And clearing it ends the deadlock: the phone fetches through the
+    // account, and the file it gets carries the credential for next time.
+    await api2(`/provisioning/devices/${deviceId}/credentials`, {
+      method: 'POST',
+      body: { clear: true },
+    });
+    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 200);
+
+    await api2('/provisioning/server', { method: 'PATCH', body: { always: false } });
+  });
+
+  test('a phone sending the wrong password is told something different', async () => {
+    // Two faults, two remedies. A handset that sends nothing was never given
+    // one; a handset that sends the wrong thing was set up before the password
+    // was last changed. Reporting both the same way sends somebody looking in
+    // the wrong place.
+    const made = await api2(`/provisioning/devices/${deviceId}/credentials`, { method: 'POST' });
+    const { user } = made.body.data;
+    await api2('/provisioning/server', { method: 'PATCH', body: { always: true } });
+
+    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`, { auth: `${user}:stale` })).status, 401);
+    const row = (await api2('/provisioning/status')).body.data.ready
+      .find((p) => p.device_id === deviceId);
+    assert.match(row.refused_reason, /not the one on its record/);
+
+    await api2(`/provisioning/devices/${deviceId}/credentials`, { method: 'POST', body: { clear: true } });
+    await api2('/provisioning/server', { method: 'PATCH', body: { always: false } });
+  });
+
   test('always-available serves repeatedly, and only when switched on', async () => {
     // What a deployment using DHCP option 66 needs: a phone re-reads its file
     // on every boot, and a window that closed makes a factory-reset handset
@@ -1035,6 +1099,10 @@ describe('registering a phone with the vendor, so it never has to be touched', (
         SIP_REGISTRAR_HOST: 'sip.example.com',
         PUBLIC_BASE_URL: 'https://portal.example.com',
         PROVISIONING_ALLOW_HTTP: 'true',
+        // These suites fetch far more often than a phone does, and the limiter
+        // keys on the address -- so without this, adding a test makes some
+        // later one fail with a 429 that says nothing about either.
+        PROVISIONING_RATE_LIMIT: '10000',
         // No request leaves the process; the flow is real, the vendor is not.
         REDIRECT_FORCE_SIMULATED: 'true',
       },

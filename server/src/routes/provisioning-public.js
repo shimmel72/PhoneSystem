@@ -359,7 +359,25 @@ router.get('/:token/:file', (req, res) => {
       deviceId: device.id,
       detail: { file },
     });
-    noteRefusal(device.id, 'wrong or missing provisioning credentials');
+    // Which of the two it is, because the remedies are different and because
+    // the phone can be locked out for good by the second one.
+    //
+    // A handset asking with no credential at all is being held to a password
+    // it was never given, and there are only two ways it could ever have
+    // received one: the vendor's cloud, or the config file it is being refused.
+    // If the registration failed -- which is exactly when this happens -- both
+    // doors are shut and nothing on the row opens either, because a device
+    // with its own credential does not get an Open button. That is a phone
+    // that can never provision again, at a site nobody here can reach, and the
+    // message has to say how to end it rather than restate the symptom.
+    noteRefusal(
+      device.id,
+      header
+        ? 'this phone sent a provisioning password that is not the one on its record -- if it was '
+          + 'set up before the password was last changed, clear it to let the phone fetch again'
+        : 'this phone sent no provisioning password and is being asked for one it has never been '
+          + 'given -- clear the password beside it, and it can fetch and pick up the current one',
+    );
     return res
       .status(401)
       .set('www-authenticate', 'Basic realm="provisioning", charset="UTF-8"')

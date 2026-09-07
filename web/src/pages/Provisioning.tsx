@@ -145,6 +145,17 @@ export function Provisioning() {
     invalidate: invalidateStatus,
     success: 'Closed',
   });
+  // Ends the deadlock described on the button itself: a phone held to a
+  // password it was never given, on a row whose Open button is hidden because
+  // that very password exists.
+  const clearCredential = useAction({
+    request: (p: Ready) =>
+      post(`/provisioning/devices/${p.device_id}/credentials${qs(params)}`, { clear: true }),
+    invalidate: invalidateStatus,
+    success: (_res: any, p: Ready) =>
+      `${p.label} can fetch again — it will pick up the current credential from its own file`,
+  });
+
   const push = useAction({
     request: (p: Ready) => post(`/provisioning/devices/${p.device_id}/push${qs(params)}`, {}),
     invalidate: invalidateStatus,
@@ -407,6 +418,34 @@ export function Provisioning() {
               {p.open ? 'Close' : 'Open'}
             </Button>
           )}
+          {/* The way out of the one state a phone cannot leave on its own.
+              A handset holding its own password is held to it, and a window
+              does not let it in -- which is right for a phone that has the
+              password and wrong for one that never received it. That happens
+              when a registration failed after the credential was minted: the
+              vendor never carried it, the file it would have arrived in is
+              refused, and the Open button is hidden precisely because the
+              credential exists. Clearing it puts the phone back on the account
+              credential, which the file now carries, and it becomes
+              self-sufficient on its next fetch. */}
+          {p.has_credentials && p.refused_at && (
+            <Button
+              size="sm"
+              disabled={clearCredential.isPending}
+              title={
+                'This phone is being asked for a password it does not have. Clearing it lets the '
+                + 'phone fetch again and pick up the current one from its own file.'
+              }
+              onClick={() =>
+                confirm(
+                  `Clear ${p.label}'s provisioning password? It can then fetch through the `
+                  + 'account, and will pick up the current credential from its file.',
+                ) && clearCredential.mutate(p)
+              }
+            >
+              Clear password
+            </Button>
+          )}
           {/* Only for a phone that is registered: one that is not has nothing
               to be told and does not know where to look. */}
           {p.registered && p.provisioned_at && (
@@ -468,6 +507,7 @@ export function Provisioning() {
           push.error ??
           register.error ??
           deregister.error ??
+          clearCredential.error ??
           bulkRegister.error
         }
       />
