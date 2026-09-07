@@ -192,6 +192,42 @@ export function orbitView(tenantIds, parked = []) {
         )
         .all();
 
+  /**
+   * The account's own extensions, for naming a colleague sitting in a slot.
+   *
+   * Asterisk reports the parkee as ParkeeCallerIDNum and ParkeeCallerIDName,
+   * and the name half is empty far more often than not -- a carrier sends a
+   * number and leaves CNAM to whoever pays for it, and an internal caller
+   * arrives with whatever the handset put in its From header, which for a desk
+   * phone is frequently just the extension again. So a wall of park slots
+   * reads as bare digits, and the one thing parking exists for -- somebody
+   * else seeing who is waiting and picking them up -- does not work.
+   *
+   * This names the ones it can: a number that is an extension on this account
+   * is a colleague, and the account already knows what that person is called.
+   * It is the same directory the app's own key wall is built from, so a
+   * parked colleague is labelled the same way in both places.
+   *
+   * Deliberately only where the switch said nothing. Its answer is the
+   * authoritative one and may carry a real CNAM; overriding that with a local
+   * guess would replace a fact with an inference.
+   */
+  const named = new Map();
+  for (const lot of lots) {
+    if (named.has(lot.tenant_id)) continue;
+    const rows = db
+      .prepare('SELECT number, display_name FROM extensions WHERE tenant_id = ?')
+      .all(lot.tenant_id);
+    named.set(lot.tenant_id, new Map(rows.map((r) => [String(r.number), r.display_name || ''])));
+  }
+
+  const label = (tenantId, call) => {
+    if (!call) return call;
+    if (String(call.caller_name || '').trim()) return call;
+    const known = named.get(tenantId)?.get(String(call.caller || '').trim());
+    return known ? { ...call, caller_name: known } : call;
+  };
+
   return lots.map((lot) => {
     const name = `t${lot.tenant_id}-park-${lot.id}`;
     const held = byTenant.get(name) ?? new Map();
@@ -203,7 +239,10 @@ export function orbitView(tenantIds, parked = []) {
       park_ext: String(lot.park_ext),
       timeout: lot.timeout,
       lot: name,
-      slots: orbitSlots(lot).map((slot) => ({ slot, call: held.get(slot) ?? null })),
+      slots: orbitSlots(lot).map((slot) => ({
+        slot,
+        call: label(lot.tenant_id, held.get(slot) ?? null),
+      })),
     };
   });
 }

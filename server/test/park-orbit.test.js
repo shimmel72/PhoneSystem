@@ -418,6 +418,67 @@ describe('the park orbit', () => {
     assert.equal(held[0].call.caller_name, 'A Caller');
   });
 
+  test('a colleague in a slot is named from the account\u2019s own directory', () => {
+    /*
+     * The half of parking that makes it worth having. Asterisk reports
+     * ParkeeCallerIDName, and it is empty far more often than not -- a carrier
+     * leaves CNAM to whoever pays for it, and a desk phone's From header is
+     * frequently the extension again. So the wall reads as bare digits, and
+     * nobody can tell which waiting call is theirs.
+     */
+    const view = JSON.parse(
+      answer(
+        run(`const { db } = await import('./src/db/index.js');
+             const lot = db.prepare('SELECT * FROM park_groups').get();
+             const { orbitView } = await import('./src/lib/parking.js');
+             const parked = [{ lot: 't1-park-' + lot.id, tenant_id: 1, slot: '72',
+                               caller: '1001', caller_name: '',
+                               duration: 5, timeout: 180 }];
+             process.stdout.write('@@' + JSON.stringify(orbitView([1], parked)));`),
+      ),
+    );
+    const held = view[0].slots.find((s) => s.call);
+    assert.equal(held.slot, '72');
+    assert.equal(held.call.caller_name, 'Reception');
+    // The number is untouched: it is what somebody dials to collect the call.
+    assert.equal(held.call.caller, '1001');
+  });
+
+  test('and what the switch did say is never overwritten', () => {
+    // Its answer may carry a real CNAM. Replacing that with a local lookup
+    // would swap a fact for an inference, and the two disagreeing is exactly
+    // the case where the switch is right.
+    const view = JSON.parse(
+      answer(
+        run(`const { db } = await import('./src/db/index.js');
+             const lot = db.prepare('SELECT * FROM park_groups').get();
+             const { orbitView } = await import('./src/lib/parking.js');
+             const parked = [{ lot: 't1-park-' + lot.id, tenant_id: 1, slot: '72',
+                               caller: '1001', caller_name: 'Front Desk',
+                               duration: 5, timeout: 180 }];
+             process.stdout.write('@@' + JSON.stringify(orbitView([1], parked)));`),
+      ),
+    );
+    assert.equal(view[0].slots.find((s) => s.call).call.caller_name, 'Front Desk');
+  });
+
+  test('an outside caller is left as the switch reported them', () => {
+    // Nothing to look up: an external number is not an extension on this
+    // account, and inventing a name for one would be worse than digits.
+    const view = JSON.parse(
+      answer(
+        run(`const { db } = await import('./src/db/index.js');
+             const lot = db.prepare('SELECT * FROM park_groups').get();
+             const { orbitView } = await import('./src/lib/parking.js');
+             const parked = [{ lot: 't1-park-' + lot.id, tenant_id: 1, slot: '72',
+                               caller: '+12125550100', caller_name: '',
+                               duration: 5, timeout: 180 }];
+             process.stdout.write('@@' + JSON.stringify(orbitView([1], parked)));`),
+      ),
+    );
+    assert.equal(view[0].slots.find((s) => s.call).call.caller_name, '');
+  });
+
   test('the switch spells its own header with a small L', async () => {
     // `Parkinglot` in the event, `ParkingLot` in the action that asks for it.
     // Reading the wrong one gives undefined, and undefined here means every
