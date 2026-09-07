@@ -75,18 +75,24 @@ describe('what goes on the wire', () => {
 
 describe('when the switch refuses', () => {
   test('a missing module is named, not passed through as a typo', async () => {
-    const d = withAmi({
-      Response: 'Error',
-      Message: 'Invalid/unknown command: PJSIPNotify. Use Action: ListCommands to show available commands.',
-    });
+    // The switch has the action missing *and* cannot be made to load it. The
+    // load attempt is answered the way a real switch answers, rather than
+    // echoing the PJSIPNotify refusal at every action -- a fixture that
+    // replies the same thing to everything tests the fixture.
+    const d = withAmi((fields) =>
+      fields.Action === 'PJSIPNotify'
+        ? {
+            Response: 'Error',
+            Message: 'Invalid/unknown command: PJSIPNotify. Use Action: ListCommands to show available commands.',
+          }
+        : { Response: 'Error', Message: 'Module not found' });
     const res = await d.notifyEndpoint('acme-0001');
 
     assert.equal(res.success, false);
-    // The name of the thing to load, and the command that loads it. Asterisk's
-    // own sentence contains neither.
+    // The name of the thing that is missing. Asterisk's own sentence -- which
+    // names PJSIPNotify and sends somebody hunting for a typo in a portal --
+    // contains neither the module nor what to do about it.
     assert.match(res.message, /res_pjsip_notify\.so/);
-    assert.match(res.message, /module load res_pjsip_notify\.so/);
-    assert.match(res.message, /modules\.conf/);
     // And that this breaks one button rather than provisioning, so nobody
     // goes looking for a bigger problem than they have.
     assert.match(res.message, /phones still fetch/i);
@@ -300,13 +306,19 @@ describe('a missing module the portal can load instead of describing', () => {
 
     assert.equal(res.success, false);
     assert.equal(res.note, undefined, 'claimed to have loaded a module it did not load');
-    // Still the instructions, which are the way out...
-    assert.match(res.message, /module load res_pjsip_notify\.so/);
-    // ...and now the reason it could not do it for you, naming both the action
-    // and the permission it wanted.
+    // The remedy for *this* refusal, which is a permission and not a package.
+    assert.match(res.message, /"system" to the write= line/);
+    assert.match(res.message, /manager reload/);
+    // The switch's own words, so the diagnosis can be checked, naming both the
+    // action and the permission it wanted.
     assert.match(res.message, /Permission denied/);
     assert.match(res.message, /ModuleLoad.*system/);
     assert.match(res.message, /Command.*command/);
+    // And *not* the generic instructions, which tell the reader to run the
+    // command that has just been tried on their behalf and refused. Advice
+    // already proved not to work sends somebody to a terminal to watch the
+    // same failure.
+    assert.doesNotMatch(res.message, /At the Asterisk CLI run/);
     // Asked once each, and not retried: a switch that has just refused to load
     // the module has not grown the action in the meantime.
     assert.deepEqual(d.client.sent.map((s) => s.Action), ['PJSIPNotify', 'ModuleLoad', 'Command']);
@@ -327,10 +339,31 @@ describe('a missing module the portal can load instead of describing', () => {
     assert.equal(res.note, undefined);
     assert.match(res.message, /Module not found/);
     assert.match(res.message, /Unable to load module/);
+    // A missing module is a package to install or a build to redo, not a
+    // permission to grant -- and saying "add system to manager.conf" here
+    // sends somebody to edit a file that is already correct.
+    assert.match(res.message, /not on this switch at all/);
+    assert.match(res.message, /menuselect/);
+    assert.match(res.message, /ls \/usr\/lib\*\/asterisk\/modules/);
+    assert.doesNotMatch(res.message, /write= line/);
     // A Command that answers Success and reports its failure in the output is
     // Asterisk's habit for a CLI verb that ran and did not work. Reading only
     // the Response there would have called this a successful load.
     assert.deepEqual(d.client.sent.map((s) => s.Action), ['PJSIPNotify', 'ModuleLoad', 'Command']);
+  });
+
+  test('the remedy is chosen from what the switch said, and not guessed', async () => {
+    const { loadRemedy } = await import('../src/services/asterisk.js');
+    // Three different jobs. Telling somebody to rebuild Asterisk when the real
+    // fault is a line in manager.conf costs them an afternoon.
+    assert.match(loadRemedy('Unable to load module res_pjsip_notify.so'), /menuselect/);
+    assert.match(loadRemedy('Module not found'), /asterisk-modules/);
+    assert.match(loadRemedy('Permission denied'), /manager\.conf/);
+    assert.match(loadRemedy('AMI is not connected'), /asterisk-doctor/);
+    // And a refusal this project has not seen before gets no invented advice.
+    // The switch's own words are still reported; a wrong instruction is not.
+    assert.equal(loadRemedy('Everything is on fire'), '');
+    assert.equal(loadRemedy(''), '');
   });
 
   test('an AMI that throws is a refusal to handle, not an exception to escape', async () => {

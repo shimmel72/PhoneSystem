@@ -496,6 +496,65 @@ export function missingNotifyModule(message) {
   return /invalid\/unknown command|unknown action/i.test(String(message ?? ''));
 }
 
+/**
+ * What to do about a switch that would not load the module, in its own words.
+ *
+ * Quoting Asterisk was an improvement on saying nothing and is still not an
+ * answer: "Unable to load module res_pjsip_notify.so" and "Permission denied"
+ * are two entirely different jobs -- one is a package to install or a build to
+ * redo, the other is a line in manager.conf -- and a reader who does not
+ * already know which is which is no better off for having the sentence.
+ *
+ * Deliberately not a guess when it is neither. A wrong instruction here costs
+ * somebody a rebuild of their switch for nothing.
+ */
+/**
+ * What to say when the portal tried to load it and could not.
+ *
+ * Written instead of `notifyFailure()` rather than appended to it, because
+ * that paragraph tells the reader to run `module load res_pjsip_notify.so` --
+ * which is the exact thing that has just been tried on their behalf and
+ * failed. Instructions that have already been proved not to work are worse
+ * than none: they send somebody to a terminal to watch the same refusal.
+ *
+ * The remedy leads, because it is the part to act on. The switch's own words
+ * follow it, so the diagnosis can be checked rather than taken on trust.
+ */
+export function notifyUnloadable(remedy, why) {
+  return (
+    'This Asterisk cannot send a check-sync NOTIFY: res_pjsip_notify.so is not loaded, and the '
+    + 'portal could not load it either. '
+    + (remedy ? `${remedy} ` : '')
+    + `(The switch said: ${why}.) `
+    + 'Nothing else here needs it: phones still fetch their files normally, they just cannot be '
+    + 'told to go and re-read one.'
+  );
+}
+
+export function loadRemedy(said) {
+  const text = String(said ?? '');
+  if (/not found|Unable to load|does not exist|No such module/i.test(text)) {
+    return (
+      'res_pjsip_notify.so is not on this switch at all, so there is nothing to load -- this is a '
+      + 'missing module rather than a misconfigured one. Check with: '
+      + 'ls /usr/lib*/asterisk/modules/ | grep notify. On a packaged Asterisk it ships in the '
+      + 'asterisk-modules package. On a source build, run "make menuselect" in the Asterisk source, '
+      + 'switch on res_pjsip_notify under Resource Modules, then "make && make install" and restart '
+      + 'Asterisk.'
+    );
+  }
+  if (/permission|not permitted|denied/i.test(text)) {
+    return (
+      'The portal\'s AMI user is not allowed to load a module. Add "system" to the write= line of '
+      + 'the [portal] user in manager.conf, then: sudo asterisk -rx "manager reload".'
+    );
+  }
+  if (/not connected|timed out/i.test(text)) {
+    return 'The portal could not reach the switch to try. Run: node scripts/asterisk-doctor.mjs';
+  }
+  return '';
+}
+
 export function notifyFailure(message) {
   if (missingNotifyModule(message)) {
     return (
@@ -1594,7 +1653,8 @@ export class AmiDriver {
       if (!refused) return { loaded: true };
       refusals.push(`${attempt.fields.Action} (needs AMI "${attempt.needs}") said "${said || 'nothing'}"`);
     }
-    return { loaded: false, why: refusals.join(', and ') };
+    const why = refusals.join(', and ');
+    return { loaded: false, why, remedy: loadRemedy(why) };
   }
 
   async notifyEndpoint(endpoint, event = 'check-sync') {
@@ -1635,7 +1695,7 @@ export class AmiDriver {
             + '"load => res_pjsip_notify.so" to modules.conf so it survives an Asterisk restart.';
         }
       } else {
-        refused = load.why;
+        refused = notifyUnloadable(load.remedy, load.why);
       }
     }
 
@@ -1643,11 +1703,7 @@ export class AmiDriver {
     const success = /success/i.test(res.Response || '');
     return {
       success,
-      message: success
-        ? message || 'NOTIFY sent'
-        : refused
-          ? `${notifyFailure(message)} The portal tried to load it and the switch refused: ${refused}.`
-          : notifyFailure(message),
+      message: success ? message || 'NOTIFY sent' : refused || notifyFailure(message),
       ...(note ? { note } : {}),
     };
   }

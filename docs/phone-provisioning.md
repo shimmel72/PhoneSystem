@@ -1452,9 +1452,25 @@ message now quotes the switch, which tells you which of these it is:
   neither `system` nor `command`. Add `system` to its `write=` line in
   `manager.conf` (the shipped file already has it; a hand-edited one may not),
   then `sudo asterisk -rx "manager reload"`.
-- *"Module not found"* / *"Unable to load module"* — the module is not on that
-  Asterisk at all. Install whatever package your build ships it in, or rebuild
-  with `res_pjsip_notify` selected in `menuselect`.
+- *"Module not found"* / *"Unable to load module"* — the module is **not on
+  that Asterisk at all**, which is a missing module rather than a
+  misconfigured one, and the commonest outcome on a switch built from source.
+  Confirm it:
+
+  ```bash
+  ls /usr/lib*/asterisk/modules/ | grep notify
+  ```
+
+  Nothing back means it was never built. On a packaged Asterisk it ships in
+  `asterisk-modules`. On a source build, in the Asterisk source tree:
+
+  ```bash
+  sudo make menuselect     # Resource Modules -> res_pjsip_notify, Save & Exit
+  sudo make -j"$(nproc)" && sudo make install
+  sudo systemctl restart asterisk
+  ```
+
+  Then add `load => res_pjsip_notify.so` to `modules.conf` if `autoload=no`.
 - *"AMI is not connected"* — a switch problem, not a module one. Run
   `node scripts/asterisk-doctor.mjs`.
 

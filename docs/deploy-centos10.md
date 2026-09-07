@@ -434,6 +434,7 @@ In `menuselect`, make sure these are on — each backs a portal feature:
 | Module | What it is for |
 |---|---|
 | `res_pjsip*` | endpoints, the whole SIP stack |
+| `res_pjsip_notify` | **Tick it explicitly.** It is the one module a single portal feature depends on and nothing else does, so a switch built without it registers phones and carries calls perfectly and only *Re-read* and *Save & restart phone* fail — with an error that reads like a fault in the portal. Leaving it out is invisible until somebody presses one of those buttons |
 | `app_queue` | call queues |
 | `app_mixmonitor` | call recording, including one-touch |
 | `app_voicemail` | taking and playing back messages (the portal sends the email) |
