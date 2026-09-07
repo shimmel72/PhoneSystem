@@ -11,7 +11,7 @@ import { requireRole } from '../middleware/auth.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { tar } from '../lib/tar.js';
 import { DEFAULT_DEVICE_CODECS } from '../lib/sip.js';
-import { rebootEvent, rebootIsCertain } from '../lib/reboot-event.js';
+import { rebootEvent, tellPhoneMessage } from '../lib/reboot-event.js';
 import {
   VARIABLES,
   deviceVariables,
@@ -1334,26 +1334,22 @@ async function tellPhoneToFetch(req, { restart }) {
     entity: 'device',
     entityId: device.id,
     tenantId: device.tenant_id,
-    detail: { event, success: result.success, message: result.message },
+    detail: {
+      event,
+      success: result.success,
+      message: result.message,
+      // The portal changing something on the switch is worth being able to
+      // find later, and it happens without anybody asking for it.
+      ...(result.note ? { loaded_module: 'res_pjsip_notify.so' } : {}),
+    },
   });
 
-  // What was sent, never what the phone did with it. A handset with check-sync
-  // switched off answers 200 and ignores it, which looks identical from here.
-  let message = result.message;
-  if (result.success && restart) {
-    message = rebootIsCertain(vendor)
-      ? `Told ${device.label} to restart and fetch its configuration. It will be gone for a minute `
-        + 'or so, and any call on it has just been dropped.'
-      : `Told ${device.label} to fetch its configuration. Whether it restarts is a setting on the `
-        + `phone — ${vendor || 'this make'} does not take the instruction over SIP, so if it comes `
-        + 'back holding the old settings it has to be restarted from its own web interface.';
-  } else if (result.success) {
-    message =
-      `Told ${device.label} to check for a new configuration. Whether it reboots depends on `
-      + 'the phone: check-sync has to be enabled on it, and most reboot only when something changed.';
-  }
-
-  return { sent: result.success, simulated: Boolean(result.simulated), event, message };
+  return {
+    sent: result.success,
+    simulated: Boolean(result.simulated),
+    event,
+    message: tellPhoneMessage({ label: device.label, vendor, restart, result }),
+  };
 }
 
 router.post(

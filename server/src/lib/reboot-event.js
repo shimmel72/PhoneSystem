@@ -68,3 +68,37 @@ export function rebootEvent(vendor) {
 export function rebootIsCertain(vendor) {
   return REBOOT_PARAMETER.has(key(vendor));
 }
+
+/**
+ * What to tell the person who pressed the button.
+ *
+ * Here rather than in the route because every sentence in it is a promise
+ * about a handset, and the rules for which promise may be made are the ones
+ * above. It is also the only way the `note` below is covered by a test: the
+ * simulated switch never fails, so nothing reachable from a route test ever
+ * produces one, and an unwritten note is invisible in exactly the way the
+ * fault it describes is.
+ */
+export function tellPhoneMessage({ label, vendor, restart, result }) {
+  let message = result.message;
+
+  // What was sent, never what the phone did with it. A handset with check-sync
+  // switched off answers 200 and ignores it, which looks identical from here.
+  if (result.success && restart) {
+    message = rebootIsCertain(vendor)
+      ? `Told ${label} to restart and fetch its configuration. It will be gone for a minute `
+        + 'or so, and any call on it has just been dropped.'
+      : `Told ${label} to fetch its configuration. Whether it restarts is a setting on the `
+        + `phone — ${vendor || 'this make'} does not take the instruction over SIP, so if it comes `
+        + 'back holding the old settings it has to be restarted from its own web interface.';
+  } else if (result.success) {
+    message =
+      `Told ${label} to check for a new configuration. Whether it reboots depends on `
+      + 'the phone: check-sync has to be enabled on it, and most reboot only when something changed.';
+  }
+
+  // Appended rather than replacing the message. The phone was told, which is
+  // what somebody pressed the button for; the switch separately needs one line
+  // adding to a file, or this comes back at the next Asterisk restart.
+  return result.note ? `${message} ${result.note}` : message;
+}

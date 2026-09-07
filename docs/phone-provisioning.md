@@ -115,15 +115,27 @@ behind that — and a window sized for a device that answers in seconds shuts
 before the phone gets back, leaving it holding exactly the configuration the
 restart was meant to replace.
 
-> **Re-read needs one Asterisk module: `res_pjsip_notify.so`.** It is the only
-> thing on this platform that a single feature depends on and nothing else
-> does, so a switch can be entirely healthy — registering phones, carrying
-> calls, answering every other AMI action the portal makes — and still not have
-> it. Pressing Re-read then reports *"the PJSIPNotify action is not
-> available"*. Fix it at the Asterisk CLI:
+> **Re-read and Save & restart phone need one Asterisk module:
+> `res_pjsip_notify.so`.** It is the only thing on this platform that a single
+> feature depends on and nothing else does, so a switch can be entirely healthy
+> — registering phones, carrying calls, answering every other AMI action the
+> portal makes — and still not have it.
+>
+> **The portal now loads it for you.** The first time one of those buttons hits
+> the missing action, it issues `module load res_pjsip_notify.so` on the same
+> AMI connection it already uses for `module reload` at every config sync, and
+> retries the NOTIFY once. It tries exactly once and only for this failure, so
+> a switch that refuses is not asked in a loop, and if the load is refused —
+> the module is not installed, or the AMI user has no `command` permission —
+> you get the instructions below instead of a fix that did not happen.
+>
+> **That load is live only.** Asterisk reads `modules.conf` at start, so unless
+> you add the line the button quietly stops working again at the next restart,
+> on a switch you now believe is fixed. The toast says so when it happens, and
+> `asterisk-doctor` warns until the line is there. Do it once:
 >
 > ```
-> module load res_pjsip_notify.so
+> sudo asterisk -rx "module load res_pjsip_notify.so"    # if you want it now
 > ```
 >
 > and add `load => res_pjsip_notify.so` to `modules.conf` if `autoload=no`, so
@@ -1417,6 +1429,16 @@ only reach a phone the switch has a registration for, and it tells the handset
 to fetch from a URL it must already hold. A phone in that state has to be given
 the URL some other way first — that is what the window and the four approaches
 above are for.
+
+**"the PJSIPNotify action is not available".** The switch has no
+`res_pjsip_notify.so`. The portal tries to load it itself and retry, so seeing
+this sentence at all means the load was refused too: either the module is not
+installed on that Asterisk (`sudo apt install asterisk-modules`, or whatever
+your build ships it in), or the portal's AMI user has no `command` permission —
+add `command` to the `write=` line of the `[portal]` user in `manager.conf` and
+`sudo asterisk -rx "manager reload"`. **This breaks one button, not
+provisioning**: phones still fetch their files normally, they just cannot be
+told to go and read one.
 
 ---
 

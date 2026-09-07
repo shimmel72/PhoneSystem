@@ -2602,6 +2602,38 @@ if (driverKind() !== 'ami') {
     ok('pbx_config loaded', 'extensions.conf is being read');
   }
 
+  /**
+   * The module behind Re-read and Save & restart phone.
+   *
+   * A warning rather than a failure, and the only check here that is: a switch
+   * without it registers phones, carries calls and answers every other AMI
+   * action the portal makes. Nothing is broken. One button does not work.
+   *
+   * Which is exactly why it is worth reporting from here. The fault is
+   * invisible until somebody presses that button, and what they get back then
+   * is Asterisk's own sentence -- "Invalid/unknown command: PJSIPNotify" --
+   * which reads like a typo in a portal rather than a module that was never
+   * loaded. The portal now loads it on demand, so this is a warning about the
+   * *permanence*: a live load is gone at the next Asterisk restart unless
+   * modules.conf says otherwise.
+   */
+  const notifyMod = await client.action({ Action: 'Command', Command: 'module show like res_pjsip_notify' });
+  const notifyOut = String(notifyMod.Output || '');
+  const notifyLine = notifyOut.split('\n').find((l) => /^res_pjsip_notify\.so/.test(l.trim()));
+  if (!notifyOut) {
+    // Command not permitted; nothing to say.
+  } else if (!notifyLine || !/\bRunning\b/.test(notifyLine) || /Not Running/.test(notifyLine)) {
+    warn('res_pjsip_notify loaded',
+      'the module behind Re-read and Save & restart phone is not running, so a phone cannot be told '
+        + 'to go and fetch its configuration -- everything else, including phones fetching normally, '
+        + 'is unaffected',
+      'sudo asterisk -rx "module load res_pjsip_notify.so"   -- and add "load => res_pjsip_notify.so" '
+        + 'to modules.conf so it survives a restart. The portal also loads it by itself the first '
+        + 'time one of those buttons is pressed, but that load is live only');
+  } else {
+    ok('res_pjsip_notify loaded', 'phones can be told to re-read and to restart');
+  }
+
   const dialplan = await client.action({ Action: 'Command', Command: 'dialplan show' });
   const loaded = String(dialplan.Output || dialplan.rows?.map((r) => r.Output).join('\n') || '');
   if (loaded) {

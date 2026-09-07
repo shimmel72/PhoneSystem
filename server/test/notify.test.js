@@ -49,10 +49,16 @@ const withAmi = (reply) => {
     sent: [],
     async action(fields) {
       driver.client.sent.push(fields);
-      return reply;
+      return typeof reply === 'function' ? reply(fields, driver.client.sent) : reply;
     },
   };
   return driver;
+};
+
+/** The refusal a switch without the module gives. */
+const NO_MODULE = {
+  Response: 'Error',
+  Message: 'Invalid/unknown command: PJSIPNotify. Use Action: ListCommands to show available commands.',
 };
 
 describe('what goes on the wire', () => {
@@ -153,6 +159,51 @@ describe('telling a phone to restart, rather than just to re-read', () => {
     }
   });
 
+  test('the message promises a restart only where one can be promised', async () => {
+    const { tellPhoneMessage } = await import('../src/lib/reboot-event.js');
+    const sent = { success: true, message: 'NOTIFY sent' };
+
+    const yealink = tellPhoneMessage({ label: 'Desk one', vendor: 'Yealink', restart: true, result: sent });
+    assert.match(yealink, /restart/i);
+    // Somebody pressing this should be told it drops the call in progress.
+    assert.match(yealink, /call/i);
+
+    const polycom = tellPhoneMessage({ label: 'Reception', vendor: 'Polycom', restart: true, result: sent });
+    assert.match(polycom, /setting on the phone/i);
+    assert.match(polycom, /Polycom/);
+
+    // And the gentler button does not start claiming a restart.
+    const reread = tellPhoneMessage({ label: 'Desk one', vendor: 'Yealink', restart: false, result: sent });
+    assert.match(reread, /check for a new configuration/);
+  });
+
+  test('a note about the switch is added to the message rather than replacing it', async () => {
+    // The phone was told -- which is what somebody pressed the button for --
+    // and the switch separately needs a line in a file. Reporting only one of
+    // those loses the half the reader has to act on.
+    const { tellPhoneMessage } = await import('../src/lib/reboot-event.js');
+    const out = tellPhoneMessage({
+      label: 'Desk one',
+      vendor: 'Yealink',
+      restart: true,
+      result: { success: true, message: 'NOTIFY sent', note: 'Add "load => res_pjsip_notify.so" to modules.conf.' },
+    });
+    assert.match(out, /restart/i, 'the note replaced what the phone was told');
+    assert.match(out, /modules\.conf/, 'the note never reached the message');
+  });
+
+  test('a refusal is passed through as itself, not dressed up as a success', async () => {
+    const { tellPhoneMessage } = await import('../src/lib/reboot-event.js');
+    const out = tellPhoneMessage({
+      label: 'Desk one',
+      vendor: 'Yealink',
+      restart: true,
+      result: { success: false, message: 'Unable to find endpoint acme-0002' },
+    });
+    assert.match(out, /Unable to find endpoint/);
+    assert.doesNotMatch(out, /will be gone for a minute/);
+  });
+
   test('and the event goes on the wire as one Variable', async () => {
     // The parameter belongs inside the Event header value, not beside it: a
     // second Variable would be a header of its own and the phone would see a
@@ -162,6 +213,101 @@ describe('telling a phone to restart, rather than just to re-read', () => {
     assert.deepEqual(d.client.sent, [
       { Action: 'PJSIPNotify', Endpoint: 'acme-0001', Variable: 'Event=check-sync;reboot=true' },
     ]);
+  });
+});
+
+describe('a missing module the portal can load instead of describing', () => {
+  /**
+   * Reported from a live deployment, as a red toast full of instructions:
+   *
+   *   Keys saved, but This Asterisk cannot send a check-sync NOTIFY: the
+   *   PJSIPNotify action is not available, which means res_pjsip_notify.so is
+   *   not loaded. At the Asterisk CLI run "module load res_pjsip_notify.so"...
+   *
+   * A correct diagnosis, and it still leaves somebody to go and type that on a
+   * machine they may not be sitting at. The command is one this portal already
+   * has -- it issues `module reload` on the same connection every time it
+   * syncs configuration -- so the fix is to run it rather than to recite it.
+   */
+  test('the module is loaded and the NOTIFY retried once', async () => {
+    // The switch refuses, is given the module, and answers the second time.
+    const d = withAmi((fields, sent) => {
+      if (fields.Action === 'Command') return { Output: 'Loaded res_pjsip_notify.so' };
+      return sent.some((s) => s.Action === 'Command')
+        ? { Response: 'Success', Message: 'NOTIFY sent' }
+        : NO_MODULE;
+    });
+    const res = await d.notifyEndpoint('acme-0001');
+
+    assert.equal(res.success, true, 'the phone was not told after the module was loaded');
+    assert.deepEqual(
+      d.client.sent.map((s) => s.Action + (s.Command ? ` ${s.Command}` : '')),
+      ['PJSIPNotify', 'Command module load res_pjsip_notify.so', 'PJSIPNotify'],
+    );
+    // A live load is gone at the next Asterisk restart, and this is the only
+    // moment anybody is looking. Without the line the button silently stops
+    // working again on a switch somebody now believes is fixed.
+    assert.match(res.note, /modules\.conf/);
+    assert.match(res.note, /load => res_pjsip_notify\.so/);
+  });
+
+  test('a switch that cannot load it is told the truth, not a fix that did not happen', async () => {
+    // "Unable to" is the module genuinely not being installed, which is a
+    // different problem from it not being loaded.
+    for (const output of [
+      'Unable to load module res_pjsip_notify.so',
+      'No such command "module load" (type "core show help module load" for other possible commands)',
+    ]) {
+      const d = withAmi((fields) => (fields.Action === 'Command' ? { Output: output } : NO_MODULE));
+      const res = await d.notifyEndpoint('acme-0001');
+      assert.equal(res.success, false, `reported success after: ${output}`);
+      assert.equal(res.note, undefined, 'claimed to have loaded a module it did not load');
+      // And falls back to the instructions, which are still the way out.
+      assert.match(res.message, /module load res_pjsip_notify\.so/);
+      // Exactly two calls: the NOTIFY, and the one attempt to load. Asked once
+      // -- a switch that refuses must not be asked in a loop -- and *not*
+      // followed by a retry, because a switch that has just said it cannot
+      // load the module will not have grown the action in the meantime. The
+      // sequence is asserted rather than the count: reading the load output
+      // and then retrying anyway passes any assertion about the result, since
+      // the retry fails too.
+      assert.deepEqual(
+        d.client.sent.map((s) => s.Action),
+        ['PJSIPNotify', 'Command'],
+        `retried a switch that could not load the module, after: ${output}`,
+      );
+    }
+  });
+
+  test('an AMI user without the command permission falls back rather than throwing', async () => {
+    // The portal's AMI user may legitimately not be allowed to run commands.
+    // That is a refusal to handle, not an exception to take the endpoint down
+    // with -- the button should report the same instructions as before.
+    const d = withAmi((fields) => {
+      if (fields.Action === 'Command') throw new Error('Permission denied');
+      return NO_MODULE;
+    });
+    const res = await d.notifyEndpoint('acme-0001');
+    assert.equal(res.success, false);
+    assert.equal(res.note, undefined);
+    assert.match(res.message, /res_pjsip_notify\.so/);
+  });
+
+  test('every other failure is left alone', async () => {
+    // A phone that is not registered has nothing to do with a module, and
+    // loading one would be a change to the switch made for no reason.
+    const d = withAmi({ Response: 'Error', Message: 'Unable to find endpoint acme-0002' });
+    const res = await d.notifyEndpoint('acme-0002');
+    assert.equal(res.success, false);
+    assert.deepEqual(d.client.sent.map((s) => s.Action), ['PJSIPNotify']);
+  });
+
+  test('and a switch that already has it is not touched', async () => {
+    const d = withAmi({ Response: 'Success', Message: 'NOTIFY sent' });
+    const res = await d.notifyEndpoint('acme-0001');
+    assert.equal(res.success, true);
+    assert.equal(res.note, undefined);
+    assert.deepEqual(d.client.sent.map((s) => s.Action), ['PJSIPNotify']);
   });
 });
 

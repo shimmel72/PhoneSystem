@@ -485,8 +485,19 @@ function randomPhone() {
  * not have it. Nothing else complains, and the button that needs it reported
  * Asterisk's sentence as though it were a result.
  */
+/**
+ * Asterisk's two spellings for "I do not have that action".
+ *
+ * Shared by the sentence below and by the retry that loads the module, so the
+ * two cannot drift into disagreeing about which refusal this is -- a portal
+ * that offers to fix a fault it then declines to recognise, or the reverse.
+ */
+export function missingNotifyModule(message) {
+  return /invalid\/unknown command|unknown action/i.test(String(message ?? ''));
+}
+
 export function notifyFailure(message) {
-  if (/invalid\/unknown command|unknown action/i.test(message)) {
+  if (missingNotifyModule(message)) {
     return (
       'This Asterisk cannot send a check-sync NOTIFY: the PJSIPNotify action is not available, '
       + 'which means res_pjsip_notify.so is not loaded. At the Asterisk CLI run '
@@ -1537,16 +1548,57 @@ export class AmiDriver {
    * it sent rather than claiming the phone acted on it.
    */
   async notifyEndpoint(endpoint, event = 'check-sync') {
-    const res = await this.client.action({
-      Action: 'PJSIPNotify',
-      Endpoint: endpoint,
-      Variable: `Event=${event}`,
-    });
+    const send = () =>
+      this.client.action({ Action: 'PJSIPNotify', Endpoint: endpoint, Variable: `Event=${event}` });
+
+    let res = await send();
+    let note = '';
+
+    // The one failure this can fix rather than describe.
+    //
+    // `res_pjsip_notify.so` is the only module on this platform that a single
+    // feature depends on and nothing else does, so a switch can be entirely
+    // healthy -- registering phones, carrying calls, answering every other AMI
+    // action here -- and simply not have it. Until now the portal answered
+    // that with a paragraph of instructions, which is a correct diagnosis and
+    // still leaves somebody to go and type it on a machine they may not be
+    // sitting at.
+    //
+    // Loading it is the same command the message was asking a human to run,
+    // and this portal already issues `module reload` on the same connection
+    // every time it syncs configuration -- so this is not a new kind of power
+    // over the switch, it is the one already being used. It is additive and
+    // reversible: it starts a module that answers one AMI action, and changes
+    // nothing about call handling. Attempted exactly once, and only for this
+    // failure, so a switch that refuses cannot be asked in a loop.
+    if (!/success/i.test(res.Response || '') && missingNotifyModule(String(res.Message || res.Output || ''))) {
+      const load = await this.client
+        .action({ Action: 'Command', Command: 'module load res_pjsip_notify.so' })
+        .catch((err) => ({ Output: `could not be asked: ${err.message}` }));
+      const out = String(load.Output || load.Message || '');
+      // "Unable to" covers the module genuinely not being installed, which is
+      // a different problem from it not being loaded and must not be reported
+      // as a fix that worked.
+      if (!/No such command|not found|Unable to|could not be asked/i.test(out)) {
+        res = await send();
+        if (/success/i.test(res.Response || '')) {
+          // Loaded live, and live only. Asterisk reads modules.conf at start,
+          // so without the line this comes back at the next restart -- as the
+          // same button silently failing again, on a switch somebody now
+          // believes is fixed.
+          note =
+            'The switch was missing res_pjsip_notify.so and the portal loaded it. Add '
+            + '"load => res_pjsip_notify.so" to modules.conf so it survives an Asterisk restart.';
+        }
+      }
+    }
+
     const message = String(res.Message || res.Output || '').trim();
     const success = /success/i.test(res.Response || '');
     return {
       success,
       message: success ? message || 'NOTIFY sent' : notifyFailure(message),
+      ...(note ? { note } : {}),
     };
   }
 
