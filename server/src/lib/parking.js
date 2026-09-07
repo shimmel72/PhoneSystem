@@ -213,19 +213,87 @@ export function orbitView(tenantIds, parked = []) {
    * guess would replace a fact with an inference.
    */
   const named = new Map();
+  /**
+   * Every identity that belongs to the account, extensions and DIDs alike.
+   *
+   * Needed as well as the names because of the outbound case below: the number
+   * on a parked outbound leg is the DID we presented, and a DID is not an
+   * extension -- so a set built from `extensions` alone does not recognise our
+   * own number and the rule that depends on recognising it does nothing.
+   */
+  const ours = new Map();
   for (const lot of lots) {
     if (named.has(lot.tenant_id)) continue;
     const rows = db
       .prepare('SELECT number, display_name FROM extensions WHERE tenant_id = ?')
       .all(lot.tenant_id);
     named.set(lot.tenant_id, new Map(rows.map((r) => [String(r.number), r.display_name || ''])));
+
+    const dids = db
+      .prepare(`SELECT e164 FROM dids WHERE tenant_id = ? AND status = 'active'`)
+      .all(lot.tenant_id);
+    ours.set(
+      lot.tenant_id,
+      new Set([
+        ...rows.map((r) => String(r.number)),
+        ...dids.flatMap((d) => {
+          const e164 = String(d.e164);
+          // Both forms: a switch reports a caller id however the channel
+          // driver spelled it, and +1 555... and 555... are the same number.
+          return [e164, e164.replace(/^\+?1?/, '')];
+        }),
+      ]),
+    );
   }
 
   const label = (tenantId, call) => {
     if (!call) return call;
-    if (String(call.caller_name || '').trim()) return call;
-    const known = named.get(tenantId)?.get(String(call.caller || '').trim());
-    return known ? { ...call, caller_name: known } : call;
+    const directory = named.get(tenantId);
+
+    let number = String(call.caller || '').trim();
+    let name = String(call.caller_name || '').trim();
+
+    /*
+     * The other identity on the channel, when the caller id is not the person
+     * in the slot.
+     *
+     * A channel's caller id is who is on it; its connected line is who it is
+     * talking to. Which of those is the parked party depends on how the call
+     * arrived, and getting it wrong is not subtle:
+     *
+     *   Inbound. The trunk channel is parked, its caller id is the customer.
+     *   Right, and the usual case.
+     *
+     *   Outbound. The channel we dialled out on is parked. Its caller id is
+     *   the number *we* presented, so the slot ends up labelled with the
+     *   account's own DID -- the same four digits on every slot, which is
+     *   indistinguishable from the feature not working. The person on hold is
+     *   the connected line.
+     *
+     * Told apart by asking whether each side is an identity of this account --
+     * an extension or a DID it holds. Our number on the caller id and a
+     * stranger on the connected line is the outbound leg, and the stranger is
+     * the person waiting. Both sides ours is a colleague genuinely parked, and
+     * the caller id is exactly who to name. Neither ours cannot arise, and a
+     * stranger on the caller id is the ordinary inbound call, left alone --
+     * which is what stops the slot being labelled with whoever parked it.
+     */
+    const mine = ours.get(tenantId);
+    const connected = String(call.connected || '').trim();
+    if (connected && connected !== number && !mine?.has(connected)) {
+      if (!number || mine?.has(number)) {
+        number = connected;
+        name = String(call.connected_name || '').trim();
+      }
+    }
+
+    // Only where the switch said nothing. Its answer may carry a real CNAM,
+    // and replacing that with a local lookup swaps a fact for an inference.
+    if (!name) name = directory?.get(number) || '';
+
+    return number === call.caller && name === call.caller_name
+      ? call
+      : { ...call, caller: number, caller_name: name };
   };
 
   return lots.map((lot) => {

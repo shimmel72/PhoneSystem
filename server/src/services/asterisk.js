@@ -44,6 +44,27 @@ import { AI_ENDPOINT, aiProvider, intentSlug } from './ai-receptionist.js';
 
 const endpointId = (tenantSlug, number) => `${tenantSlug}-${number}`;
 
+/**
+ * A caller id field from AMI, or an empty string.
+ *
+ * Asterisk does not leave an unset caller id empty: it writes the literal
+ * string `<unknown>`, and every consumer that treats a header as text is
+ * therefore holding a nine-character name. Passed through, it reaches a park
+ * slot on a phone reading "<unknown>" -- and, worse, it is truthy, so every
+ * piece of code that fills a gap "only when the switch said nothing" decides
+ * the switch said something and leaves it alone.
+ *
+ * Both spellings, and the empty-ish ones, because a channel driver that had
+ * nothing to report has said the same thing whichever way it spelled it.
+ */
+const cid = (value) => {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  const lowered = text.toLowerCase();
+  return lowered === '<unknown>' || lowered === 'unknown' || lowered === 'anonymous' ? '' : text;
+};
+
+
 // ------------------------------------------------------------------ mock ---
 
 class MockDriver {
@@ -1401,8 +1422,26 @@ export class AmiDriver {
           slot: String(r.ParkingSpace ?? ''),
           channel: r.ParkeeChannel ?? '',
           uniqueid: r.ParkeeUniqueid ?? '',
-          caller: r.ParkeeCallerIDNum ?? '',
-          caller_name: r.ParkeeCallerIDName ?? '',
+          caller: cid(r.ParkeeCallerIDNum),
+          caller_name: cid(r.ParkeeCallerIDName),
+          /*
+           * The other half of the parkee's identity, carried rather than
+           * dropped.
+           *
+           * A channel's caller id is who is *on* it and its connected line is
+           * who it is talking to, and which of those is the person in the slot
+           * depends on how the call arrived. An inbound call parks the trunk
+           * channel, whose caller id is the customer -- right. An outbound
+           * call parks the channel we dialled out on, whose caller id is the
+           * number *we* presented and whose connected line is the person we
+           * rang -- so reading only the caller id there labels the slot with
+           * our own DID.
+           *
+           * Both are reported and lib/parking.js decides, because it is the
+           * half that knows which numbers belong to the account.
+           */
+          connected: cid(r.ParkeeConnectedLineNum),
+          connected_name: cid(r.ParkeeConnectedLineName),
           // Who put it there, so a call that times out and comes back to a
           // phone nobody is at can be explained.
           parked_by: r.ParkerDialString ?? '',

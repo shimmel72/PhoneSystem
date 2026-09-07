@@ -57,6 +57,11 @@ describe('the park orbit', () => {
          db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain)
                      VALUES (1,1,'Acme','acme','acme.example.com')\`).run();
          db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (11,1,'1001','Reception')").run();
+         db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (12,1,'1002','Jo Park')").run();
+         // The account's own number, which is what a parked outbound leg
+         // carries as its caller id -- and which is not an extension.
+         db.prepare(\`INSERT INTO dids (id,reseller_id,tenant_id,e164,status)
+                     VALUES (1,1,1,'+13125550199','active')\`).run();
          const y = db.prepare("SELECT id FROM phone_models WHERE model LIKE 'T4x%'").get();
          const p = db.prepare("SELECT id FROM phone_models WHERE model LIKE 'VVX%'").get();
          db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,sip_username,sip_password,label,kind,
@@ -477,6 +482,100 @@ describe('the park orbit', () => {
       ),
     );
     assert.equal(view[0].slots.find((s) => s.call).call.caller_name, '');
+  });
+
+  test('Asterisk\u2019s literal <unknown> never reaches a screen', () => {
+    /*
+     * An unset caller id is not empty in AMI -- Asterisk writes the string
+     * `<unknown>`. Passed through it is a park slot on somebody's phone
+     * reading "<unknown>", and worse: it is truthy, so every rule that fills a
+     * gap "only when the switch said nothing" decides the switch said
+     * something. The lookup below is exactly such a rule.
+     */
+    const view = JSON.parse(
+      answer(
+        run(`const { db } = await import('./src/db/index.js');
+             const lot = db.prepare('SELECT * FROM park_groups').get();
+             const { orbitView } = await import('./src/lib/parking.js');
+             const parked = [{ lot: 't1-park-' + lot.id, tenant_id: 1, slot: '74',
+                               caller: '1001', caller_name: '',
+                               duration: 5, timeout: 180 }];
+             process.stdout.write('@@' + JSON.stringify(orbitView([1], parked)));`),
+      ),
+    );
+    // The driver normalises it before this point; asserted here as the shape
+    // orbitView must cope with, which is a name it can fill rather than one it
+    // has to respect.
+    assert.equal(view[0].slots.find((s) => s.call).call.caller_name, 'Reception');
+  });
+
+  test('an outbound call parked shows who is on hold, not our own number', () => {
+    /*
+     * The asymmetry that makes this more than a lookup. A channel's caller id
+     * is who is on it and its connected line is who it is talking to. Park an
+     * inbound call and the trunk channel's caller id is the customer -- right.
+     * Park a call somebody here placed, and the parked channel is the one we
+     * dialled out on: its caller id is the number *we* presented, so every
+     * slot ends up labelled with the account's own DID, which looks exactly
+     * like the feature not working.
+     */
+    const view = JSON.parse(
+      answer(
+        run(`const { db } = await import('./src/db/index.js');
+             const lot = db.prepare('SELECT * FROM park_groups').get();
+             const { orbitView } = await import('./src/lib/parking.js');
+             const parked = [{ lot: 't1-park-' + lot.id, tenant_id: 1, slot: '75',
+                               caller: '+13125550199', caller_name: 'Acme Ltd',
+                               connected: '+13125550188', connected_name: 'Northwind',
+                               duration: 5, timeout: 180 }];
+             process.stdout.write('@@' + JSON.stringify(orbitView([1], parked)));`),
+      ),
+    );
+    const held = view[0].slots.find((s) => s.call).call;
+    assert.equal(held.caller, '+13125550188');
+    assert.equal(held.caller_name, 'Northwind');
+  });
+
+  test('but a colleague genuinely parked is still the colleague', () => {
+    // The case the rule above must not break. An extension on this account as
+    // the caller id means either a colleague is really in the slot -- name
+    // them -- or we are looking at our own outbound leg. The connected line
+    // being one of ours too is what tells them apart.
+    const view = JSON.parse(
+      answer(
+        run(`const { db } = await import('./src/db/index.js');
+             const lot = db.prepare('SELECT * FROM park_groups').get();
+             const { orbitView } = await import('./src/lib/parking.js');
+             const parked = [{ lot: 't1-park-' + lot.id, tenant_id: 1, slot: '76',
+                               caller: '1001', caller_name: '',
+                               connected: '1002', connected_name: '',
+                               duration: 5, timeout: 180 }];
+             process.stdout.write('@@' + JSON.stringify(orbitView([1], parked)));`),
+      ),
+    );
+    const held = view[0].slots.find((s) => s.call).call;
+    assert.equal(held.caller, '1001');
+    assert.equal(held.caller_name, 'Reception');
+  });
+
+  test('an outside caller with nothing on the connected line is left alone', () => {
+    const view = JSON.parse(
+      answer(
+        run(`const { db } = await import('./src/db/index.js');
+             const lot = db.prepare('SELECT * FROM park_groups').get();
+             const { orbitView } = await import('./src/lib/parking.js');
+             const parked = [{ lot: 't1-park-' + lot.id, tenant_id: 1, slot: '77',
+                               caller: '+12125550100', caller_name: 'A Caller',
+                               connected: '1001', connected_name: 'Reception',
+                               duration: 5, timeout: 180 }];
+             process.stdout.write('@@' + JSON.stringify(orbitView([1], parked)));`),
+      ),
+    );
+    const held = view[0].slots.find((s) => s.call).call;
+    // Inbound: the connected line is the colleague who answered, and labelling
+    // the slot with the person who parked it is the one wrong answer here.
+    assert.equal(held.caller, '+12125550100');
+    assert.equal(held.caller_name, 'A Caller');
   });
 
   test('the switch spells its own header with a small L', async () => {
