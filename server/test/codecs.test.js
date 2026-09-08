@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { describe, test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 
 import {
   CODECS,
@@ -292,5 +292,150 @@ describe('every built-in template is told the codecs', () => {
         `${model.vendor} supersedes itself, so it would be rewritten every boot`,
       );
     }
+  });
+});
+
+/**
+ * The codecs a real device actually gets, end to end.
+ *
+ * The tests above substitute a template against a fixture, which proves the
+ * block is in the template and renders. This one asks the question an operator
+ * would: build the file for an actual handset on each starter, and check the
+ * codecs chosen on that device are in it.
+ *
+ * Worth having separately because the two can come apart without either being
+ * obviously wrong -- a variable that renders correctly in isolation and is
+ * never reached for a real device, a device whose stored list is read by a
+ * different path, a starter that stops carrying the block at all. Every one of
+ * those is a phone that negotiates whatever it shipped with, on a call that
+ * connects and sounds wrong.
+ *
+ * In a subprocess, and that is not ceremony. This file imports
+ * services/provisioning.js at the top, which opens the database as a side
+ * effect of being imported -- so by the time any hook could set DB_PATH the
+ * connection is already open, on the default path. Written the obvious way,
+ * this test seeded a reseller, a tenant and seven devices into
+ * server/data/phonesystem.db, failed on the second run with a primary key
+ * collision, and node reported that as three *cancelled* tests rather than a
+ * failure: a green run with the new tests silently not running.
+ */
+describe('every starter carries its codecs into a real file', () => {
+  const ROOT = path.join(import.meta.dirname, '..');
+  let dir;
+  let dbPath;
+
+  const run = (source) =>
+    execFileSync(process.execPath, ['--input-type=module', '-e', source], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath,
+        SECRET_KEY: 'k'.repeat(48),
+        SIP_REGISTRAR_HOST: 'sip.example.com',
+        PUBLIC_BASE_URL: 'https://portal.example.com',
+      },
+      stdio: 'pipe',
+      encoding: 'utf8',
+    });
+
+  /** Everything after the marker, so migrate()'s own narration is not read. */
+  const answer = (out) => out.slice(out.indexOf('@@') + 2);
+
+  before(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codec-file-'));
+    dbPath = path.join(dir, 'test.db');
+    run(`const dbmod = await import('./src/db/index.js');
+         const db = dbmod.db;
+         dbmod.migrate();
+         const { encrypt } = await import('./src/lib/secrets.js');
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+         db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain)
+                     VALUES (1,1,'Acme','acme','acme.example.com')\`).run();
+         db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (11,1,'1001','Dana')").run();
+         // One handset per starter, all on the same list, so a vendor that
+         // drops its block stands out against six that did not.
+         const starters = db.prepare('SELECT id,vendor,model FROM phone_models WHERE reseller_id IS NULL ORDER BY id').all();
+         starters.forEach((m, i) => {
+           db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,sip_username,sip_password,label,kind,
+                                            codecs,transport,max_contacts,status,mac_address,serial_number,
+                                            phone_model_id)
+                       VALUES (?,1,11,?,?,?,'desk_phone','opus,ulaw,alaw','transport-udp',1,'active',?,?,?)\`)
+             .run(i + 1, 'acme-100' + (i + 1), encrypt('s'), m.vendor, '805ec011220' + (i + 1), 'SN' + (i + 1), m.id);
+         });
+         process.stdout.write('@@' + starters.length);`);
+  });
+
+  after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  test('there is a starter for every make this platform ships', () => {
+    const n = Number(answer(run(`const { db } = await import('./src/db/index.js');
+      process.stdout.write('@@' + db.prepare('SELECT count(*) n FROM devices').get().n);`)));
+    assert.ok(n >= 7, `only ${n} handsets seeded`);
+  });
+
+  test('the rendered file carries the block that vendor would generate', () => {
+    /**
+     * Byte for byte against the generator, rather than a pattern that happens
+     * to match. Grandstream is why: its block is numbered P-values and carries
+     * no codec *name* at all, so any assertion looking for "opus" or "PCMU"
+     * passes a Grandstream file that has no codecs in it whatsoever.
+     */
+    const report = JSON.parse(
+      answer(run(`const { db } = await import('./src/db/index.js');
+        const { renderForDevice } = await import('./src/services/provisioning.js');
+        const c = await import('./src/lib/codecs.js');
+        const forVendor = {
+          Yealink: (l) => c.codecsYealink(l),
+          Polycom: (l) => c.codecsPolycom(l, { server: 'sip.example.com' }),
+          Grandstream: (l) => c.codecsGrandstream(l),
+          Fanvil: (l) => c.codecsFanvil(l),
+        };
+        const out = [];
+        for (const d of db.prepare('SELECT id,label,codecs FROM devices ORDER BY id').all()) {
+          const built = renderForDevice(d.id);
+          const wanted = (forVendor[d.label] ? forVendor[d.label](d.codecs) : '')
+            .split('\\n')
+            // The comment naming what a vendor has no spelling for travels
+            // with the block and is not the part being checked.
+            .map((l) => l.trim())
+            .filter((l) => l && !/^(<!--|##|;)/.test(l));
+          out.push({
+            vendor: d.label,
+            problems: built.problems,
+            known: Boolean(forVendor[d.label]),
+            wanted: wanted.length,
+            missing: wanted.filter((l) => !(built.body ?? '').includes(l)),
+          });
+        }
+        process.stdout.write('@@' + JSON.stringify(out));`)),
+    );
+
+    assert.ok(report.length >= 7, `only ${report.length} handsets rendered`);
+    for (const row of report) {
+      assert.ok(row.known, `no codec generator known for ${row.vendor}`);
+      assert.deepEqual(row.problems, [], `${row.vendor}: ${row.problems[0] ?? ''}`);
+      assert.ok(row.wanted > 0, `${row.vendor} generated no codec lines at all`);
+      assert.deepEqual(row.missing, [], `${row.vendor} is missing codec lines`);
+    }
+  });
+
+  test('and a device that prefers something else gets that instead', () => {
+    // The order is the decision -- a switch answers with the first codec both
+    // ends offer -- so a file carrying a fixed list would be one that ignored
+    // the choice made on the device.
+    const missing = JSON.parse(
+      answer(run(`const { db } = await import('./src/db/index.js');
+        const { renderForDevice } = await import('./src/services/provisioning.js');
+        const { codecsYealink } = await import('./src/lib/codecs.js');
+        db.prepare("UPDATE devices SET codecs = 'alaw,opus' WHERE id = 1").run();
+        const built = renderForDevice(1);
+        const wanted = codecsYealink('alaw,opus').split('\\n').map((l) => l.trim()).filter(Boolean);
+        process.stdout.write('@@' + JSON.stringify({
+          problems: built.problems,
+          missing: wanted.filter((l) => !(built.body ?? '').includes(l)),
+        }));`)),
+    );
+    assert.deepEqual(missing.problems, []);
+    assert.deepEqual(missing.missing, [], 'the file ignored the codecs chosen on the device');
   });
 });
