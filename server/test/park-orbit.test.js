@@ -72,6 +72,32 @@ describe('the park orbit', () => {
                                           codecs,transport,max_contacts,status,mac_address,phone_model_id)
                      VALUES (2,1,11,'acme-1001b','x','VVX','desk_phone','ulaw','transport-udp',1,'active','0004f2aabbcc',?)\`)
            .run(p.id);
+         // Two more phones on templates that ask for the whole orbit by name.
+         //
+         // {{park_keys_yealink}} and {{park_keys_polycom}} write every slot as
+         // a key regardless of what anybody set on the phone, and they are a
+         // different thing from {{keys_yealink}}, which writes the keys
+         // somebody chose. The starter templates use the second; these two
+         // devices are here so the first keeps its tests, because it is still
+         // live and still the answer for an operator who wants the orbit on
+         // every handset without placing it eight times.
+         const ky = db.prepare(\`INSERT INTO phone_models (vendor,model,file_pattern,format,template)
+                                VALUES ('Yealink','Orbit-block','{mac}.cfg','text','#!version:1.0.0.1
+{{park_keys_yealink}}
+')\`).run();
+         db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,sip_username,sip_password,label,kind,
+                                          codecs,transport,max_contacts,status,mac_address,phone_model_id)
+                     VALUES (3,1,11,'acme-1001c','x','Orbit desk','desk_phone','ulaw','transport-udp',1,'active','805ec0445566',?)\`)
+           .run(ky.lastInsertRowid);
+         const kp = db.prepare(\`INSERT INTO phone_models (vendor,model,file_pattern,format,template)
+                                VALUES ('Polycom','Orbit-block','{mac}.cfg','xml','<?xml version="1.0" encoding="UTF-8"?>
+<a><ALL/>
+{{park_keys_polycom}}
+</a>')\`).run();
+         db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,sip_username,sip_password,label,kind,
+                                          codecs,transport,max_contacts,status,mac_address,phone_model_id)
+                     VALUES (4,1,11,'acme-1001d','x','Orbit VVX','desk_phone','ulaw','transport-udp',1,'active','0004f2ddeeff',?)\`)
+           .run(kp.lastInsertRowid);
          const { createDefaultOrbit } = await import('./src/lib/parking.js');
          createDefaultOrbit(1);`);
   });
@@ -296,10 +322,32 @@ describe('the park orbit', () => {
 
   // ---------------------------------------------------------- the phone ---
 
-  test('a Yealink is given a BLF key per slot, and keeps its own line', () => {
+  test('a phone nobody has put keys on is given none', () => {
+    // Empty means empty. The orbit used to fill every position nobody had
+    // chosen, so a handset with three keys set arrived with eight more it was
+    // never given -- and the editor showed rows reading "Empty" with
+    // "Park orbit - Park 71" beside them, which is two different answers to
+    // the same question on one line.
+    //
+    // Device 1 is on the starter template, which asks for {{keys_yealink}}:
+    // the keys somebody chose, and nothing else.
     const cfg = answer(
       run(`const { renderForDevice } = await import('./src/services/provisioning.js');
            process.stdout.write('@@' + renderForDevice(1).body);`),
+    );
+    assert.doesNotMatch(cfg, /linekey\.\d+\./, 'a phone with no keys set was given some anyway');
+    assert.doesNotMatch(cfg, /Park 7\d/);
+    // And nothing is left half-substituted where the block would have been.
+    assert.doesNotMatch(cfg, /\{\{/);
+  });
+
+  test('a template that asks for the whole orbit still gets it', () => {
+    // {{park_keys_yealink}} is the other half of the same decision: an
+    // operator who wants the orbit on every handset should not have to place
+    // eight keys on each of them. Device 3 is on a template that asks.
+    const cfg = answer(
+      run(`const { renderForDevice } = await import('./src/services/provisioning.js');
+           process.stdout.write('@@' + renderForDevice(3).body);`),
     );
     // Type 16 is BLF. Type 10 is Call Park, which parks a call and never
     // lights -- a key that cannot show anything is not monitoring.
@@ -321,7 +369,7 @@ describe('the park orbit', () => {
     // vanishes, and the file still looks plausible.
     const cfg = answer(
       run(`const { renderForDevice } = await import('./src/services/provisioning.js');
-           process.stdout.write('@@' + renderForDevice(1).body);`),
+           process.stdout.write('@@' + renderForDevice(3).body);`),
     );
     const keys = cfg.split('\n').filter((l) => /^linekey\.\d+\.type = 16$/.test(l));
     assert.equal(keys.length, 8, 'the key block was flattened onto one line');
@@ -331,7 +379,7 @@ describe('the park orbit', () => {
     const cfg = answer(
       run(
         `const { renderForDevice } = await import('./src/services/provisioning.js');
-         process.stdout.write('@@' + renderForDevice(1).body);`,
+         process.stdout.write('@@' + renderForDevice(3).body);`,
         { PARK_KEY_START: '5' },
       ),
     );
@@ -342,7 +390,7 @@ describe('the park orbit', () => {
   test('a Polycom gets park orbits, not plain BLF, and the file still parses', () => {
     const cfg = answer(
       run(`const { renderForDevice } = await import('./src/services/provisioning.js');
-           process.stdout.write('@@' + renderForDevice(2).body);`),
+           process.stdout.write('@@' + renderForDevice(4).body);`),
     );
     // automata is the difference between a key that lights and a key that
     // parks the call you are on. Without it the one-touch park does not

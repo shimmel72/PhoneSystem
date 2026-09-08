@@ -804,10 +804,10 @@ function CredentialsModal({ device, onClose }: { device: Device; onClose: () => 
  * moving one key is a change to two of them -- and a per-key save would put
  * both on the same position for a moment, which the database refuses.
  *
- * Two lists are shown, and the difference between them is the point. The top
- * is what somebody chose. The bottom is what the phone will actually be
- * given: the same keys, plus the account's park orbit filling whatever
- * positions are left, which is the part nobody can otherwise predict.
+ * A button carries what somebody put on it, and a button nobody touched
+ * carries nothing. The account's park orbit used to fill every free position,
+ * so a phone with three keys set arrived with eight more it was never given.
+ * Park keys are still a kind like any other -- placed, not assumed.
  */
 /**
  * The programmable keys beside a handset's screen.
@@ -899,10 +899,14 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
     // Anything but a relabel changes what the key does, so what the server
     // said about it is no longer true of it. Better to say nothing until it
     // is saved than to show "Dials 1001" under a key now pointed at 1002.
-    const onlyLabel = Object.keys(patchObj).every((k) => k === 'label');
+    const onlyLabel = Object.keys(patchObj).every((k) => k === 'label_set');
+    // `label` is the server's *resolved* name for the key. Left in place
+    // across a change of target it would keep offering the old person's name
+    // as this key's default, so it goes with the rest of what is no longer
+    // true of the row.
     const base = onlyLabel
       ? prev
-      : { ...prev, dial: '', watch: null, missing: null, note: null, target_name: '' };
+      : { ...prev, dial: '', watch: null, missing: null, note: null, target_name: '', label: '' };
     setRows({ ...(rows ?? {}), [position]: { ...base, position, ...patchObj } });
   };
 
@@ -910,17 +914,16 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
     put(`/devices/${device.id}/keys`, {
       keys: buttons
         .map((b) => at(b.position))
-        // Only what somebody set. An empty button is not a key, and the park
-        // orbit fills what is left over at render time rather than being
-        // written into every phone as twenty rows.
-        .filter((b: any) => b?.kind && (b.source !== 'orbit' || rows?.[b.position]?.kind))
+        // Only what somebody set. An empty button is not a key, and twenty
+        // blank rows per phone is not a key layout.
+        .filter((b: any) => b?.kind)
         .map((b: any) => ({
           position: b.position,
           kind: b.kind,
           target_type: b.typed ? '' : b.target_type || '',
           target_id: b.typed ? null : (b.target_id ?? null),
           value: b.value ?? '',
-          label: b.label ?? '',
+          label: b.label_set ?? '',
         })),
     });
 
@@ -962,16 +965,10 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
     onDone: onClose,
   });
 
-  /** An orbit slot is a placeholder, not a key: it shows as empty until
-   *  somebody puts something there, and goes back to the orbit if they
-   *  choose Empty again. */
-  const isOrbit = (b: any) => b.source === 'orbit' && !rows?.[b.position]?.kind;
-
   const census = buttons.reduce(
     (acc, b) => {
       const row = at(b.position);
       if (b.source === 'line') return acc;
-      if (isOrbit(b)) return { ...acc, orbit: acc.orbit + 1 };
       if (!row?.kind) return { ...acc, empty: acc.empty + 1 };
       return {
         ...acc,
@@ -980,14 +977,14 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
         unfinished: acc.unfinished + (!row.missing && row.note ? 1 : 0),
       };
     },
-    { set: 0, orbit: 0, empty: 0, broken: 0, unfinished: 0 },
+    { set: 0, empty: 0, broken: 0, unfinished: 0 },
   );
 
   // What the slot under the header says: the kind being edited, explained
   // once, with what it will actually dial. Falls back to how the screen works
   // when nothing has the caret.
   const focusedRow = focused == null ? null : at(focused);
-  const focusedSpec = focusedRow && !isOrbit(focusedRow) ? spec(focusedRow.kind) : null;
+  const focusedSpec = focusedRow ? spec(focusedRow.kind) : null;
   const hint = focusedSpec ? (
     <>
       <span className="font-medium text-slate-600 dark:text-neutral-300">{focusedSpec.label}. </span>
@@ -1003,9 +1000,9 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
     </>
   ) : (
     <>
-      Button 1 is this phone&rsquo;s own line and cannot be used. Buttons left empty are filled by the
-      account&rsquo;s park orbit, in order, from the first free one. Most handsets have 8 to 16 keys;
-      anything past that is saved and simply has no button.
+      Button 1 is this phone&rsquo;s own line and cannot be used. A button left empty stays empty on
+      the phone. Most handsets have 8 to 16 keys; anything past that is saved and simply has no
+      button.
     </>
   );
 
@@ -1059,7 +1056,6 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
 
             <p className="text-xs text-slate-500 dark:text-neutral-400">
               <span className="tnum font-medium text-slate-700 dark:text-neutral-200">{census.set}</span> set
-              {census.orbit ? <> · <span className="tnum">{census.orbit}</span> from the park orbit</> : null}
               {census.empty ? <> · <span className="tnum">{census.empty}</span> empty</> : null}
               {census.broken ? (
                 <> · <span className="tnum font-medium text-rose-600 dark:text-rose-400">{census.broken}</span>
@@ -1097,8 +1093,7 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
             {buttons.map((b) => {
               const row = at(b.position);
               const reserved = b.source === 'line';
-              const fromOrbit = isOrbit(b);
-              const kind: string = fromOrbit ? '' : (row?.kind ?? '');
+              const kind: string = row?.kind ?? '';
               const s = spec(kind);
               const mode = modeOf(row, s);
               const asking = !!s && ways(s) > 1;
@@ -1109,7 +1104,22 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
               // from the server yet, and it is exactly then that somebody needs
               // telling that closing changes nothing until a destination is set.
               const night = kind === 'night_mode' && data?.night;
-              const trouble = !reserved && !fromOrbit && (row?.missing || row?.note || night);
+              const trouble = !reserved && (row?.missing || row?.note || night);
+
+              // What the phone will put on this button if the label is left
+              // blank, and it has to be the *same* rule the server uses --
+              // resolveKey's `key.label || row?.name || spec.label`. A second
+              // rule here would drift, and the screen would then be confidently
+              // wrong about what is on a desk.
+              //
+              // `target_name` is what the server sent back for a saved key;
+              // the lookup is for one chosen a moment ago, where a non-label
+              // edit has deliberately cleared it.
+              const picked =
+                row?.target_name
+                || (targets[mode] ?? []).find((t: any) => t.id === row?.target_id)?.name
+                || '';
+              const defaultLabel = picked || s?.label || '';
 
               return (
                 <li
@@ -1161,11 +1171,7 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
 
                       {/* Points at. An aligned empty cell where a kind needs
                           nothing, so the columns hold their x-position. */}
-                      {fromOrbit ? (
-                        <span className="self-center truncate text-xs text-slate-400 dark:text-neutral-500">
-                          Park orbit &middot; {b.label}
-                        </span>
-                      ) : asking || picking || typing ? (
+                      {asking || picking || typing ? (
                         <div className="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:gap-2">
                           {asking && (
                             <Select
@@ -1219,13 +1225,29 @@ function KeysModal({ device, onClose }: { device: Device; onClose: () => void })
                         <span className="hidden sm:block" />
                       )}
 
-                      {/* A label is for a key that does something. */}
+                      {/* A label is for a key that does something.
+
+                          The placeholder is the name the phone will actually
+                          show when this is left blank -- the thing chosen in
+                          the dropdown beside it, or the kind's own name where
+                          a kind points at nothing. It used to read "Label",
+                          which said only that a label was possible and left
+                          the button looking nameless when it never was.
+
+                          Shown rather than typed in, deliberately. The server
+                          resolves a blank label at render time
+                          (`key.label || row?.name || spec.label` in
+                          resolveKey), so an empty box follows the person:
+                          rename Dana to Dana Whitfield and every key watching
+                          her says so at the next fetch. Filling the box would
+                          freeze today's name into the row and quietly go
+                          stale, on a button nobody would think to revisit. */}
                       {kind ? (
                         <Input
                           aria-label="Label on the phone"
-                          placeholder="Label"
-                          value={row?.label ?? ''}
-                          onChange={(e) => set(b.position, { label: e.target.value })}
+                          placeholder={defaultLabel || 'Label'}
+                          value={row?.label_set ?? ''}
+                          onChange={(e) => set(b.position, { label_set: e.target.value })}
                         />
                       ) : (
                         <span className="hidden sm:block" />

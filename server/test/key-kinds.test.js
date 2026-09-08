@@ -378,8 +378,12 @@ describe('what a key can be', () => {
     );
     assert.equal(buttons.length, 20);
     assert.equal(buttons[0].source, 'line');
-    // The orbit fills from the first free button rather than claiming fixed
-    // ones, so a colleague placed on 2 pushes the slots along.
-    assert.ok(buttons.some((b) => b.source === 'orbit' && b.kind === 'park_slot'));
+    // Every one of the rest is either something somebody set or empty. The
+    // account's park orbit used to be handed back for the positions nobody
+    // had chosen, which put a name on a button nobody had touched.
+    for (const b of buttons.slice(1)) {
+      assert.ok(['set', 'free'].includes(b.source), `button ${b.position} is a ${b.source}`);
+      if (b.source === 'free') assert.equal(b.label, '', `button ${b.position} is named`);
+    }
   });
 });

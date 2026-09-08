@@ -1,5 +1,4 @@
 import { db } from '../db/index.js';
-import { orbitForPhones, orbitSlots, parkKeyStart } from './parking.js';
 import { KEY_KINDS, isKeyKind, kindSpec, keyKindCatalogue, resolveKey, targetsFor, TARGETS,
   nightProfile } from './key-kinds.js';
 
@@ -88,7 +87,6 @@ export function buttonsFor(deviceId, { count = BUTTON_COUNT } = {}) {
   if (!device) return [];
 
   const assigned = new Map(keysFor(deviceId).map((k) => [k.position, k]));
-  const orbit = plannedParkKeys(device);
 
   return Array.from({ length: count }, (_, i) => {
     const position = i + 1;
@@ -103,54 +101,25 @@ export function buttonsFor(deviceId, { count = BUTTON_COUNT } = {}) {
         note: 'Reserved. A key written over it takes the phone’s line away.',
       };
     }
-    const park = orbit.get(position);
-    if (park) return { ...park, source: 'orbit', note: 'From the account’s park orbit.' };
+    // Empty means empty.
+    //
+    // This used to hand back the account's park orbit for every position
+    // nobody had chosen, so a phone with three keys set arrived with eight
+    // more it was never given -- labelled Park 71 to Park 78 -- and the editor
+    // showed rows reading "Empty" with "Park orbit - Park 71" beside them,
+    // which is two different answers to the same question on one line.
+    //
+    // Park keys are still available: `park_slot` is a kind like any other, and
+    // a template that wants the whole orbit written regardless of what anybody
+    // set still has {{park_keys_yealink}} and {{park_keys_polycom}}. The
+    // difference is that a button now carries what somebody put on it, and a
+    // button nobody touched carries nothing.
     return { position, kind: '', label: '', source: 'free' };
   });
 }
 
 /**
- * Where the account's park orbit lands, given what is already set.
- *
- * The orbit fills free positions from PARK_KEY_START upward rather than taking
- * fixed ones, so putting a colleague on key 2 pushes the slots along instead of
- * overwriting one -- and a call parked in an overwritten slot is invisible.
- */
-function plannedParkKeys(device, { parkStart = parkKeyStart() } = {}) {
-  const out = new Map();
-  const orbit = orbitForPhones(device.tenant_id);
-  if (!orbit) return out;
-
-  const set = db
-    .prepare('SELECT position, kind, value FROM phone_keys WHERE device_id = ?')
-    .all(device.id);
-  const taken = new Set(set.map((k) => k.position));
-  // Not for a phone that already carries that slot: somebody placed it
-  // deliberately and a second copy is a wasted button.
-  const already = new Set(set.filter((k) => k.kind === 'park_slot').map((k) => String(k.value)));
-
-  let next = Math.max(parkStart, RESERVED_POSITIONS + 1);
-  for (const slot of orbitSlots(orbit)) {
-    if (already.has(String(slot))) continue;
-    while (taken.has(next)) next++;
-    taken.add(next);
-    out.set(next, {
-      position: next,
-      kind: 'park_slot',
-      label: `Park ${slot}`,
-      dial: String(slot),
-      watch: String(slot),
-      device: `park:${slot}@${orbit.name ?? ''}`,
-      park: true,
-      missing: null,
-    });
-    next++;
-  }
-  return out;
-}
-
-/**
- * Every key the phone should end up with: what somebody set, plus the orbit.
+ * Every key the phone should end up with.
  *
  * Keys that cannot work are left out rather than written. A key that
  * subscribes to nothing sits dark and looks exactly like a switch publishing
@@ -158,7 +127,7 @@ function plannedParkKeys(device, { parkStart = parkKeyStart() } = {}) {
  */
 export function fullKeyPlan(deviceId, options = {}) {
   return buttonsFor(deviceId, options)
-    .filter((b) => (b.source === 'set' || b.source === 'orbit') && b.kind && !b.missing)
+    .filter((b) => b.source === 'set' && b.kind && !b.missing)
     .sort((a, b) => a.position - b.position);
 }
 

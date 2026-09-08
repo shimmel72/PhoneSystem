@@ -733,7 +733,7 @@ use are:
 | `{{park_slots}}` | The orbit's slot numbers — `71,72,73…` |
 | `{{park_keys_yealink}}` | A BLF line key per park slot, in Yealink's syntax |
 | `{{park_keys_polycom}}` | An attendant entry per park slot, in Polycom's |
-| `{{keys_yealink}}` | **The whole key wall** — what somebody set for this phone plus the park orbit filling what is left. Supersedes `{{park_keys_yealink}}`, which stays for a template that only ever wanted the orbit |
+| `{{keys_yealink}}` | **The whole key wall** — the keys somebody set for this phone, and nothing else. A button nobody touched stays blank. Supersedes `{{park_keys_yealink}}`, which stays for a template that wants the account's whole park orbit written to every handset regardless |
 | `{{keys_polycom}}` | The same in Polycom's attendant syntax |
 | `{{codecs}}` | The device's codecs, comma separated, in preference order — the same list its `allow=` line carries |
 | `{{codecs_yealink}}` | Those codecs as a Yealink codec table, with the rest of the table turned off |

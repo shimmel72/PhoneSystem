@@ -454,6 +454,18 @@ export function resolveKey(key, { tenantId, ownExtension = '' }) {
     ...key,
     kind: spec.kind,
     label: key.label || row?.name || spec.label,
+    // What somebody actually typed, as distinct from what `label` resolved to.
+    //
+    // The editor needs the difference. It binds its box to a label, and bound
+    // to the resolved one it showed "Sam Okonkwo" in a field that was empty on
+    // the row -- so pressing Save wrote that name down, and renaming Sam to
+    // Samantha then changed every screen except the button on the desk. The
+    // key had opted out of following her without anybody choosing that.
+    //
+    // Blank here means "use whatever this points at, whenever the file is
+    // built", which is the behaviour worth defaulting to and the one a person
+    // leaves in place by not typing.
+    label_set: key.label ?? '',
     target_name: row?.name ?? '',
     target_number: row?.number ?? '',
     dial: facts.dial ?? '',

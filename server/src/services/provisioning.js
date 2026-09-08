@@ -468,9 +468,10 @@ export function deviceVariables(deviceId) {
       park_slot_count: orbit ? String(orbit.slots) : '0',
       park_keys_yealink: parkKeysYealink(orbit),
       park_keys_polycom: parkKeysPolycom(orbit, { server }),
-      // The whole key wall: what somebody set for this phone, and the park
-      // orbit filling whatever positions are left. `park_keys_*` above stays
-      // for a template that only ever wanted the orbit.
+      // The whole key wall: the keys somebody set for this phone, and nothing
+      // else -- a button nobody touched stays blank. `park_keys_*` above is
+      // the other half of that decision, for a template that wants the whole
+      // orbit on every handset without anybody placing it eight times.
       keys_yealink: keysYealink(plan),
       keys_polycom: keysPolycom(plan, { server }),
     },

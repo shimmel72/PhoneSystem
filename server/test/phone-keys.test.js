@@ -81,6 +81,7 @@ describe('the keys on a phone', () => {
                                               target_type,target_id)
                      VALUES (1,1,2,'blf','','', 'user',12),
                             (1,1,3,'speed_dial','+12125550100','Head office','',NULL),
+                            (1,1,4,'park_slot','71','','park_slot',NULL),
                             (1,1,9,'blf','1099','Long gone','',NULL)\`).run();`);
   });
 
@@ -146,22 +147,77 @@ describe('the keys on a phone', () => {
     assert.ok(!plan.some((k) => k.value === '1099'));
   });
 
-  test('the park orbit fills the positions nobody chose', () => {
-    // Keys somebody placed outrank the orbit, which then takes what is left.
-    // Without this, adding a colleague on key 2 would overwrite a slot and
-    // the call parked there would be invisible.
+  test('a button nobody has set carries nothing', () => {
+    // The orbit used to fill every position nobody had chosen, so a phone
+    // with three keys set arrived with eight more it was never given --
+    // labelled Park 71 to Park 78 -- and the editor showed rows reading
+    // "Empty" with "Park orbit - Park 71" beside them, which is two different
+    // answers to the same question on one line.
+    //
+    // Park keys still work; they are placed rather than assumed, which is
+    // what position 4 in this fixture is.
     const plan = json(
       `const { fullKeyPlan } = await import('./src/lib/phone-keys.js');
        process.stdout.write('@@' + JSON.stringify(fullKeyPlan(1)));`,
     );
     const at = (n) => plan.find((k) => k.position === n);
-    assert.equal(at(2).kind, 'blf', 'the chosen key was pushed off its position');
+    assert.equal(at(2).kind, 'blf');
     assert.equal(at(3).kind, 'speed_dial');
-    assert.equal(at(4).kind, 'park_slot', 'the orbit should start at the first free key');
+    assert.equal(at(4).kind, 'park_slot', 'a park key somebody placed should still be written');
+    // Every position anybody chose, and not one more. 9 is the dead key,
+    // dropped because it points at nothing.
+    assert.deepEqual(plan.map((k) => k.position), [2, 3, 4]);
     // Nothing lands on key 1: that is the phone's own line.
     assert.ok(!plan.some((k) => k.position < 2));
     // And nothing is placed twice.
     assert.equal(new Set(plan.map((k) => k.position)).size, plan.length);
+  });
+
+  test('a blank label follows the person, and the editor can tell it is blank', () => {
+    /**
+     * The default name on a button is resolved when the file is built --
+     * `key.label || row?.name || spec.label` -- so a key with no label of its
+     * own follows a rename. That only holds while the row stays blank.
+     *
+     * The editor binds its label box to a label, and bound to the *resolved*
+     * one it showed "Dana ..." in a field that was empty on the row. Pressing
+     * Save then wrote that name down, and a later rename changed every screen
+     * except the button on the desk -- the key had opted out of following her
+     * without anybody choosing that. So the raw one is sent separately.
+     */
+    const key = json(
+      `const { buttonsFor } = await import('./src/lib/phone-keys.js');
+       process.stdout.write('@@' + JSON.stringify(buttonsFor(1).find((b) => b.position === 2)));`,
+    );
+    // What the phone will show...
+    assert.equal(key.label, 'Dana "D" Whitfield & Co');
+    // ...and what somebody typed, which is nothing.
+    assert.equal(key.label_set, '', 'the editor cannot tell a resolved name from a typed one');
+
+    // A label somebody did type comes back as itself, or the box would empty
+    // itself every time the dialog is opened.
+    const typed = json(
+      `const { buttonsFor } = await import('./src/lib/phone-keys.js');
+       process.stdout.write('@@' + JSON.stringify(buttonsFor(1).find((b) => b.position === 3)));`,
+    );
+    assert.equal(typed.label, 'Head office');
+    assert.equal(typed.label_set, 'Head office');
+  });
+
+  test('and the editor shows it as empty, with nothing beside it', () => {
+    // The row the report was about: "Empty" in the dropdown and "Park orbit -
+    // Park 71" in the column next to it.
+    const buttons = json(
+      `const { buttonsFor } = await import('./src/lib/phone-keys.js');
+       process.stdout.write('@@' + JSON.stringify(buttonsFor(1)));`,
+    );
+    const free = buttons.filter((b) => b.source === 'free');
+    assert.ok(free.length, 'no free buttons at all');
+    for (const b of free) {
+      assert.equal(b.kind, '', `button ${b.position} is not empty`);
+      assert.equal(b.label, '', `button ${b.position} carries a label nobody set`);
+    }
+    assert.equal(buttons.some((b) => b.source === 'orbit'), false);
   });
 
   // --------------------------------------------------------- what is written ---
