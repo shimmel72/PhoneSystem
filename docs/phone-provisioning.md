@@ -616,17 +616,16 @@ which meant no Fanvil on any account could ever be registered; it is now
 limit costs a constant rather than a migration.
 
 An account that minted its credential before that is still holding 24
-characters and is refused here, in our own words rather than Fanvil's. The fix
-is **Clear the account credential** under Phone provisioning, then register the
-phones again.
+characters. **Registering replaces it automatically** — the portal does not stop
+and ask, because the replacement is safe and asking meant handing somebody an
+instruction to carry out by hand.
 
-That is safe for phones already in service, which is not obvious and was
-originally written down here the other way round. **The account credential is
-only ever the first one.** A cloud hands it over at zero-touch, the phone
-fetches its file with it, and that file writes the *handset's own* credential
-into the phone's provisioning settings — so from the second fetch onwards the
-account credential is not what it presents. Replacing it does not disturb an
-estate that is already up.
+That it is safe is not obvious, and was originally written down here the other
+way round. **The account credential is only ever the first one.** A cloud hands
+it over at zero-touch, the phone fetches its file with it, and that file writes
+the *handset's own* credential into the phone's provisioning settings — so from
+the second fetch onwards the account credential is not what it presents.
+Replacing it does not disturb an estate that is already up.
 
 What it does affect is a **factory reset**, which sends the phone back to the
 cloud for a credential. That is why re-minting produces a new *username* as
@@ -638,7 +637,13 @@ held a new one, so the documented remedy quietly did not remedy anything. A
 changed username means the next registration creates a fresh entry carrying the
 new password.
 
-So the order is: clear the credential, then register the phones again, so every
+So after a replacement the response says how many *other* handsets are
+registered: their cloud entries still hold the old password, and registering
+them again is what makes a later reset work. That count is the work left, not an
+instruction to re-register the estate.
+
+The clear action is still there for a credential somebody wants gone for its own
+sake. Its order is: clear the credential, then register the phones again, so every
 cloud entry is rebuilt before anything is reset.
 
 **The address keeps its path**, despite the field being called *Server IP*.

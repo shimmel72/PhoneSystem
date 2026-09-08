@@ -24,6 +24,7 @@ const ROOT = path.join(import.meta.dirname, '..');
 let db;
 let svc;
 let FANVIL_AP_PASSWORD_MAX;
+let encryptFor;
 let stub;
 let YEALINK;
 let POLYCOM;
@@ -92,6 +93,7 @@ before(async () => {
   svc = await import('../src/services/device-redirect.js');
   const provider = await import('../src/services/redirect-provider.js');
   ({ FANVIL_AP_PASSWORD_MAX } = provider);
+  ({ encrypt: encryptFor } = await import('../src/lib/secrets.js'));
 
   stub = new RecordingVendor();
   provider.__setRedirectDriver(stub);
@@ -431,6 +433,87 @@ describe('when the vendor will not play', () => {
     assert.equal(used.user, device.provisioning_user, 'the file should carry this handset’s own');
     assert.notEqual(used.user, account.provisioning_user);
     assert.ok(used.user, 'a registered phone must have been given its own credential');
+  });
+
+  /**
+   * The account this shipped to: a credential minted at twenty-four characters,
+   * which Fanvil's FDPS will not store.
+   *
+   * The portal used to stop and tell somebody to clear it by hand. That is an
+   * instruction, it was wrong the first two times I wrote it down, and it is
+   * work the portal can do itself -- so registering now replaces the credential
+   * and carries on.
+   */
+  describe('an account still holding a credential no cloud will take', () => {
+    const longOne = () => {
+      db.prepare('UPDATE tenants SET provisioning_user = ?, provisioning_password = ? WHERE id = 1')
+        .run('prov-acme', encryptFor('x'.repeat(24)));
+    };
+
+    test('registering replaces it instead of refusing', async () => {
+      longOne();
+      const id = makeDevice({ mac: '001565dd0001' });
+      const res = await svc.syncDeviceRedirect(id);
+
+      assert.equal(res.ok, true, `registration still failed: ${res.error ?? ''}`);
+      assert.equal(res.credential_replaced, true);
+
+      const account = db.prepare('SELECT * FROM tenants WHERE id = 1').get();
+      const [call] = stub.registered('001565dd0001');
+      assert.ok(call.password.length <= svc.VENDOR_PASSWORD_MAX);
+      assert.equal(call.password.length, svc.VENDOR_PASSWORD_MAX);
+      // The vendor was told the new one, not the one that was stored.
+      assert.notEqual(call.password, 'x'.repeat(24));
+      assert.equal(call.user, account.provisioning_user);
+      // And the username changed, or the cloud would match the old entry and
+      // go on handing out the password that could not be stored.
+      assert.notEqual(call.user, 'prov-acme');
+    });
+
+    test('and says how many other phones need registering again', async () => {
+      // Not an instruction to re-register everything: the number in front of
+      // somebody is the work actually left. Their cloud entries hold the old
+      // password, which only matters on a factory reset.
+      longOne();
+      const already = makeDevice({ mac: '001565dd0010' });
+      await svc.syncDeviceRedirect(already);
+      db.prepare("UPDATE devices SET redirect_status = 'registered' WHERE id = ?").run(already);
+
+      longOne();
+      const id = makeDevice({ mac: '001565dd0011' });
+      const res = await svc.syncDeviceRedirect(id);
+
+      assert.equal(res.credential_replaced, true);
+      assert.ok(res.others_to_register >= 1, 'the phones already registered were not counted');
+    });
+
+    test('a replacement is kept even when the registration then fails', async () => {
+      // unmint() clears a credential this call invented, so that a failure
+      // leaves nothing behind. A *replacement* must not go down that path: the
+      // old value is one no cloud would take, and clearing to nothing changes
+      // how the whole account is served.
+      longOne();
+      const id = makeDevice({ mac: '001565dd0002' });
+      stub.fail = 'the cloud is on fire';
+      await svc.syncDeviceRedirect(id);
+
+      const account = db.prepare('SELECT * FROM tenants WHERE id = 1').get();
+      assert.ok(account.provisioning_user, 'the account was left with no credential at all');
+      assert.notEqual(account.provisioning_user, 'prov-acme');
+      const { password } = svc.ensureTenantCredentials(account);
+      assert.equal(password.length, svc.VENDOR_PASSWORD_MAX);
+    });
+
+    test('a credential that already fits is left exactly as it is', async () => {
+      // The other half. Replacing one that works would churn every account's
+      // cloud entries on every registration, which is the runaway the username
+      // match exists to prevent.
+      const before = svc.ensureTenantCredentials(db.prepare('SELECT * FROM tenants WHERE id = 1').get());
+      const after = svc.ensureTenantCredentials(db.prepare('SELECT * FROM tenants WHERE id = 1').get());
+      assert.equal(after.user, before.user);
+      assert.equal(after.password, before.password);
+      assert.equal(after.replaced, undefined);
+    });
   });
 
   test('a registration that failed leaves no credentials behind', async () => {

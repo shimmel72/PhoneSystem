@@ -312,9 +312,12 @@ describe('registering a phone with FDPS', () => {
     });
 
     test('a password that is already too long is refused in our own words', async () => {
-      // The case an existing account is in. What matters is that the message
-      // names the account credential and what to do -- Fanvil's own wording
-      // names a field of theirs and arrives looking like an outage.
+      // A backstop: ensureTenantCredentials replaces an over-long credential
+      // before a registration is attempted, so nothing on the ordinary path
+      // reaches this. What matters is that a driver handed one from somewhere
+      // that skipped the replacement says so in terms somebody here can act on
+      // -- Fanvil's own wording names a field of theirs and arrives on the
+      // Devices screen looking like an outage.
       const long = 'x'.repeat(FANVIL_AP_PASSWORD_MAX + 1);
       const err = await driver()
         .register({ mac: '0c383e112233', url: URL_A, user: 'prov-acme', password: long })
@@ -323,7 +326,7 @@ describe('registering a phone with FDPS', () => {
       assert.ok(err, 'a password Fanvil cannot store was accepted');
       assert.match(err.message, /provisioning password/i);
       assert.match(err.message, new RegExp(String(FANVIL_AP_PASSWORD_MAX)));
-      assert.match(err.message, /Clear the account credential/i);
+      assert.match(err.message, /Nothing has been sent to Fanvil/i);
 
       // And nothing was sent: a group half-made with a password Fanvil will
       // not store is worse than no group, because the console then shows one.

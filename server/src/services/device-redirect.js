@@ -305,7 +305,33 @@ export const VENDOR_PASSWORD_MAX = 20;
  */
 export function ensureTenantCredentials(tenant) {
   if (tenant.provisioning_user) {
-    return { user: tenant.provisioning_user, password: decrypt(tenant.provisioning_password), minted: false };
+    const held = decrypt(tenant.provisioning_password);
+    /*
+     * A credential minted under the old rule, which no longer fits every cloud.
+     *
+     * Accounts from before VENDOR_PASSWORD_MAX hold twenty-four characters and
+     * Fanvil's FDPS takes twenty-two, so those accounts could not register a
+     * Fanvil at all. The portal used to stop and tell somebody to clear the
+     * credential by hand -- an instruction I got wrong twice, and one the
+     * portal is better placed to carry out than a person is.
+     *
+     * Replacing it is safe for phones in service, which is the part that is
+     * not obvious. The account credential is only ever the *first* one: a cloud
+     * hands it over at zero-touch, the phone fetches its file with it, and that
+     * file writes the handset's own credential into the phone. From the second
+     * fetch onwards this is not what a phone presents -- see
+     * provisioningCredential().
+     *
+     * What it costs is a factory reset on a handset whose cloud entry still
+     * holds the old password, so the caller is told to register the rest again.
+     * That cost is the same whoever does the replacing, and it is smaller than
+     * an account that cannot provision a Fanvil.
+     */
+    if (held.length > VENDOR_PASSWORD_MAX) {
+      const replacement = mintTenantCredentials(tenant);
+      return { ...replacement, minted: false, replaced: true, was: held.length };
+    }
+    return { user: tenant.provisioning_user, password: held, minted: false };
   }
   /*
    * The username carries a random tail, and that is not decoration.
@@ -322,11 +348,31 @@ export function ensureTenantCredentials(tenant) {
    * registration creates a fresh one carrying the new password, and a phone
    * factory-reset later is sent something that works.
    */
+  return { ...mintTenantCredentials(tenant), minted: true };
+}
+
+/**
+ * Handsets on this account whose cloud entry still holds the old credential.
+ *
+ * Reported after a replacement so the count in front of somebody is the work
+ * left, rather than a general instruction to re-register everything.
+ */
+function otherRegistered(tenantId, exceptDeviceId) {
+  return db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM devices
+        WHERE tenant_id = ? AND id != ? AND status = 'active' AND redirect_status = 'registered'`,
+    )
+    .get(tenantId, exceptDeviceId).n;
+}
+
+/** Writes a fresh account credential. See ensureTenantCredentials for the why. */
+function mintTenantCredentials(tenant) {
   const user = `prov-${tenant.slug}-${randomText(6)}`;
   const password = randomText(VENDOR_PASSWORD_MAX);
   db.prepare('UPDATE tenants SET provisioning_user = ?, provisioning_password = ? WHERE id = ?')
     .run(user, encrypt(password), tenant.id);
-  return { user, password, minted: true };
+  return { user, password };
 }
 
 /**
@@ -402,7 +448,20 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed' } = {}) 
     // The username, never the password. It is what the vendor's server entry
     // should show, so it is the one field that lets somebody compare the two
     // consoles without either of them printing a secret.
-    return { attempted: true, ok: true, mac: device.mac_address, url, credential_user: creds.user };
+    return {
+      attempted: true,
+      ok: true,
+      mac: device.mac_address,
+      url,
+      credential_user: creds.user,
+      // Set only when this call had to replace an account credential no cloud
+      // would take. Nothing about this handset is wrong, but the *other*
+      // registered phones now have cloud entries holding the old password, and
+      // a factory reset on one of those needs them registered again first.
+      ...(creds.replaced
+        ? { credential_replaced: true, others_to_register: otherRegistered(tenant.id, device.id) }
+        : {}),
+    };
   } catch (err) {
     // The vendor's own words, kept. "Register failed" sends somebody to the
     // wrong place; "device not found in your account" is a conversation with

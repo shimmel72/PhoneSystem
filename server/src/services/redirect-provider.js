@@ -1108,28 +1108,32 @@ export class FanvilRedirect {
     const want = fanvilServerParts(url);
 
     /*
-     * Checked here rather than left to FDPS, which answers
+     * A backstop, not the fix.
+     *
+     * The fix is in ensureTenantCredentials, which replaces an over-long
+     * account credential before any of this is reached -- automatically,
+     * because telling somebody to do it by hand is an instruction I got wrong
+     * twice, and the portal is better placed to carry it out than a person is.
+     *
+     * This stays because the check is cheap and the alternative is FDPS
+     * answering
      *
      *     apPassword exceeds maximum limit of 22
      *
-     * and that names a field of Fanvil's, not anything anybody can see in this
-     * portal. It does not say the password is the account's provisioning
-     * credential, that it was generated rather than typed, or what to do about
-     * it -- and it arrives on the Devices screen as a registration failure,
-     * which reads like Fanvil being unreachable.
-     *
-     * Accounts minted before VENDOR_PASSWORD_MAX existed hold twenty-four
-     * characters and cannot register a Fanvil at all until the credential is
-     * replaced, so the message is the whole instruction.
+     * which names a field of Fanvil's and nothing anybody can see in this
+     * portal, does not say the password is the account's provisioning
+     * credential, and arrives on the Devices screen looking like Fanvil is
+     * down. A driver handed a credential from somewhere that skipped the
+     * replacement should say so in our own words.
      */
     if (String(password || '').length > FANVIL_AP_PASSWORD_MAX) {
       throw new HttpError(
-        422,
+        502,
         `Fanvil will not accept this account's provisioning password: it is `
           + `${String(password).length} characters and FDPS allows at most ${FANVIL_AP_PASSWORD_MAX}. `
-          + 'It was generated before that limit was known. Clear the account credential under Phone '
-          + 'provisioning and register the phones again -- the replacement is short enough, and every '
-          + 'handset the vendor is already redirecting has to be re-registered to be told the new one.',
+          + 'A credential that long is replaced automatically before a registration is attempted, so '
+          + 'reaching this means something handed the driver one directly. Nothing has been sent to '
+          + 'Fanvil.',
       );
     }
 
