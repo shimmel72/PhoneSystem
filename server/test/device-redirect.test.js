@@ -385,6 +385,54 @@ describe('when the vendor will not play', () => {
     assert.equal(again.password, password);
   });
 
+  /**
+   * Re-minting has to produce a credential the vendor will actually take up.
+   *
+   * Neither cloud can edit one. Yealink matches a server entry on URL and
+   * username and reuses it; FDPS can add and delete a group but not change one.
+   * So a re-mint under the same username left the vendor handing out the old
+   * password while the portal held a new one -- and Clear the account
+   * credential, which is the documented fix for a bad credential, did not fix
+   * it. A Yealink factory-reset a year later is sent a password this endpoint
+   * no longer accepts, and comes up blank.
+   */
+  test('re-minting changes the username, so the vendor cannot reuse the old entry', async () => {
+    const first = svc.ensureTenantCredentials(db.prepare('SELECT * FROM tenants WHERE id = 1').get());
+
+    db.prepare("UPDATE tenants SET provisioning_user = '', provisioning_password = '' WHERE id = 1").run();
+    const second = svc.ensureTenantCredentials(db.prepare('SELECT * FROM tenants WHERE id = 1').get());
+
+    assert.notEqual(second.user, first.user, 'the vendor would match this to the old entry and reuse it');
+    assert.notEqual(second.password, first.password);
+    assert.match(second.user, /^prov-acme-/, 'still says which account it belongs to');
+  });
+
+  /**
+   * And what a *working* phone uses, which is what decides whether re-minting
+   * costs an outage.
+   *
+   * The account credential is only ever the first one: a cloud hands it over at
+   * zero-touch, the phone fetches its file with it, and that file writes the
+   * handset's *own* credential into the phone's provisioning settings. From the
+   * second fetch onwards the account credential is not what it presents.
+   *
+   * Which is why replacing it does not break an estate that is already up --
+   * the opposite of what I told somebody earlier today.
+   */
+  test('a phone that has provisioned once no longer depends on the account credential', async () => {
+    const id = makeDevice({ mac: '001565cc0001' });
+    await svc.syncDeviceRedirect(id);
+
+    const prov = await import('../src/services/provisioning.js');
+    const device = rowOf(id);
+    const used = prov.provisioningCredential(device);
+    const account = db.prepare('SELECT * FROM tenants WHERE id = 1').get();
+
+    assert.equal(used.user, device.provisioning_user, 'the file should carry this handset’s own');
+    assert.notEqual(used.user, account.provisioning_user);
+    assert.ok(used.user, 'a registered phone must have been given its own credential');
+  });
+
   test('a registration that failed leaves no credentials behind', async () => {
     // The account's credential is one per account, and the endpoint offers it
     // to every handset on it. Minting it and then failing to give it to the

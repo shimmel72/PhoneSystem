@@ -307,7 +307,22 @@ export function ensureTenantCredentials(tenant) {
   if (tenant.provisioning_user) {
     return { user: tenant.provisioning_user, password: decrypt(tenant.provisioning_password), minted: false };
   }
-  const user = `prov-${tenant.slug}`;
+  /*
+   * The username carries a random tail, and that is not decoration.
+   *
+   * Neither cloud can edit a credential once it is stored. Yealink matches an
+   * existing server entry on URL *and username* and reuses it; FDPS can add and
+   * delete a configuration group but not change one. So re-minting under the
+   * same username -- which is exactly what Clear the account credential does --
+   * left the vendor still handing out the old password, with the portal holding
+   * a new one and nothing anywhere saying they had diverged. The remedy for a
+   * bad credential quietly did not remedy it.
+   *
+   * A username that differs every mint makes the entry not match, so the next
+   * registration creates a fresh one carrying the new password, and a phone
+   * factory-reset later is sent something that works.
+   */
+  const user = `prov-${tenant.slug}-${randomText(6)}`;
   const password = randomText(VENDOR_PASSWORD_MAX);
   db.prepare('UPDATE tenants SET provisioning_user = ?, provisioning_password = ? WHERE id = ?')
     .run(user, encrypt(password), tenant.id);

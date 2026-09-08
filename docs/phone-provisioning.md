@@ -618,8 +618,28 @@ limit costs a constant rather than a migration.
 An account that minted its credential before that is still holding 24
 characters and is refused here, in our own words rather than Fanvil's. The fix
 is **Clear the account credential** under Phone provisioning, then register the
-phones again — the replacement is short enough, but every handset a vendor
-cloud is already redirecting has to be re-registered to be told the new one.
+phones again.
+
+That is safe for phones already in service, which is not obvious and was
+originally written down here the other way round. **The account credential is
+only ever the first one.** A cloud hands it over at zero-touch, the phone
+fetches its file with it, and that file writes the *handset's own* credential
+into the phone's provisioning settings — so from the second fetch onwards the
+account credential is not what it presents. Replacing it does not disturb an
+estate that is already up.
+
+What it does affect is a **factory reset**, which sends the phone back to the
+cloud for a credential. That is why re-minting produces a new *username* as
+well as a new password: neither cloud can edit a stored credential — Yealink
+matches a server entry on URL and username and reuses it, and FDPS can add and
+delete a configuration group but not change one. Under a fixed username a
+re-mint left the vendor still handing out the old password while the portal
+held a new one, so the documented remedy quietly did not remedy anything. A
+changed username means the next registration creates a fresh entry carrying the
+new password.
+
+So the order is: clear the credential, then register the phones again, so every
+cloud entry is rebuilt before anything is reset.
 
 **The address keeps its path**, despite the field being called *Server IP*.
 That is not optional: every account on this platform is distinguished only by

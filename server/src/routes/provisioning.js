@@ -690,9 +690,20 @@ router.post(
  * treated it as a gate that was an account with no way to provision a handset
  * by hand again.
  *
- * It is still a real change: any phone the vendor's cloud is redirecting is
- * being sent this password, and will be answered 401 until it is registered
- * again. Said plainly in the response rather than left to be discovered.
+ * What it costs, stated accurately, because the overstated version of this is
+ * worse than no warning at all -- it stops people using the one action that
+ * fixes a bad credential.
+ *
+ * Phones already in service are *not* disturbed. The account credential is
+ * only ever the first one: a cloud hands it over at zero-touch, the phone
+ * fetches its file with it, and that file writes the handset's own credential
+ * into the phone. From the second fetch onwards the account credential is not
+ * what it presents -- see provisioningCredential().
+ *
+ * What is affected is a **factory reset**, which sends the phone back to the
+ * cloud. Until a handset is registered again the cloud is still holding the old
+ * password, so a reset before that comes up blank. Hence the count in the
+ * response: it is a list of phones to re-register, not phones about to break.
  */
 router.delete(
   '/account-credentials',
@@ -718,8 +729,10 @@ router.delete(
       data: { user: '', password: '' },
       registered_devices: affected,
       note: affected
-        ? `${affected} handset(s) are registered with a vendor's cloud and are still being sent the `
-          + 'old password. Register them again to give the cloud the new one.'
+        ? `${affected} handset(s) are registered with a vendor's cloud, which is still holding the `
+          + 'old password. They keep working as they are — a phone that has provisioned once uses '
+          + 'its own credential, not this one. Register them again so a factory reset later is sent '
+          + 'something that works.'
         : '',
     });
   }),
