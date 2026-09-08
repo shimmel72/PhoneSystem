@@ -1,10 +1,11 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
+
+import { startServer } from './helpers/server.js';
 
 /**
  * What the mobile softphone is handed when it signs in.
@@ -83,20 +84,11 @@ describe('the softphone’s SIP credentials', () => {
       { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
     );
 
-    const port = await new Promise((resolve) => {
-      const s = net.createServer();
-      s.listen(0, () => {
-        const { port: p } = s.address();
-        s.close(() => resolve(p));
-      });
-    });
-    BASE = `http://127.0.0.1:${port}/api`;
-    proc = spawn(process.execPath, ['src/index.js'], {
+    proc = await startServer({
       cwd: ROOT,
       env: {
         ...process.env,
         DB_PATH: dbPath,
-        PORT: String(port),
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
@@ -109,21 +101,12 @@ describe('the softphone’s SIP credentials', () => {
         TURN_USERNAME: 'turnuser',
         TURN_PASSWORD: 'turnpass',
       },
-      stdio: 'ignore',
     });
-
-    for (let i = 0; i < 60; i++) {
-      try {
-        await fetch(`${BASE}/health`);
-        break;
-      } catch {
-        await new Promise((r) => setTimeout(r, 200));
-      }
-    }
+    BASE = proc.base;
   });
 
   after(() => {
-    proc?.kill();
+    proc?.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 

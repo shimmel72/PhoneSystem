@@ -1,10 +1,11 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
+
+import { startServer } from './helpers/server.js';
 
 import { totp } from '../src/lib/totp.js';
 
@@ -122,20 +123,11 @@ describe('the app asks for a code too', () => {
          db.prepare(\`INSERT INTO extensions (id,tenant_id,user_id,number,display_name)
                      VALUES (1,1,10,'1001','Dana Reyes'),(2,1,11,'1002','Chris Lane')\`).run();`);
 
-    const port = await new Promise((resolve) => {
-      const s = net.createServer();
-      s.listen(0, () => {
-        const { port: p } = s.address();
-        s.close(() => resolve(p));
-      });
-    });
-    BASE = `http://127.0.0.1:${port}/api`;
-    proc = spawn(process.execPath, ['src/index.js'], {
+    proc = await startServer({
       cwd: ROOT,
       env: {
         ...process.env,
         DB_PATH: dbPath,
-        PORT: String(port),
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
@@ -145,20 +137,12 @@ describe('the app asks for a code too', () => {
         LOGIN_ACCOUNT_RATE_LIMIT: '200',
         AUTH_RATE_LIMIT: '500',
       },
-      stdio: 'ignore',
     });
-    for (let i = 0; i < 80; i += 1) {
-      try {
-        await fetch(`${BASE}/health`);
-        break;
-      } catch {
-        await new Promise((r) => setTimeout(r, 150));
-      }
-    }
+    BASE = proc.base;
   });
 
   after(() => {
-    proc?.kill();
+    proc?.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -385,20 +369,11 @@ describe('how hard the app door pushes', () => {
   let BASE2;
 
   const start = async (env) => {
-    const port = await new Promise((resolve) => {
-      const s = net.createServer();
-      s.listen(0, () => {
-        const { port: p } = s.address();
-        s.close(() => resolve(p));
-      });
-    });
-    BASE2 = `http://127.0.0.1:${port}/api`;
-    proc2 = spawn(process.execPath, ['src/index.js'], {
+    proc2 = await startServer({
       cwd: ROOT,
       env: {
         ...process.env,
         DB_PATH: db2,
-        PORT: String(port),
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
@@ -407,16 +382,8 @@ describe('how hard the app door pushes', () => {
         AUTH_RATE_LIMIT: '500',
         ...env,
       },
-      stdio: 'ignore',
     });
-    for (let i = 0; i < 80; i += 1) {
-      try {
-        await fetch(`${BASE2}/health`);
-        break;
-      } catch {
-        await new Promise((r) => setTimeout(r, 150));
-      }
-    }
+    BASE2 = proc2.base;
   };
 
   /**
@@ -429,7 +396,7 @@ describe('how hard the app door pushes', () => {
    * suite rather than on the hook, so it is worth not doing.
    */
   const stop = () => {
-    const p = proc2;
+    const p = proc2?.proc;
     proc2 = null;
     if (!p || p.exitCode !== null || p.signalCode !== null) return Promise.resolve();
     return new Promise((resolve) => {

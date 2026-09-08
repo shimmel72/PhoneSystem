@@ -1,10 +1,11 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
+
+import { startServer } from './helpers/server.js';
 
 /**
  * Auto-provisioning: the file a handset asks for when it boots.
@@ -24,15 +25,6 @@ const ROOT = path.join(import.meta.dirname, '..');
 let dir;
 let proc;
 let BASE;
-
-const freePort = () =>
-  new Promise((resolve) => {
-    const s = net.createServer();
-    s.listen(0, () => {
-      const { port } = s.address();
-      s.close(() => resolve(port));
-    });
-  });
 
 const api = async (p, { method = 'GET', token, body } = {}) => {
   const res = await fetch(`${BASE}${p}`, {
@@ -97,14 +89,11 @@ describe('provisioning a phone', () => {
       { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
     );
 
-    const port = await freePort();
-    BASE = `http://127.0.0.1:${port}/api`;
-    proc = spawn(process.execPath, ['src/index.js'], {
+    proc = await startServer({
       cwd: ROOT,
       env: {
         ...process.env,
         DB_PATH: dbPath,
-        PORT: String(port),
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
@@ -114,16 +103,8 @@ describe('provisioning a phone', () => {
         MFA_REQUIRED: 'false',
         SIP_REGISTRAR_HOST: 'sip.example.com',
       },
-      stdio: 'ignore',
     });
-    for (let i = 0; i < 80; i++) {
-      try {
-        await fetch(`${BASE}/health`);
-        break;
-      } catch {
-        await new Promise((r) => setTimeout(r, 150));
-      }
-    }
+    BASE = proc.base;
 
     const login = async (email) =>
       (await api('/auth/login', { method: 'POST', body: { email, password: 'test-password-1234' } })).body.token;
@@ -139,7 +120,7 @@ describe('provisioning a phone', () => {
   });
 
   after(() => {
-    proc?.kill();
+    proc?.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -578,15 +559,11 @@ pass = {{sip_password}}
       { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
     );
 
-    const port = await freePort();
-    ROOT2 = `http://127.0.0.1:${port}`;
-    BASE2 = `${ROOT2}/api`;
-    proc2 = spawn(process.execPath, ['src/index.js'], {
+    proc2 = await startServer({
       cwd: ROOT,
       env: {
         ...process.env,
         DB_PATH: dbPath,
-        PORT: String(port),
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
@@ -608,16 +585,9 @@ pass = {{sip_password}}
         // later one fail with a 429 that says nothing about either.
         PROVISIONING_RATE_LIMIT: '10000',
       },
-      stdio: 'ignore',
     });
-    for (let i = 0; i < 80; i++) {
-      try {
-        await fetch(`${BASE2}/health`);
-        break;
-      } catch {
-        await new Promise((r) => setTimeout(r, 150));
-      }
-    }
+    ROOT2 = proc2.origin;
+    BASE2 = `${ROOT2}/api`;
     admin = (
       await (
         await fetch(`${BASE2}/auth/login`, {
@@ -631,7 +601,7 @@ pass = {{sip_password}}
   });
 
   after(() => {
-    proc2?.kill();
+    proc2?.stop();
     fs.rmSync(dir2, { recursive: true, force: true });
   });
 
@@ -1178,14 +1148,11 @@ describe('registering a phone with the vendor, so it never has to be touched', (
       { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath4 }, stdio: 'pipe' },
     );
 
-    const port = await freePort();
-    base4 = `http://127.0.0.1:${port}`;
-    proc4 = spawn(process.execPath, ['src/index.js'], {
+    proc4 = await startServer({
       cwd: ROOT,
       env: {
         ...process.env,
         DB_PATH: dbPath4,
-        PORT: String(port),
         JWT_SECRET: 'a'.repeat(48),
         // A lab config must not claim production -- see the suite above.
         DEMO_MODE: '',
@@ -1204,16 +1171,8 @@ describe('registering a phone with the vendor, so it never has to be touched', (
         // No request leaves the process; the flow is real, the vendor is not.
         REDIRECT_FORCE_SIMULATED: 'true',
       },
-      stdio: 'ignore',
     });
-    for (let i = 0; i < 80; i++) {
-      try {
-        await fetch(`${base4}/api/health`);
-        break;
-      } catch {
-        await new Promise((r) => setTimeout(r, 150));
-      }
-    }
+    base4 = proc4.origin;
     admin4 = (
       await (
         await fetch(`${base4}/api/auth/login`, {
@@ -1228,7 +1187,7 @@ describe('registering a phone with the vendor, so it never has to be touched', (
   });
 
   after(() => {
-    proc4?.kill();
+    proc4?.stop();
     fs.rmSync(dir4, { recursive: true, force: true });
   });
 
@@ -1858,14 +1817,11 @@ describe('provisioning over plain HTTP', () => {
       ['--input-type=module', '-e', `const { migrate } = await import('./src/db/index.js'); migrate();`],
       { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
     );
-    const port = await freePort();
-    base3 = `http://127.0.0.1:${port}`;
-    proc3 = spawn(process.execPath, ['src/index.js'], {
+    proc3 = await startServer({
       cwd: ROOT,
       env: {
         ...process.env,
         DB_PATH: dbPath,
-        PORT: String(port),
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
@@ -1875,20 +1831,12 @@ describe('provisioning over plain HTTP', () => {
         MFA_REQUIRED: 'false',
         PROVISIONING_ALLOW_HTTP: '',
       },
-      stdio: 'ignore',
     });
-    for (let i = 0; i < 80; i++) {
-      try {
-        await fetch(`${base3}/api/health`);
-        break;
-      } catch {
-        await new Promise((r) => setTimeout(r, 150));
-      }
-    }
+    base3 = proc3.origin;
   });
 
   after(() => {
-    proc3?.kill();
+    proc3?.stop();
     fs.rmSync(dir3, { recursive: true, force: true });
   });
 

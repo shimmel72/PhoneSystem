@@ -1,10 +1,12 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
+
+import { startServer } from './helpers/server.js';
 
 import { preflight } from '../src/lib/preflight.js';
 import { driverKind } from '../src/services/asterisk.js';
@@ -67,13 +69,6 @@ describe('the API survives a refused AMI connection', () => {
       { cwd: path.join(import.meta.dirname, '..'), env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
     );
 
-    const port = await new Promise((resolve) => {
-      const s = net.createServer();
-      s.listen(0, () => {
-        const { port: p } = s.address();
-        s.close(() => resolve(p));
-      });
-    });
     // A port nothing is listening on, which is the whole point.
     const amiPort = await new Promise((resolve) => {
       const s = net.createServer();
@@ -83,13 +78,11 @@ describe('the API survives a refused AMI connection', () => {
       });
     });
 
-    BASE = `http://127.0.0.1:${port}/api`;
-    proc = spawn(process.execPath, ['src/index.js'], {
+    proc = await startServer({
       cwd: path.join(import.meta.dirname, '..'),
       env: {
         ...process.env,
         DB_PATH: dbPath,
-        PORT: String(port),
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
@@ -100,23 +93,13 @@ describe('the API survives a refused AMI connection', () => {
         ASTERISK_DRIVER: 'ami',
         AMI_PORT: String(amiPort),
       },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      onOutput: (d) => out.push(String(d)),
     });
-    proc.stdout.on('data', (d) => out.push(String(d)));
-    proc.stderr.on('data', (d) => out.push(String(d)));
-
-    for (let i = 0; i < 80; i++) {
-      try {
-        await fetch(`${BASE}/health`);
-        break;
-      } catch {
-        await new Promise((r) => setTimeout(r, 100));
-      }
-    }
+    BASE = proc.base;
   });
 
   after(() => {
-    proc?.kill();
+    proc?.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -129,7 +112,7 @@ describe('the API survives a refused AMI connection', () => {
     const body = await res.json();
     assert.equal(body.ok, true);
     assert.equal(body.asterisk_driver, 'ami');
-    assert.equal(proc.exitCode, null, 'the API process exited when the switch was unreachable');
+    assert.equal(proc.proc.exitCode, null, 'the API process exited when the switch was unreachable');
   });
 
   test('it says why, once, and says the portal is still up', () => {

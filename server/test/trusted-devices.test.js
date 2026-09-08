@@ -1,12 +1,13 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
 import Database from 'better-sqlite3';
 import { newSecret, totp } from '../src/lib/totp.js';
+
+import { startServer } from './helpers/server.js';
 
 /**
  * "Don't ask for a code on this browser again."
@@ -87,20 +88,11 @@ describe('remembering a browser', () => {
       { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
     );
 
-    const port = await new Promise((resolve) => {
-      const s = net.createServer();
-      s.listen(0, () => {
-        const { port: p } = s.address();
-        s.close(() => resolve(p));
-      });
-    });
-    BASE = `http://127.0.0.1:${port}/api`;
-    proc = spawn(process.execPath, ['src/index.js'], {
+    proc = await startServer({
       cwd: ROOT,
       env: {
         ...process.env,
         DB_PATH: dbPath,
-        PORT: String(port),
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
@@ -117,22 +109,14 @@ describe('remembering a browser', () => {
         LOGIN_ACCOUNT_RATE_LIMIT: '500',
         AUTH_RATE_LIMIT: '500',
       },
-      stdio: 'ignore',
     });
-    for (let i = 0; i < 60; i++) {
-      try {
-        await fetch(`${BASE}/health`);
-        break;
-      } catch {
-        await new Promise((r) => setTimeout(r, 200));
-      }
-    }
+    BASE = proc.base;
     const probe = await fetch(`${BASE}/health`);
     assert.ok(probe.ok, 'the test server did not start');
   });
 
   after(() => {
-    proc?.kill();
+    proc?.stop();
     if (dir) fs.rmSync(dir, { recursive: true, force: true });
   });
 

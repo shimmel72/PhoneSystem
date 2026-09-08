@@ -1,10 +1,11 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+import { startServer } from './helpers/server.js';
 
 /**
  * SIGTERM has to actually stop the process.
@@ -24,24 +25,13 @@ import path from 'node:path';
 
 const SERVER = path.join(import.meta.dirname, '..');
 
-const freePort = () =>
-  new Promise((resolve) => {
-    const s = net.createServer();
-    s.listen(0, () => {
-      const { port } = s.address();
-      s.close(() => resolve(port));
-    });
-  });
-
 /** Starts the server, holds a connection open in `mode`, then SIGTERMs it. */
 async function timeToStop(mode) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shutdown-'));
-  const port = await freePort();
-  const proc = spawn(process.execPath, ['src/index.js'], {
+  const server = await startServer({
     cwd: SERVER,
     env: {
       ...process.env,
-      PORT: String(port),
       DB_PATH: path.join(dir, 'test.db'),
       JWT_SECRET: 'a'.repeat(48),
       DEMO_MODE: 'false',
@@ -52,17 +42,10 @@ async function timeToStop(mode) {
       MFA_REQUIRED: 'false',
       SHUTDOWN_GRACE_MS: '1500',
     },
-    stdio: 'ignore',
   });
-
-  for (let i = 0; i < 80; i++) {
-    try {
-      await fetch(`http://127.0.0.1:${port}/api/health`);
-      break;
-    } catch {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-  }
+  // The process itself, because what is being measured is how long it takes to
+  // answer a SIGTERM.
+  const { port, proc } = server;
 
   const held = net.createConnection(port, '127.0.0.1');
   await new Promise((r) => held.once('connect', r));

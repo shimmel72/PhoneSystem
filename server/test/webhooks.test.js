@@ -1,12 +1,13 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+
+import { startServer } from './helpers/server.js';
 
 /**
  * The number webhook: the fast path that puts a carrier change on the Phone
@@ -51,16 +52,7 @@ let UNCONFIGURED_BASE;
  */
 const carrier = { owned: [], calls: 0, delayMs: 0, server: null };
 
-const freePort = () =>
-  new Promise((resolve) => {
-    const s = net.createServer();
-    s.listen(0, () => {
-      const { port } = s.address();
-      s.close(() => resolve(port));
-    });
-  });
-
-function startCarrier(port) {
+function startCarrier() {
   carrier.server = http.createServer((req, res) => {
     if (!req.url.startsWith('/v2/phone_numbers')) {
       res.writeHead(404).end('{}');
@@ -91,7 +83,12 @@ function startCarrier(port) {
     if (carrier.delayMs) setTimeout(reply, carrier.delayMs);
     else reply();
   });
-  return new Promise((resolve) => carrier.server.listen(port, '127.0.0.1', resolve));
+  // Binds port 0 and reports what it got, rather than being handed a number
+  // that was free a moment ago. Nothing can take the port in between if it is
+  // never let go of.
+  return new Promise((resolve) =>
+    carrier.server.listen(0, '127.0.0.1', () => resolve(carrier.server.address().port)),
+  );
 }
 
 const sign = (body, timestamp, key = KEYS.privateKey) =>
@@ -242,8 +239,7 @@ describe('carrier number webhooks', () => {
       { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
     );
 
-    const carrierPort = await freePort();
-    await startCarrier(carrierPort);
+    const carrierPort = await startCarrier();
 
     const env = {
       ...process.env,
@@ -267,34 +263,22 @@ describe('carrier number webhooks', () => {
       NUMBER_SWEEP_MINUTES: '600',
     };
 
-    const port = await freePort();
-    BASE = `http://127.0.0.1:${port}/api`;
-    server = spawn(process.execPath, ['src/index.js'], {
+    // startServer waits for /health and throws with the process output if the
+    // server never answers -- which it sometimes did not, two suites having
+    // been handed the same port. See test/helpers/server.js.
+    server = await startServer({
       cwd: ROOT,
-      env: { ...env, PORT: String(port), TELNYX_PUBLIC_KEY: PUBLIC_B64 },
-      stdio: 'ignore',
+      env: { ...env, TELNYX_PUBLIC_KEY: PUBLIC_B64 },
     });
+    BASE = server.base;
 
     // A second server with no key, for the case that matters most on a fresh
     // install: it must refuse rather than wave deliveries through.
-    const unconfiguredPort = await freePort();
-    UNCONFIGURED_BASE = `http://127.0.0.1:${unconfiguredPort}/api`;
-    unconfigured = spawn(process.execPath, ['src/index.js'], {
+    unconfigured = await startServer({
       cwd: ROOT,
-      env: { ...env, PORT: String(unconfiguredPort), TELNYX_PUBLIC_KEY: '' },
-      stdio: 'ignore',
+      env: { ...env, TELNYX_PUBLIC_KEY: '' },
     });
-
-    for (const base of [BASE, UNCONFIGURED_BASE]) {
-      for (let i = 0; i < 60; i++) {
-        try {
-          await fetch(`${base}/health`);
-          break;
-        } catch {
-          await settle(200);
-        }
-      }
-    }
+    UNCONFIGURED_BASE = unconfigured.base;
 
     const login = async (email) => {
       const res = await fetch(`${BASE}/auth/login`, {
@@ -311,8 +295,8 @@ describe('carrier number webhooks', () => {
   });
 
   after(() => {
-    server?.kill();
-    unconfigured?.kill();
+    server?.stop();
+    unconfigured?.stop();
     carrier.server?.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });

@@ -1,10 +1,11 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
+
+import { startServer } from './helpers/server.js';
 
 /**
  * The wholesale deck over HTTP.
@@ -65,20 +66,11 @@ describe('managing rate decks', () => {
       { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
     );
 
-    const port = await new Promise((resolve) => {
-      const s = net.createServer();
-      s.listen(0, () => {
-        const { port: p } = s.address();
-        s.close(() => resolve(p));
-      });
-    });
-    BASE = `http://127.0.0.1:${port}/api`;
-    proc = spawn(process.execPath, ['src/index.js'], {
+    proc = await startServer({
       cwd: ROOT,
       env: {
         ...process.env,
         DB_PATH: dbPath,
-        PORT: String(port),
         JWT_SECRET: 'a'.repeat(48),
         // Blank rather than 'false': 'false' marks this a production
         // deployment, and preflight then refuses to boot over settings that
@@ -90,16 +82,8 @@ describe('managing rate decks', () => {
         // step -- see mfaRequirement() in middleware/auth.js.
         MFA_REQUIRED: 'false',
       },
-      stdio: 'ignore',
     });
-    for (let i = 0; i < 80; i++) {
-      try {
-        await fetch(`${BASE}/health`);
-        break;
-      } catch {
-        await new Promise((r) => setTimeout(r, 100));
-      }
-    }
+    BASE = proc.base;
     const res = await fetch(`${BASE}/auth/login`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -109,7 +93,7 @@ describe('managing rate decks', () => {
   });
 
   after(() => {
-    proc?.kill();
+    proc?.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 

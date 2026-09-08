@@ -4,7 +4,8 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
+
+import { startServer } from './helpers/server.js';
 
 /**
  * A number on a trunk at the carrier that is not on the Phone numbers page.
@@ -112,20 +113,11 @@ describe('reconciling against the carrier', () => {
       { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
     );
 
-    const port = await new Promise((resolve) => {
-      const s = net.createServer();
-      s.listen(0, () => {
-        const { port: p } = s.address();
-        s.close(() => resolve(p));
-      });
-    });
-    BASE = `http://127.0.0.1:${port}/api`;
-    proc = spawn(process.execPath, ['src/index.js'], {
+    proc = await startServer({
       cwd: ROOT,
       env: {
         ...process.env,
         DB_PATH: dbPath,
-        PORT: String(port),
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
@@ -137,17 +129,9 @@ describe('reconciling against the carrier', () => {
         NUMBER_SIMULATED_OWNED: OWNED,
         NUMBER_SIMULATED_CONNECTIONS: CONNECTIONS,
       },
-      stdio: 'ignore',
     });
+    BASE = proc.base;
 
-    for (let i = 0; i < 60; i++) {
-      try {
-        await fetch(`${BASE}/health`);
-        break;
-      } catch {
-        await new Promise((r) => setTimeout(r, 200));
-      }
-    }
     const signIn = async (email) =>
       (await api('/auth/login', { method: 'POST', body: { email, password: 'test-password-1234' } }))
         .body.token;
@@ -156,7 +140,7 @@ describe('reconciling against the carrier', () => {
   });
 
   after(() => {
-    proc?.kill();
+    proc?.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 

@@ -1,12 +1,14 @@
 import { test, describe, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { totp } from '../src/lib/totp.js';
+
+import { startServer } from './helpers/server.js';
 
 /**
  * Telnyx as the platform's messaging carrier, and a second factor sent over it.
@@ -463,15 +465,6 @@ describe('the SMS spine', () => {
 // End to end, against a running server
 // ===========================================================================
 
-const freePort = () =>
-  new Promise((resolve) => {
-    const s = net.createServer();
-    s.listen(0, () => {
-      const { port } = s.address();
-      s.close(() => resolve(port));
-    });
-  });
-
 describe('signing in with a texted code', () => {
   let dir2;
   let dbPath;
@@ -528,14 +521,11 @@ describe('signing in with a texted code', () => {
                             (2,2,'Clinic admin','clinic@example.com',?,'customer_admin','active')\`)
            .run(hash, hash);`);
 
-    const port = await freePort();
-    BASE = `http://127.0.0.1:${port}/api`;
-    proc = spawn(process.execPath, ['src/index.js'], {
+    proc = await startServer({
       cwd: ROOT,
       env: {
         ...process.env,
         DB_PATH: dbPath,
-        PORT: String(port),
         JWT_SECRET: 'a'.repeat(48),
         DEMO_MODE: 'false',
         SKIP_WEB_BUILD: '1',
@@ -547,22 +537,13 @@ describe('signing in with a texted code', () => {
         LOGIN_ACCOUNT_RATE_LIMIT: '200',
         AUTH_RATE_LIMIT: '500',
       },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      onOutput: (b) => out.push(...String(b).split('\n')),
     });
-    proc.stdout.on('data', (b) => out.push(...String(b).split('\n')));
-
-    for (let i = 0; i < 80; i++) {
-      try {
-        await fetch(`${BASE}/health`);
-        break;
-      } catch {
-        await new Promise((r) => setTimeout(r, 150));
-      }
-    }
+    BASE = proc.base;
   });
 
   after(() => {
-    proc?.kill();
+    proc?.stop();
     fs.rmSync(dir2, { recursive: true, force: true });
   });
 

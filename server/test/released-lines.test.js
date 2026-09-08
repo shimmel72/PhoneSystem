@@ -1,10 +1,11 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
+
+import { startServer } from './helpers/server.js';
 
 /**
  * A line that is nobody's stops wearing somebody's name.
@@ -111,20 +112,11 @@ const seed = () =>
                    VALUES (4,1,NULL,'1501','Warehouse','warehouse-vm@acme.com')\`).run();`);
 
 const start = async () => {
-  const port = await new Promise((resolve) => {
-    const s = net.createServer();
-    s.listen(0, () => {
-      const { port: p } = s.address();
-      s.close(() => resolve(p));
-    });
-  });
-  BASE = `http://127.0.0.1:${port}/api`;
-  proc = spawn(process.execPath, ['src/index.js'], {
+  proc = await startServer({
     cwd: ROOT,
     env: {
       ...process.env,
       DB_PATH: dbPath,
-      PORT: String(port),
       JWT_SECRET: 'a'.repeat(48),
       DEMO_MODE: 'false',
       SKIP_WEB_BUILD: '1',
@@ -135,16 +127,8 @@ const start = async () => {
       LOGIN_ACCOUNT_RATE_LIMIT: '200',
       AUTH_RATE_LIMIT: '500',
     },
-    stdio: 'ignore',
   });
-  for (let i = 0; i < 80; i += 1) {
-    try {
-      await fetch(`${BASE}/health`);
-      break;
-    } catch {
-      await new Promise((r) => setTimeout(r, 150));
-    }
-  }
+  BASE = proc.base;
   const login = await api('/auth/login', {
     method: 'POST',
     body: { email: 'admin@acme.com', password: PASSWORD },
@@ -154,7 +138,8 @@ const start = async () => {
 };
 
 const stop = () => {
-  const p = proc;
+  // The process itself, not the handle around it: this waits on its exit.
+  const p = proc?.proc;
   proc = null;
   if (!p || p.exitCode !== null || p.signalCode !== null) return Promise.resolve();
   return new Promise((resolve) => {
