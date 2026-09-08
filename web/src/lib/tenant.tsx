@@ -65,6 +65,11 @@ const STORE_KEY = WORKING_IN_KEY;
  * one reseller signs in, opens a customer, signs out; a *different* reseller
  * signs in on the same browser and is still inside the first one's customer.
  *
+ * It is sessionStorage now, which ends the *same* person resuming it days
+ * later as well -- see the note on WORKING_IN_KEY in lib/api.ts. Keyed by who
+ * regardless, because a shared machine is a shared machine and the key is
+ * cheaper than reasoning about which storage outlives what.
+ *
  * The API refuses the data -- every scoped endpoint checks -- so no records
  * cross. What crosses is worse in a way, because it is not obviously wrong:
  * the second reseller lands on a customer home page rendering a *reseller*
@@ -86,7 +91,7 @@ const whoOf = (user: { id: number; is_staff?: boolean } | null | undefined) =>
 function readStored(who: string): Stored | null {
   if (!who) return null;
   try {
-    const raw = localStorage.getItem(STORE_KEY);
+    const raw = sessionStorage.getItem(STORE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Stored;
     // Somebody else's, or from before this was keyed at all. Either way it is
@@ -140,8 +145,8 @@ export function TenantProvider({ children }: { children: ReactNode }) {
       entered: next.entered !== undefined ? next.entered : enteredFlag,
       ...{},
     };
-    if (merged.tenantId === null) localStorage.removeItem(STORE_KEY);
-    else localStorage.setItem(STORE_KEY, JSON.stringify(merged));
+    if (merged.tenantId === null) sessionStorage.removeItem(STORE_KEY);
+    else sessionStorage.setItem(STORE_KEY, JSON.stringify(merged));
   };
 
   const setTenantId = (id: number | null) => {

@@ -40,8 +40,11 @@ export const WORKING_IN_KEY = 'phonesystem.workingin';
 
 export function forgetTenantSelection() {
   try {
+    sessionStorage.removeItem(WORKING_IN_KEY);
+    // Where this used to live, and where a browser that has not been reloaded
+    // since the change still has one sitting.
     localStorage.removeItem(WORKING_IN_KEY);
-    // The keys this replaced. Somebody who has used the portal before has one
+    // The keys that replaced. Somebody who has used the portal before has one
     // of these sitting in their browser, holding a selection made under the
     // old rules -- unkeyed, and therefore everybody's.
     localStorage.removeItem('phonesystem.tenant');

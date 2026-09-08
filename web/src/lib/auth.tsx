@@ -136,6 +136,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           { method: 'POST', body: { email, password, device_token: getDeviceToken() } },
         );
         setToken(res.token);
+        // Signing in starts at your own console, never inside a customer.
+        //
+        // The stored selection is keyed to the person who made it, so it was
+        // never anybody else's to resume -- but it outlived the session that
+        // made it, and that is the part that was wrong. Somebody who opens an
+        // account, closes the browser and signs in again the next morning is
+        // starting a new day, not resuming a sentence: they were dropped
+        // straight into whichever customer they had last been looking at,
+        // with the platform console they actually came for one click away and
+        // no indication they were anywhere else.
+        //
+        // Sign-out already cleared it. Sign-*in* is the other end of the same
+        // idea, and the one that catches a session that simply expired or a
+        // browser that was closed without pressing anything.
+        //
+        // Cleared here rather than in arrive(), which is also how somebody
+        // comes back from an MFA prompt or a change to their own profile --
+        // clearing there would throw them out of an account mid-session for
+        // changing their timezone.
+        forgetTenantSelection();
         // Not signed in yet when a second factor is outstanding: the user is
         // held back until it is presented, so nothing renders a console the
         // server will refuse to answer for.
