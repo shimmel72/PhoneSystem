@@ -138,6 +138,45 @@ const api = async (p, { token } = {}) => {
 const settle = (ms = 250) => new Promise((r) => setTimeout(r, ms));
 
 /**
+ * Wait until the carrier has stopped being called, and answer with the count.
+ *
+ * Every test here works by taking a baseline and asserting what happened to
+ * it, and `carrier.calls` is one counter shared by every reconcile the whole
+ * file has ever started. A reconcile is deliberately fire-and-forget -- the
+ * route answers the delivery and walks the carrier afterwards, and a burst
+ * runs the walk a second time when the first finishes -- so work started by
+ * one test can still be in flight when the next one reads the counter.
+ *
+ * A baseline taken then is a baseline that moves underneath the assertion:
+ * "a refused delivery must not reach the carrier" fails because a *different*
+ * test's delivery reached it, which is a true statement about the wrong
+ * delivery. Seen roughly one full run in ten, always on whichever test
+ * happened to follow a slow one.
+ *
+ * So the baseline is taken from a settled state. The wait is for the counter
+ * to hold still, not for a fixed time, so it costs nothing on a run where
+ * nothing is pending.
+ */
+const quiet = async (still = 200, timeoutMs = 5000) => {
+  const deadline = Date.now() + timeoutMs;
+  let last = carrier.calls;
+  let unchangedSince = Date.now();
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 25));
+    if (carrier.calls !== last) {
+      last = carrier.calls;
+      unchangedSince = Date.now();
+      continue;
+    }
+    if (Date.now() - unchangedSince >= still) return carrier.calls;
+  }
+  // Never throws. Something that will not go quiet is a fault for the
+  // assertions below to describe, not for the helper to pre-empt with a
+  // message about itself.
+  return carrier.calls;
+};
+
+/**
  * The reconcile is deliberately not awaited before the 200, so every
  * assertion about its effect has to wait for it rather than read straight
  * after the response.
@@ -280,7 +319,7 @@ describe('carrier number webhooks', () => {
 
   test('a signed number event reconciles against the carrier', async () => {
     carrier.owned = ['+13035550100', { e164: '+13125550001', connection_id: '99001' }];
-    const before = carrier.calls;
+    const before = await quiet();
 
     // No numbers in the payload, which is the case a purchase made in the
     // carrier's own console produces. Who ends up holding it comes from the
@@ -344,7 +383,7 @@ describe('carrier number webhooks', () => {
     // silently put another account's number, and its monthly charge, on the
     // lowest id. It is left for a person to claim instead.
     carrier.owned = ['+13035550100', '+16175550400'];
-    const before = carrier.calls;
+    const before = await quiet();
 
     const res = await deliver(numberEvent({ id: 'whatever' }));
     assert.equal(res.status, 200);
@@ -414,7 +453,7 @@ describe('carrier number webhooks', () => {
     // without a DID row invisible in the portal, so inbound calls on it land
     // somewhere nobody can explain.
     carrier.owned = ['+14045550200', '+15125550300', '+15125550301'];
-    const before = carrier.calls;
+    const before = await quiet();
 
     const res = await deliver({
       data: {
@@ -443,7 +482,7 @@ describe('carrier number webhooks', () => {
     // same gap, or a completion happens to reconcile or not depending on which
     // path noticed it first.
     carrier.owned = ['+15125550500', '+15125550501'];
-    const before = carrier.calls;
+    const before = await quiet();
 
     const res = await fetch(`${BASE}/porting/refresh`, {
       method: 'POST',
@@ -466,7 +505,7 @@ describe('carrier number webhooks', () => {
   test('a port moving to something short of completed does not walk the carrier', async () => {
     // Only landing changes what the account owns. Reconciling on every step of
     // every port would spend a carrier walk per status change for nothing.
-    const before = carrier.calls;
+    const before = await quiet();
     const res = await deliver({
       data: {
         event_type: 'porting_order.status_changed',
@@ -484,7 +523,7 @@ describe('carrier number webhooks', () => {
     // body being re-parsed and re-serialised anywhere in the middleware chain:
     // a genuine signature stops matching the moment the bytes change.
     carrier.owned = ['+13035550100', '+13125550003'];
-    const before = carrier.calls;
+    const before = await quiet();
 
     const res = await deliver(numberEvent({ id: 'a' }), {
       mutate: (body) => body.replace('"a"', '"b"'),
@@ -497,7 +536,7 @@ describe('carrier number webhooks', () => {
 
   test('a signature from another key is refused', async () => {
     carrier.owned = ['+13035550100', '+13125550004'];
-    const before = carrier.calls;
+    const before = await quiet();
 
     // Correctly formed and correctly computed -- over the right bytes, with
     // the right timestamp. Only the key is wrong, which is exactly what an
@@ -511,7 +550,7 @@ describe('carrier number webhooks', () => {
   });
 
   test('a delivery with no signature at all is refused', async () => {
-    const before = carrier.calls;
+    const before = await quiet();
     const res = await deliver(numberEvent({ id: 'a' }), { omitSignature: true });
     assert.equal(res.status, 401);
     await settle();
@@ -520,7 +559,7 @@ describe('carrier number webhooks', () => {
 
   test('a genuine delivery replayed later is refused', async () => {
     carrier.owned = ['+13035550100', '+13125550005'];
-    const before = carrier.calls;
+    const before = await quiet();
 
     // Signed with the real key, so the signature verifies. It is the age that
     // has to refuse it -- otherwise anyone who captured one delivery can
@@ -544,7 +583,7 @@ describe('carrier number webhooks', () => {
   });
 
   test('with no public key configured every delivery is refused', async () => {
-    const before = carrier.calls;
+    const before = await quiet();
 
     // A perfectly valid delivery. The install simply cannot check it, and an
     // endpoint that cannot check a signature must refuse rather than accept --
@@ -557,7 +596,7 @@ describe('carrier number webhooks', () => {
   });
 
   test('an event about something else does not go asking the carrier', async () => {
-    const before = carrier.calls;
+    const before = await quiet();
     const res = await deliver({ data: { event_type: 'call.answered', payload: {} } });
     assert.equal(res.status, 200);
 
@@ -573,7 +612,7 @@ describe('carrier number webhooks', () => {
     // inserts.
     carrier.owned = ['+13035550100'];
     carrier.delayMs = 400;
-    const before = carrier.calls;
+    const before = await quiet();
 
     const results = await Promise.all(
       Array.from({ length: 6 }, (_, i) => deliver(numberEvent({ id: `burst-${i}` }))),

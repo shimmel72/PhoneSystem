@@ -14,7 +14,32 @@ import { verifyTelnyxSignature } from '../src/lib/telnyx-signature.js';
  * than by unit-testing the middleware in isolation.
  */
 
-const PORT = 4123;
+/**
+ * A port nothing else is on, rather than one this file hopes is free.
+ *
+ * These were 4123 and 4124, written down. Every other suite here asks the
+ * operating system for a free one, and this -- the biggest file, and the one
+ * whose whole four hundred tests fail together when its server cannot bind --
+ * was the one that guessed. Anything else holding the number takes the entire
+ * file down: a second `node --test` run, a server left behind by a run
+ * somebody interrupted, a developer's own instance. Nothing about the
+ * resulting wall of failures says "port", which is what made it expensive.
+ *
+ * There is still a gap between letting the port go and the server taking it,
+ * which is the same gap freePort() has in every other suite here. It is a
+ * race against the rest of the machine rather than a certainty of colliding
+ * with a number this file picked in advance.
+ */
+const freePort = () =>
+  new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}/api`;
 const DB_PATH = path.join(os.tmpdir(), `phonesystem-test-${Date.now()}.db`);
 // Point this process at it too, not just the server it spawns.
@@ -40,7 +65,7 @@ const VOICEMAIL_DIR = path.join(os.tmpdir(), `phonesystem-test-vm-${Date.now()}`
 // Its own directory rather than the default beside the recordings tree, which
 // resolves to a fixed path two runs would share.
 const FAX_DIR = path.join(os.tmpdir(), `phonesystem-test-fax-${Date.now()}`);
-const SMTP_PORT = 4124;
+const SMTP_PORT = await freePort();
 // The webhook suite signs with a key pair it generates, so the server under
 // test has to be started holding the matching public key.
 const WEBHOOK_KEYS = crypto.generateKeyPairSync('ed25519');
@@ -59,8 +84,20 @@ const env = {
   RECORDINGS_DIR,
   VOICEMAIL_DIR,
   // A CNAM listing really takes 24-72 hours to propagate, and the simulated
-  // provider models that. One second here, so the pending -> registered
+  // provider models that. Three seconds here, so the pending -> registered
   // transition is exercised rather than described.
+  //
+  // Three rather than one, and the extra two are not slack. The provider
+  // decides by `Date.now() - new Date(cnam_submitted_at)`, and
+  // cnam_submitted_at is written with SQLite's datetime('now'), which has
+  // whole-second resolution -- so a listing published at 04:08:36.950 is
+  // stored as 04:08:36 and reads as 950ms old the instant it is written. With
+  // a one-second window, any publish landing in the last ~850ms of a wall
+  // clock second was already "propagated" by the time the next request
+  // arrived, and the test asserting it had not was wrong about one run in
+  // seven. The window has to clear a whole second of truncation plus a round
+  // trip before "straight away, nothing has propagated" is a claim about the
+  // provider rather than about the clock.
   // The whole suite signs in from one address, so the per-address auth limit
   // would refuse legitimate sign-ins in later tests for reasons that have
   // nothing to do with what those tests are about. The limiter that matters --
@@ -72,7 +109,7 @@ const env = {
   // assertion in the file would fail for one reason that has nothing to do
   // with what any of them are about. The second factor has its own suite.
   MFA_REQUIRED: 'false',
-  CNAM_SIMULATED_PROPAGATION_SECONDS: '1',
+  CNAM_SIMULATED_PROPAGATION_SECONDS: '3',
   // The sweep would otherwise race the tests, flipping a listing to live
   // between the assertion that it is pending and the one that it is not.
   CNAM_SWEEP_MINUTES: '600',
@@ -179,20 +216,59 @@ before(async () => {
   await startSmtp();
   await run(new URL('../src/db/seed.js', import.meta.url).pathname);
 
+  /**
+   * Started with its output kept, and waited for long enough, and complained
+   * about when it never arrives.
+   *
+   * All three of those were missing and the three faults compounded into the
+   * worst failure this suite had. The budget was five seconds -- the shortest
+   * in the test directory, on the heaviest server here, which boots behind a
+   * full demo seed. `node --test` runs files in parallel, so on a loaded
+   * machine this one occasionally did not answer in time.
+   *
+   * The loop then *fell through silently*. Nothing checked whether the server
+   * had actually come up; the first login simply failed, `before` rejected,
+   * and all four hundred and twenty-nine tests in this file were reported as
+   * failures with nothing saying why. A whole suite going red is alarming in
+   * a way that sends somebody looking for a real regression, and the cause --
+   * a slow start on a busy machine -- was the one thing the output could not
+   * say, because `stdio: 'ignore'` had thrown away the server's own words.
+   */
+  const output = [];
   server = spawn(process.execPath, [new URL('../src/index.js', import.meta.url).pathname], {
     env,
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  // Capped, and both streams drained either way: a full pipe buffer blocks
+  // the process writing into it, which would hang the very start this is
+  // trying to observe.
+  for (const stream of [server.stdout, server.stderr]) {
+    stream.on('data', (chunk) => {
+      if (output.length < 200) output.push(chunk.toString());
+    });
+  }
 
-  // Wait for the port to answer.
-  for (let i = 0; i < 50; i++) {
+  const started = Date.now();
+  let up = false;
+  // Thirty seconds, and it costs nothing on a machine that is not busy --
+  // the loop ends the moment the port answers.
+  while (Date.now() - started < 30_000) {
     try {
       const res = await fetch(`${BASE}/health`);
-      if (res.ok) break;
+      if (res.ok) {
+        up = true;
+        break;
+      }
     } catch {
       /* not up yet */
     }
     await new Promise((r) => setTimeout(r, 100));
+  }
+  if (!up) {
+    throw new Error(
+      `the server did not answer on ${BASE}/health within 30s, so every test in this file would `
+      + `have failed for that one reason. Its own output follows:\n${output.join('').slice(-4000)}`,
+    );
   }
 
   tokens.super = await login('super@platform.demo.com');
@@ -4741,6 +4817,35 @@ describe('caller ID and CNAM', () => {
 
   const coverage = async (token = tokens.acme) => (await api('/caller-id', { token })).body.data;
 
+  /**
+   * Refresh until the provider says what we are waiting for.
+   *
+   * The alternative is sleeping for longer than the propagation window, which
+   * is wrong in both directions: a millisecond short and the test fails for
+   * nothing to do with the code, generous and every run pays the margin. This
+   * ends the moment the state flips, and fails with the state it actually saw
+   * rather than with a bare assertion about a status nobody can now inspect.
+   */
+  const untilCnam = async (id, want, { timeoutMs = 15000 } = {}) => {
+    const deadline = Date.now() + timeoutMs;
+    let res;
+    for (;;) {
+      res = await api(`/caller-id/numbers/${id}/refresh`, {
+        token: tokens.acme,
+        method: 'POST',
+        body: {},
+      });
+      if (res.body?.data?.cnam_status === want) return res;
+      if (Date.now() > deadline) {
+        throw new Error(
+          `waited ${timeoutMs}ms for cnam_status "${want}" on number ${id}, still `
+          + `"${res.body?.data?.cnam_status}"`,
+        );
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  };
+
   // ------------------------------------------------------------- the number ---
 
   test('a line may only present a number the account holds', async () => {
@@ -4930,14 +5035,11 @@ describe('caller ID and CNAM', () => {
     assert.equal(early.status, 200);
     assert.equal(early.body.data.cnam_status, 'pending');
 
-    // The simulated provider propagates after CNAM_SIMULATED_PROPAGATION_SECONDS,
-    // which the test harness sets to 1.
-    await new Promise((r) => setTimeout(r, 1400));
-    const later = await api(`/caller-id/numbers/${did.id}/refresh`, {
-      token: tokens.acme,
-      method: 'POST',
-      body: {},
-    });
+    // Waited for rather than slept through. A fixed sleep has to be longer
+    // than the propagation window and is then wrong twice: too short by a
+    // millisecond and the test fails for no reason, too long and every run
+    // pays for the margin. This ends the moment the provider flips.
+    const later = await untilCnam(did.id, 'registered');
     assert.equal(later.body.data.cnam_status, 'registered');
     assert.equal(later.body.data.cnam_registered, 'ACME LIVE');
     assert.ok(later.body.data.registered_at, 'when it went live is worth keeping');
@@ -5034,8 +5136,7 @@ describe('caller ID and CNAM', () => {
       method: 'PUT',
       body: { cnam: 'ACME', cnam_enabled: true },
     });
-    await new Promise((r) => setTimeout(r, 1400));
-    await api(`/caller-id/numbers/${number.id}/refresh`, { token: tokens.acme, method: 'POST', body: {} });
+    await untilCnam(number.id, 'registered');
 
     const exts = (await api('/extensions', { token: tokens.acme })).body.data;
     await api(`/extensions/${exts[0].id}`, {
