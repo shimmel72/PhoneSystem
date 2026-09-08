@@ -90,6 +90,21 @@ export function Devices() {
   const [creating, setCreating] = useState(false);
   const [credentials, setCredentials] = useState<Device | null>(null);
   const [keys, setKeys] = useState<Device | null>(null);
+  const [search, setSearch] = useState('');
+  /**
+   * Narrowed to one person, or one line, by clicking their name on a row.
+   *
+   * A device is named after its make now, so several on an account read the
+   * same -- which is fine, because a phone is not found by its name. It is
+   * found by whose desk it is on. The list is already one company's, so the
+   * next question is always "which of these are Dana's", and the answer is on
+   * every row already: clicking it is shorter than typing it, and cannot be
+   * spelled wrong.
+   *
+   * By id rather than by name, because two people can share one.
+   */
+  const [userFilter, setUserFilter] = useState<{ id: number; name: string } | null>(null);
+  const [extFilter, setExtFilter] = useState<string | null>(null);
 
   // isPending, not isLoading. `isLoading` is `isPending && isFetching`, so a
   // query held back by `enabled` reports false -- and with `data` defaulted to
@@ -108,6 +123,40 @@ export function Devices() {
   });
 
   const mayTouch = (d: Device) => canEdit || d.is_mine;
+
+  /**
+   * What the table shows: everything, narrowed by whatever is switched on.
+   *
+   * The search covers what somebody would actually have in their hand or in a
+   * ticket -- a person, a line, a make, a MAC off the sticker. The MAC is in
+   * here although it is not a column: "which phone is 805ec0112233" is a real
+   * question with no other way to ask it, and a search that quietly does not
+   * cover the thing you pasted looks like the device is missing.
+   */
+  const needle = search.trim().toLowerCase();
+  const matches = (d: Device) =>
+    !needle
+    || [
+      d.label,
+      d.phone_model_name,
+      d.vendor,
+      d.model,
+      d.user_name,
+      d.user_email,
+      d.extension_number,
+      d.extension_name,
+      d.mac_address,
+      d.sip_username,
+    ].some((v) => String(v ?? '').toLowerCase().includes(needle));
+
+  const rows = devices.filter(
+    (d) =>
+      matches(d)
+      && (!userFilter || d.user_id === userFilter.id)
+      && (!extFilter || d.extension_number === extFilter),
+  );
+
+  const filtered = Boolean(needle || userFilter || extFilter);
 
   const stranded = devices.filter((d) => d.user_id && !d.extension_id).length;
 
@@ -145,10 +194,20 @@ export function Devices() {
     {
       key: 'user',
       header: 'Assigned to',
+      // The name is the way in. A button rather than a link: it narrows this
+      // list rather than going anywhere, and something that looks like a link
+      // and does not navigate is worse than either.
       render: (d) =>
         d.user_name ? (
           <div>
-            <p className="text-sm text-slate-800 dark:text-neutral-200">{d.user_name}</p>
+            <button
+              type="button"
+              title={`Show only ${d.user_name}'s devices`}
+              onClick={() => setUserFilter({ id: d.user_id as number, name: d.user_name as string })}
+              className="rounded text-left text-sm text-slate-800 underline decoration-dotted underline-offset-2 hover:text-brand-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:text-neutral-200 dark:hover:text-brand-400"
+            >
+              {d.user_name}
+            </button>
             <p className="text-xs text-slate-500 dark:text-neutral-400">{d.user_email}</p>
           </div>
         ) : (
@@ -160,7 +219,14 @@ export function Devices() {
       header: 'Rings as',
       render: (d) =>
         d.extension_number ? (
-          <span className="tnum text-sm">{d.extension_number}</span>
+          <button
+            type="button"
+            title={`Show only devices that ring as ${d.extension_number}`}
+            onClick={() => setExtFilter(d.extension_number)}
+            className="tnum rounded text-sm underline decoration-dotted underline-offset-2 hover:text-brand-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:hover:text-brand-400"
+          >
+            {d.extension_number}
+          </button>
         ) : d.user_id ? (
           <span className="text-xs text-amber-600 dark:text-amber-400">
             {d.user_name} has no extension
@@ -297,7 +363,21 @@ export function Devices() {
       <PageHeader
         title="Devices"
         subtitle={`Handsets, softphones and apps registered to ${current?.name ?? 'this account'} — one person can have several`}
-        actions={canEdit && <Button variant="primary" onClick={() => setCreating(true)}>Add device</Button>}
+        actions={
+          <>
+            <Input
+              placeholder="Search people, lines, makes…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-52"
+            />
+            {canEdit && (
+              <Button variant="primary" onClick={() => setCreating(true)}>
+                Add device
+              </Button>
+            )}
+          </>
+        }
       />
 
       <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
@@ -324,11 +404,56 @@ export function Devices() {
         />
       </div>
 
+      {/* What is switched on, and how to switch it off.
+          A filter set by clicking a cell is easy to forget having set, and a
+          list that is quietly showing four of forty phones looks like a list
+          of four phones -- so it says so, with the way out beside it. */}
+      {(userFilter || extFilter) && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-slate-500 dark:text-neutral-400">Showing only</span>
+          {userFilter && (
+            <button
+              type="button"
+              onClick={() => setUserFilter(null)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+            >
+              {userFilter.name}
+              <span aria-hidden className="text-slate-400">&times;</span>
+              <span className="sr-only">Clear this filter</span>
+            </button>
+          )}
+          {extFilter && (
+            <button
+              type="button"
+              onClick={() => setExtFilter(null)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+            >
+              <span className="tnum">extension {extFilter}</span>
+              <span aria-hidden className="text-slate-400">&times;</span>
+              <span className="sr-only">Clear this filter</span>
+            </button>
+          )}
+        </div>
+      )}
+
       <Card>
         {isLoading ? (
           <LoadingBlock />
         ) : (
-          <DataTable columns={columns} rows={devices} rowKey={(d) => d.id} empty="No devices yet" paginate="devices" />
+          <DataTable
+            columns={columns}
+            rows={rows}
+            rowKey={(d) => d.id}
+            // Two different empty screens. "No devices yet" on an account with
+            // forty of them, because somebody mistyped a search, is the page
+            // telling a plain untruth about the estate.
+            empty={
+              filtered
+                ? `No devices match${devices.length ? ` — ${devices.length} on this account` : ''}`
+                : 'No devices yet'
+            }
+            paginate="devices"
+          />
         )}
       </Card>
 
