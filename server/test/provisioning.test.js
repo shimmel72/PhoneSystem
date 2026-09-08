@@ -647,12 +647,18 @@ pass = {{sip_password}}
     token = /\/prov\/([0-9a-f]{32})\//.exec(on.body.data.url)[1];
   });
 
-  test('a closed window is served nothing, however right the URL is', async () => {
-    // The default, and the whole reason the URL is safe to have: a phone can
-    // fetch while somebody is installing it and not for the eleven months
-    // afterwards.
+  test('an account with a URL serves its phones whenever they ask', async () => {
+    // There is no window to be outside of any more, and no switch that turns
+    // this off. A phone the vendor's cloud redirects here boots at a moment
+    // nobody chose -- unboxed at a customer site, or factory reset by somebody
+    // who is not us -- and a window it happened to arrive outside of was a
+    // handset that came up blank with nothing on any screen saying why.
     const res = await call(`/prov/${token}/001565aabbcc.cfg`);
-    assert.equal(res.status, 404);
+    assert.equal(res.status, 200);
+    // Twice, and a third time. The old rule spent the one chance on the first
+    // fetch, so a reboot was refused by design.
+    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 200);
+    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 200);
   });
 
   test('opened, the phone gets exactly its own file', async () => {
@@ -672,36 +678,15 @@ pass = {{sip_password}}
     assert.match(res.headers.get('cache-control'), /no-store/);
   });
 
-  test('the window closes on the first fetch', async () => {
-    // One phone, one file, one chance -- so a URL captured from a DHCP lease
-    // or a packet capture is spent by the time anybody looks at it.
-    const again = await call(`/prov/${token}/001565aabbcc.cfg`);
-    assert.equal(again.status, 404);
-
+  test('and the fetch is still recorded against the phone', async () => {
+    // The window closing on the first fetch used to be what made a URL that
+    // hands out SIP passwords safe to leave reachable. That job now belongs
+    // entirely to the credential, so what is left here is the record: the only
+    // evidence a handset ever collected its file.
     const status = await api2('/provisioning/status');
     const phone = status.body.data.ready.find((r) => r.device_id === deviceId);
-    assert.equal(phone.open, false);
+    assert.equal(phone.open, true);
     assert.ok(phone.provisioned_at, 'the fetch was not recorded on the device');
-  });
-
-  test('a phone refused after its window shut says so on its own row', async () => {
-    // The state that reads as "the phone has stopped trying": it fetched once,
-    // the window closed behind it as designed, and every boot since has been
-    // turned away. Last fetched alone shows the old success and nothing about
-    // the knocking, so a working phone and a dead one look identical.
-    const before = await api2('/provisioning/status');
-    const was = before.body.data.ready.find((r) => r.device_id === deviceId);
-    assert.ok(was.provisioned_at, 'expected an earlier successful fetch');
-
-    // The phone tries again, and is refused.
-    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 404);
-
-    const after = await api2('/provisioning/status');
-    const now = after.body.data.ready.find((r) => r.device_id === deviceId);
-    assert.ok(now.refused_at, 'the refusal was not recorded on the device');
-    assert.match(now.refused_reason, /window had closed/i);
-    // And it does not pretend the phone got a file.
-    assert.equal(now.provisioned_at, was.provisioned_at);
   });
 
   test('a successful fetch clears the refusal', async () => {
@@ -963,16 +948,48 @@ pass = {{sip_password}}
     await api2('/provisioning/server', { method: 'PATCH', body: { always: false } });
   });
 
-  test('always-available serves repeatedly, and only when switched on', async () => {
-    // What a deployment using DHCP option 66 needs: a phone re-reads its file
-    // on every boot, and a window that closed makes a factory-reset handset
-    // come up blank.
-    await api2('/provisioning/server', { method: 'PATCH', body: { always: true } });
-    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 200);
-    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 200);
+  test('a row that still says window-only is served anyway', async () => {
+    /**
+     * Belt and braces on the rule above, and it is the state a
+     * partly-migrated database is actually in: `provisioning_always` is a
+     * column, the backfill sets it and issuing a URL sets it, but a row
+     * written by hand or by an older release can still hold 0 while carrying
+     * a perfectly good token.
+     *
+     * Having a URL is what decides now, so such a row serves its phones
+     * regardless of what the column says. Without this the guarantee would be
+     * true only for accounts the backfill happened to reach.
+     */
+    const Database = (await import('better-sqlite3')).default;
+    const d = new Database(dbPath2);
+    d.prepare('UPDATE tenants SET provisioning_always = 0 WHERE id = 1').run();
+    // And no window either, or this would pass on a leftover one opened by an
+    // earlier test rather than on the rule being tested. Nothing clears
+    // `provisioning_until` any more, so those do now outlive the fetch.
+    d.prepare('UPDATE devices SET provisioning_until = NULL WHERE id = ?').run(deviceId);
+    d.close();
 
-    await api2('/provisioning/server', { method: 'PATCH', body: { always: false } });
-    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 404);
+    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 200);
+    // And the screen agrees with the endpoint, which is the other half: a
+    // portal reporting "window only" about a phone being served continuously
+    // is how somebody ends up debugging the wrong thing.
+    const row = (await api2('/provisioning/status')).body.data.ready
+      .find((r) => r.device_id === deviceId);
+    assert.equal(row.always, true);
+    assert.equal(row.open, true);
+  });
+
+  test('and it cannot be switched back to a window', async () => {
+    // The switch is gone rather than defaulted, because the failure it caused
+    // is silent and lands at somebody else's site: a phone redirected here by
+    // RPS or FDPS boots when it is unboxed or factory reset, and a window it
+    // arrives outside of is a handset that comes up blank.
+    const refused = await api2('/provisioning/server', { method: 'PATCH', body: { always: false } });
+    assert.equal(refused.status, 409);
+    assert.match(JSON.stringify(refused.body), /cannot be turned off/i);
+
+    // And the phone is still served, which is the thing that matters.
+    assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 200);
   });
 
   /**
@@ -1032,21 +1049,37 @@ pass = {{sip_password}}
     assert.doesNotMatch(boot.detail ?? '', /sip-secret/);
   });
 
-  test('rotating the token revokes the old URL immediately', async () => {
-    await api2('/provisioning/server', { method: 'PATCH', body: { always: true } });
+  test('the URL is permanent: it cannot be reissued or switched off', async () => {
+    /**
+     * Rotating used to be the revocation, and losing it is the real cost of
+     * this. What it also did, every time, was invalidate the copy of this
+     * address held in the vendor's cloud for every phone registered through
+     * RPS or FDPS -- and the copy written into each handset by the file it
+     * fetched. Both stop resolving at once, in every phone on the account, at
+     * sites nobody here can reach, and nothing reports it because nothing has
+     * failed yet: it surfaces weeks later as a handset that was factory reset
+     * and came up blank.
+     *
+     * What stands in its place is the credential, which is what the endpoint
+     * actually checks and can still be reissued for one phone at a time.
+     */
     const old = token;
     assert.equal((await call(`/prov/${old}/001565aabbcc.cfg`)).status, 200);
 
-    const rotated = await api2('/provisioning/server/token', { method: 'POST' });
-    const fresh = /\/prov\/([0-9a-f]{32})\//.exec(rotated.body.data.url)[1];
-    assert.notEqual(fresh, old);
-    assert.equal((await call(`/prov/${old}/001565aabbcc.cfg`)).status, 404);
-    assert.equal((await call(`/prov/${fresh}/001565aabbcc.cfg`)).status, 200);
-    token = fresh;
+    // Asking again returns the URL there is, not a new one.
+    const again = await api2('/provisioning/server/token', { method: 'POST' });
+    assert.equal(again.status, 200);
+    assert.equal(/\/prov\/([0-9a-f]{32})\//.exec(again.body.data.url)[1], old,
+      'pressing this twice changed the account URL');
+    assert.equal((await call(`/prov/${old}/001565aabbcc.cfg`)).status, 200);
 
-    // And switching it off entirely stops answering at all.
-    await api2('/provisioning/server/token', { method: 'DELETE' });
-    assert.equal((await call(`/prov/${fresh}/001565aabbcc.cfg`)).status, 404);
+    // And it cannot be taken away. Refused with a reason rather than 404,
+    // which would read as a wrong path and send somebody looking for the
+    // right one.
+    const off = await api2('/provisioning/server/token', { method: 'DELETE' });
+    assert.equal(off.status, 409);
+    assert.match(JSON.stringify(off.body), /cannot be switched off/i);
+    assert.equal((await call(`/prov/${old}/001565aabbcc.cfg`)).status, 200);
   });
 
   test('the audit trail never contains the token', async () => {
@@ -1662,19 +1695,42 @@ describe('registering a phone with the vendor, so it never has to be touched', (
       assert.equal(res.body.data.event, 'check-sync');
     });
 
-    test('the window is opened first, and left open longer for a restart', async () => {
-      // Telling a handset to go and read and then refusing it the file is
-      // worse than not telling it at all, and on a restart it is worse again
-      // -- the phone dropped its calls to do it. A restart is also slower than
-      // a re-read by everything a phone does on the way up, so a window sized
-      // for a device that answers in seconds shuts before it gets back.
-      await api4('/provisioning/devices/3/push', { method: 'POST' });
-      const afterPush = await untilOf(3);
-      assert.ok(afterPush > 5 && afterPush <= 10, `a re-read opened ${afterPush} minutes`);
+    test('no window is opened, because none is needed', async () => {
+      // This used to open one -- thirty minutes for a restart, ten for a
+      // re-read -- because telling a handset to go and read and then refusing
+      // it the file is worse than not telling it at all, and on a restart it
+      // is worse again: the phone dropped its calls to do it. Sizing that
+      // window was guesswork about how long a T58W takes to get through POST,
+      // network, DHCP and an Android boot, and a phone that came back late
+      // found it shut and returned holding exactly the configuration the
+      // restart was meant to replace.
+      //
+      // An account with a URL now serves its phones whenever they ask, so
+      // there is no clock to lose a race against.
+      const Database = (await import('better-sqlite3')).default;
+      const before = new Database(dbPath4, { readonly: true });
+      before.prepare('UPDATE devices SET provisioning_until = NULL WHERE id = 3');
+      before.close();
 
       await api4('/provisioning/devices/3/reboot', { method: 'POST' });
-      const afterReboot = await untilOf(3);
-      assert.ok(afterReboot > 10, `a restart opened only ${afterReboot} minutes`);
+
+      const d = new Database(dbPath4, { readonly: true });
+      const row = d.prepare('SELECT provisioning_until FROM devices WHERE id = 3').get();
+      d.close();
+      assert.equal(row.provisioning_until, null, 'a window was opened that nothing reads');
+
+      // And the phone is served regardless, which is the point. With the
+      // account credential, because registering a handset earlier in this
+      // suite minted one -- and once it exists it is what the endpoint asks
+      // every phone on the account for. That is the gate now; the window is
+      // not.
+      const token = await token4();
+      const account = (await api4('/provisioning/account-credentials')).body.data;
+      const auth = Buffer.from(`${account.user}:${account.password}`).toString('base64');
+      const served = await fetch(`${base4}/prov/${token}/001565008801.cfg`, {
+        headers: { authorization: `Basic ${auth}` },
+      });
+      assert.equal(served.status, 200);
     });
 
     test('a phone that is not registered is refused, not silently believed', async () => {

@@ -1662,6 +1662,33 @@ export function migrate() {
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_tenant_provisioning_token
        ON tenants(provisioning_token) WHERE provisioning_token != ''`,
   );
+  // Every account with a URL is always-available, and there is no longer a
+  // switch for it.
+  //
+  // A phone the vendor's cloud redirects here boots at a moment nobody chose:
+  // it is unboxed at a customer site, or factory reset by somebody who is not
+  // us. A window it happens to arrive outside of is a handset that comes up
+  // blank, at a site nobody here can reach, with nothing on any screen saying
+  // why. So the setting is gone and the answer is yes -- which for every
+  // account that had it switched on is what was already happening, and for the
+  // rest is the difference between a phone provisioning itself and not.
+  //
+  // Accounts with no URL are left alone. They cannot serve anything either
+  // way, and writing to them would only be noise in this log.
+  {
+    const opened = db
+      .prepare(
+        `UPDATE tenants SET provisioning_always = 1
+          WHERE provisioning_token != '' AND provisioning_always != 1`,
+      )
+      .run().changes;
+    if (opened) {
+      console.log(
+        `[db] ${opened} account(s) served phones only inside a window -- now always, which is what `
+          + 'a phone redirected by RPS or FDPS needs',
+      );
+    }
+  }
   // And the request names a MAC, which is how the device is found.
   db.exec("CREATE INDEX IF NOT EXISTS idx_devices_mac ON devices(mac_address) WHERE mac_address != ''");
   // One app install, one device. Partial, because every device that is not an

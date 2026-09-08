@@ -30,8 +30,8 @@ screen; the per-phone half only appears when there is a customer to show it for.
    notes: Yealink calls it *Auto Provision → Server URL*, Fanvil
    *Auto Provision → Server Address*, Grandstream *Config Server Path*,
    Polycom *Provisioning Server*.
-5. Press **Open** beside the phone and plug it in. It fetches, configures
-   itself, and the window closes behind it.
+5. Plug the phone in. It fetches and configures itself — an account with a
+   provisioning URL serves its phones whenever they ask.
 
 If you would rather serve the files from your own web server, **Download all**
 still gives you a `.tar` with one file per phone. Everything below about how to
@@ -274,7 +274,7 @@ back, and it records the result on the phone's row. The credential matters — a
 registered phone may fetch its file *whenever it boots*, which is any time from
 now until the customer unplugs it, so it is what keeps that
 permanently-reachable URL from being a standing way to read a SIP password. You
-do not set the "let phones fetch at any time" switch for this; a registered
+phones on an account with a URL fetch whenever they boot in any case; a registered
 phone is servable on its own, by its credential.
 
 **The credential Yealink holds is the account's, not the handset's**, and that
@@ -1199,29 +1199,43 @@ has nothing to sign in with. So four things stand in the way, and it is worth
 knowing what each is for.
 
 **1. The token.** 32 random hex characters, in the path, one per account. Not
-guessable. **New URL** issues a fresh one and the old address stops resolving
-immediately, which is how you revoke a token that ended up somewhere it should
-not have — a screenshot, a support ticket, a DHCP lease somebody captured. Every
-phone still pointed at the old address stops being able to re-fetch, which is
-the point.
+guessable, and **permanent**: it is issued once and there is no way to reissue
+it or switch it off.
+
+That is a deliberate loss. Rotating used to be the revocation — the answer to a
+token that ended up in a screenshot, a support ticket or a captured DHCP lease.
+What it also did, every time, was invalidate the copy of this address held in
+the vendor's cloud for every phone registered through RPS or FDPS, *and* the
+copy written into each handset by the file it fetched. Both stop resolving at
+once, in every phone on the account, at sites nobody can reach — and nothing
+reports it, because nothing has failed yet. It surfaces weeks later as a
+handset that was factory reset and came up blank, by which time the rotation is
+nobody's first suspicion.
+
+What stands in its place is **4** below: the credential is what the endpoint
+actually checks, and it can be reissued for one phone without touching anybody
+else.
 
 **2. The MAC has to be one this account owns.** The file name is matched against
 the handsets on that account and nothing else. A name with no MAC in it, a MAC
 belonging to another customer, and a MAC nobody has entered all get the same
 404 saying nothing about which.
 
-**3. The window.** This is the one that matters most, and it is on by default. A
-phone is served only while you have pressed **Open** beside it, for
-`PROVISIONING_WINDOW_MINUTES` (60 by default) — **and the window closes the
-moment it fetches**. One phone, one file, one chance. An installer needs the
-handset to be able to fetch for the next few minutes; nothing needs it to be
-able to fetch next March.
+**3. ~~The window.~~** Gone. An account with a provisioning URL serves its
+phones **whenever they ask**, and there is no switch for it.
 
-*Let phones fetch at any time* turns that off, account-wide. Turn it on for a
-DHCP-based deployment, where phones re-read their file on every boot and a
-closed window makes a factory-reset handset come up blank. Understand what it
-means: the URL then hands out SIP passwords continuously to anything that knows
-it. Pair it with per-phone credentials.
+There used to be one, on by default: a phone was served only while somebody had
+pressed **Open** beside it, and the window shut the moment it fetched. One
+phone, one file, one chance. That is a good rule for an installer standing at a
+desk and the wrong one for every phone this platform is actually built for. A
+handset redirected here by RPS or FDPS boots when it is *unboxed*, or when
+somebody who is not you factory resets it — a moment nobody chose and nobody is
+watching. A window it happened to arrive outside of was a phone that came up
+blank at a customer site, with nothing on any screen saying why.
+
+Understand what this means: **the URL hands out SIP passwords continuously to
+anything that knows it.** That is now the permanent condition of every account
+with a URL, and **4** is what stands in the way.
 
 **4. Per-phone credentials.** Optional HTTP username and password for the fetch
 itself. Yealink, Polycom and Grandstream all accept them embedded in the
@@ -1229,9 +1243,11 @@ provisioning URL (`https://user:pass@host/prov/…/`), which is how you give one
 to a phone that has never been configured. Worth setting whenever the URL is
 permanently available.
 
-A phone that has one is **held to it**: a window does not let it in, and a
-missing or wrong password is a 401 whatever else is open. That is the point of
-it, and it is why registering a handset with a vendor's cloud gives it one.
+A phone that has one is **held to it**: a missing or wrong password is a 401
+whatever else is true of the account. That is the point of it, and it is why
+registering a handset with a vendor's cloud gives it one. With the token
+permanent and the window gone, this is the only one of the four that can still
+be changed — so it is the one to use.
 
 **The account credential is not the same thing.** There is a second credential,
 one per account, and it exists because both Yealink clouds and Fanvil's FDPS
@@ -1352,18 +1368,18 @@ anything in here.
 certainly reaching the portal and being refused — look at its row, which now
 says *"asked 2 minutes ago — refused"* with the reason.
 
-The usual reason is not a fault: **the window shuts on the first successful
-fetch**. One phone, one file, one chance. So the second boot is turned away by
-design. Press **Open** again, or — for a phone that should be able to fetch on
-every boot for the life of the handset — **Register** it with the vendor, which
-gives it its own password and drops the window entirely.
+It is no longer the window — an account with a URL serves its phones whenever
+they ask, and there is nothing to have shut. So look at the **credential**: if
+this handset has one of its own and the phone is not presenting it, every fetch
+is a 401. The row says which, and the two cases have different answers.
 
 **The phone says the provisioning credentials are invalid.** The portal answered
 401, so look at which credential it was asking for. On the phone's row,
 *refused* reading **"wrong or missing provisioning credentials"** means this
 handset has one of its own and what it presented did not match — reissue it
 under the phone's **Credentials** and put the new password on the handset, or
-clear it and use a window instead.
+clear it — with no credential of its own the phone is served by the account's,
+or by the URL alone.
 
 If the phone has *no* credential of its own and is still refused, that is the
 account credential being treated as a gate — the bug described under

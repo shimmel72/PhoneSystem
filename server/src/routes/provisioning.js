@@ -337,7 +337,9 @@ function serverInfo(tenant) {
   const token = tenant.provisioning_token || '';
   return {
     enabled: Boolean(token),
-    always: tenant.provisioning_always === 1,
+    // A URL that exists is a URL phones may fetch from, whenever they boot.
+    // There is no longer a switch for this -- see POST /server/token.
+    always: Boolean(token),
     url: token && base ? `${base}/prov/${token}/` : '',
     // Named rather than left as an empty field: without it the screen shows a
     // blank where the address should be and nothing says which setting is
@@ -363,12 +365,27 @@ router.get(
 );
 
 /**
- * Turns the account's provisioning URL on, or issues a new one.
+ * Issues the account's provisioning URL, once.
  *
- * Rotating is the revocation: the old URL stops resolving the moment this
- * returns, so a token that has been written down somewhere it should not be
- * is dealt with in one click. It also means every phone still pointed at the
- * old address stops being able to re-fetch, which is why the screen says so.
+ * ---------------------------------------------------------------------------
+ * Why this no longer rotates, and why there is no way to switch it off
+ *
+ * The URL is written into a vendor's cloud. RPS and FDPS hold the address the
+ * phone is redirected to on its first boot, and the config file it then
+ * collects writes that same address into the handset. Changing the token here
+ * invalidates both copies at once, in every handset on the account, at sites
+ * nobody here can reach -- and nothing reports it, because nothing has failed
+ * yet. It surfaces weeks later as a phone that was factory reset and came up
+ * blank, by which time the rotation is nobody's first suspicion.
+ *
+ * Rotating was the revocation, and losing it is the real cost of this: a URL
+ * written down somewhere it should not be can no longer be invalidated in one
+ * click. What stands in its place is the credential -- the account's, and each
+ * phone's own -- which is what the endpoint actually checks and what can still
+ * be reissued per handset without touching anybody else.
+ *
+ * So this is idempotent: an account that has a URL gets the one it has back.
+ * ---------------------------------------------------------------------------
  */
 router.post(
   '/server/token',
@@ -380,65 +397,58 @@ router.post(
     // reseller's.
     const tenant = req.scope.resolveTenant(req);
     requireCustomerAdmin(req);
+
+    if (tenant.provisioning_token) {
+      // Not an error. Somebody pressing this twice, or a client retrying,
+      // wants the URL -- and the one thing that must not happen is that they
+      // get a different one.
+      return res.json({ data: serverInfo(tenant) });
+    }
+
     const token = randomBytes(16).toString('hex');
-    db.prepare('UPDATE tenants SET provisioning_token = ? WHERE id = ?').run(token, tenant.id);
+    // Always-available in the same statement that creates the URL, because
+    // the two are no longer separable: a phone the vendor cloud redirects here
+    // boots at a moment nobody chose, and a window it arrives outside of is a
+    // handset that comes up blank at a customer site.
+    db.prepare(
+      'UPDATE tenants SET provisioning_token = ?, provisioning_always = 1 WHERE id = ?',
+    ).run(token, tenant.id);
     audit(req, {
-      action: tenant.provisioning_token ? 'provisioning.token_rotated' : 'provisioning.enabled',
+      action: 'provisioning.enabled',
       entity: 'tenant',
       entityId: tenant.id,
       tenantId: tenant.id,
       // Never the token. It is the credential.
-      detail: { had_one: Boolean(tenant.provisioning_token) },
-    });
-    res.json({ data: serverInfo(db.prepare('SELECT * FROM tenants WHERE id=?').get(tenant.id)) });
-  }),
-);
-
-/** Switches the URL off entirely. Phones keep the config they already have. */
-router.delete(
-  '/server/token',
-  wrap(async (req, res) => {
-    const tenant = req.scope.resolveTenant(req);
-    requireCustomerAdmin(req);
-    db.prepare(`UPDATE tenants SET provisioning_token = '', provisioning_always = 0 WHERE id = ?`).run(tenant.id);
-    audit(req, {
-      action: 'provisioning.disabled',
-      entity: 'tenant',
-      entityId: tenant.id,
-      tenantId: tenant.id,
+      detail: { had_one: false },
     });
     res.json({ data: serverInfo(db.prepare('SELECT * FROM tenants WHERE id=?').get(tenant.id)) });
   }),
 );
 
 /**
- * Whether phones may fetch at any time, or only inside an opened window.
+ * Kept only to answer the question, because the answer is not "not found".
  *
- * Always-available is what a deployment using DHCP option 66 wants: a phone
- * re-reads its file on every boot, and a window that has closed makes a
- * factory-reset handset come up blank until somebody opens it again. It is
- * also a URL that hands out SIP passwords continuously, so it is a decision
- * with a switch rather than a default.
+ * A DELETE that 404s reads as a wrong path and invites somebody to go looking
+ * for the right one. This one says the URL is permanent and why, which is the
+ * thing worth knowing.
  */
+const permanent = (what) =>
+  wrap(async (req, res) => {
+    req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    throw new HttpError(
+      409,
+      `${what} The provisioning URL is written into the vendor's cloud on every phone registered `
+        + 'through RPS or FDPS, and into the handsets themselves, so changing it here would strand '
+        + 'the fleet at sites nobody can reach — silently, until a phone is next reset. Reissue a '
+        + "phone's provisioning credentials instead; that is what the endpoint checks.",
+    );
+  });
+
+router.delete('/server/token', permanent('The provisioning URL cannot be switched off.'));
 router.patch(
   '/server',
-  wrap(async (req, res) => {
-    const tenant = req.scope.resolveTenant(req);
-    requireCustomerAdmin(req);
-    const body = parse(z.object({ always: z.boolean() }), req.body);
-    if (body.always && !tenant.provisioning_token) {
-      throw new HttpError(422, 'Turn the provisioning URL on first');
-    }
-    db.prepare('UPDATE tenants SET provisioning_always = ? WHERE id = ?').run(body.always ? 1 : 0, tenant.id);
-    audit(req, {
-      action: 'provisioning.mode_changed',
-      entity: 'tenant',
-      entityId: tenant.id,
-      tenantId: tenant.id,
-      detail: { always: body.always },
-    });
-    res.json({ data: serverInfo(db.prepare('SELECT * FROM tenants WHERE id=?').get(tenant.id)) });
-  }),
+  permanent('Phones on this account always fetch at any time, and that cannot be turned off.'),
 );
 
 // ----------------------------------------------------------------- devices --
@@ -1307,23 +1317,19 @@ async function tellPhoneToFetch(req, { restart }) {
     );
   }
 
-  // Opened first: being told to re-read and then being refused the file is
-  // worse than not being told at all, and it is the mistake this button
-  // would otherwise make every time on a window-based account.
+  // No window is opened here any more, and none is needed.
   //
-  // Longer for a restart, because a restart is slower than a re-read by
-  // everything a phone does on the way up -- POST, network, DHCP, and on a
-  // T58W an Android boot behind that. Ten minutes was chosen for a handset
-  // that is already running and answers within seconds; a phone that comes
-  // back after it has elapsed finds the window shut, reads nothing, and
-  // returns holding exactly the configuration the reboot was meant to replace.
-  const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(device.tenant_id);
-  if (tenant.provisioning_token && tenant.provisioning_always !== 1) {
-    db.prepare(
-      `UPDATE devices SET provisioning_until = datetime('now', ?) WHERE id = ?`,
-    ).run(restart ? '+30 minutes' : '+10 minutes', device.id);
-  }
-
+  // This used to open one -- thirty minutes for a restart, ten for a re-read
+  // -- because telling a handset to go and read and then refusing it the file
+  // is worse than not telling it at all, and on a restart it is worse again:
+  // the phone dropped its calls to do it. Sizing that window was guesswork
+  // about how long a T58W takes to get through POST, network, DHCP and an
+  // Android boot, and a phone that came back late found the window shut and
+  // returned holding exactly the configuration the restart was meant to
+  // replace.
+  //
+  // An account with a provisioning URL now serves its phones whenever they
+  // ask, so there is no clock to lose a race against.
   const vendor = db
     .prepare('SELECT vendor FROM phone_models WHERE id = ?')
     .get(device.phone_model_id)?.vendor;
@@ -1558,7 +1564,7 @@ function publicState(id) {
               d.provisioned_ip, d.provisioned_agent, d.provisioning_user,
               d.redirect_status, d.redirect_error, d.redirect_at,
               d.refused_at, d.refused_reason,
-              t.provisioning_always, t.provisioning_user AS account_user
+              t.provisioning_always, t.provisioning_token, t.provisioning_user AS account_user
          FROM devices d JOIN tenants t ON t.id = d.tenant_id
         WHERE d.id = ?`,
     )
@@ -1568,7 +1574,15 @@ function publicState(id) {
   // alone and so reported "open, no credentials needed" about a phone the
   // endpoint was answering 401 -- which left the one screen that could have
   // explained the failure quietly agreeing that nothing was wrong.
-  const ways = provisioningWays(d, { provisioning_always: d.provisioning_always, provisioning_user: d.account_user });
+  const ways = provisioningWays(d, {
+    provisioning_always: d.provisioning_always,
+    // The account having a URL is now itself the answer to "may this phone
+    // fetch", so it has to be selected and passed -- a partial tenant missing
+    // it would put this screen back to describing a handset differently from
+    // the endpoint that serves it, which is the bug this call exists to avoid.
+    provisioning_token: d.provisioning_token,
+    provisioning_user: d.account_user,
+  });
   return {
     device_id: d.id,
     label: d.label,
@@ -1581,7 +1595,7 @@ function publicState(id) {
     // Open button into the state it is supposed to describe and leave Close
     // doing nothing visible.
     open: ways.own || ways.window,
-    always: d.provisioning_always === 1,
+    always: Boolean(d.provisioning_token),
     open_until: d.provisioning_until,
     provisioned_at: d.provisioned_at,
     provisioned_ip: d.provisioned_ip,

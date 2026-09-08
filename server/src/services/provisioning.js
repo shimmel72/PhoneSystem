@@ -72,14 +72,28 @@ export const asMoment = (value) =>
  *   account  the account's password, which is what the vendor's cloud sends.
  *            It is a key, never a gate: a phone that was never given it is
  *            still served by its window.
- *   window   somebody opened one, or the account is always-available.
+ *   window   the account has a URL at all, or somebody opened a window on a
+ *            handset before that stopped being the way in.
+ *
+ * The third one used to be a genuine gate and is now barely one. An account
+ * with a provisioning URL is always-available: there is no switch for it any
+ * more, because a phone the vendor's cloud redirects here boots at a moment
+ * nobody chose -- unboxed at a customer site, or factory reset by somebody who
+ * is not us -- and a window it happens to arrive outside of is a handset that
+ * comes up blank with nothing on any screen saying why.
+ *
+ * `provisioning_until` is still honoured so that a window opened before the
+ * change, or on an account that has no URL yet, does not become a lie.
  */
 export function provisioningWays(device, tenant) {
   const until = asMoment(device.provisioning_until);
   return {
     own: Boolean(device.provisioning_user),
     account: Boolean(tenant.provisioning_user),
-    window: tenant.provisioning_always === 1 || (until !== null && until > Date.now()),
+    window:
+      tenant.provisioning_always === 1
+      || Boolean(tenant.provisioning_token)
+      || (until !== null && until > Date.now()),
   };
 }
 

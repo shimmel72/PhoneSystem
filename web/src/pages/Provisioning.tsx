@@ -8,7 +8,7 @@ import { StatTile } from '../components/charts';
 import { relative, timeOfDay } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, EmptyState, ErrorNote, Field, Input,
-  LoadingBlock, Modal, PageHeader, Select, StatusDot, Toggle, cx,
+  LoadingBlock, Modal, PageHeader, Select, StatusDot, cx,
 } from '../components/ui';
 
 /**
@@ -1181,17 +1181,6 @@ function ServerCard({ server, params }: { server: Server | null; params: any }) 
     invalidate: [['provisioning-status']],
     success: 'Provisioning URL ready',
   });
-  const disable = useAction({
-    request: () => del(`/provisioning/server/token${qs(params)}`),
-    invalidate: [['provisioning-status']],
-    success: 'Provisioning URL switched off',
-  });
-  const setAlways = useAction({
-    request: (always: boolean) => patch(`/provisioning/server${qs(params)}`, { always }),
-    invalidate: [['provisioning-status']],
-    success: (_res: any, always: boolean) =>
-      always ? 'Phones can now fetch at any time' : 'Phones can fetch only while a window is open',
-  });
 
   if (!server) return null;
 
@@ -1206,39 +1195,21 @@ function ServerCard({ server, params }: { server: Server | null; params: any }) 
             What the phones fetch from. Put it in the handset, or hand it out with DHCP option 66.
           </p>
         </div>
-        <div className="flex gap-2">
-          {server.enabled ? (
-            <>
-              <Button
-                size="sm"
-                disabled={enable.isPending}
-                onClick={() =>
-                  confirm(
-                    'Issue a new URL? Every phone still pointed at the old one stops being able to fetch ' +
-                      'until it is given the new address.',
-                  ) && enable.mutate(undefined)
-                }
-              >
-                New URL
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={disable.isPending}
-                onClick={() => confirm('Switch provisioning off for this account?') && disable.mutate(undefined)}
-              >
-                Switch off
-              </Button>
-            </>
-          ) : (
+        {/* Issued once and then permanent. There is no New URL and no Switch
+            off: the address is written into the vendor's cloud for every phone
+            registered through RPS or FDPS, and into the handsets themselves by
+            their config file, so changing it here would strand the fleet at
+            sites nobody can reach -- silently, until a phone is next reset. */}
+        {!server.enabled && (
+          <div className="flex gap-2">
             <Button variant="primary" size="sm" disabled={enable.isPending} onClick={() => enable.mutate(undefined)}>
               Turn it on
             </Button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
-      <ErrorNote error={enable.error ?? disable.error ?? setAlways.error} />
+      <ErrorNote error={enable.error} />
 
       {server.enabled ? (
         <>
@@ -1260,21 +1231,22 @@ function ServerCard({ server, params }: { server: Server | null; params: any }) 
             )}
           </div>
 
-          <div className="mt-4">
-            <Toggle
-              checked={server.always}
-              onChange={(v) => setAlways.mutate(v)}
-              label="Let phones fetch at any time"
-            />
-            <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
-              {server.always
-                ? 'Any phone on this account can fetch its file whenever it boots. That is what DHCP-based ' +
-                  'provisioning needs — and it means the URL hands out SIP passwords continuously, so give ' +
-                  'each phone its own credentials as well.'
-                : `Off: a phone is served only while you have opened it, for ${server.window_minutes} minutes, ` +
-                  'and the window closes the moment it fetches. One phone, one file, one chance.'}
-            </p>
-          </div>
+          <p className="mt-3 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+            <span className="font-medium text-slate-600 dark:text-neutral-300">
+              This address is permanent.
+            </span>{' '}
+            It is written into the vendor&rsquo;s cloud for every phone registered through RPS or
+            FDPS, and into the handsets themselves by the file they fetch, so it cannot be reissued
+            or switched off from here — a new one would strand the fleet at sites nobody can reach,
+            and nothing would report it until a phone was next reset.
+          </p>
+          <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+            Phones on this account fetch <span className="font-medium">whenever they boot</span>,
+            which is what a handset redirected here by RPS or FDPS needs: it is unboxed or factory
+            reset at a moment nobody chose. It also means the URL hands out SIP passwords
+            continuously — so give each phone its own credentials, which is what the endpoint
+            checks and the only thing here that can still be reissued.
+          </p>
         </>
       ) : (
         <p className="mt-3 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">

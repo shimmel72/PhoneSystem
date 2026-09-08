@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { timingSafeEqual } from 'node:crypto';
 import { db } from '../db/index.js';
 import { decrypt } from '../lib/secrets.js';
-import { provisioningWays, renderForDevice } from '../services/provisioning.js';
+import { renderForDevice } from '../services/provisioning.js';
 
 export const router = Router();
 
@@ -409,24 +409,20 @@ router.get('/:token/:file', (req, res) => {
       .type('text/plain')
       .send('Unauthorized\n');
   }
-  if (!ok) {
-    if (!provisioningWays(device, tenant).window) {
-      record({
-        req,
-        action: 'provisioning.window_closed',
-        tenantId: tenant.id,
-        deviceId: device.id,
-        detail: { file, closed_at: device.provisioning_until },
-      });
-      noteRefusal(
-        device.id,
-        device.provisioned_at
-          ? 'the window had closed -- it shuts on the first fetch, so press Open again to let this phone re-read'
-          : 'no window was open -- press Open beside this phone, or register it with the vendor',
-      );
-      return refuse(res);
-    }
-  }
+  // There is no window check left, and there is nothing here that could fail
+  // one.
+  //
+  // A tenant is only reached at all by resolving the token in the URL above,
+  // so every account that gets this far has a provisioning URL -- and an
+  // account with a URL serves its phones whenever they ask. The switch that
+  // made this conditional is gone: a phone the vendor's cloud redirects here
+  // boots at a moment nobody chose, and a window it happened to arrive outside
+  // of was a handset that came up blank at a customer site, refused by a clock
+  // nobody had thought about since the day it was installed.
+  //
+  // What is left standing between this URL and a stranger is the credential
+  // checked above -- the handset's own, or the account's -- which is the thing
+  // that can still be reissued for one phone without touching anybody else.
 
   const result = renderForDevice(device.id);
   if (result.problems.length) {
@@ -483,20 +479,19 @@ router.get('/:token/:file', (req, res) => {
   // would generate: some phones ask for a general file first and their own
   // second, and answering a request with a different file name is how a
   // provisioning server ends up serving one handset's config to another.
+  // The window is no longer touched. It used to be closed here, on the first
+  // successful fetch, which was what made a URL handing out SIP passwords safe
+  // to leave reachable -- one phone, one file, one chance. Nothing is gated on
+  // it now, so clearing it would only make the Open button's own display lie
+  // about a handset that had just been served.
   db.prepare(
     `UPDATE devices
         SET provisioned_at = datetime('now'), provisioned_ip = ?, provisioned_agent = ?,
-            refused_at = NULL, refused_reason = '',
-            provisioning_until = CASE WHEN ? THEN provisioning_until ELSE NULL END
+            refused_at = NULL, refused_reason = ''
       WHERE id = ?`,
   ).run(
     req.ip || '',
     String(req.get('user-agent') ?? '').slice(0, 200),
-    // A window closes on the first successful fetch. Left alone only for an
-    // always-available account. A credentialed phone is served by its password
-    // rather than by a window regardless, so clearing any leftover one here
-    // costs it nothing and avoids a stale window outliving the credential.
-    tenant.provisioning_always === 1 ? 1 : 0,
     device.id,
   );
   record({
