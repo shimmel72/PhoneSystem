@@ -1450,6 +1450,55 @@ describe('registering a phone with the vendor, so it never has to be touched', (
       assert.equal(res.status, 201);
     });
 
+    /**
+     * Not asked for is not the same as not wanted.
+     *
+     * The add form shows the serial box for every phone, whatever the make and
+     * whether or not anything can auto-provision it: the one moment somebody
+     * has the serial is while the box is in front of them, and a week later the
+     * sticker is on a desk in another state. A make that needs no serial today
+     * needs one the day it gets a redirection service, and a phone nothing can
+     * provision is the case where a written-down serial is worth the most,
+     * because identifying it is all anybody will have.
+     *
+     * Which makes this the property the field depends on: a serial typed where
+     * nothing demands it has to be *kept*. If it were dropped the box would be
+     * decorative, and would read as working right up until somebody went
+     * looking for the number a year later.
+     */
+    test('but a serial given where none is demanded is still kept', async () => {
+      const models = await api4('/provisioning/models');
+      const fanvil = models.body.data.find((m) => m.vendor === 'Fanvil');
+      assert.equal(fanvil.needs_serial, false, 'this test is pointless if Fanvil demands one');
+
+      const made = await api4('/devices', {
+        method: 'POST',
+        body: {
+          label: 'Fanvil with serial',
+          mac_address: '0c:38:3e:00:77:06',
+          phone_model_id: fanvil.id,
+          serial_number: '  FV-770006  ',
+        },
+      });
+      assert.equal(made.status, 201);
+      assert.equal(made.body.data.serial_number, 'FV-770006', 'the serial was dropped on create');
+
+      // And on a phone with no model at all, which is the case with no vendor
+      // record of any kind behind it.
+      const manual = await api4('/devices', {
+        method: 'POST',
+        body: { label: 'Cisco by hand', serial_number: 'CS-770007' },
+      });
+      assert.equal(manual.status, 201);
+      assert.equal(manual.body.data.serial_number, 'CS-770007');
+
+      // Read back rather than trusted from the create response: the field has
+      // to survive the round trip to be worth asking for.
+      const listed = await api4('/devices');
+      const row = listed.body.data.find((d) => d.id === made.body.data.id);
+      assert.equal(row.serial_number, 'FV-770006');
+    });
+
     test('the form is told which models need one', async () => {
       // One rule, read by both sides. A form that asks on a different set of
       // models from the server that refuses is a form somebody cannot submit.

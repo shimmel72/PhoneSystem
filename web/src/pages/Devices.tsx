@@ -931,31 +931,37 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
               <Field label="MAC address" hint="The phone asks for a file named after this — it is on the label underneath">
                 <Input value={form.mac_address} onChange={(e) => set({ mac_address: e.target.value })} placeholder="001565abcdef" />
               </Field>
-              {/* Only for models the portal registers with the vendor's cloud,
-                  because that record takes two identifiers and this is the
-                  second. Asked here rather than later on purpose: this is the
-                  one moment somebody has the box in front of them, and a week
-                  from now the sticker is on a desk in another state.
+              {/* Always asked, whatever the phone is.
 
-                  Which models need it comes from the server with the model
-                  list, so this field and the refusal behind it cannot come to
-                  different conclusions. */}
-              {needsSerial && (
-                <Field
-                  label="Serial number"
-                  hint={
-                    `${serialVendor} registers a phone by MAC and serial number both. It is on the same `
-                    + "sticker underneath, and in the handset's own status menu, where it is called the "
-                    + 'Machine ID.'
-                  }
-                >
-                  <Input
-                    value={form.serial_number ?? ''}
-                    onChange={(e) => set({ serial_number: e.target.value })}
-                    placeholder="1234567890123"
-                  />
-                </Field>
-              )}
+                  It used to appear only for models the portal registers with a
+                  vendor cloud, since that record takes two identifiers and this
+                  is the second. But the moment to ask is this one -- somebody
+                  has the box in front of them -- and a week from now the
+                  sticker is on a desk in another state. A make that needs no
+                  serial today needs one the day it gets a redirection service,
+                  and a phone nothing can auto-provision is the case where a
+                  written-down serial is worth the most, because identifying it
+                  is all anybody will have.
+
+                  Which models *require* it still comes from the server with the
+                  model list, so the field and the refusal behind it cannot come
+                  to different conclusions. */}
+              <Field
+                label="Serial number"
+                hint={
+                  needsSerial
+                    ? `${serialVendor} registers a phone by MAC and serial number both. It is on the same `
+                      + "sticker underneath, and in the handset's own status menu, where it is called the "
+                      + 'Machine ID.'
+                    : 'On the same sticker underneath as the MAC, and in the handset’s own status menu.'
+                }
+              >
+                <Input
+                  value={form.serial_number ?? ''}
+                  onChange={(e) => set({ serial_number: e.target.value })}
+                  placeholder="1234567890123"
+                />
+              </Field>
               <Field label="Transport">
                 <Select value={form.transport} onChange={(e) => set({ transport: e.target.value })}>
                   <option value="transport-udp">UDP</option>
