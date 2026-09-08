@@ -22,8 +22,19 @@ screen; the per-phone half only appears when there is a customer to show it for.
    ship with the platform (Yealink T4x/T5x, Yealink T58W, Yealink DECT bases,
    Yealink conference phones, Fanvil X/XU, Grandstream GRP26xx/GXP21xx,
    Polycom VVX).
-2. On each handset under **Devices**, set **Provisioning template** and the
-   **MAC address**.
+2. Under **Devices → Add device**, pick the **Make** and **Model**. Both
+   dropdowns are built from the templates this account can use, so choosing a
+   model *is* choosing the template — there is no separate picker. Add the
+   **MAC address** (and the serial, where the vendor's cloud wants both).
+
+   **Other** on either dropdown is for a phone the portal has no template for.
+   It keeps the make and model as free text and leaves the handset without a
+   template, which means its SIP details have to be typed into the phone — and
+   that is the one case where the SIP username appears on the device list.
+
+   There is no name field. A device is named after its make, because the row
+   already carries who holds it and what line it rings, which is what actually
+   tells two of them apart. A name typed before this change is left alone.
 3. **Turn it on** under *Provisioning URL*. Copy the address.
 4. Put that address in the phone — by hand once, by DHCP option 66, or through
    the vendor's redirection service. Where the setting lives is on each model's

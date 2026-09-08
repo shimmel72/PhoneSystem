@@ -169,7 +169,33 @@ export function Devices() {
           <span className="text-xs text-slate-400 dark:text-neutral-500">shared — takes no calls</span>
         ),
     },
-    { key: 'sip', header: 'SIP user', render: (d) => <span className="tnum text-xs">{d.sip_username}</span> },
+    /**
+     * The SIP user, only where somebody has to type it into a phone.
+     *
+     * A handset with a provisioning template reads its own credentials out of
+     * the file it fetches, and the app is handed them at sign-in -- so for
+     * those the SIP username is an implementation detail on the switch, and a
+     * column of them is a column of things nobody acts on. Worse, it reads as
+     * something that needs configuring, which is exactly what it does not.
+     *
+     * On a phone with no template it is the opposite: it is the first thing
+     * anybody needs, so it stays -- and the column disappears entirely on an
+     * estate where every device provisions itself.
+     */
+    ...(devices.some((d) => !selfProvisions(d))
+      ? [
+          {
+            key: 'sip',
+            header: 'SIP user',
+            render: (d: Device) =>
+              selfProvisions(d) ? (
+                <span className="text-xs text-slate-400 dark:text-neutral-600">provisioned</span>
+              ) : (
+                <span className="tnum text-xs">{d.sip_username}</span>
+              ),
+          } as Column<Device>,
+        ]
+      : []),
     {
       key: 'status',
       header: 'Status',
@@ -478,12 +504,69 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
   const needsSerial = Boolean(chosenModel?.needs_serial);
   const serialVendor = chosenModel?.vendor ?? 'This vendor';
 
+  /**
+   * The makes this account can actually auto-provision, from the templates it
+   * can see -- not a list written here.
+   *
+   * A hard-coded list of vendors is a list that is wrong the day somebody adds
+   * a template for a make it does not mention: the phone is provisionable and
+   * the form says otherwise, which is a fault nobody would think to look for
+   * on this screen.
+   */
+  const vendors = [...new Set(phoneModels.map((m: any) => m.vendor))].sort() as string[];
+  const modelsFor = (vendor: string) =>
+    phoneModels.filter((m: any) => m.vendor === vendor);
+
+  /**
+   * Whether this is a phone the portal has no template for.
+   *
+   * Kept as state rather than derived, because the two states it distinguishes
+   * look identical on the row: "a make we support, model not listed" and "a
+   * make we do not support" both end up with no template and free text. Only
+   * the person filling the form knows which they meant.
+   */
+  const [manualMake, setManualMake] = useState(() => {
+    if (!device) return false;
+    // An existing device is on the manual path if its make is not one any
+    // template covers. A make we know, with no template chosen, is the other
+    // case -- model not listed -- and that keeps its dropdown.
+    return !device.phone_model_id && !phoneModels.some((m: any) => m.vendor === device.vendor);
+  });
+  // A supported make whose model is not in the list. Same outcome as manual --
+  // no template, so the phone is set up by hand -- but a different question.
+  const modelUnlisted = !manualMake && Boolean(form.vendor) && !form.phone_model_id;
+
+  // A plain user gets the rename and nothing else. Declared here rather than
+  // below because the save closure reads it.
+  const readOnly = !canEdit;
+
   const save = useAction({
     request: (body: any) => {
       const payload = {
         ...body,
         user_id: body.user_id === '' ? null : Number(body.user_id),
         phone_model_id: body.phone_model_id === '' ? null : Number(body.phone_model_id),
+        // The name is the make. There is no longer a box for it: a phone does
+        // not need a name invented for it at the moment somebody is holding
+        // the box, and the row already carries who holds it and what line it
+        // rings, which is what actually tells two of them apart.
+        //
+        // A name already on the device is left alone unless it was this one --
+        // that is, unless it still reads as the make it no longer is. Renaming
+        // somebody's "Reception handset" because the make was corrected would
+        // be a change nobody asked for, made invisibly by a form that no
+        // longer shows the field.
+        //
+        // `readOnly` is exempt without qualification. That form is a rename
+        // box and nothing else, and the rule above would have swallowed the
+        // rename whenever the old name happened to match the make -- which is
+        // every device this page named, so the button would have appeared to
+        // do nothing on exactly the phones people want to rename most.
+        label: readOnly
+          ? body.label
+          : !device || !device.label || device.label === device.vendor
+            ? (body.vendor || '').trim() || 'Phone'
+            : body.label,
       };
       return device ? patch(`/devices/${device.id}`, payload) : post(`/devices${qs(params)}`, payload);
     },
@@ -491,9 +574,6 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
     success: device ? 'Device saved' : 'Device added',
     onDone: onClose,
   });
-
-  // A plain user gets the rename and nothing else.
-  const readOnly = !canEdit;
 
   return (
     <Modal
@@ -518,9 +598,13 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
       <div className="space-y-4">
         <ErrorNote error={save.error} />
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Name" className="sm:col-span-2" error={save.error?.details?.label}>
-            <Input value={form.label} onChange={(e) => set({ label: e.target.value })} placeholder="Dana's desk phone" />
-          </Field>
+          {/* A plain user's one affordance. They cannot change anything else
+              here, so without this the dialog has nothing in it at all. */}
+          {readOnly && (
+            <Field label="Name" className="sm:col-span-2" error={save.error?.details?.label}>
+              <Input value={form.label} onChange={(e) => set({ label: e.target.value })} placeholder="Dana's desk phone" />
+            </Field>
+          )}
 
           {!readOnly && (
             <>
@@ -578,32 +662,102 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
                 </Select>
               </Field>
 
-              <Field label="Vendor">
-                <Input value={form.vendor} onChange={(e) => set({ vendor: e.target.value })} placeholder="Yealink" />
-              </Field>
-              <Field label="Model">
-                <Input value={form.model} onChange={(e) => set({ model: e.target.value })} placeholder="T54W" />
-              </Field>
-              {/* What can actually be generated for this handset, as opposed
-                  to the free text above describing it. Only models this
-                  account may use are offered -- the server checks again. */}
+              {/* Make and model, from the templates this account can use.
+                  Choosing them is the whole of setting a phone up to
+                  provision itself -- there is no separate template picker,
+                  because a template that does not match the handset in
+                  somebody's hands is not a choice anybody wants to be offered.
+
+                  "Other" on either is the honest escape hatch: a make nobody
+                  has written a template for, or a model that is not on the
+                  list. Both end in the same place -- no template, so the phone
+                  is set up by hand -- and both keep the free text, because
+                  knowing it is a Cisco is still worth something on the row. */}
               <Field
-                label="Provisioning template"
-                className="sm:col-span-2"
-                hint="Sets what an auto-provisioning file for this phone contains. Add a make and model under Phone provisioning if it is not listed."
+                label="Make"
+                hint={
+                  manualMake
+                    ? 'Not one of the makes with a template, so this phone is set up by hand.'
+                    : 'Makes with a provisioning template. Add one under Phone provisioning.'
+                }
               >
                 <Select
-                  value={form.phone_model_id ?? ''}
-                  onChange={(e) => set({ phone_model_id: e.target.value })}
+                  value={manualMake ? '__other' : form.vendor || ''}
+                  onChange={(e) => {
+                    if (e.target.value === '__other') {
+                      setManualMake(true);
+                      set({ vendor: '', model: '', phone_model_id: '' });
+                      return;
+                    }
+                    setManualMake(false);
+                    // The model belongs to the make, so changing one clears
+                    // the other. A Fanvil left holding a Yealink template
+                    // renders a file the phone cannot use, and nothing about
+                    // the row would say so.
+                    set({ vendor: e.target.value, model: '', phone_model_id: '' });
+                  }}
                 >
-                  <option value="">None — this phone is set up by hand</option>
-                  {phoneModels.map((m: any) => (
-                    <option key={m.id} value={m.id}>
-                      {m.vendor} {m.model}
+                  <option value="">Choose a make…</option>
+                  {vendors.map((v) => (
+                    <option key={v} value={v}>
+                      {v}
                     </option>
                   ))}
+                  <option value="__other">Other — set up by hand</option>
                 </Select>
               </Field>
+
+              <Field
+                label="Model"
+                hint={
+                  manualMake || modelUnlisted
+                    ? 'No template for this one, so its SIP details have to be typed into the phone.'
+                    : undefined
+                }
+              >
+                {manualMake ? (
+                  <Input
+                    value={form.model ?? ''}
+                    onChange={(e) => set({ model: e.target.value })}
+                    placeholder="SPA504G"
+                  />
+                ) : (
+                  <Select
+                    value={form.phone_model_id ? String(form.phone_model_id) : form.vendor ? '__other' : ''}
+                    disabled={!form.vendor}
+                    onChange={(e) => {
+                      if (e.target.value === '__other') {
+                        set({ phone_model_id: '', model: '' });
+                        return;
+                      }
+                      const picked = phoneModels.find((m: any) => String(m.id) === e.target.value);
+                      // `model` is free text describing the hardware and is
+                      // what the row falls back to; keeping it in step means a
+                      // device never reads as one model while provisioning as
+                      // another.
+                      set({ phone_model_id: e.target.value, model: picked?.model ?? '' });
+                    }}
+                  >
+                    {!form.vendor && <option value="">Choose a make first</option>}
+                    {modelsFor(form.vendor).map((m: any) => (
+                      <option key={m.id} value={m.id}>
+                        {m.model}
+                      </option>
+                    ))}
+                    {form.vendor && <option value="__other">Other — not listed</option>}
+                  </Select>
+                )}
+              </Field>
+
+              {manualMake && (
+                <Field label="Make (as it is written on the phone)" className="sm:col-span-2">
+                  <Input
+                    value={form.vendor ?? ''}
+                    onChange={(e) => set({ vendor: e.target.value })}
+                    placeholder="Cisco"
+                  />
+                </Field>
+              )}
               <Field label="MAC address" hint="The phone asks for a file named after this — it is on the label underneath">
                 <Input value={form.mac_address} onChange={(e) => set({ mac_address: e.target.value })} placeholder="001565abcdef" />
               </Field>
