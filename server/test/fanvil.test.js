@@ -2,8 +2,10 @@ import { test, describe, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {
-  FanvilRedirect, fanvilGroupName, fanvilMac, fanvilServerParts, redirectDriver,
+  FANVIL_AP_PASSWORD_MAX, FanvilRedirect, fanvilGroupName, fanvilMac, fanvilServerParts,
+  redirectDriver,
 } from '../src/services/redirect-provider.js';
+import { VENDOR_PASSWORD_MAX } from '../src/services/device-redirect.js';
 
 /**
  * Fanvil's Device Provisioning Service (FDPS).
@@ -282,6 +284,52 @@ describe('registering a phone with FDPS', () => {
     await driver().register({ mac: '0c383e112233', url: URL_A, user: 'u', password: 'p' });
     await driver().register({ mac: '0c383e445566', url: URL_B, user: 'u', password: 'p' });
     assert.equal(seen.groups.size, 2);
+  });
+
+  /**
+   * The field length nobody here knew about.
+   *
+   * FDPS caps apPassword at 22 and the portal minted 24, so every Fanvil
+   * registration on every account was refused with
+   *
+   *     apPassword exceeds maximum limit of 22
+   *
+   * The stub above answers whatever it is sent, which is exactly why this went
+   * unnoticed -- a fake that accepts more than the real service does turns a
+   * hard limit into something only a customer can discover.
+   */
+  describe('the password length FDPS actually allows', () => {
+    test('what the portal generates is inside what Fanvil takes', () => {
+      // The two constants have to stay on the right side of each other, and
+      // this is the assertion that says so rather than a comment hoping they
+      // do. The end-to-end half -- that a freshly minted account credential is
+      // really this long -- needs a database and lives in
+      // device-redirect.test.js.
+      assert.ok(
+        VENDOR_PASSWORD_MAX <= FANVIL_AP_PASSWORD_MAX,
+        `a generated password of ${VENDOR_PASSWORD_MAX} cannot fit Fanvil's ${FANVIL_AP_PASSWORD_MAX}`,
+      );
+    });
+
+    test('a password that is already too long is refused in our own words', async () => {
+      // The case an existing account is in. What matters is that the message
+      // names the account credential and what to do -- Fanvil's own wording
+      // names a field of theirs and arrives looking like an outage.
+      const long = 'x'.repeat(FANVIL_AP_PASSWORD_MAX + 1);
+      const err = await driver()
+        .register({ mac: '0c383e112233', url: URL_A, user: 'prov-acme', password: long })
+        .then(() => null, (e) => e);
+
+      assert.ok(err, 'a password Fanvil cannot store was accepted');
+      assert.match(err.message, /provisioning password/i);
+      assert.match(err.message, new RegExp(String(FANVIL_AP_PASSWORD_MAX)));
+      assert.match(err.message, /Clear the account credential/i);
+
+      // And nothing was sent: a group half-made with a password Fanvil will
+      // not store is worse than no group, because the console then shows one.
+      assert.equal(seen.filter((r) => r.method === 'POST' && r.path === '/oapi/groups').length, 0);
+      assert.equal(seen.groups.size, 0);
+    });
   });
 });
 

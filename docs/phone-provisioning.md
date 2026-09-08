@@ -607,6 +607,20 @@ So `https://portal.example/prov/<token>/` is stored as:
 | `pfPort` | `443` |
 | `apUsername` / `apPassword` | the account's provisioning credential |
 
+**`apPassword` is capped at 22 characters.** FDPS refuses the whole group with
+`apPassword exceeds maximum limit of 22`, which names a field of Fanvil's and
+nothing anybody can see in this portal — so it arrives on the Devices screen
+looking like Fanvil is down. The account credential used to be minted at 24,
+which meant no Fanvil on any account could ever be registered; it is now
+`VENDOR_PASSWORD_MAX` (20), deliberately under the cap so the next cloud's
+limit costs a constant rather than a migration.
+
+An account that minted its credential before that is still holding 24
+characters and is refused here, in our own words rather than Fanvil's. The fix
+is **Clear the account credential** under Phone provisioning, then register the
+phones again — the replacement is short enough, but every handset a vendor
+cloud is already redirecting has to be re-registered to be told the new one.
+
 **The address keeps its path**, despite the field being called *Server IP*.
 That is not optional: every account on this platform is distinguished only by
 the token in its path, so a bare host would send every customer's handsets to

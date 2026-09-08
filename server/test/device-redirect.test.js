@@ -23,6 +23,7 @@ import path from 'node:path';
 const ROOT = path.join(import.meta.dirname, '..');
 let db;
 let svc;
+let FANVIL_AP_PASSWORD_MAX;
 let stub;
 let YEALINK;
 let POLYCOM;
@@ -90,6 +91,7 @@ before(async () => {
   dbmod.migrate();
   svc = await import('../src/services/device-redirect.js');
   const provider = await import('../src/services/redirect-provider.js');
+  ({ FANVIL_AP_PASSWORD_MAX } = provider);
 
   stub = new RecordingVendor();
   provider.__setRedirectDriver(stub);
@@ -350,6 +352,37 @@ describe('when the vendor will not play', () => {
     stub.fail = 'the cloud is on fire';
     // No rejection: adding a phone must work when a third party is down.
     await assert.doesNotReject(() => svc.syncDeviceRedirect(id));
+  });
+
+  /**
+   * The account credential goes to a vendor's cloud, so it has to be something
+   * every one of them will store.
+   *
+   * This minted twenty-four characters, and Fanvil's FDPS refuses anything over
+   * twenty-two -- "apPassword exceeds maximum limit of 22" -- so no Fanvil on
+   * any account could ever be registered. The length was written in code and
+   * nothing asked what a vendor would take; our own stub stored whatever it was
+   * handed, so every test passed and the limit existed only at Fanvil.
+   */
+  test('a freshly minted account credential is short enough for every cloud', async () => {
+    db.prepare("UPDATE tenants SET provisioning_user = '', provisioning_password = '' WHERE id = 1").run();
+    const { password, minted } = svc.ensureTenantCredentials(
+      db.prepare('SELECT * FROM tenants WHERE id = 1').get(),
+    );
+
+    assert.equal(minted, true, 'this asserts nothing unless it minted one');
+    assert.equal(password.length, svc.VENDOR_PASSWORD_MAX);
+    assert.ok(
+      password.length <= FANVIL_AP_PASSWORD_MAX,
+      `${password.length} characters is more than Fanvil's ${FANVIL_AP_PASSWORD_MAX}`,
+    );
+
+    // Read back through the same path a registration uses, so an encrypt or
+    // decrypt that changed the length would be caught here rather than at a
+    // vendor.
+    const again = svc.ensureTenantCredentials(db.prepare('SELECT * FROM tenants WHERE id = 1').get());
+    assert.equal(again.minted, false);
+    assert.equal(again.password, password);
   });
 
   test('a registration that failed leaves no credentials behind', async () => {

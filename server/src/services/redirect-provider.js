@@ -949,6 +949,14 @@ function ymcsMessage(json) {
  * (code 400, 401, 403) look like a success.
  * -------------------------------------------------------------------------
  */
+/**
+ * What FDPS will take in `apPassword`, from the refusal it sends back:
+ * "apPassword exceeds maximum limit of 22". Kept beside the driver that has to
+ * honour it; what the portal *generates* is VENDOR_PASSWORD_MAX, which is
+ * lower so there is room for the next cloud's limit.
+ */
+export const FANVIL_AP_PASSWORD_MAX = 22;
+
 export class FanvilRedirect {
   get vendor() {
     return 'fanvil';
@@ -1098,6 +1106,32 @@ export class FanvilRedirect {
   async #ensureGroup({ url, user, password }) {
     const groupName = fanvilGroupName(url);
     const want = fanvilServerParts(url);
+
+    /*
+     * Checked here rather than left to FDPS, which answers
+     *
+     *     apPassword exceeds maximum limit of 22
+     *
+     * and that names a field of Fanvil's, not anything anybody can see in this
+     * portal. It does not say the password is the account's provisioning
+     * credential, that it was generated rather than typed, or what to do about
+     * it -- and it arrives on the Devices screen as a registration failure,
+     * which reads like Fanvil being unreachable.
+     *
+     * Accounts minted before VENDOR_PASSWORD_MAX existed hold twenty-four
+     * characters and cannot register a Fanvil at all until the credential is
+     * replaced, so the message is the whole instruction.
+     */
+    if (String(password || '').length > FANVIL_AP_PASSWORD_MAX) {
+      throw new HttpError(
+        422,
+        `Fanvil will not accept this account's provisioning password: it is `
+          + `${String(password).length} characters and FDPS allows at most ${FANVIL_AP_PASSWORD_MAX}. `
+          + 'It was generated before that limit was known. Clear the account credential under Phone '
+          + 'provisioning and register the phones again -- the replacement is short enough, and every '
+          + 'handset the vendor is already redirecting has to be re-registered to be told the new one.',
+      );
+    }
 
     const existing = await this.#groupByName(groupName);
     if (existing) return this.#useGroup(existing, groupName, want, user);

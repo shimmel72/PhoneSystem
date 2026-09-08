@@ -260,6 +260,29 @@ function unmint(creds, table, id) {
 }
 
 /**
+ * The longest account provisioning password every vendor cloud will accept.
+ *
+ * Twenty rather than the twenty-four this used to mint, because Fanvil's FDPS
+ * refuses the group outright:
+ *
+ *     apPassword exceeds maximum limit of 22
+ *
+ * That was every Fanvil registration on every account, since the length was
+ * fixed in code and nothing here ever asked what a vendor would take. Our own
+ * stub answered whatever it was sent, so the suite was green and the limit
+ * only existed at Fanvil.
+ *
+ * Deliberately under the limit rather than at it. A cap is the shortest one of
+ * these across every cloud the portal talks to, and the next vendor's is not
+ * knowable from here; leaving room means the next one costs a constant rather
+ * than a migration for every account that already minted one.
+ *
+ * Twenty characters of the alphabet in slug.js is about 117 bits, so nothing
+ * is given up for it.
+ */
+export const VENDOR_PASSWORD_MAX = 20;
+
+/**
  * The credentials handed to the *vendor*, which are the account's, not a
  * handset's.
  *
@@ -285,7 +308,7 @@ export function ensureTenantCredentials(tenant) {
     return { user: tenant.provisioning_user, password: decrypt(tenant.provisioning_password), minted: false };
   }
   const user = `prov-${tenant.slug}`;
-  const password = randomText(24);
+  const password = randomText(VENDOR_PASSWORD_MAX);
   db.prepare('UPDATE tenants SET provisioning_user = ?, provisioning_password = ? WHERE id = ?')
     .run(user, encrypt(password), tenant.id);
   return { user, password, minted: true };
