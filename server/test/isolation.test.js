@@ -1143,6 +1143,60 @@ describe('portal logins and phone accounts are separate', () => {
   });
 });
 
+describe('the home page a staff member sees inside an account', () => {
+  /**
+   * Staff who have entered an account are shown the account's own home page,
+   * and its tiles come from /dashboard. That endpoint used to dispatch on the
+   * caller's rank alone, so it answered the question the caller *is* rather
+   * than the one they asked: a platform login got the platform shape, the
+   * page correctly refused to render somebody else's totals through a
+   * customer's tiles, and every tile on the first screen after signing in
+   * showed an em dash. Nothing was broken except which account was being
+   * asked about.
+   */
+  test('naming an account answers for that account, whoever is asking', async () => {
+    const acme = (await api('/tenants', { token: tokens.acme })).body.data[0];
+
+    for (const [who, token] of [['the platform', tokens.super], ['its reseller', tokens.northwind]]) {
+      const res = await api(`/dashboard?tenantId=${acme.id}`, { token });
+      assert.equal(res.status, 200, who);
+      assert.equal(res.body.data.scope, 'customer', `${who} did not get the account's own shape`);
+      assert.equal(res.body.data.tenant.id, acme.id, who);
+      // And the numbers the tiles read, rather than an empty envelope that
+      // renders as a dash just as convincingly.
+      assert.ok(res.body.data.counts, who);
+      assert.equal(typeof res.body.data.counts.extensions, 'number', who);
+    }
+  });
+
+  test('and without one, each rank still gets its own console', async () => {
+    // The other half. This endpoint answers three shapes and the staff home
+    // pages read the other two, so making a named account win must not take
+    // those away.
+    assert.equal((await api('/dashboard', { token: tokens.super })).body.data.scope, 'platform');
+    assert.equal((await api('/dashboard', { token: tokens.northwind })).body.data.scope, 'reseller');
+    assert.equal((await api('/dashboard', { token: tokens.acme })).body.data.scope, 'customer');
+  });
+
+  test('naming an account you may not see is refused, not answered', async () => {
+    // The reason this is safe to add at all: the same check every other
+    // scoped route makes. Without it, "answer for whichever account is named"
+    // is a way for any login to read any account's totals.
+    const acme = (await api('/tenants', { token: tokens.acme })).body.data[0];
+
+    // A reseller that does not hold Acme.
+    const other = await api(`/dashboard?tenantId=${acme.id}`, { token: tokens.beacon });
+    assert.equal(other.status, 404, "another reseller read an account outside its book");
+
+    // And a customer cannot reach past their own, whatever they name.
+    const nw = (await api('/tenants', { token: tokens.northwind })).body.data
+      .find((t) => t.id !== acme.id);
+    assert.ok(nw, 'need a second account to aim at');
+    const across = await api(`/dashboard?tenantId=${nw.id}`, { token: tokens.acme });
+    assert.equal(across.status, 404, 'a customer read another account through the dashboard');
+  });
+});
+
 describe('tenant visibility', () => {
   test('super admin sees every account', async () => {
     const res = await api('/tenants', { token: tokens.super });

@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { useTenant, useTenantScope } from '../lib/tenant';
 import { number } from '../lib/format';
 import { LoadingBlock, PageHeader } from '../components/ui';
 import { TileGrid, type Tile } from '../components/Tiles';
@@ -30,15 +31,35 @@ export function CustomerHome() {
   // destinations are not the same route on their side of the platform.
   const staffHere = Boolean(user?.is_staff);
 
-  const { data: d, isLoading } = useQuery({
-    queryKey: ['dashboard'],
-    queryFn: () => api<any>('/dashboard'),
+  /**
+   * Scoped, like every other page on this side of the portal.
+   *
+   * This one was not, and that is the whole of a bug that made the first
+   * screen after signing in look broken. A staff member who has entered an
+   * account sees this page -- that is what Home decides -- but the request
+   * went out with no account on it, so the server answered the question it
+   * was actually asked: who *are* you. A platform login gets the platform
+   * shape back, `scope` is not 'customer', the guard below correctly refuses
+   * to render somebody else's numbers, and every tile shows an em dash.
+   *
+   * Nothing was wrong with the switch, the account or the data. The page was
+   * asking about the wrong account and then honestly declining to show the
+   * answer.
+   */
+  const { current } = useTenant();
+  const { params, ready } = useTenantScope();
+
+  const { data: d, isPending } = useQuery({
+    queryKey: ['dashboard', params],
+    queryFn: () => api<any>(`/dashboard${qs(params)}`),
+    enabled: ready,
   });
   // The one number the dashboard does not carry and the one most likely to be
   // why somebody opened the portal at all.
   const vm = useQuery({
-    queryKey: ['voicemail-summary'],
-    queryFn: () => api<{ data: any }>('/voicemail/summary', { envelope: true }),
+    queryKey: ['voicemail-summary', params],
+    queryFn: () => api<{ data: any }>(`/voicemail/summary${qs(params)}`, { envelope: true }),
+    enabled: ready,
   });
 
   // Only a customer's dashboard is read here.
@@ -199,9 +220,17 @@ export function CustomerHome() {
     <>
       <PageHeader
         title={`Welcome back, ${user?.name?.split(' ')[0] ?? ''}`.trim()}
-        subtitle={user?.tenant?.name ?? 'Your phone system'}
+        // Whose phone system this is, and for a staff member that is the
+        // account they entered rather than one on their own login -- they
+        // have no tenant of their own, so this said "Your phone system" while
+        // showing somebody else's numbers.
+        subtitle={current?.name ?? user?.tenant?.name ?? 'Your phone system'}
       />
-      {isLoading ? (
+      {/* `isPending`, and the readiness of the account selection with it. A
+          query held back by `enabled` reports isPending, so this covers both
+          the fetch and the moment before it -- and it is the moment before it
+          that used to fall through to a grid of em dashes. */}
+      {!ready || isPending ? (
         <LoadingBlock />
       ) : (
         <div className="mx-auto max-w-4xl">

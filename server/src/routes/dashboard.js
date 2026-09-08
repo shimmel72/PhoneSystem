@@ -16,6 +16,27 @@ router.get(
   '/',
   wrap(async (req, res) => {
     const s = req.scope;
+
+    // An account named in the request wins over the caller's own rank.
+    //
+    // Staff who have entered an account are shown that account's home page --
+    // the same page a customer sees -- and it asks this endpoint for the
+    // numbers on it. Dispatching on rank alone answered the question the
+    // caller *is* rather than the one they asked: a platform login got the
+    // platform shape back, the page correctly refused to render somebody
+    // else's totals through a customer's tiles, and every tile on the first
+    // screen after signing in showed an em dash. Nothing was broken except
+    // which account was being asked about.
+    //
+    // assertTenant is what keeps this from being a way in: it is the same
+    // check every other scoped route makes, so naming an account you may not
+    // see is refused here exactly as it is there.
+    const asked = req.query.tenantId;
+    if (asked !== undefined && asked !== '') {
+      // assertTenant answers the row; this wants its id.
+      return res.json({ data: await customerDashboard(s.assertTenant(asked).id) });
+    }
+
     if (s.isSuper) return res.json({ data: await platformDashboard() });
     if (s.isReseller) return res.json({ data: await resellerDashboard(s.resellerId) });
     return res.json({ data: await customerDashboard(s.tenantId) });
