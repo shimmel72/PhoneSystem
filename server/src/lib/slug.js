@@ -45,6 +45,25 @@ export function sipSecret() {
 }
 
 /**
+ * The password for a handset's own web interface.
+ *
+ * Twelve rather than twenty-four, from the same alphabet, and the difference
+ * is who types it. A SIP password is copied by machines -- into a config file,
+ * out of one -- so its length costs nothing. This one is read off a screen and
+ * typed into a phone's login box by somebody standing at a desk, and a
+ * twenty-four character string in that situation is retyped wrong twice and
+ * then written on a sticker. Twelve of this alphabet is still far past
+ * anything a handset's web form will be brute-forced through.
+ *
+ * The alphabet already excludes the characters that cannot be told apart in
+ * that situation -- no O and 0, no l and 1 -- which matters more here than
+ * anywhere else it is used.
+ */
+export function webSecret() {
+  return randomText(12);
+}
+
+/**
  * A numeric PIN.
  *
  * Four digits is ten thousand guesses and no more, whoever generates it -- the

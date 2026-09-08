@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { decrypt, encrypt } from '../lib/secrets.js';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { randomText } from '../lib/slug.js';
+import { randomText, webSecret } from '../lib/slug.js';
 import { CODECS, validateCodecs } from '../lib/codecs.js';
 import { defaultTransport, sipPort, registrarHost, deviceCodecs } from '../lib/sip.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
@@ -181,10 +181,45 @@ router.get(
         extension: ext?.number ?? '',
         transport: device.transport.replace('transport-', ''),
         port: sipPort(device.transport),
+        // The handset's own web-interface password, and shown even when the
+        // SIP password is withheld.
+        //
+        // Those are opposite cases. A SIP password is withheld from a phone
+        // that provisions itself precisely because nobody should need to read
+        // it -- the file carries it. This one is the opposite: the file *sets*
+        // it, so this screen is the only place anybody can find out what it
+        // now is. Withholding it would leave an estate of handsets nobody can
+        // log into.
+        //
+        // Read rather than decrypted outright: a row written under a
+        // different SECRET_KEY answers null instead of taking the whole
+        // screen down, which would hide the SIP details this dialog is
+        // actually for behind a fault in one field.
+        web_password: readable(device.web_password),
       },
     });
   }),
 );
+
+/**
+ * A stored secret, or empty when this key cannot read it.
+ *
+ * decrypt() throws on a row the current key cannot authenticate, which is
+ * right where a blank would be dangerous -- a config file with an empty SIP
+ * password is a phone that registers as nobody. Here it is not: the web
+ * password is one field on a dialog whose other fields still need to be
+ * shown, and a throw would take the SIP username and registrar down with it
+ * for a phone whose credentials are perfectly readable.
+ */
+function readable(stored) {
+  if (!stored) return '';
+  try {
+    return decrypt(stored);
+  } catch (err) {
+    console.error('[devices] could not read a stored secret:', err.message);
+    return '';
+  }
+}
 
 const deviceSchema = z.object({
   label: z.string().min(2, 'Give the device a name'),
@@ -265,8 +300,8 @@ router.post(
       .prepare(
         `INSERT INTO devices (tenant_id, user_id, extension_id, label, kind, vendor, model,
                               phone_model_id, mac_address, serial_number, sip_username, sip_password,
-                              transport, codecs, max_contacts, status)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                              web_password, transport, codecs, max_contacts, status)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         tenant.id,
@@ -286,6 +321,11 @@ router.post(
         // was next restarted -- days, on a box nobody reboots. The sweep is a
         // net for old rows, not the place a new one gets protected.
         encrypt(sipSecret()),
+        // The handset's own web-interface password, generated here for the
+        // same reason as the one above: at creation, once, rather than at
+        // render time. A phone's config file should be the same file today as
+        // it was yesterday unless somebody changed something.
+        encrypt(webSecret()),
         body.transport ?? defaultTransport(),
         body.codecs ?? deviceCodecs(),
         body.max_contacts ?? 1,

@@ -1626,6 +1626,84 @@ describe('registering a phone with the vendor, so it never has to be touched', (
     });
   });
 
+  test('each phone gets its own web password, and the screen shows the one in its file', async () => {
+    /**
+     * The whole reason the templates may write this at all. A platform-wide
+     * password in a file fetched over the network means learning one phone's
+     * is learning every phone's; one per device means learning one tells you
+     * nothing about the next.
+     *
+     * Round-tripped rather than pattern-matched: what the SIP details screen
+     * shows has to be the string actually in that handset's file, or the
+     * portal is confidently naming a password the phone was never given.
+     */
+    const Database = (await import('better-sqlite3')).default;
+    const d = new Database(dbPath4, { readonly: true });
+    const rows = d.prepare("SELECT id, web_password FROM devices WHERE web_password != ''").all();
+    d.close();
+    assert.ok(rows.length >= 2, 'every seeded device should have been issued one');
+
+    const seen = new Set();
+    for (const row of rows) {
+      // Never stored in the clear: the same kind of secret as the SIP
+      // password beside it.
+      assert.doesNotMatch(row.web_password, /^[a-zA-Z0-9]{12}$/, `device ${row.id} stored it unencrypted`);
+      const shown = (await api4(`/devices/${row.id}/credentials`)).body.data.web_password;
+      assert.match(shown, /^[a-zA-Z0-9]{12}$/, `device ${row.id}: ${shown}`);
+      // No two the same. A generator seeded per process, or one that fell back
+      // to a constant, passes every other assertion here.
+      assert.equal(seen.has(shown), false, `two devices share the password ${shown}`);
+      seen.add(shown);
+    }
+
+    // And it is shown for a phone that provisions itself, which is the case
+    // the SIP *password* is deliberately withheld for. Those are opposite:
+    // that one is hidden because nobody should need it, this one is the only
+    // place anybody can learn what the file has set.
+    const auto = (await api4('/devices/1/credentials')).body.data;
+    assert.equal(auto.password_withheld, true);
+    assert.match(auto.web_password, /^[a-zA-Z0-9]{12}$/);
+
+    // And the file carries that device's own -- on a real starter template,
+    // because the fixtures above use a cut-down one that asks for nothing.
+    // Device 3 is a fully renderable handset with a line; it is put on the
+    // Yealink starter for this and put back afterwards, so the tests that
+    // follow see the fixture they were written against.
+    const starter = (await api4('/provisioning/models')).body.data
+      .find((m) => m.vendor === 'Yealink' && m.model.startsWith('T4x'));
+    assert.ok(starter, 'the Yealink starter should be visible to this account');
+
+    // Moved in the database rather than through the API: the route has its
+    // own rules about which models an account may use, and this test is about
+    // what a rendered file contains, not about those.
+    const write = new Database(dbPath4);
+    const was = write.prepare('SELECT phone_model_id FROM devices WHERE id = 3').get().phone_model_id;
+    const point = (id) => write.prepare('UPDATE devices SET phone_model_id = ? WHERE id = 3').run(id);
+    try {
+      point(starter.id);
+      const mine = (await api4('/devices/3/credentials')).body.data.web_password;
+
+      // Fetched as text: this endpoint answers with the config file itself,
+      // not with an envelope around it.
+      const raw = await fetch(`${base4}/api/provisioning/devices/3/file`, {
+        headers: { authorization: `Bearer ${admin4}` },
+      });
+      assert.equal(raw.status, 200);
+      const body = await raw.text();
+
+      // Where the handset reads it, not merely somewhere in the file.
+      assert.match(body, new RegExp(`^static\\.security\\.user_password = admin:${mine}$`, 'm'));
+      assert.match(body, /^static\.security\.user_name\.admin = admin$/m);
+      // And the three settings this release added, on the same real file.
+      assert.match(body, /^local_time\.time_format = 0$/m);
+      assert.match(body, /^features\.missed_call_popup\.enable = 0$/m);
+      assert.match(body, /^features\.intercom\.allow = 1$/m);
+    } finally {
+      point(was);
+      write.close();
+    }
+  });
+
   test('a MAC and a key never appear in the redirect audit detail', async () => {
     // The key is the credential; the MAC is fine, but the secret must never be.
     const Database = (await import('better-sqlite3')).default;
@@ -2007,37 +2085,122 @@ describe('bringing a starter template forward on upgrade', () => {
      * cannot catch it: a change that edits a starter template and forgets to
      * record the outgoing text leaves a list that is still internally
      * consistent. Every entry in it still upgrades, every test still passes,
-     * and not one existing deployment receives the change -- which for this
-     * release would mean a fleet that goes on never writing down where to
-     * fetch from.
+     * and not one existing deployment receives the change, because only a
+     * byte-identical row is replaced.
      *
-     * So this asserts the relationship instead of the list: this release added
-     * the provisioning-server block and nothing else, so removing that block
-     * from the current template has to give back, byte for byte, the version
-     * it replaced. If the last recorded entry is some older wording, it will
-     * not.
+     * So the outgoing text is named in the source, as LAST_RELEASE, and this
+     * asserts it is in the list. A later change that edits these templates
+     * will fail here until LAST_RELEASE is updated to match -- which is
+     * exactly the step being guarded, and the only one that puts the change
+     * on an existing fleet.
      *
-     * A later change that edits these templates for another reason will fail
-     * here, and should: the fix is to record the outgoing text, which is
-     * exactly the step being guarded.
+     * This used to assert a relationship instead: current template, minus the
+     * block that release added, equals the last recorded entry. That worked
+     * while the only change was appending one block, and stopped meaning
+     * anything the moment a release edited the body of a template as well.
      */
-    const { STARTER_PHONE_MODELS } = await import('../src/data/phone-models.js');
-    const undo = {
-      yealink: (t) => t.replace('{{autoprovision_yealink}}\n', ''),
-      polycom: (t) => t.replace('\n{{autoprovision_polycom}}', ''),
-    };
-    const carrying = STARTER_PHONE_MODELS.filter((m) =>
-      /\{\{\s*autoprovision_/.test(m.template));
+    const { STARTER_PHONE_MODELS, LAST_RELEASE } = await import('../src/data/phone-models.js');
+
+    const carrying = STARTER_PHONE_MODELS.filter((m) => /\{\{\s*autoprovision_/.test(m.template));
     assert.equal(carrying.length, 5, 'the set of templates carrying the block changed');
+    assert.equal(
+      Object.keys(LAST_RELEASE).length,
+      carrying.length,
+      'LAST_RELEASE and the starters that ship an auto-provision block have drifted apart',
+    );
 
     for (const model of carrying) {
-      const kind = /autoprovision_yealink/.test(model.template) ? 'yealink' : 'polycom';
-      assert.equal(
-        undo[kind](model.template),
-        model.supersedes[model.supersedes.length - 1],
-        `${model.vendor} ${model.model}: the wording this release replaced is not in supersedes, `
+      const name = `${model.vendor} ${model.model}`;
+      const shipped = LAST_RELEASE[name];
+      assert.ok(shipped, `${name}: nothing recorded as the previous release's wording`);
+      assert.ok(
+        model.supersedes.includes(shipped),
+        `${name}: the wording this release replaced is not in supersedes, `
           + 'so no existing deployment would receive the change',
       );
+      // And it has to be a *replacement*. A LAST_RELEASE entry that still
+      // equals the current template would satisfy the line above and mean
+      // nothing was changed at all.
+      assert.notEqual(model.template, shipped, `${name}: the template did not actually change`);
+    }
+  });
+
+  test('every starter that can be sets a 12-hour clock, kills the missed-call pop-up, and answers a page', async () => {
+    /**
+     * Three settings, and the interesting half is where they are deliberately
+     * absent. A Yealink silently ignores a parameter name it does not know, so
+     * a guess costs nothing there and is worth making; a Grandstream P-value
+     * that is wrong is stored against whatever setting that number happens to
+     * be, and Fanvil does not publish the names at all. So those two get
+     * nothing rather than something invented, and this pins that decision --
+     * a later change that "helpfully" fills them in has to come here first.
+     */
+    const { STARTER_PHONE_MODELS } = await import('../src/data/phone-models.js');
+    const by = (v, m) => STARTER_PHONE_MODELS.find((x) => x.vendor === v && x.model.startsWith(m));
+
+    for (const model of ['T4x', 'T58W', 'Conference']) {
+      const t = by('Yealink', model).template;
+      // 0 is 12 Hour. 1 is 24 Hour and is the handset's own default, so this
+      // has to be written rather than left out.
+      assert.match(t, /^local_time\.time_format = 0$/m, model);
+      assert.match(t, /^features\.missed_call_popup\.enable = 0$/m, model);
+      // The accept switch for a page. Not account.N.auto_answer, which is
+      // blanket auto-answer -- a desk phone that picks up every call.
+      assert.match(t, /^features\.intercom\.allow = 1$/m, model);
+      assert.doesNotMatch(t, /^account\.\d+\.auto_answer = 1$/m, `${model}: blanket auto-answer`);
+    }
+
+    // A base station has no screen of its own, so the handset parameter is the
+    // one that means anything.
+    const dect = by('Yealink', 'DECT').template;
+    assert.match(dect, /^custom\.handset\.time_format = 0$/m);
+    assert.doesNotMatch(dect, /^local_time\.time_format/m, 'the desk-phone parameter on a base');
+
+    const poly = by('Polycom', 'VVX').template;
+    assert.match(poly, /lcl\.datetime\.time\.24HourClock="0"/);
+    // The switch sends `Alert-Info: Ring Answer` on a page; this maps that
+    // exact string to the class that answers. The value has to match what the
+    // dialplan sends, character for character, or the phone just rings.
+    assert.match(poly, /voIpProt\.SIP\.alertInfo\.1\.value="Ring Answer"/);
+    assert.match(poly, /voIpProt\.SIP\.alertInfo\.1\.class="autoAnswer"/);
+
+    for (const vendor of ['Grandstream', 'Fanvil']) {
+      const t = STARTER_PHONE_MODELS.find((m) => m.vendor === vendor).template;
+      assert.doesNotMatch(t, /time_format|24HourClock|missed_call|autoAnswer|intercom/i,
+        `${vendor}: a parameter this project has not verified for it`);
+      // And the template says why, so nobody has to rediscover it.
+      const notes = STARTER_PHONE_MODELS.find((m) => m.vendor === vendor).notes;
+      assert.match(notes, /not set here|left alone here/);
+    }
+  });
+
+  test('the admin password in a file is this handset\'s own, and never a shared one', async () => {
+    /**
+     * The reason the starters left the phone's admin password alone for so
+     * long: setting it from a platform-wide value puts one password on every
+     * handset the platform provisions, in a file any device on that network
+     * can fetch. Learning one phone's would be learning every phone's.
+     *
+     * Per device removes both halves, so the templates can write it -- and a
+     * fleet of handsets still on the vendor's factory password is worse than
+     * either.
+     */
+    const { STARTER_PHONE_MODELS } = await import('../src/data/phone-models.js');
+    const setting = STARTER_PHONE_MODELS.filter((m) => m.template.includes('{{admin_password}}'));
+    assert.equal(setting.length, 5, 'every Yealink and the Polycom should set it');
+
+    for (const m of setting) {
+      if (m.vendor === 'Yealink') {
+        // Yealink takes "user:password" and needs the name set alongside it.
+        assert.match(m.template, /security\.user_name\.admin = admin/);
+        assert.match(m.template, /security\.user_password = admin:\{\{admin_password\}\}/);
+      } else {
+        // Every Polycom device.* parameter needs its .set companion, or the
+        // value is parsed and then ignored -- a file that reads as correct and
+        // changes nothing.
+        assert.match(m.template, /device\.auth\.localAdminPassword\.set="1"/);
+        assert.match(m.template, /device\.auth\.localAdminPassword="\{\{admin_password\}\}"/);
+      }
     }
   });
 

@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { encrypt } from '../lib/secrets.js';
+import { webSecret } from '../lib/slug.js';
 import { STARTER_PHONE_MODELS } from '../data/phone-models.js';
 import { deviceCodecs, SHIPPED_DEVICE_CODECS } from '../lib/sip.js';
 import fs from 'node:fs';
@@ -297,6 +298,21 @@ const ADDED_COLUMNS = [
   ['devices', 'provisioned_at', 'TEXT'],
   ['devices', 'provisioned_ip', "TEXT NOT NULL DEFAULT ''"],
   ['devices', 'provisioned_agent', "TEXT NOT NULL DEFAULT ''"],
+  // The password for the handset's own web interface, encrypted.
+  //
+  // Per device and generated, never typed and never shared. A password set
+  // from a template is one password on every handset the platform provisions,
+  // living in a file any device on that network can fetch -- which is why the
+  // starter templates left the phone's admin password alone for so long. One
+  // per device removes both halves of that: the file each phone fetches is
+  // only ever its own, and knowing one tells you nothing about the next.
+  //
+  // Empty means a phone provisioned before this existed, or one whose row was
+  // written by something that does not know about it. Backfilled below rather
+  // than left to chance: an empty one would render as a blank password into
+  // the config file, and a handset told its admin password is the empty
+  // string is a handset nobody can log into.
+  ['devices', 'web_password', "TEXT NOT NULL DEFAULT ''"],
   // Optional HTTP credentials for the fetch itself, for deployments that keep
   // the URL permanently available. Encrypted like every other secret the
   // switch has to present rather than verify.
@@ -1686,6 +1702,26 @@ export function migrate() {
       console.log(
         `[db] ${opened} account(s) served phones only inside a window -- now always, which is what `
           + 'a phone redirected by RPS or FDPS needs',
+      );
+    }
+  }
+  // Every device gets a web password of its own.
+  //
+  // Generated here rather than when a file is next rendered, because a
+  // credential minted during a render is a credential that appears at a
+  // moment nobody chose -- and this platform has been bitten by exactly that
+  // before (see provisioningCredential). A phone's file should be the same
+  // file on Tuesday as it was on Monday unless somebody changed something.
+  {
+    const rows = db.prepare("SELECT id FROM devices WHERE web_password = ''").all();
+    if (rows.length) {
+      const set = db.prepare('UPDATE devices SET web_password = ? WHERE id = ?');
+      db.transaction(() => {
+        for (const r of rows) set.run(encrypt(webSecret()), r.id);
+      })();
+      console.log(
+        `[db] issued a web-interface password to ${rows.length} device(s) -- read it under the `
+        + "phone's SIP details, and it reaches the handset the next time it fetches its file",
       );
     }
   }

@@ -755,6 +755,64 @@ use are:
 | `{{autoprovision_polycom}}` | The same as `device.prov.*` attributes, each with the `.set="1"` companion it needs |
 | `{{provisioning_url}}` | Just the address, for a template that wants to place it itself |
 | `{{provisioning_user}}` / `{{provisioning_password}}` | Just the credential |
+| `{{admin_password}}` | **This handset's own web-interface password** — generated, one per device, and readable under that phone's *SIP details* |
+
+### What every starter now sets, and what it deliberately does not
+
+Four things, added to the templates that can carry them:
+
+- **A 12-hour clock.** Yealink `local_time.time_format = 0` (0 is 12 Hour; 1 is
+  24 Hour and is the handset's own default, so it has to be written rather than
+  left out). On a DECT base it is `custom.handset.time_format` — the base has
+  no screen of its own. Polycom `lcl.datetime.time.24HourClock="0"`.
+- **No missed-call pop-up.** Yealink `features.missed_call_popup.enable = 0`.
+  The box has to be dismissed before the phone can be used again, so on a busy
+  desk it stands between somebody and the next call. The missed call is still
+  in the history.
+- **A page comes out of the speaker.** The switch has always sent both headers
+  a paged handset might read — `Alert-Info: Ring Answer` and
+  `Call-Info: <sip:broadworks.net>;answer-after=0` — and a phone that was never
+  told to obey them just rings. That is the usual reason paging "does not
+  work": the dialplan is right and the handset was never configured. Polycom
+  maps the exact string to the answering class
+  (`voIpProt.SIP.alertInfo.1.value="Ring Answer"` with
+  `.class="autoAnswer"`); Yealink gets `features.intercom.allow = 1`.
+
+  **Not** `account.N.auto_answer`. That is blanket auto-answer: the phone picks
+  up every call, not every page, which is a desk phone that answers itself
+  while its owner is out of the room.
+- **The phone's own web password** — see below.
+
+**Grandstream and Fanvil get none of the four.** Grandstream configures by
+numbered P-value and the numbers differ between families, so a wrong one is
+stored against whatever setting that number happens to be; Fanvil does not
+publish the parameter names at all. A name this project guessed at would read
+as configured on the screen and do nothing on the phone. Set them on the
+handset, or in an FDPS configuration group.
+
+### The phone's own web password
+
+Every device is issued one — twelve characters, generated, encrypted at rest,
+and **different on every handset**. It is on that phone's **SIP details**,
+under *Devices*, as *Phone's web password (user: admin)*.
+
+It is shown even for a phone that provisions itself, which is the one case the
+*SIP* password is deliberately withheld. Those are opposite: the SIP password
+is hidden because nobody should ever need to read it — the file carries it —
+and this one is shown because the file **sets** it, so that screen is the only
+place anybody can learn what it now is.
+
+This is why the starter templates left the admin password alone for so long. A
+password set from a platform-wide value puts *one* password on every handset
+the platform provisions, in a file any device on that network can fetch — so
+learning one phone's is learning every phone's. One per device removes both
+halves, and a fleet still on the vendor's factory password is worse than
+either. `PHONE_ADMIN_PASSWORD` is superseded and no longer read.
+
+**It becomes the phone's password when the phone next fetches, not before.** A
+handset that has not provisioned since the password was issued still has
+whatever it had. If it will not accept the new one, that phone has not fetched
+yet — press *Save & restart phone* under **Keys**, or reboot it.
 
 ### A Yealink asks for a boot file first
 

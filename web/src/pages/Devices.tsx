@@ -1030,6 +1030,15 @@ function CredentialsModal({ device, onClose }: { device: Device; onClose: () => 
               // printing beside the rest: a call that negotiated something
               // nobody expected is otherwise diagnosed from the handset.
               ...(data.codecs ? [['Codecs', data.codecs] as [string, string]] : []),
+              // The phone's own web interface, which is a different thing from
+              // everything above it and is shown even when the SIP password is
+              // withheld. Those are opposite cases: a SIP password is hidden
+              // from a self-provisioning phone because nobody should need to
+              // read it, and this one is shown because the file *sets* it, so
+              // this is the only place anybody can find out what it now is.
+              ...(data.web_password
+                ? [["Phone's web password (user: admin)", data.web_password] as [string, string]]
+                : []),
             ].map(([k, v]) => (
               <div key={k} className="flex justify-between gap-3">
                 <dt className="text-slate-500 dark:text-neutral-400">{k}</dt>
@@ -1063,6 +1072,21 @@ function CredentialsModal({ device, onClose }: { device: Device; onClose: () => 
               Most phones have two username fields — <em>SIP User ID</em> and <em>Authenticate ID</em> on
               Grandstream, <em>User Name</em> and <em>Register Name</em> on Yealink. Put the SIP username in
               both. The extension is what people dial to reach this phone, not something the handset sends.
+            </p>
+          )}
+          {/*
+            What the web password is and, honestly, when it is true. The file
+            sets it; the handset applies it the next time it fetches. Saying
+            "this is the password" before that has happened would be a screen
+            confidently naming a password the phone has never been told.
+          */}
+          {data.web_password && (
+            <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
+              The <strong>web password</strong> is for the phone&rsquo;s own browser interface, generated
+              for this handset alone — no two phones here share one. It is written into the config file,
+              so it becomes the phone&rsquo;s password the next time it fetches, not before: a handset that
+              has not provisioned since this was issued still has whatever it had. If it will not accept it,
+              that phone has not fetched yet — <em>Save &amp; restart phone</em> under Keys, or reboot it.
             </p>
           )}
           <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">

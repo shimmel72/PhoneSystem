@@ -1,5 +1,22 @@
 import { db } from '../db/index.js';
 import { decrypt } from '../lib/secrets.js';
+
+/**
+ * A stored secret, or empty when this key cannot read it.
+ *
+ * Only for values where a blank is survivable. The web password is one: a
+ * handset whose file omits it keeps the password it has, which is
+ * recoverable. A blank *SIP* password is not survivable and is deliberately
+ * left to throw.
+ */
+const readable = (stored) => {
+  if (!stored) return '';
+  try {
+    return decrypt(stored);
+  } catch {
+    return '';
+  }
+};
 import { codecsFanvil, codecsGrandstream, codecsPolycom, codecsYealink } from '../lib/codecs.js';
 import { registrarHost, sipPort, sdesTransport, srtpRequired } from '../lib/sip.js';
 import { orbitForPhones, orbitSlots, parkKeysYealink, parkKeysPolycom } from '../lib/parking.js';
@@ -206,7 +223,7 @@ export const VARIABLES = [
     'autoprovision_polycom',
     'The same for a Polycom, as device.prov attributes with the .set="1" companions each one needs',
   ],
-  ['admin_password', 'The phone’s own web-interface password, from PHONE_ADMIN_PASSWORD'],
+  ['admin_password', 'This handset’s own web-interface password — generated, one per device, and readable under its SIP details'],
   ['park_ext', 'What this account transfers a call to in order to park it — blank if it has no orbit'],
   ['park_slots', 'The orbit’s slot numbers, comma separated — 71,72,73'],
   ['park_slot_count', 'How many slots the orbit has'],
@@ -476,7 +493,20 @@ export function deviceVariables(deviceId) {
         url: provisioningUrl(device.provisioning_token),
         ...creds,
       }),
-      admin_password: process.env.PHONE_ADMIN_PASSWORD || '',
+      // This handset's own web-interface password, not one shared by the
+      // fleet.
+      //
+      // It used to be PHONE_ADMIN_PASSWORD: one value for the whole platform,
+      // which is why the starter templates deliberately never wrote it. A
+      // template that sets the admin password from a platform-wide setting
+      // puts the same password on every handset the platform provisions, in a
+      // file any device on that network can fetch -- so learning one phone's
+      // gives you every phone's.
+      //
+      // Per device removes both halves. Each file carries only its own, and
+      // the value is generated rather than typed, so nothing about one says
+      // anything about the next.
+      admin_password: readable(device.web_password),
       park_ext: orbit ? String(orbit.park_ext) : '',
       park_slots: orbit ? orbitSlots(orbit).join(',') : '',
       park_slot_count: orbit ? String(orbit.slots) : '0',
