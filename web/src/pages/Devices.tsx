@@ -657,9 +657,24 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
     // case -- model not listed -- and that keeps its dropdown.
     return !device.phone_model_id && !phoneModels.some((m: any) => m.vendor === device.vendor);
   });
-  // A supported make whose model is not in the list. Same outcome as manual --
-  // no template, so the phone is set up by hand -- but a different question.
-  const modelUnlisted = !manualMake && Boolean(form.vendor) && !form.phone_model_id;
+
+  /**
+   * "Not listed", chosen, as distinct from "not chosen yet".
+   *
+   * These were the same state and that was a real fault rather than an
+   * untidiness. Picking a make left the model dropdown sitting on *Other --
+   * not listed*, because that was what an empty phone_model_id rendered as.
+   * It looks like an answer, it is not one, and what it silently means is no
+   * template: the phone provisions from nothing, and the serial number box --
+   * which only appears for a model the vendor's cloud registers by MAC and
+   * serial both -- never appears, because no model was ever chosen.
+   *
+   * So a make with no model yet shows a placeholder that is visibly unanswered,
+   * and "not listed" is something somebody has to actually pick.
+   */
+  const [modelOther, setModelOther] = useState(() =>
+    Boolean(device && !device.phone_model_id && device.model));
+  const modelUnlisted = !manualMake && modelOther;
 
   // A plain user gets the rename and nothing else. Declared here rather than
   // below because the save closure reads it.
@@ -811,10 +826,14 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
                   onChange={(e) => {
                     if (e.target.value === '__other') {
                       setManualMake(true);
+                      setModelOther(false);
                       set({ vendor: '', model: '', phone_model_id: '' });
                       return;
                     }
                     setManualMake(false);
+                    // A new make means the model question is unanswered again,
+                    // not answered "not listed".
+                    setModelOther(false);
                     // The model belongs to the make, so changing one clears
                     // the other. A Fanvil left holding a Yealink template
                     // renders a file the phone cannot use, and nothing about
@@ -837,7 +856,9 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
                 hint={
                   manualMake || modelUnlisted
                     ? 'No template for this one, so its SIP details have to be typed into the phone.'
-                    : undefined
+                    : form.vendor && !form.phone_model_id
+                      ? 'Pick one, or this phone has no file to provision from.'
+                      : undefined
                 }
               >
                 {manualMake ? (
@@ -848,13 +869,17 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
                   />
                 ) : (
                   <Select
-                    value={form.phone_model_id ? String(form.phone_model_id) : form.vendor ? '__other' : ''}
+                    value={
+                      form.phone_model_id ? String(form.phone_model_id) : modelOther ? '__other' : ''
+                    }
                     disabled={!form.vendor}
                     onChange={(e) => {
                       if (e.target.value === '__other') {
+                        setModelOther(true);
                         set({ phone_model_id: '', model: '' });
                         return;
                       }
+                      setModelOther(false);
                       const picked = phoneModels.find((m: any) => String(m.id) === e.target.value);
                       // `model` is free text describing the hardware and is
                       // what the row falls back to; keeping it in step means a
@@ -863,7 +888,13 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
                       set({ phone_model_id: e.target.value, model: picked?.model ?? '' });
                     }}
                   >
-                    {!form.vendor && <option value="">Choose a make first</option>}
+                    {/* Unanswered, and visibly so. This slot used to render as
+                        "Other -- not listed", which reads as a decision and
+                        quietly means the phone has no template to provision
+                        from. */}
+                    {!form.phone_model_id && !modelOther && (
+                      <option value="">{form.vendor ? 'Choose a model…' : 'Choose a make first'}</option>
+                    )}
                     {modelsFor(form.vendor).map((m: any) => (
                       <option key={m.id} value={m.id}>
                         {m.model}
@@ -880,6 +911,20 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
                     value={form.vendor ?? ''}
                     onChange={(e) => set({ vendor: e.target.value })}
                     placeholder="Cisco"
+                  />
+                </Field>
+              )}
+
+              {/* A make we know whose model is not in the list. The dropdown
+                  has said so, and there is still a model on the sticker worth
+                  recording -- without this the row reads "Yealink" and nothing
+                  else, which is no use to whoever picks the phone up next. */}
+              {modelUnlisted && (
+                <Field label="Model (as it is written on the phone)" className="sm:col-span-2">
+                  <Input
+                    value={form.model ?? ''}
+                    onChange={(e) => set({ model: e.target.value })}
+                    placeholder="T33G"
                   />
                 </Field>
               )}
