@@ -1857,15 +1857,30 @@ describe('provisioning over plain HTTP', () => {
   let dir3;
   let proc3;
   let base3;
+  let db3;
+
+  const PLAIN_TOKEN = 'b'.repeat(32);
+  const sql3 = (source) =>
+    execFileSync(process.execPath, ['--input-type=module', '-e', source], {
+      cwd: ROOT,
+      env: { ...process.env, DB_PATH: db3 },
+      stdio: 'pipe',
+      encoding: 'utf8',
+    });
 
   before(async () => {
     dir3 = fs.mkdtempSync(path.join(os.tmpdir(), 'prov-plain-'));
     const dbPath = path.join(dir3, 'test.db');
-    execFileSync(
-      process.execPath,
-      ['--input-type=module', '-e', `const { migrate } = await import('./src/db/index.js'); migrate();`],
-      { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
-    );
+    db3 = dbPath;
+    sql3(`const { db, migrate } = await import('./src/db/index.js');
+          migrate();
+          db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+          db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain,provisioning_token)
+                      VALUES (1,1,'Acme','acme','a.x','${PLAIN_TOKEN}')\`).run();
+          db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (11,1,'1001','Dana')").run();
+          db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,kind,mac_address,
+                                            sip_username,sip_password,status)
+                      VALUES (7,1,11,'Desk','desk_phone','001565aabbcc','acme-1001','x','active')\`).run();`);
     proc3 = await startServer({
       cwd: ROOT,
       env: {
@@ -1897,6 +1912,43 @@ describe('provisioning over plain HTTP', () => {
     const res = await fetch(`${base3}/prov/${'a'.repeat(32)}/001565aabbcc.cfg`);
     assert.equal(res.status, 403);
     assert.match(await res.text(), /requires HTTPS/i);
+  });
+
+  /**
+   * The refusal that used to vanish.
+   *
+   * Every other way this endpoint says no leaves something behind -- an audit
+   * row, and `refused_at` on the handset so the provisioning screen can say
+   * "asked, refused" instead of "never fetched". The transport gate left
+   * nothing at all, so a phone knocking every boot over plain HTTP was
+   * indistinguishable from one that had never asked, which is the first thing
+   * anybody wants to know when a registered phone comes up blank.
+   */
+  test('a phone turned away for plaintext is recorded against the phone', async () => {
+    const res = await fetch(`${base3}/prov/${PLAIN_TOKEN}/001565aabbcc.cfg`);
+    assert.equal(res.status, 403);
+
+    const row = JSON.parse(
+      sql3(`const { db } = await import('./src/db/index.js');
+            process.stdout.write('@@' + JSON.stringify(
+              db.prepare('SELECT refused_at, refused_reason FROM devices WHERE id = 7').get()));`)
+        .split('@@')[1],
+    );
+    assert.ok(row.refused_at, 'the phone asked and the portal kept no record of it');
+    assert.match(row.refused_reason, /http/i);
+
+    // Attached to the handset, not merely present. A refusal recorded against
+    // nothing is the audit log saying "somebody asked" -- which is what it
+    // already said, and not the question anybody is asking.
+    const audit = JSON.parse(
+      sql3(`const { db } = await import('./src/db/index.js');
+            process.stdout.write('@@' + JSON.stringify(
+              db.prepare(\`SELECT detail FROM audit_log
+                           WHERE action = 'provisioning.refused_plaintext' AND entity_id = '7'\`).all()));`)
+        .split('@@')[1],
+    );
+    assert.equal(audit.length, 1, 'the refusal was not attached to the handset that made it');
+    assert.match(audit[0].detail, /001565aabbcc\.cfg/);
   });
 
   test('the refusal is the same before any lookup happens', async () => {

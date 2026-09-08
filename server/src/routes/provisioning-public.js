@@ -135,7 +135,66 @@ function assertEncrypted(req, res) {
       'rather than setting PROVISIONING_ALLOW_HTTP, which would also admit genuinely plaintext\n' +
       'requests and is refused in production.\n',
   );
+
+  /*
+   * Written down *after* answering, which is the only place it can go.
+   *
+   * This was the one refusal on this endpoint that left no trace: no audit
+   * row, nothing on the handset's row. A phone knocking every boot over plain
+   * HTTP and being turned away looked identical to one that had never asked --
+   * the provisioning screen said "never fetched" and there was nowhere to find
+   * out otherwise. That is the exact silence the rest of this file exists to
+   * remove, sitting in the gate at the front of it. The 403 body has always
+   * explained the problem; only the phone ever reads it.
+   *
+   * The lookup cannot move above the refusal, and it is worth saying why: the
+   * response has to be byte-identical whether or not the token is real, or a
+   * plaintext request becomes a way to ask "is this token one of yours?" --
+   * there is a test for exactly that. So the answer goes out first, and what
+   * the portal learns from the request is worked out afterwards, where nothing
+   * outside can observe it.
+   */
+  noteHttpRefusal(req);
   return false;
+}
+
+/**
+ * Attaches a plaintext refusal to whatever it can be attached to.
+ *
+ * Best effort by design: an unknown token or a MAC this account does not own
+ * still records, just without a device to hang it on. Never throws -- this
+ * runs after the response and must not turn a refusal into a crash.
+ */
+function noteHttpRefusal(req) {
+  try {
+    const { token = '', file = '' } = req.params ?? {};
+    const tenant = /^[0-9a-f]{32}$/i.test(token)
+      ? db
+        .prepare(`SELECT id FROM tenants WHERE provisioning_token = ? AND provisioning_token != ''`)
+        .get(token)
+      : null;
+    const mac = macIn(file);
+    const device = tenant && mac
+      ? db.prepare('SELECT id FROM devices WHERE tenant_id = ? AND mac_address = ?').get(tenant.id, mac)
+      : null;
+
+    record({
+      req,
+      action: 'provisioning.refused_plaintext',
+      tenantId: tenant?.id ?? null,
+      deviceId: device?.id ?? null,
+      detail: {
+        file,
+        protocol: req.protocol,
+        forwarded: arrived(req)['x-forwarded-proto'] ?? '(absent)',
+      },
+    });
+    if (device) {
+      noteRefusal(device.id, `asked over ${req.protocol}, which cannot carry a SIP password`);
+    }
+  } catch (err) {
+    console.error('[provisioning] could not note a plaintext refusal', err.message);
+  }
 }
 
 /**
