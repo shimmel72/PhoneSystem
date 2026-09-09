@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantParam } from '../lib/tenant';
 import { phone as formatPhone } from '../lib/format';
-import { AssignNumberModal } from '../components/AssignNumber';
+import { PhoneNumberField, applyNumberChange } from '../components/AssignNumber';
 import { del, patch, post, useAction } from '../lib/hooks';
 import {
   Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
@@ -76,7 +76,6 @@ export function Routing() {
   const [tab, setTab] = useState<Tab>('ring-groups');
   const [editing, setEditing] = useState<any | null>(null);
   const [creating, setCreating] = useState(false);
-  const [assigning, setAssigning] = useState<any | null>(null);
 
   const key = [tab, params];
   const { data: listed, isLoading } = useQuery({
@@ -91,18 +90,6 @@ export function Routing() {
   const rows = listed?.data ?? [];
   const didType = listed?.did_type ?? null;
 
-  /**
-   * Numbers on this account pointed at nothing, for the picker below.
-   *
-   * Only fetched for a tab a number can actually reach, so the pickup-groups
-   * tab does not spend a request asking about numbers that could never be
-   * assigned to one.
-   */
-  const { data: spares = [] } = useQuery({
-    queryKey: ['dids', 'unrouted', params],
-    queryFn: () => api<any[]>(`/dids${qs({ ...params, unrouted: 'true' })}`),
-    enabled: Boolean(didType),
-  });
   const { data: extensions = [] } = useQuery({
     queryKey: ['extensions', params],
     queryFn: () => api<any[]>(`/extensions${qs(params)}`),
@@ -323,11 +310,6 @@ export function Routing() {
         {!(r.numbers ?? []).length && (
           <span className="text-xs text-slate-400 dark:text-neutral-500">none</span>
         )}
-        {canEdit && (
-          <Button size="sm" variant="ghost" onClick={() => setAssigning(r)}>
-            {(r.numbers ?? []).length ? 'Change' : 'Assign'}
-          </Button>
-        )}
       </div>
     ),
   };
@@ -393,19 +375,10 @@ export function Routing() {
         )}
       </Card>
 
-      {assigning && didType && (
-        <AssignNumberModal
-          row={assigning}
-          didType={didType}
-          spares={spares}
-          invalidate={key}
-          onClose={() => setAssigning(null)}
-        />
-      )}
-
       {(creating || editing) && (
         <RoutingForm
           tab={tab}
+          didType={didType}
           row={editing}
           extensions={extensions}
           params={params}
@@ -421,9 +394,10 @@ export function Routing() {
 }
 
 function RoutingForm({
-  tab, row, extensions, params, invalidate, onClose,
+  tab, didType, row, extensions, params, invalidate, onClose,
 }: {
   tab: Tab;
+  didType: string | null;
   row: any | null;
   extensions: any[];
   params: any;
@@ -468,6 +442,19 @@ function RoutingForm({
 
   const [form, setForm] = useState<any>(row ?? defaults);
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+
+  /**
+   * The outside number, held beside the form rather than in it.
+   *
+   * It is not a column on this row -- it lives on the number, pointing back --
+   * so putting it in `form` would send a field the routing endpoint does not
+   * know and rely on it being ignored. Applied after the save instead, when a
+   * newly created row finally has an id to point at.
+   */
+  const numbersHere: { id: number; e164: string }[] = row?.numbers ?? [];
+  const [numberId, setNumberId] = useState<number | ''>(numbersHere[0]?.id ?? '');
+  const [numberError, setNumberError] = useState<unknown>(null);
+  const qc = useQueryClient();
   // Where a park group's timed-out call can come back to. Loaded here rather
   // than inside the branch, because a hook cannot be called conditionally.
   const targets = useTargets(params, extensions);
@@ -475,7 +462,7 @@ function RoutingForm({
   const save = useAction({
     request: (body: any) =>
       row ? patch(`/routing/${tab}/${row.id}`, body) : post(`/routing/${tab}${qs(params)}`, body),
-    invalidate: [invalidate, ['dashboard']],
+    invalidate: [invalidate, ['dashboard'], ['dids']],
     // The save and the push to the provider are two different things that can
     // end two different ways, and "Saved" in green over a failed push is the
     // lie the agent_sync column exists to catch.
@@ -486,8 +473,46 @@ function RoutingForm({
           ? 'Saved'
           : 'Created',
     tone: (d: any) => (d?.agent_sync === 'failed' ? 'warning' : 'good'),
-    onDone: onClose,
+    // Deliberately not closing here. The number is pointed at the row after
+    // the row exists, and closing on the save would take the dialog away
+    // before that had happened -- or, if it failed, before it could be said.
   });
+
+  /**
+   * Save the row, then point the number at it.
+   *
+   * In that order because a row being created has no id until it is saved, and
+   * the number's destination_id is that id. A failure in either half leaves the
+   * dialog open with the message on it: the mutation toasts its own, and the
+   * second half is caught here so a number that could not be pointed does not
+   * look like a save that worked.
+   */
+  const submit = async () => {
+    let saved;
+    try {
+      saved = await save.mutateAsync(form);
+    } catch {
+      return; // already reported by the mutation
+    }
+    const id = saved?.data?.id ?? saved?.id ?? row?.id;
+    try {
+      if (id) {
+        await applyNumberChange({
+          didType, rowId: id, before: numbersHere[0]?.id ?? '', after: numberId,
+        });
+      }
+    } catch (err) {
+      setNumberError(err);
+      return;
+    }
+    // After the number is pointed, not before. The mutation invalidates on its
+    // own success, which is one request too early: the list refetched while the
+    // number was still unrouted and the new row read "none" until somebody
+    // navigated away and back.
+    qc.invalidateQueries({ queryKey: invalidate });
+    qc.invalidateQueries({ queryKey: ['dids'] });
+    onClose();
+  };
 
   const toggleMember = (number: string) =>
     set({
@@ -505,7 +530,7 @@ function RoutingForm({
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
+          <Button variant="primary" disabled={save.isPending} onClick={submit}>
             {save.isPending ? 'Saving...' : 'Save'}
           </Button>
         </>
@@ -513,6 +538,7 @@ function RoutingForm({
     >
       <div className="space-y-4">
         <ErrorNote error={save.error} />
+        <ErrorNote error={numberError} />
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Name">
             <Input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Sales Team" />
@@ -525,6 +551,16 @@ function RoutingForm({
               <Input value={form.number} onChange={(e) => set({ number: e.target.value })} placeholder="600" />
             </Field>
           )}
+          {/* Beside the internal number, because they are the same question
+              asked from the two sides: what staff dial, and what the outside
+              world dials. */}
+          <PhoneNumberField
+            didType={didType}
+            params={params}
+            current={numbersHere}
+            value={numberId}
+            onChange={setNumberId}
+          />
         </div>
 
         {tab === 'ring-groups' && (

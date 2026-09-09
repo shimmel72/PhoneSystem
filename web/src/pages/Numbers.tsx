@@ -804,52 +804,21 @@ function AssignSpareModal({
   );
 }
 
-/** Where a number rings. Destinations come from the owning tenant. */
+/**
+ * What the portal records about a number: who owns it, what it is called, and
+ * the address emergency services are given.
+ *
+ * Not where it rings. That belongs to the thing that answers -- see the note
+ * further down.
+ */
 function RouteModal({ did, onClose, invalidate }: { did: Did; onClose: () => void; invalidate: any[] }) {
   const { isCustomer } = useAuth();
   const { tenants } = useTenant();
   const [form, setForm] = useState({
-    destination_type: did.destination_type,
-    destination_id: did.destination_id,
     label: did.label,
     tenant_id: did.tenant_id,
     e911_address: did.e911_address,
   });
-
-  const tenantId = form.tenant_id ?? did.tenant_id;
-  const scoped = isCustomer ? {} : { tenantId: tenantId ?? undefined };
-
-  const { data: extensions = [] } = useQuery({
-    queryKey: ['extensions', scoped],
-    queryFn: () => api<any[]>(`/extensions${qs(scoped as any)}`),
-    enabled: !!tenantId,
-  });
-  const { data: groups = [] } = useQuery({
-    queryKey: ['ring-groups', scoped],
-    queryFn: () => api<any[]>(`/routing/ring-groups${qs(scoped as any)}`),
-    enabled: !!tenantId,
-  });
-  const { data: queues = [] } = useQuery({
-    queryKey: ['queues', scoped],
-    queryFn: () => api<any[]>(`/queues${qs(scoped as any)}`),
-    enabled: !!tenantId,
-  });
-  const { data: ivrs = [] } = useQuery({
-    queryKey: ['ivrs', scoped],
-    queryFn: () => api<any[]>(`/routing/ivrs${qs(scoped as any)}`),
-    enabled: !!tenantId,
-  });
-
-  const options =
-    form.destination_type === 'extension'
-      ? extensions.map((e) => ({ id: e.id, label: `${e.number} - ${e.display_name}` }))
-      : form.destination_type === 'ring_group'
-        ? groups.map((g) => ({ id: g.id, label: `${g.number} - ${g.name}` }))
-        : form.destination_type === 'queue'
-          ? queues.map((q) => ({ id: q.id, label: `${q.number} - ${q.name}` }))
-          : form.destination_type === 'ivr'
-            ? ivrs.map((i) => ({ id: i.id, label: `${i.number} - ${i.name}` }))
-            : [];
 
   const save = useAction({
     request: () => {
@@ -857,11 +826,11 @@ function RouteModal({ did, onClose, invalidate }: { did: Did; onClose: () => voi
       return patch(`/dids/${did.id}`, {
         // Customers never send tenant_id -- only their provider can move a number.
         ...(isCustomer ? rest : form),
-        destination_id: ['unrouted', 'voicemail'].includes(form.destination_type) ? null : form.destination_id,
+
       });
     },
     invalidate: [invalidate, ['dashboard']],
-    success: 'Number routing updated',
+    success: 'Number updated',
     onDone: onClose,
   });
 
@@ -870,12 +839,12 @@ function RouteModal({ did, onClose, invalidate }: { did: Did; onClose: () => voi
       open
       onClose={onClose}
       title={phone(did.e164)}
-      description="Choose what answers when someone calls this number"
+      description="Who this number belongs to, what to call it, and where it is"
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
-            {save.isPending ? 'Saving...' : 'Save routing'}
+            {save.isPending ? 'Saving...' : 'Save'}
           </Button>
         </>
       }
@@ -884,16 +853,14 @@ function RouteModal({ did, onClose, invalidate }: { did: Did; onClose: () => voi
         <ErrorNote error={save.error} />
 
         {!isCustomer && (
-          <Field label="Assigned customer" hint="Moving a number clears its routing on the old account">
+          <Field
+            label="Assigned customer"
+            hint="Moving a number to another account leaves it ringing nothing there"
+          >
             <Select
               value={form.tenant_id ?? ''}
               onChange={(e) =>
-                setForm((f) => ({
-                  ...f,
-                  tenant_id: e.target.value ? Number(e.target.value) : null,
-                  destination_type: 'unrouted',
-                  destination_id: null,
-                }))
+                setForm((f) => ({ ...f, tenant_id: e.target.value ? Number(e.target.value) : null }))
               }
             >
               <option value="">Unassigned (inventory)</option>
@@ -910,36 +877,18 @@ function RouteModal({ did, onClose, invalidate }: { did: Did; onClose: () => voi
           <Input value={form.label} onChange={(e) => setForm((f) => ({ ...f, label: e.target.value }))} placeholder="Main line" />
         </Field>
 
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Destination type">
-            <Select
-              value={form.destination_type}
-              onChange={(e) => setForm((f) => ({ ...f, destination_type: e.target.value, destination_id: null }))}
-              disabled={!tenantId}
-            >
-              {Object.entries(DEST_LABELS).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          {options.length > 0 && (
-            <Field label="Destination">
-              <Select
-                value={form.destination_id ?? ''}
-                onChange={(e) => setForm((f) => ({ ...f, destination_id: Number(e.target.value) }))}
-              >
-                <option value="">Choose...</option>
-                {options.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.label}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          )}
-        </div>
+        {/* Where a number rings is not set here.
+            It is set on the thing that answers it -- the ring group, the menu,
+            the queue, the receptionist -- because that is where somebody is
+            standing when they decide it, and it is where they can see what the
+            thing does. Two doors onto one setting meant this screen could
+            point a number at a menu that the routing screen showed as
+            unreachable, and neither said the other had a view. */}
+        <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400">
+          {did.destination_type === 'unrouted'
+            ? 'This number rings nothing yet. Give it to a ring group, menu, queue or receptionist under Call routing.'
+            : `Rings ${DEST_LABELS[did.destination_type] ?? did.destination_type} — change that under Call routing.`}
+        </p>
 
         <Field label="E911 service address" hint="Required for emergency calling in the US">
           <Input value={form.e911_address} onChange={(e) => setForm((f) => ({ ...f, e911_address: e.target.value }))} />
@@ -948,6 +897,9 @@ function RouteModal({ did, onClose, invalidate }: { did: Did; onClose: () => voi
     </Modal>
   );
 }
+
+/** The two questions the carrier can actually answer. See the note below. */
+type SearchMode = 'area' | 'place';
 
 type Available = {
   e164: string;
@@ -971,6 +923,7 @@ type Available = {
 function BuyNumbersModal({ onClose, invalidate }: { onClose: () => void; invalidate: any[] }) {
   const { isSuper } = useAuth();
   const { tenants, current, entered } = useTenant();
+  const [mode, setMode] = useState<SearchMode>('area');
   const [areaCode, setAreaCode] = useState('');
   const [locality, setLocality] = useState('');
   const [state, setState] = useState('');
@@ -987,7 +940,17 @@ function BuyNumbersModal({ onClose, invalidate }: { onClose: () => void; invalid
    * account is a real thing to want. What changes is which way round the
    * default is.
    */
-  const [tenantId, setTenantId] = useState(entered && current ? String(current.id) : '');
+  /**
+   * Which customer these are bought for: the one whose PBX this was opened
+   * from, and nothing to choose.
+   *
+   * There was a dropdown, defaulted to the current account. It asked a
+   * question the header already answers, and every other answer in it was a
+   * way to buy a number onto the wrong customer's bill. Buying spare stock is
+   * still possible -- do it from the platform's own Phone numbers page, where
+   * you are inside no account and these land unassigned.
+   */
+  const buyingFor = entered && current ? current : null;
   const [picked, setPicked] = useState<string[]>([]);
   const [bought, setBought] = useState<{ ok: string[]; failed: { e164: string; reason: string }[] } | null>(null);
 
@@ -1037,10 +1000,8 @@ function BuyNumbersModal({ onClose, invalidate }: { onClose: () => void; invalid
         envelope: true,
         body: {
           numbers: picked,
-          tenant_id: tenantId ? Number(tenantId) : null,
-          ...(isSuper && tenantId
-            ? { reseller_id: tenants.find((t) => String(t.id) === tenantId)?.reseller_id }
-            : {}),
+          tenant_id: buyingFor ? buyingFor.id : null,
+          ...(isSuper && buyingFor ? { reseller_id: buyingFor.reseller_id } : {}),
         },
       }),
     invalidate: [invalidate],
@@ -1059,7 +1020,12 @@ function BuyNumbersModal({ onClose, invalidate }: { onClose: () => void; invalid
       onClose={onClose}
       wide
       title="Buy phone numbers"
-      description="Search the carrier's inventory and order the ones you want"
+      description={
+        buyingFor
+          ? `Search the carrier's inventory — these are bought for ${buyingFor.name}`
+          : "Search the carrier's inventory. Bought from here they are unassigned stock, "
+            + 'because no customer is open.'
+      }
       footer={
         <div className="flex w-full items-center justify-between gap-3">
           <p className="text-xs text-slate-500 dark:text-neutral-400">
@@ -1134,52 +1100,66 @@ function BuyNumbersModal({ onClose, invalidate }: { onClose: () => void; invalid
             accessible name -- so a screen reader announces an unnamed button
             and the visible word "Search" is never read. */}
         <div className="flex flex-wrap items-start gap-4">
-          <Field label="Area code" hint="Three digits" className="w-28">
-            <Input
-              value={areaCode}
-              onChange={(e) => setAreaCode(e.target.value.replace(/\D/g, '').slice(0, 3))}
-              onKeyDown={onEnter}
-              placeholder="216"
-            />
-          </Field>
-          {/* Town and state rather than a postal code, which the carrier has no
-              filter for. A ZIP box that quietly searched on something else
-              would be worse than not offering one: the results would read as
-              local when they are not. */}
-          <Field label="Town" hint="Or leave blank" className="w-44">
-            <Input
-              value={locality}
-              onChange={(e) => setLocality(e.target.value)}
-              onKeyDown={onEnter}
-              placeholder="Cleveland"
-            />
-          </Field>
-          <Field label="State" hint="Two letters" className="w-24">
-            <Input
-              value={state}
-              onChange={(e) => setState(e.target.value.replace(/[^A-Za-z]/g, '').slice(0, 2).toUpperCase())}
-              onKeyDown={onEnter}
-              placeholder="OH"
-            />
-          </Field>
-          <Field
-            label="Assign to customer"
-            hint={
-              entered && current
-                ? `Assumed from the account you are in — ${current.name}`
-                : 'Leave unassigned to hold as spare stock'
-            }
-            className="min-w-56 flex-1"
-          >
-            <Select value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
-              <option value="">Unassigned</option>
-              {tenants.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
+          {/* One question at a time.
+              Three boxes side by side asked somebody to work out which
+              combination the carrier honours, and the honest answer is that
+              they are alternatives: an area code narrows to a numbering plan,
+              a town narrows to a place, and sending both is a filter that
+              usually matches nothing. So it is a choice, and only the boxes
+              belonging to it are on screen. */}
+          <Field label="Search by" className="w-40">
+            <Select
+              value={mode}
+              onChange={(e) => {
+                setMode(e.target.value as SearchMode);
+                // Whatever was typed under the other question is not part of
+                // this one, and leaving it behind sends a filter nobody can
+                // see with the next search.
+                setAreaCode('');
+                setLocality('');
+                setState('');
+              }}
+            >
+              <option value="area">Area code</option>
+              <option value="place">Town and state</option>
             </Select>
           </Field>
+
+          {mode === 'area' ? (
+            <Field label="Area code" hint="Three digits" className="w-32">
+              <Input
+                value={areaCode}
+                onChange={(e) => setAreaCode(e.target.value.replace(/\D/g, '').slice(0, 3))}
+                onKeyDown={onEnter}
+                placeholder="216"
+              />
+            </Field>
+          ) : (
+            <>
+              {/* A town and a state, and deliberately no ZIP: the carrier has
+                  no postal-code filter, and a box that quietly searched on
+                  something else would return numbers that read as local and
+                  are not. */}
+              <Field label="Town" hint="As the carrier spells it" className="w-48">
+                <Input
+                  value={locality}
+                  onChange={(e) => setLocality(e.target.value)}
+                  onKeyDown={onEnter}
+                  placeholder="Cleveland"
+                />
+              </Field>
+              <Field label="State" hint="Two letters" className="w-24">
+                <Input
+                  value={state}
+                  onChange={(e) =>
+                    setState(e.target.value.replace(/[^A-Za-z]/g, '').slice(0, 2).toUpperCase())
+                  }
+                  onKeyDown={onEnter}
+                  placeholder="OH"
+                />
+              </Field>
+            </>
+          )}
           <Button
             className="mt-[1.375rem]"
             disabled={search.isPending}

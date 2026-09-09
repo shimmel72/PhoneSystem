@@ -510,6 +510,62 @@ describe('pickup, park and paging groups', () => {
       assert.ok(!seen.includes('+13035559100'), "another account's number is on this account's screen");
     });
 
+    test('a number given to another account stops ringing this one', async () => {
+      /*
+       * The rule used to live in a form. The Phone numbers screen cleared the
+       * destination as a side effect of its own picker, so taking that picker
+       * off the screen -- which is where it belongs, on the thing that answers
+       * -- took the rule with it.
+       *
+       * It matters because ids are global: a number handed to Initech while
+       * still pointing at Acme's ring group renders a Goto into a context the
+       * new owner does not have. The number is theirs, it is in their list,
+       * and it rings nothing.
+       */
+      const bought = await api('/dids', {
+        method: 'POST',
+        body: { e164: '+13035559200', reseller_id: 1, tenant_id: 1 },
+      });
+      assert.equal(bought.status, 201, JSON.stringify(bought.body));
+      const didOnGroup = bought.body.data.id;
+      await api(`/dids/${didOnGroup}`, {
+        method: 'PATCH',
+        body: { destination_type: 'ring_group', destination_id: groupId },
+      });
+
+      const moved = await api(`/dids/${didOnGroup}`, { method: 'PATCH', body: { tenant_id: 2 } });
+      assert.equal(moved.status, 200, JSON.stringify(moved.body));
+      assert.equal(moved.body.data.destination_type, 'unrouted');
+      assert.equal(moved.body.data.destination_id, null);
+
+      // And it is off the old account's routing screen.
+      const mine = await api('/routing/ring-groups?tenantId=1');
+      const seen = mine.body.data.flatMap((r) => r.numbers.map((n) => n.e164));
+      assert.ok(!seen.includes('+13035559200'), 'a number that left still shows on the old account');
+    });
+
+    test('a destination sent with the move is honoured rather than cleared', async () => {
+      // The clear is a default, not a veto: an API caller that moves a number
+      // and says where it should ring on the new account in the same request
+      // means it, and has been checked against the new owner.
+      const other = await api('/routing/ring-groups?tenantId=2', {
+        method: 'POST',
+        body: { name: 'Theirs too', number: '612', members: [] },
+      });
+      assert.equal(other.status, 201, JSON.stringify(other.body));
+      const bought = await api('/dids', {
+        method: 'POST',
+        body: { e164: '+13035559201', reseller_id: 1, tenant_id: 1 },
+      });
+      const res = await api(`/dids/${bought.body.data.id}`, {
+        method: 'PATCH',
+        body: { tenant_id: 2, destination_type: 'ring_group', destination_id: other.body.data.id },
+      });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(res.body.data.destination_type, 'ring_group');
+      assert.equal(res.body.data.destination_id, other.body.data.id);
+    });
+
     test('a kind no number can reach says so rather than pretending', async () => {
       // A pickup group has no number of its own; offering to assign one would
       // be offering something the dialplan cannot render.

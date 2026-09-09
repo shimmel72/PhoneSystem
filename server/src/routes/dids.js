@@ -575,6 +575,24 @@ router.patch(
       sets.push(`${key} = ?`);
       params.push(typeof body[key] === 'boolean' ? (body[key] ? 1 : 0) : body[key]);
     }
+    /*
+     * A number that changes hands stops ringing what it used to.
+     *
+     * destination_id names a row on the account that is losing it, and ids are
+     * global -- so left alone, a number given to Initech goes on pointing at
+     * Acme's ring group, and renders a Goto into a context the new owner does
+     * not have. The Phone numbers screen used to clear it as a side effect of
+     * its own destination picker, which meant the rule lived in a form; taking
+     * the picker off that screen took the rule with it.
+     *
+     * Here instead, where it holds however the move was made -- the screen, the
+     * API, or a bulk assignment -- and where the audit line below records it.
+     */
+    if (movingTenant && body.destination_type === undefined) {
+      sets.push('destination_type = ?', 'destination_id = ?');
+      params.push('unrouted', null);
+    }
+
     if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
 
     // Handing a number to a customer moves it onto that customer's connection

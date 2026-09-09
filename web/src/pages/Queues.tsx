@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { del, fieldErrors, patch, post, put, useAction } from '../lib/hooks';
 import { duration, number as fmtNumber, phone, relative } from '../lib/format';
 import { BarChart, StatTile } from '../components/charts';
-import { AssignNumberModal } from '../components/AssignNumber';
+import { PhoneNumberField, applyNumberChange } from '../components/AssignNumber';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, EmptyState, ErrorNote, Field, Input,
   LoadingBlock, Modal, PageHeader, Select, StatusDot, Toggle,
@@ -70,7 +70,6 @@ export function Queues() {
   const { params, ready } = useTenantScope();
   const [open, setOpen] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
-  const [assigning, setAssigning] = useState<Queue | null>(null);
 
   // isPending, not isLoading. `isLoading` is `isPending && isFetching`, so a
   // query held back by `enabled` reports false -- and with `data` defaulted to
@@ -83,20 +82,6 @@ export function Queues() {
     // Agents pause and unpause through a shift, so a board left open should
     // not be showing this morning's staffing.
     refetchInterval: 30_000,
-  });
-
-  /**
-   * Numbers on this account pointed at nothing, for the picker.
-   *
-   * A queue is a call routing destination like a menu or a ring group, and
-   * giving one a number used to mean going to the Phone numbers page and
-   * remembering which queue you had just built. The same control is on the
-   * routing page for the other kinds; this is the queue's.
-   */
-  const { data: spares = [] } = useQuery({
-    queryKey: ['dids', 'unrouted', params],
-    queryFn: () => api<any[]>(`/dids${qs({ ...params, unrouted: 'true' })}`),
-    enabled: ready,
   });
 
   const columns: Column<Queue>[] = [
@@ -177,11 +162,6 @@ export function Queues() {
           {!(q.numbers ?? []).length && (
             <span className="text-xs text-slate-400 dark:text-neutral-500">none</span>
           )}
-          {canEdit && (
-            <Button size="sm" variant="ghost" onClick={() => setAssigning(q)}>
-              {(q.numbers ?? []).length ? 'Change' : 'Assign'}
-            </Button>
-          )}
         </div>
       ),
     },
@@ -231,15 +211,6 @@ export function Queues() {
         )}
       </Card>
 
-      {assigning && (
-        <AssignNumberModal
-          row={assigning}
-          didType="queue"
-          spares={spares}
-          invalidate={['queues', params]}
-          onClose={() => setAssigning(null)}
-        />
-      )}
       {open !== null && <QueueModal id={open} onClose={() => setOpen(null)} />}
       {creating && <NewQueueModal onClose={() => setCreating(false)} onCreated={(id) => setOpen(id)} />}
     </>
@@ -259,9 +230,13 @@ const TAB_LABEL: Record<Tab, string> = {
 
 function QueueModal({ id, onClose }: { id: number; onClose: () => void }) {
   const { canEdit } = useAuth();
+  const { params } = useTenantScope();
   const [tab, setTab] = useState<Tab>('agents');
   const [form, setForm] = useState<any>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // Not a column on the queue: it lives on the number, pointing back. Held
+  // beside the form and applied on save, once there is something to point at.
+  const [numberId, setNumberId] = useState<number | '' | null>(null);
 
   const { data: queue, isLoading } = useQuery({
     queryKey: ['queue', id],
@@ -276,13 +251,29 @@ function QueueModal({ id, onClose }: { id: number; onClose: () => void }) {
 
   const values = { ...(queue ?? {}), ...(form ?? {}) };
   const set = (p: any) => setForm((f: any) => ({ ...(f ?? {}), ...p }));
-  const dirty = form && Object.keys(form).length > 0;
+  // Once the queue has loaded, the select starts on whatever already rings it.
+  const assignedNow: number | '' = queue?.numbers?.[0]?.id ?? '';
+  const chosen = numberId === null ? assignedNow : numberId;
+
+  // The number counts as a change like any other field. Without it, choosing
+  // one and pressing nothing else left Save disabled over an edit that had
+  // plainly been made.
+  const dirty = Boolean(
+    (form && Object.keys(form).length > 0) || (numberId !== null && numberId !== assignedNow),
+  );
 
   const save = useAction({
-    request: (body: any) => patch(`/queues/${id}`, body),
-    invalidate: [['queues'], ['queue', id]],
+    request: async (body: any) => {
+      const out = await patch(`/queues/${id}`, body);
+      await applyNumberChange({ didType: 'queue', rowId: id, before: assignedNow, after: chosen });
+      return out;
+    },
+    invalidate: [['queues'], ['queue', id], ['dids']],
     success: 'Queue updated',
-    onDone: () => setForm(null),
+    onDone: () => {
+      setForm(null);
+      setNumberId(null);
+    },
   });
 
   const remove = useAction({
@@ -362,7 +353,16 @@ function QueueModal({ id, onClose }: { id: number; onClose: () => void }) {
 
         {tab === 'agents' && <AgentsTab queue={queue} />}
         {tab === 'distribution' && <DistributionTab values={values} set={set} options={options} save={save} />}
-        {tab === 'callers' && <CallersTab values={values} set={set} options={options} />}
+        {tab === 'callers' && (
+          <CallersTab
+            values={values}
+            set={set}
+            options={options}
+            params={params}
+            numberId={numberId}
+            setNumberId={setNumberId}
+          />
+        )}
         {tab === 'limits' && <LimitsTab values={values} set={set} options={options} queue={queue} />}
         {tab === 'performance' && <PerformanceTab id={id} />}
       </div>
@@ -591,10 +591,21 @@ function DistributionTab({ values, set, options, save }: any) {
   );
 }
 
-function CallersTab({ values, set, options }: any) {
+function CallersTab({ values, set, options, params, numberId, setNumberId }: any) {
   return (
     <div className="space-y-4">
       <div className="grid gap-4 sm:grid-cols-2">
+        {/* How a caller from outside reaches this queue at all. On the callers
+            tab because that is the question it answers, and here rather than
+            on the Phone numbers page because this is where somebody can see
+            what the queue does. Saved with the rest of the tab. */}
+        <PhoneNumberField
+          didType="queue"
+          params={params}
+          current={values.numbers ?? []}
+          value={numberId}
+          onChange={setNumberId}
+        />
         <Field label="Hold music" hint="A musiconhold.conf class">
           <Input value={values.music_class} onChange={(e) => set({ music_class: e.target.value })} />
         </Field>
@@ -891,6 +902,11 @@ function NewQueueModal({ onClose, onCreated }: { onClose: () => void; onCreated:
   const { params } = useTenantScope();
   const [form, setForm] = useState({ name: '', number: '', description: '', strategy: 'leastrecent' });
   const set = (p: any) => setForm((f) => ({ ...f, ...p }));
+  // Not part of the queue row: it lives on the number, pointing back, so it is
+  // applied once the queue exists and has an id to point at.
+  const [numberId, setNumberId] = useState<number | ''>('');
+  const [numberError, setNumberError] = useState<unknown>(null);
+  const qc = useQueryClient();
 
   const { data: options } = useQuery({
     queryKey: ['queue-options'],
@@ -900,13 +916,33 @@ function NewQueueModal({ onClose, onCreated }: { onClose: () => void; onCreated:
 
   const save = useAction({
     request: (body: any) => post(`/queues${qs(params)}`, body),
-    invalidate: [['queues']],
+    invalidate: [['queues'], ['dids']],
     success: 'Queue created',
-    onDone: (created: any) => {
-      onClose();
-      if (created?.id) onCreated(created.id);
-    },
+    // Not closing here: the number is pointed at the queue after the queue
+    // exists, and closing on the save would take the dialog away before that.
   });
+
+  const submit = async () => {
+    let created;
+    try {
+      created = await save.mutateAsync(form);
+    } catch {
+      return; // the mutation has already said so
+    }
+    const id = created?.data?.id ?? created?.id;
+    try {
+      if (id) await applyNumberChange({ didType: 'queue', rowId: id, before: '', after: numberId });
+    } catch (err) {
+      setNumberError(err);
+      return;
+    }
+    // See the note in Routing.tsx: the mutation's own invalidation runs before
+    // the number is pointed, so the list would show the new queue with none.
+    qc.invalidateQueries({ queryKey: ['queues'] });
+    qc.invalidateQueries({ queryKey: ['dids'] });
+    onClose();
+    if (id) onCreated(id);
+  };
 
   return (
     <Modal
@@ -917,7 +953,7 @@ function NewQueueModal({ onClose, onCreated }: { onClose: () => void; onCreated:
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
+          <Button variant="primary" disabled={save.isPending} onClick={submit}>
             {save.isPending ? 'Creating...' : 'Create'}
           </Button>
         </>
@@ -925,6 +961,7 @@ function NewQueueModal({ onClose, onCreated }: { onClose: () => void; onCreated:
     >
       <div className="space-y-4">
         <ErrorNote error={save.error} />
+        <ErrorNote error={numberError} />
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Name" error={fieldErrors(save.error).name}>
             <Input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Support" />
@@ -932,6 +969,12 @@ function NewQueueModal({ onClose, onCreated }: { onClose: () => void; onCreated:
           <Field label="Number" hint="What callers and the IVR dial" error={fieldErrors(save.error).number}>
             <Input value={form.number} onChange={(e) => set({ number: e.target.value })} placeholder="700" />
           </Field>
+          <PhoneNumberField
+            didType="queue"
+            params={params}
+            value={numberId}
+            onChange={setNumberId}
+          />
         </div>
         <Field label="Description">
           <Input value={form.description} onChange={(e) => set({ description: e.target.value })} />
