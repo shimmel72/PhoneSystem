@@ -76,11 +76,20 @@ export function StaffHome() {
    * different causes -- one is a moment, the other is a permission, a stale
    * bundle calling a route that has moved, or a server that is not answering.
    *
-   * So the label carries the verdict. The number stays a dash either way,
-   * because there is still no number to show.
+   * So the label carries the verdict, and the status with it. Without the
+   * status this is still a guess: 403 is a permission, 404 is a route that
+   * moved under a bundle nobody rebuilt, 5xx is the server, and a failure with
+   * no status at all never left the browser. Those are four different jobs and
+   * the label may as well say which -- the alternative is asking somebody to
+   * open developer tools, which is not a thing to ask.
+   *
+   * The number stays a dash either way, because there is still no number.
    */
-  const statusLabel = (q: { isError: boolean }, text: string) =>
-    (q.isError ? 'could not be loaded' : text);
+  const statusLabel = (q: { isError: boolean; error?: unknown }, text: string) => {
+    if (!q.isError) return text;
+    const status = (q.error as { status?: number } | undefined)?.status;
+    return status ? `could not be loaded (${status})` : 'could not be loaded';
+  };
 
   const open = quotes.filter((q) => ['draft', 'sent'].includes(q.status)).length;
   const owing = tenants.filter((t) => (t.balance_due_cents ?? 0) > 0).length;
