@@ -34,6 +34,42 @@ export const DEST_TABLES = {
 export const FAX_DEST = 'fax';
 
 /**
+ * The numbers pointing at each row of one kind, keyed by row id.
+ *
+ * The reverse of everything else in this file, and it exists because the
+ * question is asked from the other end. Assigning a number lived only on the
+ * Phone numbers page, so setting up a menu meant building it here, going
+ * there, finding the number, and remembering which menu you had just made --
+ * and nothing on the routing page ever said whether a menu had a number at
+ * all. A ring group nobody can reach from outside looks identical to one that
+ * answers the main line.
+ *
+ * One query for the whole list rather than one per row: a page of twenty
+ * queues would otherwise be twenty round trips to say a sentence each.
+ *
+ * @param {number} tenantId
+ * @param {string} type  a key of DEST_TABLES -- 'ring_group', 'ivr', ...
+ * @returns {Map<number, {id:number, e164:string, label:string}[]>}
+ */
+export function numbersPointingAt(tenantId, type) {
+  const out = new Map();
+  if (!DEST_TABLES[type]) return out;
+  const rows = db
+    .prepare(
+      `SELECT id, e164, label, destination_id FROM dids
+        WHERE tenant_id = ? AND destination_type = ? AND destination_id IS NOT NULL
+        ORDER BY e164`,
+    )
+    .all(Number(tenantId), type);
+  for (const r of rows) {
+    const list = out.get(r.destination_id) ?? [];
+    list.push({ id: r.id, e164: r.e164, label: r.label || '' });
+    out.set(r.destination_id, list);
+  }
+  return out;
+}
+
+/**
  * What is wrong with sending this number there, or null if nothing is.
  *
  * Three separate failures, and they are worth different words because they

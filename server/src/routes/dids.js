@@ -289,6 +289,13 @@ router.post(
 const searchSchema = z.object({
   area_code: z.string().regex(/^\d{3}$/, 'An area code is three digits').optional(),
   contains: z.string().regex(/^\d{2,7}$/, 'Digits only').optional(),
+  // The town, spelled as the carrier holds it. Not validated beyond a length:
+  // "Winston-Salem" and "St. Louis" are both real and a pattern tight enough
+  // to look tidy would refuse one of them.
+  locality: z.string().trim().min(2).max(60).optional(),
+  // The two-letter state or province. Upper-cased here rather than asked for
+  // in capitals, because "il" and "IL" are the same question.
+  state: z.string().trim().length(2).transform((v) => v.toUpperCase()).optional(),
   country: z.string().length(2).optional(),
   limit: z.coerce.number().int().min(1).max(50).optional(),
 });
@@ -307,9 +314,22 @@ router.get(
   wrap(async (req, res) => {
     const q = parse(searchSchema, req.query);
     const provider = numberProvider();
+    // At least one of them, because a bare search returns the carrier's whole
+    // inventory in whatever order it feels like -- twenty numbers from nowhere
+    // in particular, which reads as "this is what is near me" and is not.
+    if (!q.area_code && !q.contains && !q.locality && !q.state) {
+      throw new HttpError(
+        422,
+        'Search by area code, or by town and state — otherwise the carrier answers with numbers '
+          + 'from anywhere, which is no use for choosing a local one.',
+      );
+    }
+
     const numbers = await provider.search({
       areaCode: q.area_code,
       contains: q.contains,
+      locality: q.locality,
+      state: q.state,
       country: q.country ?? 'US',
       limit: q.limit ?? 20,
     });

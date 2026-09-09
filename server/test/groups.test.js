@@ -65,7 +65,8 @@ describe('pickup, park and paging groups', () => {
                      VALUES ('s@x.com','S',?,'super_admin')\`)
            .run(bcrypt.hashSync('test-password-1234', 4));
          db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain)
-                     VALUES (1,1,'Acme','acme','acme.example.com')\`).run();
+                     VALUES (1,1,'Acme','acme','acme.example.com'),
+                            (2,1,'Initech','initech','initech.example.com')\`).run();
 
          for (const [id, number, name] of [[11,'1001','Reception'],[12,'1002','Sales'],[13,'1003','Warehouse']]) {
            db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (?,1,?,?)")
@@ -353,5 +354,209 @@ describe('pickup, park and paging groups', () => {
     const gone = await api(`/routing/pickup-groups/${made.body.data.id}`, { method: 'DELETE' });
     assert.equal(gone.status, 200);
     assert.equal(gone.body.numbers_released, 0);
+  });
+
+  /**
+   * A number on the thing that answers it.
+   *
+   * Pointing a DID at a menu lived only on the Phone numbers page, so nothing
+   * on the routing side ever said whether a menu could be reached from outside
+   * at all -- and a ring group answering the main line looked exactly like one
+   * only staff can dial. The list now carries the numbers pointing at each row
+   * and the type a DID would use to name it.
+   */
+  describe('the numbers that ring a routing target', () => {
+    let groupId;
+    let otherGroupId;
+    let menuId;
+    let didId;
+    let secondDidId;
+
+    before(async () => {
+      const group = async (name, number) => {
+        const made = await api('/routing/ring-groups?tenantId=1', {
+          method: 'POST',
+          body: { name, number, members: ['1001'] },
+        });
+        assert.equal(made.status, 201, JSON.stringify(made.body));
+        return made.body.data.id;
+      };
+      // Two, so "the numbers landed on the right row" is a claim that can fail.
+      otherGroupId = await group('Warehouse', '611');
+      groupId = await group('Reception', '610');
+
+      const menu = await api('/routing/ivrs?tenantId=1', {
+        method: 'POST',
+        body: { name: 'Main menu', number: '620', greeting: 'hello', options: [] },
+      });
+      assert.equal(menu.status, 201, JSON.stringify(menu.body));
+      menuId = menu.body.data.id;
+
+      /*
+       * Push the number ids clear of the routing ids before the real fixtures.
+       *
+       * Both are autoincrement and both started at 1, so DID 2 and ring group
+       * 2 were the same integer -- and a lookup keyed on the wrong one of them
+       * landed on the right row anyway. Two mutations that should have failed
+       * this file passed because of it. Ids that cannot coincide is the only
+       * way the assertions below mean what they say.
+       */
+      const buy = async (e164) => {
+        const did = await api('/dids', {
+          method: 'POST',
+          body: { e164, reseller_id: 1, tenant_id: 1 },
+        });
+        assert.equal(did.status, 201, JSON.stringify(did.body));
+        return did.body.data.id;
+      };
+      const point = async (id, type, dest) => {
+        const res = await api(`/dids/${id}`, {
+          method: 'PATCH',
+          body: { destination_type: type, destination_id: dest },
+        });
+        assert.equal(res.status, 200, JSON.stringify(res.body));
+      };
+
+      for (let i = 0; i < 6; i += 1) await buy(`+1303555${8000 + i}`);
+
+      didId = await buy('+13035559001');
+      await point(didId, 'ring_group', groupId);
+
+      // A second number on the *same* group. Two numbers landing on one target
+      // is ordinary -- a main line and the one on last year's van -- and it is
+      // the only case that exercises accumulating them, which a lookup keyed
+      // on the wrong column gets wrong while looking right for one.
+      secondDidId = await buy('+13035559003');
+      await point(secondDidId, 'ring_group', groupId);
+
+      // A second number on a *different kind*, so a lookup that ignored the
+      // destination type would hand this one to the ring group as well.
+      const menuDid = await buy('+13035559002');
+      await point(menuDid, 'ivr', menuId);
+
+      // The fixture only tests what it claims if these differ: with the row id
+      // and the number's id equal, a lookup keyed on the wrong one of them
+      // still lands on the right row and every assertion below passes.
+      const numberIds = [didId, secondDidId];
+      const rowIds = [groupId, otherGroupId, menuId];
+      for (const n of numberIds) {
+        assert.ok(
+          !rowIds.includes(n),
+          `number id ${n} is also a routing row id -- the assertions below cannot fail`,
+        );
+      }
+    });
+
+    test('the list says what an inbound number would call this kind', async () => {
+      // Read by the screen rather than kept as a second copy there. Two lists
+      // of which tabs can own a number is two places to forget one.
+      const res = await api('/routing/ring-groups?tenantId=1');
+      assert.equal(res.body.did_type, 'ring_group');
+    });
+
+    test('and carries the numbers pointing at each row', async () => {
+      const res = await api('/routing/ring-groups?tenantId=1');
+      const mine = res.body.data.find((r) => r.id === groupId);
+      assert.deepEqual(
+        mine.numbers.map((n) => n.e164).sort(),
+        ['+13035559001', '+13035559003'],
+      );
+
+      // Not smeared across the rest of the list, which is what a lookup keyed
+      // on the wrong column would do and would look correct on a page of one.
+      for (const other of res.body.data.filter((r) => r.id !== groupId)) {
+        assert.deepEqual(other.numbers, [], `${other.name} was given somebody else's number`);
+      }
+    });
+
+    test('a number on another kind of target is not counted here', async () => {
+      // The menu's number is a DID on this account pointed at something with
+      // its own id. A lookup that filtered on the tenant and forgot the type
+      // would hand it to whichever ring group shared that id.
+      const groups = await api('/routing/ring-groups?tenantId=1');
+      const everywhere = groups.body.data.flatMap((r) => r.numbers.map((n) => n.e164));
+      assert.ok(
+        !everywhere.includes('+13035559002'),
+        'the menu\'s number was reported against a ring group',
+      );
+
+      const menus = await api('/routing/ivrs?tenantId=1');
+      const menu = menus.body.data.find((r) => r.id === menuId);
+      assert.deepEqual(menu.numbers.map((n) => n.e164), ['+13035559002']);
+    });
+
+    test('another account\'s number never appears on this one\'s routing', async () => {
+      // The id spaces are separate, so tenant 2 holding a number pointed at
+      // *its own* ring group 1 is not exotic -- it is what happens on the
+      // second account anybody sets up. A lookup that filtered on the type and
+      // forgot the tenant would put that number on this account's screen.
+      const other = await api('/routing/ring-groups?tenantId=2', {
+        method: 'POST',
+        body: { name: 'Theirs', number: '610', members: [] },
+      });
+      assert.equal(other.status, 201, JSON.stringify(other.body));
+      const theirDid = await api('/dids', {
+        method: 'POST',
+        body: { e164: '+13035559100', reseller_id: 1, tenant_id: 2 },
+      });
+      assert.equal(theirDid.status, 201, JSON.stringify(theirDid.body));
+      await api(`/dids/${theirDid.body.data.id}`, {
+        method: 'PATCH',
+        body: { destination_type: 'ring_group', destination_id: other.body.data.id },
+      });
+
+      const mine = await api('/routing/ring-groups?tenantId=1');
+      const seen = mine.body.data.flatMap((r) => r.numbers.map((n) => n.e164));
+      assert.ok(!seen.includes('+13035559100'), "another account's number is on this account's screen");
+    });
+
+    test('a kind no number can reach says so rather than pretending', async () => {
+      // A pickup group has no number of its own; offering to assign one would
+      // be offering something the dialplan cannot render.
+      const res = await api('/routing/pickup-groups?tenantId=1');
+      assert.equal(res.body.did_type, null);
+    });
+
+    test('taking the number off leaves the group reachable only from inside', async () => {
+      const before = await api('/routing/ring-groups?tenantId=1');
+      const [num] = before.body.data.find((r) => r.id === groupId).numbers;
+      assert.equal(num.id, didId);
+
+      const freed = await api(`/dids/${num.id}`, {
+        method: 'PATCH',
+        body: { destination_type: 'unrouted', destination_id: null },
+      });
+      assert.equal(freed.status, 200);
+
+      // Only the one taken off. Detaching a number must not quietly release
+      // the others pointing at the same group.
+      const after = await api('/routing/ring-groups?tenantId=1');
+      assert.deepEqual(
+        after.body.data.find((r) => r.id === groupId).numbers.map((n) => n.e164),
+        ['+13035559003'],
+      );
+
+      // And it is back in the bank rather than gone -- the account still pays
+      // for it either way, and it is usually about to go on something else.
+      const spare = await api('/dids?tenantId=1&unrouted=true');
+      assert.ok(spare.body.data.some((d) => d.e164 === '+13035559001'));
+    });
+
+    test('queues answer the same shape, from their own router', async () => {
+      // Queues moved off /routing and this page followed them there. The shape
+      // has to match or the screen needs a special case for one tab.
+      const res = await api('/queues?tenantId=1');
+      assert.equal(res.status, 200);
+      assert.equal(res.body.did_type, 'queue');
+      for (const q of res.body.data) assert.ok(Array.isArray(q.numbers));
+    });
+
+    test('/routing/queues is not a thing, which is why the page asks /queues', async () => {
+      // Pinned because the page quietly asked this for months and rendered the
+      // 404 as "Nothing configured yet" -- indistinguishable from an account
+      // with no queues.
+      const res = await api('/routing/queues?tenantId=1');
+      assert.equal(res.status, 404);
+    });
   });
 });

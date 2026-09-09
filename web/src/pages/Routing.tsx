@@ -3,18 +3,33 @@ import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantParam } from '../lib/tenant';
+import { phone as formatPhone } from '../lib/format';
+import { AssignNumberModal } from '../components/AssignNumber';
 import { del, patch, post, useAction } from '../lib/hooks';
 import {
   Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, cx,
 } from '../components/ui';
 
+/**
+ * Call queues are not here.
+ *
+ * They had a tab, and it had been broken for as long as it had existed: queues
+ * moved off /routing to their own router and this page kept asking
+ * /routing/queues, which answers "Unknown routing resource". The table renders
+ * a failed fetch as "Nothing configured yet", so the tab looked like an
+ * account with no queues -- and the create form behind it posted to the same
+ * dead path.
+ *
+ * Rather than rebuild a second queue editor beside the real one, the tab is
+ * gone. Queues have their own page, their own nav entry, and now their own
+ * phone-number column on it.
+ */
 type Tab =
   | 'ring-groups'
   | 'pickup-groups'
   | 'park-groups'
   | 'paging-groups'
-  | 'queues'
   | 'ivrs'
   | 'ai-receptionists';
 
@@ -45,7 +60,6 @@ const TABS: { id: Tab; label: string; one: string; blurb: string }[] = [
     one: 'paging group',
     blurb: 'Announce to a set of desk phones, which answer themselves',
   },
-  { id: 'queues', label: 'Call queues', one: 'call queue', blurb: 'Hold callers in line and distribute to agents' },
   { id: 'ivrs', label: 'IVR menus', one: 'IVR menu', blurb: '"Press 1 for sales" auto-attendant menus' },
   {
     id: 'ai-receptionists',
@@ -62,11 +76,32 @@ export function Routing() {
   const [tab, setTab] = useState<Tab>('ring-groups');
   const [editing, setEditing] = useState<any | null>(null);
   const [creating, setCreating] = useState(false);
+  const [assigning, setAssigning] = useState<any | null>(null);
 
   const key = [tab, params];
-  const { data: rows = [], isLoading } = useQuery({
+  const { data: listed, isLoading } = useQuery({
     queryKey: key,
-    queryFn: () => api<any[]>(`/routing/${tab}${qs(params)}`),
+    // The envelope: `did_type` travels beside `data` and says what an inbound
+    // number calls this kind. Read from the server rather than kept as a
+    // second copy here -- two lists of which tabs can own a number is two
+    // places to forget one.
+    queryFn: () =>
+      api<{ data: any[]; did_type: string | null }>(`/routing/${tab}${qs(params)}`, { envelope: true }),
+  });
+  const rows = listed?.data ?? [];
+  const didType = listed?.did_type ?? null;
+
+  /**
+   * Numbers on this account pointed at nothing, for the picker below.
+   *
+   * Only fetched for a tab a number can actually reach, so the pickup-groups
+   * tab does not spend a request asking about numbers that could never be
+   * assigned to one.
+   */
+  const { data: spares = [] } = useQuery({
+    queryKey: ['dids', 'unrouted', params],
+    queryFn: () => api<any[]>(`/dids${qs({ ...params, unrouted: 'true' })}`),
+    enabled: Boolean(didType),
   });
   const { data: extensions = [] } = useQuery({
     queryKey: ['extensions', params],
@@ -163,16 +198,6 @@ export function Routing() {
         render: (r: any) =>
           r.duplex ? <Badge tone="info">two-way</Badge> : <Badge>announce only</Badge>,
       },
-    ],
-    queues: [
-      { key: 'num', header: 'Dial', render: (r: any) => <span className="tnum font-medium">{r.number}</span> },
-      { key: 'name', header: 'Queue', render: (r: any) => r.name },
-      { key: 'strategy', header: 'Strategy', render: (r: any) => <Badge>{r.strategy}</Badge> },
-      {
-        key: 'members', header: 'Agents',
-        render: (r: any) => <span className="text-xs">{r.members.join(', ') || 'none'}</span>,
-      },
-      { key: 'wait', header: 'Max wait', align: 'right' as const, render: (r: any) => `${Math.round(r.max_wait / 60)}m` },
     ],
     ivrs: [
       { key: 'num', header: 'Dial', render: (r: any) => <span className="tnum font-medium">{r.number}</span> },
@@ -271,8 +296,45 @@ export function Routing() {
     ],
   }[tab];
 
+  /**
+   * The outside numbers that ring this row, and a way to give it one.
+   *
+   * Assigning a number used to live only on the Phone numbers page, so
+   * building a menu meant going there afterwards, finding the number, and
+   * remembering which menu you had just made. Worse, nothing here ever said
+   * whether a menu had a number at all -- a ring group nobody outside can
+   * reach looked identical to one answering the main line.
+   *
+   * The write is a PATCH on the *number*, not on the row, because that is
+   * where the destination lives and it is the path that checks the target
+   * still exists and audits who pointed what where. This is a second door to
+   * it, not a second implementation.
+   */
+  const numbersColumn = {
+    key: 'numbers',
+    header: 'Phone number',
+    render: (r: any) => (
+      <div className="flex flex-wrap items-center gap-1">
+        {(r.numbers ?? []).map((n: any) => (
+          <Badge key={n.id} tone="good">
+            {formatPhone(n.e164)}
+          </Badge>
+        ))}
+        {!(r.numbers ?? []).length && (
+          <span className="text-xs text-slate-400 dark:text-neutral-500">none</span>
+        )}
+        {canEdit && (
+          <Button size="sm" variant="ghost" onClick={() => setAssigning(r)}>
+            {(r.numbers ?? []).length ? 'Change' : 'Assign'}
+          </Button>
+        )}
+      </div>
+    ),
+  };
+
   const allColumns = [
     ...columns,
+    ...(didType ? [numbersColumn] : []),
     {
       key: 'actions',
       header: '',
@@ -331,6 +393,16 @@ export function Routing() {
         )}
       </Card>
 
+      {assigning && didType && (
+        <AssignNumberModal
+          row={assigning}
+          didType={didType}
+          spares={spares}
+          invalidate={key}
+          onClose={() => setAssigning(null)}
+        />
+      )}
+
       {(creating || editing) && (
         <RoutingForm
           tab={tab}
@@ -383,9 +455,7 @@ function RoutingForm({
             }
           : tab === 'paging-groups'
             ? { name: '', number: '', members: [], duplex: false, skip_busy: true, announce: true }
-            : tab === 'queues'
-        ? { name: '', number: '', strategy: 'leastrecent', timeout: 30, max_wait: 300, members: [] }
-        : tab === 'ivrs'
+            : tab === 'ivrs'
           ? {
               name: '', number: '', greeting: 'custom/welcome', timeout: 8, invalid_retries: 3,
               options: [], timeout_dest: null, invalid_dest: null,
@@ -643,26 +713,6 @@ function RoutingForm({
           </div>
         )}
 
-        {tab === 'queues' && (
-          <div className="grid gap-4 sm:grid-cols-3">
-            <Field label="Distribution">
-              <Select value={form.strategy} onChange={(e) => set({ strategy: e.target.value })}>
-                <option value="leastrecent">Least recently called</option>
-                <option value="fewestcalls">Fewest calls</option>
-                <option value="ringall">Ring all agents</option>
-                <option value="rrmemory">Round robin</option>
-                <option value="random">Random</option>
-              </Select>
-            </Field>
-            <Field label="Agent timeout (s)">
-              <Input type="number" value={form.timeout} onChange={(e) => set({ timeout: Number(e.target.value) })} />
-            </Field>
-            <Field label="Max wait (s)">
-              <Input type="number" value={form.max_wait} onChange={(e) => set({ max_wait: Number(e.target.value) })} />
-            </Field>
-          </div>
-        )}
-
         {tab === 'ivrs' && <IvrOptions form={form} set={set} extensions={extensions} params={params} />}
 
         {tab === 'ai-receptionists' && (
@@ -672,9 +722,9 @@ function RoutingForm({
         {/* A ring group and a queue ring a list of people. A menu and a
             receptionist route to one, which is a different question and is
             asked above. */}
-        {(tab === 'ring-groups' || tab === 'queues' || tab === 'pickup-groups' || tab === 'paging-groups') && (
+        {(tab === 'ring-groups' || tab === 'pickup-groups' || tab === 'paging-groups') && (
           <Field
-            label={tab === 'queues' ? 'Agents' : tab === 'paging-groups' ? 'Phones' : 'Members'}
+            label={tab === 'paging-groups' ? 'Phones' : 'Members'}
             hint={
               tab === 'pickup-groups'
                 ? 'Lines whose calls these members may answer, and whose calls they may have answered — membership works both ways'

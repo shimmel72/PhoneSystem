@@ -6,6 +6,7 @@ import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { assertNumberFree, assertParkRangeFree, releaseNumbers } from '../lib/numbering.js';
 import { checkDestination, destinationEnum, describeDestination } from '../lib/destinations.js';
+import { numbersPointingAt } from '../lib/did-destination.js';
 import { aiProviderName, intentSlug, retireAssistant, syncAssistant } from '../services/ai-receptionist.js';
 import { assertTenantServed } from '../lib/service.js';
 import { speechAllowed, PHI_REFUSALS } from '../lib/phi.js';
@@ -64,6 +65,9 @@ const RESOURCES = {
   'ring-groups': {
     table: 'ring_groups',
     label: 'Ring group',
+    // What a DID's destination_type calls this. Present only on the kinds an
+    // inbound number can actually be pointed at -- see lib/did-destination.js.
+    didType: 'ring_group',
     jsonFields: ['members'],
     schema: z.object({
       name: z.string().min(1, 'Name is required'),
@@ -78,6 +82,7 @@ const RESOURCES = {
   ivrs: {
     table: 'ivrs',
     label: 'IVR menu',
+    didType: 'ivr',
     jsonFields: ['options'],
     // Stored as JSON like `options`, but a single object rather than a list,
     // so an empty string means "hang up" instead of "[]".
@@ -101,6 +106,7 @@ const RESOURCES = {
   'ai-receptionists': {
     table: 'ai_receptionists',
     label: 'AI receptionist',
+    didType: 'ai_receptionist',
     jsonFields: ['options'],
     objectFields: ['fallback_dest', 'unresolved_dest'],
     // The agent at the provider is written from the row on every save, so
@@ -392,7 +398,18 @@ router.get(
     const rows = db
       .prepare(`SELECT * FROM ${def.table} WHERE tenant_id = ? ORDER BY ${def.orderBy ?? 'number'}`)
       .all(tenant.id);
-    res.json({ data: rows.map(hydrate(def)) });
+
+    // Which outside numbers ring each of these. Sent with the list rather than
+    // fetched per row, and empty for the kinds a DID cannot be pointed at --
+    // a pickup group has no number of its own for anything to reach.
+    const byRow = def.didType ? numbersPointingAt(tenant.id, def.didType) : new Map();
+
+    res.json({
+      data: rows.map((r) => ({ ...hydrate(def)(r), numbers: byRow.get(r.id) ?? [] })),
+      // What a caller from outside would be pointed at, so the screen does not
+      // have to carry its own copy of which tabs can own a number.
+      did_type: def.didType ?? null,
+    });
   }),
 );
 

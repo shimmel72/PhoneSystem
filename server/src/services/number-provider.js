@@ -101,7 +101,27 @@ class TelnyxNumbers {
     return out;
   }
 
-  async search({ areaCode, contains, country = 'US', limit = 20 }) {
+  /**
+   * What the carrier has, by the three questions somebody actually asks.
+   *
+   * Telnyx names them its own way and the names are not guessable, so they are
+   * written down here rather than left to be inferred from the portal's:
+   *
+   *   national_destination_code   the area code, North America only
+   *   locality                    the town or city -- "Chicago"
+   *   administrative_area         the state or province, two letters -- "IL"
+   *
+   * There is deliberately no ZIP. The carrier has no postal-code filter, and a
+   * box that took one and quietly searched on something else would be worse
+   * than not offering it -- somebody would read the results as local when they
+   * are not. City and state answer the same question and the carrier can
+   * actually honour them.
+   *
+   * A city with no state is passed anyway rather than refused: Telnyx accepts
+   * locality on its own, and the results simply span every state with a town
+   * of that name. Narrowing that is what the state box is for.
+   */
+  async search({ areaCode, contains, locality, state, country = 'US', limit = 20 }) {
     const params = new URLSearchParams({
       'filter[country_code]': country,
       'filter[features][]': 'voice',
@@ -110,6 +130,8 @@ class TelnyxNumbers {
     });
     if (areaCode) params.set('filter[national_destination_code]', areaCode);
     if (contains) params.set('filter[phone_number][contains]', contains);
+    if (locality) params.set('filter[locality]', locality);
+    if (state) params.set('filter[administrative_area]', state);
 
     const rows = await this.#call('GET', `/available_phone_numbers?${params}`);
     return (Array.isArray(rows) ? rows : []).map((r) => ({
@@ -590,7 +612,15 @@ class SimulatedNumbers {
     };
   }
 
-  async search({ areaCode = '212', contains, limit = 20 }) {
+  /**
+   * The same three questions, answered without a carrier.
+   *
+   * The city and state asked for are echoed back on every row rather than
+   * ignored. A stub that answers "Simulated" to a search for Chicago cannot
+   * show that the filter reached it at all -- which is exactly the kind of
+   * fake that lets a dropped parameter pass every test and fail once, live.
+   */
+  async search({ areaCode = '212', contains, locality, state, limit = 20 }) {
     const out = [];
     for (let i = 0; i < Math.min(limit, 20); i++) {
       const line = String(100 + i).padStart(4, '0');
@@ -598,8 +628,8 @@ class SimulatedNumbers {
       if (contains && !e164.includes(contains)) continue;
       out.push({
         e164,
-        city: 'Simulated',
-        state: '--',
+        city: locality || 'Simulated',
+        state: state || '--',
         setup_cents: 0,
         monthly_cents: 100,
         reservable: true,

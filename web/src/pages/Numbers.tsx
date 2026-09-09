@@ -970,17 +970,54 @@ type Available = {
  */
 function BuyNumbersModal({ onClose, invalidate }: { onClose: () => void; invalidate: any[] }) {
   const { isSuper } = useAuth();
-  const { tenants } = useTenant();
+  const { tenants, current, entered } = useTenant();
   const [areaCode, setAreaCode] = useState('');
-  const [tenantId, setTenantId] = useState('');
+  const [locality, setLocality] = useState('');
+  const [state, setState] = useState('');
+  /**
+   * The customer whose PBX this was opened from.
+   *
+   * Buying a number while working inside an account and then being asked which
+   * account it is for is the portal forgetting where you are standing. The
+   * answer is on the screen already -- it is in the header -- and the cost of
+   * getting it wrong is a number bought onto the wrong customer's bill and
+   * pointed at their switch.
+   *
+   * Still a dropdown, and still changeable: buying spare stock while inside an
+   * account is a real thing to want. What changes is which way round the
+   * default is.
+   */
+  const [tenantId, setTenantId] = useState(entered && current ? String(current.id) : '');
   const [picked, setPicked] = useState<string[]>([]);
   const [bought, setBought] = useState<{ ok: string[]; failed: { e164: string; reason: string }[] } | null>(null);
 
   const search = useAction({
-    request: () => api<any>(`/dids/available${qs({ area_code: areaCode || undefined, limit: 20 })}`, { envelope: true }),
+    request: () =>
+      api<any>(
+        `/dids/available${qs({
+          area_code: areaCode || undefined,
+          locality: locality.trim() || undefined,
+          state: state.trim() || undefined,
+          limit: 20,
+        })}`,
+        { envelope: true },
+      ),
   });
   const results: Available[] = search.data?.data ?? [];
   const live = search.data?.live === true;
+
+  const runSearch = () => {
+    setBought(null);
+    search.mutate(undefined);
+  };
+  // Enter searches from any of the three boxes. Typing an area code and
+  // pressing Enter is what everybody does first, and a form that swallows it
+  // reads as broken.
+  const onEnter = (e: React.KeyboardEvent) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    runSearch();
+  };
 
   const toggle = (e164: string) =>
     setPicked((p) => (p.includes(e164) ? p.filter((x) => x !== e164) : [...p, e164]));
@@ -1097,21 +1134,43 @@ function BuyNumbersModal({ onClose, invalidate }: { onClose: () => void; invalid
             accessible name -- so a screen reader announces an unnamed button
             and the visible word "Search" is never read. */}
         <div className="flex flex-wrap items-start gap-4">
-          <Field label="Area code" hint="Three digits, e.g. 216" className="w-32">
+          <Field label="Area code" hint="Three digits" className="w-28">
             <Input
               value={areaCode}
               onChange={(e) => setAreaCode(e.target.value.replace(/\D/g, '').slice(0, 3))}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  setBought(null);
-                  search.mutate(undefined);
-                }
-              }}
+              onKeyDown={onEnter}
               placeholder="216"
             />
           </Field>
-          <Field label="Assign to customer" hint="Leave unassigned to hold as spare stock" className="min-w-56 flex-1">
+          {/* Town and state rather than a postal code, which the carrier has no
+              filter for. A ZIP box that quietly searched on something else
+              would be worse than not offering one: the results would read as
+              local when they are not. */}
+          <Field label="Town" hint="Or leave blank" className="w-44">
+            <Input
+              value={locality}
+              onChange={(e) => setLocality(e.target.value)}
+              onKeyDown={onEnter}
+              placeholder="Cleveland"
+            />
+          </Field>
+          <Field label="State" hint="Two letters" className="w-24">
+            <Input
+              value={state}
+              onChange={(e) => setState(e.target.value.replace(/[^A-Za-z]/g, '').slice(0, 2).toUpperCase())}
+              onKeyDown={onEnter}
+              placeholder="OH"
+            />
+          </Field>
+          <Field
+            label="Assign to customer"
+            hint={
+              entered && current
+                ? `Assumed from the account you are in — ${current.name}`
+                : 'Leave unassigned to hold as spare stock'
+            }
+            className="min-w-56 flex-1"
+          >
             <Select value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
               <option value="">Unassigned</option>
               {tenants.map((t) => (
@@ -1124,10 +1183,7 @@ function BuyNumbersModal({ onClose, invalidate }: { onClose: () => void; invalid
           <Button
             className="mt-[1.375rem]"
             disabled={search.isPending}
-            onClick={() => {
-              setBought(null);
-              search.mutate(undefined);
-            }}
+            onClick={runSearch}
           >
             {search.isPending ? 'Searching…' : 'Search'}
           </Button>

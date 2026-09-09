@@ -6,6 +6,7 @@ import { useTenant, useTenantScope } from '../lib/tenant';
 import { del, fieldErrors, patch, post, put, useAction } from '../lib/hooks';
 import { duration, number as fmtNumber, phone, relative } from '../lib/format';
 import { BarChart, StatTile } from '../components/charts';
+import { AssignNumberModal } from '../components/AssignNumber';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, EmptyState, ErrorNote, Field, Input,
   LoadingBlock, Modal, PageHeader, Select, StatusDot, Toggle,
@@ -69,6 +70,7 @@ export function Queues() {
   const { params, ready } = useTenantScope();
   const [open, setOpen] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
+  const [assigning, setAssigning] = useState<Queue | null>(null);
 
   // isPending, not isLoading. `isLoading` is `isPending && isFetching`, so a
   // query held back by `enabled` reports false -- and with `data` defaulted to
@@ -81,6 +83,20 @@ export function Queues() {
     // Agents pause and unpause through a shift, so a board left open should
     // not be showing this morning's staffing.
     refetchInterval: 30_000,
+  });
+
+  /**
+   * Numbers on this account pointed at nothing, for the picker.
+   *
+   * A queue is a call routing destination like a menu or a ring group, and
+   * giving one a number used to mean going to the Phone numbers page and
+   * remembering which queue you had just built. The same control is on the
+   * routing page for the other kinds; this is the queue's.
+   */
+  const { data: spares = [] } = useQuery({
+    queryKey: ['dids', 'unrouted', params],
+    queryFn: () => api<any[]>(`/dids${qs({ ...params, unrouted: 'true' })}`),
+    enabled: ready,
   });
 
   const columns: Column<Queue>[] = [
@@ -149,6 +165,27 @@ export function Queues() {
       render: (q) => <span className="tnum text-xs">{fmtNumber(q.waiting_today)}</span>,
     },
     {
+      key: 'numbers',
+      header: 'Phone number',
+      render: (q) => (
+        <div className="flex flex-wrap items-center gap-1">
+          {(q.numbers ?? []).map((n: any) => (
+            <Badge key={n.id} tone="good">
+              {phone(n.e164)}
+            </Badge>
+          ))}
+          {!(q.numbers ?? []).length && (
+            <span className="text-xs text-slate-400 dark:text-neutral-500">none</span>
+          )}
+          {canEdit && (
+            <Button size="sm" variant="ghost" onClick={() => setAssigning(q)}>
+              {(q.numbers ?? []).length ? 'Change' : 'Assign'}
+            </Button>
+          )}
+        </div>
+      ),
+    },
+    {
       key: 'act',
       header: '',
       align: 'right',
@@ -194,6 +231,15 @@ export function Queues() {
         )}
       </Card>
 
+      {assigning && (
+        <AssignNumberModal
+          row={assigning}
+          didType="queue"
+          spares={spares}
+          invalidate={['queues', params]}
+          onClose={() => setAssigning(null)}
+        />
+      )}
       {open !== null && <QueueModal id={open} onClose={() => setOpen(null)} />}
       {creating && <NewQueueModal onClose={() => setCreating(false)} onCreated={(id) => setOpen(id)} />}
     </>

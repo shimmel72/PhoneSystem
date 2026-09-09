@@ -116,6 +116,58 @@ describe('buying numbers from the carrier', () => {
     assert.equal((await api('/dids', { token })).body.data.length, before, 'a search bought something');
   });
 
+  /**
+   * Searching where somebody actually is.
+   *
+   * An area code is the wrong question in half of the country -- 216 is
+   * Cleveland and so is 440, and somebody opening an office in Lakewood knows
+   * the town, not which of the two it landed in. Telnyx takes `locality` and
+   * `administrative_area` for exactly this, so the portal asks for a town and
+   * a state and passes them through.
+   *
+   * There is no ZIP here on purpose: the carrier has no postal-code filter.
+   * See the note on TelnyxNumbers.search.
+   */
+  describe('searching by where the numbers are', () => {
+    test('a town and a state reach the carrier', async () => {
+      const res = await api('/dids/available?locality=Cleveland&state=OH&limit=3', { token });
+      assert.equal(res.status, 200);
+      assert.ok(res.body.data.length > 0, 'a town-and-state search returned nothing');
+      // The stub echoes what it was filtered on, which is the only way to show
+      // the parameters arrived rather than being dropped on the floor.
+      assert.equal(res.body.data[0].city, 'Cleveland');
+      assert.equal(res.body.data[0].state, 'OH');
+    });
+
+    test('a lower-case state is the same question', async () => {
+      const res = await api('/dids/available?locality=Cleveland&state=oh&limit=1', { token });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.data[0].state, 'OH');
+    });
+
+    test('a town on its own is allowed', async () => {
+      // Telnyx accepts locality without a state; the results just span every
+      // state with a town of that name. Refusing it here would be the portal
+      // being stricter than the carrier for no reason.
+      const res = await api('/dids/available?locality=Springfield&limit=1', { token });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.data[0].city, 'Springfield');
+    });
+
+    test('a search with nothing in it is refused', async () => {
+      // Otherwise the carrier answers with twenty numbers from anywhere, which
+      // reads as "this is what is near you" and is not.
+      const res = await api('/dids/available?limit=5', { token });
+      assert.equal(res.status, 422);
+      assert.match(res.body.error, /area code|town/i);
+    });
+
+    test('a state that is not two letters is refused before the carrier is called', async () => {
+      const res = await api('/dids/available?state=Ohio&limit=5', { token });
+      assert.equal(res.status, 422);
+    });
+  });
+
   test('a number already in inventory is marked, not silently offered', async () => {
     // Offering it would let somebody buy a number they already pay for.
     const res = await api('/dids/available?area_code=303&limit=5', { token });

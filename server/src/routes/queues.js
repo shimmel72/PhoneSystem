@@ -5,6 +5,7 @@ import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { assertTenantServed } from '../lib/service.js';
 import { assertNumberFree, releaseNumbers } from '../lib/numbering.js';
+import { numbersPointingAt } from '../lib/did-destination.js';
 import { requireCustomerAdmin } from './extensions.js';
 import {
   STRATEGIES, JOIN_EMPTY, LEAVE_WHEN_EMPTY, ANNOUNCE_POSITION, ANNOUNCE_HOLD_TIME, AUTOPAUSE,
@@ -97,10 +98,15 @@ router.get(
     const tenant = req.scope.resolveTenant(req);
     const rows = db
       .prepare('SELECT * FROM queues WHERE tenant_id = ? ORDER BY number').all(tenant.id);
+    // The outside numbers that ring each queue, the same way the routing page
+    // gets them for menus and ring groups. One query for the list.
+    const byQueue = numbersPointingAt(tenant.id, 'queue');
     res.json({
+      did_type: 'queue',
       data: rows.map((q) => ({
         ...q,
         ...readiness(q.id),
+        numbers: byQueue.get(q.id) ?? [],
         // Cheap enough per row, and it is the number people scan the list
         // for -- a queue nobody can answer looks identical otherwise.
         waiting_today: db
