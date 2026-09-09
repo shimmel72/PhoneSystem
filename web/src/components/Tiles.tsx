@@ -20,6 +20,16 @@ export type Tile = {
   blurb: string;
   stat?: string;
   statLabel?: string;
+  /**
+   * The whole of why the number is missing, for hovering over.
+   *
+   * The label has room for "could not be loaded (500)" and no more, and a
+   * status on its own does not say *what* went wrong -- the server already
+   * sent the reason in the response body and it was being thrown away. Kept
+   * out of the label rather than truncated into it: this is for the one person
+   * who is trying to fix it, not for everyone reading the page.
+   */
+  statTitle?: string;
   icon: string;
   /** A capability this tile needs, filtered by the page that builds the list. */
   needs?: 'pricing';
@@ -79,7 +89,7 @@ export function TileGrid({ tiles }: { tiles: Tile[] }) {
             <p className="text-base font-semibold text-slate-900 dark:text-neutral-100">{t.title}</p>
             <p className="mt-0.5 text-sm text-slate-500 dark:text-neutral-400">{t.blurb}</p>
             {t.stat !== undefined && (
-              <p className="mt-4 flex items-baseline gap-1.5">
+              <p className="mt-4 flex items-baseline gap-1.5" title={t.statTitle}>
                 <span className="tnum text-2xl font-semibold text-slate-900 dark:text-neutral-50">
                   {t.stat}
                 </span>

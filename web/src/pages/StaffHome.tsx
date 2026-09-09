@@ -91,6 +91,10 @@ export function StaffHome() {
     return status ? `could not be loaded (${status})` : 'could not be loaded';
   };
 
+  /** The server's own words, for hovering over. Absent unless it failed. */
+  const statusDetail = (q: { isError: boolean; error?: unknown }) =>
+    (q.isError ? (q.error as Error | undefined)?.message || undefined : undefined);
+
   const open = quotes.filter((q) => ['draft', 'sent'].includes(q.status)).length;
   const owing = tenants.filter((t) => (t.balance_due_cents ?? 0) > 0).length;
 
@@ -198,6 +202,7 @@ export function StaffHome() {
       blurb: 'Who sells on the platform, and to whom',
       stat: settled(resellersQ, number(resellers.length)),
       statLabel: statusLabel(resellersQ, resellers.length === 1 ? 'reseller' : 'resellers'),
+      statTitle: statusDetail(resellersQ),
       icon: 'resellers',
     },
     {
@@ -229,6 +234,7 @@ export function StaffHome() {
             ? 'trunk registered'
             : 'trunks registered',
       ),
+      statTitle: statusDetail(trunksQ),
       icon: 'trunks',
     },
     {
@@ -237,6 +243,7 @@ export function StaffHome() {
       blurb: 'What it costs you to carry a call',
       stat: settled(ratesQ, number(ratePrefixes)),
       statLabel: statusLabel(ratesQ, ratePrefixes === 1 ? 'prefix' : 'prefixes'),
+      statTitle: statusDetail(ratesQ),
       icon: 'rates',
     },
     // The shelf every reseller sells from. Beside Wholesale rates because it
@@ -249,6 +256,7 @@ export function StaffHome() {
       blurb: 'What resellers sell, and what a seat costs them',
       stat: settled(plansQ, number(platformPlans.length)),
       statLabel: statusLabel(plansQ, platformPlans.length === 1 ? 'plan published' : 'plans published'),
+      statTitle: statusDetail(plansQ),
       icon: 'pricing',
       needs: 'pricing',
     },
