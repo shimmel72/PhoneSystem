@@ -1701,11 +1701,19 @@ describe('registering a phone with the vendor, so it never has to be touched', (
 
       // Where the handset reads it, not merely somewhere in the file.
       assert.match(body, new RegExp(`^static\\.security\\.user_password = admin:${mine}$`, 'm'));
-      assert.match(body, /^static\.security\.user_name\.admin = admin$/m);
-      // And the three settings this release added, on the same real file.
+      // And the account is not renamed in the same file, which is what stopped
+      // the password being set at all -- see the note in phone-models.js.
+      assert.doesNotMatch(body, /^static\.security\.user_name\.admin/m);
+      // The behaviour settings, on the same real file.
       assert.match(body, /^local_time\.time_format = 0$/m);
       assert.match(body, /^features\.missed_call_popup\.enable = 0$/m);
       assert.match(body, /^features\.intercom\.allow = 1$/m);
+      // And the codecs, named the way Yealink indexes them rather than by a
+      // row number. This is the assertion that would have caught the parameter
+      // family being wrong.
+      assert.match(body, /^account\.1\.codec\.opus\.enable = 1$/m);
+      assert.match(body, /^account\.1\.codec\.opus\.priority = 1$/m);
+      assert.doesNotMatch(body, /payload_type/);
     } finally {
       point(was);
       write.close();
@@ -2240,9 +2248,27 @@ describe('bringing a starter template forward on upgrade', () => {
 
     for (const m of setting) {
       if (m.vendor === 'Yealink') {
-        // Yealink takes "user:password" and needs the name set alongside it.
-        assert.match(m.template, /security\.user_name\.admin = admin/);
+        // "user:password", where the user names the account being changed.
         assert.match(m.template, /security\.user_password = admin:\{\{admin_password\}\}/);
+        /*
+         * And the account is *not* renamed alongside it, which the templates
+         * used to do. Setting security.user_name.admin in the same file is a
+         * documented Yealink fault -- the phone renames the account partway
+         * through provisioning and then no longer knows where to put the
+         * password, so neither takes and the handset keeps the factory one.
+         *
+         * Matched against parameter lines only: the templates now carry a
+         * comment naming the parameter to explain why it is absent, and a
+         * search of the whole file would find that and fail.
+         */
+        const params = m.template
+          .split('\n')
+          .filter((l) => !l.trimStart().startsWith('##'));
+        assert.deepEqual(
+          params.filter((l) => /user_name\.admin/.test(l)),
+          [],
+          `${m.model} renames the admin account, which stops the password being set`,
+        );
       } else {
         // Every Polycom device.* parameter needs its .set companion, or the
         // value is parsed and then ignored -- a file that reads as correct and

@@ -45,6 +45,7 @@ export const CODECS = [
     hint: 'Wideband, and the one that survives a mobile network. Needs codec_opus on the switch — check with "module show like opus" before relying on it.',
     wideband: true,
     yealink: 'opus',
+    yealinkParam: 'opus',
     fanvil: 'opus',
     polycom: 'Opus',
     grandstream: 123,
@@ -55,6 +56,7 @@ export const CODECS = [
     hint: 'HD voice between desk phones on the same network. Every vendor here supports it.',
     wideband: true,
     yealink: 'G722',
+    yealinkParam: 'g722',
     fanvil: 'G722',
     polycom: 'G722',
     grandstream: 9,
@@ -65,6 +67,7 @@ export const CODECS = [
     hint: 'What North American carriers speak. Keep it on any line that reaches the PSTN.',
     wideband: false,
     yealink: 'PCMU',
+    yealinkParam: 'pcmu',
     fanvil: 'PCMU',
     polycom: 'G711_Mu',
     grandstream: 0,
@@ -75,6 +78,7 @@ export const CODECS = [
     hint: 'The same thing outside North America.',
     wideband: false,
     yealink: 'PCMA',
+    yealinkParam: 'pcma',
     fanvil: 'PCMA',
     polycom: 'G711_A',
     grandstream: 8,
@@ -85,6 +89,7 @@ export const CODECS = [
     hint: 'An eighth of the bandwidth and it sounds like it. For sites on a thin link.',
     wideband: false,
     yealink: 'G729',
+    yealinkParam: 'g729',
     fanvil: 'G729',
     polycom: 'G729_AB',
     grandstream: 18,
@@ -95,6 +100,7 @@ export const CODECS = [
     hint: 'Half of G.711 without a licence. Older handsets and some ATAs.',
     wideband: false,
     yealink: 'G726-32',
+    yealinkParam: 'g726_32',
     fanvil: 'G726-32',
     grandstream: 2,
     // Polycom spells this per-rate and per-firmware, so it is left out rather
@@ -204,33 +210,57 @@ function omitted(names, vendor) {
 }
 
 /**
- * Yealink's codec table, which is indexed by priority.
+ * Yealink's codec table, which is indexed by the codec's own name.
  *
- * The trailing zeroes are not padding. The table is the phone's, not the
- * file's: writing four codecs into rows 1-4 leaves rows 5 onward holding
- * whatever the handset shipped with, so a phone told to prefer Opus still
- * offers G.723 at the bottom of its list. Disabling the rest is what makes
- * this a list rather than a prefix. Rows past the end of a model's table are
- * ignored, which is why it is safe to go past every model's.
+ * This was wrong, and wrong in the way that is hardest to notice. It used to
+ * write
+ *
+ *     account.1.codec.1.enable = 1
+ *     account.1.codec.1.payload_type = opus
+ *     account.1.codec.1.priority = 1
+ *
+ * -- a numbered slot with the codec named inside it. Yealink indexes the table
+ * by the codec instead:
+ *
+ *     account.1.codec.opus.enable = 1
+ *     account.1.codec.opus.priority = 1
+ *
+ * A Yealink silently ignores a parameter name it does not recognise, so the
+ * old form generated a file that looked configured, provisioned without an
+ * error, and left every handset on whatever codecs it shipped with. Nothing
+ * anywhere said so. It reached a customer's desk before it was found.
+ *
+ * The names are Yealink's, not ours: pcmu, pcma, g722, g729, g726_32, opus.
+ * Each is on its codec in the table above rather than derived from our name,
+ * because they do not follow a rule -- "ulaw" is pcmu and "g726" is g726_32.
+ *
+ * The zeroes are not padding. The table belongs to the phone: a codec left
+ * unwritten keeps whatever the handset shipped with, so a phone told to prefer
+ * Opus still offers G.723 at the bottom of its list until it is told not to.
+ * Disabling the rest is what makes this a list rather than a prefix.
  */
-export function codecsYealink(names, { account = 1, rows = 12 } = {}) {
-  const chosen = renderable(names, 'yealink');
+export function codecsYealink(names, { account = 1 } = {}) {
+  const chosen = renderable(names, 'yealinkParam');
   if (!chosen.length) return '';
 
   const lines = [];
-  const skipped = omitted(names, 'yealink');
+  const skipped = omitted(names, 'yealinkParam');
   if (skipped.length) lines.push(`## Not set here, no Yealink parameter for it: ${skipped.join(', ')}`);
 
   chosen.forEach((codec, i) => {
-    const n = i + 1;
     lines.push(
-      `account.${account}.codec.${n}.enable = 1`,
-      `account.${account}.codec.${n}.payload_type = ${codec.yealink}`,
-      `account.${account}.codec.${n}.priority = ${n}`,
+      `account.${account}.codec.${codec.yealinkParam}.enable = 1`,
+      `account.${account}.codec.${codec.yealinkParam}.priority = ${i + 1}`,
     );
   });
-  for (let n = chosen.length + 1; n <= rows; n++) {
-    lines.push(`account.${account}.codec.${n}.enable = 0`);
+
+  // Everything this platform knows how to name and nobody picked, turned off
+  // by name. There is no "rows past the end" to rely on any more -- an unnamed
+  // codec is simply one the file never mentioned.
+  const picked = new Set(chosen.map((c) => c.name));
+  for (const codec of CODECS) {
+    if (codec.yealinkParam === undefined || picked.has(codec.name)) continue;
+    lines.push(`account.${account}.codec.${codec.yealinkParam}.enable = 0`);
   }
   return lines.join('\n');
 }

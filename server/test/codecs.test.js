@@ -69,23 +69,48 @@ describe('what may be saved', () => {
 });
 
 describe('telling a Yealink', () => {
-  test('numbers the table in the order that was chosen', () => {
-    const out = codecsYealink('opus,ulaw', { rows: 4 });
-    assert.match(out, /account\.1\.codec\.1\.payload_type = opus/);
-    assert.match(out, /account\.1\.codec\.2\.payload_type = PCMU/);
-    assert.match(out, /account\.1\.codec\.1\.priority = 1/);
+  /**
+   * Indexed by the codec, not by a row number.
+   *
+   * This is the whole of a fault that reached a customer's desk. The generator
+   * used to write a numbered slot with the codec named inside it --
+   * `account.1.codec.1.payload_type = opus` -- and Yealink indexes the table
+   * by the codec itself. A Yealink ignores a parameter name it does not
+   * recognise without a word, so the file provisioned cleanly, looked right in
+   * the portal, and left every handset on the codecs it shipped with.
+   *
+   * Asserted as whole lines rather than fragments: `codec.1.enable` is a
+   * substring of nothing here, but `codec.opus` is a substring of
+   * `codec.opus.priority`, and a test that matched loosely would pass on the
+   * next spelling that is nearly right.
+   */
+  test('names each codec the way Yealink indexes them', () => {
+    const lines = codecsYealink('opus,ulaw').split('\n');
+    assert.ok(lines.includes('account.1.codec.opus.enable = 1'), lines.join(' | '));
+    assert.ok(lines.includes('account.1.codec.opus.priority = 1'));
+    assert.ok(lines.includes('account.1.codec.pcmu.enable = 1'));
+    assert.ok(lines.includes('account.1.codec.pcmu.priority = 2'));
+
+    // The old shape, gone. Kept as an explicit refusal because it is the one
+    // mistake here that costs a site visit to find.
+    assert.doesNotMatch(codecsYealink('opus,ulaw'), /payload_type/);
+    assert.doesNotMatch(codecsYealink('opus,ulaw'), /codec\.\d+\./);
   });
 
   /**
-   * The table belongs to the phone, not to the file. Four codecs written into
-   * rows 1-4 leave rows 5 onward holding whatever the handset shipped with, so
-   * a phone told to prefer Opus still offers G.723 at the bottom of its list.
+   * The table belongs to the phone, not to the file. A codec the file never
+   * mentions keeps whatever the handset shipped with, so a phone told to
+   * prefer Opus still offers G.729 underneath it.
    */
-  test('turns off the rows nobody asked for', () => {
-    const out = codecsYealink('opus,ulaw', { rows: 4 });
-    assert.match(out, /account\.1\.codec\.3\.enable = 0/);
-    assert.match(out, /account\.1\.codec\.4\.enable = 0/);
-    assert.doesNotMatch(out, /codec\.3\.payload_type/);
+  test('turns off every codec nobody asked for, by name', () => {
+    const lines = codecsYealink('opus,ulaw').split('\n');
+    assert.ok(lines.includes('account.1.codec.pcma.enable = 0'));
+    assert.ok(lines.includes('account.1.codec.g722.enable = 0'));
+    assert.ok(lines.includes('account.1.codec.g729.enable = 0'));
+    assert.ok(lines.includes('account.1.codec.g726_32.enable = 0'));
+    // Off, and with no priority: a disabled codec ranked third is a
+    // contradiction the phone has to resolve for us.
+    assert.doesNotMatch(codecsYealink('opus,ulaw'), /codec\.g722\.priority/);
   });
 
   test('says which codecs it had no parameter for', () => {
@@ -238,14 +263,40 @@ describe('every built-in template is told the codecs', () => {
   for (const model of STARTER_PHONE_MODELS) {
     const name = `${model.vendor} ${model.model}`;
 
+    /**
+     * Line for line against the generator, not a pattern that happens to match.
+     *
+     * This used to assert /opus|Opus|123/ and /PCMU|G711_Mu|>0</ -- any of
+     * those characters, anywhere in the file. It passed for two years while
+     * every Yealink template carried codec parameters Yealink does not have,
+     * because "opus" appears in `account.1.codec.1.payload_type = opus` just
+     * as happily as in the parameter name that actually works. A test that
+     * cannot tell the two apart is a test that could never have caught this.
+     */
     test(`${name} renders the chosen codecs`, () => {
       assert.deepEqual(unknownPlaceholders(model.template), []);
       const { text: out } = render(model.template, vars, { format: model.format });
 
-      // Whatever the vendor's spelling, both chosen codecs have to be in the
-      // file and the one nobody chose must not be ranked above them.
-      assert.ok(/opus|Opus|123/.test(out), `${name} does not mention Opus`);
-      assert.ok(/PCMU|G711_Mu|>0</.test(out), `${name} does not mention G.711 u-law`);
+      const generated = {
+        Yealink: () => codecsYealink(vars.codecs),
+        Polycom: () => codecsPolycom(vars.codecs),
+        Grandstream: () => codecsGrandstream(vars.codecs),
+        Fanvil: () => codecsFanvil(vars.codecs),
+      }[model.vendor];
+      assert.ok(generated, `no codec generator known for ${model.vendor}`);
+
+      const wanted = generated()
+        .split('\n')
+        .map((l) => l.trim())
+        // The comment naming what a vendor has no spelling for travels with
+        // the block and is not the part under test.
+        .filter((l) => l && !/^(<!--|##|;)/.test(l));
+      assert.ok(wanted.length > 0, `${name} generated no codec lines at all`);
+      assert.deepEqual(
+        wanted.filter((l) => !out.includes(l)),
+        [],
+        `${name} is missing codec lines the generator produced`,
+      );
       assert.doesNotMatch(out, /\{\{\s*codecs/, `${name} left a codec placeholder unrendered`);
     });
   }

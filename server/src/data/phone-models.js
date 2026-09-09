@@ -1896,12 +1896,83 @@ const POLYCOM_V6 = `<?xml version="1.0" encoding="UTF-8"?>
  * whatever the release appended -- because that is what is actually sitting in
  * an operator's database.
  */
+/*
+ * The releases that stopped renaming the admin account while setting its
+ * password, and started naming codecs the way Yealink indexes them.
+ *
+ * Written as a delta on the version before rather than a second copy of two
+ * hundred lines: the old text has to survive verbatim for `supersedes` to
+ * recognise a deployment sitting on it, and two copies of a template is two
+ * places for them to drift.
+ */
+const PASSWORD_FIX_STATIC = [
+  '##',
+  '## The name has to be set alongside it -- the value is "user:password", and',
+  '## "admin" is the account this changes.',
+  'static.security.user_name.admin = admin',
+  'static.security.user_password = admin:{{admin_password}}',
+].join('\n');
+
+const PASSWORD_FIXED_STATIC = [
+  '##',
+  '## The value is "user:password" and "admin" is the account being changed.',
+  '##',
+  '## The account is deliberately NOT renamed alongside it. Setting',
+  '## static.security.user_name.admin in the same file is a documented Yealink',
+  '## fault: the phone renames the account partway through provisioning and then',
+  '## no longer knows where to put the password, so neither takes. That is what',
+  '## this file used to do, and it is why the password never changed.',
+  'static.security.user_password = admin:{{admin_password}}',
+].join('\n');
+
+const YEALINK_V8 = YEALINK_V7.replace(PASSWORD_FIX_STATIC, PASSWORD_FIXED_STATIC);
+const YEALINK_T58W_V7 = YEALINK_T58W_V6.replace(PASSWORD_FIX_STATIC, PASSWORD_FIXED_STATIC);
+const YEALINK_CP_V3 = YEALINK_CP_V2.replace(PASSWORD_FIX_STATIC, PASSWORD_FIXED_STATIC);
+const YEALINK_DECT_V3 = YEALINK_DECT_V2.replace(
+  '## details in the portal. The value is "user:password", and "admin" is the' +
+    '\n' +
+  '## account this changes.' +
+    '\n' +
+  '##' +
+    '\n' +
+  '## Without the "static." prefix here, which is the form a base station\'s own' +
+    '\n' +
+  '## template uses. The two are not interchangeable on every firmware and this' +
+    '\n' +
+  '## is the one that has been seen working on this family.' +
+    '\n' +
+  'security.user_name.admin = admin' +
+    '\n' +
+  'security.user_password = admin:{{admin_password}}',
+  '## details in the portal. The value is "user:password", and "admin" is the' +
+    '\n' +
+  '## account this changes.' +
+    '\n' +
+  '##' +
+    '\n' +
+  '## Without the "static." prefix here, which is the form a base station\'s own' +
+    '\n' +
+  '## template uses. The two are not interchangeable on every firmware and this' +
+    '\n' +
+  '## is the one that has been seen working on this family.' +
+    '\n' +
+  '##' +
+    '\n' +
+  '## The account is deliberately NOT renamed alongside it -- see the note on the' +
+    '\n' +
+  '## desk-phone template. Setting the name in the same file stops the password' +
+    '\n' +
+  '## being set at all.' +
+    '\n' +
+  'security.user_password = admin:{{admin_password}}',
+);
+
 export const LAST_RELEASE = {
-  'Yealink T4x / T5x series': YEALINK_V6 + '{{autoprovision_yealink}}\n',
-  'Yealink T58W / T58W Pro': YEALINK_T58W_V5 + '{{autoprovision_yealink}}\n',
-  'Yealink DECT bases — W60B / W70B / W80B / W90B': YEALINK_DECT_V1 + '{{autoprovision_yealink}}\n',
+  'Yealink T4x / T5x series': YEALINK_V7 + '{{autoprovision_yealink}}\n',
+  'Yealink T58W / T58W Pro': YEALINK_T58W_V6 + '{{autoprovision_yealink}}\n',
+  'Yealink DECT bases — W60B / W70B / W80B / W90B': YEALINK_DECT_V2 + '{{autoprovision_yealink}}\n',
   'Yealink Conference phones — CP920 / CP925 / CP935W / CP960 / CP965':
-    YEALINK_CP_V1 + '{{autoprovision_yealink}}\n',
+    YEALINK_CP_V2 + '{{autoprovision_yealink}}\n',
   'Polycom VVX series': POLYCOM_V5.replace(
     '{{codecs_polycom}}',
     '{{codecs_polycom}}\n{{autoprovision_polycom}}',
@@ -1933,8 +2004,9 @@ export const STARTER_PHONE_MODELS = [
     supersedes: [
       YEALINK_V1, YEALINK_V2, YEALINK_V3, YEALINK_V4, YEALINK_V5, YEALINK_V6,
       YEALINK_V6 + '{{autoprovision_yealink}}\n',
+      YEALINK_V7 + '{{autoprovision_yealink}}\n',
     ],
-    template: YEALINK_V7 + '{{autoprovision_yealink}}\n',
+    template: YEALINK_V8 + '{{autoprovision_yealink}}\n',
   },
   {
     vendor: 'Yealink',
@@ -1944,6 +2016,7 @@ export const STARTER_PHONE_MODELS = [
     supersedes: [
       YEALINK_T58W_V1, YEALINK_T58W_V2, YEALINK_T58W_V3, YEALINK_T58W_V4, YEALINK_T58W_V5,
       YEALINK_T58W_V5 + '{{autoprovision_yealink}}\n',
+      YEALINK_T58W_V6 + '{{autoprovision_yealink}}\n',
     ],
     notes:
       'The Android handsets: T56A, T58A, T58V, T58W, T58W Pro and VP59. Firmware 58.x/59.x. ' +
@@ -1954,7 +2027,7 @@ export const STARTER_PHONE_MODELS = [
       'The provisioning URL is under Settings → Advanced (admin password) → Auto Provision → ' +
       'Server URL. If a phone fetches the file and nothing changes, check its firmware in the ' +
       'User-Agent on the Last fetched column before suspecting the credentials.',
-    template: YEALINK_T58W_V6 + '{{autoprovision_yealink}}\n',
+    template: YEALINK_T58W_V7 + '{{autoprovision_yealink}}\n',
   },
   {
     vendor: 'Yealink',
@@ -1974,8 +2047,12 @@ export const STARTER_PHONE_MODELS = [
     // no earlier wording an upgrade could recognise as untouched. Declared
     // rather than omitted -- an absent list is the accident (somebody deleted
     // the line), an empty one is the statement.
-    supersedes: [YEALINK_DECT_V1, YEALINK_DECT_V1 + '{{autoprovision_yealink}}\n'],
-    template: YEALINK_DECT_V2 + '{{autoprovision_yealink}}\n',
+    supersedes: [
+      YEALINK_DECT_V1,
+      YEALINK_DECT_V1 + '{{autoprovision_yealink}}\n',
+      YEALINK_DECT_V2 + '{{autoprovision_yealink}}\n',
+    ],
+    template: YEALINK_DECT_V3 + '{{autoprovision_yealink}}\n',
   },
   {
     vendor: 'Yealink',
@@ -1992,8 +2069,12 @@ export const STARTER_PHONE_MODELS = [
     // no earlier wording an upgrade could recognise as untouched. Declared
     // rather than omitted -- an absent list is the accident (somebody deleted
     // the line), an empty one is the statement.
-    supersedes: [YEALINK_CP_V1, YEALINK_CP_V1 + '{{autoprovision_yealink}}\n'],
-    template: YEALINK_CP_V2 + '{{autoprovision_yealink}}\n',
+    supersedes: [
+      YEALINK_CP_V1,
+      YEALINK_CP_V1 + '{{autoprovision_yealink}}\n',
+      YEALINK_CP_V2 + '{{autoprovision_yealink}}\n',
+    ],
+    template: YEALINK_CP_V3 + '{{autoprovision_yealink}}\n',
   },
   {
     vendor: 'Grandstream',
