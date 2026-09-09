@@ -3734,6 +3734,19 @@ export function renderTrunks() {
       // Without send_pai the number a line presents never leaves the switch
       // and the carrier substitutes its own.
       'send_pai=yes',
+      // How a keypress crosses the carrier leg.
+      //
+      // Every handset endpoint has carried this since the DTMF hardening and
+      // the trunk never did -- the comment on that block says "for every
+      // endpoint, not just the app's" and it was not true here. The trunk fell
+      // back to PJSIP's default of rfc4733, which is right until a carrier
+      // sends SIP INFO, and then a caller presses 1 on a menu and nothing
+      // arrives. The menu times out, which reads as the IVR ignoring them.
+      //
+      // auto_info takes RFC 4733 from anything that negotiated telephone-event
+      // and INFO from anything that did not, so it is strictly more than the
+      // default accepted -- there is no carrier this makes worse.
+      `dtmf_mode=${dtmfMode()}`,
       'rtp_symmetric=yes',
       'force_rport=yes',
       'rewrite_contact=yes',
@@ -3812,6 +3825,12 @@ function renderAiEndpoint() {
     // the conversation is a SIP event on this leg, and a call with direct
     // media has moved the audio somewhere the switch cannot follow.
     'direct_media=no',
+    // A caller pressing a key while the agent is talking. The provider is
+    // listening for speech, but "press 0 for a person" is the first thing
+    // every one of them offers, and this leg was on the PJSIP default -- so a
+    // provider that sends INFO got nothing back and the digit did not exist.
+    // Same reason as the handsets and the trunk: auto_info accepts either.
+    `dtmf_mode=${dtmfMode()}`,
     // The agent ends the call by transferring it, so the endpoint has to be
     // allowed to. This is the entire signalling mechanism.
     'allow_transfer=yes',

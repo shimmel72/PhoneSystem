@@ -119,6 +119,7 @@ const {
   renderPjsipConf, renderDialplan, renderFromPstn, renderOutbound, renderVoicemailConf,
   renderParkingConf, outboundTrunkFor, driverKind,
 } = await import('../server/src/services/asterisk.js');
+const { AI_ENDPOINT } = await import('../server/src/services/ai-receptionist.js');
 const { storageRoot: voicemailRoot } = await import('../server/src/services/voicemail.js');
 const { transcriptionAvailable, transcriptionProvider } = await import(
   '../server/src/services/transcription.js'
@@ -1739,6 +1740,91 @@ function spoolWritable(root) {
       'inband carries the tone in the audio itself, which any transcoding damages -- a digit is ' +
         'then heard as a different one, or not at all',
       'Leave DTMF_MODE unset unless a middlebox has forced your hand.');
+  }
+
+  /*
+   * And the endpoint an *inbound* call actually arrives on, which is not one
+   * of ours.
+   *
+   * The check above samples a handset, and a handset is the leg this platform
+   * writes. A call from the PSTN into a menu never touches it: it arrives on
+   * the carrier's trunk endpoint, which is hand-managed in pjsip.conf and
+   * carries whatever somebody put there -- or nothing, in which case PJSIP
+   * defaults to rfc4733 and a carrier sending SIP INFO is silently dropped.
+   *
+   * That is "the IVR does not accept DTMF" exactly: the greeting plays, the
+   * caller presses 1, no digit reaches the dialplan, WaitExten times out and
+   * the menu behaves as though nobody pressed anything. Nothing in the portal
+   * can see it, because the portal did not write that endpoint.
+   *
+   * So: ask the switch about every endpoint it has, subtract the ones this
+   * platform generated, and name what is left that can only take a digit one
+   * way. Only the hand-managed ones, because the generated ones are covered by
+   * the check above and by the test suite -- and because the remedy differs:
+   * for those the answer is a sync and a reload, never an edit to a file the
+   * next sync overwrites.
+   */
+  const listed = asteriskCli('pjsip show endpoints');
+  if (listed && !/No such command|Unable to connect/i.test(listed)) {
+    const ours = new Set(
+      db.prepare("SELECT sip_username AS id FROM devices WHERE sip_username != ''").all()
+        .map((r) => r.id)
+        .concat(db.prepare('SELECT id FROM trunks').all().map((r) => `trunk-${r.id}`))
+        // Generated as well, and easy to miss because it is not in any table:
+        // one endpoint for the whole platform, named in the source.
+        .concat([AI_ENDPOINT]),
+    );
+    // `pjsip show endpoints` prints a legend before the rule, and its first
+    // line is "Endpoint:  <Endpoint/CID....>" -- which matches the same shape
+    // as a row and would otherwise be counted as a hand-managed endpoint
+    // called "<Endpoint". Harmless in the warning, because asking the switch
+    // about it returns nothing to read a mode from, but it would turn "every
+    // endpoint here is ours" into "1 hand-managed endpoint" on a switch that
+    // has none, which is a check quietly answering the wrong question.
+    const names = [...listed.matchAll(/^\s*Endpoint:\s+(\S+)/gm)]
+      .map((m) => m[1].split('/')[0])
+      .filter((n) => !n.startsWith('<'));
+    const foreign = names.filter((n) => !ours.has(n));
+
+    /*
+     * Only auto and auto_info take a digit both ways.
+     *
+     * rfc4733 is not a passing answer here, and saying so is the whole point
+     * of this check. It is what PJSIP falls back to when nobody set anything,
+     * so it is the mode a hand-written trunk is overwhelmingly likely to be
+     * on -- and it accepts a telephone-event and nothing else. A carrier that
+     * sends SIP INFO, or one that stops negotiating telephone-event on a call
+     * where the codec was renegotiated, has its digits dropped on the floor.
+     *
+     * info has the mirror-image fault and inband needs the tone to survive
+     * transcoding, which on a G.729 leg it does not.
+     */
+    const ACCEPTS_BOTH = ['auto', 'auto_info'];
+    const partial = [];
+    for (const name of foreign.slice(0, 20)) {
+      const d = asteriskCli(`pjsip show endpoint ${name}`);
+      // Absent from the output means an Asterisk too old to print it; there is
+      // no default to assume on that host, so it is left out rather than
+      // guessed at.
+      const m = /dtmf_mode\s*:\s*(\S+)/i.exec(d)?.[1];
+      if (m && !ACCEPTS_BOTH.includes(m)) partial.push(`${name} (${m})`);
+    }
+
+    if (!foreign.length) {
+      ok('DTMF inbound', 'every endpoint on the switch is one this platform generated');
+    } else if (partial.length) {
+      warn('DTMF inbound',
+        `${partial.join(', ')} accepts a keypress carried one way only -- an inbound caller who `
+          + 'presses 1 at a menu gets nothing through if the carrier sends it the other way, '
+          + 'WaitExten times out, and the menu reads as an IVR that ignores the caller',
+        'Set dtmf_mode=auto_info on that endpoint in pjsip.conf and reload res_pjsip.so. It '
+          + 'takes RFC 4733 from anything that negotiated telephone-event and SIP INFO from '
+          + 'anything that did not, so it accepts strictly more than any of the others and '
+          + 'there is no carrier it makes worse.');
+    } else {
+      ok('DTMF inbound',
+        `${foreign.length} hand-managed endpoint(s), all accepting a keypress carried either way`);
+    }
   }
 }
 

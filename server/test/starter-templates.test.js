@@ -181,7 +181,19 @@ describe('how a keypress is carried', () => {
   let dir3;
   let db3;
 
-  /** One account with a desk phone and one with the app, as pjsip.conf. */
+  /**
+   * Everything this platform generates a SIP endpoint for.
+   *
+   * A desk phone, the app, a carrier trunk and the speech agent -- because the
+   * question this file asks is "does *every* endpoint carry dtmf_mode", and a
+   * fixture holding only the two handsets cannot answer it. It did hold only
+   * the two handsets, and that is exactly how the trunk went years without the
+   * line while a test named "every endpoint is told" passed on every run.
+   *
+   * Both files, because the endpoints live in two of them: handsets come out
+   * of renderPjsipConf and the carrier and the agent out of renderTrunks.
+   * Splitting the check by file is how a gap hides in the file nobody split.
+   */
   const pjsip = (env = {}) => {
     const out = execFileSync(
       process.execPath,
@@ -206,10 +218,29 @@ describe('how a keypress is carried', () => {
                        VALUES (?,1,1,'x',?,?,?,?,'ulaw',1,'active')\`)
              .run(id, kind, user, encrypt('p'), transport);
          }
-         const { renderPjsipConf } = await import('./src/services/asterisk.js');
-         process.stdout.write('@@' + renderPjsipConf(1));`,
+         db.prepare('DELETE FROM trunks').run();
+         db.prepare(\`INSERT INTO trunks (id,owner_type,owner_id,name,provider,host,port,
+                        username,password,transport,max_channels,registration,status)
+                     VALUES (1,'platform',NULL,'Carrier','telnyx','sip.example.net',5060,
+                             'u',?,'transport-udp',100,1,'registered')\`).run(encrypt('p'));
+         const { renderPjsipConf, renderTrunks } = await import('./src/services/asterisk.js');
+         process.stdout.write('@@' + renderPjsipConf(1) + '\\n' + renderTrunks());`,
       ],
-      { cwd: ROOT, env: { ...process.env, DB_PATH: db3, ...env }, stdio: 'pipe', encoding: 'utf8' },
+      {
+        cwd: ROOT,
+        env: {
+          ...process.env,
+          DB_PATH: db3,
+          // So the speech agent's endpoint is generated rather than replaced
+          // by a "not configured" comment -- an endpoint that is absent from
+          // the fixture is an endpoint this cannot hold to the rule.
+          AI_PROVIDER: 'telnyx',
+          AI_SIP_HOST: 'sip.telnyx.com',
+          ...env,
+        },
+        stdio: 'pipe',
+        encoding: 'utf8',
+      },
     );
     return out.slice(out.indexOf('@@') + 2);
   };
@@ -221,13 +252,44 @@ describe('how a keypress is carried', () => {
 
   after(() => fs.rmSync(dir3, { recursive: true, force: true }));
 
-  test('every endpoint is told, not only the app', () => {
-    const conf = pjsip();
-    const endpoints = conf.split('\ntype=endpoint').slice(1);
-    assert.equal(endpoints.length, 2, 'both the desk phone and the app should be here');
-    for (const block of endpoints) {
-      assert.match(block.split('\n[')[0], /dtmf_mode=auto_info/);
+  /**
+   * The endpoint objects in a config, by name.
+   *
+   * By name and not by count: a trunk has five objects and three of them share
+   * its name, so "the second [trunk-1]" is a fact about the order this file
+   * happens to be written in. Keyed on the one that says type=endpoint.
+   */
+  const endpoints = (conf) => {
+    const found = new Map();
+    for (const section of conf.split(/\n\[(?=[^\]\n]+\]\n)/).slice(1)) {
+      const name = section.slice(0, section.indexOf(']'));
+      const body = section.slice(section.indexOf('\n') + 1);
+      if (/^type=endpoint$/m.test(body)) found.set(name, body);
     }
+    return found;
+  };
+
+  test('every endpoint is told, not only the app', () => {
+    const found = endpoints(pjsip());
+    // Named, so a missing one fails as "the trunk has no dtmf_mode" rather
+    // than as a count that is one lower than expected.
+    assert.deepEqual(
+      [...found.keys()].sort(),
+      ['ac-app', 'ac-desk', 'ai-agent', 'trunk-1'],
+      'the handsets, the carrier leg and the speech agent',
+    );
+    for (const [name, body] of found) {
+      assert.match(body, /^dtmf_mode=auto_info$/m, `${name} carries no dtmf_mode`);
+    }
+  });
+
+  test('the carrier leg accepts INFO, which is how an inbound menu gets a digit', () => {
+    // The one that mattered in practice. A caller on the PSTN pressing 1 at an
+    // IVR is a digit crossing the *trunk*, and the trunk was on the PJSIP
+    // default of rfc4733 -- so a carrier delivering SIP INFO delivered it to
+    // an endpoint that was not listening, WaitExten ran out, and the menu read
+    // as ignoring the caller. Nothing anywhere logged a discarded digit.
+    assert.match(endpoints(pjsip()).get('trunk-1') ?? '', /^dtmf_mode=auto_info$/m);
   });
 
   test('a mode Asterisk does not know is refused rather than written', () => {
