@@ -139,6 +139,10 @@ for (const d of devices) {
   if (age.kind === 'current') console.log(ok('template is the one this release ships'));
   else {
     console.log(bad(`template is ${age.kind}: ${age.why}`));
+    if (age.kind === 'edited') {
+      console.log(note('Phone provisioning → this model → Restore shipped template, then'));
+      console.log(note('re-read or reboot the phones. What it replaces is kept in the activity log.'));
+    }
     problems++;
   }
 
@@ -171,6 +175,9 @@ for (const d of devices) {
       problems++;
     } else {
       console.log(bad('no codec parameters in the file at all'));
+      if (!/\{\{\s*codecs_yealink\s*\}\}/.test(d.template)) {
+        console.log(note('the template has no {{codecs_yealink}} placeholder -- it predates it'));
+      }
       problems++;
     }
 
@@ -180,7 +187,13 @@ for (const d of devices) {
         console.log(note('Yealink renames the account mid-provision and then sets neither'));
         problems++;
       } else console.log(ok('admin password set, and the account is not renamed alongside it'));
-    } else console.log(bad('no admin password parameter in the file'));
+    } else {
+      console.log(bad('no admin password parameter in the file'));
+      if (!/\{\{\s*admin_password\s*\}\}/.test(d.template)) {
+        console.log(note('the template has no {{admin_password}} placeholder -- it predates it'));
+      }
+      problems++;
+    }
   }
 
   // 3 -- did the phone fetch it

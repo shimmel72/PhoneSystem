@@ -543,6 +543,7 @@ describe('the endpoint the phones talk to', () => {
          db.prepare("INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (1,1,'Acme','acme','a.x')").run();
          db.prepare(\`INSERT INTO users (email,name,password_hash,role,reseller_id,tenant_id)
                      VALUES ('c@x.com','C',?,'customer_admin',1,1)\`).run(pw);
+         db.prepare("INSERT INTO users (email,name,password_hash,role) VALUES ('s@x.com','S',?,'super_admin')").run(pw);
          db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (11,1,'1001','Dana')").run();
          const m = db.prepare(\`INSERT INTO phone_models (vendor,model,file_pattern,format,template)
                                VALUES ('Testphone','TP-1','{mac}.cfg','text','user = {{sip_username}}
@@ -1104,6 +1105,7 @@ describe('registering a phone with the vendor, so it never has to be touched', (
          db.prepare("INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (1,1,'Acme','acme','a.x')").run();
          db.prepare(\`INSERT INTO users (email,name,password_hash,role,reseller_id,tenant_id)
                      VALUES ('c@x.com','C',?,'customer_admin',1,1)\`).run(pw);
+         db.prepare("INSERT INTO users (email,name,password_hash,role) VALUES ('s@x.com','S',?,'super_admin')").run(pw);
          db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (11,1,'1001','Dana')").run();
          const m = db.prepare(\`INSERT INTO phone_models (vendor,model,file_pattern,format,template)
                                VALUES ('Yealink','T54W','{mac}.cfg','text','user = {{sip_username}}')\`).run();
@@ -1718,6 +1720,130 @@ describe('registering a phone with the vendor, so it never has to be touched', (
       point(was);
       write.close();
     }
+  });
+
+  /**
+   * The way back from an edited starter.
+   *
+   * refreshStarterPhoneModels() will not touch a row it does not recognise --
+   * an upgrade that overwrote somebody's edits would be an upgrade that undoes
+   * decisions -- so a template edited once never upgrades again. Every
+   * parameter added since is simply absent from the files it renders, and
+   * nothing said so: it reached a customer as a fleet provisioned with no
+   * codec block and no admin password, with every screen reporting the phones
+   * as healthy.
+   */
+  describe('putting an edited starter back', () => {
+    let starterId;
+    let shipped;
+    let token;
+
+    // A platform starter belongs to the platform: a reseller gets a 404 for
+    // one, the same answer as for a competitor's, so this is the operator.
+    const rApi = async (p, { method = 'GET', body } = {}) => {
+      const res = await fetch(`${base4}/api${p}`, {
+        method,
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      return { status: res.status, body: await res.json().catch(() => ({})) };
+    };
+
+    before(async () => {
+      token = (
+        await (
+          await fetch(`${base4}/api/auth/login`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ email: 's@x.com', password: 'test-password-1234' }),
+          })
+        ).json()
+      ).token;
+      assert.ok(token, 'the platform admin could not sign in');
+
+      const list = await rApi('/provisioning/models');
+      // A real starter, not the T54W fixture this suite makes -- that one was
+      // never shipped and has nothing to restore to.
+      shipped = list.body.data.find((m) => m.standing === 'current');
+      assert.ok(shipped, 'no shipped starter to work with');
+      starterId = shipped.id;
+    });
+
+    test('the list says a starter is the one this release ships', async () => {
+      const list = await rApi('/provisioning/models');
+      const m = list.body.data.find((x) => x.id === starterId);
+      assert.equal(m.shipped, true);
+      assert.equal(m.standing, 'current');
+    });
+
+    test('and says when one has been edited away from it', async () => {
+      const edited = await rApi(`/provisioning/models/${starterId}`, {
+        method: 'PATCH',
+        body: { template: `${shipped.template}\n## someone was here\n` },
+      });
+      assert.equal(edited.status, 200, JSON.stringify(edited.body));
+
+      const list = await rApi('/provisioning/models');
+      const m = list.body.data.find((x) => x.id === starterId);
+      assert.equal(m.standing, 'edited', 'an edited starter must not read as current');
+    });
+
+    test('restoring puts the shipped template back', async () => {
+      const res = await rApi(`/provisioning/models/${starterId}/restore`, { method: 'POST' });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(res.body.data.template, shipped.template);
+
+      const list = await rApi('/provisioning/models');
+      assert.equal(list.body.data.find((x) => x.id === starterId).standing, 'current');
+    });
+
+    test('and says how many phones have to be told', async () => {
+      // A phone re-reads when it is told to, not when a template changes. The
+      // count is the work left, and leaving it out is how "I restored it and
+      // nothing happened" starts.
+      await rApi(`/provisioning/models/${starterId}`, {
+        method: 'PATCH',
+        body: { template: `${shipped.template}\n## again\n` },
+      });
+      const res = await rApi(`/provisioning/models/${starterId}/restore`, { method: 'POST' });
+      assert.equal(res.status, 200);
+      assert.equal(typeof res.body.provisioned_devices, 'number');
+    });
+
+    test('restoring one that is already current is refused rather than audited as a change', async () => {
+      const res = await rApi(`/provisioning/models/${starterId}/restore`, { method: 'POST' });
+      assert.equal(res.status, 422);
+      assert.match(res.body.error, /already/i);
+    });
+
+    test('a template the platform never shipped has nothing to go back to', async () => {
+      const made = await rApi('/provisioning/models', {
+        method: 'POST',
+        body: {
+          vendor: 'Cisco', model: 'SPA504G', file_pattern: '{mac}.xml',
+          format: 'xml', template: '<x/>',
+        },
+      });
+      assert.equal(made.status, 201, JSON.stringify(made.body));
+      const res = await rApi(`/provisioning/models/${made.body.data.id}/restore`, { method: 'POST' });
+      assert.equal(res.status, 422);
+      assert.match(res.body.error, /not one the platform ships/i);
+    });
+
+    test('the text it replaced is kept, because this throws work away', async () => {
+      const mine = `${shipped.template}\n## worth keeping\n`;
+      await rApi(`/provisioning/models/${starterId}`, { method: 'PATCH', body: { template: mine } });
+      await rApi(`/provisioning/models/${starterId}/restore`, { method: 'POST' });
+
+      // Compared on content rather than byte-for-byte: the save trims, so what
+      // was stored is not quite what was sent. What matters is that the text
+      // somebody wrote can be read back out of the log.
+      const log = await rApi('/system/audit?limit=200');
+      const entry = (log.body.data ?? [])
+        .filter((e) => e.action === 'phone_model.template_restored')
+        .find((e) => String(JSON.parse(e.detail ?? '{}').replaced).includes('## worth keeping'));
+      assert.ok(entry, 'the replaced template is not recoverable from anywhere');
+    });
   });
 
   test('a MAC and a key never appear in the redirect audit detail', async () => {

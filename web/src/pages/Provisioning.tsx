@@ -37,6 +37,9 @@ type Model = {
   notes: string;
   status: string;
   devices?: number;
+  /** Whether this is a template the platform ships, and how it stands. */
+  shipped?: boolean;
+  standing?: 'current' | 'behind' | 'edited' | 'custom';
 };
 
 type Variable = { name: string; description: string };
@@ -1320,6 +1323,8 @@ function ModelModal({
   );
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
   const [preview, setPreview] = useState<any>(null);
+  const [restored, setRestored] = useState(false);
+  const drifted = model?.standing === 'edited' && !restored;
 
   const save = useAction({
     request: (body: any) =>
@@ -1327,6 +1332,31 @@ function ModelModal({
     invalidate: [['phone-models']],
     success: model ? 'Template saved' : 'Phone model added',
     onDone: onClose,
+  });
+
+  /**
+   * Puts a starter back to the template this release ships.
+   *
+   * The only way out of a state the upgrade mechanism will not touch: a
+   * starter that has been edited is never replaced automatically -- an upgrade
+   * that overwrote somebody's edits would undo decisions -- so every parameter
+   * added since the edit is missing from the files it renders, for good, and
+   * nothing on this screen said so.
+   *
+   * It asks first, because it discards work.
+   */
+  const restore = useAction({
+    request: () => post(`/provisioning/models/${model?.id}/restore`),
+    invalidate: [['phone-models']],
+    success: 'Restored — re-read or reboot the phones on this model to pick it up',
+    onDone: (d: any) => {
+      setForm({ ...form, template: d?.template ?? form.template });
+      // The banner and the button come off the row this modal was opened with,
+      // and that object does not change under it when the list refetches. Say
+      // so locally, or the warning sits there over a template that no longer
+      // has anything wrong with it.
+      setRestored(true);
+    },
   });
 
   const tryIt = useAction({
@@ -1366,6 +1396,20 @@ function ModelModal({
           <Button onClick={onClose}>{readOnly ? 'Close' : 'Cancel'}</Button>
           {!readOnly && (
             <>
+              {drifted && (
+                <Button
+                  disabled={restore.isPending}
+                  onClick={() =>
+                    confirm(
+                      'Replace this template with the one this release ships?\n\n'
+                        + 'Your edits are discarded. The text being replaced is kept in the '
+                        + 'activity log.',
+                    ) && restore.mutate(undefined)
+                  }
+                >
+                  {restore.isPending ? 'Restoring…' : 'Restore shipped template'}
+                </Button>
+              )}
               <Button disabled={tryIt.isPending} onClick={() => tryIt.mutate(undefined)}>
                 {tryIt.isPending ? 'Rendering…' : 'Preview'}
               </Button>
@@ -1378,7 +1422,24 @@ function ModelModal({
       }
     >
       <div className="space-y-4">
-        <ErrorNote error={save.error ?? tryIt.error} />
+        <ErrorNote error={save.error ?? tryIt.error ?? restore.error} />
+
+        {/* Said on the screen, not only in a script. A starter that has drifted
+            never upgrades again, and until now the only sign of it was a
+            setting that quietly did not reach the phones. */}
+        {drifted && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+            This has been edited away from the template the platform ships, so it is left alone by
+            upgrades — anything added to the shipped one since is missing here. Restore it below to
+            take the current one, or keep yours and add the parameters by hand.
+          </div>
+        )}
+        {model?.standing === 'behind' && (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400">
+            An older version of the shipped template. Restarting the portal replaces it with the
+            current one.
+          </div>
+        )}
 
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Make" error={fieldErrors(save.error).vendor}>

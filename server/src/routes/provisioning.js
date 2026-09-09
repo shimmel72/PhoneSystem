@@ -11,6 +11,7 @@ import { requireRole } from '../middleware/auth.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { tar } from '../lib/tar.js';
 import { DEFAULT_DEVICE_CODECS } from '../lib/sip.js';
+import { STARTER_PHONE_MODELS } from '../data/phone-models.js';
 import { rebootEvent, tellPhoneMessage } from '../lib/reboot-event.js';
 import {
   VARIABLES,
@@ -94,7 +95,16 @@ router.get(
       // to know before a device exists, and because it is one rule -- the form
       // asking for a serial and the server refusing without one must not be
       // able to disagree about which models they apply to.
-      data: visibleModels(req.scope).map((m) => ({ ...m, needs_serial: modelNeedsSerial(m) })),
+      data: visibleModels(req.scope).map((m) => ({
+        ...m,
+        needs_serial: modelNeedsSerial(m),
+        // Whether this is still the template this release ships, and whether
+        // there is one to go back to. A starter that was edited is never
+        // upgraded again -- deliberately, it is the operator's -- so every fix
+        // since the edit is missing from it and nothing said so. See
+        // shippedTemplate below.
+        ...templateStanding(m),
+      })),
       // The template editor needs to know what it may refer to, and a list
       // that lives only in the source is one that goes stale on the screen.
       variables: VARIABLES.map(([name, description]) => ({ name, description })),
@@ -1645,6 +1655,93 @@ function loadModel(id) {
 }
 
 /** A model the caller may edit: their own, or anybody's if they run the platform. */
+/**
+ * What this release ships for a model, if it ships one at all.
+ *
+ * Matched on vendor and model name, which is what STARTER_PHONE_MODELS is
+ * keyed by. A row a reseller made themselves has no starter behind it and
+ * nothing here applies to it.
+ */
+function shippedTemplate(m) {
+  if (m.reseller_id !== null) return null;
+  return STARTER_PHONE_MODELS.find((s) => s.vendor === m.vendor && s.model === m.model) ?? null;
+}
+
+/**
+ * Where a starter template stands against the one this release ships.
+ *
+ *   current   the same text; nothing to do
+ *   behind    an older version this project shipped -- the next restart
+ *             replaces it on its own
+ *   edited    matches nothing ever shipped, so upgrades skip it on purpose.
+ *             That is the right default and it is a trap without a way out:
+ *             every fix since the edit is missing and the row will never
+ *             catch up by itself. Hence the restore route below.
+ */
+function templateStanding(m) {
+  const starter = shippedTemplate(m);
+  if (!starter) return { shipped: false, standing: 'custom' };
+  if (m.template === starter.template) return { shipped: true, standing: 'current' };
+  if (starter.supersedes?.includes(m.template)) return { shipped: true, standing: 'behind' };
+  return { shipped: true, standing: 'edited' };
+}
+
+/**
+ * Puts a starter back to the template this release ships.
+ *
+ * The only way out of `edited`. refreshStarterPhoneModels() will not touch a
+ * row it does not recognise -- an upgrade that overwrote somebody's edits
+ * would be an upgrade that undoes decisions -- so without this, a template
+ * edited once is frozen for good, and every parameter added since is simply
+ * absent from the files it renders. That is not hypothetical: it is how a
+ * fleet came to be provisioned with no codec block and no admin password,
+ * with the portal reporting the phones as healthy.
+ *
+ * Deliberately a separate route rather than a flag on PATCH. It discards work
+ * somebody did on purpose, and it should read that way at the call site.
+ */
+router.post(
+  '/models/:id/restore',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const model = mineOrFail(req);
+    const starter = shippedTemplate(model);
+    if (!starter) {
+      throw new HttpError(
+        422,
+        'This template is not one the platform ships, so there is nothing to restore it to.',
+      );
+    }
+    if (model.template === starter.template) {
+      throw new HttpError(422, 'This is already the template this release ships.');
+    }
+
+    db.prepare('UPDATE phone_models SET template = ?, notes = ? WHERE id = ?')
+      .run(starter.template, starter.notes, model.id);
+
+    // The old text goes in the audit log, because this is the one action here
+    // that throws work away and "restore the previous one" has to be possible
+    // from somewhere.
+    audit(req, {
+      action: 'phone_model.template_restored',
+      entity: 'phone_model',
+      entityId: model.id,
+      detail: { vendor: model.vendor, model: model.model, replaced: model.template },
+    });
+
+    // Phones do not re-read because a template changed, so say what is
+    // outstanding rather than leaving somebody to wonder.
+    const affected = db
+      .prepare(
+        `SELECT count(*) AS n FROM devices
+          WHERE phone_model_id = ? AND status = 'active' AND provisioned_at IS NOT NULL`,
+      )
+      .get(model.id).n;
+
+    res.json({ data: loadModel(model.id), provisioned_devices: affected });
+  }),
+);
+
 function mineOrFail(req) {
   const model = db.prepare('SELECT * FROM phone_models WHERE id = ?').get(Number(req.params.id));
   if (!model) throw new HttpError(404, 'Phone model not found');
