@@ -34,10 +34,40 @@
 import path from 'node:path';
 import process from 'node:process';
 
-process.env.DB_PATH = process.env.DB_PATH
-  || path.join(import.meta.dirname, '..', 'server', 'data', 'phonesystem.db');
+/*
+ * Where the database is, before anything opens one.
+ *
+ * This script's first version guessed a path under the checkout and handed it
+ * straight to better-sqlite3, which *creates* the file it is asked for. On a
+ * real deployment that produced "no such table: devices" from a database it
+ * had just made -- a stack trace about the tool rather than an answer about
+ * the phone, and on a writable checkout it would have been worse: every check
+ * below passing confidently, about a file nothing else will ever read.
+ *
+ * The rest of scripts/ already solves this and I did not reuse it. chdir into
+ * server/ so relative DB_PATHs resolve the way the service resolves them, load
+ * the deployment's own .env for DB_PATH, and refuse to run if the database is
+ * not there -- requireDatabase prints the fix, including whether .env was
+ * unreadable because this was not run as the service account.
+ */
+process.chdir(path.join(import.meta.dirname, '..', 'server'));
+const { ENV_FILE } = await import('../server/src/lib/env.js');
+const { requireDatabase, requireMigrated } = await import('./lib/require-db.mjs');
+requireDatabase({
+  serverDir: path.join(import.meta.dirname, '..', 'server'),
+  envFile: ENV_FILE,
+  what: 'phone-doctor',
+});
 
 const { db } = await import('../server/src/db/index.js');
+requireMigrated({
+  db,
+  what: 'phone-doctor',
+  // The two this reads that arrived with recent releases. A copy of the code
+  // newer than the last restart has neither, and the honest answer is "restart
+  // and ask again" rather than a query that throws.
+  needs: [['devices', 'provisioned_agent'], ['devices', 'refused_reason']],
+});
 const { STARTER_PHONE_MODELS, LAST_RELEASE } = await import('../server/src/data/phone-models.js');
 const { renderForDevice } = await import('../server/src/services/provisioning.js');
 
