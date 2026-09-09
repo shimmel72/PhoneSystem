@@ -33,7 +33,12 @@ db.pragma('foreign_keys = ON');
  * database that already has the table -- so editing a CREATE TABLE does
  * nothing for existing installs. Each later column needs an explicit ALTER.
  */
-const ADDED_COLUMNS = [
+/**
+ * Exported so a diagnostic can ask this database whether it has them, rather
+ * than carrying its own copy of the list and going stale against this one.
+ * See scripts/schema-check.mjs.
+ */
+export const ADDED_COLUMNS = [
   // Ownership of a line. Before this, extensions carried a person's name but
   // nothing recorded which login they belonged to.
   ['extensions', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL'],
