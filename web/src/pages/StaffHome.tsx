@@ -65,6 +65,23 @@ export function StaffHome() {
   // that is not there.
   const settled = (q: { isSuccess: boolean }, value: string) => (q.isSuccess ? value : '—');
 
+  /**
+   * And a request that *failed* says something different from one still in
+   * flight, which is the whole point of this.
+   *
+   * Both used to render as a bare dash under the ordinary label, so a tile
+   * reading "— resellers" meant either "still loading" or "the request was
+   * refused" and there was no way to tell which from the screen. That cost a
+   * round trip of guessing over a screenshot: the two have completely
+   * different causes -- one is a moment, the other is a permission, a stale
+   * bundle calling a route that has moved, or a server that is not answering.
+   *
+   * So the label carries the verdict. The number stays a dash either way,
+   * because there is still no number to show.
+   */
+  const statusLabel = (q: { isError: boolean }, text: string) =>
+    (q.isError ? 'could not be loaded' : text);
+
   const open = quotes.filter((q) => ['draft', 'sent'].includes(q.status)).length;
   const owing = tenants.filter((t) => (t.balance_due_cents ?? 0) > 0).length;
 
@@ -171,7 +188,7 @@ export function StaffHome() {
       title: 'Resellers',
       blurb: 'Who sells on the platform, and to whom',
       stat: settled(resellersQ, number(resellers.length)),
-      statLabel: resellers.length === 1 ? 'reseller' : 'resellers',
+      statLabel: statusLabel(resellersQ, resellers.length === 1 ? 'reseller' : 'resellers'),
       icon: 'resellers',
     },
     {
@@ -195,11 +212,14 @@ export function StaffHome() {
           ? '—'
           : `${trunks.filter((t: any) => t.registered).length} of ${trunks.length}`,
       ),
-      statLabel: trunks.some((t: any) => t.registered === null)
-        ? 'switch not answering'
-        : trunks.length === 1
-          ? 'trunk registered'
-          : 'trunks registered',
+      statLabel: statusLabel(
+        trunksQ,
+        trunks.some((t: any) => t.registered === null)
+          ? 'switch not answering'
+          : trunks.length === 1
+            ? 'trunk registered'
+            : 'trunks registered',
+      ),
       icon: 'trunks',
     },
     {
@@ -207,7 +227,7 @@ export function StaffHome() {
       title: 'Wholesale rates',
       blurb: 'What it costs you to carry a call',
       stat: settled(ratesQ, number(ratePrefixes)),
-      statLabel: ratePrefixes === 1 ? 'prefix' : 'prefixes',
+      statLabel: statusLabel(ratesQ, ratePrefixes === 1 ? 'prefix' : 'prefixes'),
       icon: 'rates',
     },
     // The shelf every reseller sells from. Beside Wholesale rates because it
@@ -219,7 +239,7 @@ export function StaffHome() {
       title: 'Subscription plans',
       blurb: 'What resellers sell, and what a seat costs them',
       stat: settled(plansQ, number(platformPlans.length)),
-      statLabel: platformPlans.length === 1 ? 'plan published' : 'plans published',
+      statLabel: statusLabel(plansQ, platformPlans.length === 1 ? 'plan published' : 'plans published'),
       icon: 'pricing',
       needs: 'pricing',
     },
