@@ -665,7 +665,7 @@ will actually present. One made by hand would point at the right address with
 the wrong password, and the phone would be redirected perfectly and then
 answered 401.
 
-### The one thing to watch
+### The two things to watch
 
 **FDPS can add and delete a configuration group, but not edit one.** If a
 group ends up carrying a download username that is not the account's, every
@@ -674,6 +674,16 @@ exactly like a redirect that never happened. The portal detects this and says
 so on the phone's row rather than failing silently, and the fix is to delete
 that group in the Fanvil console and register a phone again from the portal,
 which recreates it correctly. `scripts/fanvil-fdps.mjs --link` reports it too.
+
+**A group carries more than the portal writes, and one of the extra fields is
+the phone's Update Mode.** FDPS fills it in as `pfMode=0`, which is *Disable*,
+so a phone in a group the portal created is handed the address and told never
+to fetch from it. The portal reports this on the phone's row and `--link`
+flags the group; the fix is to edit the group in the Fanvil console and set
+*Update Mode* to *Update After Reboot*, then factory-reset the phone. See
+*The phone reaches FDPS and nothing happens* below. Until the value Fanvil
+uses for *Update After Reboot* is confirmed, new groups are still created
+without one — a wrong number would silently mean something else on the phone.
 
 ### The phone reaches FDPS and nothing happens
 
@@ -701,14 +711,20 @@ that the first half happened. Work through the second half in this order:
    → Auto Provision → Static Provisioning Server* is the group as the phone
    received it. The address should read `portal.example/prov/<token>`,
    protocol HTTPS, port 443, and the username the account's provisioning
-   user. Then look at **Update Mode**. The portal writes five fields into a
-   group — protocol, address, port, download username and password — and the
-   update mode is not one of them, so a phone can arrive with the address
-   filled in and *Update Mode* still at whatever FDPS defaulted it to. A phone
-   whose update mode is *Disable* stores the address and never uses it, which
-   is exactly a redirect that worked and a fetch that never happened. Set it
-   to *Update After Reboot* — on the phone, or on the group in the Fanvil
-   console — and reboot the handset.
+   user. Then look at **Update Mode**, because this is the one that was
+   actually wrong. The portal writes five fields into a group — protocol,
+   address, port, download username and password — and the update mode is
+   not one of them. FDPS fills the rest in itself, and a group read back from
+   a live account carried `pfMode=0`: the phone's Update Mode, and 0 is
+   *Disable*. So the phone arrived with the address filled in and the fetch
+   switched off, which is exactly a redirect that worked and a fetch that
+   never happened. `--link` now says **UPDATE MODE OFF** against such a
+   group, and registering a phone into one puts the same warning on its row.
+   The fix is in the Fanvil console, since FDPS cannot edit a group through
+   its API: *Group → Edit → Phone Flash → Update Mode → Update After Reboot*,
+   then factory-reset the phone so it asks FDPS again. Setting *Update Mode*
+   on the phone itself and rebooting fixes that one handset without touching
+   the group.
 4. **Has the phone asked FDPS since it was registered?** A Fanvil asks on its
    first boot and after a factory reset, not on every boot. One that was
    powered on before its MAC was registered has already asked, been told
