@@ -26,9 +26,17 @@ process.env.DB_PATH = path.join(
 );
 
 const { ttlFor, TOKEN_TTL, APP_TOKEN_TTL } = await import('../src/middleware/auth.js');
-const { idleLimitFor } = await import('../src/lib/sessions.js');
+const { idleLimitFor, maxLifetimeFor, HANDSET_AUDIENCES } = await import(
+  '../src/lib/sessions.js'
+);
 
-const ENV_KEYS = ['IDLE_MINUTES', 'APP_IDLE_MINUTES', 'PHI_IDLE_MINUTES'];
+const ENV_KEYS = [
+  'IDLE_MINUTES',
+  'APP_IDLE_MINUTES',
+  'PHI_IDLE_MINUTES',
+  'SESSION_MAX_HOURS',
+  'APP_SESSION_MAX_HOURS',
+];
 const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 
 afterEach(() => {
@@ -77,6 +85,87 @@ describe('how long a token lasts at each door', () => {
     assert.equal(ttlFor(undefined), TOKEN_TTL);
     assert.equal(ttlFor('something-new'), TOKEN_TTL);
   });
+});
+
+describe('the ceiling an active session cannot dodge', () => {
+  /**
+   * The third mechanism, and the one that had the same bug as the other two.
+   *
+   * The idle clock asks whether a session was left alone; this asks how long
+   * anybody may stay signed in on one authentication, and it ends a session
+   * that is being used. So a handset held to the console's twelve hours is
+   * signed out mid-shift no matter how many calls it takes -- and the setting
+   * that was supposed to prevent that reads as generous while doing nothing,
+   * because it was keyed on the door the phone does not come in by.
+   */
+  test('a handset gets months, at both doors', () => {
+    assert.equal(maxLifetimeFor('app'), maxLifetimeFor('mobile'));
+    assert.ok(maxLifetimeFor('mobile') >= 24 * 30, 'a phone should not be capped in hours');
+  });
+
+  test('the portal keeps its shift', () => {
+    assert.equal(maxLifetimeFor('portal'), 12);
+    assert.equal(maxLifetimeFor(undefined), 12);
+    assert.equal(maxLifetimeFor('something-new'), 12);
+  });
+
+  test('and it is separately settable, without moving the portal', () => {
+    process.env.APP_SESSION_MAX_HOURS = '48';
+    assert.equal(maxLifetimeFor('mobile'), 48);
+    assert.equal(maxLifetimeFor('portal'), 12);
+  });
+});
+
+/**
+ * The sweep, which exists because the same mistake has now been made three
+ * times in three different functions.
+ *
+ * Each one was written for handsets, each was keyed on the string 'app', and
+ * the softphone's sessions are stamped 'mobile' -- so each was correct-looking,
+ * generous-sounding and inert. Testing the functions somebody remembered to
+ * test is what let the second and third through.
+ *
+ * So this asserts the property rather than the cases: every policy that takes
+ * an audience answers identically for every handset audience there is. A
+ * fourth function keyed on one of them fails here the moment it is added to
+ * the list, and a fifth audience added to HANDSET_AUDIENCES is covered without
+ * anybody editing this.
+ */
+describe('every handset door is treated the same, everywhere', () => {
+  const person = { tenant_id: null };
+  const policies = [
+    ['ttlFor', (audience) => ttlFor(audience)],
+    ['idleLimitFor', (audience) => idleLimitFor(person, audience)],
+    ['maxLifetimeFor', (audience) => maxLifetimeFor(audience)],
+  ];
+
+  test('the set is not empty, or this whole file proves nothing', () => {
+    assert.ok(HANDSET_AUDIENCES.size >= 2);
+    assert.ok(HANDSET_AUDIENCES.has('app'));
+    assert.ok(HANDSET_AUDIENCES.has('mobile'));
+  });
+
+  for (const [name, call] of policies) {
+    test(`${name} answers the same for every handset audience`, () => {
+      const answers = [...HANDSET_AUDIENCES].map((audience) => [audience, call(audience)]);
+      const [, first] = answers[0];
+      for (const [audience, answer] of answers) {
+        assert.deepEqual(
+          answer,
+          first,
+          `${name}('${audience}') is ${JSON.stringify(answer)} but ` +
+            `${name}('${answers[0][0]}') is ${JSON.stringify(first)} -- ` +
+            'one handset door is being held to a different rule from another.',
+        );
+      }
+    });
+
+    test(`${name} still answers differently for the portal`, () => {
+      // The other half: a sweep that passed because every audience got the
+      // same answer would be asserting nothing at all.
+      assert.notDeepEqual(call('portal'), call('mobile'));
+    });
+  }
 });
 
 describe('the idle clock, and who it runs for', () => {

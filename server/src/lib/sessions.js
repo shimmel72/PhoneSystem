@@ -131,8 +131,27 @@ const APP_MAX_HOURS = () => {
   return Number.isFinite(raw) && raw >= 0 ? raw : 24 * 180;
 };
 
+/*
+ * BOTH handset doors, which is the third time this exact thing has been wrong.
+ *
+ * The softphone signs in at /auth/mobile/login and its session is stamped
+ * 'mobile'; /auth/app/login stamps 'app'. A check written against 'app' alone
+ * therefore misses the phone people actually carry, and misses it silently --
+ * the setting reads as generous, the code reads as correct, and the handset
+ * gets the console's twelve hours.
+ *
+ * The token TTL had it. The idle clock had it. This had it too, and it is the
+ * one that cannot be dodged by the app being busy: an active session is ended
+ * anyway when the ceiling passes. So a phone signed in yesterday morning was
+ * signed out by the evening however many calls it took.
+ *
+ * HANDSET_AUDIENCES exists so there is one answer to "is this a phone", and
+ * every one of the three now asks it. See the sweep in app-session-life.test.js,
+ * which walks the whole policy surface rather than the cases somebody thought
+ * of.
+ */
 export const maxLifetimeFor = (audience = 'portal') =>
-  audience === 'app' ? APP_MAX_HOURS() : MAX_HOURS();
+  HANDSET_AUDIENCES.has(audience) ? APP_MAX_HOURS() : MAX_HOURS();
 
 /** Opens a session and returns its id, which goes on the token as `jti`. */
 export function startSession({ user, audience = 'portal', req, mfaOk = true }) {
