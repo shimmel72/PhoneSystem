@@ -50,6 +50,24 @@ const {
   fanvilUpdateMode, normaliseVendorDevice,
 } = await import(path.join(serverDir, 'src/services/redirect-provider.js'));
 
+/** The name FDPS gives a group row, under whichever key it uses. */
+const groupNameOf = (g) => String(g.cfgName ?? g.groupName ?? '');
+/** The fields FDPS holds on a group row. */
+const groupValue = (g) => g.configGroupValue ?? g.json ?? {};
+
+/**
+ * What in a group stops a phone in it from provisioning, in words. Empty when
+ * nothing does. Both are fields the portal did not use to write, found on a
+ * live account one after the other: without the first the phone never fetches,
+ * without the second it fetches with no credentials and is refused.
+ */
+function stuckBy(value) {
+  const out = [];
+  if (String(value.pfMode ?? '') === FANVIL_PF_MODE_DISABLED) out.push('Update Mode 0 (Disable)');
+  if (String(value.apSaveAuto ?? '') === '0') out.push('"Save Auto Provision Information" off (apSaveAuto=0)');
+  return out;
+}
+
 /** FANVIL_PF_MODE as the driver reads it, or the reason it cannot. */
 const updateMode = (() => {
   try {
@@ -271,22 +289,22 @@ async function linkCheck() {
     console.log(`      ${url}`);
     console.log(`      group ${name}  ${group ? `exists, id ${group.id}` : 'NOT in Fanvil'}`);
 
-    // The group made before the portal wrote an update mode, if it is still
-    // there. Phones registered into it stay in it until they are registered
-    // again -- and unless somebody edited it in the console, FDPS is still
-    // handing them Update Mode 0.
-    const legacy = fanvilGroupName(url);
-    const older = legacy !== name ? byName.get(legacy) : null;
-    if (older) {
-      const olderMode = String((older.configGroupValue ?? older.json ?? {}).pfMode ?? '');
-      console.log(`      older group ${legacy} (id ${older.id}) still exists, from before the portal wrote`);
-      if (olderMode === FANVIL_PF_MODE_DISABLED) {
-        console.log('      an update mode, and its own is 0 (Disable). Any phone registered before then is');
-        console.log('      bound to it and fetches nothing: Register again from the portal moves it to the');
-        console.log('      current group, then factory-reset the phone.');
+    // Every other group pointing at this account's address is an older one:
+    // made by a release that wrote less into a group than this one does, and
+    // superseded rather than edited, because FDPS cannot edit one. Phones
+    // registered into it stay in it until they are registered again.
+    for (const older of groups) {
+      const olderName = groupNameOf(older);
+      if (olderName === name || String(groupValue(older).pfIp ?? '') !== want.pfIp) continue;
+      const stuck = stuckBy(groupValue(older));
+      console.log(`      older group ${olderName} (id ${older.id}) also points here, from a release that wrote`);
+      if (stuck.length) {
+        console.log(`      less into a group. It has ${stuck.join(' and ')}, so a phone still bound to`);
+        console.log('      it cannot provision: Register again from the portal moves it to the current');
+        console.log('      group, then factory-reset the phone.');
       } else {
-        console.log(`      an update mode; its own reads ${olderMode || '(blank)'}, so phones still bound to it are`);
-        console.log('      not stuck. Register again from the portal moves one to the current group.');
+        console.log('      less into a group, but carries nothing that stops a phone -- edited in the');
+        console.log('      console, presumably. Register again moves one to the current group when convenient.');
       }
     }
 
@@ -340,12 +358,22 @@ async function linkCheck() {
         console.log('           Phone Flash → Update Mode → "Update After Reboot", then factory-reset the');
         console.log('           phone so it asks FDPS again (or set Update Mode on the phone itself).');
       }
+      // The other switch, found once the first was on: the phone reached the
+      // portal and asked with no credentials, having forgotten the ones FDPS
+      // handed it before it rebooted into the fetch.
+      if (String(v.apSaveAuto ?? '') === '0') {
+        console.log('           CREDENTIALS NOT KEPT -- apSaveAuto=0 is "Save Auto Provision Information" off.');
+        console.log('           Every phone in this group is given the download username and password and');
+        console.log('           forgets them before it fetches, so it asks with none and is refused 401. In');
+        console.log('           the Fanvil console turn the switch on and factory-reset the phone, or enter');
+        console.log('           the account credential on the phone under Auto Provision and tick it there.');
+      }
     }
     console.log('');
-    console.log('  The portal sets pfProt, pfIp, pfPort, pfMode, apUsername and apPassword. Every');
-    console.log("  other field above is FDPS's own default. FDPS cannot change a group through its");
-    console.log('  API, so a group with the mode off is superseded, not edited: the next');
-    console.log('  registration on its account makes a new one.');
+    console.log('  The portal sets pfProt, pfIp, pfPort, pfMode, apSaveAuto, apUsername and');
+    console.log("  apPassword. Every other field above is FDPS's own default. FDPS cannot change a");
+    console.log('  group through its API, so a group missing any of those is superseded, not');
+    console.log('  edited: the next registration on its account makes a new one.');
   }
 
   // Every handset the portal has an opinion about. The chain above can be
@@ -435,14 +463,21 @@ if (typeof mac === 'string') {
  */
 async function whereBound(cleaned) {
   const rows = await driver.listDevices().catch(() => []);
-  const row = rows.map(normaliseVendorDevice).find((r) => r.mac === cleaned);
-  if (!row) {
+  const raw = rows.find((r) => normaliseVendorDevice(r).mac === cleaned);
+  if (!raw) {
     console.log('    Fanvil holds the MAC but did not list it, so which group it is in could not');
     console.log('    be read. Check it in the Fanvil console under Devices.');
     return;
   }
+  const row = normaliseVendorDevice(raw);
   const bound = row.points_at || '(no group)';
   console.log(`    bound to group    ${bound}${row.model ? `  (model ${row.model})` : ''}`);
+  // Everything FDPS holds on the device, as it holds it. The portal writes a
+  // MAC and a group id; anything else is FDPS's own, and a switch among them
+  // that a phone needs is found the way the group's were -- by reading.
+  const fields = Object.entries(raw)
+    .map(([k, val]) => `${k}=${val === '' || val === null || val === undefined ? '(blank)' : val}`);
+  if (fields.length) console.log(`    as FDPS holds it  ${fields.join('  ')}`);
 
   const owner = db
     .prepare(
@@ -466,11 +501,22 @@ async function whereBound(cleaned) {
     console.log(`    which is the group for ${owner.name} on this portal. The redirect is right;`);
     console.log('    if the phone still fetches nothing, look at the phone itself -- see');
     console.log('    "Where phones would be sent" below, and --link for the group\'s own fields.');
-  } else if (row.points_at === fanvilGroupName(url)) {
-    console.log(`    which is the group made for ${owner.name} before the portal wrote an update mode.`);
-    console.log('    Unless it was edited in the Fanvil console it carries Update Mode 0, and the');
-    console.log('    phone fetches nothing. Register the phone again from the portal to move it to');
-    console.log(`    ${expected}, then factory-reset it. --link shows what the older group holds.`);
+    return;
+  }
+  // Not the current group. An older one for the same account is a different
+  // thing from somebody else's: it points here, and what it lacks is known.
+  const groups = await driver.listGroups().catch(() => []);
+  const boundGroup = groups.find((g) => groupNameOf(g) === row.points_at);
+  if (boundGroup && String(groupValue(boundGroup).pfIp ?? '') === fanvilServerParts(url).pfIp) {
+    const stuck = stuckBy(groupValue(boundGroup));
+    console.log(`    which is an older group for ${owner.name}, from a release that wrote less into a`);
+    if (stuck.length) {
+      console.log(`    group. It has ${stuck.join(' and ')}, so this phone cannot provision.`);
+    } else {
+      console.log('    group, but it carries nothing that stops a phone -- edited in the console, presumably.');
+    }
+    console.log(`    Register the phone again from the portal to move it to ${expected}, then`);
+    console.log('    factory-reset it.');
   } else {
     console.log(`    WRONG GROUP -- ${owner.name} on this portal would be ${expected}. The phone`);
     console.log('    is being sent wherever that other group points. Register it again from the');

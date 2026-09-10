@@ -665,7 +665,7 @@ will actually present. One made by hand would point at the right address with
 the wrong password, and the phone would be redirected perfectly and then
 answered 401.
 
-### The two things to watch
+### The three things to watch
 
 **FDPS can add and delete a configuration group, but not edit one.** If a
 group ends up carrying a download username that is not the account's, every
@@ -696,8 +696,19 @@ factory reset makes it ask FDPS again. The same naming is what makes a
 re-minted account credential take effect at Fanvil, which under a name that
 ignored the username it never did.
 
-A group somebody has since edited in the console back to `pfMode=0` is
-reported on the phone's row, and `--link` flags it.
+**The phone has to keep the credentials it is given.** Found the same way,
+once the update mode was on: the phone reached the portal for the first time
+and asked with **no credentials at all**, refused 401 with *sent no
+provisioning password*. The group carried `apSaveAuto=0` — the phone's *Save
+Auto Provision Information* switch, off — so the phone had been handed the
+account's download username and password and, by the time it rebooted into
+its fetch, had forgotten them. The portal now writes `apSaveAuto=1` too. The
+group name is a hash of everything the portal writes except the password, so
+a group from the release that wrote the mode but not this switch is
+superseded the same way, on the next registration.
+
+A group somebody has since edited in the console back to either — `pfMode=0`
+or `apSaveAuto=0` — is reported on the phone's row, and `--link` flags it.
 
 ### The phone reaches FDPS and nothing happens
 
@@ -741,15 +752,28 @@ that the first half happened. Work through the second half in this order:
    Then factory-reset the phone so it asks FDPS again. For the one handset
    in front of you, setting *Update Mode* to *Update After Reboot* on the
    phone itself and rebooting works without touching FDPS.
-4. **Has the phone asked FDPS since it was registered?** A Fanvil asks on its
+4. **Refused with *sent no provisioning password*?** The phone reached the
+   portal, so the update mode is right, and it asked with no credentials.
+   FDPS hands the phone the account's download username and password with
+   the group, and the phone keeps them only if *Save Auto Provision
+   Information* is on — `apSaveAuto=1`, which the portal now writes. A group
+   from before that, or edited since, leaves the phone forgetting them by the
+   time it fetches; `--link` says **CREDENTIALS NOT KEPT** against it. The
+   next registration on the account makes a new group and **Register again**
+   moves the phone into it; then factory-reset the phone. For the handset in
+   front of you: under *Auto Provision → Basic Settings*, enter the account
+   credential from *Phone provisioning → account credentials* as the
+   authentication name and password, tick *Save Auto Provision Information*,
+   save, and reboot.
+5. **Has the phone asked FDPS since it was registered?** A Fanvil asks on its
    first boot and after a factory reset, not on every boot. One that was
    powered on before its MAC was registered has already asked, been told
    nothing, and will not ask again until it is reset.
-5. **Is something on the LAN overriding it?** Fanvil's stated order is DHCP
+6. **Is something on the LAN overriding it?** Fanvil's stated order is DHCP
    option 66, then a PnP (SIP SUBSCRIBE) server, then the phone's own flash —
    so a DHCP server handing out option 66, or another PBX on the same network
    answering PnP, takes the phone regardless of what FDPS wrote.
-6. **Can it complete the TLS handshake?** The phone must trust the certificate
+7. **Can it complete the TLS handshake?** The phone must trust the certificate
    and have the right date to check it; a handset that thinks it is 2016
    fails validation silently. See *HTTPS is required* below. Older firmware
    has known trouble with modern ciphers and roots — Fanvil's own guidance

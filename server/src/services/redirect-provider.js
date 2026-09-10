@@ -977,6 +977,21 @@ export const FANVIL_PF_MODE_DISABLED = '0';
 export const FANVIL_PF_MODE_AFTER_REBOOT = '1';
 
 /**
+ * Whether the phone keeps the download username and password FDPS hands it:
+ * `apSaveAuto`, the "Save Auto Provision Information" switch on the phone's
+ * Auto Provision page.
+ *
+ * The second field FDPS filled in for us, found the same way as the first.
+ * With the update mode written, the live phone reached the portal for the
+ * first time -- and asked with no credentials at all, so it was refused 401.
+ * The group carried apSaveAuto=0: the phone had been given the account's
+ * credentials, and by the time it rebooted into its fetch had forgotten them.
+ * 1 keeps them. Fanvil documents the switch as storing the auto-provision
+ * username and password on the phone so they need not be entered again.
+ */
+export const FANVIL_AP_SAVE_AUTO = '1';
+
+/**
  * The Update Mode written into every group this driver creates: Update After
  * Reboot, unless FANVIL_PF_MODE in server/.env says otherwise.
  *
@@ -997,6 +1012,22 @@ export function fanvilUpdateMode() {
     );
   }
   return raw;
+}
+
+/**
+ * Everything the portal writes into a configuration group, except the
+ * password. This is the group's identity: fanvilGroupName hashes it, so that
+ * any change to what the portal writes -- a field it did not use to set, a
+ * value it now sets differently -- is a new group rather than an old one
+ * that FDPS will not let anybody edit.
+ */
+export function fanvilGroupFields({ url, user = '', mode }) {
+  return {
+    ...fanvilServerParts(url),
+    pfMode: mode,
+    apSaveAuto: FANVIL_AP_SAVE_AUTO,
+    apUsername: user || '',
+  };
 }
 
 export class FanvilRedirect {
@@ -1188,19 +1219,18 @@ export class FanvilRedirect {
       body: {
         groupName,
         json: {
-          ...want,
-          // The phone's Update Mode. Left out, FDPS fills it in as 0 --
-          // Disable -- and the phone stores the address and never fetches.
-          pfMode: mode,
-        // The credentials the phone presents back to us when it fetches its
-        // file. Fanvil's own field descriptions call these the download
-        // username and password.
-        //
+          // The address in pieces, the update mode without which the phone
+          // never fetches, the switch without which it forgets the password
+          // below, and the download username. See fanvilGroupFields.
+          ...fanvilGroupFields({ url, user, mode }),
+          // The password the phone presents back to us when it fetches its
+          // file, with the username above. Fanvil's own field descriptions
+          // call these the download username and password.
+          //
           // Not optional in practice: provisioning-public.js requires HTTP
           // Basic from any handset whose account has a credential, so a group
           // without these is an estate of phones that are redirected correctly
           // and then answered 401.
-          apUsername: user || '',
           apPassword: password || '',
         },
       },
@@ -1273,6 +1303,19 @@ export class FanvilRedirect {
           + 'phone is handed this address and told not to fetch from it. Open the group in the Fanvil console '
           + '(Group → Edit → Phone Flash), set Update Mode to "Update After Reboot", then factory-reset the '
           + 'phone -- or set Update Mode on the phone itself under Auto Provision → Static Provisioning Server.',
+      );
+    }
+    /*
+     * The other switch a group has to carry, found the same way: with the
+     * update mode written the phone reached the portal, and asked with no
+     * credentials because it had not kept the ones FDPS gave it.
+     */
+    if (String(value.apSaveAuto ?? '') === '0') {
+      warnings.push(
+        `Fanvil's configuration group "${groupName}" has "Save Auto Provision Information" off (apSaveAuto=0), `
+          + 'so the phone forgets the download username and password FDPS gives it and asks with none -- '
+          + 'refused 401. Open the group in the Fanvil console, turn the switch on, then factory-reset the '
+          + 'phone; or enter the account credential on the phone under Auto Provision and tick the switch there.',
       );
     }
     return { id: String(row.id), warning: warnings.join(' ') };
@@ -1463,8 +1506,8 @@ export function fanvilServerParts(raw) {
  * may be called the same thing, and a hash of the URL cannot collide unless
  * the URLs are the same, in which case sharing the group is correct.
  *
- * The name is a hash of everything the portal decides about the group --
- * URL, download username and update mode -- so that a group is never
+ * The name is a hash of everything the portal writes into the group except
+ * the password -- see fanvilGroupFields -- so that a group is never
  * *edited*, which FDPS cannot do, only superseded. That is what migrates an
  * estate off the groups made before the mode was written: the next
  * registration on each account finds no group under the new name, creates
@@ -1477,8 +1520,12 @@ export function fanvilServerParts(raw) {
  * is what those earlier groups are called -- how the tooling finds them.
  */
 export function fanvilGroupName(url, { user = '', mode = '' } = {}) {
-  const key = mode ? `${url}\n${user}\n${mode}` : String(url);
-  return `skyway-${createHash('sha256').update(key).digest('hex').slice(0, 12)}`;
+  const hash = (key) => createHash('sha256').update(key).digest('hex').slice(0, 12);
+  if (!mode) return `skyway-${hash(String(url))}`;
+  const fields = fanvilGroupFields({ url, user, mode });
+  // Canonical: sorted, so the name does not depend on the order the fields
+  // happen to be written in.
+  return `skyway-${hash(JSON.stringify(Object.keys(fields).sort().map((k) => [k, fields[k]])))}`;
 }
 
 /**
