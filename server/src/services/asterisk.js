@@ -4565,12 +4565,63 @@ function renderIvrs(tenant, ivrs, exts) {
     // Dial an extension straight from the menu. Explicit numbers rather than
     // a pattern: a pattern here would swallow anything the caller typed and
     // send it into the tenant context, which is how a menu becomes a way to
-    // dial arbitrary numbers. Asterisk waits for the longer match on its own,
-    // so "1" as a menu option and "1001" as an extension both work.
+    // dial arbitrary numbers.
+    //
+    // An extension may not begin with a digit the menu uses, and this is the
+    // bug that made menus look deaf.
+    //
+    // What was here said "Asterisk waits for the longer match on its own, so
+    // '1' as a menu option and '1001' as an extension both work" -- which is
+    // true about the waiting and wrong about the working. When a digit is both
+    // a complete match and the start of a longer one, Asterisk cannot know
+    // which the caller meant, so it holds the call and waits out the
+    // inter-digit timeout -- five seconds, by default. Press 1 for sales, and
+    // for five seconds nothing whatsoever happens. Nobody waits that long:
+    // they press 1 again, the switch now has "11", that matches nothing, and
+    // they get the invalid prompt. From the caller's side the menu ignored
+    // them twice and then told them off, which is indistinguishable from a
+    // menu that never received the digit at all.
+    //
+    // It cannot be tuned out. TIMEOUT(digit) has no effect on WaitExten, and
+    // the ambiguity is real in any case -- one keypress cannot mean both
+    // things. So the menu option wins, because it is what the greeting just
+    // told the caller to press, and the extensions that collide with it are
+    // left out. Extension 3001 is unaffected by an option 1 and still dials.
+    //
+    // Named in the file rather than dropped quietly: an operator wondering why
+    // 1001 does not dial from the menu has to be able to find out why. Not a
+    // refusal at save time, which is where the other menu mistakes are caught
+    // -- those have no right answer and this one does, so blocking a save over
+    // a collision the platform resolves correctly would be a form arguing with
+    // somebody about a setting it has already dealt with. The menu form says
+    // what it costs; the file says what it did.
     if (ivr.direct_dial) {
+      const digits = options.map((o) => String(o.digit)).filter(Boolean);
+      const dropped = [];
+      // Which digits actually shadowed something, not every digit on the menu.
+      // Naming all of them reads as "your whole menu is the problem" when it is
+      // usually one option -- on a 1xxx estate, options 2, 3 and 0 are fine and
+      // only option 1 costs anything.
+      const guilty = new Set();
       for (const e of exts) {
-        if (options.some((o) => String(o.digit) === String(e.number))) continue;
+        const hit = digits.find((d) => String(e.number).startsWith(d));
+        if (hit !== undefined) {
+          dropped.push(e.number);
+          guilty.add(hit);
+          continue;
+        }
         L.push(`exten => ${e.number},1,Goto(tenant-${tenant.id},${e.number},1)`);
+      }
+      if (dropped.length) {
+        const only = [...guilty];
+        L.push(
+          `; not dialled directly from this menu: ${dropped.join(', ')}`,
+          `; each begins with ${only.length === 1 ? 'the digit' : 'a digit'} this menu uses`
+            + ` (${only.join(', ')}). An extension that shadows an option makes Asterisk wait out`,
+          '; the inter-digit timeout before acting on the keypress, so the option would appear',
+          `; dead for five seconds. Renumber ${only.length === 1 ? 'that option' : 'those options'}`
+            + ' onto a digit no extension starts with to have both.',
+        );
       }
       L.push('');
     }

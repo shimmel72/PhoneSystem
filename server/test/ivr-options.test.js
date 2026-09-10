@@ -226,3 +226,95 @@ describe('where a menu option can send a caller', () => {
     );
   });
 });
+
+/**
+ * Why a menu that plays its greeting can still look completely deaf.
+ *
+ * "Press 1 for sales" and an extension numbered 1001 cannot both be served by
+ * one keypress. Asterisk knows 1 is a complete match, knows 1001 might be
+ * coming, and does the only safe thing: it holds the call for the inter-digit
+ * timeout to see which the caller meant. That is five seconds of silence after
+ * a keypress the greeting just asked for.
+ *
+ * Nobody waits five seconds. They press 1 again, the switch now holds "11",
+ * that matches nothing, and they get the invalid prompt. So the reported
+ * symptom is not "the menu is slow" -- it is "the menu ignores me and then
+ * tells me I am wrong", which is exactly what a menu receiving no DTMF at all
+ * does, and it sends everybody looking at the SIP layer.
+ *
+ * It cannot be tuned away: TIMEOUT(digit) has no effect on WaitExten, and one
+ * keypress genuinely cannot mean two things. The option wins, because it is
+ * what the caller was just told to press.
+ */
+describe('an extension that shadows a menu option', () => {
+  // Its own, because the one above is scoped to that describe. Same write,
+  // without the timeout/invalid destinations, which are not what this is about.
+  const setOptions = (options) => {
+    db.prepare('UPDATE ivrs SET options = ? WHERE id = ?').run(JSON.stringify(options), ivrId);
+    return render(1);
+  };
+  const ivrCtx = (conf) => ctx(conf, `ivr-${ivrId}`);
+
+  before(() => {
+    // Direct dial defaults on, so this is every menu on the platform until
+    // somebody turns it off -- and 1xxx extensions with a single-digit menu is
+    // the commonest layout there is.
+    db.prepare('UPDATE ivrs SET direct_dial = 1 WHERE id = ?').run(ivrId);
+    for (const [n, name] of [['3001', 'Kim'], ['900', 'Ops']]) {
+      db.prepare(
+        'INSERT OR IGNORE INTO extensions (tenant_id,number,display_name) VALUES (1,?,?)',
+      ).run(n, name);
+    }
+  });
+
+  test('the option fires on its own, with nothing longer to wait for', () => {
+    const body = ivrCtx(setOptions([{ digit: '1', dest_type: 'extension', dest_id: extId }]));
+    assert.match(body, /^exten => 1,1,/m, 'the option itself should be here');
+    // The actual rule, stated the way Asterisk decides it: no other extension
+    // in this context may have the option's digit as a prefix.
+    const others = [...body.matchAll(/^exten => (\d+),1,/gm)].map((m) => m[1]).filter((n) => n !== '1');
+    assert.deepEqual(
+      others.filter((n) => n.startsWith('1')),
+      [],
+      'nothing may extend the digit 1, or pressing 1 stalls for the inter-digit timeout',
+    );
+  });
+
+  test('1001 is the one dropped, not the option the greeting names', () => {
+    const body = ivrCtx(setOptions([{ digit: '1', dest_type: 'extension', dest_id: extId }]));
+    assert.doesNotMatch(body, /^exten => 1001,1,/m);
+    // And it says so, because an operator who notices 1001 no longer dials
+    // from the menu has to be able to find out why from the file itself.
+    assert.match(body, /not dialled directly from this menu: .*1001/);
+  });
+
+  test('an extension that shares no prefix still dials', () => {
+    // The fix is a prefix rule, not "direct dial off whenever there are
+    // options" -- 3001 and 900 are unambiguous and must keep working.
+    const body = ivrCtx(setOptions([{ digit: '1', dest_type: 'extension', dest_id: extId }]));
+    assert.match(body, /^exten => 3001,1,Goto\(tenant-1,3001,1\)$/m);
+    assert.match(body, /^exten => 900,1,Goto\(tenant-1,900,1\)$/m);
+  });
+
+  test('every option is protected, not just the first', () => {
+    const body = ivrCtx(
+      setOptions([
+        { digit: '9', dest_type: 'extension', dest_id: extId },
+        { digit: '3', dest_type: 'hangup' },
+      ]),
+    );
+    // 900 shadows option 9 and 3001 shadows option 3; both go, and 1001 --
+    // which shadows neither this time -- comes back.
+    assert.doesNotMatch(body, /^exten => 900,1,/m);
+    assert.doesNotMatch(body, /^exten => 3001,1,/m);
+    assert.match(body, /^exten => 1001,1,Goto\(tenant-1,1001,1\)$/m);
+  });
+
+  test('with direct dial off nothing is added and nothing collides', () => {
+    db.prepare('UPDATE ivrs SET direct_dial = 0 WHERE id = ?').run(ivrId);
+    const body = ivrCtx(setOptions([{ digit: '1', dest_type: 'extension', dest_id: extId }]));
+    assert.doesNotMatch(body, /^exten => 1001,1,/m);
+    assert.doesNotMatch(body, /^exten => 3001,1,/m);
+    db.prepare('UPDATE ivrs SET direct_dial = 1 WHERE id = ?').run(ivrId);
+  });
+});

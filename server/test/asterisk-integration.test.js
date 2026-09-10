@@ -115,9 +115,20 @@ describe('what the portal generates for the switch', () => {
     assert.match(menu, /^exten => i,1,/m);
     assert.match(menu, /^exten => t,1,/m);
     assert.match(menu, /GotoIf\(\$\[\$\{IVR_TRIES\} < 3\]\?s,menu\)/);
-    // direct_dial is on: the extensions are reachable from the menu, by their
-    // own numbers and never by a pattern.
-    assert.match(menu, /^exten => 1001,1,Goto\(tenant-1,1001,1\)/m);
+    // direct_dial is on, but 1001 is deliberately *not* here, and this
+    // assertion used to say the opposite.
+    //
+    // It was asserting the bug. With 1001 present, the digit 1 is both a
+    // complete match and the start of a longer one, so Asterisk holds the
+    // call for the inter-digit timeout rather than acting on the option --
+    // five seconds of nothing after the keypress the greeting asked for,
+    // which callers read as a menu that does not take DTMF. The option is
+    // what the greeting promised, so the option wins and the extensions that
+    // shadow it are left out. See ivr-options.test.js for the whole rule.
+    assert.doesNotMatch(menu, /^exten => 1001,1,/m);
+    assert.match(menu, /not dialled directly from this menu: .*1001/);
+    // Still never a pattern, which is the part that keeps a menu from
+    // becoming a way to dial anything on the account.
     assert.doesNotMatch(menu, /^exten => _/m);
   });
 

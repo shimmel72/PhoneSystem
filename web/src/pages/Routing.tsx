@@ -8,7 +8,7 @@ import { PhoneNumberField, applyNumberChange } from '../components/AssignNumber'
 import { del, patch, post, useAction } from '../lib/hooks';
 import {
   Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
-  PageHeader, Select, cx,
+  PageHeader, Select, Toggle, cx,
 } from '../components/ui';
 
 /**
@@ -77,9 +77,38 @@ export function Routing() {
   const [editing, setEditing] = useState<any | null>(null);
   const [creating, setCreating] = useState(false);
 
+  /*
+   * 'envelope' is part of the key, and leaving it out took every one of these
+   * forms down.
+   *
+   * A React Query key is a promise about the *shape* of what is cached under
+   * it, and two queries that share a key share one cached value -- whichever
+   * fetched first. This one keeps the envelope; useTargets below asks for the
+   * same three endpoints unwrapped, under the bare keys ['ring-groups', params],
+   * ['ivrs', params] and ['ai-receptionists', params]. Identical keys, two
+   * shapes.
+   *
+   * The page opens on the ring-groups tab, so this query always won that race
+   * and every one of those keys held `{ data, did_type }` where a consumer
+   * expected an array. The destination picker then did groups.map(...) on an
+   * object and threw, which in React takes the whole tree down: opening Edit
+   * on a ring group, a park group, a paging group, a menu or a receptionist
+   * showed a blank dialog. Nothing was logged server-side, because nothing
+   * was wrong server-side.
+   *
+   * Naming the shape in the key is what keeps it fixed. Nothing stops somebody
+   * adding another consumer of ['ivrs', params] tomorrow -- but they will get
+   * the unwrapped array everyone else gets, because the enveloped copy is not
+   * living under that name any more.
+   */
+  // Invalidation stays on the bare key, which prefix-matches both this
+  // resource's enveloped copy and the unwrapped one useTargets holds -- so a
+  // group that is created, renamed or deleted refreshes the list *and* the
+  // picker that offers it as a destination. Invalidating the longer key would
+  // leave a deleted ring group on offer in every menu on the account.
   const key = [tab, params];
   const { data: listed, isLoading } = useQuery({
-    queryKey: key,
+    queryKey: [...key, 'envelope'],
     // The envelope: `did_type` travels beside `data` and says what an inbound
     // number calls this kind. Read from the server rather than kept as a
     // second copy here -- two lists of which tabs can own a number is two
@@ -432,7 +461,7 @@ function RoutingForm({
             : tab === 'ivrs'
           ? {
               name: '', number: '', greeting: 'custom/welcome', timeout: 8, invalid_retries: 3,
-              options: [], timeout_dest: null, invalid_dest: null,
+              options: [], timeout_dest: null, invalid_dest: null, direct_dial: true,
             }
           : {
               name: '', number: '', greeting: '', instructions: '', voice: '', language: 'en',
@@ -1146,6 +1175,23 @@ function IvrOptions({ form, set, extensions, params }: { form: any; set: (p: any
   const fallback = (field: string) => (patchObj: any) =>
     set({ [field]: { ...(form[field] ?? { dest_type: 'extension' }), ...patchObj } });
 
+  // Which extensions this menu's digits take away from direct dial. The same
+  // prefix rule the dialplan applies, so the screen and the file cannot
+  // disagree about which numbers are affected.
+  const usedDigits = form.options.map((o: any) => String(o.digit ?? '')).filter(Boolean);
+  const shadowed: string[] = [];
+  // Only the digits that actually shadow something, so the note names the one
+  // option to renumber rather than listing the whole menu back at somebody.
+  const guilty = new Set<string>();
+  for (const e of extensions) {
+    const n = String(e.number);
+    const hit = usedDigits.find((d: string) => n.startsWith(d));
+    if (hit !== undefined) {
+      shadowed.push(n);
+      guilty.add(hit);
+    }
+  }
+
   return (
     <div>
       <div className="mb-2 flex items-center justify-between">
@@ -1187,6 +1233,48 @@ function IvrOptions({ form, set, extensions, params }: { form: any; set: (p: any
         {!form.options.length && (
           <p className="rounded-lg border border-dashed border-slate-300 px-4 py-6 text-center text-sm text-slate-500 dark:border-neutral-700 dark:text-neutral-400">
             No options yet -- callers would hear the greeting and then be hung up on.
+          </p>
+        )}
+      </div>
+
+      {/* Direct dial, which was on for every menu ever made here and had no
+          control and no mention anywhere in the portal.
+
+          It matters far more than it sounds, because of what it does to the
+          options above. An extension beginning with a digit this menu uses
+          cannot coexist with that option: Asterisk sees "1" as both a complete
+          match and the start of "1001", waits out the inter-digit timeout to
+          find out which was meant, and the caller gets five seconds of silence
+          after pressing the key the greeting just asked for. They press it
+          again, the switch reads "11", and they get the invalid prompt -- a
+          menu that appears to ignore DTMF entirely.
+
+          The option wins and the shadowed extensions are left out of the menu.
+          Said here rather than only in the generated file, because "1001 no
+          longer dials from the menu" is a change to what callers can do and
+          the person choosing these digits is the person to tell. */}
+      <div className="mt-5 space-y-2 border-t border-slate-200 pt-4 dark:border-neutral-800">
+        <Toggle
+          checked={form.direct_dial !== false}
+          onChange={(v) => set({ direct_dial: v })}
+          label="Let callers dial an extension directly from this menu"
+        />
+        {form.direct_dial !== false && shadowed.length > 0 && (
+          <p className="text-xs text-amber-700 dark:text-amber-300">
+            {shadowed.length === 1 ? (
+              <>Extension {shadowed[0]} begins</>
+            ) : (
+              <>
+                {shadowed.length} extensions ({shadowed.slice(0, 4).join(', ')}
+                {shadowed.length > 4 ? ', …' : ''}) begin
+              </>
+            )}{' '}
+            with {guilty.size === 1 ? <>option {[...guilty][0]}</> : <>options {[...guilty].join(', ')}</>},
+            so {shadowed.length === 1 ? 'it is' : 'they are'} left out of direct dial from this menu.
+            An extension that starts with a menu digit makes the switch wait five seconds before
+            acting on that key, which callers hear as a menu that ignored them. Put{' '}
+            {guilty.size === 1 ? 'that option' : 'those options'} on a digit no extension starts with
+            to have both.
           </p>
         )}
       </div>
