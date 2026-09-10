@@ -299,6 +299,28 @@ describe('the update mode written into a group', () => {
     assert.equal(seen.held.get('0C:38:3E:44:55:66'), fresh.id);
     assert.equal(seen.groups.size, 2, 'and no third group was made for it');
   });
+
+  test('supersedes a group from the release that wrote the mode but not the switch', async () => {
+    // The release before this one named a group for URL, username and mode
+    // alone, and wrote no apSaveAuto. That group is pinned here as the
+    // previous release spelled it, so this test says what a deployment that
+    // registered a phone on that release gets: a new group, not a warning.
+    const { createHash } = await import('node:crypto');
+    const previous = `skyway-${createHash('sha256').update(`${URL_A}\nprov-acme\n1`).digest('hex').slice(0, 12)}`;
+    assert.notEqual(previous, ours(URL_A, 'prov-acme'));
+    seen.groups.set(previous, {
+      id: 8,
+      cfgName: previous,
+      configGroupValue: { ...fanvilServerParts(URL_A), apUsername: 'prov-acme', pfMode: '1', apSaveAuto: '0' },
+    });
+
+    const out = await driver().register({ mac: '0c383e112233', url: URL_A, user: 'prov-acme', password: 'pw' });
+    assert.equal(out.ok, true);
+    assert.equal(out.warning, undefined);
+    const fresh = seen.groups.get(ours(URL_A, 'prov-acme'));
+    assert.equal(fresh.configGroupValue.apSaveAuto, '1');
+    assert.equal(seen.held.get('0C:38:3E:11:22:33'), fresh.id);
+  });
 });
 
 describe('the MAC as FDPS spells it', () => {
@@ -346,6 +368,9 @@ describe('registering a phone with FDPS', () => {
         // Update After Reboot. Without it FDPS writes 0, Disable, and every
         // phone in the group is handed the address and told never to fetch.
         pfMode: '1',
+        // Save Auto Provision Information. Without it FDPS writes 0 and the
+        // phone forgets the credentials below before it fetches.
+        apSaveAuto: '1',
         // Without these the phone is redirected here correctly and then
         // answered 401, because the provisioning endpoint asks for Basic auth
         // from any handset whose account has a credential.
@@ -607,6 +632,21 @@ describe('a group that is not the one we would have made', () => {
     assert.equal(out.ok, true);
     assert.match(out.warning, /prov-someone-else/);
     assert.match(out.warning, /pfMode=0/);
+  });
+
+  test('not keeping the credentials still registers, and says so', async () => {
+    // The second fault found the same way as the first: with the update mode
+    // written the live phone reached the portal, and asked with no
+    // credentials at all, because the group carried apSaveAuto=0 and the
+    // phone had not kept the ones FDPS gave it.
+    seen.groups.set(ours(URL_A, 'prov-acme'), {
+      id: 99,
+      configGroupValue: { ...fanvilServerParts(URL_A), apUsername: 'prov-acme', pfMode: '1', apSaveAuto: '0' },
+    });
+    const out = await driver().register({ mac: '0c383e112233', url: URL_A, user: 'prov-acme', password: 'p' });
+    assert.equal(out.ok, true);
+    assert.match(out.warning, /apSaveAuto=0/);
+    assert.match(out.warning, /Save Auto Provision Information/);
   });
 
   test('a group that tells us nothing about itself is reused rather than refused', async () => {
