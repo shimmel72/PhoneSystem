@@ -471,6 +471,46 @@ describe('a group that is not the one we would have made', () => {
     assert.match(out.warning, /delete it in the Fanvil console/);
   });
 
+  test('with its update mode off still registers, and says what to change where', async () => {
+    // Read back from a live account: a group this driver created carried
+    // pfMode=0 beside the five fields it wrote. That is the phone's Update
+    // Mode under Static Provisioning Server, 0 is Disable, and the phone
+    // honoured it -- redirected, bound, and never fetched. The warning is the
+    // only thing on this side that can say so.
+    seen.groups.set(fanvilGroupName(URL_A), {
+      id: 99,
+      configGroupValue: { ...fanvilServerParts(URL_A), apUsername: 'prov-acme', pfMode: '0' },
+    });
+
+    const out = await driver().register({ mac: '0c383e112233', url: URL_A, user: 'prov-acme', password: 'p' });
+    assert.equal(out.ok, true);
+    assert.equal(seen.held.size, 1, 'the phone is still bound: the address is right, only the mode is off');
+    assert.match(out.warning, /pfMode=0/);
+    assert.match(out.warning, /Update After Reboot/);
+    assert.match(out.warning, /Fanvil console/);
+  });
+
+  test('with its update mode on carries no such warning', async () => {
+    seen.groups.set(fanvilGroupName(URL_A), {
+      id: 99,
+      configGroupValue: { ...fanvilServerParts(URL_A), apUsername: 'prov-acme', pfMode: '1' },
+    });
+    const out = await driver().register({ mac: '0c383e112233', url: URL_A, user: 'prov-acme', password: 'p' });
+    assert.equal(out.ok, true);
+    assert.equal(out.warning, undefined);
+  });
+
+  test('both findings on one group are both reported', async () => {
+    seen.groups.set(fanvilGroupName(URL_A), {
+      id: 99,
+      configGroupValue: { ...fanvilServerParts(URL_A), apUsername: 'prov-someone-else', pfMode: '0' },
+    });
+    const out = await driver().register({ mac: '0c383e112233', url: URL_A, user: 'prov-acme', password: 'p' });
+    assert.equal(out.ok, true);
+    assert.match(out.warning, /prov-someone-else/);
+    assert.match(out.warning, /pfMode=0/);
+  });
+
   test('a group that tells us nothing about itself is reused rather than refused', async () => {
     // Treating an absent field as a mismatch would refuse to use a group on
     // every single registration, which is worse than what it guards against.

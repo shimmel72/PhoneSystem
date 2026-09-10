@@ -45,7 +45,7 @@ requireDatabase({ serverDir, envFile, what: 'The Fanvil FDPS check' });
 process.chdir(serverDir);
 const { db } = await import(path.join(serverDir, 'src/db/index.js'));
 const { decrypt } = await import(path.join(serverDir, 'src/lib/secrets.js'));
-const { FanvilRedirect, fanvilGroupName, fanvilServerParts, normaliseVendorDevice } =
+const { FanvilRedirect, FANVIL_PF_MODE_DISABLED, fanvilGroupName, fanvilServerParts, normaliseVendorDevice } =
   await import(path.join(serverDir, 'src/services/redirect-provider.js'));
 
 const args = process.argv.slice(2);
@@ -287,14 +287,22 @@ async function linkCheck() {
         .filter(([k]) => k !== 'id' && k !== 'apPassword')
         .map(([k, val]) => `${k}=${val === '' || val === null || val === undefined ? '(blank)' : val}`);
       if (rest.length) console.log(`           ${rest.join('  ')}`);
+      // pfMode is the phone's Update Mode under Static Provisioning Server,
+      // and 0 is Disable. FDPS puts it there when nothing sets it, which is
+      // what the portal does, and the phone honours it: the address is
+      // stored and never fetched from.
+      if (String(v.pfMode ?? '') === FANVIL_PF_MODE_DISABLED) {
+        console.log('           UPDATE MODE OFF -- pfMode=0 is Disable. Every phone in this group is handed');
+        console.log('           the address and told never to fetch. In the Fanvil console: Group → Edit →');
+        console.log('           Phone Flash → Update Mode → "Update After Reboot", then factory-reset the');
+        console.log('           phone so it asks FDPS again (or set Update Mode on the phone itself).');
+      }
     }
     console.log('');
-    console.log('  The portal sets pfProt, pfIp, pfPort, apUsername and apPassword. Any other');
-    console.log("  field above is FDPS's own default. If one of them is the phone's update mode");
-    console.log('  and it does not read as "update after reboot", the handset is being handed');
-    console.log('  the address and told not to use it -- set it on the phone (Auto Provision →');
-    console.log('  Static Provisioning Server → Update Mode) or on the group in the Fanvil');
-    console.log('  console, and reboot the phone.');
+    console.log('  The portal sets pfProt, pfIp, pfPort, apUsername and apPassword. Every other');
+    console.log("  field above is FDPS's own default, and pfMode is the one that matters: the");
+    console.log('  portal does not set it, so it arrives as 0 (Disable) unless the group is edited');
+    console.log('  in the Fanvil console. FDPS cannot change a group through its API.');
   }
 
   // Every handset the portal has an opinion about. The chain above can be
@@ -443,10 +451,11 @@ if (!base) {
   console.log(`    address ${parts.pfIp.replace(/example$/, '<account token>')}`);
   console.log('');
   console.log('  That, with the download username and password, is all the portal writes into');
-  console.log("  the group. The phone's update mode is not among them, so a handset can arrive");
-  console.log('  with the address filled in and Update Mode still off -- stored, never used. On');
-  console.log('  the phone: System → Auto Provision → Static Provisioning Server. What FDPS');
-  console.log('  wrote should read as above, and Update Mode should be "Update After Reboot".');
+  console.log("  the group. The phone's update mode is not among them, and FDPS fills it in as");
+  console.log('  0 (Disable), so a handset arrives with the address filled in and Update Mode');
+  console.log('  off -- stored, never used. --link flags a group in that state. On the phone:');
+  console.log('  System → Auto Provision → Static Provisioning Server. What FDPS wrote should');
+  console.log('  read as above, and Update Mode should be "Update After Reboot".');
   console.log('  A phone asks FDPS on its first boot and after a factory reset, not on every');
   console.log('  boot: one powered on before it was registered has already asked, and needs a');
   console.log('  reset. DHCP option 66 and a PnP server on the same LAN both take precedence');

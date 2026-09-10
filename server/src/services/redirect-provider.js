@@ -957,6 +957,16 @@ function ymcsMessage(json) {
  */
 export const FANVIL_AP_PASSWORD_MAX = 22;
 
+/**
+ * The `pfMode` value FDPS puts on a group when nothing sets one, read back
+ * from a live account: the phone's Update Mode under Static Provisioning
+ * Server, and 0 is Disable. A phone handed a group carrying it stores the
+ * address and never fetches. The value meaning "update after reboot" is not
+ * here because it could not be established from Fanvil's documentation, and
+ * a wrong number silently means something else on the phone.
+ */
+export const FANVIL_PF_MODE_DISABLED = '0';
+
 export class FanvilRedirect {
   get vendor() {
     return 'fanvil';
@@ -1197,13 +1207,38 @@ export class FanvilRedirect {
     }
 
     const theirUser = String(value.apUsername ?? '');
-    const warning =
-      theirUser && user && theirUser !== user
-        ? `Fanvil's configuration group "${groupName}" carries the download username "${theirUser}", but this `
+    const warnings = [];
+    if (theirUser && user && theirUser !== user) {
+      warnings.push(
+        `Fanvil's configuration group "${groupName}" carries the download username "${theirUser}", but this `
           + `account provisions as "${user}". The phone will be sent here and then refused. FDPS has no `
-          + 'endpoint for editing a group: delete it in the Fanvil console and register again.'
-        : '';
-    return { id: String(row.id), warning };
+          + 'endpoint for editing a group: delete it in the Fanvil console and register again.',
+      );
+    }
+    /*
+     * The update mode, which decides whether the address is ever used.
+     *
+     * A group carries more than the five fields this driver writes. Read back
+     * from a live account, one created here held pfMode=0 -- the phone's
+     * "Update Mode" under Static Provisioning Server, and 0 is Disable. FDPS
+     * filled it in because nothing here set it, and the phone honoured it:
+     * redirected, bound, handed the address, and told never to fetch. From
+     * every screen on this side that was a redirect that had never happened.
+     *
+     * Reported rather than fixed, for the same reason as the username above:
+     * this API can add and delete a group but not edit one, and the value
+     * that means "update after reboot" could not be established from
+     * Fanvil's documentation, so nothing is written on a guess.
+     */
+    if (String(value.pfMode ?? '') === FANVIL_PF_MODE_DISABLED) {
+      warnings.push(
+        `Fanvil's configuration group "${groupName}" has its update mode set to disable (pfMode=0), so the `
+          + 'phone is handed this address and told not to fetch from it. Open the group in the Fanvil console '
+          + '(Group → Edit → Phone Flash), set Update Mode to "Update After Reboot", then factory-reset the '
+          + 'phone -- or set Update Mode on the phone itself under Auto Provision → Static Provisioning Server.',
+      );
+    }
+    return { id: String(row.id), warning: warnings.join(' ') };
   }
 
   /**
