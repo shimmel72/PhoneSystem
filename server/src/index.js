@@ -13,6 +13,7 @@ import { authenticate, requireCapability, requireMfaComplete } from './middlewar
 import { attachScope } from './middleware/scope.js';
 import { errorHandler, HttpError } from './lib/http.js';
 import { preflight, reportPreflight } from './lib/preflight.js';
+import { applyServerTimeouts } from './lib/server-timeouts.js';
 import { securityHeaders, throttle } from './middleware/throttle.js';
 import { forwardedScheme } from './middleware/forwarded-scheme.js';
 import { asterisk, driverKind } from './services/asterisk.js';
@@ -581,6 +582,9 @@ let stopLeadership = () => {};
 const server = app.listen(PORT, () => {
   console.log(`[api] listening on http://localhost:${PORT}`);
   console.log(`[api] database ${DB_PATH}`);
+  // Before anything else is announced, because a 502 from the proxy is not a
+  // fault this app can see or log -- see server-timeouts.js.
+  applyServerTimeouts(server);
   // Said out loud at boot, because a provider left simulated is invisible
   // otherwise: every screen reports success and nothing reaches a carrier.
   const p = providerHealth();
