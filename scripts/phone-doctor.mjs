@@ -66,7 +66,14 @@ requireMigrated({
   // The two this reads that arrived with recent releases. A copy of the code
   // newer than the last restart has neither, and the honest answer is "restart
   // and ask again" rather than a query that throws.
-  needs: [['devices', 'provisioned_agent'], ['devices', 'refused_reason']],
+  // redirect_status is read as step 0 now. Without it every phone reads as
+  // "not registered with a vendor service", which is a confident wrong answer
+  // rather than a missing one.
+  needs: [
+    ['devices', 'provisioned_agent'],
+    ['devices', 'refused_reason'],
+    ['devices', 'redirect_status'],
+  ],
 });
 const { STARTER_PHONE_MODELS, LAST_RELEASE } = await import('../server/src/data/phone-models.js');
 const { renderForDevice } = await import('../server/src/services/provisioning.js');
@@ -106,6 +113,65 @@ function templateAge(model) {
   };
 }
 
+/** How far back the audit log is asked about. */
+const WINDOW_DAYS = 14;
+
+/**
+ * Every provisioning request that could plausibly be this handset.
+ *
+ * Deliberately wider than "requests we attributed to this device", because
+ * every interesting case is one we could *not* attribute:
+ *
+ *   unknown_device   the MAC is not on the account the URL's token names --
+ *                    a phone moved between accounts, or a MAC typed wrong.
+ *   no_mac           we could not find twelve hex digits in the name it asked
+ *                    for. Fanvil and Grandstream both fetch a model-wide file
+ *                    before the per-MAC one, and that is the shape of it.
+ *   unknown_token    the URL it was given does not name any account here. It
+ *                    is knocking on the right host with the wrong address, and
+ *                    it cannot be tied to a device at all -- so these are
+ *                    counted for the platform rather than the phone.
+ *
+ * The MAC is matched inside `detail` as text. It is stored there as JSON, and
+ * a LIKE over a fortnight of one table beats teaching this script the shape of
+ * every payload -- especially since the payload is what varies.
+ */
+function knocks(device) {
+  return db
+    .prepare(
+      `SELECT action, detail, ip, created_at
+         FROM audit_log
+        WHERE action LIKE 'provisioning.%'
+          AND created_at >= datetime('now', ?)
+          AND (entity_id = ? OR detail LIKE ?)
+        ORDER BY created_at DESC
+        LIMIT 200`,
+    )
+    .all(`-${WINDOW_DAYS} days`, String(device.id), `%${device.mac_address}%`);
+}
+
+/** The same request a hundred times is one line, with a count. */
+function summarise(rows) {
+  const by = new Map();
+  for (const r of rows) {
+    let file = '';
+    try {
+      file = JSON.parse(r.detail || '{}').file || '';
+    } catch {
+      // A payload this cannot read still counts as an attempt; the action and
+      // the time are the load-bearing parts and they are columns.
+    }
+    const key = `${r.action}${file ? ` asking for "${file}"` : ''}`;
+    const at = by.get(key) || { n: 0, ip: r.ip };
+    at.n++;
+    by.set(key, at);
+  }
+  return [...by.entries()].map(
+    ([what, at]) =>
+      `${at.n}x ${what.replace(/^provisioning\./, '')}${at.ip ? ` from ${at.ip}` : ''}`,
+  );
+}
+
 const devices = db
   .prepare(
     `SELECT d.*, t.name AS tenant_name, m.vendor, m.model, m.template, m.id AS model_id
@@ -132,6 +198,28 @@ for (const d of devices) {
     // of handsets nobody intended to provision.
     console.log(note('no model, so nothing is provisioned for it -- set up by hand'));
     continue;
+  }
+
+  // 0 -- the vendor's redirection service
+  //
+  // First in the chain and it was not checked at all. For a phone that was
+  // never touched by hand, this is the only thing that tells it where to ask:
+  // a factory-reset handset knows its vendor's cloud and nothing else. If the
+  // registration failed, every check below passes and describes a file the
+  // phone has no way to find out about.
+  if (d.redirect_status === 'registered') {
+    console.log(ok(`registered with the vendor's redirection service ${d.redirect_at || ''}`.trim()));
+  } else if (d.redirect_status === 'failed') {
+    console.log(bad(`the vendor's redirection service refused it: ${d.redirect_error || 'no reason recorded'}`));
+    console.log(note('until this succeeds a factory-reset phone has no way to learn its URL.'));
+    console.log(note('Phone provisioning → the device → Register, and read what comes back.'));
+    problems++;
+  } else {
+    // Not a fault by itself: a phone provisioned by hand at a desk never needs
+    // this. It is only a fault if nothing else has reached the phone either,
+    // which step 3 below is what decides.
+    console.log(note('not registered with a vendor redirection service -- set up by hand, or'));
+    console.log(note('never registered. Only matters if it has never fetched; see below.'));
   }
 
   // 1 -- the template
@@ -199,7 +287,24 @@ for (const d of devices) {
   // 3 -- did the phone fetch it
   if (!d.provisioned_at) {
     console.log(bad('this phone has never fetched its file'));
-    console.log(note('reboot it, or press Re-read if it is registered'));
+    // And then the question that decides everything else: is it knocking?
+    // "Never fetched" used to be the end of the answer, and it is the same
+    // sentence for two opposite faults -- a phone that cannot reach us at all,
+    // and a phone reaching us every boot and being turned away at the door.
+    // Only the second leaves a trace, and the trace is in the audit log rather
+    // than on the row, which is why this looked like silence.
+    const tried = knocks(d);
+    if (!tried.length) {
+      console.log(note('and it has not knocked: no provisioning request naming this MAC has'));
+      console.log(note(`reached the portal in the last ${WINDOW_DAYS} days. So the phone either`));
+      console.log(note('never asked, or asked somewhere else -- check the redirect above, then'));
+      console.log(note('that the URL it was given resolves and its TLS is trusted from the'));
+      console.log(note('phone\'s network. A handset that cannot validate the certificate fails'));
+      console.log(note('silently and leaves nothing here.'));
+    } else {
+      console.log(note(`but it IS knocking -- ${tried.length} request(s), last ${tried[0].created_at}:`));
+      for (const t of summarise(tried)) console.log(note(`  ${t}`));
+    }
     problems++;
   } else {
     console.log(ok(`last fetched ${d.provisioned_at} by ${d.provisioned_agent || 'an unnamed client'}`));
@@ -215,6 +320,68 @@ for (const d of devices) {
     console.log(body);
     console.log('------------------------------------------------------------------------');
   }
+}
+
+/*
+ * Knocks that could not be pinned on any handset.
+ *
+ * Reported apart from the phones rather than left out, because for the case
+ * that is hardest to see they are the *only* evidence there is. A phone asking
+ * for a name with no MAC in it cannot be attributed to a device -- finding the
+ * device is what the MAC is for -- so every check above is silent about it and
+ * every phone on the account reads as "never knocked".
+ *
+ * That is not a rare shape. Fanvil and Grandstream both fetch a model-wide or
+ * vendor-wide file before the per-MAC one, and if the phone gives up when that
+ * 404s, the per-MAC request never happens and the only trace of the whole
+ * affair is a handful of no_mac rows.
+ */
+const stray = db
+  .prepare(
+    `SELECT action, detail, ip, tenant_id, count(*) AS n, max(created_at) AS last
+       FROM audit_log
+      WHERE action IN ('provisioning.no_mac','provisioning.unknown_token','provisioning.refused_plaintext')
+        AND created_at >= datetime('now', ?)
+      GROUP BY action, detail
+      ORDER BY n DESC
+      LIMIT 20`,
+  )
+  .all(`-${WINDOW_DAYS} days`);
+
+if (stray.length) {
+  console.log(`\nRequests that reached the portal but named no handset (last ${WINDOW_DAYS} days):\n`);
+  for (const s of stray) {
+    let file = '';
+    try {
+      file = JSON.parse(s.detail || '{}').file || '';
+    } catch {
+      // The action and the count are columns; a payload this cannot read
+      // does not make the attempt less real.
+    }
+    const what = s.action.replace(/^provisioning\./, '');
+    console.log(`  ${String(s.n).padStart(4)}x ${what}${file ? `  "${file}"` : ''}  last ${s.last}${s.ip ? `  from ${s.ip}` : ''}`);
+  }
+  console.log('');
+  if (stray.some((s) => s.action === 'provisioning.no_mac')) {
+    console.log('  no_mac         a phone asked for a file with no MAC address in the name, so');
+    console.log('                 there was nothing to look a handset up by and it got a 404.');
+    console.log('                 If a phone here has never fetched, this is very likely it:');
+    console.log('                 the name above is what it wants, and it is asking for that');
+    console.log('                 before it asks for its own. Send it to support with the');
+    console.log('                 filename -- serving it needs a decision about what goes in it,');
+    console.log('                 not a guess.');
+  }
+  if (stray.some((s) => s.action === 'provisioning.unknown_token')) {
+    console.log('  unknown_token  the right host, an address belonging to no account here.');
+    console.log('                 A phone holding a URL from before the account was re-tokened,');
+    console.log('                 or from a different deployment.');
+  }
+  if (stray.some((s) => s.action === 'provisioning.refused_plaintext')) {
+    console.log('  refused_plaintext  it asked over http. The config carries the SIP password,');
+    console.log('                 so that is refused rather than downgraded. The phone needs an');
+    console.log('                 https URL and a certificate its firmware trusts.');
+  }
+  console.log('');
 }
 
 console.log(
