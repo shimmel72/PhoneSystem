@@ -675,6 +675,54 @@ so on the phone's row rather than failing silently, and the fix is to delete
 that group in the Fanvil console and register a phone again from the portal,
 which recreates it correctly. `scripts/fanvil-fdps.mjs --link` reports it too.
 
+### The phone reaches FDPS and nothing happens
+
+**FDPS fetches nothing.** It hands the phone the configuration group — address,
+protocol, port, download credentials — and the *phone* then fetches its file
+from this portal. A handset showing as linked in the Fanvil console says only
+that the first half happened. Work through the second half in this order:
+
+1. **Did the phone knock?** `sudo node scripts/provisioning-log.mjs` lists
+   every request the provisioning endpoint has seen, newest first, and every
+   refusal with its reason — the reason is also on the phone's row under
+   *Last fetched*. A refusal is a different problem from silence: a 401 is a
+   credential the group carries that the account does not (see above), a 404
+   is a MAC this account does not own or a phone with no line to render. If
+   the log shows *nothing* from the phone, it never reached the portal, and
+   nothing on this side can say why. Check the web server's or Cloudflare's
+   access log for the phone's public address before assuming it never tried:
+   a request whose path is malformed — a port where the token should be, for
+   instance — is a 404 the endpoint does not record.
+2. **Is it bound to the right group?** `sudo node scripts/fanvil-fdps.mjs
+   --mac <mac>` names the group Fanvil has the MAC in and compares it with the
+   one this portal would register it under. `--link` prints every field FDPS
+   holds on each group, not only the ones the portal wrote.
+3. **What did FDPS write into the phone?** On the handset's web page, *System
+   → Auto Provision → Static Provisioning Server* is the group as the phone
+   received it. The address should read `portal.example/prov/<token>`,
+   protocol HTTPS, port 443, and the username the account's provisioning
+   user. Then look at **Update Mode**. The portal writes five fields into a
+   group — protocol, address, port, download username and password — and the
+   update mode is not one of them, so a phone can arrive with the address
+   filled in and *Update Mode* still at whatever FDPS defaulted it to. A phone
+   whose update mode is *Disable* stores the address and never uses it, which
+   is exactly a redirect that worked and a fetch that never happened. Set it
+   to *Update After Reboot* — on the phone, or on the group in the Fanvil
+   console — and reboot the handset.
+4. **Has the phone asked FDPS since it was registered?** A Fanvil asks on its
+   first boot and after a factory reset, not on every boot. One that was
+   powered on before its MAC was registered has already asked, been told
+   nothing, and will not ask again until it is reset.
+5. **Is something on the LAN overriding it?** Fanvil's stated order is DHCP
+   option 66, then a PnP (SIP SUBSCRIBE) server, then the phone's own flash —
+   so a DHCP server handing out option 66, or another PBX on the same network
+   answering PnP, takes the phone regardless of what FDPS wrote.
+6. **Can it complete the TLS handshake?** The phone must trust the certificate
+   and have the right date to check it; a handset that thinks it is 2016
+   fails validation silently. See *HTTPS is required* below. Older firmware
+   has known trouble with modern ciphers and roots — Fanvil's own guidance
+   is to update it before anything else.
+
 ### Differences from the Yealink flow
 
 - **No serial number.** A Fanvil device record is a MAC and a group id, so the
@@ -933,8 +981,11 @@ same reason in different words:
   from Grandstream's own template for your model.
 - **Fanvil** does not need it on the FDPS path: the configuration group *is*
   the phone's Auto Provision page, so FDPS has already written the address and
-  the download credentials into the handset. A Fanvil set up by hand does need
-  them typed in.
+  the download credentials into the handset. What it has not necessarily
+  written is the update mode — the portal does not set one on the group — so
+  a phone that never fetches after a successful redirect is worth checking
+  there first; see *The phone reaches FDPS and nothing happens* above. A
+  Fanvil set up by hand does need them typed in.
 
 **The address is written even when there is no credential.** An account served
 through a window, or with *let phones fetch at any time* on, has no

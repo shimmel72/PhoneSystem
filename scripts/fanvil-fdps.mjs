@@ -5,7 +5,7 @@
  *
  *   sudo node scripts/fanvil-fdps.mjs              test the key, list groups
  *   sudo node scripts/fanvil-fdps.mjs --probe      which server answers
- *   sudo node scripts/fanvil-fdps.mjs --mac 0c383e112233
+ *   sudo node scripts/fanvil-fdps.mjs --mac 0c383e112233   known? in which group?
  *   sudo node scripts/fanvil-fdps.mjs --base https://fdps-hk.fanvil.com
  *   sudo node scripts/fanvil-fdps.mjs --link       is the whole chain linked
  *   sudo node scripts/fanvil-fdps.mjs --link --tenant acme    just that account
@@ -45,7 +45,7 @@ requireDatabase({ serverDir, envFile, what: 'The Fanvil FDPS check' });
 process.chdir(serverDir);
 const { db } = await import(path.join(serverDir, 'src/db/index.js'));
 const { decrypt } = await import(path.join(serverDir, 'src/lib/secrets.js'));
-const { FanvilRedirect, fanvilGroupName, fanvilServerParts } =
+const { FanvilRedirect, fanvilGroupName, fanvilServerParts, normaliseVendorDevice } =
   await import(path.join(serverDir, 'src/services/redirect-provider.js'));
 
 const args = process.argv.slice(2);
@@ -276,7 +276,25 @@ async function linkCheck() {
           `${v.pfProt === '5' ? 'https' : v.pfProt === '4' ? 'http' : `prot ${v.pfProt ?? '?'}`} ` +
           `${v.pfIp ?? '(no address)'}`,
       );
+      // Everything FDPS holds on the group, not only the four fields the
+      // line above summarises. The portal writes five -- pfProt, pfIp,
+      // pfPort, apUsername, apPassword -- and anything else here is a value
+      // FDPS filled in on its own, which the phone is handed just the same.
+      // That is where an update mode or a file name the portal never set
+      // shows up, and a phone with the address written and its update mode
+      // off is a phone that stores the address and never fetches.
+      const rest = Object.entries(v)
+        .filter(([k]) => k !== 'id' && k !== 'apPassword')
+        .map(([k, val]) => `${k}=${val === '' || val === null || val === undefined ? '(blank)' : val}`);
+      if (rest.length) console.log(`           ${rest.join('  ')}`);
     }
+    console.log('');
+    console.log('  The portal sets pfProt, pfIp, pfPort, apUsername and apPassword. Any other');
+    console.log("  field above is FDPS's own default. If one of them is the phone's update mode");
+    console.log('  and it does not read as "update after reboot", the handset is being handed');
+    console.log('  the address and told not to use it -- set it on the phone (Auto Provision →');
+    console.log('  Static Provisioning Server → Update Mode) or on the group in the Fanvil');
+    console.log('  console, and reboot the phone.');
   }
 
   // Every handset the portal has an opinion about. The chain above can be
@@ -345,9 +363,61 @@ if (typeof mac === 'string') {
       console.log('    ordinary -- register it from the portal. If it should already be there,');
       console.log('    check it was not bought outside your Fanvil channel: FDPS will not accept');
       console.log('    a MAC that is not yours, and that is a conversation with your supplier.');
+    } else {
+      await whereBound(cleaned);
     }
   } catch (err) {
     console.log(`    ${cleaned}      could not be checked: ${err.message}`);
+  }
+}
+
+/**
+ * Which group Fanvil has this MAC in, against the one this portal would put
+ * it in.
+ *
+ * "Fanvil knows this MAC" is only half the question. A phone bound to a
+ * group that points somewhere else -- a group made by hand, or one left from
+ * another platform -- is redirected perfectly and fetches from the wrong
+ * place, and from the Fanvil console that looks like a phone that is linked
+ * and working. So the group is named, and compared with the one the account
+ * that owns this MAC here would be registered under.
+ */
+async function whereBound(cleaned) {
+  const rows = await driver.listDevices().catch(() => []);
+  const row = rows.map(normaliseVendorDevice).find((r) => r.mac === cleaned);
+  if (!row) {
+    console.log('    Fanvil holds the MAC but did not list it, so which group it is in could not');
+    console.log('    be read. Check it in the Fanvil console under Devices.');
+    return;
+  }
+  const bound = row.points_at || '(no group)';
+  console.log(`    bound to group    ${bound}${row.model ? `  (model ${row.model})` : ''}`);
+
+  const owner = db
+    .prepare(
+      `SELECT t.name, t.provisioning_token FROM devices d JOIN tenants t ON t.id = d.tenant_id
+        WHERE d.mac_address = ? AND d.status = 'active' ORDER BY d.id DESC LIMIT 1`,
+    )
+    .get(cleaned);
+  const publicBase = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+  if (!owner) {
+    console.log('    No active phone on this portal has that MAC, so there is nothing to compare');
+    console.log('    the group with. If the phone was deleted here, it is an orphan at Fanvil.');
+    return;
+  }
+  if (!owner.provisioning_token || !publicBase) {
+    console.log(`    Held by ${owner.name} here, which has no provisioning URL to compare against.`);
+    return;
+  }
+  const expected = fanvilGroupName(`${publicBase}/prov/${owner.provisioning_token}/`);
+  if (row.points_at === expected) {
+    console.log(`    which is the group for ${owner.name} on this portal. The redirect is right;`);
+    console.log('    if the phone still fetches nothing, look at the phone itself -- see');
+    console.log('    "Where phones would be sent" below, and --link for the group\'s own fields.');
+  } else {
+    console.log(`    WRONG GROUP -- ${owner.name} on this portal would be ${expected}. The phone`);
+    console.log('    is being sent wherever that other group points. Register it again from the');
+    console.log('    portal, which moves it; or check the group in the Fanvil console.');
   }
 }
 
@@ -371,6 +441,16 @@ if (!base) {
   const parts = fanvilServerParts(`${base}/prov/example/`);
   console.log(`    which Fanvil stores as protocol ${parts.pfProt} (https), port ${parts.pfPort},`);
   console.log(`    address ${parts.pfIp.replace(/example$/, '<account token>')}`);
+  console.log('');
+  console.log('  That, with the download username and password, is all the portal writes into');
+  console.log("  the group. The phone's update mode is not among them, so a handset can arrive");
+  console.log('  with the address filled in and Update Mode still off -- stored, never used. On');
+  console.log('  the phone: System → Auto Provision → Static Provisioning Server. What FDPS');
+  console.log('  wrote should read as above, and Update Mode should be "Update After Reboot".');
+  console.log('  A phone asks FDPS on its first boot and after a factory reset, not on every');
+  console.log('  boot: one powered on before it was registered has already asked, and needs a');
+  console.log('  reset. DHCP option 66 and a PnP server on the same LAN both take precedence');
+  console.log('  over what FDPS wrote.');
 }
 
 const accounts = db
