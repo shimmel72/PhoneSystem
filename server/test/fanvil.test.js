@@ -2,7 +2,7 @@ import { test, describe, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {
-  FANVIL_AP_PASSWORD_MAX, FanvilRedirect, fanvilGroupName, fanvilMac, fanvilServerParts,
+  FANVIL_AP_PASSWORD_MAX, FanvilRedirect, fanvilGroupName, fanvilMac, fanvilServerParts, fanvilUpdateMode,
   redirectDriver,
 } from '../src/services/redirect-provider.js';
 import { VENDOR_PASSWORD_MAX } from '../src/services/device-redirect.js';
@@ -160,9 +160,14 @@ beforeEach(() => {
   seen.held = new Map();
   seen.groupId = 0;
   tokensIssued = 0;
+  // Every test starts as a deployment that has not set the update mode; the
+  // ones about it set it themselves.
+  delete process.env.FANVIL_PF_MODE;
 });
 
 const driver = () => new FanvilRedirect({ keyId: CLIENT, secret: SECRET, baseUrl: base });
+/** The group the driver would make for this URL and download username. */
+const ours = (url, user) => fanvilGroupName(url, { user, mode: '1' });
 const paths = () => seen.map((r) => `${r.method} ${r.path}`);
 
 describe('taking a provisioning URL apart the way Fanvil stores one', () => {
@@ -207,6 +212,93 @@ describe('the name of the group that carries one account URL', () => {
     // the second account's phones would be sent to the first account's URL.
     assert.notEqual(fanvilGroupName(URL_A), fanvilGroupName(URL_B));
   });
+
+  test('with no mode given the name is the original hash of the URL alone', () => {
+    // That is what every group made before the portal wrote a mode is called,
+    // and how --link finds the one an account still has.
+    assert.match(fanvilGroupName(URL_A), /^skyway-[0-9a-f]{12}$/);
+    assert.equal(fanvilGroupName(URL_A), fanvilGroupName(URL_A, { user: 'prov-acme', mode: '' }));
+  });
+
+  test('with a mode the name changes, and follows the username too', () => {
+    // A group is never edited, only superseded, so everything the portal
+    // decides about it is in the name: the URL, the credential it carries and
+    // the mode. Changing any of them is a new group on the next registration.
+    const plain = fanvilGroupName(URL_A);
+    const moded = fanvilGroupName(URL_A, { user: 'prov-acme', mode: '1' });
+    assert.notEqual(moded, plain);
+    assert.match(moded, /^skyway-[0-9a-f]{12}$/);
+    assert.equal(moded, fanvilGroupName(URL_A, { user: 'prov-acme', mode: '1' }));
+    assert.notEqual(moded, fanvilGroupName(URL_A, { user: 'prov-acme-2', mode: '1' }));
+    assert.notEqual(moded, fanvilGroupName(URL_A, { user: 'prov-acme', mode: '2' }));
+    assert.notEqual(moded, fanvilGroupName(URL_B, { user: 'prov-acme', mode: '1' }));
+  });
+});
+
+describe('the update mode written into a group', () => {
+  test('is Update After Reboot unless overridden', () => {
+    // 1 was read off a live group after it was edited to "Update After
+    // Reboot" in the Fanvil console, not taken from a manual.
+    assert.equal(fanvilUpdateMode(), '1');
+  });
+
+  test('is the number FANVIL_PF_MODE holds when it is set', () => {
+    process.env.FANVIL_PF_MODE = ' 2 ';
+    assert.equal(fanvilUpdateMode(), '2');
+  });
+
+  test('anything but a small number is refused before it reaches Fanvil', async () => {
+    // A mode Fanvil does not recognise is not refused by Fanvil: the phone
+    // applies it as whatever that number means on its firmware, silently.
+    process.env.FANVIL_PF_MODE = 'after-reboot';
+    assert.throws(() => fanvilUpdateMode(), /FANVIL_PF_MODE/);
+    await assert.rejects(
+      driver().register({ mac: '0c383e112233', url: URL_A, user: 'u', password: 'p' }),
+      /FANVIL_PF_MODE/,
+    );
+    assert.equal(seen.filter((r) => r.path !== '/oapi/oauth/token').length, 0, 'nothing was sent to Fanvil');
+  });
+
+  test('an override goes into every group the driver creates, and into its name', async () => {
+    process.env.FANVIL_PF_MODE = '2';
+    await driver().register({ mac: '0c383e112233', url: URL_A, user: 'prov-acme', password: 'pw' });
+    const made = seen.find((r) => r.method === 'POST' && r.path === '/oapi/groups');
+    const body = JSON.parse(made.body);
+    assert.equal(body.groupName, fanvilGroupName(URL_A, { user: 'prov-acme', mode: '2' }));
+    assert.notEqual(body.groupName, ours(URL_A, 'prov-acme'));
+    assert.equal(body.json.pfMode, '2');
+    assert.equal(body.json.apUsername, 'prov-acme');
+  });
+
+  test('supersedes the group made before the portal wrote one, rather than editing it', async () => {
+    // What a live account looks like on the day of this upgrade: one group
+    // per account, made by this driver, carrying pfMode=0 and every phone that
+    // was ever registered. FDPS cannot edit it. The next registration must
+    // land in a new group carrying the mode, leave the old one alone, and say
+    // nothing alarming -- this is the migration working, not a fault.
+    seen.groups.set(fanvilGroupName(URL_A), {
+      id: 7,
+      cfgName: fanvilGroupName(URL_A),
+      configGroupValue: { ...fanvilServerParts(URL_A), apUsername: 'prov-acme', pfMode: '0' },
+    });
+
+    const out = await driver().register({ mac: '0c383e112233', url: URL_A, user: 'prov-acme', password: 'pw' });
+    assert.equal(out.ok, true);
+    assert.equal(out.warning, undefined);
+    assert.equal(seen.groups.size, 2, 'a new group beside the old one');
+    assert.ok(seen.groups.has(fanvilGroupName(URL_A)), 'the old group is left where it was');
+    const fresh = seen.groups.get(ours(URL_A, 'prov-acme'));
+    assert.equal(fresh.configGroupValue.pfMode, '1');
+    assert.equal(seen.held.get('0C:38:3E:11:22:33'), fresh.id, 'the phone is bound to the new group');
+
+    // And a phone that was in the old group is moved by registering it again,
+    // which is the one action the portal already has for it.
+    seen.held.set('0C:38:3E:44:55:66', 7);
+    const moved = await driver().register({ mac: '0c383e445566', url: URL_A, user: 'prov-acme', password: 'pw' });
+    assert.equal(moved.replaced, true);
+    assert.equal(seen.held.get('0C:38:3E:44:55:66'), fresh.id);
+    assert.equal(seen.groups.size, 2, 'and no third group was made for it');
+  });
 });
 
 describe('the MAC as FDPS spells it', () => {
@@ -246,11 +338,14 @@ describe('registering a phone with FDPS', () => {
 
     const made = seen.find((r) => r.method === 'POST' && r.path === '/oapi/groups');
     assert.deepEqual(JSON.parse(made.body), {
-      groupName: fanvilGroupName(URL_A),
+      groupName: ours(URL_A, 'prov-acme'),
       json: {
         pfProt: '5',
         pfIp: 'portal.example/prov/aaaabbbbccccddddeeeeffff00001111',
         pfPort: '443',
+        // Update After Reboot. Without it FDPS writes 0, Disable, and every
+        // phone in the group is handed the address and told never to fetch.
+        pfMode: '1',
         // Without these the phone is redirected here correctly and then
         // answered 401, because the provisioning endpoint asks for Basic auth
         // from any handset whose account has a credential.
@@ -441,7 +536,7 @@ describe('a group that is not the one we would have made', () => {
     // The name is a hash of the URL, so this cannot happen by collision -- but
     // it can by somebody renaming a group in the console, and the cost is a
     // fleet sent to another account's address.
-    seen.groups.set(fanvilGroupName(URL_A), {
+    seen.groups.set(ours(URL_A, 'u'), {
       id: 99,
       configGroupValue: { pfIp: 'somebody-else.example/prov/other', pfProt: '5' },
     });
@@ -454,7 +549,9 @@ describe('a group that is not the one we would have made', () => {
   });
 
   test('carrying a different download username still registers, and says so', async () => {
-    seen.groups.set(fanvilGroupName(URL_A), {
+    // The name follows the username the portal would write, so this is a
+    // group somebody edited in the console after it was made.
+    seen.groups.set(ours(URL_A, 'prov-acme'), {
       id: 99,
       configGroupValue: {
         ...fanvilServerParts(URL_A),
@@ -475,9 +572,10 @@ describe('a group that is not the one we would have made', () => {
     // Read back from a live account: a group this driver created carried
     // pfMode=0 beside the five fields it wrote. That is the phone's Update
     // Mode under Static Provisioning Server, 0 is Disable, and the phone
-    // honoured it -- redirected, bound, and never fetched. The warning is the
-    // only thing on this side that can say so.
-    seen.groups.set(fanvilGroupName(URL_A), {
+    // honoured it -- redirected, bound, and never fetched. Every group is made
+    // with the mode now, so this is one edited in the console since; the
+    // warning is the only thing on this side that can say so.
+    seen.groups.set(ours(URL_A, 'prov-acme'), {
       id: 99,
       configGroupValue: { ...fanvilServerParts(URL_A), apUsername: 'prov-acme', pfMode: '0' },
     });
@@ -491,7 +589,7 @@ describe('a group that is not the one we would have made', () => {
   });
 
   test('with its update mode on carries no such warning', async () => {
-    seen.groups.set(fanvilGroupName(URL_A), {
+    seen.groups.set(ours(URL_A, 'prov-acme'), {
       id: 99,
       configGroupValue: { ...fanvilServerParts(URL_A), apUsername: 'prov-acme', pfMode: '1' },
     });
@@ -501,7 +599,7 @@ describe('a group that is not the one we would have made', () => {
   });
 
   test('both findings on one group are both reported', async () => {
-    seen.groups.set(fanvilGroupName(URL_A), {
+    seen.groups.set(ours(URL_A, 'prov-acme'), {
       id: 99,
       configGroupValue: { ...fanvilServerParts(URL_A), apUsername: 'prov-someone-else', pfMode: '0' },
     });
@@ -514,7 +612,7 @@ describe('a group that is not the one we would have made', () => {
   test('a group that tells us nothing about itself is reused rather than refused', async () => {
     // Treating an absent field as a mismatch would refuse to use a group on
     // every single registration, which is worse than what it guards against.
-    seen.groups.set(fanvilGroupName(URL_A), { id: 99 });
+    seen.groups.set(ours(URL_A, 'u'), { id: 99 });
     const out = await driver().register({ mac: '0c383e112233', url: URL_A, user: 'u', password: 'p' });
     assert.equal(out.ok, true);
     assert.equal(out.warning, undefined);
