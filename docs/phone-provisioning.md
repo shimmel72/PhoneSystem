@@ -676,14 +676,28 @@ that group in the Fanvil console and register a phone again from the portal,
 which recreates it correctly. `scripts/fanvil-fdps.mjs --link` reports it too.
 
 **A group carries more than the portal writes, and one of the extra fields is
-the phone's Update Mode.** FDPS fills it in as `pfMode=0`, which is *Disable*,
-so a phone in a group the portal created is handed the address and told never
-to fetch from it. The portal reports this on the phone's row and `--link`
-flags the group; the fix is to edit the group in the Fanvil console and set
-*Update Mode* to *Update After Reboot*, then factory-reset the phone. See
-*The phone reaches FDPS and nothing happens* below. Until the value Fanvil
-uses for *Update After Reboot* is confirmed, new groups are still created
-without one — a wrong number would silently mean something else on the phone.
+the phone's Update Mode.** A group made without one gets `pfMode=0` from
+FDPS, which is *Disable*, so every phone in it is handed the address and told
+never to fetch from it. That was found on a live account, and the portal now
+writes `pfMode=1` — *Update After Reboot*, read off the same group after it
+was edited to that in the Fanvil console — into every group it creates.
+`FANVIL_PF_MODE` in `server/.env` overrides the number for a firmware that
+wants a different one, and is not otherwise needed.
+
+That cannot be done to a group that already exists, so it is done *around*
+it. A group's name is now a hash of everything the portal decides about it —
+URL, download username and mode — rather than the URL alone. The next
+registration on each account therefore finds no group under the new name,
+creates one carrying the mode, and binds the phone to it; the old group is
+left behind, and nothing is done per customer by hand. A phone registered
+*before* that is still bound to the old group: **Register again** on its row
+moves it (FDPS has an edit endpoint for a device, so this is one call), and a
+factory reset makes it ask FDPS again. The same naming is what makes a
+re-minted account credential take effect at Fanvil, which under a name that
+ignored the username it never did.
+
+A group somebody has since edited in the console back to `pfMode=0` is
+reported on the phone's row, and `--link` flags it.
 
 ### The phone reaches FDPS and nothing happens
 
@@ -718,13 +732,15 @@ that the first half happened. Work through the second half in this order:
    a live account carried `pfMode=0`: the phone's Update Mode, and 0 is
    *Disable*. So the phone arrived with the address filled in and the fetch
    switched off, which is exactly a redirect that worked and a fetch that
-   never happened. `--link` now says **UPDATE MODE OFF** against such a
-   group, and registering a phone into one puts the same warning on its row.
-   The fix is in the Fanvil console, since FDPS cannot edit a group through
-   its API: *Group → Edit → Phone Flash → Update Mode → Update After Reboot*,
-   then factory-reset the phone so it asks FDPS again. Setting *Update Mode*
-   on the phone itself and rebooting fixes that one handset without touching
-   the group.
+   never happened. The portal now writes `pfMode=1`, *Update After Reboot*,
+   into every group it creates — see *The two things to watch* above — so
+   this applies to a group made before that, or one edited since. `--link`
+   says **UPDATE MODE OFF** against such a group and names the older group
+   an account still has; the next registration on the account makes a new
+   one, and **Register again** on a phone's row moves the phone into it.
+   Then factory-reset the phone so it asks FDPS again. For the one handset
+   in front of you, setting *Update Mode* to *Update After Reboot* on the
+   phone itself and rebooting works without touching FDPS.
 4. **Has the phone asked FDPS since it was registered?** A Fanvil asks on its
    first boot and after a factory reset, not on every boot. One that was
    powered on before its MAC was registered has already asked, been told

@@ -45,8 +45,19 @@ requireDatabase({ serverDir, envFile, what: 'The Fanvil FDPS check' });
 process.chdir(serverDir);
 const { db } = await import(path.join(serverDir, 'src/db/index.js'));
 const { decrypt } = await import(path.join(serverDir, 'src/lib/secrets.js'));
-const { FanvilRedirect, FANVIL_PF_MODE_DISABLED, fanvilGroupName, fanvilServerParts, normaliseVendorDevice } =
-  await import(path.join(serverDir, 'src/services/redirect-provider.js'));
+const {
+  FanvilRedirect, FANVIL_PF_MODE_AFTER_REBOOT, FANVIL_PF_MODE_DISABLED, fanvilGroupName, fanvilServerParts,
+  fanvilUpdateMode, normaliseVendorDevice,
+} = await import(path.join(serverDir, 'src/services/redirect-provider.js'));
+
+/** FANVIL_PF_MODE as the driver reads it, or the reason it cannot. */
+const updateMode = (() => {
+  try {
+    return { mode: fanvilUpdateMode(), error: '' };
+  } catch (err) {
+    return { mode: '', error: err.message };
+  }
+})();
 
 const args = process.argv.slice(2);
 const flag = (name) => {
@@ -147,16 +158,18 @@ const mac = flag('mac');
  *
  *   1  the client key      can this portal talk to Fanvil at all
  *   2  PUBLIC_BASE_URL     is there an address to send a phone to
- *   3  reachable + https   can a phone at a customer site actually fetch it,
+ *   3  the update mode     will the phone be told to fetch from it at all
+ *   4  reachable + https   can a phone at a customer site actually fetch it,
  *                          with a certificate it will accept
- *   4  the account's URL   does that address serve this account's config
- *   5  the group           does Fanvil hold one pointing at it, with the
+ *   5  the account's URL   does that address serve this account's config
+ *   6  the group           does Fanvil hold one pointing at it, with the
  *                          download username this account actually uses
  *
- * Step 5 is the one that is particular to Fanvil, and it is the failure worth
- * looking for: a group whose apUsername is not this account's sends every
- * handset here correctly and has each of them refused, which looks exactly
- * like a redirect that never happened.
+ * Steps 3 and 6 are the ones particular to Fanvil, and both are the failure
+ * worth looking for: a group with its update mode off, or with an apUsername
+ * that is not this account's, sends every handset here correctly and has each
+ * of them fetch nothing or be refused, which looks exactly like a redirect
+ * that never happened.
  */
 async function linkCheck() {
   const step = (n, name, ok, detail) =>
@@ -193,20 +206,31 @@ async function linkCheck() {
     console.log('  PROVISIONING_ALLOW_HTTP=true, which sends the SIP password in clear.');
   }
 
-  // 3. Whether a phone could actually fetch from it. Asked of the portal
+  // 3. Whether the phone will be told to use the address. Written into every
+  //    group the portal creates; the only way this fails is an override in
+  //    server/.env that is not a number.
+  if (updateMode.error) {
+    step(3, 'the update mode', false, updateMode.error);
+  } else if (updateMode.mode === FANVIL_PF_MODE_AFTER_REBOOT) {
+    step(3, 'the update mode', true, `${updateMode.mode} (Update After Reboot) -- written into every group made`);
+  } else {
+    step(3, 'the update mode', true, `${updateMode.mode} from FANVIL_PF_MODE -- written into every group made`);
+  }
+
+  // 4. Whether a phone could actually fetch from it. Asked of the portal
   //    itself, which answers what scheme it believes the request arrived on --
   //    the thing a reverse proxy in front of it usually gets wrong.
   try {
     const res = await fetch(`${base}/prov/_check`, { redirect: 'follow' });
     const body = await res.json();
-    step(3, 'a phone could fetch', body.would_serve, `scheme seen: ${body.scheme_seen}`);
+    step(4, 'a phone could fetch', body.would_serve, `scheme seen: ${body.scheme_seen}`);
     if (!body.would_serve) {
       console.log('');
       console.log(`  ${body.advice}`);
       return;
     }
   } catch (err) {
-    step(3, 'a phone could fetch', false, err.message);
+    step(4, 'a phone could fetch', false, err.message);
     console.log('');
     console.log('  The portal could not reach its own public URL. That is usually DNS, a');
     console.log('  firewall, or a certificate this machine does not trust -- and a phone at a');
@@ -216,7 +240,7 @@ async function linkCheck() {
     return;
   }
 
-  // 4 and 5. The accounts, and the group each would be registered under.
+  // 5 and 6. The accounts, and the group each would be registered under.
   const wanted = flag('tenant');
   const tenants = db
     .prepare(
@@ -228,7 +252,7 @@ async function linkCheck() {
     .filter((t) => !wanted || String(t.id) === String(wanted) || t.slug === wanted);
 
   if (!tenants.length) {
-    step(4, "the account's URL", false, wanted ? `no account matches "${wanted}"` : 'no accounts with a token');
+    step(5, "the account's URL", false, wanted ? `no account matches "${wanted}"` : 'no accounts with a token');
     return;
   }
 
@@ -239,13 +263,32 @@ async function linkCheck() {
   console.log('  Provisioning URLs, and whether Fanvil already points at them');
   for (const t of tenants) {
     const url = `${base}/prov/${t.provisioning_token}/`;
-    const name = fanvilGroupName(url);
+    const name = fanvilGroupName(url, { user: t.provisioning_user, mode: updateMode.mode });
     const want = fanvilServerParts(url);
     const group = byName.get(name);
 
     console.log(`    ${t.name}`);
     console.log(`      ${url}`);
     console.log(`      group ${name}  ${group ? `exists, id ${group.id}` : 'NOT in Fanvil'}`);
+
+    // The group made before the portal wrote an update mode, if it is still
+    // there. Phones registered into it stay in it until they are registered
+    // again -- and unless somebody edited it in the console, FDPS is still
+    // handing them Update Mode 0.
+    const legacy = fanvilGroupName(url);
+    const older = legacy !== name ? byName.get(legacy) : null;
+    if (older) {
+      const olderMode = String((older.configGroupValue ?? older.json ?? {}).pfMode ?? '');
+      console.log(`      older group ${legacy} (id ${older.id}) still exists, from before the portal wrote`);
+      if (olderMode === FANVIL_PF_MODE_DISABLED) {
+        console.log('      an update mode, and its own is 0 (Disable). Any phone registered before then is');
+        console.log('      bound to it and fetches nothing: Register again from the portal moves it to the');
+        console.log('      current group, then factory-reset the phone.');
+      } else {
+        console.log(`      an update mode; its own reads ${olderMode || '(blank)'}, so phones still bound to it are`);
+        console.log('      not stuck. Register again from the portal moves one to the current group.');
+      }
+    }
 
     if (!group) continue;
     const value = group.configGroupValue ?? group.json ?? {};
@@ -299,10 +342,10 @@ async function linkCheck() {
       }
     }
     console.log('');
-    console.log('  The portal sets pfProt, pfIp, pfPort, apUsername and apPassword. Every other');
-    console.log("  field above is FDPS's own default, and pfMode is the one that matters: the");
-    console.log('  portal does not set it, so it arrives as 0 (Disable) unless the group is edited');
-    console.log('  in the Fanvil console. FDPS cannot change a group through its API.');
+    console.log('  The portal sets pfProt, pfIp, pfPort, pfMode, apUsername and apPassword. Every');
+    console.log("  other field above is FDPS's own default. FDPS cannot change a group through its");
+    console.log('  API, so a group with the mode off is superseded, not edited: the next');
+    console.log('  registration on its account makes a new one.');
   }
 
   // Every handset the portal has an opinion about. The chain above can be
@@ -403,7 +446,7 @@ async function whereBound(cleaned) {
 
   const owner = db
     .prepare(
-      `SELECT t.name, t.provisioning_token FROM devices d JOIN tenants t ON t.id = d.tenant_id
+      `SELECT t.name, t.provisioning_token, t.provisioning_user FROM devices d JOIN tenants t ON t.id = d.tenant_id
         WHERE d.mac_address = ? AND d.status = 'active' ORDER BY d.id DESC LIMIT 1`,
     )
     .get(cleaned);
@@ -417,11 +460,17 @@ async function whereBound(cleaned) {
     console.log(`    Held by ${owner.name} here, which has no provisioning URL to compare against.`);
     return;
   }
-  const expected = fanvilGroupName(`${publicBase}/prov/${owner.provisioning_token}/`);
+  const url = `${publicBase}/prov/${owner.provisioning_token}/`;
+  const expected = fanvilGroupName(url, { user: owner.provisioning_user, mode: updateMode.mode });
   if (row.points_at === expected) {
     console.log(`    which is the group for ${owner.name} on this portal. The redirect is right;`);
     console.log('    if the phone still fetches nothing, look at the phone itself -- see');
     console.log('    "Where phones would be sent" below, and --link for the group\'s own fields.');
+  } else if (row.points_at === fanvilGroupName(url)) {
+    console.log(`    which is the group made for ${owner.name} before the portal wrote an update mode.`);
+    console.log('    Unless it was edited in the Fanvil console it carries Update Mode 0, and the');
+    console.log('    phone fetches nothing. Register the phone again from the portal to move it to');
+    console.log(`    ${expected}, then factory-reset it. --link shows what the older group holds.`);
   } else {
     console.log(`    WRONG GROUP -- ${owner.name} on this portal would be ${expected}. The phone`);
     console.log('    is being sent wherever that other group points. Register it again from the');
@@ -450,12 +499,12 @@ if (!base) {
   console.log(`    which Fanvil stores as protocol ${parts.pfProt} (https), port ${parts.pfPort},`);
   console.log(`    address ${parts.pfIp.replace(/example$/, '<account token>')}`);
   console.log('');
-  console.log('  That, with the download username and password, is all the portal writes into');
-  console.log("  the group. The phone's update mode is not among them, and FDPS fills it in as");
-  console.log('  0 (Disable), so a handset arrives with the address filled in and Update Mode');
-  console.log('  off -- stored, never used. --link flags a group in that state. On the phone:');
-  console.log('  System → Auto Provision → Static Provisioning Server. What FDPS wrote should');
-  console.log('  read as above, and Update Mode should be "Update After Reboot".');
+  console.log(`  with Update Mode ${updateMode.mode || '(refused: ' + updateMode.error + ')'}`
+    + `${updateMode.mode === FANVIL_PF_MODE_AFTER_REBOOT ? ' (Update After Reboot)' : ''}, and the download`);
+  console.log('  username and password. On the phone: System → Auto Provision → Static');
+  console.log('  Provisioning Server. What FDPS wrote should read as above, and Update Mode as');
+  console.log('  "Update After Reboot". A group made before the portal wrote a mode carries 0,');
+  console.log('  Disable, and --link says which those are.');
   console.log('  A phone asks FDPS on its first boot and after a factory reset, not on every');
   console.log('  boot: one powered on before it was registered has already asked, and needs a');
   console.log('  reset. DHCP option 66 and a PnP server on the same LAN both take precedence');

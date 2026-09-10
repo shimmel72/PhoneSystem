@@ -958,14 +958,46 @@ function ymcsMessage(json) {
 export const FANVIL_AP_PASSWORD_MAX = 22;
 
 /**
- * The `pfMode` value FDPS puts on a group when nothing sets one, read back
- * from a live account: the phone's Update Mode under Static Provisioning
- * Server, and 0 is Disable. A phone handed a group carrying it stores the
- * address and never fetches. The value meaning "update after reboot" is not
- * here because it could not be established from Fanvil's documentation, and
- * a wrong number silently means something else on the phone.
+ * The phone's Update Mode, as FDPS stores it on a group: `pfMode`.
+ *
+ * A group carries the handset's whole Auto Provision page, not only the five
+ * fields this driver used to write, and FDPS fills the rest in itself. Read
+ * back from a live account, a group made here held pfMode=0 -- Disable --
+ * so every phone in it was redirected, bound, handed the right address, and
+ * told never to fetch from it. From every screen on this side that was a
+ * redirect that had never happened.
+ *
+ * 1 is Update After Reboot, and it is not from a manual: the same group was
+ * edited to "Update After Reboot" in the Fanvil console and read back, and
+ * 0 had become 1. It is what every group is created with from now on. The
+ * environment override exists for the day a firmware wants a different
+ * number, and for nothing else.
  */
 export const FANVIL_PF_MODE_DISABLED = '0';
+export const FANVIL_PF_MODE_AFTER_REBOOT = '1';
+
+/**
+ * The Update Mode written into every group this driver creates: Update After
+ * Reboot, unless FANVIL_PF_MODE in server/.env says otherwise.
+ *
+ * Anything but a small number is refused rather than sent: a value Fanvil
+ * does not recognise is not an error on their side, it is a mode the phone
+ * silently applies as something else.
+ */
+export function fanvilUpdateMode() {
+  const raw = String(process.env.FANVIL_PF_MODE ?? '').trim();
+  if (!raw) return FANVIL_PF_MODE_AFTER_REBOOT;
+  if (!/^\d{1,2}$/.test(raw)) {
+    throw new HttpError(
+      500,
+      `FANVIL_PF_MODE is "${raw}", and Fanvil's update mode is a number: ${FANVIL_PF_MODE_AFTER_REBOOT} is `
+        + '"Update After Reboot", which is the default and almost certainly what you want. Leave it unset, '
+        + 'or set it to the number FDPS shows as pfMode on a group edited to the mode you need. Nothing '
+        + 'has been sent to Fanvil.',
+    );
+  }
+  return raw;
+}
 
 export class FanvilRedirect {
   get vendor() {
@@ -1114,7 +1146,9 @@ export class FanvilRedirect {
    * is no id in it to use, and the id is what a device is bound to.
    */
   async #ensureGroup({ url, user, password }) {
-    const groupName = fanvilGroupName(url);
+    // Read before anything is named or sent: a bad setting stops here.
+    const mode = fanvilUpdateMode();
+    const groupName = fanvilGroupName(url, { user, mode });
     const want = fanvilServerParts(url);
 
     /*
@@ -1155,6 +1189,9 @@ export class FanvilRedirect {
         groupName,
         json: {
           ...want,
+          // The phone's Update Mode. Left out, FDPS fills it in as 0 --
+          // Disable -- and the phone stores the address and never fetches.
+          pfMode: mode,
         // The credentials the phone presents back to us when it fetches its
         // file. Fanvil's own field descriptions call these the download
         // username and password.
@@ -1225,10 +1262,10 @@ export class FanvilRedirect {
      * redirected, bound, handed the address, and told never to fetch. From
      * every screen on this side that was a redirect that had never happened.
      *
-     * Reported rather than fixed, for the same reason as the username above:
-     * this API can add and delete a group but not edit one, and the value
-     * that means "update after reboot" could not be established from
-     * Fanvil's documentation, so nothing is written on a guess.
+     * Every group is created with the mode now, and named for it, so this is
+     * reached only for a group somebody has since edited in the Fanvil console
+     * -- which is also where it is put right, since this API can add and
+     * delete a group but not edit one.
      */
     if (String(value.pfMode ?? '') === FANVIL_PF_MODE_DISABLED) {
       warnings.push(
@@ -1425,9 +1462,23 @@ export function fanvilServerParts(raw) {
  * A hash rather than the account's name for the same reason -- two customers
  * may be called the same thing, and a hash of the URL cannot collide unless
  * the URLs are the same, in which case sharing the group is correct.
+ *
+ * The name is a hash of everything the portal decides about the group --
+ * URL, download username and update mode -- so that a group is never
+ * *edited*, which FDPS cannot do, only superseded. That is what migrates an
+ * estate off the groups made before the mode was written: the next
+ * registration on each account finds no group under the new name, creates
+ * one carrying the mode, and binds the phone to it; the old group is left
+ * behind, empty of any phone registered from then on. It is also what makes
+ * a re-minted account credential take effect at Fanvil, which under a name
+ * that ignored the username it never did.
+ *
+ * With no mode given the name is the original hash of the URL alone, which
+ * is what those earlier groups are called -- how the tooling finds them.
  */
-export function fanvilGroupName(url) {
-  return `skyway-${createHash('sha256').update(String(url)).digest('hex').slice(0, 12)}`;
+export function fanvilGroupName(url, { user = '', mode = '' } = {}) {
+  const key = mode ? `${url}\n${user}\n${mode}` : String(url);
+  return `skyway-${createHash('sha256').update(key).digest('hex').slice(0, 12)}`;
 }
 
 /**
