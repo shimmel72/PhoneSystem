@@ -922,6 +922,128 @@ if (sorcery.text) {
           rotate);
       }
     }
+
+    /*
+     * Who is being asked for, and whether they exist here.
+     *
+     * The checks above establish that failures are being recorded and that
+     * something is banning them. They never say *which account* was asked
+     * for, and that single field separates three situations with nothing else
+     * in common:
+     *
+     *   a name that is not ours          ordinary scanning. Someone is walking
+     *                                    100, 331, 1001, 5677 hoping one
+     *                                    exists. fail2ban's job, nothing else
+     *                                    to do.
+     *
+     *   ours, refused as unknown         the portal has this device and the
+     *                                    switch does not. That is not an
+     *                                    attack at all -- it is our own
+     *                                    handset being turned away because
+     *                                    pjsip.conf is behind the database,
+     *                                    and it looks identical to scanning in
+     *                                    every log line and every ban count.
+     *
+     *   ours, wrong password             either a real password attempt
+     *                                    against a name they have learned, or
+     *                                    a handset left on a stale credential
+     *                                    after a provisioning change. Both
+     *                                    need somebody to look.
+     *
+     * Only the tail is read. These files reach gigabytes -- the check above
+     * exists because of it -- and the answer from the last few megabytes is
+     * the same answer.
+     */
+    const SAMPLE = 2 * MB;
+    let sample = '';
+    try {
+      const fd = fs.openSync(present[0], 'r');
+      const { size } = fs.fstatSync(fd);
+      const take = Math.min(size, SAMPLE);
+      const buf = Buffer.alloc(take);
+      fs.readSync(fd, buf, 0, take, size - take);
+      fs.closeSync(fd);
+      // The first line is half a line whenever the file was longer than the
+      // sample; a partial event parses into a wrong account name, not a
+      // missing one, so it is dropped rather than trusted.
+      sample = buf.toString('utf8');
+      if (size > take) sample = sample.slice(sample.indexOf('\n') + 1);
+    } catch (err) {
+      sample = '';
+      // Almost always the service account not being able to read a root-owned
+      // log rather than anything wrong with the log. Said, because a silent
+      // empty sample would report "nothing failed" on a switch being hammered.
+      warn('SIP attempts', `could not read ${present[0]}: ${err.message}`,
+        'Run this as root, or give the portal read access to the security log.');
+    }
+
+    const attempts = [
+      ...sample.matchAll(
+        /SecurityEvent="([^"]+)"[^\n]*?AccountID="([^"]*)"[^\n]*?RemoteAddress="[^"\/]*\/[^"\/]*\/([^"\/]+)\//g,
+      ),
+    ].map((m) => ({ event: m[1], account: m[2], ip: m[3] }));
+
+    const FAILURES = new Set([
+      'InvalidAccountID', 'ChallengeResponseFailed', 'InvalidPassword',
+      'FailedACL', 'UnexpectedAddress', 'AuthMethodNotAllowed', 'RequestBadFormat',
+    ]);
+    const failed = attempts.filter((a) => FAILURES.has(a.event));
+
+    if (!failed.length) {
+      ok('SIP attempts', `nothing failed in the last ${(Math.min(SAMPLE, 1e12) / MB).toFixed(0)}MB of ${present[0]}`);
+    } else {
+      const addresses = new Set(failed.map((a) => a.ip));
+      const names = [...new Set(failed.map((a) => a.account).filter(Boolean))];
+
+      // Ours, by the name the switch was asked for. Devices are endpoints
+      // named by sip_username; a trunk is trunk-<id>.
+      const ours = new Set(
+        db.prepare("SELECT sip_username AS n FROM devices WHERE sip_username != ''").all().map((r) => r.n),
+      );
+      const mine = names.filter((n) => ours.has(n));
+
+      // Who, so a ban has an address and a persistent offender is visible.
+      const per = new Map();
+      for (const a of failed) per.set(a.ip, (per.get(a.ip) ?? 0) + 1);
+      const worst = [...per.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([ip, n]) => `${ip} (${n})`);
+
+      ok('SIP attempts',
+        `${failed.length} refused from ${addresses.size} address(es) against ${names.length} name(s); `
+          + `busiest: ${worst.join(', ')}`);
+
+      // The two that are not scanning.
+      const unknownMine = failed.filter((a) => a.event === 'InvalidAccountID' && ours.has(a.account));
+      const badPwMine = failed.filter((a) => a.event !== 'InvalidAccountID' && ours.has(a.account));
+
+      if (unknownMine.length) {
+        const who = [...new Set(unknownMine.map((a) => a.account))];
+        bad('Our own phones refused',
+          `${who.join(', ')} ${who.length === 1 ? 'is a device on this platform' : 'are devices on this platform'} `
+            + `and the switch answered "no matching endpoint" ${unknownMine.length} time(s) -- so pjsip.conf `
+            + 'is behind the database and these handsets cannot register at all',
+          'sudo systemctl start phonesystem-sync, then: sudo asterisk -rx "module reload res_pjsip.so"');
+      }
+      if (badPwMine.length) {
+        const who = [...new Set(badPwMine.map((a) => a.account))];
+        warn('Password refused for a real account',
+          `${who.join(', ')} exists here and the password was wrong ${badPwMine.length} time(s) -- either a `
+            + 'handset left on a credential from before a provisioning change, or somebody who has '
+            + 'learned a valid username and is working on the password',
+          'Check whether that phone is registered. If it is, this is somebody else and the address '
+            + 'below belongs in a ban; if it is not, re-provision it.');
+      }
+      if (!mine.length) {
+        // Worth stating rather than leaving as the absence of a warning: it is
+        // the difference between "you are being scanned, which every public
+        // switch is" and "something of yours is failing".
+        ok('SIP attempts',
+          `none of the names asked for exist here (${names.slice(0, 6).join(', ')}`
+            + `${names.length > 6 ? ', …' : ''}) -- ordinary scanning, and the jail above is the answer`);
+      }
+    }
   }
 
 }
