@@ -168,6 +168,53 @@ describe('the starter provisioning templates', () => {
     );
     assert.equal(after.slice(after.indexOf('@@') + 2), mine);
   });
+
+  test('a deployment holding the first Fanvil release is brought forward', () => {
+    // What every deployment that loaded the Fanvil starter before this is
+    // sitting on: the text exactly as first shipped, with no <Version>
+    // element. It has to be recognised as ours and replaced, because the
+    // alternative is an X303W that fetches the file and applies nothing, on
+    // a platform whose operator never edited a template.
+    const fanvil = STARTERS.find((m) => m.vendor === 'Fanvil');
+    const [shipped] = fanvil.supersedes;
+    run(`const { db } = await import('./src/db/index.js');
+         db.prepare("UPDATE phone_models SET template = ? WHERE vendor = 'Fanvil'")
+           .run(${JSON.stringify(shipped)});`);
+    listModels();
+    const after = run(
+      `const { db } = await import('./src/db/index.js');
+       process.stdout.write('@@' + db.prepare(
+         "SELECT template FROM phone_models WHERE vendor = 'Fanvil'").get().template);`,
+    );
+    assert.equal(after.slice(after.indexOf('@@') + 2), fanvil.template);
+  });
+});
+
+describe('the Fanvil template', () => {
+  const fanvil = () => STARTERS.find((m) => m.vendor === 'Fanvil');
+
+  test('opens with the version element the old XML dialect needs', () => {
+    // Every template known to work in the <VOIP_CONFIG_FILE> dialect carries
+    // this first, and the one shipped here did not: a live X303W fetched the
+    // file, applied nothing and reported nothing. Newer firmware speaks a
+    // <sysConf> dialect natively and reads this one in compatibility mode.
+    const lines = fanvil().template.split('\n');
+    assert.equal(lines[0], '<?xml version="1.0" encoding="UTF-8"?>');
+    assert.equal(lines[1], '<VOIP_CONFIG_FILE>');
+    assert.equal(lines[2].trim(), '<Version>2.0003</Version>');
+  });
+
+  test('brings the first release forward, and differs from it by that line alone', () => {
+    // Only a byte-identical row is replaced, so the outgoing text has to be
+    // exactly what shipped -- and the change has to be exactly the fix.
+    const [shipped] = fanvil().supersedes;
+    assert.ok(shipped, 'the first release is not recorded');
+    assert.ok(!shipped.includes('<Version>'));
+    assert.equal(
+      shipped.replace('<VOIP_CONFIG_FILE>\n', '<VOIP_CONFIG_FILE>\n  <Version>2.0003</Version>\n'),
+      fanvil().template,
+    );
+  });
 });
 
 describe('how a keypress is carried', () => {
