@@ -765,15 +765,35 @@ that the first half happened. Work through the second half in this order:
    credential from *Phone provisioning → account credentials* as the
    authentication name and password, tick *Save Auto Provision Information*,
    save, and reboot.
-5. **Has the phone asked FDPS since it was registered?** A Fanvil asks on its
+5. **Fetched, and nothing changed on the phone?** *Last fetched* on the
+   provisioning page means the portal served the file with a 200. *Last seen*
+   on the Devices screen is a different fact: when the phone last registered
+   with the switch. A fetch that moved the first and not the second is a file
+   the phone collected and did not apply, or applied and could not register
+   with. Tell them apart on the phone's web page under *Line → SIP*: if the
+   line is blank, the file was not applied; if it is filled in and shows
+   *unregistered*, the file was applied and the SIP side is the problem.
+   `sudo node scripts/phone-doctor.mjs --file <mac>` prints exactly what was
+   served. For a file that was not applied: the template is the older
+   `<VOIP_CONFIG_FILE>` XML dialect, which needs a `<Version>2.0003</Version>`
+   element first — the first release shipped without it, and a live X303W
+   fetched that file, applied nothing and reported nothing; it is carried
+   now, and a deployment holding the first release's text is brought forward
+   on restart. Newer firmware (the X303 and X5U-class phones) speaks a
+   `<sysConf>` dialect natively and reads this one in compatibility mode:
+   *System → Configurations → Export* on the phone shows which it speaks, and
+   its *Syslog* page says what it made of the file. An `&` in a display name
+   is escaped by the renderer, so it is not the file; Fanvil rejects a file
+   with one unescaped.
+6. **Has the phone asked FDPS since it was registered?** A Fanvil asks on its
    first boot and after a factory reset, not on every boot. One that was
    powered on before its MAC was registered has already asked, been told
    nothing, and will not ask again until it is reset.
-6. **Is something on the LAN overriding it?** Fanvil's stated order is DHCP
+7. **Is something on the LAN overriding it?** Fanvil's stated order is DHCP
    option 66, then a PnP (SIP SUBSCRIBE) server, then the phone's own flash —
    so a DHCP server handing out option 66, or another PBX on the same network
    answering PnP, takes the phone regardless of what FDPS wrote.
-7. **Can it complete the TLS handshake?** The phone must trust the certificate
+8. **Can it complete the TLS handshake?** The phone must trust the certificate
    and have the right date to check it; a handset that thinks it is 2016
    fails validation silently. See *HTTPS is required* below. Older firmware
    has known trouble with modern ciphers and roots — Fanvil's own guidance
@@ -1139,12 +1159,16 @@ particularly:
   [yealink-models.md](yealink-models.md), along with what none of them do —
   notably that a DECT base registers to the switch and rings nothing until a
   handset is paired at the base itself.
-- **Fanvil X / XU** is the XML format current firmware uses, not the older flat
-  `<<VOIP CONFIG FILE>>` text one, which Fanvil also still reads. `Phone_Number`
-  is the SIP username rather than the extension — the same trap as Yealink's
-  `user_name`, and the same symptom: a handset refused with credentials that
-  are entirely correct. Function keys and DTMF are left out; see the comment in
-  the file for why an omission beats a guess there.
+- **Fanvil X / XU** is the `<VOIP_CONFIG_FILE>` XML format, not the older
+  flat `<<VOIP CONFIG FILE>>` text one, which Fanvil also still reads. It
+  opens with `<Version>2.0003</Version>`, which that dialect needs and which
+  the first release left out. The newest firmware — the X303 series, and the
+  X5U class and later — speaks a `<sysConf>` dialect natively and reads this
+  one in compatibility mode. `Phone_Number` is the SIP username rather than
+  the extension — the same trap as Yealink's `user_name`, and the same
+  symptom: a handset refused with credentials that are entirely correct.
+  Function keys and DTMF are left out; see the comment in the file for why an
+  omission beats a guess there.
 - **Grandstream** configures by numbered `P` value and the numbers are not the
   same across every family. Check them against the XML configuration template
   Grandstream publishes for your exact model.
