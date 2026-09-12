@@ -1648,6 +1648,23 @@ CREATE TABLE IF NOT EXISTS ring_group_calls (
 CREATE INDEX IF NOT EXISTS idx_rgcall_group ON ring_group_calls(ring_group_id, entered_at);
 CREATE INDEX IF NOT EXISTS idx_rgcall_tenant ON ring_group_calls(tenant_id, entered_at);
 
+-- Everything that happens inside an IVR menu, one row each: a caller
+-- arriving, a key that meant something, an extension dialled straight
+-- through, a replay, a key that meant nothing, a silence. Raised by the
+-- generated dialplan as a UserEvent and written from AMI -- see
+-- services/ivrs.js. What "which keys do callers actually press" is made from.
+CREATE TABLE IF NOT EXISTS ivr_events (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  ivr_id      INTEGER NOT NULL REFERENCES ivrs(id) ON DELETE CASCADE,
+  uniqueid    TEXT    NOT NULL DEFAULT '',
+  -- enter | option | direct | repeat | invalid | timeout
+  kind        TEXT    NOT NULL,
+  key         TEXT    NOT NULL DEFAULT '',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_ivrev_ivr ON ivr_events(ivr_id, created_at);
+
 -- --------------------------------------------------------------------- IVRs
 CREATE TABLE IF NOT EXISTS ivrs (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1658,6 +1675,9 @@ CREATE TABLE IF NOT EXISTS ivrs (
   timeout         INTEGER NOT NULL DEFAULT 8,
   invalid_retries INTEGER NOT NULL DEFAULT 3,
   direct_dial     INTEGER NOT NULL DEFAULT 1,
+  -- A key that plays the menu again, which does not count as a wrong key.
+  -- Empty means the menu has none.
+  repeat_digit    TEXT    NOT NULL DEFAULT '',
   options         TEXT    NOT NULL DEFAULT '[]', -- JSON [{digit,dest_type,dest_id,label}]
   created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
   UNIQUE (tenant_id, number)

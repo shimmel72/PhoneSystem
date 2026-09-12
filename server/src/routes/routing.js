@@ -15,6 +15,7 @@ import { greetingsFor, greetingKindsFor, counts } from '../services/voicemail.js
 import {
   ensureBoxForGroup, renumberGroupBox, agentsOf, stats, agentStats, hourlyVolume,
 } from '../services/ring-groups.js';
+import { ivrMailbox, ensureBoxForIvr, renumberIvrBox, stats as ivrStats } from '../services/ivrs.js';
 
 /**
  * An AI receptionist answers the call in place of a person, which means the
@@ -117,6 +118,25 @@ const RESOURCES = {
     // Stored as JSON like `options`, but a single object rather than a list,
     // so an empty string means "hang up" instead of "[]".
     objectFields: ['timeout_dest', 'invalid_dest'],
+    // The menu's greeting is a recording in the mailbox numbered like it --
+    // see services/ivrs.js -- so the mailbox is created with the menu and
+    // follows its number.
+    afterSave: async (row) => {
+      ensureBoxForIvr(row);
+    },
+    onRenumber: (row, number) => renumberIvrBox(row, number),
+    // What the list shows about the greeting: which recording would play,
+    // rather than the sound-file path the row happens to hold.
+    decorate: (row) => {
+      const box = ivrMailbox(row);
+      const present = box
+        ? Object.fromEntries(greetingsFor(box, ['temp', 'name']).map((g) => [g.kind, g.present]))
+        : {};
+      return {
+        greeting_state: present.temp ? 'temporary' : present.name ? 'recorded' : 'file',
+        mailbox_id: box?.id ?? null,
+      };
+    },
     schema: z.object({
       name: z.string().min(1, 'Name is required'),
       number: z.string().regex(/^\d{2,6}$/, 'Use 2-6 digits'),
@@ -124,6 +144,8 @@ const RESOURCES = {
       timeout: z.coerce.number().min(1).max(60).optional(),
       invalid_retries: z.coerce.number().min(1).max(10).optional(),
       direct_dial: z.coerce.boolean().optional(),
+      // "Press star to hear this again." Empty is no such key.
+      repeat_digit: z.string().regex(/^[0-9*#]?$/, 'The replay key is one of 0-9, * or #').optional(),
       options: z.array(destinationShape.extend({
         digit: z.string().regex(/^[0-9*#]$/, 'Digit must be 0-9, * or #'),
         label: z.string().max(60).optional(),
@@ -356,6 +378,13 @@ function assertDestinations(tenantId, body) {
     if (why) problems.push(`${name}: ${why}`);
   }
 
+  // A replay key that is also an option would be two meanings for one press.
+  // The option would win in the dialplan; refusing here is kinder than
+  // silently ignoring the replay somebody just set.
+  if (body.repeat_digit && (body.options ?? []).some((o) => String(o.digit) === body.repeat_digit)) {
+    problems.push(`${body.repeat_digit} is both the replay key and an option. A key can only mean one thing.`);
+  }
+
   // Ring group members, which were never checked at all. They are extension
   // *numbers* in a JSON list, so a typo -- or a member whose line has since
   // been disabled -- saved cleanly and rendered a Dial() to an endpoint that
@@ -446,7 +475,11 @@ router.get(
     const byRow = def.didType ? numbersPointingAt(tenant.id, def.didType) : new Map();
 
     res.json({
-      data: rows.map((r) => ({ ...hydrate(def)(r), numbers: byRow.get(r.id) ?? [] })),
+      data: rows.map((r) => ({
+        ...hydrate(def)(r),
+        ...(def.decorate ? def.decorate(r) : {}),
+        numbers: byRow.get(r.id) ?? [],
+      })),
       // What a caller from outside would be pointed at, so the screen does not
       // have to carry its own copy of which tabs can own a number.
       did_type: def.didType ?? null,
@@ -613,6 +646,35 @@ router.get(
         hourly: hourlyVolume(row.id, { days }),
       },
     });
+  }),
+);
+
+/** A menu's mailbox -- where its greeting lives -- and what callers did with it. */
+router.get(
+  '/ivrs/:id/mailbox',
+  wrap(async (req, res) => {
+    const row = load(req, RESOURCES.ivrs);
+    const box = ensureBoxForIvr(row);
+    res.json({
+      data: {
+        ...box,
+        pin: undefined,
+        has_pin: Boolean(box.pin),
+        shared: true,
+        general: true,
+        greetings: greetingsFor(box, greetingKindsFor(box)),
+        ...counts(box.id),
+      },
+    });
+  }),
+);
+
+router.get(
+  '/ivrs/:id/stats',
+  wrap(async (req, res) => {
+    const row = load(req, RESOURCES.ivrs);
+    const days = Math.min(Math.max(Number(req.query.days) || 7, 1), 90);
+    res.json({ data: ivrStats(row.id, { days }) });
   }),
 );
 

@@ -292,8 +292,8 @@ describe('an extension that shadows a menu option', () => {
     // The fix is a prefix rule, not "direct dial off whenever there are
     // options" -- 3001 and 900 are unambiguous and must keep working.
     const body = ivrCtx(setOptions([{ digit: '1', dest_type: 'extension', dest_id: extId }]));
-    assert.match(body, /^exten => 3001,1,Goto\(tenant-1,3001,1\)$/m);
-    assert.match(body, /^exten => 900,1,Goto\(tenant-1,900,1\)$/m);
+    assert.match(body, /^exten => 3001,1,NoOp\(dialled straight through\)\n(?: same => n,UserEvent\(IvrKey,[^\n]*\n)? same => n,Goto\(tenant-1,3001,1\)$/m);
+    assert.match(body, /^exten => 900,1,NoOp\(dialled straight through\)\n(?: same => n,UserEvent\(IvrKey,[^\n]*\n)? same => n,Goto\(tenant-1,900,1\)$/m);
   });
 
   test('every option is protected, not just the first', () => {
@@ -307,7 +307,7 @@ describe('an extension that shadows a menu option', () => {
     // which shadows neither this time -- comes back.
     assert.doesNotMatch(body, /^exten => 900,1,/m);
     assert.doesNotMatch(body, /^exten => 3001,1,/m);
-    assert.match(body, /^exten => 1001,1,Goto\(tenant-1,1001,1\)$/m);
+    assert.match(body, /^exten => 1001,1,NoOp\(dialled straight through\)\n(?: same => n,UserEvent\(IvrKey,[^\n]*\n)? same => n,Goto\(tenant-1,1001,1\)$/m);
   });
 
   test('with direct dial off nothing is added and nothing collides', () => {

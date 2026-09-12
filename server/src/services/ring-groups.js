@@ -1,10 +1,5 @@
-import fs from 'node:fs';
 import { db } from '../db/index.js';
-import { encrypt } from '../lib/secrets.js';
-import { randomPin } from '../lib/slug.js';
-import { PIN_DIGITS } from '../lib/pins.js';
-import { HttpError } from '../lib/http.js';
-import { boxFor, mailboxDir } from './voicemail.js';
+import { numberedMailbox, ensureNumberedBox, renumberNumberedBox } from './numbered-mailbox.js';
 
 /**
  * What a ring group owns beyond its list of members.
@@ -47,98 +42,15 @@ import { boxFor, mailboxDir } from './voicemail.js';
  */
 
 // ---------------------------------------------------------------- mailbox ---
+//
+// The rule and its machinery live in numbered-mailbox.js now, because an IVR
+// menu follows the same one. These keep the group's names and the group's
+// wording in its refusals.
 
-/**
- * The mailbox numbered like this group, if there is one that is not an
- * extension's.
- *
- * Null rather than a throw when the number belongs to an extension's box,
- * because the dialplan renderer asks this too and a broken row must not take
- * every account's dialplan down. ensureBoxForGroup() is where that case is
- * refused with a sentence.
- */
-export function groupMailbox(group) {
-  const box = db
-    .prepare('SELECT * FROM voicemail_boxes WHERE tenant_id = ? AND mailbox = ?')
-    .get(group.tenant_id, String(group.number));
-  if (!box || box.extension_id !== null) return null;
-  return box;
-}
-
-/**
- * Creates the group's mailbox if it has none, and returns it.
- *
- * Adopts a general mailbox already on that number -- somebody made one by
- * hand for exactly this and it should keep its messages -- and refuses one
- * that belongs to an extension, which the numbering check should have made
- * impossible and which would otherwise hand a department's greetings to a
- * person's line.
- */
-export function ensureBoxForGroup(group) {
-  const held = db
-    .prepare('SELECT * FROM voicemail_boxes WHERE tenant_id = ? AND mailbox = ?')
-    .get(group.tenant_id, String(group.number));
-  if (held && held.extension_id !== null) {
-    throw new HttpError(
-      409,
-      `Mailbox ${group.number} belongs to an extension, so the ring group cannot use it for its greetings. `
-        + 'Give the group a number no extension has.',
-    );
-  }
-  if (held) return held;
-
-  const info = db
-    .prepare(
-      `INSERT INTO voicemail_boxes (tenant_id, extension_id, mailbox, name, pin)
-       VALUES (?, NULL, ?, ?, ?)
-       ON CONFLICT(tenant_id, mailbox) DO NOTHING`,
-    )
-    .run(group.tenant_id, String(group.number), group.name ?? '', encrypt(randomPin(PIN_DIGITS)));
-  return info.changes ? boxFor(info.lastInsertRowid) : groupMailbox(group);
-}
-
-/**
- * Moves the group's mailbox to a new number, spool folder and all.
- *
- * The folder is the part that matters. app_voicemail keys everything on the
- * mailbox number -- the greetings a customer recorded, the messages waiting
- * -- so renumbering the row alone would leave every recording behind under
- * the old number, where nothing will ever read it, and present the group
- * with an empty mailbox as though it had never had one.
- */
-export function renumberGroupBox(group, newNumber) {
-  const to = String(newNumber);
-  if (to === String(group.number)) return groupMailbox(group);
-  const box = groupMailbox(group);
-  if (!box) return null;
-
-  const taken = db
-    .prepare('SELECT * FROM voicemail_boxes WHERE tenant_id = ? AND mailbox = ?')
-    .get(group.tenant_id, to);
-  if (taken) {
-    throw new HttpError(
-      409,
-      `Mailbox ${to} already exists on this account, so the group's greetings and messages cannot `
-        + `move there with it. Remove that mailbox first, or pick another number.`,
-    );
-  }
-
-  const from = mailboxDir(box);
-  const dest = mailboxDir({ ...box, mailbox: to });
-  db.prepare('UPDATE voicemail_boxes SET mailbox = ? WHERE id = ?').run(to, box.id);
-  try {
-    if (from && dest && fs.existsSync(from)) fs.renameSync(from, dest);
-  } catch (err) {
-    // The row moved and the folder did not: say so rather than let the group
-    // open on a mailbox with nothing in it and no explanation.
-    throw new HttpError(
-      500,
-      `The mailbox was renumbered but its recordings could not be moved (${err.message}). `
-        + `Move ${from} to ${dest} by hand, or the greetings will not play.`,
-    );
-  }
-  return boxFor(box.id);
-}
+export const groupMailbox = (group) => numberedMailbox(group);
+export const ensureBoxForGroup = (group) => ensureNumberedBox(group, { what: 'ring group' });
+export const renumberGroupBox = (group, newNumber) =>
+  renumberNumberedBox(group, newNumber, { what: 'ring group' });
 
 // ----------------------------------------------------------------- agents ---
 

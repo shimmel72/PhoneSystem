@@ -107,8 +107,9 @@ describe('what the portal generates for the switch', () => {
 
   test('menu options resolve to numbers, and unanswered input is handled', () => {
     const menu = section(render.renderDialplan(1), 'ivr-9');
-    assert.match(menu, /exten => 1,1,NoOp\(Sales\)\n same => n,Goto\(tenant-1,1001,1\)/);
-    assert.match(menu, /exten => 2,1,NoOp\(Front desk\)\n same => n,Goto\(tenant-1,600,1\)/);
+    // Each key is counted (the UserEvent) on its way to where it goes.
+    assert.match(menu, /exten => 1,1,NoOp\(Sales\)\n same => n,UserEvent\(IvrKey,[^\n]*IKind: option,IKey: 1\)\n same => n,Goto\(tenant-1,1001,1\)/);
+    assert.match(menu, /exten => 2,1,NoOp\(Front desk\)\n same => n,UserEvent\(IvrKey,[^\n]*IKind: option,IKey: 2\)\n same => n,Goto\(tenant-1,600,1\)/);
     // A caller who presses something not on the menu, and one who presses
     // nothing. Both used to fall off the end of the dialplan, which hangs up
     // on somebody who is still listening.

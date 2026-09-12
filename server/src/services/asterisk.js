@@ -31,6 +31,7 @@ import {
 import { pushStatus, wakeInstalls, notifyInstalls } from './push-provider.js';
 import { AI_ENDPOINT, aiProvider, intentSlug } from './ai-receptionist.js';
 import { groupMailbox, recordGroupCall } from './ring-groups.js';
+import { ivrMailbox, recordIvrEvent } from './ivrs.js';
 
 /**
  * Asterisk integration.
@@ -736,6 +737,10 @@ export class AmiDriver {
         // see renderRingGroupContexts -- which is the only code that runs
         // on every ending.
         else if (e.UserEvent === 'RingGroup') this.#storeGroupCall(e);
+        // Something happened inside an IVR menu: a caller arrived, pressed a
+        // key, dialled through, asked for a replay, got it wrong, or said
+        // nothing. One row each -- see services/ivrs.js.
+        else if (e.UserEvent === 'IvrKey') this.#storeIvrEvent(e);
         break;
       // Registration. See #onContactStatus.
       case 'ContactStatus':
@@ -925,6 +930,14 @@ export class AmiDriver {
       // Never off the event loop. A report row that could not be written is
       // a gap in a chart, not a reason to stop reading registrations.
       console.warn(`[ami] could not record a ring group call: ${err.message}`);
+    }
+  }
+
+  #storeIvrEvent(e) {
+    try {
+      recordIvrEvent(e);
+    } catch (err) {
+      console.warn(`[ami] could not record a menu event: ${err.message}`);
     }
   }
 
@@ -4679,20 +4692,79 @@ function renderIvrs(tenant, ivrs, exts) {
   for (const ivr of ivrs) {
     const options = safeJson(ivr.options);
     const retries = Number(ivr.invalid_retries || 3);
+    // The mailbox numbered like the menu, whose recordings are the greeting.
+    const box = ivrMailbox(ivr);
+    const recorded = box && box.status === 'active';
+    const file = sanitize(ivr.greeting || 'custom/welcome');
+    // "Press star to hear this again." Only a separate key when it is not
+    // already an option; the option wins, because the greeting named it.
+    const repeat = String(ivr.repeat_digit ?? '').trim();
+    const replays = /^[0-9*#]$/.test(repeat) && !options.some((o) => String(o.digit) === repeat);
+    // One event per thing that happens in the menu, for the report. The key
+    // is in its own field rather than the kind, so "which keys get pressed"
+    // is a GROUP BY and not a parse.
+    const event = (kind, key = '') =>
+      ` same => n,UserEvent(IvrKey,ITenant: ${tenant.id},IIvr: ${ivr.id},IId: \${UNIQUEID},IKind: ${kind},IKey: ${key})`;
+
     L.push(
       '',
       `[ivr-${ivr.id}]`,
       `; ${sanitize(ivr.name)} -- reached from tenant-${tenant.id} on ${ivr.number}`,
       'exten => s,1,Set(IVR_TRIES=0)',
-      ` same => n(menu),Background(${sanitize(ivr.greeting || 'custom/welcome')})`,
-      ` same => n,WaitExten(${Number(ivr.timeout || 8)})`,
-      '',
+      event('enter'),
     );
+    if (recorded) {
+      /*
+       * Which greeting plays, decided at call time in this order:
+       *
+       *   temp.wav    a temporary greeting somebody set with an end date --
+       *               "closed for the holiday" -- and which the portal takes
+       *               down when the date passes.
+       *   greet.wav   the greeting recorded from the portal or a handset.
+       *   the file    whatever sound file the row names, for a menu that was
+       *               set up before recordings, or one that wants a file
+       *               somebody produced elsewhere.
+       *
+       * Looked for on every call rather than baked in here, because the
+       * point of the rule is that a recording made from a handset this
+       * afternoon plays to the next caller without a sync.
+       */
+      L.push(
+        ` same => n,Set(IVRGREET_${ivr.id}=\${ASTSPOOLDIR}/voicemail/tenant-${tenant.id}/${box.mailbox})`,
+        ` same => n(menu),GotoIf($[\${STAT(e,\${IVRGREET_${ivr.id}}/temp.wav)}]?temp)`,
+        ` same => n,GotoIf($[\${STAT(e,\${IVRGREET_${ivr.id}}/greet.wav)}]?recorded)`,
+        ` same => n,Background(${file})`,
+        ' same => n,Goto(wait)',
+        ` same => n(temp),Background(\${IVRGREET_${ivr.id}}/temp)`,
+        ' same => n,Goto(wait)',
+        ` same => n(recorded),Background(\${IVRGREET_${ivr.id}}/greet)`,
+        ` same => n(wait),WaitExten(${Number(ivr.timeout || 8)})`,
+        '',
+      );
+    } else {
+      L.push(
+        ` same => n(menu),Background(${file})`,
+        ` same => n,WaitExten(${Number(ivr.timeout || 8)})`,
+        '',
+      );
+    }
 
     for (const opt of options) {
       L.push(
         `exten => ${opt.digit},1,NoOp(${sanitize(opt.label || destinationLabel(opt.dest_type))})`,
+        event('option', sanitize(String(opt.digit))),
         ...destinationLines(tenant, opt, `menu ${sanitize(ivr.number)} option ${sanitize(opt.digit)}`),
+        '',
+      );
+    }
+
+    if (replays) {
+      // Back to the greeting with the tries left as they were: asking to
+      // hear the menu again is not getting it wrong.
+      L.push(
+        `exten => ${repeat},1,NoOp(hear the menu again)`,
+        event('repeat', sanitize(repeat)),
+        ' same => n,Goto(s,menu)',
         '',
       );
     }
@@ -4731,7 +4803,9 @@ function renderIvrs(tenant, ivrs, exts) {
     // somebody about a setting it has already dealt with. The menu form says
     // what it costs; the file says what it did.
     if (ivr.direct_dial) {
-      const digits = options.map((o) => String(o.digit)).filter(Boolean);
+      // The replay key shadows exactly as an option does: it is a complete
+      // match the switch would otherwise wait on.
+      const digits = options.map((o) => String(o.digit)).concat(replays ? [repeat] : []).filter(Boolean);
       const dropped = [];
       // Which digits actually shadowed something, not every digit on the menu.
       // Naming all of them reads as "your whole menu is the problem" when it is
@@ -4745,7 +4819,11 @@ function renderIvrs(tenant, ivrs, exts) {
           guilty.add(hit);
           continue;
         }
-        L.push(`exten => ${e.number},1,Goto(tenant-${tenant.id},${e.number},1)`);
+        L.push(
+          `exten => ${e.number},1,NoOp(dialled straight through)`,
+          event('direct', sanitize(String(e.number))),
+          ` same => n,Goto(tenant-${tenant.id},${e.number},1)`,
+        );
       }
       if (dropped.length) {
         const only = [...guilty];
@@ -4769,12 +4847,13 @@ function renderIvrs(tenant, ivrs, exts) {
     // receptionist, a mailbox, the directory. Hanging up is still available
     // and is still the default, but it is now a choice somebody made rather
     // than the only thing the product could do.
-    for (const [ext, what, prompt, dest] of [
-      ['i', 'invalid', 'invalid', ivrDest(ivr.invalid_dest)],
-      ['t', 'no entry', 'vm-goodbye', ivrDest(ivr.timeout_dest)],
+    for (const [ext, what, prompt, dest, kind] of [
+      ['i', 'invalid', 'invalid', ivrDest(ivr.invalid_dest), 'invalid'],
+      ['t', 'no entry', 'vm-goodbye', ivrDest(ivr.timeout_dest), 'timeout'],
     ]) {
       L.push(
         `exten => ${ext},1,NoOp(${what})`,
+        event(kind),
         ` same => n,Playback(${prompt})`,
         ' same => n,Set(IVR_TRIES=$[${IVR_TRIES} + 1])',
         ` same => n,GotoIf($[\${IVR_TRIES} < ${retries}]?s,menu)`,

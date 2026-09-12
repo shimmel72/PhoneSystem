@@ -8,6 +8,7 @@ import { PhoneNumberField, applyNumberChange } from '../components/AssignNumber'
 import {
   RingGroupAgents, RingGroupGreetings, RingGroupMailboxSettings, RingGroupReports, RingGroupVoicemails,
 } from '../components/ring-group-panels';
+import { GreetingState, IvrGreeting, IvrReports, KEYPAD, Keypad } from '../components/ivr-panels';
 import { del, patch, post, useAction } from '../lib/hooks';
 import {
   Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
@@ -249,7 +250,8 @@ export function Routing() {
     ivrs: [
       { key: 'num', header: 'Dial', render: (r: any) => <span className="tnum font-medium">{r.number}</span> },
       { key: 'name', header: 'Menu', render: (r: any) => r.name },
-      { key: 'greeting', header: 'Greeting', render: (r: any) => <code className="text-xs">{r.greeting}</code> },
+      // Which greeting a caller would hear now, not the path the row holds.
+      { key: 'greeting', header: 'Greeting', render: (r: any) => <GreetingState state={r.greeting_state} file={r.greeting} /> },
       {
         key: 'options', header: 'Options',
         render: (r: any) => (
@@ -499,7 +501,7 @@ function RoutingForm({
             : tab === 'ivrs'
           ? {
               name: '', number: '', greeting: 'custom/welcome', timeout: 8, invalid_retries: 3,
-              options: [], timeout_dest: null, invalid_dest: null, direct_dial: true,
+              options: [], timeout_dest: null, invalid_dest: null, direct_dial: true, repeat_digit: '',
             }
           : {
               name: '', number: '', greeting: '', instructions: '', voice: '', language: 'en',
@@ -608,7 +610,7 @@ function RoutingForm({
       wide
       // A ring group's dialog holds tables -- its people, its messages, its
       // report -- and a two-column form's width clips all three.
-      size={tab === 'ring-groups' ? 'wider' : undefined}
+      size={tab === 'ring-groups' || tab === 'ivrs' ? 'wider' : undefined}
       title={row ? `Edit ${row.name}` : `New ${TABS.find((t) => t.id === tab)!.one}`}
       footer={
         <>
@@ -984,7 +986,7 @@ function RoutingForm({
           </div>
         )}
 
-        {tab === 'ivrs' && <IvrOptions form={form} set={set} extensions={extensions} params={params} />}
+        {tab === 'ivrs' && <IvrOptions form={form} set={set} extensions={extensions} params={params} row={row} />}
 
         {tab === 'ai-receptionists' && (
           <AiReceptionistFields form={form} set={set} extensions={extensions} params={params} />
@@ -1485,22 +1487,71 @@ function AiReceptionistFields({
 }
 
 /** The "press N for ..." table, and where a caller goes when they press nothing. */
-function IvrOptions({ form, set, extensions, params }: { form: any; set: (p: any) => void; extensions: any[]; params: any }) {
-  const targets = useTargets(params, extensions);
+type IvrSection = 'keys' | 'greeting' | 'behaviour' | 'reports';
+const IVR_SECTIONS: { id: IvrSection; label: string }[] = [
+  { id: 'keys', label: 'Keys' },
+  { id: 'greeting', label: 'Greeting' },
+  { id: 'behaviour', label: 'Behaviour' },
+  { id: 'reports', label: 'Reports' },
+];
 
+/** Keys in the order they sit on a phone, so the rows read like the keypad. */
+const keyOrder = (k: string) => {
+  const i = (KEYPAD as readonly string[]).indexOf(k);
+  return i < 0 ? 99 : i;
+};
+
+/**
+ * A menu, as four things: its keys, what it says, how it behaves, and what
+ * callers did with it.
+ *
+ * It was one scrolling form -- rows of selects, a greeting given as a path on
+ * the switch that nothing here could record, the timing at the very bottom
+ * -- and a menu is not one thing. The keys are edited on a keypad and a
+ * list that agree with each other; the greeting is a recording in the menu's
+ * own mailbox, made here or from a handset; the timing and the fallbacks are
+ * together; and the report says which keys callers actually press.
+ */
+function IvrOptions({
+  form, set, extensions, params, row,
+}: { form: any; set: (p: any) => void; extensions: any[]; params: any; row: any | null }) {
+  const targets = useTargets(params, extensions);
+  const [section, setSection] = useState<IvrSection>('keys');
+  const [focusKey, setFocusKey] = useState<string | null>(null);
+
+  const options: any[] = form.options ?? [];
   const update = (i: number, patchObj: any) =>
-    set({ options: form.options.map((o: any, idx: number) => (idx === i ? { ...o, ...patchObj } : o)) });
+    set({ options: options.map((o: any, idx: number) => (idx === i ? { ...o, ...patchObj } : o)) });
 
   const fallback = (field: string) => (patchObj: any) =>
     set({ [field]: { ...(form[field] ?? { dest_type: 'extension' }), ...patchObj } });
 
+  // The keypad and the rows are two views of one list. Picking an unused key
+  // adds a row for it; picking a used one scrolls to its row.
+  const labels: Record<string, string> = {};
+  for (const o of options) {
+    if (o.digit) labels[o.digit] = o.label || o.dest_label || DEST_TYPES.find((t) => t.value === o.dest_type)?.label || 'an option';
+  }
+  const pick = (k: string) => {
+    if (form.repeat_digit === k) {
+      setSection('behaviour');
+      return;
+    }
+    if (!options.some((o) => o.digit === k)) {
+      set({ options: [...options, { digit: k, dest_type: 'extension', dest_id: null, label: '' }] });
+    }
+    setFocusKey(k);
+  };
+  const sorted = options
+    .map((o, i) => ({ o, i }))
+    .sort((a, b) => keyOrder(a.o.digit) - keyOrder(b.o.digit));
+
   // Which extensions this menu's digits take away from direct dial. The same
   // prefix rule the dialplan applies, so the screen and the file cannot
   // disagree about which numbers are affected.
-  const usedDigits = form.options.map((o: any) => String(o.digit ?? '')).filter(Boolean);
+  const usedDigits = options.map((o: any) => String(o.digit ?? '')).filter(Boolean);
+  if (form.repeat_digit) usedDigits.push(form.repeat_digit);
   const shadowed: string[] = [];
-  // Only the digits that actually shadow something, so the note names the one
-  // option to renumber rather than listing the whole menu back at somebody.
   const guilty = new Set<string>();
   for (const e of extensions) {
     const n = String(e.number);
@@ -1512,140 +1563,171 @@ function IvrOptions({ form, set, extensions, params }: { form: any; set: (p: any
   }
 
   return (
-    <div>
-      <div className="mb-2 flex items-center justify-between">
-        <span className="text-xs font-medium text-slate-700 dark:text-neutral-300">Menu options</span>
-        <Button
-          size="sm"
-          onClick={() =>
-            set({ options: [...form.options, { digit: '', dest_type: 'extension', dest_id: null, label: '' }] })
-          }
-        >
-          Add option
-        </Button>
-      </div>
-
-      <div className="space-y-2">
-        {form.options.map((o: any, i: number) => (
-          <div key={i} className="grid items-end gap-2 sm:grid-cols-[70px_1fr_1fr_1fr_auto]">
-            <Field label={i === 0 ? 'Digit' : undefined}>
-              <Input value={o.digit} maxLength={1} onChange={(e) => update(i, { digit: e.target.value })} />
-            </Field>
-            <DestinationPicker
-              value={o}
-              onChange={(patchObj) => update(i, patchObj)}
-              targets={targets}
-              labelled={i === 0}
-            />
-            <Field label={i === 0 ? 'Caller hears' : undefined}>
-              <Input value={o.label ?? ''} onChange={(e) => update(i, { label: e.target.value })} placeholder="Sales" />
-            </Field>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => set({ options: form.options.filter((_: any, idx: number) => idx !== i) })}
-            >
-              Remove
-            </Button>
-          </div>
+    <div className="space-y-4">
+      <div className="-mx-1 flex flex-wrap gap-1 border-b border-slate-200 pb-3 dark:border-neutral-800" role="tablist">
+        {IVR_SECTIONS.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            role="tab"
+            aria-selected={section === s.id}
+            onClick={() => setSection(s.id)}
+            className={cx(
+              'rounded-md px-3 py-1.5 text-sm transition',
+              section === s.id
+                ? 'bg-brand-600 text-white'
+                : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-300 dark:hover:bg-neutral-800',
+            )}
+          >
+            {s.label}
+          </button>
         ))}
-        {!form.options.length && (
-          <p className="rounded-lg border border-dashed border-slate-300 px-4 py-6 text-center text-sm text-slate-500 dark:border-neutral-700 dark:text-neutral-400">
-            No options yet -- callers would hear the greeting and then be hung up on.
-          </p>
-        )}
       </div>
 
-      {/* Direct dial, which was on for every menu ever made here and had no
-          control and no mention anywhere in the portal.
+      {section === 'keys' && (
+        <div className="grid gap-6 lg:grid-cols-[auto_1fr]">
+          <div>
+            <p className="mb-2 text-xs font-medium text-slate-700 dark:text-neutral-300">What each key does</p>
+            <Keypad labels={labels} repeat={form.repeat_digit || undefined} onPick={pick} />
+            <p className="mt-2 max-w-xs text-xs text-slate-500 dark:text-neutral-400">
+              Press an unused key to give it something to do. A key with nothing on it plays
+              &ldquo;invalid&rdquo; to a caller who presses it.
+            </p>
+          </div>
 
-          It matters far more than it sounds, because of what it does to the
-          options above. An extension beginning with a digit this menu uses
-          cannot coexist with that option: Asterisk sees "1" as both a complete
-          match and the start of "1001", waits out the inter-digit timeout to
-          find out which was meant, and the caller gets five seconds of silence
-          after pressing the key the greeting just asked for. They press it
-          again, the switch reads "11", and they get the invalid prompt -- a
-          menu that appears to ignore DTMF entirely.
-
-          The option wins and the shadowed extensions are left out of the menu.
-          Said here rather than only in the generated file, because "1001 no
-          longer dials from the menu" is a change to what callers can do and
-          the person choosing these digits is the person to tell. */}
-      <div className="mt-5 space-y-2 border-t border-slate-200 pt-4 dark:border-neutral-800">
-        <Toggle
-          checked={form.direct_dial !== false}
-          onChange={(v) => set({ direct_dial: v })}
-          label="Let callers dial an extension directly from this menu"
-        />
-        {form.direct_dial !== false && shadowed.length > 0 && (
-          <p className="text-xs text-amber-700 dark:text-amber-300">
-            {shadowed.length === 1 ? (
-              <>Extension {shadowed[0]} begins</>
-            ) : (
-              <>
-                {shadowed.length} extensions ({shadowed.slice(0, 4).join(', ')}
-                {shadowed.length > 4 ? ', …' : ''}) begin
-              </>
-            )}{' '}
-            with {guilty.size === 1 ? <>option {[...guilty][0]}</> : <>options {[...guilty].join(', ')}</>},
-            so {shadowed.length === 1 ? 'it is' : 'they are'} left out of direct dial from this menu.
-            An extension that starts with a menu digit makes the switch wait five seconds before
-            acting on that key, which callers hear as a menu that ignored them. Put{' '}
-            {guilty.size === 1 ? 'that option' : 'those options'} on a digit no extension starts with
-            to have both.
-          </p>
-        )}
-      </div>
-
-      {/* The two callers a menu forgets about: the one who pressed something
-          that is not on it, and the one who pressed nothing at all. Both used
-          to be hung up on once the retries ran out, with no way to say
-          otherwise -- which is the one outcome no receptionist would choose. */}
-      <div className="mt-5 space-y-3 border-t border-slate-200 pt-4 dark:border-neutral-800">
-        <p className="text-xs font-medium text-slate-700 dark:text-neutral-300">
-          When the caller does not choose
-        </p>
-        {[
-          { field: 'timeout_dest', label: 'They press nothing' },
-          { field: 'invalid_dest', label: 'They press something else' },
-        ].map(({ field, label }) => (
-          <div key={field} className="grid items-end gap-2 sm:grid-cols-[190px_1fr_1fr]">
-            <Field label={label} hint={`After ${form.invalid_retries ?? 3} tries`}>
-              <Select
-                value={form[field] ? 'route' : 'hangup'}
-                onChange={(e) =>
-                  set({ [field]: e.target.value === 'route' ? { dest_type: 'extension', dest_id: null } : null })
-                }
+          <div className="space-y-2">
+            {sorted.map(({ o, i }) => (
+              <div
+                key={i}
+                ref={(el) => {
+                  if (el && focusKey === o.digit) {
+                    el.scrollIntoView({ block: 'nearest' });
+                    el.querySelector('select')?.focus();
+                    setFocusKey(null);
+                  }
+                }}
+                className="grid items-end gap-2 rounded-lg border border-slate-200 p-2 sm:grid-cols-[56px_1fr_1fr_1fr_auto] dark:border-neutral-800"
               >
-                <option value="hangup">Hang up</option>
-                <option value="route">Send them somewhere</option>
-              </Select>
-            </Field>
-            {form[field] ? (
-              <DestinationPicker
-                value={form[field]}
-                onChange={fallback(field)}
-                targets={targets}
-                labelled={false}
-              />
-            ) : (
-              <p className="text-xs text-slate-500 sm:col-span-2 dark:text-neutral-400">
-                The caller hears a goodbye and the call ends.
+                <div className="flex h-9 items-center justify-center rounded-md bg-slate-100 text-base font-semibold text-slate-900 dark:bg-neutral-800 dark:text-neutral-100">
+                  {o.digit || '?'}
+                </div>
+                <DestinationPicker
+                  value={o}
+                  onChange={(patchObj) => update(i, patchObj)}
+                  targets={targets}
+                  labelled={false}
+                />
+                <Input
+                  value={o.label ?? ''}
+                  onChange={(e) => update(i, { label: e.target.value })}
+                  placeholder="Caller hears: Sales"
+                />
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => set({ options: options.filter((_: any, idx: number) => idx !== i) })}
+                >
+                  Remove
+                </Button>
+              </div>
+            ))}
+            {!options.length && (
+              <p className="rounded-lg border border-dashed border-slate-300 px-4 py-8 text-center text-sm text-slate-500 dark:border-neutral-700 dark:text-neutral-400">
+                No keys yet. Callers would hear the greeting and then be hung up on &mdash; press a key on
+                the left to start.
+              </p>
+            )}
+            {options.some((o) => !o.digit) && (
+              <p className="text-xs text-amber-700 dark:text-amber-300">
+                A row has no key. Pick one on the keypad, or remove the row.
               </p>
             )}
           </div>
-        ))}
-      </div>
+        </div>
+      )}
 
-      <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        <Field label="Greeting file" hint="Asterisk sound file, without extension">
-          <Input value={form.greeting} onChange={(e) => set({ greeting: e.target.value })} />
-        </Field>
-        <Field label="Wait for input (seconds)">
-          <Input type="number" value={form.timeout} onChange={(e) => set({ timeout: Number(e.target.value) })} />
-        </Field>
-      </div>
+      {section === 'greeting' && (
+        <IvrGreeting
+          ivrId={row?.id ?? null}
+          number={String(form.number ?? '')}
+          file={form.greeting ?? ''}
+          onFileChange={(v) => set({ greeting: v })}
+        />
+      )}
+
+      {section === 'behaviour' && (
+        <div className="space-y-5">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label="Wait for a key (seconds)" hint="After the greeting ends">
+              <Input type="number" min={1} max={60} value={form.timeout} onChange={(e) => set({ timeout: Number(e.target.value) })} />
+            </Field>
+            <Field label="Tries" hint="Silences or wrong keys before giving up">
+              <Input type="number" min={1} max={10} value={form.invalid_retries ?? 3} onChange={(e) => set({ invalid_retries: Number(e.target.value) })} />
+            </Field>
+            <Field label="Replay key" hint="Plays the menu again; not a wrong key">
+              <Select value={form.repeat_digit ?? ''} onChange={(e) => set({ repeat_digit: e.target.value })}>
+                <option value="">None</option>
+                {KEYPAD.filter((k) => !options.some((o) => o.digit === k)).map((k) => (
+                  <option key={k} value={k}>{k}</option>
+                ))}
+              </Select>
+            </Field>
+          </div>
+
+          {/* Direct dial and what it costs. See the dialplan for the whole of
+              why an extension may not start with a digit the menu uses. */}
+          <div className="space-y-2 border-t border-slate-200 pt-4 dark:border-neutral-800">
+            <Toggle
+              checked={form.direct_dial !== false}
+              onChange={(v) => set({ direct_dial: v })}
+              label="Let callers dial an extension directly from this menu"
+            />
+            {form.direct_dial !== false && shadowed.length > 0 && (
+              <p className="text-xs text-amber-700 dark:text-amber-300">
+                {shadowed.length === 1 ? `Extension ${shadowed[0]}` : `${shadowed.length} extensions (${shadowed.slice(0, 3).join(', ')}${shadowed.length > 3 ? ', …' : ''})`}{' '}
+                {shadowed.length === 1 ? 'starts' : 'start'} with key {[...guilty].join(', ')}, so{' '}
+                {shadowed.length === 1 ? 'it cannot' : 'they cannot'} be dialled from here &mdash; the key
+                has to answer at once. Move that key to a digit no extension starts with to have both.
+              </p>
+            )}
+          </div>
+
+          {/* The two callers a menu forgets about: the one who pressed
+              something that is not on it, and the one who pressed nothing. */}
+          <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-neutral-800">
+            <p className="text-xs font-medium text-slate-700 dark:text-neutral-300">
+              After {form.invalid_retries ?? 3} tries
+            </p>
+            {[
+              { field: 'timeout_dest', label: 'They pressed nothing' },
+              { field: 'invalid_dest', label: 'They pressed a wrong key' },
+            ].map(({ field, label }) => (
+              <div key={field} className="grid items-end gap-2 sm:grid-cols-[190px_1fr_1fr]">
+                <Field label={label}>
+                  <Select
+                    value={form[field] ? 'route' : 'hangup'}
+                    onChange={(e) =>
+                      set({ [field]: e.target.value === 'route' ? { dest_type: 'extension', dest_id: null } : null })
+                    }
+                  >
+                    <option value="hangup">Say goodbye and hang up</option>
+                    <option value="route">Send them somewhere</option>
+                  </Select>
+                </Field>
+                {form[field] ? (
+                  <DestinationPicker value={form[field]} onChange={fallback(field)} targets={targets} labelled={false} />
+                ) : (
+                  <p className="text-xs text-slate-500 sm:col-span-2 dark:text-neutral-400">
+                    The caller hears a goodbye and the call ends.
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {section === 'reports' && <IvrReports ivrId={row?.id ?? null} />}
     </div>
   );
 }

@@ -615,23 +615,34 @@ export const GREETINGS = { unavail: 'unavail', temp: 'temp', name: 'greet', busy
 export const PERSONAL_GREETINGS = ['unavail', 'temp', 'name'];
 /** A ring group's, in the order they matter: the announcement comes first. */
 export const GROUP_GREETINGS = ['name', 'unavail', 'busy', 'temp'];
+/**
+ * An IVR menu's: the greeting, the temporary one that overrides it until a
+ * date, and what a key that leaves a message plays. No busy -- a menu is
+ * never busy.
+ */
+export const IVR_GREETINGS = ['name', 'temp', 'unavail'];
 
 /**
  * Which greetings this mailbox is asked about.
  *
  * A mailbox numbered like a ring group is that group's, whatever else it is,
  * and every slot the group's dialplan plays is offered -- the name recording
- * is the announcement, and the fallback reaches `busy`. Anything else gets
- * the three a caller can hear on a person's line. Decided by looking, not by
- * a flag on the row, because the group's mailbox is defined by its number
- * and a flag could disagree with that.
+ * is the announcement, and the fallback reaches `busy`. One numbered like a
+ * menu is that menu's, and its name recording is the menu greeting. Anything
+ * else gets the three a caller can hear on a person's line. Decided by
+ * looking, not by a flag on the row, because the mailbox is defined by its
+ * number and a flag could disagree with that.
  */
 export function greetingKindsFor(box) {
   if (box?.extension_id !== null) return PERSONAL_GREETINGS;
   const group = db
     .prepare('SELECT 1 FROM ring_groups WHERE tenant_id = ? AND number = ?')
     .get(box.tenant_id, String(box.mailbox));
-  return group ? GROUP_GREETINGS : PERSONAL_GREETINGS;
+  if (group) return GROUP_GREETINGS;
+  const menu = db
+    .prepare('SELECT 1 FROM ivrs WHERE tenant_id = ? AND number = ?')
+    .get(box.tenant_id, String(box.mailbox));
+  return menu ? IVR_GREETINGS : PERSONAL_GREETINGS;
 }
 
 /** The directory app_voicemail keeps one mailbox's files in. */

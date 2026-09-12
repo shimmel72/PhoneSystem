@@ -557,6 +557,10 @@ export const ADDED_COLUMNS = [
   // one.
   ['ivrs', 'timeout_dest', "TEXT NOT NULL DEFAULT ''"],
   ['ivrs', 'invalid_dest', "TEXT NOT NULL DEFAULT ''"],
+  // "Press star to hear this again." A key that replays the menu rather than
+  // counting as a wrong one. Empty is the menu having no such key, which is
+  // every menu made before this.
+  ['ivrs', 'repeat_digit', "TEXT NOT NULL DEFAULT ''"],
   // When this mailbox's PIN was last set in the portal.
   //
   // A column of its own rather than reusing updated_at, which moves when
@@ -1782,13 +1786,22 @@ export function migrate() {
    * default PIN is a mailbox anybody opens.
    */
   {
+    // Menus follow the same rule as groups: the greeting is the mailbox's
+    // name recording, so a menu without a mailbox is a menu whose greeting
+    // can only ever be a file somebody copied onto the switch by hand.
     const orphans = db
       .prepare(
-        `SELECT g.id, g.tenant_id, g.number, g.name
+        `SELECT g.tenant_id, g.number, g.name, 'group' AS kind
            FROM ring_groups g
           WHERE NOT EXISTS (
             SELECT 1 FROM voicemail_boxes b
-             WHERE b.tenant_id = g.tenant_id AND b.mailbox = g.number)`,
+             WHERE b.tenant_id = g.tenant_id AND b.mailbox = g.number)
+         UNION ALL
+         SELECT i.tenant_id, i.number, i.name, 'menu' AS kind
+           FROM ivrs i
+          WHERE NOT EXISTS (
+            SELECT 1 FROM voicemail_boxes b
+             WHERE b.tenant_id = i.tenant_id AND b.mailbox = i.number)`,
       )
       .all();
     if (orphans.length) {
@@ -1800,9 +1813,11 @@ export function migrate() {
       db.transaction(() => {
         for (const g of orphans) insert.run(g.tenant_id, g.number, g.name, encrypt(randomPin(PIN_DIGITS)));
       })();
+      const groups = orphans.filter((o) => o.kind === 'group').length;
+      const menus = orphans.length - groups;
       console.log(
-        `[db] gave ${orphans.length} ring group(s) a mailbox numbered like the group -- its greetings `
-        + 'and messages live there, and can be recorded from any handset',
+        `[db] gave ${groups} ring group(s) and ${menus} menu(s) a mailbox numbered like them -- their `
+        + 'greetings live there, and can be recorded from any handset',
       );
     }
   }
