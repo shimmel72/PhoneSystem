@@ -1,5 +1,7 @@
 import Database from 'better-sqlite3';
 import { encrypt } from '../lib/secrets.js';
+import { randomPin } from '../lib/slug.js';
+import { PIN_DIGITS } from '../lib/pins.js';
 import { webSecret } from '../lib/slug.js';
 import { STARTER_PHONE_MODELS } from '../data/phone-models.js';
 import { deviceCodecs, SHIPPED_DEVICE_CODECS } from '../lib/sip.js';
@@ -701,6 +703,11 @@ export const ADDED_COLUMNS = [
   // for is the phone ringing while somebody is still writing down what the
   // last caller said.
   ['ring_groups', 'wrap_up_seconds', 'INTEGER NOT NULL DEFAULT 0'],
+  // Keys a caller may press while the announcement plays -- what turns a ring
+  // group into a small menu. Same shape as an IVR's options, validated by the
+  // same code. Empty is every group that was not made into one.
+  ['ring_groups', 'options', "TEXT NOT NULL DEFAULT '[]'"],
+  ['ring_groups', 'menu_timeout', 'INTEGER NOT NULL DEFAULT 5'],
 ];
 
 /**
@@ -1748,6 +1755,54 @@ export function migrate() {
       console.log(
         `[db] issued a web-interface password to ${rows.length} device(s) -- read it under the `
         + "phone's SIP details, and it reaches the handset the next time it fetches its file",
+      );
+    }
+  }
+  /*
+   * A mailbox numbered like every ring group, for the groups that predate the
+   * rule.
+   *
+   * The rule: a ring group's greetings live in the mailbox that holds its
+   * number, so they can be recorded from any handset through the ordinary
+   * voicemail menu -- dial in, open mailbox 600, press 0. A group made from
+   * now on gets its mailbox at the moment it is saved. The ones already here
+   * get it now, or the greetings tab on each of them would open on a mailbox
+   * that does not exist and the fallback would still land in the first
+   * member's personal box.
+   *
+   * Only where no mailbox holds that number at all. One that does and belongs
+   * to no extension is a general mailbox somebody made by hand for exactly
+   * this purpose, and it is adopted rather than duplicated -- the UNIQUE on
+   * (tenant_id, mailbox) would refuse a second anyway. One that belongs to an
+   * extension cannot exist alongside the group: the numbering check refuses a
+   * group and an extension on the same number.
+   *
+   * The PIN is minted like an extension's -- random, encrypted -- and never
+   * 1234. A department mailbox reachable from any phone in the world with a
+   * default PIN is a mailbox anybody opens.
+   */
+  {
+    const orphans = db
+      .prepare(
+        `SELECT g.id, g.tenant_id, g.number, g.name
+           FROM ring_groups g
+          WHERE NOT EXISTS (
+            SELECT 1 FROM voicemail_boxes b
+             WHERE b.tenant_id = g.tenant_id AND b.mailbox = g.number)`,
+      )
+      .all();
+    if (orphans.length) {
+      const insert = db.prepare(
+        `INSERT INTO voicemail_boxes (tenant_id, extension_id, mailbox, name, pin)
+         VALUES (?, NULL, ?, ?, ?)
+         ON CONFLICT(tenant_id, mailbox) DO NOTHING`,
+      );
+      db.transaction(() => {
+        for (const g of orphans) insert.run(g.tenant_id, g.number, g.name, encrypt(randomPin(PIN_DIGITS)));
+      })();
+      console.log(
+        `[db] gave ${orphans.length} ring group(s) a mailbox numbered like the group -- its greetings `
+        + 'and messages live there, and can be recorded from any handset',
       );
     }
   }

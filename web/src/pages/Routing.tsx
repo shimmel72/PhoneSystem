@@ -5,6 +5,9 @@ import { useAuth } from '../lib/auth';
 import { useTenant, useTenantParam } from '../lib/tenant';
 import { phone as formatPhone } from '../lib/format';
 import { PhoneNumberField, applyNumberChange } from '../components/AssignNumber';
+import {
+  RingGroupAgents, RingGroupGreetings, RingGroupMailboxSettings, RingGroupReports, RingGroupVoicemails,
+} from '../components/ring-group-panels';
 import { del, patch, post, useAction } from '../lib/hooks';
 import {
   Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
@@ -469,6 +472,7 @@ function RoutingForm({
           // should not start holding callers or resting members because the
           // settings now exist.
           ring_timeout_enabled: true, max_waiting: 0, wrap_up_seconds: 0,
+          options: [], menu_timeout: 5, fallback_type: 'voicemail', fallback_id: null,
         }
       : tab === 'pickup-groups'
         ? { name: '', members: [] }
@@ -505,6 +509,19 @@ function RoutingForm({
 
   const [form, setForm] = useState<any>(row ?? defaults);
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+
+  /**
+   * The sections of a ring group's dialog.
+   *
+   * A group used to be one form, and everything it owns was somewhere else:
+   * its messages on the Voicemail page under whichever member's mailbox they
+   * had landed in, its greeting nowhere, its history nowhere at all. Each of
+   * those is a tab here now. Only the first three are about the row itself;
+   * the rest are about things the group owns and need it to exist first,
+   * which NeedsSaving says in one place.
+   */
+  const [section, setSection] = useState<Section>('settings');
+  const show = (s: Section) => tab !== 'ring-groups' || section === s;
 
   /**
    * The outside number, held beside the form rather than in it.
@@ -589,6 +606,9 @@ function RoutingForm({
       open
       onClose={onClose}
       wide
+      // A ring group's dialog holds tables -- its people, its messages, its
+      // report -- and a two-column form's width clips all three.
+      size={tab === 'ring-groups' ? 'wider' : undefined}
       title={row ? `Edit ${row.name}` : `New ${TABS.find((t) => t.id === tab)!.one}`}
       footer={
         <>
@@ -602,6 +622,30 @@ function RoutingForm({
       <div className="space-y-4">
         <ErrorNote error={save.error} />
         <ErrorNote error={numberError} />
+
+        {tab === 'ring-groups' && (
+          <div className="-mx-1 flex flex-wrap gap-1 border-b border-slate-200 pb-3 dark:border-neutral-800" role="tablist">
+            {SECTIONS.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                role="tab"
+                aria-selected={section === s.id}
+                onClick={() => setSection(s.id)}
+                className={cx(
+                  'rounded-md px-3 py-1.5 text-sm transition',
+                  section === s.id
+                    ? 'bg-brand-600 text-white'
+                    : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-300 dark:hover:bg-neutral-800',
+                )}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {show('settings') && (
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Name">
             <Input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Sales Team" />
@@ -610,7 +654,14 @@ function RoutingForm({
               numbers are a block rather than one number -- both asked for
               below, in the shape they actually take. */}
           {!NUMBERLESS.includes(tab) && (
-            <Field label="Dial number" hint="Internal number staff and IVRs use to reach it">
+            <Field
+              label="Dial number"
+              hint={
+                tab === 'ring-groups'
+                  ? 'Internal number staff and IVRs use to reach it. Its mailbox has the same number.'
+                  : 'Internal number staff and IVRs use to reach it'
+              }
+            >
               <Input value={form.number} onChange={(e) => set({ number: e.target.value })} placeholder="600" />
             </Field>
           )}
@@ -625,8 +676,9 @@ function RoutingForm({
             onChange={setNumberId}
           />
         </div>
+        )}
 
-        {tab === 'ring-groups' && (
+        {tab === 'ring-groups' && section === 'settings' && (
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Ring strategy">
               <Select value={form.strategy} onChange={(e) => set({ strategy: e.target.value })}>
@@ -653,7 +705,7 @@ function RoutingForm({
           </div>
         )}
 
-        {tab === 'ring-groups' && (
+        {tab === 'ring-groups' && section === 'settings' && (
           <div className="space-y-4 border-t border-slate-200 pt-4 dark:border-neutral-800">
             {/* Ringing for ever is a real requirement and the group could not
                 express it: ring_time was always applied, so every unanswered
@@ -713,6 +765,51 @@ function RoutingForm({
                 queue instead.
               </p>
             )}
+
+            {/* Where a call goes when the group does not take it. This had no
+                control at all: every group fell back to voicemail, and the
+                mailbox it fell into was the first member's personal one. The
+                default is the group's own mailbox now, numbered like the
+                group, whose greetings the Greetings tab records. */}
+            <div className="grid gap-4 border-t border-slate-200 pt-4 sm:grid-cols-2 dark:border-neutral-800">
+              <Field label="When nobody answers">
+                <Select
+                  value={form.fallback_type ?? 'voicemail'}
+                  onChange={(e) => set({ fallback_type: e.target.value, fallback_id: null })}
+                  disabled={form.ring_timeout_enabled === false}
+                >
+                  <option value="voicemail">Take a message</option>
+                  <option value="extension">Ring an extension</option>
+                  <option value="hangup">Hang up</option>
+                </Select>
+              </Field>
+              {(form.fallback_type ?? 'voicemail') === 'voicemail' && (
+                <Field label="In which mailbox" hint="Its own is the one callers hear this group's greetings from">
+                  <Select
+                    value={form.fallback_id ?? ''}
+                    onChange={(e) => set({ fallback_id: e.target.value ? Number(e.target.value) : null })}
+                  >
+                    <option value="">This group's own mailbox{form.number ? ` (${form.number})` : ''}</option>
+                    {targets('voicemail').map((t: any) => (
+                      <option key={t.id} value={t.id}>{t.label}</option>
+                    ))}
+                  </Select>
+                </Field>
+              )}
+              {form.fallback_type === 'extension' && (
+                <Field label="Which extension">
+                  <Select
+                    value={form.fallback_id ?? ''}
+                    onChange={(e) => set({ fallback_id: e.target.value ? Number(e.target.value) : null })}
+                  >
+                    <option value="">Choose…</option>
+                    {targets('extension').map((t: any) => (
+                      <option key={t.id} value={t.id}>{t.label}</option>
+                    ))}
+                  </Select>
+                </Field>
+              )}
+            </div>
           </div>
         )}
 
@@ -896,19 +993,23 @@ function RoutingForm({
         {/* A ring group and a queue ring a list of people. A menu and a
             receptionist route to one, which is a different question and is
             asked above. */}
-        {(tab === 'ring-groups' || tab === 'pickup-groups' || tab === 'paging-groups') && (
+        {tab === 'ring-groups' && section === 'agents' && (
+          <RingGroupAgents groupId={row?.id ?? null} />
+        )}
+
+        {((tab === 'ring-groups' && section === 'agents') || tab === 'pickup-groups' || tab === 'paging-groups') && (
           <Field
-            label={tab === 'paging-groups' ? 'Phones' : 'Members'}
+            label={tab === 'paging-groups' ? 'Phones' : tab === 'ring-groups' ? 'Agents' : 'Members'}
             hint={
               tab === 'pickup-groups'
                 ? 'Lines whose calls these members may answer, and whose calls they may have answered — membership works both ways'
                 : tab === 'paging-groups'
                   ? 'Phones that answer themselves when this group is paged'
-                  : 'Extensions that ring when this is called'
+                  : 'The people who ring when this is called. Only active users are offered: a disabled login never rings, so it cannot be an agent.'
             }
           >
             <div className="mt-1 grid max-h-56 gap-1 overflow-y-auto rounded-lg border border-slate-200 p-2 sm:grid-cols-2 dark:border-neutral-800">
-              {extensions.map((e) => (
+              {(tab === 'ring-groups' ? eligibleAgents(extensions) : extensions).map((e) => (
                 <label
                   key={e.id}
                   className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-slate-50 dark:hover:bg-neutral-800"
@@ -926,8 +1027,117 @@ function RoutingForm({
             </div>
           </Field>
         )}
+
+        {tab === 'ring-groups' && section === 'menu' && (
+          <RingGroupMenuOptions form={form} set={set} targets={targets} />
+        )}
+        {tab === 'ring-groups' && section === 'greetings' && (
+          <RingGroupGreetings groupId={row?.id ?? null} number={String(form.number ?? '')} />
+        )}
+        {tab === 'ring-groups' && section === 'voicemails' && (
+          <RingGroupVoicemails groupId={row?.id ?? null} />
+        )}
+        {tab === 'ring-groups' && section === 'mailbox' && (
+          <RingGroupMailboxSettings groupId={row?.id ?? null} />
+        )}
+        {tab === 'ring-groups' && section === 'reports' && (
+          <RingGroupReports groupId={row?.id ?? null} />
+        )}
       </div>
     </Modal>
+  );
+}
+
+type Section = 'settings' | 'agents' | 'menu' | 'greetings' | 'voicemails' | 'mailbox' | 'reports';
+const SECTIONS: { id: Section; label: string }[] = [
+  { id: 'settings', label: 'Settings' },
+  { id: 'agents', label: 'Agents' },
+  { id: 'menu', label: 'Menu' },
+  { id: 'greetings', label: 'Greetings' },
+  { id: 'voicemails', label: 'Voicemails' },
+  { id: 'mailbox', label: 'Voicemail settings' },
+  { id: 'reports', label: 'Reports' },
+];
+
+/**
+ * The lines a ring group may ring: active ones held by active people, and
+ * lines nobody holds -- a lobby phone is in service on its own account. A
+ * disabled login's line is left out rather than shown and refused on save,
+ * because the server refuses it and a list that offers what cannot be picked
+ * is a list that argues.
+ */
+const eligibleAgents = (extensions: any[]) =>
+  extensions.filter((e) => e.status === 'active' && (e.user_id == null || e.user_status === 'active'));
+
+/**
+ * The keys a caller may press while the group's announcement plays -- what
+ * turns a ring group into a small menu.
+ *
+ * The same shape as an IVR's options, checked by the same code on the server
+ * and rendered from the same destination vocabulary here, so "press 1 for
+ * sales, 0 to leave a message" on a group is not a second implementation of
+ * a menu. What it deliberately is not: a way to dial extensions. A digit here
+ * means what the group says it means and nothing else.
+ */
+function RingGroupMenuOptions({
+  form, set, targets,
+}: { form: any; set: (p: any) => void; targets: (type: string) => any[] }) {
+  const options: any[] = form.options ?? [];
+  const update = (i: number, patchObj: any) =>
+    set({ options: options.map((o, idx) => (idx === i ? { ...o, ...patchObj } : o)) });
+
+  return (
+    <div className="space-y-4">
+      <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400">
+        Keys a caller can press while the announcement plays, before the phones ring. The announcement
+        itself is the group's mailbox name recording — see Greetings — so the options should be spoken
+        in it. A key that is not listed, or no key at all, rings the group as normal.
+      </p>
+
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-medium text-slate-700 dark:text-neutral-300">Keys</span>
+        <Button
+          size="sm"
+          onClick={() => set({ options: [...options, { digit: '', dest_type: 'extension', dest_id: null, label: '' }] })}
+        >
+          Add key
+        </Button>
+      </div>
+
+      <div className="space-y-2">
+        {options.map((o: any, i: number) => (
+          <div key={i} className="grid items-end gap-2 sm:grid-cols-[70px_1fr_1fr_1fr_auto]">
+            <Field label={i === 0 ? 'Key' : undefined}>
+              <Input value={o.digit ?? ''} maxLength={1} onChange={(e) => update(i, { digit: e.target.value })} />
+            </Field>
+            <DestinationPicker value={o} onChange={(patchObj) => update(i, patchObj)} targets={targets} labelled={i === 0} />
+            <Field label={i === 0 ? 'Caller hears' : undefined}>
+              <Input value={o.label ?? ''} onChange={(e) => update(i, { label: e.target.value })} placeholder="Sales" />
+            </Field>
+            <Button size="sm" variant="ghost" onClick={() => set({ options: options.filter((_: any, idx: number) => idx !== i) })}>
+              Remove
+            </Button>
+          </div>
+        ))}
+        {!options.length && (
+          <p className="rounded-lg border border-dashed border-slate-300 px-4 py-6 text-center text-sm text-slate-500 dark:border-neutral-700 dark:text-neutral-400">
+            No keys — callers hear the announcement, if one is recorded, and then the phones ring.
+          </p>
+        )}
+      </div>
+
+      {options.length > 0 && (
+        <Field label="Wait for a key (seconds)" hint="After the announcement ends. Then the group rings." className="max-w-xs">
+          <Input
+            type="number"
+            min={2}
+            max={30}
+            value={form.menu_timeout ?? 5}
+            onChange={(e) => set({ menu_timeout: Number(e.target.value) })}
+          />
+        </Field>
+      )}
+    </div>
   );
 }
 

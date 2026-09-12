@@ -12,7 +12,7 @@ import { settingsFor as recordingSettingsFor } from '../services/recording.js';
 import {
   boxFor, counts, holderOf, messageFilter, playbackDenial, playbackToken, verifyPlaybackToken,
   resolveFile, mimeFor, sweepExpired, syncBoxes,
-  GREETINGS, greetingPath, greetingsFor, saveGreeting, clearGreeting, expireTempGreetings,
+  GREETINGS, greetingPath, greetingsFor, greetingKindsFor, saveGreeting, clearGreeting, expireTempGreetings,
   greetingToken, verifyGreetingToken, applyMailboxPin,
 } from '../services/voicemail.js';
 import { AudioError, hasFfmpeg, secondsOf, toAsteriskWav } from '../services/audio.js';
@@ -87,7 +87,7 @@ router.get(
           // Read from the spool rather than from the row: the file is what a
           // caller hears, and it can move without the database -- somebody
           // records a greeting from the handset, or a backup is restored.
-          greetings: greetingsFor(b),
+          greetings: greetingsFor(b, greetingKindsFor(b)),
           ...counts(b.id),
         })),
     });
@@ -220,7 +220,7 @@ router.get(
   '/boxes/:id/greetings',
   wrap(async (req, res) => {
     const box = loadBox(req);
-    res.json({ data: greetingsFor(box), can_convert: hasFfmpeg() });
+    res.json({ data: greetingsFor(box, greetingKindsFor(box)), can_convert: hasFfmpeg() });
   }),
 );
 
@@ -284,7 +284,7 @@ router.post(
       tenantId: box.tenant_id,
       detail: { mailbox: box.mailbox, greeting: kind, seconds: Math.round(seconds), until: body.until ?? null },
     });
-    res.json({ data: { box: after, greetings: greetingsFor(after) } });
+    res.json({ data: { box: after, greetings: greetingsFor(after, greetingKindsFor(after)) } });
   }),
 );
 
@@ -305,7 +305,7 @@ router.delete(
       tenantId: box.tenant_id,
       detail: { mailbox: box.mailbox, greeting: req.params.kind },
     });
-    res.json({ data: { box: after, greetings: greetingsFor(after) } });
+    res.json({ data: { box: after, greetings: greetingsFor(after, greetingKindsFor(after)) } });
   }),
 );
 

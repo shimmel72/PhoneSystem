@@ -30,6 +30,7 @@ import {
 } from '../lib/sip.js';
 import { pushStatus, wakeInstalls, notifyInstalls } from './push-provider.js';
 import { AI_ENDPOINT, aiProvider, intentSlug } from './ai-receptionist.js';
+import { groupMailbox, recordGroupCall } from './ring-groups.js';
 
 /**
  * Asterisk integration.
@@ -730,6 +731,11 @@ export class AmiDriver {
         // emailed at most once per cooldown -- see services/ceiling-alerts.js
         // for why the second half is not "email every one".
         else if (e.UserEvent === 'OutboundCeiling') this.#ceilingHit(e);
+        // A call that reached a ring group has ended, one way or another.
+        // Raised by the hangup handler the group pushes onto the caller --
+        // see renderRingGroupContexts -- which is the only code that runs
+        // on every ending.
+        else if (e.UserEvent === 'RingGroup') this.#storeGroupCall(e);
         break;
       // Registration. See #onContactStatus.
       case 'ContactStatus':
@@ -909,6 +915,16 @@ export class AmiDriver {
       });
     } catch (err) {
       console.warn(`[ami] could not record call quality: ${err.message}`);
+    }
+  }
+
+  #storeGroupCall(e) {
+    try {
+      recordGroupCall(e);
+    } catch (err) {
+      // Never off the event loop. A report row that could not be written is
+      // a gap in a chart, not a reason to stop reading registrations.
+      console.warn(`[ami] could not record a ring group call: ${err.message}`);
     }
   }
 
@@ -4474,14 +4490,18 @@ function renderVoicemail(tenant) {
     '',
   );
 
-  // Where a ring group lands when nobody answers.
+  // Where a ring group lands when nobody answers -- and, through its second
+  // entrance, when everybody was busy.
   for (const g of groups) {
     L.push(`[fallback-${g.id}]  ; ${sanitize(g.name)}`);
     const fallbackBox =
       g.fallback_type === 'voicemail'
         ? boxes.find((b) => b.id === g.fallback_id) ??
-          // No box chosen: the first member's, which is where an unanswered
-          // group call would go on any system somebody has used before.
+          // No box chosen: the group's own, numbered like the group, whose
+          // greetings the members can record from any handset. The first
+          // member's personal mailbox -- where this used to land -- is kept
+          // only for a group that somehow has no mailbox of its own.
+          boxes.find((b) => b.extension_id === null && String(b.mailbox) === String(g.number)) ??
           boxByExtension.get(
             exts.find((e) => JSON.parse(g.members || '[]').includes(e.number))?.id,
           )
@@ -4508,6 +4528,15 @@ function renderVoicemail(tenant) {
         ` same => n,VoiceMail(${fallbackBox.mailbox}@tenant-${tenant.id},u)`,
         ' same => n,Hangup()',
         '',
+        // Everybody was on a call, or the group was full: `b` plays the busy
+        // greeting -- "all of our team are helping other callers" -- which is
+        // the one recording on the platform that VoiceMail's b option reaches,
+        // and it falls back to the unavailable greeting when none is recorded.
+        `exten => busy,1,NoOp(${sanitize(g.name)} busy -- voicemail)`,
+        ' same => n,Answer()',
+        ` same => n,VoiceMail(${fallbackBox.mailbox}@tenant-${tenant.id},b)`,
+        ' same => n,Hangup()',
+        '',
       );
     } else {
       L.push(
@@ -4516,9 +4545,115 @@ function renderVoicemail(tenant) {
         '',
       );
     }
+    // Busy is only a different door where there is a different greeting
+    // behind it. Everywhere else it is the same fallback.
+    if (!fallbackBox) L.push('exten => busy,1,Goto(s,1)', '');
     L.push(`exten => _X.,1,Goto(s,1)`, '');
   }
 
+  return L;
+}
+
+/**
+ * What a ring group needs outside the tenant context: its menu, and the
+ * handler that reports how each visit ended.
+ *
+ * The menu is a context for the same reason an IVR's is -- a digit inside it
+ * means what the group says it means and nothing else, and WaitExten matches
+ * against this context alone rather than against every number on the
+ * account. It plays the mailbox's name recording behind the keys, waits, and
+ * on silence or a key that means nothing goes back to the group's `ring`
+ * label to ring the phones as if there had been no menu.
+ *
+ * The handler is where the report comes from, and it has to be a hangup
+ * handler because there is no other place that runs on every ending: a call
+ * answered by a member ends inside Dial, a caller who gives up on hold ends
+ * inside MusicOnHold, one who pressed a key ended somewhere else entirely.
+ * DIALSTATUS, DIALEDPEERNAME and ANSWEREDTIME are all settled by the time it
+ * runs, whichever side hung up, so it is also the one place wrap-up can be
+ * written from correctly.
+ */
+function renderRingGroupContexts(tenant, groups) {
+  const L = [];
+  for (const g of groups) {
+    const memberNumbers = JSON.parse(g.members || '[]').map(String);
+    const options = safeJson(g.options).filter((o) => o && o.digit !== undefined && o.digit !== '');
+    const ownBox = groupMailbox(g);
+    const wrapUp = Number(g.wrap_up_seconds) || 0;
+
+    if (ownBox && ownBox.status === 'active' && options.length) {
+      L.push(
+        '',
+        `[rg-menu-${g.id}]`,
+        `; ${sanitize(g.name)} -- keys a caller may press while the announcement plays`,
+        `exten => s,1,NoOp(menu on ring group ${sanitize(g.number)})`,
+        // Behind the keys only if it has been recorded. Background on a file
+        // that is not there logs a warning per call and plays nothing, which
+        // is not the same as a menu with no announcement being a decision.
+        ` same => n,ExecIf($[\${STAT(e,\${RGANNOUNCE_${g.id}}.wav)}]?Background(\${RGANNOUNCE_${g.id}}))`,
+        ` same => n,WaitExten(${Number(g.menu_timeout) || 5})`,
+        '',
+      );
+      for (const opt of options) {
+        L.push(
+          `exten => ${sanitize(String(opt.digit))},1,NoOp(${sanitize(opt.label || destinationLabel(opt.dest_type))})`,
+          // Written before the caller leaves, because where they go next may
+          // be another group with a handler of its own, and this one has to
+          // say "went through the menu" rather than whatever that one says.
+          ` same => n,Set(RGOUTCOME_${g.id}=menu)`,
+          ...destinationLines(tenant, opt, `ring group ${sanitize(g.number)} option ${sanitize(String(opt.digit))}`),
+          '',
+        );
+      }
+      L.push(
+        // A key that is not on the menu, and no key at all: both ring the
+        // group. The menu is an offer on the way in, not a gate.
+        `exten => i,1,Goto(tenant-${tenant.id},${g.number},ring)`,
+        `exten => t,1,Goto(tenant-${tenant.id},${g.number},ring)`,
+        '',
+      );
+    }
+
+    L.push(
+      '',
+      `[rg-done-${g.id}]`,
+      `; ${sanitize(g.name)} -- runs at hangup, however the call ended`,
+      `exten => s,1,NoOp(ring group ${sanitize(g.number)} ended: \${RGOUTCOME_${g.id}})`,
+      // Still reading abandoned with an answered Dial behind it is the one
+      // ending nothing else could write: the caller hung up while talking to
+      // a member, Dial never returned to the dialplan, and the variables
+      // Dial set are the only record.
+      ` same => n,ExecIf($["\${RGOUTCOME_${g.id}}" = "abandoned" & "\${DIALSTATUS}" = "ANSWER"]?Set(RGOUTCOME_${g.id}=answered))`,
+      ` same => n,ExecIf($["\${RGOUTCOME_${g.id}}" = "answered"]?Set(RGAGENT_${g.id}=\${DIALEDPEERNAME}))`,
+    );
+    if (wrapUp) {
+      // Whoever answered is left alone for a while, from the moment the call
+      // ended -- which is now. The comparison includes the '-' Asterisk puts
+      // before the unique id: without it an endpoint whose name is a prefix
+      // of another's (acme-100 and acme-1001) would rest the wrong person.
+      for (const m of memberNumbers) {
+        const endpoint = `PJSIP/${endpointId(tenant.slug, m)}-`;
+        L.push(
+          ` same => n,ExecIf($["\${RGOUTCOME_${g.id}}" = "answered" & "\${RGAGENT_${g.id}:0:${endpoint.length}}" = "${endpoint}"]?`
+            + `Set(DB(wrapup/${tenant.id}/${g.number}/${m})=$[\${EPOCH} + ${wrapUp}]))`,
+        );
+      }
+    }
+    L.push(
+      // Talk time only where somebody talked; ANSWEREDTIME is otherwise
+      // unset, and an empty operand in $[] is a syntax error rather than 0.
+      ` same => n,Set(RGTALK_${g.id}=\${IF($["\${RGOUTCOME_${g.id}}" = "answered" & "\${ANSWEREDTIME}" != ""]?\${ANSWEREDTIME}:0)})`,
+      ` same => n,Set(RGWAIT_${g.id}=$[\${EPOCH} - \${RGSTART_${g.id}} - \${RGTALK_${g.id}}])`,
+      // The caller's name is filtered to what a header can carry: a comma in
+      // "Smith, John" would split the event into a field nothing reads.
+      ` same => n,UserEvent(RingGroup,RGTenant: ${tenant.id},RGGroup: ${g.id},RGId: \${UNIQUEID},`
+        + `RGOutcome: \${RGOUTCOME_${g.id}},RGStart: \${RGSTART_${g.id}},RGWait: \${RGWAIT_${g.id}},`
+        + `RGTalk: \${RGTALK_${g.id}},RGAgent: \${RGAGENT_${g.id}},RGCaller: \${CALLERID(num)},`
+        + `RGCallerName: \${FILTER(A-Za-z0-9 .'-,\${CALLERID(name)})})`,
+      ' same => n,Return()',
+      '',
+    );
+  }
   return L;
 }
 
@@ -6270,13 +6405,80 @@ export function renderDialplan(tenantId) {
 
   for (const g of groups) {
     const memberNumbers = JSON.parse(g.members || '[]').map(String);
+    const options = safeJson(g.options).filter((o) => o && o.digit !== undefined && o.digit !== '');
+    // The mailbox numbered like the group. Its name recording is the
+    // announcement, and everything below that plays to the caller before the
+    // phones ring comes from it -- see services/ring-groups.js.
+    const ownBox = groupMailbox(g);
+    const announced = ownBox && ownBox.status === 'active';
+    const menu = announced && options.length > 0;
 
     L.push(
       `exten => ${g.number},1,NoOp(Ring group ${g.name})`,
       // Counted here rather than in the fallback: reaching a group at all is
       // the hop. A group that rings and is answered has not looped.
       countHop(tenant),
+      /*
+       * What became of this call, kept per group and settled at hangup.
+       *
+       * Suffixed with the group's id rather than shared, because a caller can
+       * pass through two groups -- a menu key on this one sends them to
+       * another -- and each one's hangup handler has to report its own visit,
+       * not whichever group touched the variables last.
+       *
+       * "abandoned" until something says otherwise. Every path that leaves
+       * the group on purpose writes its own outcome before it goes; the only
+       * way to reach hangup still reading abandoned is the caller putting the
+       * phone down first -- during the announcement, the ringing, the hold,
+       * or, as the handler works out from DIALSTATUS, the conversation.
+       */
+      ` same => n,Set(RGSTART_${g.id}=\${EPOCH})`,
+      ` same => n,Set(RGOUTCOME_${g.id}=abandoned)`,
+      ` same => n,Set(RGAGENT_${g.id}=)`,
+      // The handler is the only code that runs on every way a call can end.
+      // Nothing after a Dial runs once it has connected: without the g
+      // option Asterisk hangs the caller up when the member does, so a line
+      // placed after Dial to note who answered runs only when nobody did.
+      ` same => n,Set(CHANNEL(hangup_handler_push)=rg-done-${g.id},s,1)`,
+      // Whether the phones ring with a ringing tone or in silence. Empty
+      // until the call is answered here for an announcement; then Dial gets
+      // `r`, because an answered channel hears nothing while it rings
+      // otherwise.
+      ' same => n,Set(RGOPTS=)',
     );
+
+    if (announced) {
+      // The announcement is the mailbox's own name recording, found at call
+      // time rather than at generation: somebody records it from a handset
+      // this afternoon and the next caller hears it, without a sync. The
+      // path is the switch's, through ASTSPOOLDIR, wherever the portal has
+      // the same folder mounted.
+      L.push(
+        ` same => n,Set(RGANNOUNCE_${g.id}=\${ASTSPOOLDIR}/voicemail/tenant-${tenant.id}/${ownBox.mailbox}/greet)`,
+      );
+      if (menu) {
+        // A menu answers whether or not the recording exists yet, because the
+        // options are the point and a menu with no announcement is still a
+        // menu -- the form says so before anybody saves one like that.
+        L.push(
+          ' same => n,Answer()',
+          ' same => n,Set(RGOPTS=r)',
+          ` same => n,Goto(rg-menu-${g.id},s,1)`,
+        );
+      } else {
+        L.push(
+          ` same => n,GotoIf($[\${STAT(e,\${RGANNOUNCE_${g.id}}.wav)} = 0]?ring)`,
+          ' same => n,Answer()',
+          ' same => n,Set(RGOPTS=r)',
+          ` same => n,Playback(\${RGANNOUNCE_${g.id}})`,
+        );
+      }
+    }
+    // Where the menu comes back to, and where a call with no announcement
+    // recorded skips straight to. Only a label when one of those jumps to it:
+    // a group with no mailbox has neither, and a label nothing reaches is read
+    // later as a path a caller took.
+    if (announced) L.push(` same => n(ring),NoOp(ringing ${sanitize(g.name)})`);
 
     // Who is actually in the group *right now*.
     //
@@ -6367,43 +6569,30 @@ export function renderDialplan(tenantId) {
       L.push(
         ' same => n,Set(RGLEFT=$[${RGEND} - ${EPOCH}])',
         ` same => n,GotoIf($[\${RGLEFT} < 1]?giveup)`,
-        ' same => n,Dial(${GRPTARGETS},${RGLEFT})',
+        ' same => n,Dial(${GRPTARGETS},${RGLEFT},${RGOPTS})',
       );
     } else {
       // No second argument at all. Dial with no timeout rings until somebody
       // answers or the caller hangs up, which is the whole point of the
       // switch -- a call that must not be allowed to reach a mailbox.
-      L.push(' same => n,Dial(${GRPTARGETS})');
+      L.push(' same => n,Dial(${GRPTARGETS},,${RGOPTS})');
     }
 
-    if (wrapUp) {
-      // Whoever answered is left alone for a while.
-      //
-      // Recorded here rather than from a hangup handler because Dial does not
-      // return until the call is over, so this line runs at exactly the
-      // moment the member put the phone down -- which is when the wrap-up
-      // starts. DIALEDPEERNAME is the channel that answered, and the
-      // comparison includes the trailing '-' that Asterisk puts before the
-      // unique id: without it, an endpoint whose name is a prefix of
-      // another's (acme-100 and acme-1001) would rest the wrong person.
-      for (const m of memberNumbers) {
-        const endpoint = `PJSIP/${endpointId(tenant.slug, m)}-`;
-        L.push(
-          ` same => n,ExecIf($["\${DIALEDPEERNAME:0:${endpoint.length}}" = "${endpoint}"]?`
-            + `Set(DB(wrapup/${tenant.id}/${g.number}/${m})=$[\${EPOCH} + ${wrapUp}]))`,
-        );
-      }
-    }
-
+    // Everything from here runs only when nobody answered. An answered call
+    // ends inside Dial -- see the handler push above -- so there is no
+    // "answered" branch to write here, and one that was here before was a
+    // branch nothing ever took.
+    //
+    // Wrap-up is set in the hangup handler for the same reason: this was the
+    // place it was written, and it therefore rested a member only on the
+    // calls they had not taken.
     if (holding) {
       L.push(
-        // Answered means done; the caller has been talking to somebody and
-        // Dial only returned because that call ended.
-        ' same => n,GotoIf($["${DIALSTATUS}" = "ANSWER"]?done)',
         // Busy or unreachable is the case this whole loop exists for. Anything
-        // else -- nobody picked up, the caller hung up, a cancelled call -- is
-        // not something waiting will fix, so it goes to the fallback.
+        // else -- nobody picked up in time -- is not something waiting will
+        // fix, so it goes to the fallback.
         ' same => n,GotoIf($["${DIALSTATUS}" = "BUSY" | "${DIALSTATUS}" = "CHANUNAVAIL"]?hold)',
+        ` same => n,Set(RGOUTCOME_${g.id}=unanswered)`,
         ` same => n,Goto(fallback-${g.id},s,1)`,
         '',
         /*
@@ -6442,17 +6631,31 @@ export function renderDialplan(tenantId) {
         // Turned away at the door rather than held. The fallback is where a
         // caller this group cannot take goes, and a full group is exactly
         // that -- a mailbox they can leave a message in beats a busy tone.
+        // Through the fallback's busy entrance, so the mailbox plays the
+        // greeting recorded for "everybody is busy" rather than the one for
+        // "nobody picked up".
         ` same => n(full),NoOp(${sanitize(g.name)} already has ${maxWaiting} caller(s) waiting)`,
-        ` same => n,Goto(fallback-${g.id},s,1)`,
+        ` same => n,Set(RGOUTCOME_${g.id}=full)`,
+        ` same => n,Goto(fallback-${g.id},busy,1)`,
         '',
       );
     } else {
-      L.push(` same => n,Goto(fallback-${g.id},s,1)`, '');
+      L.push(
+        // Not held, so busy is final -- but it is still a different sentence
+        // from "nobody picked up", and the mailbox has a greeting for each.
+        ' same => n,GotoIf($["${DIALSTATUS}" = "BUSY" | "${DIALSTATUS}" = "CHANUNAVAIL"]?allbusy)',
+        ` same => n,Set(RGOUTCOME_${g.id}=unanswered)`,
+        ` same => n,Goto(fallback-${g.id},s,1)`,
+        ` same => n(allbusy),Set(RGOUTCOME_${g.id}=busy)`,
+        ` same => n,Goto(fallback-${g.id},busy,1)`,
+        '',
+      );
     }
 
     if (bounded) {
       L.push(
         ` same => n(giveup),NoOp(${sanitize(g.name)} rang for ${g.ring_time}s without an answer)`,
+        ` same => n,Set(RGOUTCOME_${g.id}=unanswered)`,
         ` same => n,Goto(fallback-${g.id},s,1)`,
         '',
       );
@@ -6466,14 +6669,10 @@ export function renderDialplan(tenantId) {
     if (!holding) {
       L.push(
         ` same => n(nobody),NoOp(everybody in ${sanitize(g.name)} is signed out)`,
+        ` same => n,Set(RGOUTCOME_${g.id}=nobody)`,
         ` same => n,Goto(fallback-${g.id},s,1)`,
         '',
       );
-    }
-    if (holding) {
-      // Only reachable when holding is on, because it is the only path that
-      // ends with the caller still on the channel and nothing left to do.
-      L.push(' same => n(done),Hangup()', '');
     }
 
     // Signing in and out, per person.
@@ -6754,6 +6953,7 @@ export function renderDialplan(tenantId) {
   L.push(...renderHours(tenant));
   L.push(...renderAfterHours(tenant));
   L.push(...renderIvrs(tenant, ivrs, exts));
+  L.push(...renderRingGroupContexts(tenant, groups));
   L.push(...renderAiReceptionists(tenant, bots));
   L.push(...renderEmergencyLocations(tenant));
   L.push(...renderCallerId(tenant));

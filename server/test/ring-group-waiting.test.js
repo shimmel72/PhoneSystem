@@ -41,6 +41,14 @@ function block(plan, number) {
   return plan.slice(at, end < 0 ? undefined : end);
 }
 
+/** One whole context, header to the next header. */
+function ctx(plan, name) {
+  const at = plan.indexOf(`[${name}]`);
+  if (at < 0) return '';
+  const end = plan.indexOf('\n[', at + 1);
+  return plan.slice(at, end < 0 ? undefined : end);
+}
+
 describe('a ring group that holds callers and rests members', () => {
   before(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-'));
@@ -81,7 +89,7 @@ describe('a ring group that holds callers and rests members', () => {
     // The timeout reaches Dial. Through a variable rather than a literal,
     // because it is what is left of the caller's patience rather than a fresh
     // 20 seconds on every retry -- but it must be there.
-    assert.match(b, /Dial\(\$\{GRPTARGETS\},\$\{RGLEFT\}\)/);
+    assert.match(b, /Dial\(\$\{GRPTARGETS\},\$\{RGLEFT\},\$\{RGOPTS\}\)/);
     assert.match(b, /Set\(RGEND=\$\[\$\{EPOCH\} \+ 20\]\)/);
     assert.match(b, /n\(giveup\)/);
   });
@@ -90,8 +98,11 @@ describe('a ring group that holds callers and rests members', () => {
     // The whole point: a second argument of any value is a group that stops
     // ringing. Only the absence of one rings until somebody answers.
     const b = group({ timeout: 0 });
-    assert.match(b, /^ same => n,Dial\(\$\{GRPTARGETS\}\)$/m);
-    assert.doesNotMatch(b, /Dial\(\$\{GRPTARGETS\},/);
+    // An empty second argument, kept so the third -- the ringing-tone option
+    // -- still lands in the right place. Anything in the timeout slot at all
+    // is a group that stops ringing.
+    assert.match(b, /^ same => n,Dial\(\$\{GRPTARGETS\},,\$\{RGOPTS\}\)$/m);
+    assert.doesNotMatch(b, /Dial\(\$\{GRPTARGETS\},\$/);
     // And nothing computes or consults a deadline, because there is not one.
     assert.doesNotMatch(b, /RGEND/);
     assert.doesNotMatch(b, /giveup/);
@@ -125,7 +136,12 @@ describe('a ring group that holds callers and rests members', () => {
   test('the caller who does not fit is offered the fallback, not a busy tone', () => {
     const b = group({ waiting: 2 });
     const full = b.slice(b.indexOf('n(full)'));
-    assert.match(full.split('\n').slice(0, 3).join('\n'), /Goto\(fallback-1,s,1\)/);
+    // Through the fallback's busy entrance, which plays the greeting recorded
+    // for "everybody is busy" rather than the one for "nobody picked up" --
+    // and the report is told which it was before the caller leaves.
+    const head = full.split('\n').slice(0, 3).join('\n');
+    assert.match(head, /Set\(RGOUTCOME_1=full\)/);
+    assert.match(head, /Goto\(fallback-1,busy,1\)/);
   });
 
   test('holding never outlives the timeout it was given', () => {
@@ -162,20 +178,32 @@ describe('a ring group that holds callers and rests members', () => {
     assert.match(b, /\$\["\$\{DB\(wrapup\/1\/600\/1002\)\}" > "\$\{EPOCH\}"\]/);
   });
 
+  /** The group's hangup handler, which is where anything about an answered call lives. */
+  const handler = () => ctx(render(1), 'rg-done-1');
+
   test('wrap-up starts for whoever answered, when their call ends', () => {
+    group({ wrap: 15 });
+    const h = handler();
+    // In the hangup handler and nowhere else. This was written after Dial,
+    // which reads as "when the call is over" and is not: without Dial's g
+    // option Asterisk hangs the caller up when the member does, so nothing
+    // after Dial runs on an answered call -- the one kind that needs a rest
+    // afterwards. The line rested members only on the calls they had not
+    // taken. The handler runs on every ending, with Dial's variables set.
+    assert.match(h, /ExecIf\(\$\["\$\{RGOUTCOME_1\}" = "answered"[^\n]*Set\(DB\(wrapup\/1\/600\/1001\)=\$\[\$\{EPOCH\} \+ 15\]\)\)/);
+    // And gated on the outcome: DIALEDPEERNAME is set on an unanswered Dial
+    // too -- to whichever phone was last tried -- and resting that person for
+    // a call they never took is the same bug from the other side.
     const b = group({ wrap: 15 });
-    // Recorded after Dial, which returns only when the call is over -- so the
-    // clock starts when the member put the phone down, not when they picked up.
-    const afterDial = b.slice(b.indexOf('Dial('));
-    assert.match(afterDial, /ExecIf\([^\n]*DIALEDPEERNAME[^\n]*Set\(DB\(wrapup\/1\/600\/1001\)=\$\[\$\{EPOCH\} \+ 15\]\)\)/);
+    assert.doesNotMatch(b, /wrapup\/1\/600\/1001\)=/, 'nothing in the group block itself writes wrap-up');
   });
 
   test('the answered channel is matched exactly, not by prefix', () => {
     // PJSIP channel names are <endpoint>-<uniqueid>. Without the trailing
     // separator, a group holding both 100 and 1001 would rest the wrong
     // person every time 1001 answered.
-    const b = group({ wrap: 30 });
-    const m = /\$\{DIALEDPEERNAME:0:(\d+)\}" = "(PJSIP\/[^"]+)"/.exec(b);
+    group({ wrap: 30 });
+    const m = /\$\{RGAGENT_1:0:(\d+)\}" = "(PJSIP\/[^"]+)"/.exec(handler());
     assert.ok(m, 'the comparison should be a fixed-length substring');
     assert.ok(m[2].endsWith('-'), `compared against "${m[2]}", which would match a longer endpoint`);
     assert.equal(Number(m[1]), m[2].length, 'the length must match the string being compared');

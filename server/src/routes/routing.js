@@ -10,6 +10,11 @@ import { numbersPointingAt } from '../lib/did-destination.js';
 import { aiProviderName, intentSlug, retireAssistant, syncAssistant } from '../services/ai-receptionist.js';
 import { assertTenantServed } from '../lib/service.js';
 import { speechAllowed, PHI_REFUSALS } from '../lib/phi.js';
+import { asterisk } from '../services/asterisk.js';
+import { greetingsFor, greetingKindsFor, counts } from '../services/voicemail.js';
+import {
+  ensureBoxForGroup, renumberGroupBox, agentsOf, stats, agentStats, hourlyVolume,
+} from '../services/ring-groups.js';
 
 /**
  * An AI receptionist answers the call in place of a person, which means the
@@ -68,11 +73,26 @@ const RESOURCES = {
     // What a DID's destination_type calls this. Present only on the kinds an
     // inbound number can actually be pointed at -- see lib/did-destination.js.
     didType: 'ring_group',
-    jsonFields: ['members'],
+    jsonFields: ['members', 'options'],
+    // The group's mailbox is created with it and follows its number -- see
+    // services/ring-groups.js for the rule that every greeting the group
+    // plays is one of that mailbox's recordings.
+    afterSave: async (row) => {
+      ensureBoxForGroup(row);
+    },
+    onRenumber: (row, number) => renumberGroupBox(row, number),
     schema: z.object({
       name: z.string().min(1, 'Name is required'),
       number: z.string().regex(/^\d{2,6}$/, 'Use 2-6 digits'),
       strategy: z.enum(['ringall', 'hunt', 'memoryhunt']).optional(),
+      // Keys a caller may press while the announcement plays. The same shape
+      // as an IVR's options and checked by the same code, so a group can be
+      // a small menu without being a second implementation of one.
+      options: z.array(destinationShape.extend({
+        digit: z.string().regex(/^[0-9*#]$/, 'Digit must be 0-9, * or #'),
+        label: z.string().max(60).optional(),
+      })).optional(),
+      menu_timeout: z.coerce.number().int().min(2).max(30).optional(),
       ring_time: z.coerce.number().min(5).max(120).optional(),
       ring_timeout_enabled: z.coerce.boolean().optional(),
       // 0 is off -- a busy group sends the caller to the fallback, as before.
@@ -255,7 +275,10 @@ const hydrate = (def) => (row) => {
   // What each option points at, in words, resolved now rather than stored
   // beside the id -- a renamed ring group would otherwise leave every menu
   // still showing the name it had when somebody picked it.
-  if ((def.table === 'ivrs' || def.table === 'ai_receptionists') && Array.isArray(out.options)) {
+  if (
+    (def.table === 'ivrs' || def.table === 'ai_receptionists' || def.table === 'ring_groups')
+    && Array.isArray(out.options)
+  ) {
     out.options = out.options.map((o) => ({
       ...o,
       dest_label: describeDestination(row.tenant_id, {
@@ -362,8 +385,16 @@ function assertDestinations(tenantId, body) {
   // The ring group's own fallback, which predates the shared vocabulary and
   // carries its type in a different field -- so the loop below never saw it.
   if (body.fallback_type && body.fallback_type !== 'hangup') {
-    const why = checkDestination(tenantId, { type: body.fallback_type, id: body.fallback_id });
-    if (why) problems.push(`Where an unanswered call goes: ${why}`);
+    // A mailbox fallback that names no mailbox is the group's own -- the one
+    // numbered like the group, which renderVoicemail lands on -- so there is
+    // nothing to check. Asking for an id here refused every save of a group
+    // left on the default, with "choose which voicemail" for a choice that
+    // had been made.
+    const ownMailbox = body.fallback_type === 'voicemail' && body.fallback_id == null;
+    if (!ownMailbox) {
+      const why = checkDestination(tenantId, { type: body.fallback_type, id: body.fallback_id });
+      if (why) problems.push(`Where an unanswered call goes: ${why}`);
+    }
   }
 
   // A park group's timed-out call. `origin` needs no target -- it goes back
@@ -493,6 +524,14 @@ router.patch(
     }
     assertDestinations(row.tenant_id, body);
 
+    // Anything the row carries with it under its number -- a ring group's
+    // mailbox, spool folder and all -- moves first. Before the update, so a
+    // move that is refused leaves nothing half-done: the number the group
+    // shows is still the number its recordings are filed under.
+    if (def.onRenumber && body.number && body.number !== row.number) {
+      def.onRenumber(row, body.number);
+    }
+
     const sets = [];
     const params = [];
     for (const [key, value] of Object.entries(body)) {
@@ -521,6 +560,59 @@ router.patch(
       detail: body,
     });
     res.json({ data: hydrate(def)(db.prepare(`SELECT * FROM ${def.table} WHERE id=?`).get(row.id)) });
+  }),
+);
+
+/**
+ * What a ring group owns beyond its settings: the mailbox its greetings live
+ * in, the people in it as they are right now, and how it has been doing.
+ *
+ * Three reads, each its own path rather than folded into the row, because
+ * two of them ask the switch and one of them writes: the mailbox is created
+ * here if the group somehow has none, which is the one place that can be
+ * true -- a group made before the rule, on an install whose migrate did not
+ * run as the service account.
+ */
+router.get(
+  '/ring-groups/:id/mailbox',
+  wrap(async (req, res) => {
+    const row = load(req, RESOURCES['ring-groups']);
+    const box = ensureBoxForGroup(row);
+    res.json({
+      data: {
+        ...box,
+        // Same shape as /voicemail/boxes, so the same components read it.
+        pin: undefined,
+        has_pin: Boolean(box.pin),
+        shared: true,
+        general: true,
+        greetings: greetingsFor(box, greetingKindsFor(box)),
+        ...counts(box.id),
+      },
+    });
+  }),
+);
+
+router.get(
+  '/ring-groups/:id/agents',
+  wrap(async (req, res) => {
+    const row = load(req, RESOURCES['ring-groups']);
+    res.json({ data: await agentsOf(row, { driver: asterisk() }) });
+  }),
+);
+
+router.get(
+  '/ring-groups/:id/stats',
+  wrap(async (req, res) => {
+    const row = load(req, RESOURCES['ring-groups']);
+    const days = Math.min(Math.max(Number(req.query.days) || 7, 1), 90);
+    res.json({
+      data: {
+        ...stats(row.id, { days }),
+        agents: agentStats(row.id, { days }),
+        hourly: hourlyVolume(row.id, { days }),
+      },
+    });
   }),
 );
 

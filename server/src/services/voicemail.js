@@ -600,11 +600,39 @@ export const syncPinsFromSpool = () => {
  *            forwards a message to a colleague. Without it every one of those
  *            reads out a number.
  *
- * `busy` is deliberately not offered. Nothing in the generated dialplan calls
- * VoiceMail() with `b`, so a busy greeting recorded here would be a thing a
- * customer spent time on that no caller could ever reach.
+ * `busy` is the fourth, and it is only offered where something plays it. For
+ * a person's mailbox nothing in the generated dialplan calls VoiceMail() with
+ * `b`, so a busy greeting there would be a thing somebody spent time on that
+ * no caller could ever reach -- which is why greetingsFor() reports the first
+ * three unless asked for more. A ring group's mailbox is asked for all four:
+ * its fallback plays `b` when the group was full or everybody was busy, which
+ * is a different sentence from "nobody picked up" and deserves its own
+ * recording.
  */
-export const GREETINGS = { unavail: 'unavail', temp: 'temp', name: 'greet' };
+export const GREETINGS = { unavail: 'unavail', temp: 'temp', name: 'greet', busy: 'busy' };
+
+/** What a person's mailbox is asked about: everything a caller can reach. */
+export const PERSONAL_GREETINGS = ['unavail', 'temp', 'name'];
+/** A ring group's, in the order they matter: the announcement comes first. */
+export const GROUP_GREETINGS = ['name', 'unavail', 'busy', 'temp'];
+
+/**
+ * Which greetings this mailbox is asked about.
+ *
+ * A mailbox numbered like a ring group is that group's, whatever else it is,
+ * and every slot the group's dialplan plays is offered -- the name recording
+ * is the announcement, and the fallback reaches `busy`. Anything else gets
+ * the three a caller can hear on a person's line. Decided by looking, not by
+ * a flag on the row, because the group's mailbox is defined by its number
+ * and a flag could disagree with that.
+ */
+export function greetingKindsFor(box) {
+  if (box?.extension_id !== null) return PERSONAL_GREETINGS;
+  const group = db
+    .prepare('SELECT 1 FROM ring_groups WHERE tenant_id = ? AND number = ?')
+    .get(box.tenant_id, String(box.mailbox));
+  return group ? GROUP_GREETINGS : PERSONAL_GREETINGS;
+}
 
 /** The directory app_voicemail keeps one mailbox's files in. */
 export const mailboxDir = (box) =>
@@ -707,8 +735,8 @@ export function clearGreeting(box, kind) {
  * backup that predates one. The file is the authority -- it is what callers
  * hear.
  */
-export function greetingsFor(box) {
-  return Object.keys(GREETINGS).map((kind) => {
+export function greetingsFor(box, kinds = PERSONAL_GREETINGS) {
+  return kinds.map((kind) => {
     const relative = greetingPath(box, kind);
     const full = resolveFile(relative);
     // locate() rather than existsSync: a sealed greeting is on disk under

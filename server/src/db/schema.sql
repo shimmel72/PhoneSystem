@@ -1082,6 +1082,11 @@ CREATE TABLE IF NOT EXISTS ring_groups (
   max_waiting  INTEGER NOT NULL DEFAULT 0,
   -- Seconds a member is left alone after a call before being rung again.
   wrap_up_seconds INTEGER NOT NULL DEFAULT 0,
+  -- Keys a caller may press while the announcement plays, in the same shape
+  -- as an IVR's options. Empty means the group is not a menu.
+  options      TEXT    NOT NULL DEFAULT '[]',
+  -- How long to wait for a key after the announcement, when there are options.
+  menu_timeout INTEGER NOT NULL DEFAULT 5,
   members      TEXT    NOT NULL DEFAULT '[]',      -- JSON array of extension numbers
   fallback_type TEXT   NOT NULL DEFAULT 'voicemail',
   fallback_id  INTEGER,
@@ -1611,6 +1616,37 @@ CREATE TABLE IF NOT EXISTS queue_calls (
 );
 CREATE INDEX IF NOT EXISTS idx_qcall_queue ON queue_calls(queue_id, entered_at);
 CREATE INDEX IF NOT EXISTS idx_qcall_tenant ON queue_calls(tenant_id, entered_at);
+
+-- Every call that reached a ring group, and what became of it.
+--
+-- The same shape as queue_calls so the two report the same way, but written
+-- from a different place: a ring group is a Dial in the dialplan rather than
+-- app_queue, so nothing raises events for it on its own. The generated
+-- dialplan pushes a hangup handler onto the caller when they reach the group
+-- and it raises one UserEvent at hangup with the outcome, whichever way the
+-- call ended -- answered, given up on, held and then dropped, or sent through
+-- the menu. See renderDialplan and services/ring-groups.js.
+CREATE TABLE IF NOT EXISTS ring_group_calls (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id      INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  ring_group_id  INTEGER NOT NULL REFERENCES ring_groups(id) ON DELETE CASCADE,
+  uniqueid       TEXT    NOT NULL DEFAULT '',
+  caller_num     TEXT    NOT NULL DEFAULT '',
+  caller_name    TEXT    NOT NULL DEFAULT '',
+  entered_at     TEXT    NOT NULL,
+  -- answered | abandoned | unanswered | busy | full | nobody | menu
+  outcome        TEXT    NOT NULL DEFAULT 'answered',
+  -- Seconds from reaching the group to being answered or giving up: the
+  -- announcement, the ringing and any time on hold, all of it.
+  wait_seconds   INTEGER NOT NULL DEFAULT 0,
+  talk_seconds   INTEGER NOT NULL DEFAULT 0,
+  -- Who took it, where somebody did.
+  extension_id   INTEGER REFERENCES extensions(id) ON DELETE SET NULL,
+  agent_number   TEXT    NOT NULL DEFAULT '',
+  created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_rgcall_group ON ring_group_calls(ring_group_id, entered_at);
+CREATE INDEX IF NOT EXISTS idx_rgcall_tenant ON ring_group_calls(tenant_id, entered_at);
 
 -- --------------------------------------------------------------------- IVRs
 CREATE TABLE IF NOT EXISTS ivrs (

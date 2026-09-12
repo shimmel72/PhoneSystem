@@ -304,8 +304,11 @@ describe('the greeting kinds the server offers and the page renders', () => {
     ].map((m) => m[1]);
     assert.ok(kinds.length >= 3, `only found ${kinds.length} kinds: ${kinds}`);
 
+    // The labels moved with the greetings panel into a shared module when a
+    // ring group's form started needing the same panel. Same agreement, new
+    // address.
     const page = fs.readFileSync(
-      path.join(import.meta.dirname, '..', '..', 'web', 'src', 'pages', 'Voicemail.tsx'),
+      path.join(import.meta.dirname, '..', '..', 'web', 'src', 'components', 'voicemail-parts.tsx'),
       'utf8',
     );
     const labels = /const GREETING_LABEL = \{([\s\S]*?)\n\} as const;/.exec(page)[1];
