@@ -6288,11 +6288,61 @@ export function renderDialplan(tenantId) {
     //
     // Built as a string rather than filtered here, because this file is
     // written minutes or hours before the call arrives.
-    L.push(' same => n,Set(GRPTARGETS=)');
+    const wrapUp = Number(g.wrap_up_seconds) || 0;
+    const maxWaiting = Number(g.max_waiting) || 0;
+    const bounded = g.ring_timeout_enabled !== 0;
+    // Holding needs somebody to eventually hold *for*. A group with no members
+    // never becomes available, so a caller put on hold there would listen to
+    // music until the timeout and then land where they would have landed
+    // immediately -- and with the timeout off, forever.
+    const holding = maxWaiting > 0 && memberNumbers.length > 0;
+    // The hold music is re-entered every retry, so the interval is how long a
+    // waiting caller listens before the members are tried again. Short enough
+    // that a freed-up phone rings promptly, long enough not to hammer a fleet
+    // of handsets every second.
+    const RETRY = 10;
+
+    if (bounded) {
+      // One deadline for the whole visit rather than one per ring cycle.
+      //
+      // When nothing is held this is the same as before -- a single Dial with
+      // ring_time on it. Once callers can wait and be retried, "ring for 20
+      // seconds" has to mean something about the caller's experience rather
+      // than about one attempt, or a busy group would hold somebody for an
+      // hour in 20-second slices and never reach the fallback.
+      L.push(` same => n,Set(RGEND=$[\${EPOCH} + ${g.ring_time}])`);
+    }
+
+    // Labelled only where something comes back to it. Without holding the
+    // list is built once and never rebuilt, and a label nothing jumps to is
+    // read later as a path a caller took.
+    L.push(holding ? ' same => n(try),Set(GRPTARGETS=)' : ' same => n,Set(GRPTARGETS=)');
     for (const m of memberNumbers) {
       const chan = `PJSIP/${endpointId(tenant.slug, m)}`;
+      // Two reasons to leave somebody out, and they are both read at call
+      // time from Asterisk's own database rather than baked in here: this
+      // file is written minutes or hours before the call arrives.
+      //
+      // `hunt/...` is the sign-out somebody did at half past four because
+      // they are going home. `wrapup/...` is the moment their last call
+      // ended plus the wrap-up time, so the phone is left alone while they
+      // finish writing down what the caller said.
+      //
+      // The wrap-up value is quoted on both sides. An unset key reads as the
+      // empty string, and `$[ > 1789006297]` with nothing on the left is a
+      // syntax error that logs a warning and evaluates to 0 -- right by
+      // accident, and only until somebody reads it. Quoted, an unset key is a
+      // string comparison that is cleanly false, and two real numbers still
+      // compare numerically.
+      const out = `$["\${DB(hunt/${tenant.id}/${g.number}/${m})}"="out"]`;
+      // Only wrapped in a second $[] when there are two conditions to join.
+      // $[$[x]] is legal and evaluates the same, but it is a shape somebody
+      // reads twice to be sure of.
+      const skip = wrapUp
+        ? `$[${out} | $["\${DB(wrapup/${tenant.id}/${g.number}/${m})}" > "\${EPOCH}"]]`
+        : out;
       L.push(
-        ` same => n,Set(GRPTARGETS=\${IF($["\${DB(hunt/${tenant.id}/${g.number}/${m})}"="out"]?\${GRPTARGETS}:\${GRPTARGETS}&${chan})})`,
+        ` same => n,Set(GRPTARGETS=\${IF(${skip}?\${GRPTARGETS}:\${GRPTARGETS}&${chan})})`,
       );
     }
     L.push(
@@ -6300,14 +6350,131 @@ export function renderDialplan(tenantId) {
       // empty first target.
       ' same => n,Set(GRPTARGETS=${GRPTARGETS:1})',
       // Everybody signed out is not the same as a group with no members: the
-      // callers still has to go somewhere, and it is the same somewhere.
-      ' same => n,GotoIf($["${GRPTARGETS}" = ""]?nobody)',
-      ` same => n,Dial(\${GRPTARGETS},${g.ring_time})`,
-      ` same => n,Goto(fallback-${g.id},s,1)`,
-      ` same => n(nobody),NoOp(everybody in ${sanitize(g.name)} is signed out)`,
-      ` same => n,Goto(fallback-${g.id},s,1)`,
-      '',
+      // caller still has to go somewhere, and it is the same somewhere.
+      //
+      // With holding on it is no longer necessarily final: everyone may be in
+      // wrap-up for another few seconds, which is a wait rather than an
+      // absence, so it joins the same holding pattern as a busy group.
+      holding
+        ? ' same => n,GotoIf($["${GRPTARGETS}" = ""]?hold)'
+        : ' same => n,GotoIf($["${GRPTARGETS}" = ""]?nobody)',
     );
+
+    if (bounded) {
+      // What is left of the caller's patience, spent on this attempt. Never
+      // below 1: Dial reads 0 as "no timeout" and would ring forever at the
+      // exact moment the group was supposed to give up.
+      L.push(
+        ' same => n,Set(RGLEFT=$[${RGEND} - ${EPOCH}])',
+        ` same => n,GotoIf($[\${RGLEFT} < 1]?giveup)`,
+        ' same => n,Dial(${GRPTARGETS},${RGLEFT})',
+      );
+    } else {
+      // No second argument at all. Dial with no timeout rings until somebody
+      // answers or the caller hangs up, which is the whole point of the
+      // switch -- a call that must not be allowed to reach a mailbox.
+      L.push(' same => n,Dial(${GRPTARGETS})');
+    }
+
+    if (wrapUp) {
+      // Whoever answered is left alone for a while.
+      //
+      // Recorded here rather than from a hangup handler because Dial does not
+      // return until the call is over, so this line runs at exactly the
+      // moment the member put the phone down -- which is when the wrap-up
+      // starts. DIALEDPEERNAME is the channel that answered, and the
+      // comparison includes the trailing '-' that Asterisk puts before the
+      // unique id: without it, an endpoint whose name is a prefix of
+      // another's (acme-100 and acme-1001) would rest the wrong person.
+      for (const m of memberNumbers) {
+        const endpoint = `PJSIP/${endpointId(tenant.slug, m)}-`;
+        L.push(
+          ` same => n,ExecIf($["\${DIALEDPEERNAME:0:${endpoint.length}}" = "${endpoint}"]?`
+            + `Set(DB(wrapup/${tenant.id}/${g.number}/${m})=$[\${EPOCH} + ${wrapUp}]))`,
+        );
+      }
+    }
+
+    if (holding) {
+      L.push(
+        // Answered means done; the caller has been talking to somebody and
+        // Dial only returned because that call ended.
+        ' same => n,GotoIf($["${DIALSTATUS}" = "ANSWER"]?done)',
+        // Busy or unreachable is the case this whole loop exists for. Anything
+        // else -- nobody picked up, the caller hung up, a cancelled call -- is
+        // not something waiting will fix, so it goes to the fallback.
+        ' same => n,GotoIf($["${DIALSTATUS}" = "BUSY" | "${DIALSTATUS}" = "CHANUNAVAIL"]?hold)',
+        ` same => n,Goto(fallback-${g.id},s,1)`,
+        '',
+        /*
+         * The holding pattern, and the cap on it.
+         *
+         * GROUP_COUNT is asked *before* this caller joins, so the comparison
+         * is against the number already waiting and `max_waiting` is the
+         * number of people on hold rather than that number minus one.
+         *
+         * The group is set only for the wait and cleared the moment it ends,
+         * which is what makes the setting mean what its label says. Left set,
+         * it would keep counting the caller through the ringing and the whole
+         * conversation, and "most callers waiting: 3" would start turning
+         * people away while nobody was waiting at all -- three members simply
+         * being on calls.
+         */
+        ` same => n(hold),GotoIf($[\${GROUP_COUNT(rg${g.id}@ringgroup)} >= ${maxWaiting}]?full)`,
+        ` same => n,Set(GROUP(ringgroup)=rg${g.id})`,
+      );
+      if (bounded) {
+        L.push(
+          ' same => n,Set(RGLEFT=$[${RGEND} - ${EPOCH}])',
+          ' same => n,GotoIf($[${RGLEFT} < 1]?giveup)',
+          // Never hold past the deadline -- otherwise the caller waits out a
+          // full interval after the group has already given up on them.
+          ` same => n,Set(RGWAIT=\${IF($[\${RGLEFT} < ${RETRY}]?\${RGLEFT}:${RETRY})})`,
+          ' same => n,MusicOnHold(,${RGWAIT})',
+        );
+      } else {
+        L.push(` same => n,MusicOnHold(,${RETRY})`);
+      }
+      L.push(
+        ' same => n,Set(GROUP(ringgroup)=)',
+        ' same => n,Goto(try)',
+        '',
+        // Turned away at the door rather than held. The fallback is where a
+        // caller this group cannot take goes, and a full group is exactly
+        // that -- a mailbox they can leave a message in beats a busy tone.
+        ` same => n(full),NoOp(${sanitize(g.name)} already has ${maxWaiting} caller(s) waiting)`,
+        ` same => n,Goto(fallback-${g.id},s,1)`,
+        '',
+      );
+    } else {
+      L.push(` same => n,Goto(fallback-${g.id},s,1)`, '');
+    }
+
+    if (bounded) {
+      L.push(
+        ` same => n(giveup),NoOp(${sanitize(g.name)} rang for ${g.ring_time}s without an answer)`,
+        ` same => n,Goto(fallback-${g.id},s,1)`,
+        '',
+      );
+    }
+
+    // Only where something still jumps to it. With holding on, an empty
+    // target list is a wait rather than an absence, so nothing reaches this
+    // and emitting it would leave a label in the file that never runs --
+    // which is the kind of thing somebody later reads as the path a caller
+    // took.
+    if (!holding) {
+      L.push(
+        ` same => n(nobody),NoOp(everybody in ${sanitize(g.name)} is signed out)`,
+        ` same => n,Goto(fallback-${g.id},s,1)`,
+        '',
+      );
+    }
+    if (holding) {
+      // Only reachable when holding is on, because it is the only path that
+      // ends with the caller still on the channel and nothing left to do.
+      L.push(' same => n(done),Hangup()', '');
+    }
 
     // Signing in and out, per person.
     //

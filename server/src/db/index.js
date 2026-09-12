@@ -680,6 +680,27 @@ export const ADDED_COLUMNS = [
   // not registered, and that difference is the whole of "why is my phone not
   // ringing".
   ['devices', 'app_seen_at', 'TEXT'],
+
+  // ---- what a ring group does when nobody picks up, and when everyone is busy
+  //
+  // Three settings that only make sense together, so they arrived together.
+  //
+  // ring_timeout_enabled decides whether ring_time is applied at all. A group
+  // could only ever ring for a fixed time and then give up, which is wrong for
+  // the case somebody always wants it for: a small office where the call
+  // should keep ringing until a human picks it up rather than landing in a
+  // mailbox nobody empties. Defaults to 1, which is exactly what every
+  // existing group already does.
+  ['ring_groups', 'ring_timeout_enabled', 'INTEGER NOT NULL DEFAULT 1'],
+  // How many callers may wait when every member is busy. 0 keeps the old
+  // behaviour -- a busy group sends the caller straight to the fallback -- so
+  // nothing starts holding people because a column appeared.
+  ['ring_groups', 'max_waiting', 'INTEGER NOT NULL DEFAULT 0'],
+  // Seconds after a member's call ends before that member is rung again. 0 is
+  // off, and off is what every group did before this. The complaint it exists
+  // for is the phone ringing while somebody is still writing down what the
+  // last caller said.
+  ['ring_groups', 'wrap_up_seconds', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 /**

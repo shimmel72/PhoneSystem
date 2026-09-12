@@ -74,6 +74,16 @@ const RESOURCES = {
       number: z.string().regex(/^\d{2,6}$/, 'Use 2-6 digits'),
       strategy: z.enum(['ringall', 'hunt', 'memoryhunt']).optional(),
       ring_time: z.coerce.number().min(5).max(120).optional(),
+      ring_timeout_enabled: z.coerce.boolean().optional(),
+      // 0 is off -- a busy group sends the caller to the fallback, as before.
+      // The ceiling is low on purpose: a ring group holding thirty people is a
+      // queue, and the platform has queues, with agents and reporting and a
+      // position announcement. Somebody who needs that number needs those.
+      max_waiting: z.coerce.number().min(0).max(10).optional(),
+      // 0 is off. Capped well under the ring time somebody would plausibly
+      // set, because a wrap-up longer than the caller will wait is a member
+      // who has silently left the group.
+      wrap_up_seconds: z.coerce.number().min(0).max(300).optional(),
       members: z.array(z.string()).optional(),
       fallback_type: z.enum(['voicemail', 'extension', 'hangup']).optional(),
       fallback_id: optionalId(),

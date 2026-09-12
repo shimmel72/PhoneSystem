@@ -1074,6 +1074,14 @@ CREATE TABLE IF NOT EXISTS ring_groups (
   number       TEXT    NOT NULL,
   strategy     TEXT    NOT NULL DEFAULT 'ringall', -- ringall | hunt | memoryhunt
   ring_time    INTEGER NOT NULL DEFAULT 20,
+  -- Whether ring_time is applied at all. 0 rings until somebody answers or
+  -- the caller gives up, which is what a small office usually wants and what
+  -- a group could not be made to do.
+  ring_timeout_enabled INTEGER NOT NULL DEFAULT 1,
+  -- Callers allowed to wait when every member is busy. 0 = do not hold.
+  max_waiting  INTEGER NOT NULL DEFAULT 0,
+  -- Seconds a member is left alone after a call before being rung again.
+  wrap_up_seconds INTEGER NOT NULL DEFAULT 0,
   members      TEXT    NOT NULL DEFAULT '[]',      -- JSON array of extension numbers
   fallback_type TEXT   NOT NULL DEFAULT 'voicemail',
   fallback_id  INTEGER,

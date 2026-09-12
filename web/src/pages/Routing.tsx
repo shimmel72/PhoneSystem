@@ -143,7 +143,35 @@ export function Routing() {
         key: 'members', header: 'Members',
         render: (r: any) => <span className="text-xs">{r.members.join(', ') || 'none'}</span>,
       },
-      { key: 'ring', header: 'Rings for', align: 'right' as const, render: (r: any) => `${r.ring_time}s` },
+      {
+        key: 'ring',
+        header: 'Rings for',
+        align: 'right' as const,
+        // "20s" beside a group that never gives up is the column stating the
+        // opposite of what the group does.
+        render: (r: any) =>
+          r.ring_timeout_enabled === 0 || r.ring_timeout_enabled === false
+            ? <span className="text-xs">until answered</span>
+            : `${r.ring_time}s`,
+      },
+      {
+        key: 'waiting',
+        header: 'Holds',
+        align: 'right' as const,
+        render: (r: any) =>
+          Number(r.max_waiting) > 0
+            ? <span className="tnum text-xs">{r.max_waiting} waiting</span>
+            : <span className="text-xs text-slate-400">—</span>,
+      },
+      {
+        key: 'wrap',
+        header: 'Wrap-up',
+        align: 'right' as const,
+        render: (r: any) =>
+          Number(r.wrap_up_seconds) > 0
+            ? <span className="tnum text-xs">{r.wrap_up_seconds}s</span>
+            : <span className="text-xs text-slate-400">—</span>,
+      },
     ],
     'pickup-groups': [
       { key: 'name', header: 'Group', render: (r: any) => r.name },
@@ -435,7 +463,13 @@ function RoutingForm({
 }) {
   const defaults =
     tab === 'ring-groups'
-      ? { name: '', number: '', strategy: 'ringall', ring_time: 20, members: [] }
+      ? {
+          name: '', number: '', strategy: 'ringall', ring_time: 20, members: [],
+          // The defaults are today's behaviour, deliberately: a new group
+          // should not start holding callers or resting members because the
+          // settings now exist.
+          ring_timeout_enabled: true, max_waiting: 0, wrap_up_seconds: 0,
+        }
       : tab === 'pickup-groups'
         ? { name: '', members: [] }
         : tab === 'park-groups'
@@ -601,9 +635,84 @@ function RoutingForm({
                 <option value="memoryhunt">Memory hunt (adds each phone)</option>
               </Select>
             </Field>
-            <Field label="Ring time (seconds)">
-              <Input type="number" value={form.ring_time} onChange={(e) => set({ ring_time: Number(e.target.value) })} />
+            <Field
+              label="Ring time (seconds)"
+              hint={
+                form.ring_timeout_enabled === false
+                  ? 'Not used while the group rings until answered'
+                  : 'How long a caller spends here before the fallback below'
+              }
+            >
+              <Input
+                type="number"
+                value={form.ring_time}
+                disabled={form.ring_timeout_enabled === false}
+                onChange={(e) => set({ ring_time: Number(e.target.value) })}
+              />
             </Field>
+          </div>
+        )}
+
+        {tab === 'ring-groups' && (
+          <div className="space-y-4 border-t border-slate-200 pt-4 dark:border-neutral-800">
+            {/* Ringing for ever is a real requirement and the group could not
+                express it: ring_time was always applied, so every unanswered
+                call ended at the fallback whether or not anybody wanted it
+                to. A small office would rather the phone kept ringing than
+                have a caller leave a message in a mailbox nobody empties. */}
+            <Toggle
+              checked={form.ring_timeout_enabled !== false}
+              onChange={(v) => set({ ring_timeout_enabled: v })}
+              label="Give up after the ring time and use the fallback"
+            />
+            {form.ring_timeout_enabled === false && (
+              <p className="text-xs text-amber-700 dark:text-amber-300">
+                This group will ring until somebody answers or the caller hangs up. The fallback below
+                is never reached, so nothing here takes a message.
+              </p>
+            )}
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field
+                label="Most callers waiting"
+                hint="When every member is busy. 0 sends them straight to the fallback."
+              >
+                <Input
+                  type="number"
+                  min={0}
+                  max={10}
+                  value={form.max_waiting ?? 0}
+                  onChange={(e) => set({ max_waiting: Number(e.target.value) })}
+                />
+              </Field>
+              <Field
+                label="Wrap-up time (seconds)"
+                hint="A member is not rung again until this has passed. 0 is off."
+              >
+                <Input
+                  type="number"
+                  min={0}
+                  max={300}
+                  value={form.wrap_up_seconds ?? 0}
+                  onChange={(e) => set({ wrap_up_seconds: Number(e.target.value) })}
+                />
+              </Field>
+            </div>
+
+            {/* Said once somebody has actually asked for holding, because it
+                is the point at which a ring group starts behaving like a
+                queue -- and the platform has queues, which do this properly
+                with agents, reporting and a position announcement. */}
+            {Number(form.max_waiting) > 0 && (
+              <p className="text-xs text-slate-500 dark:text-neutral-400">
+                Callers wait on hold music and the group is retried every 10 seconds
+                {form.ring_timeout_enabled !== false
+                  ? `, until the ring time of ${form.ring_time || 0}s is up`
+                  : ', for as long as they stay on the line'}
+                . If you need more than a handful waiting, or callers told their position, use a call
+                queue instead.
+              </p>
+            )}
           </div>
         )}
 
