@@ -501,7 +501,7 @@ function RoutingForm({
             : tab === 'ivrs'
           ? {
               name: '', number: '', greeting: 'custom/welcome', timeout: 8, invalid_retries: 3,
-              options: [], timeout_dest: null, invalid_dest: null, direct_dial: true, repeat_digit: '',
+              options: [], timeout_dest: null, invalid_dest: null, direct_dial: true, digit_timeout: 2, repeat_digit: '',
             }
           : {
               name: '', number: '', greeting: '', instructions: '', voice: '', language: 'en',
@@ -1546,21 +1546,23 @@ function IvrOptions({
     .map((o, i) => ({ o, i }))
     .sort((a, b) => keyOrder(a.o.digit) - keyOrder(b.o.digit));
 
-  // Which extensions this menu's digits take away from direct dial. The same
-  // prefix rule the dialplan applies, so the screen and the file cannot
-  // disagree about which numbers are affected.
+  // Which keys are also the start of an extension, and so answer only after
+  // the digit wait. The same prefix rule the dialplan applies, so the screen
+  // and the file agree about which keys those are.
   const usedDigits = options.map((o: any) => String(o.digit ?? '')).filter(Boolean);
   if (form.repeat_digit) usedDigits.push(form.repeat_digit);
-  const shadowed: string[] = [];
-  const guilty = new Set<string>();
+  const sharing: string[] = [];
+  const waitingKeys = new Set<string>();
   for (const e of extensions) {
     const n = String(e.number);
     const hit = usedDigits.find((d: string) => n.startsWith(d));
     if (hit !== undefined) {
-      shadowed.push(n);
-      guilty.add(hit);
+      sharing.push(n);
+      waitingKeys.add(hit);
     }
   }
+  const wait = Number(form.digit_timeout) || 2;
+  const seconds = (n: number) => `${n} second${n === 1 ? '' : 's'}`;
 
   return (
     <div className="space-y-4">
@@ -1674,21 +1676,49 @@ function IvrOptions({
             </Field>
           </div>
 
-          {/* Direct dial and what it costs. See the dialplan for the whole of
-              why an extension may not start with a digit the menu uses. */}
-          <div className="space-y-2 border-t border-slate-200 pt-4 dark:border-neutral-800">
+          {/* Direct dial, and the one thing it costs: a key that is also the
+              start of an extension has to wait to see whether more digits
+              follow. The wait is the setting beside it, and the note says
+              which keys it applies to -- only those, because on a 1xxx
+              estate 2, 3 and 0 answer at once. */}
+          <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-neutral-800">
             <Toggle
               checked={form.direct_dial !== false}
               onChange={(v) => set({ direct_dial: v })}
               label="Let callers dial an extension directly from this menu"
             />
-            {form.direct_dial !== false && shadowed.length > 0 && (
-              <p className="text-xs text-amber-700 dark:text-amber-300">
-                {shadowed.length === 1 ? `Extension ${shadowed[0]}` : `${shadowed.length} extensions (${shadowed.slice(0, 3).join(', ')}${shadowed.length > 3 ? ', …' : ''})`}{' '}
-                {shadowed.length === 1 ? 'starts' : 'start'} with key {[...guilty].join(', ')}, so{' '}
-                {shadowed.length === 1 ? 'it cannot' : 'they cannot'} be dialled from here &mdash; the key
-                has to answer at once. Move that key to a digit no extension starts with to have both.
-              </p>
+            {form.direct_dial !== false && (
+              <div className="grid gap-4 sm:grid-cols-[210px_1fr]">
+                <Field label="Wait between digits (seconds)" hint="For a key an extension starts with">
+                  <Input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={form.digit_timeout ?? 2}
+                    onChange={(e) => set({ digit_timeout: Number(e.target.value) })}
+                  />
+                </Field>
+                <p className="text-xs leading-relaxed text-slate-600 dark:text-neutral-400 sm:pt-6">
+                  {waitingKeys.size > 0 ? (
+                    <>
+                      {waitingKeys.size === 1 ? 'Key' : 'Keys'}{' '}
+                      <strong className="text-slate-800 dark:text-neutral-200">{[...waitingKeys].sort().join(', ')}</strong>{' '}
+                      {waitingKeys.size === 1 ? 'answers' : 'answer'} {seconds(wait)} after the press:{' '}
+                      {sharing.length === 1
+                        ? `extension ${sharing[0]} starts`
+                        : `${sharing.length} extensions (${sharing.slice(0, 3).join(', ')}${sharing.length > 3 ? ', …' : ''}) start`}{' '}
+                      with {waitingKeys.size === 1 ? 'it' : 'them'}, so the switch waits to see whether more digits
+                      follow. Every other key answers at once, and a caller typing an extension has the same{' '}
+                      {seconds(wait)} between digits.
+                    </>
+                  ) : (
+                    <>
+                      No extension starts with a key on this menu, so every key answers at once, and a caller can
+                      still type an extension at any point.
+                    </>
+                  )}
+                </p>
+              </div>
             )}
           </div>
 

@@ -144,6 +144,8 @@ const RESOURCES = {
       timeout: z.coerce.number().min(1).max(60).optional(),
       invalid_retries: z.coerce.number().min(1).max(10).optional(),
       direct_dial: z.coerce.boolean().optional(),
+      // Seconds a key that starts an extension waits for more digits.
+      digit_timeout: z.coerce.number().min(1).max(10).optional(),
       // "Press star to hear this again." Empty is no such key.
       repeat_digit: z.string().regex(/^[0-9*#]?$/, 'The replay key is one of 0-9, * or #').optional(),
       options: z.array(destinationShape.extend({

@@ -561,6 +561,10 @@ export const ADDED_COLUMNS = [
   // counting as a wrong one. Empty is the menu having no such key, which is
   // every menu made before this.
   ['ivrs', 'repeat_digit', "TEXT NOT NULL DEFAULT ''"],
+  // How long a key that starts an extension waits for more digits before
+  // it answers. Two seconds on every existing menu rather than the switch's
+  // five, because five is the stall that made menus look deaf.
+  ['ivrs', 'digit_timeout', 'INTEGER NOT NULL DEFAULT 2'],
   // When this mailbox's PIN was last set in the portal.
   //
   // A column of its own rather than reusing updated_at, which moves when

@@ -4706,11 +4706,19 @@ function renderIvrs(tenant, ivrs, exts) {
     const event = (kind, key = '') =>
       ` same => n,UserEvent(IvrKey,ITenant: ${tenant.id},IIvr: ${ivr.id},IId: \${UNIQUEID},IKind: ${kind},IKey: ${key})`;
 
+    // Seconds the switch waits after a key that is also the start of an
+    // extension. See the direct-dial block below for why it is two and not
+    // Asterisk's five. A channel property, so once on the way in is enough:
+    // the retries come back to the `menu` label and do not need it again.
+    // Only when extensions are dialable from here, because a single key
+    // never has a longer match to wait for otherwise.
+    const wait = Math.min(10, Math.max(1, Number(ivr.digit_timeout) || 2));
     L.push(
       '',
       `[ivr-${ivr.id}]`,
       `; ${sanitize(ivr.name)} -- reached from tenant-${tenant.id} on ${ivr.number}`,
       'exten => s,1,Set(IVR_TRIES=0)',
+      ...(ivr.direct_dial ? [` same => n,Set(TIMEOUT(digit)=${wait})`] : []),
       event('enter'),
     );
     if (recorded) {
@@ -4774,66 +4782,54 @@ function renderIvrs(tenant, ivrs, exts) {
     // send it into the tenant context, which is how a menu becomes a way to
     // dial arbitrary numbers.
     //
-    // An extension may not begin with a digit the menu uses, and this is the
-    // bug that made menus look deaf.
+    // "Press 1 for sales" and extension 1001 share a first digit, and both
+    // have to work -- a menu that cannot do both is not a phone system. The
+    // switch resolves it the way every switch does: after a key that is also
+    // the start of a longer number it waits the inter-digit timeout to see
+    // whether more digits are coming, then acts on what it has. (main/pbx.c,
+    // collect_digits: while a longer match is possible, wait dtimeoutms for
+    // the next digit; on silence, run what was collected if it exists.) So
+    // the option answers after that wait, an extension answers as soon as it
+    // is complete, and a key no extension starts with answers at once,
+    // because the switch only waits when there is something to wait for.
     //
-    // What was here said "Asterisk waits for the longer match on its own, so
-    // '1' as a menu option and '1001' as an extension both work" -- which is
-    // true about the waiting and wrong about the working. When a digit is both
-    // a complete match and the start of a longer one, Asterisk cannot know
-    // which the caller meant, so it holds the call and waits out the
-    // inter-digit timeout -- five seconds, by default. Press 1 for sales, and
-    // for five seconds nothing whatsoever happens. Nobody waits that long:
-    // they press 1 again, the switch now has "11", that matches nothing, and
-    // they get the invalid prompt. From the caller's side the menu ignored
-    // them twice and then told them off, which is indistinguishable from a
-    // menu that never received the digit at all.
+    // Asterisk's default wait is five seconds, and five seconds of nothing
+    // after the keypress the greeting asked for is what callers report as a
+    // menu that ignores them: they press 1 again, the switch holds "11", that
+    // matches nothing, and they hear "invalid". What used to be here dropped
+    // the colliding extensions from the menu to avoid the wait, which threw
+    // away direct dial on every 1xxx estate with a "press 1". The wait is set
+    // instead -- TIMEOUT(digit), at the top of `s` -- from the menu's own
+    // setting, two seconds unless somebody changes it.
     //
-    // It cannot be tuned out. TIMEOUT(digit) has no effect on WaitExten, and
-    // the ambiguity is real in any case -- one keypress cannot mean both
-    // things. So the menu option wins, because it is what the greeting just
-    // told the caller to press, and the extensions that collide with it are
-    // left out. Extension 3001 is unaffected by an option 1 and still dials.
-    //
-    // Named in the file rather than dropped quietly: an operator wondering why
-    // 1001 does not dial from the menu has to be able to find out why. Not a
-    // refusal at save time, which is where the other menu mistakes are caught
-    // -- those have no right answer and this one does, so blocking a save over
-    // a collision the platform resolves correctly would be a form arguing with
-    // somebody about a setting it has already dealt with. The menu form says
-    // what it costs; the file says what it did.
+    // The file names which keys wait, so an operator hearing "1 is slow" can
+    // find out why from the file itself, and only those keys: on a 1xxx
+    // estate, 2, 3 and 0 answer at once and the note must not blame them.
     if (ivr.direct_dial) {
-      // The replay key shadows exactly as an option does: it is a complete
-      // match the switch would otherwise wait on.
+      // The replay key is a complete match like an option, so it waits for
+      // the same reason.
       const digits = options.map((o) => String(o.digit)).concat(replays ? [repeat] : []).filter(Boolean);
-      const dropped = [];
-      // Which digits actually shadowed something, not every digit on the menu.
-      // Naming all of them reads as "your whole menu is the problem" when it is
-      // usually one option -- on a 1xxx estate, options 2, 3 and 0 are fine and
-      // only option 1 costs anything.
-      const guilty = new Set();
+      const waits = new Set();
       for (const e of exts) {
-        const hit = digits.find((d) => String(e.number).startsWith(d));
-        if (hit !== undefined) {
-          dropped.push(e.number);
-          guilty.add(hit);
-          continue;
-        }
+        const number = String(e.number);
+        // A number that *is* a menu key cannot also be dialled through it:
+        // one extension cannot be defined twice in a context. Impossible
+        // through the API, which wants two digits or more; guarded anyway.
+        if (digits.includes(number)) continue;
+        const hit = digits.find((d) => number.startsWith(d));
+        if (hit !== undefined) waits.add(hit);
         L.push(
-          `exten => ${e.number},1,NoOp(dialled straight through)`,
-          event('direct', sanitize(String(e.number))),
-          ` same => n,Goto(tenant-${tenant.id},${e.number},1)`,
+          `exten => ${number},1,NoOp(dialled straight through)`,
+          event('direct', sanitize(number)),
+          ` same => n,Goto(tenant-${tenant.id},${number},1)`,
         );
       }
-      if (dropped.length) {
-        const only = [...guilty];
+      if (waits.size) {
+        const keys = [...waits].sort();
         L.push(
-          `; not dialled directly from this menu: ${dropped.join(', ')}`,
-          `; each begins with ${only.length === 1 ? 'the digit' : 'a digit'} this menu uses`
-            + ` (${only.join(', ')}). An extension that shadows an option makes Asterisk wait out`,
-          '; the inter-digit timeout before acting on the keypress, so the option would appear',
-          `; dead for five seconds. Renumber ${only.length === 1 ? 'that option' : 'those options'}`
-            + ' onto a digit no extension starts with to have both.',
+          `; ${keys.length === 1 ? 'key' : 'keys'} ${keys.join(', ')} ${keys.length === 1 ? 'answers' : 'answer'}`
+            + ` after the ${wait}s digit timeout: an extension begins with each, so the switch waits`
+            + ' to see whether more digits follow. Every other key answers at once.',
         );
       }
       L.push('');

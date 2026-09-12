@@ -217,17 +217,21 @@ describe('the mailbox a menu owns, and what it says', () => {
     assert.doesNotMatch(c, /hear the menu again/);
   });
 
-  test('the replay key shadows a direct-dialled extension exactly as an option does', () => {
-    // 1001 begins with 1, so a menu with * to replay leaves 1001 dialable
-    // -- and one with 1 to replay does not, for the reason ivr-options.test.js
-    // spells out: the switch would wait out the inter-digit timeout on it.
+  test('the replay key is a key like any other for the digit wait', () => {
+    // With * to replay, no extension starts with a menu key: nothing waits
+    // and the file has nothing to note. With 1 to replay, 1001 still dials
+    // -- both have to work -- and the file says 1 is the key that waits, for
+    // the reason ivr-options.test.js spells out.
     menu(10, '542', { direct: 1, repeat: '*' });
-    assert.match(ivrCtx(10), /^exten => 1001,1,NoOp\(dialled straight through\)\n same => n,UserEvent\(IvrKey,[^\n]*IKind: direct,IKey: 1001\)\n same => n,Goto\(tenant-1,1001,1\)$/m);
+    let c = ivrCtx(10);
+    assert.match(c, /^exten => 1001,1,NoOp\(dialled straight through\)\n same => n,UserEvent\(IvrKey,[^\n]*IKind: direct,IKey: 1001\)\n same => n,Goto\(tenant-1,1001,1\)$/m);
+    assert.match(c, /Set\(TIMEOUT\(digit\)=2\)/, 'set whenever extensions are dialable, because a caller may start one');
+    assert.doesNotMatch(c, /digit timeout/);
     menu(10, '542', { direct: 1, repeat: '1' });
-    const c = ivrCtx(10);
-    assert.doesNotMatch(c, /^exten => 1001,1,/m);
-    assert.match(c, /^exten => 3001,1,/m);
-    assert.match(c, /not dialled directly from this menu: 1001\n; each begins with the digit this menu uses \(1\)/);
+    c = ivrCtx(10);
+    assert.match(c, /^exten => 1001,1,/m, 'still dialable');
+    assert.match(c, /^exten => 1,1,NoOp\(hear the menu again\)/m);
+    assert.match(c, /^; key 1 answers after the 2s digit timeout/m);
   });
 
   test('every way through the menu raises one event, with the key in its own field', () => {

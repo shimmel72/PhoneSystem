@@ -1675,6 +1675,12 @@ CREATE TABLE IF NOT EXISTS ivrs (
   timeout         INTEGER NOT NULL DEFAULT 8,
   invalid_retries INTEGER NOT NULL DEFAULT 3,
   direct_dial     INTEGER NOT NULL DEFAULT 1,
+  -- Seconds the switch waits after a key that is also the start of an
+  -- extension -- "press 1" beside extension 1001 -- before acting on the
+  -- key. Both have to work, and this is what a caller pays for it. Two,
+  -- not Asterisk's own five: five seconds of silence after a keypress is
+  -- what callers report as a menu that ignores them.
+  digit_timeout   INTEGER NOT NULL DEFAULT 2,
   -- A key that plays the menu again, which does not count as a wrong key.
   -- Empty means the menu has none.
   repeat_digit    TEXT    NOT NULL DEFAULT '',
