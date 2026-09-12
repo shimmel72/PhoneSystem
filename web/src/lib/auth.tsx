@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  api, setToken, getToken, getDeviceToken, setDeviceToken, forgetTenantSelection,
+  api, isTransient, setToken, getToken, getDeviceToken, setDeviceToken, forgetTenantSelection,
 } from './api';
 import { setViewerZone } from './format';
 
@@ -110,10 +110,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoading(false);
       return;
     }
-    api<{ user: User }>('/auth/me')
-      .then((r) => arrive(r.user))
-      .catch(() => setToken(null))
-      .finally(() => setLoading(false));
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    /*
+     * Restoring the session, and the one reason to give it up.
+     *
+     * This was `.catch(() => setToken(null))`: every failure to reach
+     * /auth/me, whatever the failure, threw the token away. A portal
+     * restarting behind a proxy answers 502 for a few seconds, and a browser
+     * open through it read that as "you are not signed in" and sent the
+     * person to the login page -- to sign in again, against a server still
+     * starting, and to watch the landing page fail. The server had refused
+     * nothing.
+     *
+     * A refused session is a 401, and api() has already let go of the token
+     * by the time it reaches here; any other answer from the server is
+     * treated the same way. A non-answer -- 5xx, or no connection -- is
+     * asked again, backing off, with the page still saying it is starting.
+     * The token is kept because nothing has said it is wrong.
+     */
+    const restore = (attempt: number) => {
+      api<{ user: User }>('/auth/me')
+        .then((r) => {
+          if (cancelled) return;
+          arrive(r.user);
+          setLoading(false);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          if (!isTransient(err)) {
+            setToken(null);
+            setLoading(false);
+            return;
+          }
+          timer = setTimeout(() => restore(attempt + 1), Math.min(10_000, 1_000 * 2 ** Math.min(attempt, 4)));
+        });
+    };
+    restore(0);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
   }, []);
 
   const value = useMemo<AuthValue>(

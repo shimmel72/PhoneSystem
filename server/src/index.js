@@ -333,8 +333,32 @@ if (fs.existsSync(webDist)) {
   // -- the deployed unit runs node directly and sets SKIP_WEB_BUILD=1, so
   // nothing rebuilds on a plain `git pull` and restart.
   warnIfWebIsStale();
-  app.use(express.static(webDist));
-  app.get(/^(?!\/api).*/, (_req, res) => res.sendFile(path.join(webDist, 'index.html')));
+  app.use(
+    express.static(webDist, {
+      // `/` is not served here. express.static answers a directory with its
+      // index.html and its own caching headers, which is how the shell at /
+      // was cacheable while the same shell at /routing was not. With no
+      // index, every request for the shell falls through to the one handler
+      // below, whatever path it arrived on.
+      index: false,
+      setHeaders(res, file) {
+        // The bundles are named by their content -- index-qcRPMB2f.js -- so
+        // a browser can keep one for a year and never be wrong: a new build
+        // is a new name, referenced from a shell that is never cached.
+        if (file.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      },
+    }),
+  );
+  // The shell is never served from a cache. It is the one file that says
+  // which bundles to load, and a proxy or a browser holding on to yesterday's
+  // copy runs yesterday's interface against today's API -- a route that has
+  // moved reads as a 404 on a tile, and nothing anywhere says the page is
+  // old. no-cache still allows a conditional fetch, so the cost is a 304.
+  app.get(/^(?!\/api).*/, (_req, res) =>
+    res.sendFile(path.join(webDist, 'index.html'), { headers: { 'Cache-Control': 'no-cache' } }),
+  );
 } else {
   /**
    * The front end is not there.

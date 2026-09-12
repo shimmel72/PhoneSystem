@@ -64,6 +64,27 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * A failure that says nothing about the request: the server, or the way to
+ * it, was not there.
+ *
+ * A 5xx is the server failing or a proxy answering for a server that is not
+ * up; a rejected fetch is no connection at all. Neither is an answer to what
+ * was asked, and both are what a deploy looks like from a browser that was
+ * open through it. Everything else -- 401, 403, 404, 422 -- is an answer, and
+ * asking again would get the same one.
+ *
+ * Two things decide on this: whether a query is retried, and whether a
+ * session is let go of. Both used to treat every failure alike, so a portal
+ * restarting behind nginx signed everybody out and painted every tile red
+ * before it had finished starting.
+ */
+export function isTransient(err: unknown): boolean {
+  if (err instanceof ApiError) return err.status === 0 || err.status >= 500;
+  // fetch itself threw: nothing reached a server.
+  return err instanceof TypeError || (err as { name?: string })?.name === 'TypeError';
+}
+
 type Options = { method?: string; body?: unknown; raw?: boolean; envelope?: boolean };
 
 /**
