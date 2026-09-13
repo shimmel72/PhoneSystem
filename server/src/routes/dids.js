@@ -126,6 +126,9 @@ const didSchema = z.object({
   reseller_id: z.coerce.number().optional(),
   tenant_id: optionalId(),
   monthly_price_cents: z.coerce.number().min(0).optional(),
+  // What the reseller pays the platform for it. Platform staff set it; a
+  // reseller does not set their own cost.
+  wholesale_price_cents: z.coerce.number().min(0).optional(),
   cnam_enabled: z.coerce.boolean().optional(),
   e911_address: z.string().optional(),
   status: z.enum(['active', 'suspended']).optional(),
@@ -266,8 +269,8 @@ router.post(
     const info = db
       .prepare(
         `INSERT INTO dids (reseller_id, tenant_id, e164, label, monthly_price_cents,
-                           cnam_enabled, e911_address, status)
-         VALUES (?,?,?,?,?,?,?,?)`,
+                           wholesale_price_cents, cnam_enabled, e911_address, status)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         resellerId,
@@ -275,6 +278,7 @@ router.post(
         e164,
         body.label ?? '',
         body.monthly_price_cents ?? 100,
+        req.scope.isSuper && body.wholesale_price_cents !== undefined ? body.wholesale_price_cents : 100,
         body.cnam_enabled ? 1 : 0,
         body.e911_address ?? '',
         body.status ?? 'active',
@@ -514,6 +518,7 @@ const routeSchema = z.object({
   e911_address: z.string().optional(),
   tenant_id: optionalId(),
   monthly_price_cents: z.coerce.number().min(0).optional(),
+  wholesale_price_cents: z.coerce.number().min(0).optional(),
   status: z.enum(['active', 'suspended']).optional(),
 });
 
@@ -565,13 +570,15 @@ router.patch(
     // owns it, and publishes.
     const fields = [
       'destination_type', 'destination_id', 'label',
-      'e911_address', 'tenant_id', 'monthly_price_cents', 'status',
+      'e911_address', 'tenant_id', 'monthly_price_cents', 'wholesale_price_cents', 'status',
     ];
     const sets = [];
     const params = [];
     for (const key of fields) {
       if (body[key] === undefined) continue;
       if (req.scope.isCustomer && ['tenant_id', 'monthly_price_cents', 'status'].includes(key)) continue;
+      // The price a reseller pays is the platform's to set, not the reseller's.
+      if (key === 'wholesale_price_cents' && !req.scope.isSuper) continue;
       sets.push(`${key} = ?`);
       params.push(typeof body[key] === 'boolean' ? (body[key] ? 1 : 0) : body[key]);
     }

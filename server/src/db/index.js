@@ -565,6 +565,11 @@ export const ADDED_COLUMNS = [
   // it answers. Two seconds on every existing menu rather than the switch's
   // five, because five is the stall that made menus look deaf.
   ['ivrs', 'digit_timeout', 'INTEGER NOT NULL DEFAULT 2'],
+  // What the reseller pays the platform for a number, beside what they charge
+  // for it. A dollar, the figure the pricing model assumes, until somebody
+  // sets it; numbers were never billed at all before this, so nobody's
+  // earnings move by more than a dollar a number.
+  ['dids', 'wholesale_price_cents', 'INTEGER NOT NULL DEFAULT 100'],
   // When this mailbox's PIN was last set in the portal.
   //
   // A column of its own rather than reusing updated_at, which moves when

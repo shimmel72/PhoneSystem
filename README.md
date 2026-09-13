@@ -1264,6 +1264,14 @@ overage rate and no minute cap — an invoice never carries a usage line. Calls
 are still rated, because carrying those minutes costs the platform money, but
 that number is reported as margin and never billed on to a customer.
 
+**Phone numbers are billed monthly, beside the seats.** Each number carries
+its own price (`dids.monthly_price_cents`, set when it is bought or handed to
+the account and shown beside the number) and a wholesale price the reseller
+pays the platform for it. The invoice carries one line per price — "Phone
+numbers - 5: (216) 555-0100, …" — for the numbers the account holds when the
+invoice is made, the same snapshot rule as seats. An account that holds
+numbers with nobody on a plan yet is still invoiced for the numbers.
+
 **A reseller chooses how they earn.** Separate from the plans they sell, each
 reseller signs up to one `reseller_plans` agreement:
 

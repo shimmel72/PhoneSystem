@@ -246,9 +246,12 @@ seats is $15.89 a seat, $49 + 100 seats is $11.48.
 
 ## Charging for features
 
-The invoice model is per-seat and all-inclusive: no per-minute line, no
-per-DID line. Extras are added alongside, the way the recording archive
-already is (billed per GB).
+The invoice model is per-seat and all-inclusive for calling: no per-minute
+line. Numbers are the one thing outside the seat — each is billed every month
+at the price on the number (`monthly_price_cents`, set when it is bought or
+handed to the account), because a number is a hard monthly cost that does not
+care whether anyone calls it. Extras are added alongside, the way the
+recording archive already is (billed per GB).
 
 The script lists the candidates with a cost column, and shows anything not yet
 costed as **not costed** rather than assuming it is free — "it is just

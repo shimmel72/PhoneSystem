@@ -62,12 +62,21 @@ async function platformDashboard() {
     )
     .get();
 
-  // Recurring revenue is the sum of what every subscribed person pays: a
-  // plan is per user, so seats -- not accounts -- are what move it.
+  // Recurring revenue is the sum of what every subscribed person pays, plus
+  // the numbers the accounts hold: a plan is per user, so seats -- not
+  // accounts -- are what move it, and a number is billed monthly beside them.
+  // Retail and wholesale both, so the margin beside this figure counts the
+  // numbers on both sides.
   const mrr = db
     .prepare(
-      `SELECT coalesce(sum(p.monthly_price_cents), 0)   AS mrr_cents,
-              coalesce(sum(p.wholesale_price_cents), 0) AS wholesale_cents,
+      `SELECT coalesce(sum(p.monthly_price_cents), 0)
+              + (SELECT coalesce(sum(d.monthly_price_cents), 0) FROM dids d
+                   JOIN tenants t2 ON t2.id = d.tenant_id
+                  WHERE t2.status = 'active' AND d.status = 'active')   AS mrr_cents,
+              coalesce(sum(p.wholesale_price_cents), 0)
+              + (SELECT coalesce(sum(d.wholesale_price_cents), 0) FROM dids d
+                   JOIN tenants t2 ON t2.id = d.tenant_id
+                  WHERE t2.status = 'active' AND d.status = 'active')   AS wholesale_cents,
               count(*)                                  AS seats
          FROM users u
          JOIN plans p   ON p.id = u.plan_id
@@ -193,7 +202,9 @@ async function resellerDashboard(resellerId) {
                  AND u.status='active') AS seats,
               (SELECT coalesce(sum(p2.monthly_price_cents),0) FROM users u
                  JOIN plans p2 ON p2.id=u.plan_id
-                WHERE u.tenant_id=t.id AND u.status='active') AS mrr_cents,
+                WHERE u.tenant_id=t.id AND u.status='active')
+              + (SELECT coalesce(sum(d.monthly_price_cents),0) FROM dids d
+                  WHERE d.tenant_id=t.id AND d.status='active') AS mrr_cents,
               (SELECT count(*) FROM extensions e WHERE e.tenant_id=t.id) AS extensions,
               (SELECT count(*) FROM cdrs c WHERE c.tenant_id=t.id
                  AND c.calldate >= date('now','-30 days')) AS calls_30d,

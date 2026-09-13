@@ -34,9 +34,12 @@ router.get(
                 (SELECT count(*) FROM users u WHERE u.tenant_id = t.id)      AS user_count,
                 (SELECT count(*) FROM users u
                    WHERE u.tenant_id = t.id AND u.plan_id IS NOT NULL AND u.status='active') AS subscribed_users,
+                -- Seats and numbers: what the account is billed each month.
                 (SELECT coalesce(sum(p2.monthly_price_cents),0) FROM users u
                    JOIN plans p2 ON p2.id = u.plan_id
-                  WHERE u.tenant_id = t.id AND u.status='active')            AS mrr_cents,
+                  WHERE u.tenant_id = t.id AND u.status='active')
+                + (SELECT coalesce(sum(d.monthly_price_cents),0) FROM dids d
+                    WHERE d.tenant_id = t.id AND d.status='active')          AS mrr_cents,
                 (SELECT coalesce(sum(i.total_cents),0) FROM invoices i
                    WHERE i.tenant_id = t.id AND i.status IN ('open','overdue')) AS balance_due_cents
            FROM tenants t

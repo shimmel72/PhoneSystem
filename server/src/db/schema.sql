@@ -894,7 +894,16 @@ CREATE TABLE IF NOT EXISTS dids (
   label               TEXT    NOT NULL DEFAULT '',
   destination_type    TEXT    NOT NULL DEFAULT 'unrouted', -- extension|ivr|ring_group|queue|voicemail|unrouted
   destination_id      INTEGER,
+  -- What the customer pays for this number each month, on the account's
+  -- invoice, beside the seats. Set when the number is bought or handed to
+  -- the account, shown beside the number on the customer's numbers page,
+  -- and quoted to a prospect as a recurring line -- so it has to be billed,
+  -- and it is: see numberLines in services/billing.js.
   monthly_price_cents INTEGER NOT NULL DEFAULT 100,
+  -- What the reseller pays the platform for it, the way a plan carries a
+  -- wholesale price beside its retail one. Reseller earnings on numbers are
+  -- worked out from the two, under whichever agreement the reseller is on.
+  wholesale_price_cents INTEGER NOT NULL DEFAULT 100,
 
   -- ---- caller name (CNAM)
   --

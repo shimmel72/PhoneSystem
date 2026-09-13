@@ -2284,12 +2284,17 @@ describe('devices', () => {
 describe('per-user subscriptions', () => {
   // A plan is held by a person, not by the account, and covers everything
   // that person uses -- including every minute they talk for.
-  test('a bill is one line per plan, priced by how many users hold it', async () => {
+  test('a bill is one line per plan, priced by how many users hold it, plus the numbers', async () => {
     const usage = (await api('/billing/usage', { token: tokens.acme })).body.data;
     assert.ok(usage.plans.length >= 1, 'expected at least one subscribed plan');
+    const seats = usage.plans.reduce((t, p) => t + p.seats * p.monthly_price_cents, 0);
+    // The numbers the account holds are billed beside the seats, each at its
+    // own price -- see number-billing.test.js. They used to be priced,
+    // shown and quoted but never invoiced, and this assertion said so.
+    assert.ok(usage.numbers_cents > 0, 'the seed gives Acme numbers, and they are on the bill');
     assert.equal(
       usage.subscription_cents,
-      usage.plans.reduce((t, p) => t + p.seats * p.monthly_price_cents, 0),
+      seats + usage.numbers_cents + usage.archive_cents - usage.discount_cents,
     );
     assert.equal(usage.seats, usage.plans.reduce((t, p) => t + p.seats, 0));
   });

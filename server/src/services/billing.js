@@ -37,6 +37,59 @@ export function subscriptions(tenantId) {
     .all(tenantId);
 }
 
+/** +12165550100 -> (216) 555-0100, so an invoice line reads like a phone number. */
+export function formatNumber(e164) {
+  const m = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(String(e164));
+  return m ? `(${m[1]}) ${m[2]}-${m[3]}` : String(e164);
+}
+
+/**
+ * The numbers an account holds, as invoice lines: one per monthly price.
+ *
+ * Every number carries a monthly price. It is set when the number is bought
+ * or handed to the account, shown to the customer beside the number, and
+ * quoted to a prospect as a recurring line -- and until this, nothing ever
+ * charged it. The invoice was seats only and said so, so a customer who
+ * signed a quote for ten users and five numbers was invoiced for the users.
+ * A number is a hard monthly cost that does not care whether anyone calls
+ * it, and it is billed as one.
+ *
+ * Grouped by price, because a toll-free number costs more than a local one
+ * and a line per number is noise on a fifty-number account. The numbers are
+ * named on the line when there are few enough to read, so the bill can be
+ * checked against the numbers page.
+ *
+ * Active numbers only, as they stand when the invoice is made -- the same
+ * snapshot rule as seats. A number given up mid-month is not refunded and
+ * one added mid-month starts on the next bill.
+ */
+export function numberLines(tenantId) {
+  const rows = db
+    .prepare(
+      `SELECT e164, monthly_price_cents FROM dids
+        WHERE tenant_id = ? AND status = 'active' AND monthly_price_cents > 0
+        ORDER BY monthly_price_cents DESC, e164`,
+    )
+    .all(tenantId);
+  const byPrice = new Map();
+  for (const r of rows) {
+    if (!byPrice.has(r.monthly_price_cents)) byPrice.set(r.monthly_price_cents, []);
+    byPrice.get(r.monthly_price_cents).push(r.e164);
+  }
+  return [...byPrice].map(([unit_cents, numbers]) => ({
+    kind: 'recurring',
+    description:
+      numbers.length === 1
+        ? `Phone number ${formatNumber(numbers[0])}`
+        : `Phone numbers - ${numbers.length}${numbers.length <= 6 ? `: ${numbers.map(formatNumber).join(', ')}` : ''}`,
+    quantity: numbers.length,
+    unit_cents,
+    numbers,
+  }));
+}
+
+const linesTotal = (lines) => lines.reduce((t, l) => t + l.quantity * l.unit_cents, 0);
+
 /**
  * Usage + subscription rollup for a billing period. This is what the
  * customer portal shows as "current usage" and what an invoice is built
@@ -75,7 +128,15 @@ export function usageSummary(tenantId, periodStart, periodEnd) {
     .get(tenantId).n;
 
   const seats = plans.reduce((n, p) => n + p.seats, 0);
-  const listTotal = subscriptionTotal(plans);
+  // Everything the invoice will list, before the discount: the seats, the
+  // numbers and the archive, from the same three functions generateInvoice
+  // calls. The archive used to be missing here, so the "current estimate" a
+  // customer read all month was lower than the bill by exactly that line.
+  const numberItems = numberLines(tenantId);
+  const archive = archiveInvoiceLine(tenantId);
+  const numbersCents = linesTotal(numberItems);
+  const archiveCents = archive ? archive.quantity * archive.unit_cents : 0;
+  const listTotal = subscriptionTotal(plans) + numbersCents + archiveCents;
   // Same discount and same tax the invoice will apply. This screen and the
   // invoice are built from different code paths and have to agree, or a
   // customer reads one number all month and is billed another.
@@ -98,6 +159,13 @@ export function usageSummary(tenantId, periodStart, periodEnd) {
     unlimited_minutes: true,
     extensions,
     dids,
+    // The number lines as the invoice will carry them, and what they add up
+    // to; the archive likewise. Both are what the screen lists between the
+    // plans and the tax.
+    number_lines: numberItems.map(({ numbers: _n, ...line }) => line),
+    numbers_cents: numbersCents,
+    archive: archive ? { description: archive.description, cents: archiveCents } : null,
+    archive_cents: archiveCents,
     subscription_list_cents: listTotal,
     discount_pct: tenant.discount_pct || 0,
     discount_cents: discount,
@@ -137,8 +205,11 @@ export function addMonths(isoDate, n) {
 
 /**
  * Builds an invoice for one tenant + period: one recurring line per plan the
- * account's users are on, and nothing else. No per-extension line, no DID
- * line, no minutes -- the subscription covers all of it.
+ * account's users are on, one per price for the numbers it holds, and the
+ * recording archive if it is paying for one. No per-extension line and no
+ * minutes -- the seat covers the person, their lines and their calling.
+ * Numbers are the one thing outside the seat, because a number is a monthly
+ * cost whether or not anyone is on a plan to answer it.
  *
  * Idempotent per (tenant, period).
  */
@@ -147,14 +218,17 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
   if (!tenant) throw new HttpError(404, 'Tenant not found');
 
+  // The invoice for this period, if there is one that still counts. A voided
+  // one does not: voiding is how a wrong draft is taken back -- one made
+  // before the numbers were billed, say -- and the period then needs a new
+  // invoice, which used to be impossible because the void row was found here
+  // and returned as if it were the bill.
   const existing = db
-    .prepare('SELECT * FROM invoices WHERE tenant_id = ? AND period_start = ?')
+    .prepare(`SELECT * FROM invoices WHERE tenant_id = ? AND period_start = ? AND status != 'void'`)
     .get(tenantId, periodStart);
   if (existing) return existing;
 
   const plans = subscriptions(tenantId);
-  if (!plans.length) throw new HttpError(400, `Nobody at ${tenant.name} is on a plan`);
-
   const items = plans
     .filter((p) => p.monthly_price_cents)
     .map((p) => ({
@@ -164,12 +238,25 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
       unit_cents: p.monthly_price_cents,
     }));
 
+  // The numbers, each at its own monthly price. Recurring like the seats and
+  // listed after them; the list of numbers behind each line is not stored,
+  // the description names them where it can.
+  for (const { numbers: _listed, ...line } of numberLines(tenantId)) items.push(line);
+
   // Storage the account is paying for beyond its subscription. Added before
   // the discount is worked out, because a negotiated percentage applies to the
   // bill and not to the seats alone -- putting it after would quietly charge
   // list price for the one line nobody checks.
   const archive = archiveInvoiceLine(tenantId);
   if (archive) items.push(archive);
+
+  // Nothing to bill is an ordinary state for an account being set up, and the
+  // monthly run skips it rather than failing on it. Numbers alone are a bill,
+  // though: an account holding numbers with nobody on a plan yet is paying
+  // for the numbers, and used to be skipped as if it held nothing.
+  if (!items.length) {
+    throw new HttpError(400, `Nothing to bill at ${tenant.name}: nobody is on a plan and it holds no priced number`);
+  }
 
   const listTotal = Math.round(items.reduce((t, i) => t + i.quantity * i.unit_cents, 0));
 
@@ -196,7 +283,14 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
   // tax_cents would make them add up to something else.
   const rated = taxOn({ state: tenant.billing_state, subtotalCents: subtotal, seats });
   const tax = rated.known ? rated.total_cents : Math.round(subtotal * TAX_RATE);
-  const number = `INV-${periodStart.slice(0, 7).replace('-', '')}-${String(tenantId).padStart(4, '0')}`;
+  // Numbered for the period and the account. A period that has had an invoice
+  // voided gets the next number in its sequence -- INV-202609-0001-2 -- so the
+  // void stays on record under the number it went out with.
+  const base = `INV-${periodStart.slice(0, 7).replace('-', '')}-${String(tenantId).padStart(4, '0')}`;
+  const voided = db
+    .prepare(`SELECT count(*) AS n FROM invoices WHERE tenant_id = ? AND period_start = ? AND status = 'void'`)
+    .get(tenantId, periodStart).n;
+  const number = voided ? `${base}-${voided + 1}` : base;
 
   const create = db.transaction(() => {
     const info = db
@@ -328,6 +422,12 @@ export function resellerEarnings(resellerId) {
   // Rounded per account rather than once at the end, because that is how the
   // invoices round -- summing exact fractions here would drift from the sum of
   // the bills by a cent per account.
+  //
+  // Seats and numbers, because both are on the bill. Each number carries a
+  // retail and a wholesale price the way a plan does, so the agreement's
+  // arithmetic applies to it unchanged: a markup reseller keeps the
+  // difference, a discount reseller keeps their percentage of it. A number
+  // the reseller gives away still costs them its wholesale price.
   const book = db
     .prepare(
       `SELECT coalesce(sum(net_cents), 0)       AS retail_cents,
@@ -335,15 +435,26 @@ export function resellerEarnings(resellerId) {
               coalesce(sum(seats), 0)           AS seats
          FROM (
            SELECT t.id,
-                  CAST(ROUND(sum(p.monthly_price_cents) *
+                  CAST(ROUND((coalesce(s.retail, 0) + coalesce(n.retail, 0)) *
                              (100 - coalesce(t.discount_pct, 0)) / 100.0) AS INTEGER) AS net_cents,
-                  sum(p.wholesale_price_cents) AS wholesale_cents,
-                  count(*)                     AS seats
-             FROM users u
-             JOIN plans p   ON p.id = u.plan_id
-             JOIN tenants t ON t.id = u.tenant_id
-            WHERE t.reseller_id = ? AND t.status = 'active' AND u.status = 'active'
-            GROUP BY t.id
+                  coalesce(s.wholesale, 0) + coalesce(n.wholesale, 0) AS wholesale_cents,
+                  coalesce(s.seats, 0)                                AS seats
+             FROM tenants t
+             LEFT JOIN (SELECT u.tenant_id,
+                               sum(p.monthly_price_cents)   AS retail,
+                               sum(p.wholesale_price_cents) AS wholesale,
+                               count(*)                     AS seats
+                          FROM users u JOIN plans p ON p.id = u.plan_id
+                         WHERE u.status = 'active'
+                         GROUP BY u.tenant_id) s ON s.tenant_id = t.id
+             LEFT JOIN (SELECT d.tenant_id,
+                               sum(d.monthly_price_cents)   AS retail,
+                               sum(d.wholesale_price_cents) AS wholesale
+                          FROM dids d
+                         WHERE d.status = 'active'
+                         GROUP BY d.tenant_id) n ON n.tenant_id = t.id
+            WHERE t.reseller_id = ? AND t.status = 'active'
+              AND (s.tenant_id IS NOT NULL OR n.tenant_id IS NOT NULL)
          )`,
     )
     .get(resellerId);
@@ -464,7 +575,7 @@ export function runMonthlyBilling({ period = monthStart(), status = 'draft' } = 
   for (const t of tenants) {
     try {
       const before = db
-        .prepare('SELECT id FROM invoices WHERE tenant_id = ? AND period_start = ?')
+        .prepare(`SELECT id FROM invoices WHERE tenant_id = ? AND period_start = ? AND status != 'void'`)
         .get(t.id, period);
       const invoice = generateInvoice(t.id, period, { status });
       if (!before) created.push({ tenant_id: t.id, name: t.name, invoice_id: invoice.id });

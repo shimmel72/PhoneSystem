@@ -80,6 +80,27 @@ export function Billing() {
                   Nobody on this account is subscribed to a plan yet.
                 </p>
               )}
+              {/* The numbers, each at its monthly price, and the archive:
+                  the same lines the invoice will carry, so what is read here
+                  all month is what arrives. */}
+              {(usage.number_lines ?? []).map((n: any, i: number) => (
+                <div key={`n${i}`} className="flex justify-between gap-2">
+                  <dt className="text-slate-500 dark:text-neutral-400">{n.description}</dt>
+                  <dd className="tnum">{money(n.quantity * n.unit_cents)}</dd>
+                </div>
+              ))}
+              {usage.archive && (
+                <div className="flex justify-between gap-2">
+                  <dt className="text-slate-500 dark:text-neutral-400">{usage.archive.description}</dt>
+                  <dd className="tnum">{money(usage.archive.cents)}</dd>
+                </div>
+              )}
+              {usage.discount_cents > 0 && (
+                <div className="flex justify-between gap-2">
+                  <dt className="text-slate-500 dark:text-neutral-400">Agreed discount ({usage.discount_pct}%)</dt>
+                  <dd className="tnum">− {money(usage.discount_cents)}</dd>
+                </div>
+              )}
               <div className="flex justify-between gap-2 border-t border-slate-200 pt-2 dark:border-neutral-800">
                 <dt className="text-slate-500 dark:text-neutral-400">Tax</dt>
                 <dd className="tnum">{money(usage.tax_cents)}</dd>
