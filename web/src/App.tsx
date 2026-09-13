@@ -1,6 +1,7 @@
-import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
+import { useEffect } from 'react';
+import { Link, Navigate, Outlet, Route, Routes, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { useAuth } from './lib/auth';
-import { useTenant } from './lib/tenant';
+import { landingPath, useTenant } from './lib/tenant';
 import { Layout, PBX_ONLY_PATHS } from './components/Layout';
 import { LoadingBlock } from './components/ui';
 
@@ -81,6 +82,10 @@ export function App() {
           redirecting them home would silently drop it. */}
       <Route path="/set-password" element={<SetPassword />} />
       <Route path="/login" element={<Navigate to="/" replace />} />
+      {/* Where a new tab lands to become one customer's phone system. Outside
+          the shell: the shell decides its nav by whether an account is
+          entered, and this is the moment that changes. */}
+      <Route path="/open/:id" element={<OpenAccount />} />
       <Route element={<Layout />}>
         <Route element={<NeedsAnAccount />}>
         <Route index element={<Home />} />
@@ -146,6 +151,67 @@ export function App() {
         </Route>
       </Route>
     </Routes>
+  );
+}
+
+/**
+ * A tab becoming a customer's phone system.
+ *
+ * Reached at /open/:id, in the tab the console opened for it (see rule 3 in
+ * lib/tenant.tsx). It enters the account in this tab -- this tab's storage,
+ * this tab's header -- and goes where the link said, or home. An account not
+ * in this login's book is refused here rather than half-entered: `entered`
+ * would never become true for it, and a redirect on that would put somebody
+ * on a page about nobody.
+ *
+ * A customer login has exactly one account and is always inside it, so for
+ * them this is only a redirect.
+ */
+function OpenAccount() {
+  const { id } = useParams();
+  const [params] = useSearchParams();
+  const { user } = useAuth();
+  const { tenants, loading, entered, tenantId, enter } = useTenant();
+  const wanted = Number(id);
+  const to = landingPath(params.get('to'));
+  const known = Number.isInteger(wanted) && tenants.some((t) => t.id === wanted);
+
+  useEffect(() => {
+    if (user?.is_staff && !loading && known && tenantId !== wanted) enter(wanted);
+    // `enter` is remade on every render; the guard on tenantId is what stops
+    // this running twice.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.is_staff, loading, known, wanted, tenantId]);
+
+  if (!user?.is_staff) return <Navigate to={to} replace />;
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center">
+        <LoadingBlock label="Opening" />
+      </div>
+    );
+  }
+  if (!known) {
+    return (
+      <div className="flex min-h-screen items-center justify-center p-6">
+        <div className="max-w-md text-center">
+          <p className="text-base font-semibold text-slate-900 dark:text-neutral-100">That customer is not in your book</p>
+          <p className="mt-2 text-sm text-slate-600 dark:text-neutral-400">
+            The link named an account this login cannot see. It may have been closed, or it may belong
+            to another reseller.
+          </p>
+          <Link to="/" className="mt-4 inline-block text-sm text-brand-600 hover:underline dark:text-brand-300">
+            Back to your console
+          </Link>
+        </div>
+      </div>
+    );
+  }
+  if (entered && tenantId === wanted) return <Navigate to={to} replace />;
+  return (
+    <div className="flex min-h-screen items-center justify-center">
+      <LoadingBlock label="Opening" />
+    </div>
   );
 }
 

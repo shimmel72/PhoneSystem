@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, WORKING_IN_KEY, forgetTenantSelection } from './api';
 import { useAuth } from './auth';
@@ -28,9 +29,28 @@ type TenantValue = {
   loading: boolean;
   /** Staff are inside a customer's phone system rather than their own console. */
   entered: boolean;
+  /** Enter an account in *this* tab. The landing route uses it; screens use `open`. */
   enter: (id: number) => void;
+  /**
+   * Open an account's phone system in a tab of its own, landing on `to`.
+   * The console tab stays the console.
+   */
+  open: (id: number, to?: string) => void;
   leave: () => void;
 };
+
+/**
+ * Where an opened account lands, if the link said. Only a path on this
+ * portal: a `to` that names another site is somebody else's link.
+ */
+export function landingPath(raw: string | null | undefined): string {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/open/')) return '/';
+  return raw;
+}
+
+/** The URL a new tab is given to open an account. */
+export const openUrl = (id: number, to = '/') =>
+  `/open/${id}${landingPath(to) !== '/' ? `?to=${encodeURIComponent(landingPath(to))}` : ''}`;
 
 const TenantContext = createContext<TenantValue>(null!);
 const STORE_KEY = WORKING_IN_KEY;
@@ -80,6 +100,23 @@ const STORE_KEY = WORKING_IN_KEY;
  * So the stored selection carries who stored it and is ignored by anybody
  * else, and `entered` is *derived* rather than trusted: you are inside an
  * account only when that account is one your own book actually contains.
+ *
+ * ---------------------------------------------------------------------------
+ * 3. A customer's phone system is a tab
+ * ---------------------------------------------------------------------------
+ *
+ * Opening a customer opens a new tab, and that tab is that customer for as
+ * long as it exists. Leave closes it. Closing it, or the browser, leaves the
+ * customer -- which sessionStorage gives for free, being per tab: the
+ * selection lives in the tab that made it and dies with it. The console tab
+ * never enters anybody; it opens tabs. Two customers open are two tabs, each
+ * saying whose it is in the header, and nothing in one can land on the other.
+ *
+ * The tab is opened by script rather than by a link with target=_blank,
+ * because a browser lets a script close only a window a script opened (or
+ * one with a single page of history, which a portal tab stops being on its
+ * first click). Same origin, so the opener reference the new tab keeps gives
+ * it nothing it did not already have.
  */
 
 type Stored = { who: string; tenantId: number | null; entered: boolean };
@@ -106,6 +143,7 @@ function readStored(who: string): Stored | null {
 export function TenantProvider({ children }: { children: ReactNode }) {
   const { user, isCustomer } = useAuth();
   const who = whoOf(user);
+  const navigate = useNavigate();
 
   const [tenantId, setTenantIdState] = useState<number | null>(null);
   const [enteredFlag, setEnteredFlag] = useState(false);
@@ -161,6 +199,17 @@ export function TenantProvider({ children }: { children: ReactNode }) {
     persist({ tenantId: id, entered: true });
   };
 
+  const open = (id: number, to = '/') => {
+    // Not `noopener`: see rule 3 above -- Leave has to be able to close it.
+    const tab = window.open(openUrl(id, to), '_blank');
+    if (!tab) {
+      // A browser that refused the tab (a blocker that does not trust this
+      // click). This tab, then, as it always was, rather than nothing.
+      enter(id);
+      navigate(landingPath(to));
+    }
+  };
+
   const leave = () => {
     // The selection goes with it. Leaving an account and having it stay
     // highlighted in the console is the state that made "which customer am I
@@ -187,6 +236,7 @@ export function TenantProvider({ children }: { children: ReactNode }) {
       // foreign id cannot put anybody anywhere.
       entered: isCustomer || (enteredFlag && current !== null),
       enter,
+      open,
       leave,
     }),
     [effectiveId, tenants, current, isCustomer, isLoading, enteredFlag, who],

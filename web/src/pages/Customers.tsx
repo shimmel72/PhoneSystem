@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -40,8 +40,7 @@ type Tenant = {
 
 export function Customers() {
   const { isSuper } = useAuth();
-  const { enter } = useTenant();
-  const navigate = useNavigate();
+  const { open } = useTenant();
   const toast = useToast();
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Tenant | null>(null);
@@ -126,16 +125,17 @@ export function Customers() {
       align: 'right',
       render: (t) => (
         <div className="flex justify-end gap-1.5">
-          {/* Into their phone system, not merely selected. The whole console
-              becomes that customer's, which is what makes "which account am
-              I changing?" answerable by looking rather than remembering. */}
+          {/* Into their phone system, in a tab of its own. That tab is that
+              customer's -- its header says so, Leave closes it -- and this
+              one stays the console, which is what makes "which account am I
+              changing?" answerable by looking rather than remembering. */}
           <Button
             variant="primary"
             size="sm"
+            title="Opens in a new tab"
             onClick={() => {
-              enter(t.id);
-              toast(`Inside ${t.name}`, 'info');
-              navigate('/users');
+              open(t.id, '/users');
+              toast(`${t.name} opened in a new tab`, 'info');
             }}
           >
             Open phone system

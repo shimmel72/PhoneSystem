@@ -333,9 +333,17 @@ export function Layout() {
               </Badge>
               <Button
                 size="sm"
+                title="Leave this customer and close the tab"
                 onClick={() => {
+                  // This tab *is* the customer's phone system, opened for it
+                  // from the console, so leaving closes it (lib/tenant.tsx,
+                  // rule 3). The selection is cleared first, so a tab the
+                  // browser will not let a script close -- one opened from a
+                  // pasted link or a bookmark -- is back in the console a
+                  // moment later instead of still inside.
                   tenant.leave();
-                  navigate('/');
+                  window.close();
+                  window.setTimeout(() => navigate('/'), 250);
                 }}
               >
                 Leave
@@ -343,21 +351,27 @@ export function Layout() {
             </div>
           )}
 
-          {/* Admins act inside one customer at a time. */}
-          {tenant.switchable && inPbx && (
+          {/* Another customer opens in another tab: one tab is one customer,
+              and this one stays whose it is. */}
+          {tenant.switchable && inPbx && tenant.tenants.length > 1 && (
             <label className="flex min-w-0 items-center gap-2">
-              <span className="hidden text-xs text-slate-500 sm:inline dark:text-neutral-400">Viewing</span>
+              <span className="hidden text-xs text-slate-500 sm:inline dark:text-neutral-400">Also open</span>
               <Select
-                value={tenant.tenantId ?? ''}
-                onChange={(e) => tenant.setTenantId(e.target.value ? Number(e.target.value) : null)}
+                value=""
+                aria-label="Open another customer in a new tab"
+                onChange={(e) => {
+                  if (e.target.value) tenant.open(Number(e.target.value));
+                }}
                 className="max-w-56 py-1.5 text-xs"
               >
-                {!tenant.tenants.length && <option value="">No customers yet</option>}
-                {tenant.tenants.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                  </option>
-                ))}
+                <option value="">Another customer…</option>
+                {tenant.tenants
+                  .filter((t) => t.id !== tenant.tenantId)
+                  .map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
               </Select>
             </label>
           )}
