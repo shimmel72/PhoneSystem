@@ -52,6 +52,7 @@ const {
   renderParkingConf,
 } = await import('../server/src/services/asterisk.js');
 const { reconcilePins } = await import('../server/src/services/voicemail.js');
+const { pushStatus } = await import('../server/src/services/push-provider.js');
 
 const args = new Set(process.argv.slice(2));
 const dryRun = args.has('--dry-run');
@@ -254,9 +255,50 @@ const tenants = db
 log(`\nSkyway -> Asterisk${dryRun ? '  (dry run)' : ''}`);
 log(`  ${ETC}, ${tenants.length} account(s)\n`);
 
+/**
+ * Accounts whose apps this dialplan will not wake, said out loud.
+ *
+ * renderMobileWake() writes the wake step only when a push provider is
+ * configured in *this process's* environment, and says nothing when it is
+ * not -- which is right for a switch with no apps on it and disastrous for
+ * one with apps: every call to a mobile line rings out, the portal's own
+ * status page reports push as configured (it is, in the portal's process),
+ * the settings screen's wake-up test passes (it sends directly), and the one
+ * thing that would explain it is the absence of a context in a generated
+ * file nobody reads.
+ *
+ * So the absence is reported here, where it is decided, in the timer's
+ * journal. Not silenced by --quiet: a warning that only appears when nobody
+ * asked for quiet is a warning that never appears in production.
+ */
+const appInstalls = db.prepare(
+  `SELECT count(*) AS n FROM devices d
+     JOIN extensions e ON e.id = d.extension_id AND e.status = 'active'
+    WHERE d.tenant_id = ? AND d.kind = 'mobile' AND d.status = 'active'`,
+);
+let unwoken = 0;
+
 for (const t of tenants) {
   writeIfChanged(path.join(PJSIP_D, `tenant-${t.id}.conf`), renderPjsipConf(t.id), 'pjsip');
-  writeIfChanged(path.join(EXTEN_D, `tenant-${t.id}.conf`), renderDialplan(t.id), 'dialplan');
+  const dialplan = renderDialplan(t.id);
+  writeIfChanged(path.join(EXTEN_D, `tenant-${t.id}.conf`), dialplan, 'dialplan');
+
+  const installs = appInstalls.get(t.id).n;
+  if (installs && !dialplan.includes(`[mobwake-${t.id}]`)) {
+    unwoken++;
+    const status = pushStatus();
+    const why = status.trouble.length
+      ? status.trouble.join(' ')
+      : status.configured
+        ? 'MOBILE_WAKE_SECONDS is 0, so the wake is switched off'
+        : 'no push provider is configured in this environment (FCM_SERVICE_ACCOUNT / APNS_*), ' +
+          `so there is nothing to wake them with -- check server/.env as seen from ${process.cwd()}`;
+    console.error(
+      `\n  WARNING  ${t.name}: ${installs} mobile app install(s) and no wake step in the dialplan.` +
+        `\n           Calls to those lines will ring out while the app is closed.` +
+        `\n           ${why}\n`,
+    );
+  }
 }
 
 writeIfChanged(path.join(EXTEN_D, 'from-pstn.conf'), renderFromPstn(), 'dialplan');
@@ -395,6 +437,12 @@ if (indicationsInstalled) reloads.push('module reload indications');
 //
 // Only when something was actually written, because this otherwise runs every
 // minute forever for no reason.
+if (unwoken) {
+  console.error(
+    `  ${unwoken} account(s) have mobile apps this dialplan cannot wake -- see the WARNING lines above.`,
+  );
+}
+
 if (wrote && !dryRun) {
   try {
     execFileSync('restorecon', ['-RF', PJSIP_D, EXTEN_D], { stdio: 'ignore', timeout: 15_000 });

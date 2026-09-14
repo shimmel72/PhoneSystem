@@ -1,6 +1,6 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,42 +36,59 @@ const sync = (...extra) =>
     encoding: 'utf8',
   });
 
-describe('pushing configuration to Asterisk', () => {
-  before(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-test-'));
-    etc = path.join(dir, 'etc');
-    dbPath = path.join(dir, 'test.db');
-    fs.mkdirSync(etc, { recursive: true });
-
-    // A database with two accounts, each with an extension, a device and a
-    // number -- enough for every renderer to produce something.
-    execFileSync(
-      process.execPath,
-      [
-        '--input-type=module',
-        '-e',
-        `
-        const { db, migrate } = await import(${JSON.stringify(path.join(ROOT, 'server/src/db/index.js'))});
-        migrate();
-        db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
-        for (const [id, slug] of [[1,'alpha'],[2,'beta']]) {
-          db.prepare("INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (?,1,?,?,?)")
-            .run(id, 'T'+id, slug, slug+'.example.com');
-          db.prepare("INSERT INTO extensions (tenant_id,number,display_name,status) VALUES (?,?,?,'active')")
-            .run(id, 1000+id, 'Ext');
-          const ext = db.prepare('SELECT id FROM extensions WHERE tenant_id=?').get(id);
-          db.prepare(\`INSERT INTO devices (tenant_id,extension_id,label,sip_username,sip_password,status)
-                      VALUES (?,?,'Desk',?,'s3cret','active')\`).run(id, ext.id, slug+'-'+(1000+id));
-          db.prepare(\`INSERT INTO dids (reseller_id,tenant_id,e164,destination_type,destination_id,status)
-                      VALUES (1,?,?,'extension',?, 'active')\`).run(id, '+1216555010'+id, 1000+id);
-        }
-        `,
-      ],
-      { cwd: path.join(ROOT, 'server'), env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
-    );
+/** The same run, with stderr kept: the wake warning is written there. */
+const syncBoth = (env = {}, ...extra) =>
+  spawnSync(process.execPath, [SCRIPT, '--no-reload', ...extra], {
+    cwd: ROOT,
+    env: { ...process.env, DB_PATH: dbPath, ASTERISK_ETC: etc, ...env },
+    encoding: 'utf8',
   });
 
-  after(() => fs.rmSync(dir, { recursive: true, force: true }));
+/** Runs a script against the scratch database, in the server's own directory. */
+const inDb = (source) =>
+  execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `const { db, migrate } = await import(${JSON.stringify(path.join(ROOT, 'server/src/db/index.js'))});\n${source}`,
+    ],
+    { cwd: path.join(ROOT, 'server'), env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
+  );
+
+/**
+ * A fresh scratch /etc/asterisk and database, with two accounts, each with an
+ * extension, a device and a number -- enough for every renderer to produce
+ * something. Each describe below makes its own and removes it after, so none
+ * of them depends on what another left behind.
+ */
+function freshScratch() {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-test-'));
+  etc = path.join(dir, 'etc');
+  dbPath = path.join(dir, 'test.db');
+  fs.mkdirSync(etc, { recursive: true });
+  inDb(`
+    migrate();
+    db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+    for (const [id, slug] of [[1,'alpha'],[2,'beta']]) {
+      db.prepare("INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (?,1,?,?,?)")
+        .run(id, 'T'+id, slug, slug+'.example.com');
+      db.prepare("INSERT INTO extensions (tenant_id,number,display_name,status) VALUES (?,?,?,'active')")
+        .run(id, 1000+id, 'Ext');
+      const ext = db.prepare('SELECT id FROM extensions WHERE tenant_id=?').get(id);
+      db.prepare(\`INSERT INTO devices (tenant_id,extension_id,label,sip_username,sip_password,status)
+                  VALUES (?,?,'Desk',?,'s3cret','active')\`).run(id, ext.id, slug+'-'+(1000+id));
+      db.prepare(\`INSERT INTO dids (reseller_id,tenant_id,e164,destination_type,destination_id,status)
+                  VALUES (1,?,?,'extension',?, 'active')\`).run(id, '+1216555010'+id, 1000+id);
+    }
+  `);
+}
+
+const removeScratch = () => fs.rmSync(dir, { recursive: true, force: true });
+
+describe('pushing configuration to Asterisk', () => {
+  before(freshScratch);
+  after(removeScratch);
 
   test('the first run writes a file per account, plus the switch-wide ones', () => {
     const out = sync();
@@ -385,5 +402,71 @@ describe('pushing configuration to Asterisk', () => {
       encoding: 'utf8',
     });
     assert.deepEqual(fs.readdirSync(spool), ['abcdef0123456789ab.req']);
+  });
+});
+
+/**
+ * The wake step, and being told when it is missing.
+ *
+ * renderMobileWake() writes nothing when no push provider is configured in the
+ * sync's environment -- correct for a switch with no apps, and a silent
+ * disaster for one with apps: every call to a mobile line rings out, the
+ * portal's own process still reports push as configured, and the only
+ * evidence is the absence of a context in a generated file. So the sync says
+ * so, in the journal the timer writes, and this is the test that it does.
+ */
+describe('warning when a dialplan cannot wake the apps on it', () => {
+  const PEM = (edge) => `-----${edge} PRIVATE` + ' KEY-----';
+  let keyFile;
+
+  before(() => {
+    freshScratch();
+    // A mobile install on account 1, which is what makes the wake matter.
+    inDb(`
+      const ext = db.prepare('SELECT id FROM extensions WHERE tenant_id=1').get();
+      db.prepare(\`INSERT INTO devices (tenant_id,extension_id,label,kind,sip_username,sip_password,status)
+                  VALUES (1,?,'Phone','mobile','alpha-app-1','s3cret','active')\`).run(ext.id);
+    `);
+    keyFile = path.join(dir, 'fcm.json');
+    fs.writeFileSync(keyFile, JSON.stringify({
+      type: 'service_account',
+      project_id: 'p',
+      client_email: 'push@p.iam.gserviceaccount.com',
+      private_key: `${PEM('BEGIN')}\nx\n${PEM('END')}\n`,
+    }));
+  });
+
+  after(removeScratch);
+
+  test('says which account, how many installs, and why', () => {
+    const run = syncBoth({ FCM_SERVICE_ACCOUNT: '', APNS_KEY: '', APNS_KEY_ID: '', APNS_TEAM_ID: '' });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stderr, /WARNING\s+T1: 1 mobile app install\(s\) and no wake step/);
+    assert.match(run.stderr, /no push provider is configured/);
+    assert.match(run.stderr, /1 account\(s\) have mobile apps this dialplan cannot wake/);
+    // And the file it wrote really has no wake in it -- the warning is about
+    // the dialplan, not about the environment in the abstract.
+    const dialplan = fs.readFileSync(path.join(etc, 'extensions.d', 'tenant-1.conf'), 'utf8');
+    assert.doesNotMatch(dialplan, /\[mobwake-1\]/);
+  });
+
+  test('names the credential problem when there is one', () => {
+    const run = syncBoth({ FCM_SERVICE_ACCOUNT: path.join(dir, 'nope.json') });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stderr, /FCM_SERVICE_ACCOUNT is .*nope\.json and there is no file there/);
+  });
+
+  test('is silent, and writes the wake, once push is configured', () => {
+    const run = syncBoth({ FCM_SERVICE_ACCOUNT: keyFile, MOBILE_WAKE_SECONDS: '8' });
+    assert.equal(run.status, 0, run.stderr);
+    assert.doesNotMatch(run.stderr, /WARNING/);
+    const dialplan = fs.readFileSync(path.join(etc, 'extensions.d', 'tenant-1.conf'), 'utf8');
+    assert.match(dialplan, /\[mobwake-1\]/);
+    assert.match(dialplan, /UserEvent\(PushWake/);
+  });
+
+  test('an account with no apps is never warned about', () => {
+    const run = syncBoth({ FCM_SERVICE_ACCOUNT: '' });
+    assert.doesNotMatch(run.stderr, /T2:/);
   });
 });

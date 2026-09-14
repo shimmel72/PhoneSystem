@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { pushStatus, resetPushDrivers } from '../src/services/push-provider.js';
+import { pushStatus, resetPushDrivers, resolveSecretPath } from '../src/services/push-provider.js';
+import { ENV_FILE } from '../src/lib/env.js';
 
 /**
  * Saying why push is off.
@@ -128,6 +129,45 @@ describe('a push credential that is set but unusable', () => {
     assert.equal(status.ios, null);
     assert.equal(status.trouble.length, 1);
     assert.match(status.trouble[0], /APNS_KEY/);
+  });
+});
+
+describe('where a relative credential path is measured from', () => {
+  /**
+   * The same .env is read by the portal service and by the sync script, and
+   * they run from different working directories -- the service from the
+   * checkout root, the sync from server/ after a chdir. A relative path that
+   * resolved against the working directory was therefore readable by one and
+   * ENOENT for the other, and which one depended on where the file sat.
+   *
+   * That is not a cosmetic difference. The sync renders the dialplan, and the
+   * wake step is written only when a provider is configured in the sync's
+   * environment. So the failure was: portal says push is on, wake-up test
+   * passes, dialplan has no wake, every call to a mobile line rings out.
+   */
+  test('a relative path is resolved against the .env file, not the process', () => {
+    assert.equal(resolveSecretPath('secrets/fcm.json', '/etc/skyway'), '/etc/skyway/secrets/fcm.json');
+    assert.equal(resolveSecretPath('./fcm.json', '/etc/skyway'), '/etc/skyway/fcm.json');
+  });
+
+  test('an absolute path is left exactly as given', () => {
+    assert.equal(resolveSecretPath('/opt/keys/fcm.json', '/etc/skyway'), '/opt/keys/fcm.json');
+  });
+
+  test('the default base is the directory holding server/.env', () => {
+    assert.equal(resolveSecretPath('fcm.json'), path.join(path.dirname(ENV_FILE), 'fcm.json'));
+  });
+
+  test('and the trouble line quotes the path that was actually tried', () => {
+    // The mistake is nearly always in the path, and a message that echoes the
+    // relative form back leaves somebody checking the wrong directory.
+    process.env.FCM_SERVICE_ACCOUNT = 'definitely-not-here.json';
+    const status = pushStatus();
+    assert.equal(status.android, null);
+    assert.ok(
+      status.trouble[0].includes(path.join(path.dirname(ENV_FILE), 'definitely-not-here.json')),
+      `should quote the resolved path: ${status.trouble[0]}`,
+    );
   });
 });
 

@@ -90,9 +90,16 @@ bindaddr = 127.0.0.1
 secret  = use-a-real-secret
 deny    = 0.0.0.0/0.0.0.0
 permit  = 127.0.0.1/255.255.255.255
-read    = system,call,cdr,reporting,agent
+read    = system,call,cdr,reporting,agent,user
 write   = system,call,originate
 ```
+
+`user` in `read=` is the one that is easy to lose and impossible to notice: it
+is the class of every `UserEvent` the generated dialplan raises — `PushWake`
+(waking a mobile app before a call is dialled at it), `CallQuality` and
+`OutboundCeiling` — and Asterisk does not refuse a session without it; the
+events simply never arrive. Without it the mobile app rings only while it is
+open. `scripts/asterisk-doctor.mjs` checks the line.
 
 Then in `server/.env`:
 

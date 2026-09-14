@@ -2776,6 +2776,58 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
   }
 }
 
+// manager.conf: what the portal's own AMI login is allowed to *hear*.
+//
+// The permissions below are checked by trying them, but that covers write=
+// only -- an action either runs or is refused. read= decides which events
+// Asterisk sends this session, and there is no way to ask for an event and be
+// told no: it simply never arrives. The one that matters is `user`, which is
+// the class of every UserEvent the generated dialplan raises -- PushWake
+// (waking mobile apps before a call), CallQuality (per-leg audio statistics)
+// and OutboundCeiling. Without it all three stop, silently, and the first
+// anybody hears of it is a handset that no longer rings when it is closed.
+//
+// The file this platform shipped for years did not grant it. A switch set up
+// from that file has push that never worked; a switch that had `user` added
+// by hand and then had the file re-copied has push that stopped.
+const managerConf = path.join(ETC, 'manager.conf');
+const amiUser = process.env.AMI_USER || 'portal';
+const managerRead = readConf(managerConf);
+if (managerRead.missing) {
+  bad('manager.conf', 'missing -- the portal has no AMI account to log in with',
+    `sudo cp ${path.join(import.meta.dirname, '..', 'deploy', 'asterisk', 'manager.conf')} ${managerConf}, ` +
+      'set the secret, then: sudo asterisk -rx "manager reload"');
+} else if (managerRead.denied || managerRead.error) {
+  warn('manager.conf', `could not be read -- cannot confirm [${amiUser}] hears UserEvents (read=user)`, READ_FIX);
+} else {
+  const section = new RegExp(`^\\[${amiUser.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]\\s*$([\\s\\S]*?)(?=^\\[|(?![\\s\\S]))`, 'm')
+    .exec(managerRead.text);
+  if (!section) {
+    bad('manager.conf', `no [${amiUser}] section, so the portal's AMI login does not exist on this switch`,
+      `Add the [${amiUser}] block from deploy/asterisk/manager.conf and: sudo asterisk -rx "manager reload"`);
+  } else {
+    // The value up to any trailing `; comment`, which manager.conf allows.
+    const grants = (key) =>
+      (section[1].match(new RegExp(`^\\s*${key}\\s*=\\s*(.+)$`, 'mi'))?.[1] ?? '')
+        .replace(/;.*$/, '')
+        .split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+    const read = grants('read');
+    const write = grants('write');
+    if (!read.includes('user') && !read.includes('all')) {
+      bad('manager.conf: read=user', `[${amiUser}] cannot receive UserEvents -- mobile apps are never woken ` +
+        'for a call, and call-quality and outbound-ceiling events are dropped',
+        `Add "user" to the read= line of [${amiUser}] in ${managerConf}, then: sudo asterisk -rx "manager reload"`);
+    } else {
+      ok('manager.conf: read=user', `[${amiUser}] receives UserEvents (PushWake, CallQuality, OutboundCeiling)`);
+    }
+    const missingWrite = ['system', 'call', 'originate'].filter((p) => !write.includes(p) && !write.includes('all'));
+    if (missingWrite.length) {
+      warn('manager.conf: write=', `[${amiUser}] lacks ${missingWrite.join(', ')} -- see the AMI permission checks below`,
+        `Add "${missingWrite.join(',')}" to the write= line of [${amiUser}] in ${managerConf}, then: sudo asterisk -rx "manager reload"`);
+    }
+  }
+}
+
 // cdr_manager: the file that decides whether call history exists.
 const cdrConf = path.join(ETC, 'cdr_manager.conf');
 const cdrRead = readConf(cdrConf);

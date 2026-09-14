@@ -3,7 +3,11 @@
 Drop-in fragments for a switch driven by this portal. Full explanation in
 [../../docs/asterisk-integration.md](../../docs/asterisk-integration.md).
 
-- `manager.conf` — the AMI account the portal logs in with
+- `manager.conf` — the AMI account the portal logs in with. Its `read=` line
+  must include `user`: that is the class of every `UserEvent` the generated
+  dialplan raises, including the one that wakes a mobile app before a call,
+  and a session without it is not refused — the events just never arrive.
+  `scripts/asterisk-doctor.mjs` checks for it
 - `extconfig.conf`, `sorcery.conf`, `res_odbc.conf` — realtime wiring so
   Asterisk reads endpoints straight out of the portal's database
 - `http.conf` — Asterisk's HTTP server, which exists solely to carry the

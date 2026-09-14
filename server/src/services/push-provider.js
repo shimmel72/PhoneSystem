@@ -1,8 +1,45 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import jwt from 'jsonwebtoken';
 import { db } from '../db/index.js';
+import { ENV_FILE } from '../lib/env.js';
 import { decrypt } from '../lib/secrets.js';
+
+/**
+ * Where a relative credential path is measured from: the .env file's own
+ * directory, and never the process's working directory.
+ *
+ * ---------------------------------------------------------------------------
+ * Why the working directory is the wrong answer
+ *
+ * The same .env is read by two processes with two different working
+ * directories. The portal service runs from the checkout root
+ * (WorkingDirectory=/opt/phonesystem/app). scripts/sync-asterisk.mjs chdirs
+ * into server/ before it loads anything. So `FCM_SERVICE_ACCOUNT=secrets/fcm.json`
+ * is readable by one of them and ENOENT for the other -- and which one depends
+ * on where the file happens to sit.
+ *
+ * That asymmetry is not a theoretical one. The sync is what renders the
+ * dialplan, and renderMobileWake() writes the wake step only when a push
+ * provider is configured *in the sync's environment*. A path the service can
+ * read and the sync cannot produces a portal that reports push as configured,
+ * passes the settings screen's wake-up test, and a dialplan with no wake in
+ * it -- every call to a mobile line rings out with nothing logged anywhere.
+ *
+ * Measuring from the .env file gives both processes the same answer, and it
+ * is the one an operator editing that file would expect: "next to this".
+ * ---------------------------------------------------------------------------
+ *
+ * @param given  What the variable holds, already known not to be inline
+ *               content (JSON or a PEM).
+ * @param base   Overridable for tests; the .env directory otherwise.
+ */
+export function resolveSecretPath(given, base = path.dirname(ENV_FILE)) {
+  const text = String(given ?? '').trim();
+  if (!text || path.isAbsolute(text)) return text;
+  return path.resolve(base, text);
+}
 
 /**
  * Waking a mobile app so it can take a call.
@@ -88,11 +125,15 @@ class ApnsPush {
     const given = String(key ?? '');
     this.trouble = null;
     if (given && !given.includes('BEGIN')) {
+      // Resolved against the .env file, not the working directory -- see
+      // resolveSecretPath. Quoted resolved in the message so a typo is read
+      // back as the path that was actually tried.
+      const file = resolveSecretPath(given);
       try {
-        this.key = fs.readFileSync(given, 'utf8');
+        this.key = fs.readFileSync(file, 'utf8');
       } catch (err) {
         this.trouble =
-          `APNS_KEY is ${given} and there is no readable file there (${err.code || err.message}), ` +
+          `APNS_KEY is ${file} and there is no readable file there (${err.code || err.message}), ` +
           'so no iOS push can be signed. Check the path, and that the user the portal runs as can ' +
           'read the .p8.';
         this.key = '';
@@ -211,13 +252,17 @@ class FcmPush {
         trouble = `FCM_SERVICE_ACCOUNT holds JSON that will not parse: ${err.message}`;
       }
     } else {
+      // Same rule as the APNs key: measured from the .env file, so the portal
+      // service and the sync script read the same file whatever their working
+      // directories are. See resolveSecretPath.
+      const file = resolveSecretPath(given);
       try {
-        parsed = JSON.parse(fs.readFileSync(given, 'utf8'));
+        parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
       } catch (err) {
         trouble =
           err.code === 'ENOENT'
-            ? `FCM_SERVICE_ACCOUNT is ${given} and there is no file there, so Android push is off.`
-            : `FCM_SERVICE_ACCOUNT is ${given} and it could not be read (${err.code || err.message}), ` +
+            ? `FCM_SERVICE_ACCOUNT is ${file} and there is no file there, so Android push is off.`
+            : `FCM_SERVICE_ACCOUNT is ${file} and it could not be read (${err.code || err.message}), ` +
               'so Android push is off. Check the path, and that the user the portal runs as can read it.';
       }
     }
@@ -528,6 +573,14 @@ async function deliver(rows, { build, voip, ttlSeconds = 30 }) {
           `UPDATE push_tokens SET last_push_at = datetime('now'), last_error = '' WHERE id = ?`,
         ).run(row.id);
         woken++;
+        // One line per success, because until now a push that worked and a
+        // push that was never attempted left the same journal: nothing. The
+        // failures were logged and the successes were not, so "push stopped
+        // working" could not be told apart from "the dialplan stopped asking".
+        console.log(
+          `[push] ${voip ? 'woke' : 'notified'} ${row.platform} install ${row.device_id}` +
+            `${voip && row.voip ? ' (voip)' : ''}`,
+        );
       } catch (err) {
         failed++;
         markToken(row.id, err.message, err instanceof PushError && err.permanent);
