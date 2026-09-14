@@ -5,6 +5,9 @@
  *   node scripts/phone-doctor.mjs                 # every provisioned phone
  *   node scripts/phone-doctor.mjs 805ec0112233    # one, by MAC
  *   node scripts/phone-doctor.mjs --file 805ec0112233   # and print the file
+ *   node scripts/phone-doctor.mjs --register 805ec0112233
+ *                        # ask the vendor's cloud to register it now, and print
+ *                        # the request and the answer with credentials struck out
  *
  * ---------------------------------------------------------------------------
  * The four places a setting gets lost, and why none of them is visible
@@ -28,7 +31,12 @@
  *   4. the phone may have fetched and *ignored* the parameter, because Yealink
  *      discards a name it does not recognise without a word.
  *
- * This walks all four and says which one it is. It reads; it changes nothing.
+ * This walks all four and says which one it is. It reads and changes nothing
+ * -- with one exception, asked for by name: --register does what the Register
+ * button does, once, for the phone named, and shows the exchange. It exists
+ * for the case where the portal and the vendor disagree about a fact -- "the
+ * serial number is empty", says the vendor, of a row that has one -- and the
+ * only evidence that settles it is what actually went over the wire.
  */
 
 import path from 'node:path';
@@ -77,10 +85,19 @@ requireMigrated({
 });
 const { templateStanding, describeDrift } = await import('../server/src/lib/template-standing.js');
 const { renderForDevice } = await import('../server/src/services/provisioning.js');
+const { looksLikeMissingSerial } = await import('../server/src/services/redirect-provider.js');
 
 const args = process.argv.slice(2);
 const showFile = args.includes('--file');
+const register = args.includes('--register');
 const wanted = args.filter((a) => !a.startsWith('-')).map((a) => a.replace(/[^0-9a-f]/gi, '').toLowerCase());
+
+if (register && !wanted.length) {
+  // The one thing here that talks to a vendor is not done for a whole estate
+  // by accident. Name the phone.
+  console.error('--register needs the MAC of the phone to register: phone-doctor.mjs --register 805ec0112233');
+  process.exit(2);
+}
 
 const ok = (s) => `  ok    ${s}`;
 const bad = (s) => `  ISSUE ${s}`;
@@ -161,6 +178,77 @@ function knocks(device) {
     .all(`-${WINDOW_DAYS} days`, String(device.id), `%${device.mac_address}%`);
 }
 
+/**
+ * "The serial number is empty", says the vendor. Whether it is, here, and if
+ * not, which of two very different things happened.
+ *
+ * The portal used to answer this with one sentence -- "no serial number
+ * recorded here, add it under Devices" -- whatever the row held. An operator
+ * with the number already typed in read that as the portal losing it, typed
+ * it again, and read it again. The two cases have to be told apart, and the
+ * activity log can tell them apart: it records every save of the device, so
+ * the last save carrying this serial is either after the refusal (nothing has
+ * been sent since -- wait for the sweep, or send now) or before it (the vendor
+ * was sent something while the serial was here and still called it empty --
+ * the request itself is the evidence, and --register shows it).
+ */
+function serialTimeline(d) {
+  if (!String(d.serial_number ?? '').trim()) {
+    console.log(note('no serial number is recorded here. Add it to the device under Devices; the sweep'));
+    console.log(note('retries every quarter hour, or run this with --register to send it now.'));
+    return;
+  }
+  console.log(note(`a serial number is recorded here: ${d.serial_number}`));
+  const saved = db
+    .prepare(
+      `SELECT created_at, actor_email FROM audit_log
+        WHERE action = 'device.updated' AND entity = 'device' AND entity_id = ? AND detail LIKE ?
+        ORDER BY created_at DESC LIMIT 1`,
+    )
+    .get(String(d.id), `%"serial_number":${JSON.stringify(String(d.serial_number).trim())}%`);
+  const who = saved?.actor_email ? ` by ${saved.actor_email}` : '';
+  if (saved && d.redirect_at && saved.created_at > d.redirect_at) {
+    console.log(note(`it was saved ${saved.created_at}${who}, AFTER this refusal (${d.redirect_at}), so the vendor`));
+    console.log(note('has not been sent it yet. The sweep retries every quarter hour on its own; or run this'));
+    console.log(note('with --register to send it now and watch the request and the answer.'));
+  } else if (saved) {
+    console.log(note(`it was saved ${saved.created_at}${who}, BEFORE this refusal (${d.redirect_at}), so the vendor`));
+    console.log(note('was sent a registration while the serial was recorded here and still called it empty:'));
+    console.log(note('the field went out under a name the vendor does not read, or not at all. Run this with'));
+    console.log(note('--register: the exact request and answer are printed, and that is what to send to support.'));
+  } else {
+    console.log(note('the activity log does not show when it was saved (older than the log keeps, or not saved'));
+    console.log(note('through the portal). Run this with --register to send it now and watch the exchange.'));
+  }
+}
+
+/**
+ * --register: the Register button, from here, with the exchange shown.
+ *
+ * Every request to the vendor and every answer is printed as it happens, with
+ * credentials struck out -- see REDIRECT_TRACE in redirect-provider.js. The
+ * row is then re-read so the report below describes the outcome of this
+ * attempt and not the one before it.
+ */
+async function registerNow(d) {
+  process.env.REDIRECT_TRACE = 'true';
+  const { syncDeviceRedirect } = await import('../server/src/services/device-redirect.js');
+  console.log(note('--register: asking the vendor now. What is sent and what comes back:'));
+  let res;
+  try {
+    res = await syncDeviceRedirect(d.id, { reason: 'doctor' });
+  } catch (err) {
+    res = { attempted: true, ok: false, error: err.message };
+  }
+  if (!res.attempted) console.log(note(`not attempted: ${res.reason ?? 'no reason given'}`));
+  else if (res.ok) console.log(note(`the vendor accepted it${res.warning ? ` -- ${res.warning}` : ''}`));
+  else console.log(note(`the vendor refused it: ${res.error ?? res.reason ?? 'no reason given'}`));
+  Object.assign(
+    d,
+    db.prepare('SELECT redirect_status, redirect_error, redirect_at FROM devices WHERE id = ?').get(d.id),
+  );
+}
+
 /** The same request a hundred times is one line, with a count. */
 function summarise(rows) {
   const by = new Map();
@@ -219,12 +307,27 @@ for (const d of devices) {
   // a factory-reset handset knows its vendor's cloud and nothing else. If the
   // registration failed, every check below passes and describes a file the
   // phone has no way to find out about.
+  if (register) await registerNow(d);
   if (d.redirect_status === 'registered') {
     console.log(ok(`registered with the vendor's redirection service ${d.redirect_at || ''}`.trim()));
+    // Registered with a caveat -- "without its serial number" -- is still a
+    // phone that may refuse, and this is the only place the caveat is kept.
+    if (d.redirect_error) console.log(note(d.redirect_error));
   } else if (d.redirect_status === 'failed') {
-    console.log(bad(`the vendor's redirection service refused it: ${d.redirect_error || 'no reason recorded'}`));
-    console.log(note('until this succeeds a factory-reset phone has no way to learn its URL.'));
-    console.log(note('Phone provisioning → the device → Register, and read what comes back.'));
+    console.log(bad(`the vendor's redirection service refused it${d.redirect_at ? ` at ${d.redirect_at}` : ''}:`));
+    console.log(note(d.redirect_error || 'no reason recorded'));
+    if (looksLikeMissingSerial(d.redirect_error)) serialTimeline(d);
+    else {
+      console.log(note('until this succeeds a factory-reset phone has no way to learn its URL.'));
+      console.log(note('Phone provisioning → the device → Register, and read what comes back;'));
+      console.log(note('or run this with --register to do the same here and see the exchange.'));
+    }
+    problems++;
+  } else if (d.redirect_status === 'blocked') {
+    // Not this phone's fault and not fixable on it: the account or the
+    // deployment cannot register anything, and the row says which setting.
+    console.log(bad(`nothing on this account can be registered${d.redirect_at ? ` (as of ${d.redirect_at})` : ''}:`));
+    console.log(note(d.redirect_error || 'no reason recorded'));
     problems++;
   } else {
     // Not a fault by itself: a phone provisioned by hand at a desk never needs

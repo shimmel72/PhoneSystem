@@ -208,8 +208,10 @@ export function redirectEligibility(deviceId) {
  */
 function record(deviceId, status, err = '') {
   // The vendor's own sentence, plus the part only this portal knows: which
-  // field it means here and where somebody types it. See redirectFailure.
-  const message = redirectFailure(typeof err === 'string' ? err : String(err?.message ?? ''));
+  // field it means here, where somebody types it -- and whether it is already
+  // typed there, which changes the advice entirely. See redirectFailure.
+  const serial = db.prepare('SELECT serial_number FROM devices WHERE id = ?').get(deviceId)?.serial_number ?? '';
+  const message = redirectFailure(typeof err === 'string' ? err : String(err?.message ?? ''), { serial });
   const d = typeof err === 'string' ? null : err?.details;
   const where = [d?.path, d?.vendor_code ? `code ${d.vendor_code}` : '', d?.http_status ? `HTTP ${d.http_status}` : '']
     .filter(Boolean)

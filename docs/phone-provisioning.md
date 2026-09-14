@@ -314,6 +314,24 @@ asked there rather than later because that is the one moment somebody has the
 box in front of them; a week afterwards the sticker is on a desk in another
 state. The serial is also in the handset's own status menu, shown as Machine ID.
 
+**"The serial number is empty", says Yealink, of a phone whose serial is on
+the Devices page.** Two different things answer to that sentence, and the
+portal used to give the same advice for both — "no serial number recorded
+here, add it under Devices" — which reads, from the desk, as the portal losing
+a number that was typed in twice. It says which now, and
+`sudo node scripts/phone-doctor.mjs <mac>` shows the timeline: when the refusal
+was recorded, and when the serial was last saved.
+
+- Saved **after** the refusal: the vendor has simply not been sent it yet. The
+  sweep retries every quarter hour on its own; **Register** on the
+  provisioning page, or `phone-doctor.mjs --register <mac>`, sends it now.
+- Saved **before** the refusal: the vendor was sent a registration while the
+  serial was here and still called it empty, so the field went out under a
+  name that account does not read, or not at all. `--register` prints the
+  exact request and the answer, credentials struck out (`REDIRECT_TRACE`), and
+  that is what to send to support — with `YMCS_SERIAL_FIELD` the knob if the
+  field name is the problem.
+
 The field appears only for models where it goes somewhere:
 
 - **A make with no redirection service here** (Polycom, Grandstream) is never

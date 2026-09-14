@@ -1193,7 +1193,7 @@ router.post(
       });
       throw new HttpError(
         err.status || 502,
-        `${vendor} would not register ${device.label}: ${redirectFailure(err.message)}`,
+        `${vendor} would not register ${device.label}: ${redirectFailure(err.message, { serial: device.serial_number })}`,
       );
     }
   }),
@@ -1283,7 +1283,11 @@ router.post(
         db.prepare(`UPDATE devices SET redirect_status='failed', redirect_error=? WHERE id=?`)
           .run(String(err.message).slice(0, 500), device.id);
         unmintCredentials(deviceCreds, 'devices', device.id);
-        failed.push({ device_id: device.id, label: device.label, error: redirectFailure(err.message) });
+        failed.push({
+          device_id: device.id,
+          label: device.label,
+          error: redirectFailure(err.message, { serial: device.serial_number }),
+        });
       }
     }
     // The account's is hoisted out of the loop and so cannot be undone inside

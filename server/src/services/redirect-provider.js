@@ -143,6 +143,44 @@ export function redirectServerName({ url, user } = {}) {
 /** An AbortSignal that fires at the timeout, for a fetch that would otherwise hang. */
 const deadline = () => AbortSignal.timeout(REDIRECT_TIMEOUT_MS);
 
+/**
+ * REDIRECT_TRACE=true writes every request to a vendor cloud, and its answer,
+ * to the log -- with the credentials struck out.
+ *
+ * For one question there is no other way to get an answer: "the serial is
+ * recorded here and the vendor says it is empty". Everything on this side of
+ * the wire can look right and the field can still be going out under a name
+ * the vendor does not read, or not going out at all; what was sent is the
+ * only evidence, and until now nothing kept it. The doctor's --register
+ * turns this on for one attempt.
+ *
+ * Read at call time rather than at import, so a script can switch it on
+ * after the module has loaded.
+ */
+const tracing = () => /^(1|true|yes|on)$/i.test(String(process.env.REDIRECT_TRACE ?? ''));
+
+/**
+ * The fields in a vendor request or reply that are credentials. Struck out by
+ * name in the serialised JSON, so the trace can be pasted into a ticket. The
+ * list errs long: a field this misses goes into a log, so anything that has
+ * ever carried a secret on either cloud is here.
+ */
+const SECRET_FIELD = /"(password|apPassword|authPassword|secret|access_key|accessKey|access_key_secret|client_secret|token|access_token|accessToken|refresh_token|authorization)"\s*:\s*"[^"]*"/gi;
+
+export function redactForTrace(text) {
+  return String(text ?? '').replace(SECRET_FIELD, (_m, key) => `"${key}":"<redacted>"`);
+}
+
+export function traceRequest(vendor, method, url, body) {
+  if (!tracing()) return;
+  console.log(`[redirect:trace] ${vendor} -> ${method} ${url}${body ? ` ${redactForTrace(body)}` : ''}`);
+}
+
+export function traceResponse(vendor, status, text) {
+  if (!tracing()) return;
+  console.log(`[redirect:trace] ${vendor} <- HTTP ${status} ${redactForTrace(text).slice(0, 800)}`);
+}
+
 /** The URL a server row carries, whichever spelling the cloud uses. */
 const serverUrlOf = (s) => s?.url ?? s?.serverUrl ?? s?.server_url ?? '';
 
@@ -191,9 +229,22 @@ function looksLikeDuplicate(err) {
  * estate that stops provisioning is a far worse failure than a clear message.
  * See "a device recorded before serials were collected still registers".
  */
-export function redirectFailure(message) {
+export function redirectFailure(message, { serial = '' } = {}) {
   const said = String(message ?? '').trim();
   if (looksLikeMissingSerial(said)) {
+    // Two different situations answer to the same vendor sentence, and the
+    // advice for one is wrong for the other. This used to say "no serial
+    // number recorded here" whatever the row held, which sent an operator
+    // back to type in a number that was already there -- twice, and then to
+    // report that the portal "keeps losing" it.
+    if (String(serial ?? '').trim()) {
+      return (
+        `${said} -- yet a serial number is recorded here (${String(serial).trim()}), so either this `
+        + 'refusal is from before it was saved and nothing has been sent since, or it went out under '
+        + 'a field the vendor does not read. Run scripts/phone-doctor.mjs --register <mac> to see '
+        + 'which: it sends the registration now and prints the request and the answer.'
+      );
+    }
     return (
       `${said} -- this handset has no serial number recorded here. It is on the label underneath `
       + 'the phone, printed as SN or Machine ID; add it to the device under Devices and this will '
@@ -347,6 +398,7 @@ export class YealinkRedirect {
     const qs = new URLSearchParams(query).toString();
     const url = `${this.baseUrl}${path}${qs ? `?${qs}` : ''}`;
     this.lastRequest = { method, url, headers, body: payload };
+    traceRequest('Yealink RPS', method, url, payload);
 
     let res;
     try {
@@ -363,6 +415,7 @@ export class YealinkRedirect {
     }
 
     const text = await res.text();
+    traceResponse('Yealink RPS', res.status, text);
     let json = {};
     try {
       json = text ? JSON.parse(text) : {};
@@ -679,6 +732,7 @@ export class YmcsRedirect {
       headers: { ...headers, Authorization: 'Bearer <redacted>' },
       body: payload ?? '',
     };
+    traceRequest('YMCS', method, url, payload);
 
     let res;
     try {
@@ -696,6 +750,7 @@ export class YmcsRedirect {
     }
 
     const text = await res.text();
+    traceResponse('YMCS', res.status, text);
     let json = {};
     try {
       json = text ? JSON.parse(text) : {};
@@ -1120,6 +1175,7 @@ export class FanvilRedirect {
       headers: { ...headers, Authorization: 'Bearer <redacted>' },
       body: payload ?? '',
     };
+    traceRequest('Fanvil FDPS', method, url, payload);
 
     let res;
     try {
@@ -1136,6 +1192,7 @@ export class FanvilRedirect {
     }
 
     const json = await fanvilJson(res, path);
+    traceResponse('Fanvil FDPS', res.status, JSON.stringify(json));
     // Success is 200 in their envelope, and the envelope is the authority: FDPS
     // answers HTTP 200 carrying code 400 for a rejected field, so trusting the
     // status alone would read a refusal as a registration that worked.
