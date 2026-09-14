@@ -126,7 +126,7 @@ router.put(
     const body = parse(boxSchema, req.body);
     const before = { ...box, pin: box.pin ? '****' : '' };
 
-    if (!req.scope.isCustomer) {
+    if (!actsAsAccount(req)) {
       const attempted = ACCOUNT_ONLY_FIELDS.filter(
         (f) => body[f] !== undefined && String(Number(body[f]) || body[f]) !== String(box[f]),
       );
@@ -192,8 +192,8 @@ router.get(
     const box = loadBox(req, { write: true });
     // Setting a PIN is provisioning; reading one back is access to the
     // mailbox, which is the account's. Same as any other password: a
-    // provider can reset it and cannot learn it.
-    if (!req.scope.isCustomer) {
+    // reseller can reset it and cannot learn it. The platform can.
+    if (!actsAsAccount(req)) {
       throw new HttpError(403, 'Only the account can read its own voicemail PIN — you can reset it instead');
     }
     audit(req, {
@@ -238,10 +238,10 @@ const greetingSchema = z.object({
 /**
  * Records a greeting.
  *
- * The holder of the mailbox, or an account administrator. A reseller cannot:
- * changing what a caller hears when they ring a customer is speaking as that
- * customer, which is not support, however much of the switch the provider
- * runs. Setting a PIN is provisioning; this is not.
+ * The holder of the mailbox, an account administrator, or the platform. A
+ * reseller only on a mailbox that is not a person's -- see mayVoice:
+ * re-recording what a caller hears when they ring Dana is speaking as Dana,
+ * which is not support; recording the menu they built is.
  */
 router.post(
   '/boxes/:id/greetings/:kind',
@@ -251,8 +251,11 @@ router.post(
     if (!Object.hasOwn(GREETINGS, kind)) {
       throw new HttpError(404, 'A mailbox has two greetings: its normal one and a temporary one');
     }
-    if (!req.scope.isCustomer) {
-      throw new HttpError(403, 'A greeting is what callers hear from this account, so only the account may set it');
+    if (!mayVoice(req, box)) {
+      throw new HttpError(
+        403,
+        "A person's greeting is what their callers hear, so only the account or the platform may set it",
+      );
     }
     const body = parse(greetingSchema, req.body);
 
@@ -294,8 +297,11 @@ router.delete(
   wrap(async (req, res) => {
     const box = loadBox(req, { write: true });
     if (!Object.hasOwn(GREETINGS, req.params.kind)) throw new HttpError(404, 'No such greeting');
-    if (!req.scope.isCustomer) {
-      throw new HttpError(403, 'A greeting is what callers hear from this account, so only the account may change it');
+    if (!mayVoice(req, box)) {
+      throw new HttpError(
+        403,
+        "A person's greeting is what their callers hear, so only the account or the platform may change it",
+      );
     }
     const after = clearGreeting(box, req.params.kind);
     audit(req, {
@@ -686,7 +692,7 @@ router.post(
     // than listening to it, never a weaker one.
     const denial = playbackDenial(req, box, message, recordingSettingsFor(message.tenant_id));
     if (denial) throw new HttpError(403, denial);
-    if (!req.scope.isCustomer) {
+    if (!actsAsAccount(req)) {
       throw new HttpError(403, 'Only the account can email its own voicemail on');
     }
 
@@ -797,7 +803,7 @@ router.post(
     const { message, box } = loadMessage(req);
     const denial = playbackDenial(req, box, message, recordingSettingsFor(message.tenant_id));
     if (denial) throw new HttpError(403, denial);
-    if (!req.scope.isCustomer) {
+    if (!actsAsAccount(req)) {
       throw new HttpError(403, 'Only the account can pass its own voicemail on');
     }
     if (message.status !== 'stored') {
@@ -851,10 +857,11 @@ router.delete(
   '/:id',
   wrap(async (req, res) => {
     const { message, box } = loadMessage(req);
-    // Deleting is the mailbox holder's own decision, and an administrator's.
-    // A reseller does not delete a customer's messages even where the account
-    // has let them listen: hearing and destroying are different permissions.
-    if (!req.scope.isCustomer) {
+    // Deleting is the mailbox holder's own decision, an administrator's, and
+    // the platform's. A reseller does not delete a customer's messages even
+    // where the account has let them listen: hearing and destroying are
+    // different permissions.
+    if (!actsAsAccount(req)) {
       throw new HttpError(403, 'Only the account can delete its own voicemail');
     }
     const denial = playbackDenial(req, box, message, recordingSettingsFor(message.tenant_id));
@@ -956,6 +963,32 @@ const withinTenancy = (user, tenantId) => {
  * everywhere else -- and a plain user asking about a colleague's mailbox gets
  * the same 404, because the id is not theirs to probe.
  */
+/**
+ * Whether the caller acts with the account's own authority.
+ *
+ * The account itself, or the platform. The lines below that used to read
+ * "only the account may" -- record a greeting, read a PIN, redirect where
+ * messages go, delete or pass a message on -- kept a provider from speaking
+ * or acting as a customer, and that stays true of a reseller. The platform
+ * operator is a different case: it runs the whole thing, and a platform
+ * admin refused on a customer's IVR greeting ("only the account may set
+ * it") is the operator locked out of their own switch. The rule is that
+ * the platform admin can do anything for any customer or reseller.
+ */
+const actsAsAccount = (req) => req.scope.isCustomer || req.scope.isSuper;
+
+/**
+ * Whether the caller may put words in a mailbox's mouth.
+ *
+ * A person's own greeting is theirs, or the account's, or the platform's.
+ * A mailbox that is not a person's -- a ring group's, a menu's, a
+ * department box -- is programming: what callers hear from a menu is the
+ * menu, and whoever builds the menu records it. So a reseller building a
+ * customer's IVR can record its greeting, and still cannot re-record what
+ * Dana's callers hear when she does not pick up.
+ */
+const mayVoice = (req, box) => actsAsAccount(req) || box.extension_id == null;
+
 function loadBox(req, { write } = {}) {
   const box = boxFor(req.params.id);
   const missing = new HttpError(404, 'Mailbox not found');

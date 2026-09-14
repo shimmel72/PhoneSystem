@@ -818,6 +818,15 @@ supplier's supplier. Every play and every download is written to the activity
 log with who did it; that log is the answer to "who has listened to this
 call".
 
+Voicemail draws the same line for a reseller, and a different one for the
+platform. The platform admin can do anything for any customer or reseller:
+record or clear any greeting, read a PIN, change where a mailbox's messages
+go, delete or forward a message, with or without the playback grant. A
+reseller records the greeting on a mailbox that is not a person's — a menu's,
+a ring group's, a department box — because that greeting *is* the menu and
+whoever builds it records it; a person's own greeting, PIN and messages stay
+the account's.
+
 **A recording belongs to the line whose policy started it** — the answering
 line on an inbound call, the calling line otherwise. On an internal call
 between two colleagues that is whoever dialled, not whoever picked up and not

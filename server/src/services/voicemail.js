@@ -848,6 +848,10 @@ export function playbackDenial(req, box, message, recordingSettings) {
     return holderOf(box) === req.user.id ? null : 'You can only listen to your own voicemail';
   }
   if (role === 'customer_admin') return null;
+  // The platform operator runs the switch the message sits on; the grant
+  // below is what an account extends to its *reseller*. A platform admin
+  // can do anything for any customer or reseller, and that includes this.
+  if (role === 'super_admin') return null;
   if (!recordingSettings?.allow_provider_playback) {
     return 'This account has not granted its provider access to call audio';
   }
