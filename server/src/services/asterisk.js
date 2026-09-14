@@ -6837,6 +6837,20 @@ export function renderDialplan(tenantId) {
       L.push(` same => n,Set(RGEND=$[\${EPOCH} + ${g.ring_time}])`);
     }
 
+    // The furthest ahead a wrap-up rest can legitimately reach: it is written
+    // as EPOCH + wrap_up_seconds at the end of a call, so from now its expiry
+    // is at most wrap_up_seconds away. Anything further out was written
+    // against a clock that was wrong -- a switch that came up before NTP set
+    // the time stamps a rest a year in the future, and it never arrives, so
+    // the member is skipped on every call forever and the group rings nobody.
+    // A generous margin over the configured seconds, because the write and
+    // this read are on the same clock and only drift matters here; past this
+    // ceiling the value is nonsense and ignored, which lets a bad entry heal
+    // itself on the next call rather than needing a database deltree by hand.
+    if (wrapUp) {
+      L.push(` same => n,Set(RGWRAPMAX=$[\${EPOCH} + ${wrapUp} + 5])`);
+    }
+
     // Labelled only where something comes back to it. Without holding the
     // list is built once and never rebuilt, and a label nothing jumps to is
     // read later as a path a caller took.
@@ -6866,11 +6880,18 @@ export function renderDialplan(tenantId) {
       // string comparison that is cleanly false, and two real numbers still
       // compare numerically.
       const out = `$["\${DB(hunt/${tenant.id}/${g.number}/${m})}"="out"]`;
+      // In wrap-up when the rest is in the future *and* no further ahead than a
+      // rest can legitimately be (RGWRAPMAX, set above). The upper bound is
+      // what makes a clock-glitch entry -- one stamped a year out while the
+      // switch's time was wrong -- read as stale rather than as a rest that
+      // never ends: past the ceiling the member is rung, and answering rewrites
+      // the key with a sane value, so the group heals on the next call.
+      const wrap = `\${DB(wrapup/${tenant.id}/${g.number}/${m})}`;
       // Only wrapped in a second $[] when there are two conditions to join.
       // $[$[x]] is legal and evaluates the same, but it is a shape somebody
       // reads twice to be sure of.
       const skip = wrapUp
-        ? `$[${out} | $["\${DB(wrapup/${tenant.id}/${g.number}/${m})}" > "\${EPOCH}"]]`
+        ? `$[${out} | $["${wrap}" > "\${EPOCH}" & "${wrap}" <= "\${RGWRAPMAX}"]]`
         : out;
       L.push(
         ` same => n,Set(GRPTARGETS=\${IF(${skip}?\${GRPTARGETS}:\${GRPTARGETS}&${chan})})`,

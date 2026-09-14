@@ -179,8 +179,25 @@ describe('a ring group that holds callers and rests members', () => {
     const b = group({ wrap: 15 });
     // Quoted on both sides: an unset key is the empty string, and an
     // unquoted `$[ > 1789]` is a syntax error that happens to evaluate to 0.
-    assert.match(b, /\$\["\$\{DB\(wrapup\/1\/600\/1001\)\}" > "\$\{EPOCH\}"\]/);
-    assert.match(b, /\$\["\$\{DB\(wrapup\/1\/600\/1002\)\}" > "\$\{EPOCH\}"\]/);
+    // Bounded above by RGWRAPMAX: a rest is written as EPOCH+wrap, so it is
+    // never further ahead than that, and one that is came from a wrong clock.
+    assert.match(b, /\$\["\$\{DB\(wrapup\/1\/600\/1001\)\}" > "\$\{EPOCH\}" & "\$\{DB\(wrapup\/1\/600\/1001\)\}" <= "\$\{RGWRAPMAX\}"\]/);
+    assert.match(b, /\$\["\$\{DB\(wrapup\/1\/600\/1002\)\}" > "\$\{EPOCH\}" & "\$\{DB\(wrapup\/1\/600\/1002\)\}" <= "\$\{RGWRAPMAX\}"\]/);
+  });
+
+  test('a wrap-up further ahead than a rest can be is ignored, so a bad clock heals', () => {
+    // The bug this exists for: a switch that came up before NTP set the time
+    // stamped a rest a year in the future. It never arrives, the member is
+    // skipped on every call, and the group rings nobody -- silence, then the
+    // fallback -- with nothing on any screen to say why. The ceiling is the
+    // furthest a real rest reaches (now + wrap-up), with a small margin; past
+    // it the value is nonsense and the member is rung, and answering rewrites
+    // the key with a sane one. Verified against a real Asterisk that
+    // `"<far-future>" <= "${RGWRAPMAX}"` is false, so the whole clause is.
+    const b = group({ wrap: 30 });
+    assert.match(b, /Set\(RGWRAPMAX=\$\[\$\{EPOCH\} \+ 30 \+ 5\]\)/);
+    // Set before the targets are built, so the comparison has a value.
+    assert.ok(b.indexOf('RGWRAPMAX=') < b.indexOf('DB(wrapup/1/600/1001)'), 'the ceiling must be set first');
   });
 
   /** The group's hangup handler, which is where anything about an answered call lives. */

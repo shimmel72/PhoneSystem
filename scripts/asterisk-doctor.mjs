@@ -1709,6 +1709,41 @@ function spoolWritable(root) {
   }
 }
 
+// Ring group rests that outlast the call. A member is left out of a group
+// while `wrapup/<t>/<num>/<member>` is in the future -- the seconds after
+// their last call. Written as EPOCH + wrap-up seconds, so it is never more
+// than a couple of minutes ahead. A switch that came up before NTP set the
+// clock stamps one a year out, it never arrives, the member is skipped on
+// every call, and the group rings nobody with nothing to say why. The
+// dialplan now ignores an implausibly far rest, but a switch running an
+// older file still has the entry -- so this finds it and gives the one-line
+// clear. `hunt/...=out` is the deliberate sign-out, not a fault, and is left
+// to the person who set it.
+{
+  const now = Math.floor(Date.now() / 1000);
+  const dump = asteriskCli('database show wrapup');
+  // Lines look like: /wrapup/4/501/1002    : 1789358626
+  const stuck = [];
+  for (const line of dump.split('\n')) {
+    const m = /^\s*(\/wrapup\/\S+)\s*:\s*(\d{6,})\s*$/.exec(line);
+    if (!m) continue;
+    const at = Number(m[2]);
+    // More than an hour ahead is not a wrap-up; the longest the portal allows
+    // is minutes, and this only has to tell a real rest from a clock glitch.
+    if (at - now > 3600) stuck.push({ key: m[1], at });
+  }
+  if (stuck.length) {
+    bad('Ring group wrap-up',
+      `${stuck.length} agent(s) are held out of their ring group by a wrap-up timestamp far in the ` +
+        'future -- set while the clock was wrong, it never expires, so the group rings nobody and ' +
+        `goes to its fallback: ${stuck.slice(0, 5).map((s) => s.key).join(', ')}`,
+      'sudo asterisk -rx "database deltree wrapup" clears them now; a switch on the current generated ' +
+        'dialplan ignores such an entry on its own. Check the clock too: timedatectl, and enable NTP.');
+  } else if (dump && !/database entries|results? found|^\s*$/.test(dump)) {
+    ok('Ring group wrap-up', 'no agent is stuck in wrap-up');
+  }
+}
+
 // The AI receptionist on Telnyx: every receptionist has to have an address the
 // switch can dial, and the endpoint it is dialled through has to exist.
 if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
