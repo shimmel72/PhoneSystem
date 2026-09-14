@@ -1218,9 +1218,24 @@ three templates that shipped back then count as already offered, so anything
 missing was deleted on purpose and stays deleted.
 
 An unedited starter is also brought forward when the platform ships a
-correction to it — but **only** when it is byte-identical to something this
-project released. One character of your own and the row is yours, and is left
-alone.
+correction to it — but **only** when its text matches something this project
+released. One parameter of your own and the row is yours, and is left alone.
+Line endings and trailing spaces are not counted: a template saved from
+Windows is the same template.
+
+That applies to a **reseller's copy** of a starter as much as to the
+platform's row. A copy nobody has edited holds no decision of the reseller's,
+so it comes forward at the next restart like the original; a copy somebody
+edited stays as they left it. (It did not always: a copy used to be frozen at
+the release it was copied from, for good, which is how one fleet was
+provisioned with no codec block and no admin password while every screen said
+the phones were fine.)
+
+An edited starter — the platform's or a copy — says so when opened: which
+shipped version it is closest to, and the first lines added and removed, so
+**Restore shipped template** is pressed knowing what it discards. What it
+replaces is kept in the activity log. `scripts/phone-doctor.mjs` reports the
+same standing for the model behind each phone.
 
 ---
 

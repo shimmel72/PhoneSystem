@@ -4,6 +4,7 @@ import { randomPin } from '../lib/slug.js';
 import { PIN_DIGITS } from '../lib/pins.js';
 import { webSecret } from '../lib/slug.js';
 import { STARTER_PHONE_MODELS } from '../data/phone-models.js';
+import { starterFor, templateStanding } from '../lib/template-standing.js';
 import { deviceCodecs, SHIPPED_DEVICE_CODECS } from '../lib/sip.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1307,26 +1308,45 @@ function offerStarterPhoneModels() {
  */
 function refreshStarterPhoneModels() {
   let updated = 0;
+  const touched = [];
   for (const m of STARTER_PHONE_MODELS) {
     if (!m.supersedes?.length) continue;
-    const row = db
-      .prepare(`SELECT id, template FROM phone_models WHERE reseller_id IS NULL AND vendor = ? AND model = ?`)
-      .get(m.vendor, m.model);
-    if (!row || row.template === m.template) continue;
-    if (!m.supersedes.includes(row.template)) continue; // edited: not ours to change
-    db.prepare('UPDATE phone_models SET template = ?, notes = ? WHERE id = ?').run(m.template, m.notes, row.id);
-    updated++;
-    console.log(`[db] updated the ${m.vendor} ${m.model} provisioning template to the current one`);
+    // Every row of this make and model, the platform's and each reseller's
+    // copy. A copy that still reads exactly as some release shipped it holds
+    // no decision of its own, and leaving it behind is how a reseller's
+    // phones came to be provisioned without a codec block or an admin
+    // password while every screen said they were fine. Judged by text, the
+    // way the page and the doctor judge it -- so a row that differs only in
+    // line endings is the shipped version it is, not an edit.
+    //
+    // Found the way the page and the doctor find them -- a copy the route made
+    // is named "<model> (copy)", and a lookup on the exact name walked past
+    // every one of them.
+    const rows = db
+      .prepare('SELECT id, reseller_id, vendor, model, template FROM phone_models WHERE vendor = ?')
+      .all(m.vendor)
+      .filter((row) => starterFor(row) === m);
+    for (const row of rows) {
+      const { standing } = templateStanding(row);
+      if (standing !== 'behind') continue; // current: nothing to do; edited: not ours to change
+      db.prepare('UPDATE phone_models SET template = ?, notes = ? WHERE id = ?').run(m.template, m.notes, row.id);
+      updated++;
+      touched.push(row.id);
+      console.log(
+        `[db] updated the ${m.vendor} ${m.model} provisioning template to the current one` +
+          (row.reseller_id === null ? '' : ` (reseller ${row.reseller_id}'s copy)`),
+      );
+    }
   }
   // A phone only re-reads its file when told to, so say what is outstanding
   // rather than leaving somebody to wonder why nothing changed on the desk.
   if (updated) {
     const affected = db
       .prepare(
-        `SELECT count(*) AS n FROM devices d JOIN phone_models m ON m.id = d.phone_model_id
-          WHERE m.reseller_id IS NULL AND d.provisioned_at IS NOT NULL`,
+        `SELECT count(*) AS n FROM devices d
+          WHERE d.phone_model_id IN (${touched.map(() => '?').join(',')}) AND d.provisioned_at IS NOT NULL`,
       )
-      .get().n;
+      .get(...touched).n;
     if (affected) {
       console.log(
         `[db]   ${affected} phone(s) already fetched the old one -- press Re-read, or reboot them, to pick this up`,

@@ -40,6 +40,10 @@ type Model = {
   /** Whether this is a template the platform ships, and how it stands. */
   shipped?: boolean;
   standing?: 'current' | 'behind' | 'edited' | 'custom';
+  /** Whether this is a reseller's copy of a starter rather than the platform's row. */
+  copy?: boolean;
+  /** For an edited starter: which shipped version it is closest to, and what differs. */
+  drift?: { from: string; size: number; added: string[]; removed: string[]; summary: string };
 };
 
 type Variable = { name: string; description: string };
@@ -1428,10 +1432,33 @@ function ModelModal({
             never upgrades again, and until now the only sign of it was a
             setting that quietly did not reach the phones. */}
         {drifted && (
-          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
-            This has been edited away from the template the platform ships, so it is left alone by
-            upgrades — anything added to the shipped one since is missing here. Restore it below to
-            take the current one, or keep yours and add the parameters by hand.
+          <div className="space-y-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+            <p>
+              This has been edited away from the template the platform ships, so it is left alone by
+              upgrades — anything added to the shipped one since is missing here. Restore it below to
+              take the current one, or keep yours and add the parameters by hand.
+            </p>
+            {/* What restoring would discard, so the choice is made knowing the
+                cost: two lines added reads very differently from a different file. */}
+            {model?.drift?.summary && (
+              <p className="font-medium">
+                {model.drift.summary[0].toUpperCase() + model.drift.summary.slice(1)}.
+              </p>
+            )}
+            {model?.drift && model.drift.added.length > 0 && (
+              <p className="truncate font-mono text-[11px]">
+                + {model.drift.added.slice(0, 3).map((l) => l.trim()).join('  ·  ')}
+                {model.drift.added.length > 3 ? ` … and ${model.drift.added.length - 3} more` : ''}
+              </p>
+            )}
+            {model?.drift && model.drift.removed.length > 0 && (
+              <p className="truncate font-mono text-[11px]">
+                − {model.drift.removed.slice(0, 3).map((l) => l.trim()).join('  ·  ')}
+                {model.drift.removed.length > 3
+                  ? ` … and ${model.drift.removed.length - 3} more`
+                  : ''}
+              </p>
+            )}
           </div>
         )}
         {model?.standing === 'behind' && (

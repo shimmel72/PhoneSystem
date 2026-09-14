@@ -75,7 +75,7 @@ requireMigrated({
     ['devices', 'redirect_status'],
   ],
 });
-const { STARTER_PHONE_MODELS, LAST_RELEASE } = await import('../server/src/data/phone-models.js');
+const { templateStanding, describeDrift } = await import('../server/src/lib/template-standing.js');
 const { renderForDevice } = await import('../server/src/services/provisioning.js');
 
 const args = process.argv.slice(2);
@@ -96,20 +96,31 @@ let problems = 0;
  * it and every fix since it was edited is missing from it.
  */
 function templateAge(model) {
-  const starter = STARTER_PHONE_MODELS.find(
-    (m) => m.vendor === model.vendor && m.model === model.model,
-  );
-  if (!starter) return { kind: 'custom', why: 'not one of the shipped starters' };
-  if (model.template === starter.template) return { kind: 'current' };
-  if (model.template === LAST_RELEASE[`${model.vendor} ${model.model}`]) {
-    return { kind: 'previous', why: 'the release before this one -- restart the portal to upgrade' };
-  }
-  if (starter.supersedes?.includes(model.template)) {
-    return { kind: 'older', why: 'an older shipped version -- restart the portal to upgrade' };
+  // The same judgement the page and the upgrade make -- there used to be
+  // three, and this one told operators to press a Restore button the page
+  // did not show them for a reseller's copy.
+  // `model` is the device row with the model's columns joined on, so the
+  // owner has to be named explicitly: the device has no reseller_id of its own
+  // and the model's arrives as model_reseller_id.
+  const s = templateStanding({
+    vendor: model.vendor,
+    model: model.model,
+    template: model.template,
+    reseller_id: model.model_reseller_id ?? null,
+  });
+  const who = s.copy ? ' (a reseller copy)' : '';
+  if (s.standing === 'custom') return { kind: 'custom', why: 'not one of the shipped starters' };
+  if (s.standing === 'current') return { kind: 'current' };
+  if (s.standing === 'behind') {
+    return {
+      kind: s.previous ? 'previous' : 'older',
+      why: `${s.previous ? 'the release before this one' : 'an older shipped version'}${who} -- restart the portal to upgrade`,
+    };
   }
   return {
     kind: 'edited',
-    why: 'matches no version this project has shipped, so upgrades skip it on purpose',
+    why: `${describeDrift(s.drift)}${who}; upgrades skip an edited template on purpose`,
+    drift: s.drift,
   };
 }
 
@@ -174,7 +185,8 @@ function summarise(rows) {
 
 const devices = db
   .prepare(
-    `SELECT d.*, t.name AS tenant_name, m.vendor, m.model, m.template, m.id AS model_id
+    `SELECT d.*, t.name AS tenant_name, m.vendor, m.model, m.template, m.id AS model_id,
+            m.reseller_id AS model_reseller_id
        FROM devices d
        JOIN tenants t ON t.id = d.tenant_id
        LEFT JOIN phone_models m ON m.id = d.phone_model_id
@@ -228,6 +240,15 @@ for (const d of devices) {
   else {
     console.log(bad(`template is ${age.kind}: ${age.why}`));
     if (age.kind === 'edited') {
+      // What restoring would discard, so the choice is made knowing it. The
+      // first few lines each way: a template edited to add two keys reads
+      // very differently from one that is a different file.
+      const show = (label, lines) => {
+        for (const l of lines.slice(0, 4)) console.log(note(`  ${label} ${l.trim().slice(0, 96)}`));
+        if (lines.length > 4) console.log(note(`  ${label} … and ${lines.length - 4} more`));
+      };
+      if (age.drift?.added.length) show('+', age.drift.added);
+      if (age.drift?.removed.length) show('-', age.drift.removed);
       console.log(note('Phone provisioning → this model → Restore shipped template, then'));
       console.log(note('re-read or reboot the phones. What it replaces is kept in the activity log.'));
     }

@@ -307,6 +307,70 @@ describe('provisioning a phone', () => {
     assert.match(copy.body.data.model, /copy/);
   });
 
+  test("a reseller's copy is judged by its text, and can be restored", async () => {
+    /**
+     * The case that reached a customer. A copy is the only kind of starter a
+     * reseller can edit, and it used to be "custom" to this route: no
+     * standing, no Restore button, a 422 from the restore route, and an
+     * upgrade that never looked at it. So a copy made before a placeholder
+     * existed stayed without it for good, and the phone doctor -- which
+     * recognised the copy by make and model -- told the operator to press a
+     * button the page was not showing.
+     */
+    const platform = (await api('/provisioning/models', { token: resellerToken })).body.data.find(
+      (m) => m.reseller_id === null && m.standing === 'current',
+    );
+    assert.ok(platform, 'no shipped starter to copy');
+    const made = await api(`/provisioning/models/${platform.id}/copy`, { method: 'POST', token: resellerToken });
+    assert.equal(made.status, 201);
+    const id = made.body.data.id;
+    const mine = async () =>
+      (await api('/provisioning/models', { token: resellerToken })).body.data.find((m) => m.id === id);
+
+    // Fresh from the copy: the shipped text, and says whose it is.
+    let m = await mine();
+    assert.equal(m.shipped, true, 'a copy of a starter is a starter');
+    assert.equal(m.standing, 'current');
+    assert.equal(m.copy, true);
+
+    // Saved from Windows: every line ending changed, no parameter did.
+    const crlf = await api(`/provisioning/models/${id}`, {
+      method: 'PATCH',
+      token: resellerToken,
+      body: { template: platform.template.replace(/\n/g, '  \r\n') },
+    });
+    assert.equal(crlf.status, 200, JSON.stringify(crlf.body));
+    m = await mine();
+    assert.equal(m.standing, 'current', 'line endings are not an edit');
+
+    // A real edit: edited, and it says what differs.
+    const edit = await api(`/provisioning/models/${id}`, {
+      method: 'PATCH',
+      token: resellerToken,
+      body: { template: `${platform.template}## reseller one was here\naccount.1.dtmf.type = 2\n` },
+    });
+    assert.equal(edit.status, 200, JSON.stringify(edit.body));
+    m = await mine();
+    assert.equal(m.standing, 'edited');
+    assert.deepEqual(m.drift.added, ['## reseller one was here', 'account.1.dtmf.type = 2']);
+    assert.deepEqual(m.drift.removed, []);
+    assert.match(m.drift.summary, /2 line\(s\) added/);
+
+    // A competitor gets the same answer as for any row that is not theirs.
+    const theirs = await api(`/provisioning/models/${id}/restore`, { method: 'POST', token: otherResellerToken });
+    assert.equal(theirs.status, 404);
+
+    // The owner can put it back -- the route used to say there was nothing
+    // to restore a copy to.
+    const back = await api(`/provisioning/models/${id}/restore`, { method: 'POST', token: resellerToken });
+    assert.equal(back.status, 200, JSON.stringify(back.body));
+    assert.equal(back.body.data.template, platform.template);
+    assert.equal(back.body.data.reseller_id, 1, 'restoring must not hand the row to the platform');
+    assert.match(back.body.data.model, /copy/, 'restoring must not rename it');
+    m = await mine();
+    assert.equal(m.standing, 'current');
+  });
+
   test('a customer may read the list but not write to it', async () => {
     assert.equal((await api('/provisioning/models', { token: customerToken })).status, 200);
     const res = await api('/provisioning/models', {
@@ -2433,21 +2497,63 @@ describe('bringing a starter template forward on upgrade', () => {
     );
   });
 
-  test("a reseller's own copy is never touched", async () => {
+  test("a reseller's copy that still reads as some release shipped it comes forward too", async () => {
+    /**
+     * This used to assert the opposite -- "byte-identical to what shipped, but
+     * theirs, so not ours to change" -- and that rule is how a reseller's
+     * phones came to be provisioned with no codec block and no admin password
+     * while every screen said they were fine. A copy is the only kind of
+     * starter a reseller can edit, so every reseller who wanted to change one
+     * line held one; a copy nobody had changed a line of was frozen at the
+     * release it was copied from, for good, with no button to bring it forward.
+     *
+     * The text is what is judged, whoever owns the row. A copy that reads
+     * exactly as a release shipped holds no decision of the reseller's, and
+     * carrying it forward undoes nothing.
+     */
     const { STARTER_PHONE_MODELS } = await import('../src/data/phone-models.js');
-    const old = STARTER_PHONE_MODELS.find((m) => m.vendor === 'Yealink').supersedes[0];
+    const yealink = STARTER_PHONE_MODELS.find((m) => m.vendor === 'Yealink');
+    const old = yealink.supersedes[0];
     db4.prepare("INSERT INTO resellers (id,name,slug) VALUES (77,'R','r77')").run();
-    // Byte-identical to what shipped, but theirs -- so still not ours to change.
+    // Named the way the copy route names one, because that label is the
+    // other half of how a copy went unrecognised.
     db4.prepare(
-      `INSERT INTO phone_models (reseller_id,vendor,model,file_pattern,format,template)
-       VALUES (77,'Yealink','T4x / T5x series','{mac}.cfg','text',?)`,
+      `INSERT INTO phone_models (id,reseller_id,vendor,model,file_pattern,format,template)
+       VALUES (7701,77,'Yealink','T4x / T5x series (copy)','{mac}.cfg','text',?)`,
     ).run(old);
 
     mod4.migrate();
     assert.equal(
-      db4.prepare(`SELECT template FROM phone_models WHERE reseller_id = 77`).get().template,
-      old,
+      db4.prepare('SELECT template FROM phone_models WHERE id = 7701').get().template,
+      yealink.template,
+      "the reseller's unedited copy was left behind",
     );
+  });
+
+  test('line endings are not an edit', async () => {
+    // A template saved from Windows, or pasted, arrives with CRLF and trailing
+    // spaces and not one parameter different. Compared byte for byte it was
+    // "edited", and an edited template is one the upgrade must leave alone --
+    // so a whitespace change froze the row as surely as a real edit.
+    const { STARTER_PHONE_MODELS } = await import('../src/data/phone-models.js');
+    const yealink = STARTER_PHONE_MODELS.find((m) => m.vendor === 'Yealink');
+    const crlf = yealink.supersedes[1].replace(/\n/g, '  \r\n');
+    db4.prepare('UPDATE phone_models SET template = ? WHERE id = 7701').run(crlf);
+
+    mod4.migrate();
+    assert.equal(
+      db4.prepare('SELECT template FROM phone_models WHERE id = 7701').get().template,
+      yealink.template,
+    );
+  });
+
+  test("a reseller's copy they edited is left exactly as they left it", async () => {
+    // The rule the change above must not weaken: a row with a decision in it
+    // is theirs. Even when the decision is one added line.
+    const mine = '#!version:1.0.0.1\naccount.1.enable = 1\n## reseller 77 was here\n';
+    db4.prepare('UPDATE phone_models SET template = ? WHERE id = 7701').run(mine);
+    mod4.migrate();
+    assert.equal(db4.prepare('SELECT template FROM phone_models WHERE id = 7701').get().template, mine);
   });
 });
 
