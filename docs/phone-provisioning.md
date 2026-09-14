@@ -910,7 +910,7 @@ use are:
 | `{{keys_yealink}}` | **The whole key wall** — the keys somebody set for this phone, and nothing else. A button nobody touched stays blank. Supersedes `{{park_keys_yealink}}`, which stays for a template that wants the account's whole park orbit written to every handset regardless |
 | `{{keys_polycom}}` | The same in Polycom's attendant syntax |
 | `{{codecs}}` | The device's codecs, comma separated, in preference order — the same list its `allow=` line carries |
-| `{{codecs_yealink}}` | Those codecs as a Yealink codec table, with the rest of the table turned off |
+| `{{codecs_yealink}}` | Those codecs as a Yealink codec table, both ways the firmware reads it — by name (`account.1.codec.opus.enable`, V81 and later) and as the phone's own numbered slots (older firmware) — with every other codec turned off |
 | `{{codecs_polycom}}` | Those codecs as `voice.codecPref.*` attributes — chosen ones ranked, the rest zeroed |
 | `{{codecs_grandstream}}` | Those codecs as preferred-vocoder P-values, `P57` onward |
 | `{{codecs_fanvil}}` | Those codecs as a Fanvil `VoiceCodecMap` — the list *is* the preference, so nothing is ranked or zeroed |
@@ -1108,6 +1108,19 @@ A codec a vendor has no stable parameter for is **left out of that vendor's
 file** rather than guessed at — G.726 on Polycom, today. The generated file
 says which, in a comment. A gap is recoverable; a wrong P-value is stored
 against whatever setting that number happens to be on the firmware.
+
+**Yealink reads its codec table two ways, and the file carries both.**
+Firmware before V81 reads thirteen numbered slots — `account.1.codec.6.enable`
+— where the number is the codec: 1 is PCMU, 2 PCMA, 5 G729, 6 G722, 13 opus.
+V81 and later reads the same table by name — `account.1.codec.g722.enable`,
+`.priority` — and takes a numbered line as the codec that slot has always
+held, whatever `payload_type` says beside it. The release that wrote only
+numbered slots, filled in the order chosen on the device, put opus in slot 1;
+a T58W read slot 1 as PCMU and came up with the right codecs in the wrong
+order. The block now writes each codec into the phone's own slot and then the
+by-name lines, so whichever form a handset reads, it reads the order chosen.
+If a Yealink shows the codecs but not the order, its file predates this: press
+**Re-read**.
 
 The two `park_keys_` variables are the exception to escaping: their value *is*
 several lines of configuration, so they are substituted exactly as generated.

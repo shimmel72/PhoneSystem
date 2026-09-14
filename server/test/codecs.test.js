@@ -70,38 +70,81 @@ describe('what may be saved', () => {
 
 describe('telling a Yealink', () => {
   /**
-   * Numbered slots of four lines, which is what Yealink documents.
+   * Both forms Yealink firmware has read, and the numbered one in the phone's
+   * own numbering.
    *
-   * This has been wrong twice, and both times the file provisioned cleanly
-   * and the phone kept the codecs it shipped with: a Yealink drops a
-   * parameter it does not recognise without a word. The first form wrote
-   * numbered slots without their rtpmap, so a slot kept the payload number
-   * it already had; the second concluded the numbered form was the fault and
-   * wrote a table indexed by codec name, which Yealink does not have at all.
+   * This has been wrong three times, and every time the file provisioned
+   * cleanly: a Yealink drops a parameter it does not recognise without a
+   * word. Numbered slots without their rtpmap; then the by-name form alone,
+   * reverted as a form Yealink "does not have"; then numbered slots filled in
+   * *our* order, opus in slot 1 -- which a T58W read as its own fixed table
+   * and came up with the right codecs in the wrong order, because slot 1 is
+   * PCMU on that firmware whatever the line beside it says.
    *
    * Asserted as whole lines rather than fragments, so the next spelling that
    * is nearly right does not pass.
    */
-  test('writes each chosen codec into a numbered slot with all four lines', () => {
+  test('the numbered slots are the phone’s own: opus is slot 13, PCMU slot 1, G722 slot 6', () => {
     const lines = codecsYealink('opus,ulaw').split('\n');
     for (const want of [
+      'account.1.codec.13.enable = 1',
+      'account.1.codec.13.payload_type = opus',
+      'account.1.codec.13.priority = 1',
+      'account.1.codec.13.rtpmap = 107',
       'account.1.codec.1.enable = 1',
-      'account.1.codec.1.payload_type = opus',
-      'account.1.codec.1.priority = 1',
-      'account.1.codec.1.rtpmap = 107',
-      'account.1.codec.2.enable = 1',
-      'account.1.codec.2.payload_type = PCMU',
-      'account.1.codec.2.priority = 2',
-      'account.1.codec.2.rtpmap = 0',
+      'account.1.codec.1.payload_type = PCMU',
+      'account.1.codec.1.priority = 2',
+      'account.1.codec.1.rtpmap = 0',
+      // Not chosen: off, unranked, and still spelt as the slot the phone has.
+      'account.1.codec.6.enable = 0',
+      'account.1.codec.6.payload_type = G722',
+      'account.1.codec.6.priority = 0',
+      'account.1.codec.6.rtpmap = 9',
     ]) {
       assert.ok(lines.includes(want), `${want} -- got ${lines.join(' | ')}`);
     }
-    // The name-indexed form, gone. Kept as an explicit refusal because it is
-    // the mistake that made a whole block disappear.
-    assert.doesNotMatch(codecsYealink('opus,ulaw'), /codec\.[a-z]/);
+    // And never a codec written into a slot that is not its own.
+    assert.ok(!lines.includes('account.1.codec.1.payload_type = opus'), 'opus written into PCMU’s slot');
   });
 
-  test('the payload numbers are the ones Yealink advertises by default', () => {
+  test('and the same by name, which is what V81 and later firmware reads', () => {
+    const lines = codecsYealink('opus,ulaw').split('\n');
+    for (const want of [
+      'account.1.codec.opus.enable = 1',
+      'account.1.codec.opus.priority = 1',
+      'account.1.codec.pcmu.enable = 1',
+      'account.1.codec.pcmu.priority = 2',
+      'account.1.codec.pcma.enable = 0',
+      'account.1.codec.pcma.priority = 0',
+      'account.1.codec.g722.enable = 0',
+      'account.1.codec.g729.enable = 0',
+      'account.1.codec.g726_32.enable = 0',
+      // Every spelling of iLBC seen on shipping firmware, so none is left on.
+      'account.1.codec.ilbc.enable = 0',
+      'account.1.codec.ilbc_13_33kbps.enable = 0',
+      'account.1.codec.ilbc_15_2kbps.enable = 0',
+    ]) {
+      assert.ok(lines.includes(want), `${want} -- got ${lines.join(' | ')}`);
+    }
+    // After the slots, so a firmware reading both takes the documented form.
+    const firstNamed = lines.findIndex((l) => /codec\.[a-z]/.test(l));
+    const lastSlot = lines.map((l, i) => (/codec\.\d+\./.test(l) ? i : -1)).filter((i) => i >= 0).pop();
+    assert.ok(firstNamed > lastSlot, 'the by-name lines must follow the numbered ones');
+  });
+
+  test('the order chosen is the order ranked, in both forms', () => {
+    const out = codecsYealink('alaw,g722,opus');
+    const prio = (re) => Number(out.match(re)[1]);
+    assert.equal(prio(/codec\.pcma\.priority = (\d+)/), 1);
+    assert.equal(prio(/codec\.g722\.priority = (\d+)/), 2);
+    assert.equal(prio(/codec\.opus\.priority = (\d+)/), 3);
+    assert.equal(prio(/codec\.2\.priority = (\d+)/), 1);
+    assert.equal(prio(/codec\.6\.priority = (\d+)/), 2);
+    assert.equal(prio(/codec\.13\.priority = (\d+)/), 3);
+    assert.equal(prio(/codec\.pcmu\.priority = (\d+)/), 0);
+  });
+
+  test('the payload numbers are the ones Yealink’s own table uses', () => {
     const table = Object.fromEntries(
       codecsYealink('opus,g722,ulaw,alaw,g729,g726')
         .split('\n')
@@ -111,21 +154,33 @@ describe('telling a Yealink', () => {
           return acc;
         }, []),
     );
-    assert.deepEqual(table, { opus: '107', G722: '9', PCMU: '0', PCMA: '8', G729: '18', 'G726-32': '2' });
+    assert.deepEqual(table, {
+      PCMU: '0', PCMA: '8', G723_53: '4', G723_63: '4', G729: '18', G722: '9', iLBC: '106',
+      'G726-16': '103', 'G726-24': '104', 'G726-32': '102', 'G726-40': '105', GSM: '3', opus: '107',
+    });
   });
 
   /**
-   * The table belongs to the phone, not to the file. A slot the file never
+   * The table belongs to the phone, not to the file. A row the file never
    * mentions keeps whatever the handset shipped with, so a phone told to
    * prefer Opus still offers G.729 underneath it.
    */
-  test('turns off every slot past the chosen ones', () => {
+  test('every one of the thirteen slots is written, chosen or not', () => {
     const lines = codecsYealink('opus,ulaw').split('\n');
-    for (let slot = 3; slot <= 12; slot++) {
-      assert.ok(lines.includes(`account.1.codec.${slot}.enable = 0`), `slot ${slot} left as shipped`);
-      assert.ok(!lines.some((l) => l.startsWith(`account.1.codec.${slot}.priority`)), `slot ${slot} ranked while off`);
+    for (let slot = 1; slot <= 13; slot++) {
+      for (const part of ['enable', 'payload_type', 'priority', 'rtpmap']) {
+        assert.ok(lines.some((l) => l.startsWith(`account.1.codec.${slot}.${part} = `)), `slot ${slot} has no ${part}`);
+      }
     }
-    assert.ok(!lines.includes('account.1.codec.13.enable = 0'), 'twelve slots, not more');
+    assert.equal(lines.filter((l) => /codec\.\d+\.enable = 1/.test(l)).length, 2);
+    assert.equal(lines.filter((l) => /codec\.\d+\.enable = 0/.test(l)).length, 11);
+  });
+
+  test('a second account is a second table', () => {
+    const out = codecsYealink('ulaw', { account: 2 });
+    assert.match(out, /^account\.2\.codec\.1\.enable = 1$/m);
+    assert.match(out, /^account\.2\.codec\.pcmu\.priority = 1$/m);
+    assert.doesNotMatch(out, /account\.1\./);
   });
 
   test('says which codecs it had no parameter for', () => {

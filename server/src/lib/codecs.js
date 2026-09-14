@@ -31,8 +31,8 @@
  * @property {string} label   What an administrator is shown.
  * @property {string} hint    Why somebody would pick it.
  * @property {boolean} wideband
- * @property {string} [yealink]      account.N.codec.X.payload_type, Yealink's spelling
- * @property {number} [yealinkRtpmap] account.N.codec.X.rtpmap, the payload number it advertises
+ * @property {string} [yealink]      Yealink's spelling of the payload name -- the key into
+ *                                   YEALINK_CODEC_TABLE below, which carries the slot and number
  * @property {string} [polycom]      the voice.codecPref.* suffix
  * @property {number} [grandstream]  the numeric vocoder id
  * @property {string} [fanvil]       its name in a VoiceCodecMap list
@@ -46,7 +46,6 @@ export const CODECS = [
     hint: 'Wideband, and the one that survives a mobile network. Needs codec_opus on the switch — check with "module show like opus" before relying on it.',
     wideband: true,
     yealink: 'opus',
-    yealinkRtpmap: 107,
     fanvil: 'opus',
     polycom: 'Opus',
     grandstream: 123,
@@ -57,7 +56,6 @@ export const CODECS = [
     hint: 'HD voice between desk phones on the same network. Every vendor here supports it.',
     wideband: true,
     yealink: 'G722',
-    yealinkRtpmap: 9,
     fanvil: 'G722',
     polycom: 'G722',
     grandstream: 9,
@@ -68,7 +66,6 @@ export const CODECS = [
     hint: 'What North American carriers speak. Keep it on any line that reaches the PSTN.',
     wideband: false,
     yealink: 'PCMU',
-    yealinkRtpmap: 0,
     fanvil: 'PCMU',
     polycom: 'G711_Mu',
     grandstream: 0,
@@ -79,7 +76,6 @@ export const CODECS = [
     hint: 'The same thing outside North America.',
     wideband: false,
     yealink: 'PCMA',
-    yealinkRtpmap: 8,
     fanvil: 'PCMA',
     polycom: 'G711_A',
     grandstream: 8,
@@ -90,7 +86,6 @@ export const CODECS = [
     hint: 'An eighth of the bandwidth and it sounds like it. For sites on a thin link.',
     wideband: false,
     yealink: 'G729',
-    yealinkRtpmap: 18,
     fanvil: 'G729',
     polycom: 'G729_AB',
     grandstream: 18,
@@ -101,7 +96,6 @@ export const CODECS = [
     hint: 'Half of G.711 without a licence. Older handsets and some ATAs.',
     wideband: false,
     yealink: 'G726-32',
-    yealinkRtpmap: 2,
     fanvil: 'G726-32',
     grandstream: 2,
     // Polycom spells this per-rate and per-firmware, so it is left out rather
@@ -212,45 +206,71 @@ function omitted(names, vendor) {
 }
 
 /**
- * How many codec slots a Yealink table has. Twelve covers every desk phone
- * and base station this platform ships a template for; a slot number the
- * firmware does not have is ignored, so being one too many costs nothing and
- * being one too few leaves a codec the file never turned off.
+ * Yealink's codec table, as the phone itself numbers it.
+ *
+ * Two forms exist and which one a handset reads depends on its firmware:
+ *
+ *   before V81   `account.1.codec.Y.*`, thirteen numbered slots of four lines
+ *                (enable, payload_type, priority, rtpmap). The numbering
+ *                below is the phone's own -- 1 is PCMU, 6 is G722, 13 is opus
+ *                -- and it is the numbering every template in the wild for
+ *                these firmwares writes (FusionPBX's T4x, T5x and W52P
+ *                templates, byte for byte).
+ *
+ *   V81 onward   `account.1.codec.<name>.enable` and `.priority`, indexed by
+ *                codec name: pcmu, pcma, g722, g729, opus, g726_32 and so on.
+ *                FusionPBX writes this form for the T46U, T54W and T58A/T58W,
+ *                and 3CX for every T-series model but the T19 E2, under a
+ *                comment reading "V81 NEW".
+ *
+ * This file has been wrong about that three times, and each time the phone
+ * said nothing, because a Yealink drops a parameter it does not know without
+ * a word. The first version wrote numbered slots without their rtpmap. The
+ * second wrote the by-name form and was reverted as "not a form Yealink has".
+ * The third wrote numbered slots again, filling them in *our* order -- opus in
+ * slot 1 -- which on a T58W enabled the right codecs in the wrong order: that
+ * firmware reads the numbered form as its own fixed table, so slot 1 is PCMU
+ * whatever the payload_type line beside it says.
+ *
+ * So both forms are written, and the numbered one uses the phone's own slot
+ * for each codec. That is correct under every reading: a firmware that lets a
+ * slot hold any codec is told each slot holds what it already held; one that
+ * treats the slot as fixed agrees with us; one that reads only names ignores
+ * the slots. The by-name lines come second, so where a firmware reads both,
+ * the ones it documents win.
+ *
+ * Priority 1 is offered first. Zero is off. Every row is written, chosen or
+ * not: the table belongs to the phone, and a row the file never mentions keeps
+ * whatever the handset shipped with -- a phone told to prefer Opus still
+ * offers G.729 further down its list until it is told not to. Writing the
+ * zeroes is what makes this a list rather than a prefix.
+ *
+ * `payload` is the spelling in the numbered form (the CODECS entry's
+ * `yealink` field); `rtpmap` the payload number Yealink's own defaults use;
+ * `keys` every spelling of the by-name key seen on shipping firmware, all
+ * written, because an unknown one is ignored and a missing one is a codec
+ * left on. GSM has no known by-name key and is off by default.
  */
-export const YEALINK_CODEC_SLOTS = 12;
+export const YEALINK_CODEC_TABLE = [
+  { slot: 1, payload: 'PCMU', rtpmap: 0, keys: ['pcmu'] },
+  { slot: 2, payload: 'PCMA', rtpmap: 8, keys: ['pcma'] },
+  { slot: 3, payload: 'G723_53', rtpmap: 4, keys: ['g723_53'] },
+  { slot: 4, payload: 'G723_63', rtpmap: 4, keys: ['g723_63'] },
+  { slot: 5, payload: 'G729', rtpmap: 18, keys: ['g729'] },
+  { slot: 6, payload: 'G722', rtpmap: 9, keys: ['g722'] },
+  { slot: 7, payload: 'iLBC', rtpmap: 106, keys: ['ilbc', 'ilbc_13_33kbps', 'ilbc_15_2kbps'] },
+  { slot: 8, payload: 'G726-16', rtpmap: 103, keys: ['g726_16'] },
+  { slot: 9, payload: 'G726-24', rtpmap: 104, keys: ['g726_24'] },
+  { slot: 10, payload: 'G726-32', rtpmap: 102, keys: ['g726_32'] },
+  { slot: 11, payload: 'G726-40', rtpmap: 105, keys: ['g726_40'] },
+  { slot: 12, payload: 'GSM', rtpmap: 3, keys: [] },
+  { slot: 13, payload: 'opus', rtpmap: 107, keys: ['opus'] },
+];
 
-/**
- * Yealink's codec table: numbered slots, each carrying one codec.
- *
- * This has been wrong twice, in opposite directions, and both times the
- * phone said nothing -- a Yealink discards a parameter name it does not
- * recognise without a word, so every wrong form provisioned cleanly and left
- * the handset on the codecs it shipped with. What Yealink documents, and
- * what every template in the wild writes, is a slot with four lines:
- *
- *     account.1.codec.1.enable = 1
- *     account.1.codec.1.payload_type = opus
- *     account.1.codec.1.priority = 1
- *     account.1.codec.1.rtpmap = 107
- *
- * The first version here wrote the slot without its rtpmap. A slot keeps
- * the payload number it already had, so opus written into a slot that had
- * held PCMU went out advertised as payload 0, which is PCMU, and no call was
- * ever negotiated on it. The second version concluded from that failure that
- * the numbered form itself was wrong, and wrote the table indexed by codec
- * name -- account.1.codec.opus.enable -- which is not a form Yealink has, so
- * the whole block was ignored instead of one line of it. This is the third,
- * and it is the documented one with nothing left out.
- *
- * The payload names are Yealink's spellings and the numbers are the ones
- * its own defaults use, recorded on each codec above rather than derived.
- *
- * The zeroes are not padding. The table belongs to the phone: a slot left
- * unwritten keeps whatever the handset shipped with, so a phone told to
- * prefer Opus still offers G.729 further down its list until it is told
- * not to. Turning off every slot past the chosen ones is what makes this a
- * list rather than a prefix.
- */
+/** How many slots the numbered form has; kept for callers that size a check by it. */
+export const YEALINK_CODEC_SLOTS = YEALINK_CODEC_TABLE.length;
+
+/** The chosen codecs as a Yealink file says them -- see YEALINK_CODEC_TABLE. */
 export function codecsYealink(names, { account = 1 } = {}) {
   const chosen = renderable(names, 'yealink');
   if (!chosen.length) return '';
@@ -259,18 +279,31 @@ export function codecsYealink(names, { account = 1 } = {}) {
   const skipped = omitted(names, 'yealink');
   if (skipped.length) lines.push(`## Not set here, no Yealink parameter for it: ${skipped.join(', ')}`);
 
-  chosen.forEach((codec, i) => {
-    const slot = i + 1;
-    lines.push(
-      `account.${account}.codec.${slot}.enable = 1`,
-      `account.${account}.codec.${slot}.payload_type = ${codec.yealink}`,
-      `account.${account}.codec.${slot}.priority = ${slot}`,
-      `account.${account}.codec.${slot}.rtpmap = ${codec.yealinkRtpmap}`,
-    );
-  });
+  // Rank by Yealink's payload spelling, which is what joins a CODECS entry to
+  // its row in the table.
+  const rank = new Map(chosen.map((c, i) => [c.yealink, i + 1]));
+  const rankOf = (row) => rank.get(row.payload) ?? 0;
 
-  for (let slot = chosen.length + 1; slot <= YEALINK_CODEC_SLOTS; slot++) {
-    lines.push(`account.${account}.codec.${slot}.enable = 0`);
+  lines.push('## Numbered slots, the phone\'s own numbering, for firmware before V81');
+  for (const row of YEALINK_CODEC_TABLE) {
+    const r = rankOf(row);
+    lines.push(
+      `account.${account}.codec.${row.slot}.enable = ${r ? 1 : 0}`,
+      `account.${account}.codec.${row.slot}.payload_type = ${row.payload}`,
+      `account.${account}.codec.${row.slot}.priority = ${r}`,
+      `account.${account}.codec.${row.slot}.rtpmap = ${row.rtpmap}`,
+    );
+  }
+
+  lines.push('## The same by name, which is what V81 and later firmware reads');
+  for (const row of YEALINK_CODEC_TABLE) {
+    const r = rankOf(row);
+    for (const key of row.keys) {
+      lines.push(
+        `account.${account}.codec.${key}.enable = ${r ? 1 : 0}`,
+        `account.${account}.codec.${key}.priority = ${r}`,
+      );
+    }
   }
   return lines.join('\n');
 }

@@ -1774,14 +1774,19 @@ describe('registering a phone with the vendor, so it never has to be touched', (
       assert.match(body, /^local_time\.time_format = 0$/m);
       assert.match(body, /^features\.missed_call_popup\.enable = 0$/m);
       assert.match(body, /^features\.intercom\.allow = 1$/m);
-      // And the codecs, as Yealink's numbered slots with all four lines. The
-      // rtpmap is the line the first numbered version left out, and the
-      // name-indexed form that replaced it is one Yealink does not have.
-      assert.match(body, /^account\.1\.codec\.1\.enable = 1$/m);
-      assert.match(body, /^account\.1\.codec\.1\.payload_type = opus$/m);
-      assert.match(body, /^account\.1\.codec\.1\.priority = 1$/m);
-      assert.match(body, /^account\.1\.codec\.1\.rtpmap = 107$/m);
-      assert.doesNotMatch(body, /codec\.[a-z]/);
+      // And the codecs, both ways: the by-name form V81 and later firmware
+      // reads, and the numbered slots older firmware reads -- in the phone's
+      // own numbering, where opus is slot 13 and slot 1 is PCMU. The release
+      // before this one put opus in slot 1, and a T58W took the slot number
+      // over the name beside it: right codecs, wrong order.
+      assert.match(body, /^account\.1\.codec\.opus\.enable = 1$/m);
+      assert.match(body, /^account\.1\.codec\.opus\.priority = 1$/m);
+      assert.match(body, /^account\.1\.codec\.pcmu\.priority = 2$/m);
+      assert.match(body, /^account\.1\.codec\.13\.payload_type = opus$/m);
+      assert.match(body, /^account\.1\.codec\.13\.priority = 1$/m);
+      assert.match(body, /^account\.1\.codec\.13\.rtpmap = 107$/m);
+      assert.match(body, /^account\.1\.codec\.1\.payload_type = PCMU$/m);
+      assert.doesNotMatch(body, /^account\.1\.codec\.1\.payload_type = opus$/m);
     } finally {
       point(was);
       write.close();

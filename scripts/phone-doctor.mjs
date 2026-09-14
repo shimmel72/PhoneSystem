@@ -273,22 +273,38 @@ for (const d of devices) {
 
   const has = (re) => params.some((l) => re.test(l));
   if (d.vendor === 'Yealink') {
-    // The two this has actually been wrong about, named as parameters rather
-    // than as "codecs" -- the point is which spelling reached the file.
-    // Yealink's table is numbered slots of four lines each -- enable,
-    // payload_type, priority, rtpmap -- and both earlier forms this project
-    // wrote were ignored in silence: slots without their rtpmap, and then a
-    // table indexed by codec name, which Yealink does not have.
-    if (has(/^account\.\d+\.codec\.\d+\.payload_type/) && has(/^account\.\d+\.codec\.\d+\.rtpmap/)) {
-      const on = params.filter((l) => /codec\.\d+\.enable = 1/.test(l)).length;
-      console.log(ok(`codecs written as Yealink's numbered slots, with rtpmap (${on} enabled)`));
-    } else if (has(/^account\.\d+\.codec\.\d+\.payload_type/)) {
+    // Which spelling reached the file, named as parameters rather than as
+    // "codecs". Two forms exist: numbered slots (account.1.codec.6.enable,
+    // slot 6 being G722 on the phone's own table) for firmware before V81,
+    // and by name (account.1.codec.g722.enable) from V81 on. Every earlier
+    // release of this project got one of them wrong in silence -- slots
+    // without their rtpmap; names alone, reverted as a form that "does not
+    // exist"; then slots filled in our order, which a T58W read as its own
+    // fixed table and put the right codecs in the wrong order.
+    const named = params.filter((l) => /^account\.\d+\.codec\.[a-z][a-z0-9_]*\.enable = 1/.test(l));
+    const numbered = has(/^account\.\d+\.codec\.\d+\.payload_type/);
+    const numberedRtpmap = has(/^account\.\d+\.codec\.\d+\.rtpmap/);
+    // The order the file asks for, read back from the by-name priorities, so
+    // what is printed is what the phone was told and not what was chosen.
+    const order = named
+      .map((l) => l.match(/codec\.([a-z][a-z0-9_]*)\.enable/)[1])
+      .map((k) => ({ k, p: Number((params.find((l) => l.startsWith(`account.1.codec.${k}.priority = `)) ?? '= 0').split('= ')[1]) }))
+      .sort((a, b) => a.p - b.p)
+      .map((x) => x.k);
+    if (named.length && numbered && numberedRtpmap) {
+      console.log(ok(`codecs written by name for V81+ firmware and as the phone's own slots for older: ${order.join(' > ')}`));
+    } else if (named.length) {
+      console.log(ok(`codecs written by name, which V81 and later firmware reads: ${order.join(' > ')}`));
+      console.log(note('a handset on firmware before V81 reads numbered slots instead; this release writes both'));
+    } else if (numbered && numberedRtpmap) {
+      console.log(bad('codecs written only as numbered slots, filled in the portal\'s order'));
+      console.log(note('V81 and later firmware reads codecs by name and takes the slot number as the codec --'));
+      console.log(note('slot 1 is PCMU whatever is written beside it -- so the right codecs come out in the'));
+      console.log(note('wrong order. Upgrade the portal and Re-read: the block is generated at render time.'));
+      problems++;
+    } else if (numbered) {
       console.log(bad('codecs written as numbered slots without rtpmap -- a slot keeps its old payload number'));
       console.log(note('opus in a slot that held PCMU goes out as payload 0; upgrade the portal, the block is generated'));
-      problems++;
-    } else if (has(/^account\.\d+\.codec\.[a-z][a-z0-9_]*\.enable/)) {
-      console.log(bad('codecs written by codec name (account.1.codec.opus.enable) -- Yealink has no such parameter'));
-      console.log(note('the whole block is ignored; upgrade the portal, the block is generated at render time'));
       problems++;
     } else {
       console.log(bad('no codec parameters in the file at all'));
