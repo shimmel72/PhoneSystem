@@ -11,6 +11,7 @@ import { recordCeilingHit } from './ceiling-alerts.js';
 import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spam.js';
 import { recordQuality } from './call-quality.js';
 import { AmiClient } from './ami.js';
+import { GRACEFUL_RELOADS } from './apply-config.js';
 import { rateCall, defaultDeckFor, taxPctFor } from './rating.js';
 import { locationFor, isDispatchable, formatAddress, callerName } from './e911.js';
 import {
@@ -328,7 +329,10 @@ class MockDriver {
   }
 
   async reload() {
-    return { success: true, message: 'module reload res_pjsip.so issued (simulated)' };
+    // The same shape the AMI driver answers with, so the screen and the
+    // audit entry read the same on a laptop as on a switch.
+    const reloads = GRACEFUL_RELOADS.map((command) => ({ command, ok: true, detail: 'simulated' }));
+    return { success: true, reloads, message: `${reloads.length} modules reloaded gracefully (simulated)` };
   }
 
   async reloadModule(name) {
@@ -1899,20 +1903,41 @@ export class AmiDriver {
     return { success: !failed, message: output || 'reload issued' };
   }
 
+  /**
+   * Every generated file re-read, gracefully.
+   *
+   * One module reload per file the sync writes -- dialplan, PJSIP, features,
+   * voicemail, parking -- each of which swaps configuration in memory and
+   * leaves every channel already up exactly as it was. Never `core restart`,
+   * which would drop them, and never `core reload`, which reloads every
+   * module on the switch for a change that touched one account's dialplan.
+   *
+   * This used to reload PJSIP alone, so the button re-read the endpoints
+   * and left a rebuilt ring group as it was. `success: true` used to be
+   * unconditional too; Asterisk answers a CLI command with prose, not a
+   * status, so the text is the only thing there is to read, and it is read
+   * per command.
+   */
   async reload() {
-    const res = await this.client.action({ Action: 'Command', Command: 'module reload res_pjsip.so' });
-    const output = String(res.Output || res.Message || '').trim();
-    // `success: true` used to be unconditional, which made this button always
-    // report that it had worked. It had not: the command was spelled `pjsip
-    // reload`, which Asterisk does not have, so the answer was "No such
-    // command" and the portal said "reload issued" on top of it.
-    //
-    // Asterisk answers a CLI command with prose, not a status, so the text is
-    // the only thing there is to read.
-    const failed = /No such command|Command .* not found|Unable to/i.test(output);
+    const reloads = [];
+    for (const command of GRACEFUL_RELOADS) {
+      let output;
+      try {
+        const res = await this.client.action({ Action: 'Command', Command: command });
+        output = String(res.Output || res.Message || '').trim();
+      } catch (err) {
+        output = `Error: ${err.message}`;
+      }
+      const ok = !/No such command|Command .* not found|Unable to|reported a reload failure|not loaded|^Error/im.test(output);
+      reloads.push({ command, ok, detail: (output.split('\n')[0] || 'reload issued').slice(0, 200) });
+    }
+    const failed = reloads.filter((r) => !r.ok);
     return {
-      success: !failed,
-      message: output || 'reload issued',
+      success: failed.length === 0,
+      reloads,
+      message: failed.length
+        ? `${failed.length} reload(s) refused: ${failed.map((f) => `${f.command} -- ${f.detail}`).join('; ')}`
+        : `${reloads.length} modules reloaded gracefully`,
     };
   }
 }

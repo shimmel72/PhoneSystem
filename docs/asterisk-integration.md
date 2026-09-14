@@ -114,9 +114,20 @@ AMI line protocol — no dependency — with auto-reconnect. The driver
 | Registrations | `PJSIPShowContacts`, `PJSIPShowEndpoints`, `ContactStatus` |
 | Click-to-call | `Originate` |
 | Hang up a channel | `Hangup` |
-| Reload config | `Command: module reload res_pjsip.so` |
+| Apply changes (fallback) | `Command: dialplan reload`, `module reload res_pjsip.so`, `module reload features`, `module reload app_voicemail.so`, `module reload res_parking.so` — one graceful reload per generated file, never a restart |
 | Re-read (tell a phone to fetch again) | `PJSIPNotify` — **needs `res_pjsip_notify.so`**, see below |
 | CDR capture | `Cdr` event → rated and stored |
+
+**Apply changes to the switch** is on Live calls and on Settings → System, for
+every administrator. Changes reach the switch on their own within a minute
+through the sync timer; the button is the same act done now, and it is
+graceful by construction — module reloads swap configuration in memory and
+calls in progress carry on. With `phonesystem-apply.path` installed (see
+`deploy/systemd/README.md`) the press writes the generated files and reloads
+only the modules that changed; without it, the portal falls back to the
+reloads in the table above against the files the timer last wrote, and says so.
+Provisioning templates are not part of this: they stay with the reseller or
+the platform that owns them.
 
 **One module is not in the default set on every build: `res_pjsip_notify.so`.**
 It provides the `PJSIPNotify` action, and it is the only thing here that a

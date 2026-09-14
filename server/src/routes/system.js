@@ -13,6 +13,7 @@ import {
   asterisk, renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderOutbound,
   renderVoicemailConf, renderParkingConf,
 } from '../services/asterisk.js';
+import { applyConfiguration } from '../services/apply-config.js';
 import { settingsFor, onDemandAllowed, relativePathFor, storageRoot } from '../services/recording.js';
 import { extensionForChannel } from '../services/recording-store.js';
 import { qualityReport } from '../services/call-quality.js';
@@ -290,12 +291,41 @@ async function recordable(req, { starting = true } = {}) {
   return { target, tenant, extension, settings };
 }
 
+/**
+ * Apply the configuration to the switch, now, without dropping a call.
+ *
+ * Any administrator. The switch takes changes on its own within a minute,
+ * and every route that changes the phone system is open to every admin of
+ * it -- so the button that makes a change live now is theirs as well. It
+ * was platform-only and reloaded PJSIP alone; a reseller who had rebuilt a
+ * ring group could not make it live, and a platform admin who pressed it
+ * got the endpoints re-read and the dialplan left as it was.
+ *
+ * Graceful by construction -- module reloads, never a restart -- so the
+ * cost of the button being pressed on a busy switch is a reload the switch
+ * would have done on the timer anyway. Throttled per person: it is a switch
+ * wide action, and a finger held on the button is not a reason to reload
+ * four times a second.
+ *
+ * Templates are not in this: what a phone is provisioned with stays with
+ * the reseller or the platform that owns the template.
+ */
 router.post(
   '/reload',
-  requireRole('super_admin'),
+  requireRole('customer_admin'),
+  throttle({ name: 'apply-config', limit: 4, windowMs: 60_000, keyBy: (req) => `user:${req.user?.id ?? req.ip}` }),
   wrap(async (req, res) => {
-    const result = await asterisk().reload();
-    audit(req, { action: 'asterisk.reload', entity: 'system' });
+    const result = await applyConfiguration({ driver: asterisk() });
+    audit(req, {
+      action: 'asterisk.reload',
+      entity: 'system',
+      detail: {
+        via: result.via,
+        ok: result.ok,
+        written: result.written,
+        reloads: (result.reloads ?? []).map((r) => `${r.command}${r.ok ? '' : ' FAILED'}`),
+      },
+    });
     res.json({ data: result });
   }),
 );

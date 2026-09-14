@@ -38,4 +38,7 @@ RestrictAddressFamilies=AF_UNIX
 ReadWritePaths=/etc/asterisk
 ReadWritePaths=/opt/phonesystem/data
 ReadWritePaths=/var/run/asterisk
+# The apply spool: the portal's "Apply changes" leaves a request here and
+# reads the answer back -- see phonesystem-apply.path.
+ReadWritePaths=/run/phonesystem
 ReadOnlyPaths=/opt/phonesystem/app

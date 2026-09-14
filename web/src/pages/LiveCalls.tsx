@@ -53,9 +53,15 @@ export function LiveCalls() {
     success: 'Recording stopped',
   });
 
+  // Apply the configuration now, gracefully -- every admin's button. The
+  // switch takes changes on its own within a minute; this is the same act,
+  // now, and calls in progress are not touched. The answer says what was
+  // written and reloaded, or that the files could not be written first
+  // because the apply unit is not installed.
   const reload = useAction({
     request: () => post('/system/reload'),
-    success: (d: any) => d.message ?? 'Asterisk reloaded',
+    success: (d: any) => d.message ?? 'Applied',
+    tone: (d: any) => (d?.ok ? 'good' : 'warning'),
   });
 
   const online = registrations.filter((r) => r.state === 'Reachable').length;
@@ -66,9 +72,13 @@ export function LiveCalls() {
         title="Live calls"
         subtitle="Channels currently up on the switch, refreshed every few seconds"
         actions={
-          isSuper && (
-            <Button onClick={() => reload.mutate(undefined)} disabled={reload.isPending}>
-              Reload PJSIP config
+          canEdit && (
+            <Button
+              onClick={() => reload.mutate(undefined)}
+              disabled={reload.isPending}
+              title="Write the configuration to the switch and reload what changed. Calls in progress carry on."
+            >
+              {reload.isPending ? 'Applying…' : 'Apply changes to the switch'}
             </Button>
           )
         }

@@ -306,11 +306,16 @@ describe('telling the switch to re-read its config', () => {
   const RELOAD = 'module reload res_pjsip.so';
 
   test('the SIP reload names a command Asterisk actually has', () => {
-    for (const f of ['../../scripts/sync-asterisk.mjs', '../src/services/asterisk.js']) {
+    // The driver's list of graceful reloads lives in apply-config.js and the
+    // driver imports it, so the command is looked for there.
+    for (const f of ['../../scripts/sync-asterisk.mjs', '../src/services/apply-config.js']) {
       const src = fs.readFileSync(path.join(import.meta.dirname, f), 'utf8');
       assert.match(src, new RegExp(RELOAD.replace(/\./g, '\\.')), `${f} does not issue ${RELOAD}`);
       assert.doesNotMatch(src, /'pjsip reload'|"pjsip reload"/, `${f} still issues the command that does not exist`);
     }
+    const driver = fs.readFileSync(path.join(import.meta.dirname, '../src/services/asterisk.js'), 'utf8');
+    assert.match(driver, /GRACEFUL_RELOADS/, 'the driver reloads from the shared list');
+    assert.doesNotMatch(driver, /'pjsip reload'|"pjsip reload"/);
   });
 
   test('a reload that Asterisk refused is not reported as success', async () => {

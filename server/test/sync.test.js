@@ -200,4 +200,60 @@ describe('pushing configuration to Asterisk', () => {
     // And the change is still pending afterwards, not silently consumed.
     assert.match(sync(), /wrote /);
   });
+
+  test('a request from the portal’s Apply button is consumed, forces the reloads, and is answered', () => {
+    /**
+     * The portal cannot write /etc/asterisk, so its Apply button leaves a
+     * request in a spool that a path unit watches, and this script answers
+     * it. Nothing changed on disk here -- the run above wrote everything --
+     * so without the request this would be "no changes"; with it, every
+     * module is reloaded, because somebody pressed the button to make the
+     * switch re-read now, and a reload is graceful either way.
+     */
+    const spool = path.join(dir, 'apply');
+    fs.mkdirSync(spool, { recursive: true });
+    fs.writeFileSync(path.join(spool, 'abcdef0123456789ab.req'), 'apply\n');
+    // A stale result nobody collected, which the sync sweeps.
+    const stale = path.join(spool, 'ffffffffffffffffff.res');
+    fs.writeFileSync(stale, '{}');
+    const old = new Date(Date.now() - 10 * 60_000);
+    fs.utimesSync(stale, old, old);
+    // Something that is not a request, which is left alone.
+    fs.writeFileSync(path.join(spool, 'notes.txt'), 'x');
+
+    // A stand-in for the asterisk CLI that accepts every reload.
+    const bin = path.join(dir, 'bin');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'asterisk'), '#!/bin/sh\necho "Module reloaded."\n', { mode: 0o755 });
+
+    const out = execFileSync(process.execPath, [SCRIPT], {
+      cwd: ROOT,
+      env: { ...process.env, DB_PATH: dbPath, ASTERISK_ETC: etc, APPLY_SPOOL: spool, PATH: `${bin}:${process.env.PATH}` },
+      encoding: 'utf8',
+    });
+    assert.match(out, /reloaded\s+dialplan reload/);
+    assert.match(out, /reloaded\s+module reload res_pjsip\.so/);
+    assert.match(out, /5 reload\(s\)/);
+
+    const left = fs.readdirSync(spool).sort();
+    assert.deepEqual(left, ['abcdef0123456789ab.res', 'notes.txt'], 'request consumed, stale result swept, stranger left alone');
+    const answer = JSON.parse(fs.readFileSync(path.join(spool, 'abcdef0123456789ab.res'), 'utf8'));
+    assert.equal(answer.ok, true);
+    assert.equal(answer.wrote, 0);
+    assert.equal(answer.reloads.length, 5);
+    assert.ok(answer.reloads.every((r) => r.ok && /^dialplan reload|^module reload/.test(r.command)));
+    assert.match(answer.at, /^\d{4}-\d{2}-\d{2}T/);
+  });
+
+  test('a dry run does not consume a request it will not act on', () => {
+    const spool = path.join(dir, 'apply-dry');
+    fs.mkdirSync(spool, { recursive: true });
+    fs.writeFileSync(path.join(spool, 'abcdef0123456789ab.req'), 'apply\n');
+    execFileSync(process.execPath, [SCRIPT, '--dry-run'], {
+      cwd: ROOT,
+      env: { ...process.env, DB_PATH: dbPath, ASTERISK_ETC: etc, APPLY_SPOOL: spool },
+      encoding: 'utf8',
+    });
+    assert.deepEqual(fs.readdirSync(spool), ['abcdef0123456789ab.req']);
+  });
 });

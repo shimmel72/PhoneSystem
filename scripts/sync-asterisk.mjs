@@ -65,8 +65,67 @@ const noReload = args.has('--no-reload') || dryRun;
  * switch. Running it again cannot help, which is not what "run the sync"
  * sounds like.
  */
-const forceReload = args.has('--reload');
+/**
+ * Requests from the portal's Apply button.
+ *
+ * The portal cannot write /etc/asterisk, so it leaves a file in a spool that
+ * a systemd path unit watches, and that unit starts this script. Each
+ * request is answered with a result file the portal reads back -- what was
+ * written, what was reloaded, and whether the switch accepted it. A request
+ * forces the reloads: somebody pressed the button because they want the
+ * switch to re-read now, and a reload is graceful either way.
+ *
+ * Taken before anything else, so the reply describes this run. Not in a dry
+ * run, which must not consume a request it will not act on.
+ */
+const APPLY_SPOOL = process.env.APPLY_SPOOL || '/run/phonesystem/apply';
+const requests = dryRun ? [] : takeApplyRequests(APPLY_SPOOL);
+const forceReload = args.has('--reload') || requests.length > 0;
 const quiet = args.has('--quiet');
+
+function takeApplyRequests(spool) {
+  let names;
+  try {
+    names = fs.readdirSync(spool);
+  } catch {
+    return [];
+  }
+  const taken = [];
+  for (const name of names) {
+    const file = path.join(spool, name);
+    // A result nobody collected: the portal deletes its own the moment it
+    // reads it, so anything older is from a request that timed out.
+    if (name.endsWith('.res')) {
+      try {
+        if (Date.now() - fs.statSync(file).mtimeMs > 5 * 60_000) fs.unlinkSync(file);
+      } catch {
+        // Gone already.
+      }
+      continue;
+    }
+    if (!/^[0-9a-f]{18}\.req$/.test(name)) continue;
+    try {
+      fs.unlinkSync(file);
+      taken.push(name.slice(0, -4));
+    } catch {
+      // Consumed by a run that overlapped this one.
+    }
+  }
+  return taken;
+}
+
+/** One result per request, renamed into place so the portal never reads half of it. */
+function answerApplyRequests(result) {
+  for (const token of requests) {
+    const file = path.join(APPLY_SPOOL, `${token}.res`);
+    try {
+      fs.writeFileSync(`${file}.tmp`, `${JSON.stringify(result)}\n`, { mode: 0o644 });
+      fs.renameSync(`${file}.tmp`, file);
+    } catch (err) {
+      console.error(`  could not answer the portal's apply request: ${err.message}`);
+    }
+  }
+}
 
 const ETC = process.env.ASTERISK_ETC || '/etc/asterisk';
 const PJSIP_D = path.join(ETC, 'pjsip.d');
@@ -306,6 +365,9 @@ if (wrote && !dryRun) {
   }
 }
 
+/** What each reload answered, for the log and for the portal's request. */
+const reloadResults = [];
+
 if (!wrote && !removed && !forceReload) {
   log('  no changes');
   // "No changes" answers a question nobody asked.
@@ -355,13 +417,26 @@ if (!wrote && !removed && !forceReload) {
         throw new Error(out.trim().split('\n')[0]);
       }
       log(`  reloaded     ${cmd}`);
+      reloadResults.push({ command: cmd, ok: true, detail: out.trim().split('\n')[0].slice(0, 200) });
     } catch (err) {
       // Loud and non-zero. A sync that wrote new configuration and failed to
       // reload has left the switch running the old one, and reporting success
       // there is how a change is believed live for a week.
-      console.error(`  FAILED       ${cmd}: ${err.stderr?.toString().trim() || err.message}`);
+      const detail = (err.stderr?.toString().trim() || err.message).slice(0, 200);
+      console.error(`  FAILED       ${cmd}: ${detail}`);
+      reloadResults.push({ command: cmd, ok: false, detail });
       process.exitCode = 1;
     }
   }
   log(`\n  ${wrote} written, ${removed} removed, ${reloads.length} reload(s)\n`);
 }
+
+answerApplyRequests({
+  ok: process.exitCode !== 1,
+  wrote,
+  removed,
+  reloads: reloadResults,
+  // Written but not reloaded is a state the portal has to be able to say.
+  skipped_reloads: noReload ? reloads : [],
+  at: new Date().toISOString(),
+});

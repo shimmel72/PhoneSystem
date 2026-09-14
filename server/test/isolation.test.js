@@ -109,6 +109,10 @@ const env = {
   // assertion in the file would fail for one reason that has nothing to do
   // with what any of them are about. The second factor has its own suite.
   MFA_REQUIRED: 'false',
+  // Nowhere to spool an apply request -- a path under a file cannot be
+  // created -- so the apply button takes its fallback at once rather than
+  // waiting a minute for a sync unit that is not here.
+  APPLY_SPOOL: '/dev/null/apply',
   CNAM_SIMULATED_PROPAGATION_SECONDS: '3',
   // The sweep would otherwise race the tests, flipping a listing to live
   // between the assertion that it is pending and the one that it is not.
@@ -1399,9 +1403,20 @@ describe('privilege boundaries', () => {
     assert.equal(res.status, 403);
   });
 
-  test('only the platform operator may reload Asterisk', async () => {
-    assert.equal((await api('/system/reload', { token: tokens.northwind, method: 'POST' })).status, 403);
-    assert.equal((await api('/system/reload', { token: tokens.super, method: 'POST' })).status, 200);
+  test('every administrator may apply changes to the switch; a phone user may not', async () => {
+    // Every route that changes the phone system is open to every admin of
+    // it, so the button that makes a change live now is theirs as well. It
+    // is graceful -- module reloads, never a restart -- which is what makes
+    // that safe to hand out.
+    for (const token of [tokens.acme, tokens.northwind, tokens.super]) {
+      const res = await api('/system/reload', { token, method: 'POST' });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(typeof res.body.data.message, 'string');
+      assert.ok(Array.isArray(res.body.data.reloads));
+      assert.ok(res.body.data.reloads.some((r) => r.command === 'dialplan reload'), 'the dialplan is part of it');
+    }
+    const user = await api('/system/reload', { token: tokens.acmeUser, method: 'POST' });
+    assert.ok([401, 403].includes(user.status), `a phone user got ${user.status}`);
   });
 });
 

@@ -122,3 +122,43 @@ and install `deploy/sudoers.d/phonesystem-fail2ban`. That is fewer moving
 parts, at the cost of letting the internet-facing service use setuid binaries.
 It is a reasonable trade for a lab and a poor one for a switch on a public
 address; the helper exists so you do not have to make it.
+
+# Applying changes from the portal
+
+Every administrator has an **Apply changes to the switch** button, on Live
+calls and on Settings → System. The switch takes changes on its own within a
+minute through `phonesystem-sync.timer`; the button is the same act done now.
+It is graceful either way — the sync reloads modules, never restarts — so
+calls in progress are not touched.
+
+The portal cannot write `/etc/asterisk`, and should not be able to. So the
+button works the way Unban does: the portal leaves a request in
+`/run/phonesystem/apply`, a path unit starts the sync service that already
+runs on the timer, the sync writes what changed, reloads it, and leaves its
+report in the same directory for the portal to read back. A request forces
+the reloads whether or not a file changed, because somebody pressed the button
+to make the switch re-read now.
+
+## Install
+
+```bash
+sudo cp /opt/phonesystem/app/deploy/systemd/phonesystem-apply.path /etc/systemd/system/
+sudo cp /opt/phonesystem/app/deploy/systemd/phonesystem-sync.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now phonesystem-apply.path
+```
+
+The second copy matters: `phonesystem-sync.service` gained
+`ReadWritePaths=/run/phonesystem` so it can answer, and an older copy of the
+unit will run the sync and then be refused when it writes the reply — the
+portal then waits for its minute and falls back.
+
+The portal needs the same `RuntimeDirectory=phonesystem` on its own unit as the
+unban helper does, described above.
+
+## Without the unit
+
+The button still works, one step short: the portal asks the switch to re-read
+the generated files it already has — those are the ones the timer last wrote,
+up to a minute ago — and the answer says exactly that, rather than reporting
+"applied" about a file that was not written.

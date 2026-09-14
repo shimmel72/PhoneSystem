@@ -1,0 +1,34 @@
+# Notice when somebody presses "Apply changes to the switch" in the portal.
+#
+# The portal drops a file in /run/phonesystem/apply and this starts the same
+# sync service the timer runs -- it writes what changed into /etc/asterisk and
+# reloads only those modules, gracefully, so calls in progress carry on. The
+# request forces the reloads whether or not a file changed, because somebody
+# pressed the button to make the switch re-read now.
+#
+# Without this unit the button still works, one step short: the portal asks
+# the switch to re-read the files it has, which are the ones the timer last
+# wrote, up to a minute ago -- and it says so.
+#
+# Install:
+#   sudo cp deploy/systemd/phonesystem-apply.path /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now phonesystem-apply.path
+#
+# The sync service must be allowed to answer: phonesystem-sync.service carries
+# ReadWritePaths=/run/phonesystem for that. And the portal needs the spool --
+# RuntimeDirectory=phonesystem on phonesystem.service, as for the unban helper.
+
+[Unit]
+Description=Watch for apply requests from the PhoneSystem portal
+Documentation=file:///opt/phonesystem/app/deploy/systemd/README.md
+
+[Path]
+# The directory is created by the portal on the first press, so it is
+# routinely absent -- systemd watches the nearest existing parent and picks
+# it up when it appears.
+DirectoryNotEmpty=/run/phonesystem/apply
+Unit=phonesystem-sync.service
+
+[Install]
+WantedBy=multi-user.target

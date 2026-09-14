@@ -52,15 +52,12 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // rate deck is that per destination.
       { to: '/trunks', label: 'SIP trunks', icon: 'link', roles: ['super_admin'] },
       { to: '/rates', label: 'Wholesale rates', icon: 'tag', roles: ['super_admin'] },
-      // The platform's own shelf: the plans every reseller sells, and what a
-      // seat on each costs them. Here rather than under Customers, where the
-      // reseller's copy of this link lives, because "whose plans?" -- the
-      // question that moved Accounts and pricing under a reseller -- has an
-      // answer for these and it is the operator's. Routing them through a
-      // reseller instead left the operator with no door to their own shelf:
-      // the only way in was a reseller's pricing page, which is scoped and
-      // titled as that reseller's and is the wrong place to publish from.
-      { to: '/plans', label: 'Subscription plans', icon: 'layers', roles: ['super_admin'] },
+      // Provisioning templates belong to the platform and to each reseller,
+      // never to one customer's phone system, so the screen lives with the
+      // operator's other tools. It was listed under Phone system as well, and
+      // that read as a thing an account owned.
+      { to: '/provisioning', label: 'Phone provisioning', icon: 'download',
+        roles: ['super_admin', 'reseller_admin', 'reseller_tech'] },
       { to: '/tax', label: 'Tax rates', icon: 'percent', roles: ['super_admin', 'reseller_admin'] },
       // One jail protects the whole switch, and the banned list is a running
       // account of who is attacking the platform. Neither is a reseller's.
@@ -83,12 +80,6 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // that does not exist yet.
       { to: '/quotes', label: 'Quotes', icon: 'quote', needs: 'pricing', roles: ['reseller_admin', 'reseller_tech'] },
       { to: '/plans', label: 'Plans', icon: 'layers', roles: ['reseller_admin', 'reseller_tech'] },
-      // The same route as the one under Phone system. Only one shell is ever
-      // on screen, so only one of the two is ever visible -- and a template
-      // belongs to the reseller rather than to a customer, so it has to be
-      // reachable without entering one.
-      { to: '/provisioning', label: 'Phone provisioning', icon: 'download',
-        roles: ['super_admin', 'reseller_admin', 'reseller_tech'] },
       { to: '/invoices', label: 'Invoices', icon: 'receipt', needs: 'pricing' },
     ],
   },
@@ -101,13 +92,15 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // screens, with nothing on either saying the first half was unfinished
       // without the second.
       { to: '/users', label: 'Users', icon: 'user' },
+      // The platform's own shelf: the plans every reseller sells, and what a
+      // seat on each costs them. Beside Users, because a seat on a plan is
+      // what a user is billed as, and that is the question being asked when
+      // somebody is inside an account looking at its people. Operator only;
+      // a reseller's priced copy of the shelf is Plans under Customers.
+      { to: '/plans', label: 'Subscription plans', icon: 'layers', roles: ['super_admin'] },
       { to: '/devices', label: 'Devices', icon: 'device' },
-      // Beside Devices, because it is the same hardware seen from the other
-      // end: a device is what registers, and this is the file that tells it
-      // how. Staff reach the same screen from their own console -- see the
-      // Customers section -- since the templates are theirs and not any one
-      // account's.
-      { to: '/provisioning', label: 'Phone provisioning', icon: 'download' },
+      // Phone provisioning is not here: the templates belong to the platform
+      // and to each reseller, so the screen lives under Platform.
       // Porting is not its own nav entry: it is reached from the Phone
       // numbers page, which is where you are when you want a number brought
       // in. /porting is still a route, so the link and any bookmark work.
@@ -465,9 +458,9 @@ export function Layout() {
  */
 export const PBX_ONLY_PATHS = (() => {
   const inPbx = NAV.filter((s) => s.mode === 'pbx').flatMap((s) => s.items.map((i) => i.to));
-  // Minus anything that is also reachable from the console. /provisioning is
-  // in both sections on purpose -- the templates belong to the reseller, not
-  // to any one customer -- and treating it as customer-only would take a
+  // Minus anything that is also reachable from the console. /plans is in
+  // both -- the operator's shelf under Phone system, a reseller's pricing of
+  // it under Customers -- and treating it as customer-only would take a
   // reseller's own screen away from them.
   const elsewhere = new Set(
     NAV.filter((s) => s.mode !== 'pbx').flatMap((s) => s.items.map((i) => i.to)),

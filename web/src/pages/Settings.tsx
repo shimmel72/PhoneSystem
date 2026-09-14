@@ -152,7 +152,10 @@ export function Settings() {
 
         {active === 'system' && (
           <>
-            {canEdit && <MailCard />}
+            {canEdit && <ApplyCard />}
+            {/* The mail card asks an endpoint that answers staff only, so a
+                customer administrator was shown a card that could only fail. */}
+            {canEdit && !isCustomer && <MailCard />}
             {isSuper && <SwitchCard />}
 
             {tenantId && (
@@ -229,6 +232,62 @@ export function Settings() {
  * the switch is reading configuration from somewhere other than the files
  * this portal generates.
  */
+/**
+ * Apply changes to the switch, now, for whoever just made them.
+ *
+ * The switch takes changes on its own within a minute. This is the same act
+ * at the press of a button, by any administrator: the files are written and
+ * only the modules that changed are reloaded, gracefully, so calls in
+ * progress carry on. The answer says what was written and reloaded -- or
+ * that the files could not be written first, when the apply unit is not
+ * installed on the host, in which case the switch re-reads what it has.
+ */
+function ApplyCard() {
+  const [result, setResult] = useState<any>(null);
+  const apply = useAction({
+    request: () => post('/system/reload'),
+    success: (d: any) => d?.message ?? 'Applied',
+    tone: (d: any) => (d?.ok ? 'good' : 'warning'),
+    // The action hands back the unwrapped answer; kept on the card as well
+    // as in the toast, because the toast is gone before the reload list has
+    // been read.
+    onDone: (data: any) => setResult(data?.data ?? data ?? null),
+  });
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader
+        title="Apply changes to the switch"
+        subtitle="Changes reach the switch on their own within a minute. This does it now, without dropping calls in progress."
+        action={
+          <Button variant="primary" disabled={apply.isPending} onClick={() => apply.mutate(undefined)}>
+            {apply.isPending ? 'Applying…' : 'Apply now'}
+          </Button>
+        }
+      />
+      <div className="space-y-2 p-5 text-sm">
+        <ErrorNote error={apply.error} />
+        {result && (
+          <>
+            <p className={result.ok ? 'text-slate-700 dark:text-neutral-300' : 'text-amber-700 dark:text-amber-400'}>
+              {result.message}
+            </p>
+            {result.note && <p className="text-xs text-slate-500 dark:text-neutral-400">{result.note}</p>}
+            {Array.isArray(result.reloads) && result.reloads.length > 0 && (
+              <ul className="text-xs text-slate-500 dark:text-neutral-400">
+                {result.reloads.map((r: any) => (
+                  <li key={r.command}>
+                    <code>{r.command}</code> — {r.ok ? 'reloaded' : `refused: ${r.detail}`}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+      </div>
+    </Card>
+  );
+}
+
 function SwitchCard() {
   const { data, isLoading } = useQuery({
     queryKey: ['pbx-status'],
