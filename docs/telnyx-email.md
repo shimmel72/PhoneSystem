@@ -176,11 +176,13 @@ and prints whatever Telnyx said back.
   wrong shape. The request body is built in one place — `telnyxBody()` in
   `server/src/services/mailer.js` — and attachments in one function beside it,
   `telnyxAttachment()`; the script sends exactly that body, so a test that
-  passes proves the portal's own request. The From goes as `from_email` (the
-  address alone) and `from_name`: `from_email has invalid format` was the
-  display-name form, `Skyway <no-reply@…>`, being sent as one string, and is
-  fixed. If Telnyx rejects `from_name` as a field, the message is sent again
-  without it.
+  passes proves the portal's own request. The From goes in `from` as the
+  address alone, with the display name beside it in `from_name`. Two real
+  refusals settled that: `from_email has invalid format` was the display-name
+  form, `Skyway <no-reply@…>`, sent in `from` (their validator names the value
+  `from_email`); and `from, to, and subject (or template_id) are required`
+  was the address sent as `from_email`. If Telnyx ever rejects `from_name` by
+  name, the message is sent again without it.
 - **Mail stops after a while.** Telnyx monitors the DNS records for drift. If
   they are removed or edited at your DNS provider, sending stops. `--domain`
   re-checks all of them.

@@ -118,16 +118,18 @@ describe('sending through Telnyx', () => {
     assert.ok(!('text' in body) && !('html' in body));
   });
 
-  test('the From is sent as an address and a name, apart', async () => {
-    // A real deployment sent `Skyway <no-reply@cloudpathway.org>` as one
-    // string and got "from_email has invalid format" back -- a complaint
-    // about angle brackets that reads as a complaint about the domain.
+  test('the From is sent as a bare address in `from`, with the name apart', async () => {
+    // Two real refusals decided this. `Skyway <no-reply@…>` in `from` came
+    // back "from_email has invalid format" -- their name for the value of
+    // `from`, failing on the angle brackets. The address in `from_email`
+    // came back "from, to, and subject (or template_id) are required". So:
+    // `from`, address alone.
     reply(200, {});
     await mailer().send({ to: 'dana@example.com', subject: 'Hello', text: 'Hi' });
     const body = sent();
-    assert.equal(body.from_email, 'noreply@example.com');
+    assert.equal(body.from, 'noreply@example.com');
     assert.equal(body.from_name, 'Skyway');
-    assert.ok(!('from' in body), 'the combined form is not sent at all');
+    assert.ok(!('from_email' in body), 'from_email is not a field Telnyx reads');
   });
 
   test('a bare MAIL_FROM sends no name, and a quoted name loses its quotes', async () => {
@@ -153,7 +155,7 @@ describe('sending through Telnyx', () => {
     assert.equal(calls.length, 2);
     assert.ok('from_name' in JSON.parse(calls[0].init.body));
     assert.ok(!('from_name' in JSON.parse(calls[1].init.body)));
-    assert.equal(JSON.parse(calls[1].init.body).from_email, 'noreply@example.com');
+    assert.equal(JSON.parse(calls[1].init.body).from, 'noreply@example.com');
     assert.match(out.detail, /em_2/);
   });
 

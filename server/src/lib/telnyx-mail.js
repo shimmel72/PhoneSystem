@@ -13,11 +13,15 @@
 /**
  * MAIL_FROM as the two things it is: an address, and a name to show.
  *
- * Telnyx takes them apart. Its field is `from_email`, and a value in the
- * shape people write -- `Skyway <no-reply@example.com>` -- comes back as
- * "from_email has invalid format", which reads as a problem with the domain
- * and is a problem with the angle brackets. So the address goes alone in
- * `from_email`, and the name, when there is one, in `from_name`.
+ * Learned from two refusals on a real account, in order. Sent as one string
+ * in `from` -- `Skyway <no-reply@example.com>`, the shape people write --
+ * Telnyx answered "from_email has invalid format": their name for the value
+ * of `from`, failing on the angle brackets. Sent as `from_email` instead, it
+ * answered "from, to, and subject (or template_id) are required", so the
+ * field is `from` and it takes the address alone. The name goes beside it
+ * in `from_name`, which the API ignored without complaint when it was sent
+ * with the wrong field -- so it costs nothing if unsupported, and the driver
+ * drops it and sends again if it is ever rejected by name.
  */
 export function telnyxFrom(value) {
   const raw = String(value ?? '').trim();
@@ -49,7 +53,7 @@ export function telnyxAttachment(attachment) {
 export function telnyxBody(message, from) {
   const sender = telnyxFrom(from);
   return {
-    from_email: sender.address,
+    from: sender.address,
     ...(sender.name ? { from_name: sender.name } : {}),
     to: [].concat(message.to ?? []),
     ...(message.cc ? { cc: [].concat(message.cc) } : {}),
