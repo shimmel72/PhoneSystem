@@ -1656,6 +1656,40 @@ function spoolWritable(root) {
   }
 }
 
+// Ringback. Every handset dial carries Dial's `r`, so a caller whose channel
+// is already answered -- by a menu, an announcement -- hears ringing while
+// the phones ring. On an answered channel that ringing is a tone the switch
+// generates itself, from the tone zone in indications.conf; with no zone
+// loaded the core has nothing to play, plays nothing, and logs nothing about
+// it, because it is deliberately quiet about a channel driver declining to
+// ring an answered call. The symptom is a caller who presses 1 and hears
+// silence until somebody picks up, on a dialplan that is entirely correct.
+{
+  const zones = asteriskCli('indication show');
+  if (!zones) {
+    warn('Ringback tones', 'could not ask the switch for its tone zones');
+  } else if (/no such command|no indication zones/i.test(zones) || !/^\s*\w+\s+\S/m.test(zones.replace(/^.*\n=+\n/, ''))) {
+    bad('Ringback tones',
+      'the switch has no tone zones loaded, so a caller already answered by a menu hears silence ' +
+        'instead of ringing while a line or ring group rings -- Dial(r) has nothing to play',
+      'copy indications.conf from the Asterisk source tree (configs/samples/indications.conf.sample) ' +
+        'to /etc/asterisk/indications.conf, then sudo asterisk -rx "module load res_indications.so" ' +
+        '(or "indication reload" if it is loaded)');
+  } else {
+    const country = /^country\s*=\s*(\w+)/im.exec(fs.existsSync('/etc/asterisk/indications.conf')
+      ? fs.readFileSync('/etc/asterisk/indications.conf', 'utf8') : '')?.[1];
+    if (country && !new RegExp(`^${country}\\s`, 'm').test(zones)) {
+      bad('Ringback tones',
+        `indications.conf names country=${country} but the switch has no zone by that name, so the ` +
+          'default zone is undefined and an answered caller hears silence while a line rings',
+        'set [general] country= in /etc/asterisk/indications.conf to a zone listed by ' +
+          '"indication show" (us on a North American switch), then sudo asterisk -rx "indication reload"');
+    } else {
+      ok('Ringback tones', `tone zones loaded${country ? `, default ${country}` : ''}`);
+    }
+  }
+}
+
 // Voicemail, which fails in three separate places and looks the same from a
 // handset in all of them: the mailbox does not exist on the switch, the switch
 // writes messages somewhere the portal does not read, or the line has

@@ -290,6 +290,18 @@ changes nothing audible. An ordinary outbound call passes the far end's own
 early media; paging answers rather than rings; queues keep their own music
 setting.
 
+On an answered channel that ringing is a tone **the switch generates**, from
+the zone in `indications.conf` — the caller's phone cannot ring for itself
+once the call is up. With no zone loaded the core has nothing to play, plays
+nothing, and logs nothing, because it is deliberately quiet about a channel
+driver declining to ring an answered call. So a switch built without `make
+samples`, or with `indications.conf` removed, has a correct dialplan and a
+caller who presses 1 into silence. `asterisk -rx "indication show"` must list
+zones and `[general] country=` must name one of them; the doctor checks both
+under *Ringback tones*. The generated plan was verified on a stock Asterisk:
+an answered caller pressing a menu key into a ring group, an extension, or
+straight into a group hears the 440/480 Hz cadence until the phone answers.
+
 ---
 
 ## 4d. Opus
