@@ -84,6 +84,28 @@ const handler = (req, res) => {
     }
     if (url.pathname === '/v2/rps/devices') {
       const sent = JSON.parse(body || '{}');
+      // An account that requires the serial, checked before anything else --
+      // which is the order the live service checks in, and the order that
+      // matters: an add retried without the serial is refused for that
+      // *before* the duplicate it was retried for is ever looked at.
+      if (seen.requireSerial && !('sn' in sent)) {
+        return reply(400, {
+          code: '900400',
+          details: [{ field: 'sn', message: 'Can not be empty' }],
+          message: 'Can not be empty',
+          requestId: null,
+        });
+      }
+      // The duplicate refusal exactly as a live account sent it: the field
+      // named in the details is the MAC, not the serial.
+      if (seen.realDuplicate && seen.held) {
+        return reply(400, {
+          code: '800003',
+          details: [{ field: sent.mac, message: 'Resource already exists' }],
+          message: 'Resource already exists',
+          requestId: null,
+        });
+      }
       // A YMCS that refuses the Machine ID field by name, and one that refuses
       // the device outright -- the two have to be told apart, because only the
       // first is safe to retry without the serial.
@@ -175,6 +197,8 @@ describe('what goes on the wire to YMCS', () => {
     seen.refuseDeviceAlways = false;
     seen.refuseDeviceWithSerial = false;
     seen.refuseDuplicate = false;
+    seen.realDuplicate = false;
+    seen.requireSerial = false;
     seen.held = false;
   });
 
@@ -460,6 +484,99 @@ describe('what goes on the wire to YMCS', () => {
     const adds = seen.filter((r) => r.path === '/v2/rps/devices');
     assert.equal(adds.length, 1);
     assert.equal(JSON.parse(adds[0].body).sn, 'SN-12345');
+  });
+
+  test('a duplicate on an account that requires the serial is replaced, not retried without it', async () => {
+    /**
+     * The exchange a live account produced, line for line, with the serial
+     * on the row and on the screen:
+     *
+     *   -> devices {mac, serverId, sn: "801111H010003136"}
+     *   <- 400 800003 "Resource already exists"  details: [{field: <mac>}]
+     *   -> devices {mac, serverId}                       (the fallback, no sn)
+     *   <- 400 900400 "Can not be empty"          details: [{field: "sn"}]
+     *
+     * The second answer was recorded, the portal said the serial was missing,
+     * and the operator typed it in twice more. The fallback fired on a refusal
+     * that had nothing to do with the serial, and its own answer hid the
+     * duplicate that the replace path exists for.
+     */
+    seen.serverExists = true;
+    seen.held = true;
+    seen.realDuplicate = true;
+    seen.requireSerial = true;
+
+    const res = await driver().register({
+      mac: '805ec0112233',
+      url: 'https://portal.example/prov/tok/',
+      user: 'u',
+      password: 'p',
+      serial: '801111H010003136',
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.replaced, true);
+    assert.equal(res.warning, undefined, 'registered with its serial, not without');
+
+    // Every add carried the serial. Not one went out without it.
+    const adds = seen.filter((r) => r.path === '/v2/rps/devices').map((r) => JSON.parse(r.body));
+    assert.equal(adds.length, 2, 'refused once as a duplicate, then accepted after the replace');
+    for (const a of adds) assert.equal(a.sn, '801111H010003136');
+    const order = seen.filter((r) => r.path.startsWith('/v2/rps/')).map((r) => r.path);
+    assert.deepEqual(order.slice(-4), [
+      '/v2/rps/devices',
+      '/v2/rps/listDevices',
+      '/v2/rps/deleteDevices',
+      '/v2/rps/devices',
+    ]);
+  });
+
+  test('and a refusal about something other than the serial is reported as itself', async () => {
+    // When YMCS then denies holding the MAC, "already exists" cannot be
+    // reconciled -- and what the row must say is "already exists", not the
+    // answer to a retry this driver invented. The operator acts on the
+    // sentence recorded. The stub confirms only 805ec0112233; any other MAC
+    // is one it denies.
+    seen.serverExists = true;
+    seen.held = true;
+    seen.realDuplicate = true;
+    seen.requireSerial = true;
+
+    await assert.rejects(
+      driver().register({
+        mac: '805ec0999999',
+        url: 'https://portal.example/prov/tok/',
+        user: 'u',
+        password: 'p',
+        serial: '801111H010003136',
+      }),
+      (err) => /Resource already exists/.test(err.message) && !/Can not be empty/.test(err.message),
+    );
+    const adds = seen.filter((r) => r.path === '/v2/rps/devices').map((r) => JSON.parse(r.body));
+    assert.equal(adds.length, 1);
+    assert.equal(adds[0].sn, '801111H010003136');
+  });
+
+  test('when the retry without the serial is refused too, the first answer is the one reported', async () => {
+    // An account that rejects the serial field by name and then rejects the
+    // add without it. The first refusal is about the request this portal
+    // meant to send; the second is about one the driver invented. The row
+    // has to carry the first, or the operator is sent chasing the wrong one.
+    seen.serverExists = true;
+    seen.refuseDeviceWithSerial = true;
+    seen.requireSerial = true;
+
+    await assert.rejects(
+      driver().register({
+        mac: '805ec0112233',
+        url: 'https://portal.example/prov/tok/',
+        user: 'u',
+        password: 'p',
+        serial: 'SN-12345',
+      }),
+      (err) => /unknown field/.test(err.message) && !/Can not be empty/.test(err.message),
+    );
+    const adds = seen.filter((r) => r.path === '/v2/rps/devices');
+    assert.equal(adds.length, 2, 'the fallback was tried, once');
   });
 
   test('a MAC YMCS already holds is reconciled whatever this portal believed', async () => {

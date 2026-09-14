@@ -332,6 +332,16 @@ was recorded, and when the serial was last saved.
   that is what to send to support — with `YMCS_SERIAL_FIELD` the knob if the
   field name is the problem.
 
+The first time that trace was read on a live account it showed a third cause,
+now fixed: YMCS answered "Resource already exists" for a MAC it already held,
+the driver's fallback for an *unrecognised* serial field retried without the
+serial, and YMCS — which checks the serial before the duplicate — answered
+"sn: Can not be empty" to that retry. The second answer was recorded as if it
+were about the first request. The fallback now fires only when YMCS names the
+serial field in its refusal, a refusal about anything else is reported as
+itself, and a duplicate goes down the replace path: confirm the vendor holds
+the MAC, delete its record, add it again with the serial.
+
 The field appears only for models where it goes somewhere:
 
 - **A make with no redirection service here** (Polycom, Grandstream) is never

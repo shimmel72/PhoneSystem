@@ -763,6 +763,11 @@ export class YmcsRedirect {
         vendor_code: json.code ?? null,
         http_status: res.status,
         path,
+        // Which fields the refusal is about, as YMCS names them. Kept
+        // structurally rather than read back out of the sentence, because
+        // "is this about the serial" is a decision that deletes nothing or
+        // retries nothing depending on the answer -- see #addDevice.
+        fields: Array.isArray(json.details) ? json.details.map((d) => String(d?.field ?? '')) : [],
       });
     }
     return json;
@@ -795,13 +800,22 @@ export class YmcsRedirect {
    *
    * The field name is the one thing here that could not be verified against a
    * live account, and getting it wrong must not be able to stop a phone being
-   * redirected at all. If YMCS *answered* and refused a request carrying the
-   * serial, try once more without it: a handset pointed here without its
+   * redirected at all. If YMCS *answered* and refused the serial field by
+   * name, try once more without it: a handset pointed here without its
    * Machine ID is a smaller problem than an estate that stops registering
    * because of a spelling.
    *
    * Only on an answer, never on a network failure -- retrying a timeout
-   * without a field diagnoses nothing and doubles the wait.
+   * without a field diagnoses nothing and doubles the wait. And only on a
+   * refusal that is *about the serial field*. This used to retry on any
+   * refusal at all, and a live account showed what that costs: YMCS answered
+   * "Resource already exists" for a MAC it held, the retry went out without
+   * the serial, YMCS -- which checks the serial before the duplicate -- then
+   * answered "sn: Can not be empty", and that second answer was recorded on
+   * the row. The operator read that the serial was missing, of a phone whose
+   * serial was on the screen; the replace path, which was the right answer,
+   * was never reached because the duplicate refusal had been swapped for
+   * another one. A refusal that is not about the serial stands as itself.
    */
   async #addDevice({ mac, serverId, serial }) {
     try {
@@ -819,7 +833,14 @@ export class YmcsRedirect {
       // first was, and if it somehow succeeded it would register the handset
       // without the number the account demands. Let the real reason stand.
       if (looksLikeMissingSerial(err.message)) throw err;
-      await this.#call('POST', '/v2/rps/devices', { mac, serverId });
+      if (!refusesSerialField(err)) throw err;
+      try {
+        await this.#call('POST', '/v2/rps/devices', { mac, serverId });
+      } catch {
+        // The first answer is the one about what was actually sent; the
+        // second is about a request this made up. Report the first.
+        throw err;
+      }
       return {
         // Carried back rather than swallowed. The phone is redirected, so this
         // is not a failure -- but a pre-2018 handset needs the Machine ID and
@@ -965,6 +986,23 @@ export class YmcsRedirect {
 }
 
 /** YMCS's error envelope: { code, requestId, message, details:[{field,message}] }. */
+/**
+ * Whether a YMCS refusal is about the serial field itself -- the field named
+ * in its details, or, for an envelope without details, in its sentence.
+ *
+ * Exported for the test that pins the distinction. A refusal about the MAC
+ * ("Resource already exists", field = the MAC), the server, or a permission
+ * is not about the serial, however the sentence reads.
+ */
+export function refusesSerialField(err) {
+  const fields = err?.details?.fields;
+  if (Array.isArray(fields) && fields.length) {
+    return fields.some((f) => String(f).toLowerCase() === YMCS_SERIAL_FIELD.toLowerCase());
+  }
+  return new RegExp(`(^|\\W)${YMCS_SERIAL_FIELD.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\W|$)`, 'i')
+    .test(String(err?.message ?? ''));
+}
+
 function ymcsMessage(json) {
   if (!json) return '';
   const detail = Array.isArray(json.details)
