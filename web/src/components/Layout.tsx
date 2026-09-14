@@ -337,11 +337,31 @@ export function Layout() {
                 onClick={() => {
                   // This tab *is* the customer's phone system, opened for it
                   // from the console, so leaving closes it (lib/tenant.tsx,
-                  // rule 3). The selection is cleared first, so a tab the
-                  // browser will not let a script close -- one opened from a
-                  // pasted link or a bookmark -- is back in the console a
-                  // moment later instead of still inside.
+                  // rule 3) -- and goes back to the tab that opened it, which
+                  // is the console (or the customer tab whose "Also open"
+                  // made this one). The tab was opened without noopener for
+                  // this: the opener is the way back. Focus is handed over
+                  // before closing, inside the click, because a browser
+                  // allows one window to raise another only on a user's
+                  // action, and after close there is nobody left to ask.
+                  //
+                  // The selection is cleared first, so a tab the browser will
+                  // not let a script close is back in the console a moment
+                  // later instead of still inside. With no opener at all --
+                  // a pasted link, a bookmark, a console tab since closed --
+                  // there is nothing to go back to, and this tab becomes the
+                  // console rather than closing to nothing.
                   tenant.leave();
+                  const back = window.opener && !window.opener.closed ? (window.opener as Window) : null;
+                  if (!back) {
+                    navigate('/');
+                    return;
+                  }
+                  try {
+                    back.focus();
+                  } catch {
+                    // A browser that refuses to raise it still closes this one.
+                  }
                   window.close();
                   window.setTimeout(() => navigate('/'), 250);
                 }}

@@ -116,7 +116,9 @@ const STORE_KEY = WORKING_IN_KEY;
  * because a browser lets a script close only a window a script opened (or
  * one with a single page of history, which a portal tab stops being on its
  * first click). Same origin, so the opener reference the new tab keeps gives
- * it nothing it did not already have.
+ * it nothing it did not already have -- and it is the way back: Leave raises
+ * the opener before closing, so leaving a customer lands on the console tab
+ * that opened it rather than on whatever tab the browser picks.
  */
 
 type Stored = { who: string; tenantId: number | null; entered: boolean };

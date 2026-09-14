@@ -56,11 +56,17 @@ describe('a customer opens in a tab of its own', () => {
     assert.doesNotMatch(customers, /navigate\('\/users'\)/);
   });
 
-  test('Leave clears the selection, then closes the tab, then falls back', () => {
+  test('Leave clears the selection, raises the tab that opened this one, closes, then falls back', () => {
     const leave = layout.slice(layout.indexOf('title="Leave this customer'), layout.indexOf('Leave\n'));
-    const order = ['tenant.leave();', 'window.close();', "navigate('/')"].map((s) => leave.indexOf(s));
-    assert.ok(order.every((i) => i >= 0), 'all three steps are present');
+    const order = ['tenant.leave();', 'back.focus();', 'window.close();', "window.setTimeout(() => navigate('/'), 250)"].map((s) => leave.indexOf(s));
+    assert.ok(order.every((i) => i >= 0), 'all four steps are present');
     assert.deepEqual([...order].sort((a, b) => a - b), order, 'and in that order');
+    // The way back is the opener, checked for still being there: a console
+    // tab that was closed is not somewhere to go.
+    assert.match(leave, /window\.opener && !window\.opener\.closed/);
+    // And with nothing to go back to, this tab becomes the console instead
+    // of closing to nothing.
+    assert.match(leave, /if \(!back\) \{\s*navigate\('\/'\);\s*return;/);
   });
 
   test('the switcher inside a customer opens another tab; it does not switch this one', () => {
