@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { db } from '../db/index.js';
 import { telnyxRequest } from './telnyx.js';
 
@@ -557,7 +558,9 @@ export async function sipAddressFor(apiKey, assistant, wanted) {
   }
   if (!wanted) return '';
 
-  for (const name of [wanted, `${wanted}-${Math.random().toString(36).slice(2, 6)}`]) {
+  // The suffix is not a secret, but nothing under src/ draws from Math.random
+  // -- the rule is easier to keep than to argue exceptions to.
+  for (const name of [wanted, `${wanted}-${randomBytes(3).toString('hex').slice(0, 4)}`]) {
     try {
       const updated = await telnyxRequest({
         apiKey,
