@@ -298,6 +298,35 @@ writeIfChanged(path.join(ETC, 'voicemail.conf'), renderVoicemailConf(), 'voicema
 // the separation is the tenant-scoped lot name inside it.
 writeIfChanged(path.join(ETC, 'res_parking.conf'), renderParkingConf(), 'parking');
 
+// ------------------------------------------------------------ tone zones ---
+//
+// Not generated, and not ours: indications.conf is the switch's own, and a
+// deployment that has one keeps it, whatever is in it. But a switch without
+// one has no tone zones at all, and every handset dial carries Dial's r,
+// which generates ringing inband from the default zone once the caller has
+// been answered -- by a menu, an announcement. With no zone the core plays
+// nothing and logs nothing, so a caller who presses 1 on the IVR hears
+// silence until somebody picks up, on a dialplan that is entirely correct.
+// And res_indications declines to load when the file is missing, so once the
+// file exists the module has to be loaded, not reloaded.
+//
+// So the stock file ships with the deployment and is written only when
+// absent. The doctor reports the state; this is what repairs it.
+let indicationsInstalled = false;
+{
+  const target = path.join(ETC, 'indications.conf');
+  const shipped = path.join(import.meta.dirname, '..', 'deploy', 'asterisk', 'indications.conf');
+  if (!fs.existsSync(target) && fs.existsSync(shipped)) {
+    if (dryRun) {
+      log(`  would write  ${target}  (missing: no tone zones, so no ringback once a caller is answered)`);
+    } else {
+      writeIfChanged(target, fs.readFileSync(shipped, 'utf8'), 'indications');
+      log('               the switch had no tone zones; installed the stock file (country=us)');
+      indicationsInstalled = true;
+    }
+  }
+}
+
 // ----------------------------------------------------------------- prune ---
 
 /**
@@ -352,6 +381,10 @@ if (changed.voicemail || pinsPushed || forceReload) reloads.push('module reload 
 // lots it loaded at boot -- so a newly created parking lot does not exist
 // until somebody restarts Asterisk.
 if (changed.parking || forceReload) reloads.push('module reload res_parking.so');
+// Load, not reload: the module declined at startup because the file was not
+// there. If it is loaded after all -- the file was removed after boot -- the
+// load is refused and the loop below falls back to a reload.
+if (indicationsInstalled) reloads.push('module load res_indications.so');
 
 // SELinux, on the hosts that have it. A file created fresh in /etc/asterisk
 // normally inherits the directory's label, so this is belt and braces -- but
@@ -395,11 +428,20 @@ if (!wrote && !removed && !forceReload) {
   log('');
   for (const cmd of reloads) {
     try {
-      const out = execFileSync('asterisk', ['-rx', cmd], {
+      let out = execFileSync('asterisk', ['-rx', cmd], {
         stdio: 'pipe',
         timeout: 15_000,
         encoding: 'utf8',
       });
+      // A module asked to load that is already loaded answers "Unable to
+      // load module"; what it needs then is to re-read the file it now has.
+      if (/^module load /.test(cmd) && /unable to load/i.test(out)) {
+        out = execFileSync('asterisk', ['-rx', cmd.replace(/^module load /, 'module reload ')], {
+          stdio: 'pipe',
+          timeout: 15_000,
+          encoding: 'utf8',
+        });
+      }
       // `asterisk -rx` exits 0 whatever it thinks of the command, including
       // for one that does not exist -- so the exit status is not the answer
       // and the output has to be read. This was hiding a real failure: the

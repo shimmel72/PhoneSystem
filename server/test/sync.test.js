@@ -100,6 +100,49 @@ describe('pushing configuration to Asterisk', () => {
     );
   });
 
+  test('a switch with no tone zones is given the stock indications.conf, once', () => {
+    // Without the file res_indications declines to load, the switch has no
+    // zones, and a caller already answered by a menu hears silence instead
+    // of ringing while the phones ring -- on a correct dialplan, with
+    // nothing logged. The first run above wrote it.
+    const file = path.join(etc, 'indications.conf');
+    assert.ok(fs.existsSync(file), 'the stock file was not installed');
+    const shipped = fs.readFileSync(path.join(ROOT, 'deploy/asterisk/indications.conf'), 'utf8');
+    assert.equal(fs.readFileSync(file, 'utf8'), shipped);
+    assert.match(shipped, /^country=us/m);
+    assert.match(shipped, /^\[us\]/m);
+    // A file that exists is the switch's own, whatever is in it: never
+    // overwritten, not even with a better one.
+    fs.writeFileSync(file, '[general]\ncountry=gb\n\n[gb]\ndescription = mine\nring = 400+450/400,0/200\n');
+    const out = sync();
+    assert.doesNotMatch(out, /indications\.conf/);
+    assert.match(fs.readFileSync(file, 'utf8'), /country=gb/);
+  });
+
+  test('installing the tone zones loads the module that declined without them', () => {
+    // A fresh /etc/asterisk with no indications.conf, and a stand-in asterisk
+    // CLI. `indication reload` would do nothing: the module is not loaded.
+    const etc2 = path.join(dir, 'etc-zones');
+    fs.mkdirSync(etc2, { recursive: true });
+    const bin = path.join(dir, 'bin-zones');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'asterisk'), '#!/bin/sh\necho "Loaded $3"\n', { mode: 0o755 });
+    const out = execFileSync(process.execPath, [SCRIPT], {
+      cwd: ROOT,
+      env: { ...process.env, DB_PATH: dbPath, ASTERISK_ETC: etc2, PATH: `${bin}:${process.env.PATH}` },
+      encoding: 'utf8',
+    });
+    assert.match(out, /wrote\s+\S+indications\.conf/);
+    assert.match(out, /reloaded\s+module load res_indications\.so/);
+    // And not on the next run, when the file is there.
+    const again = execFileSync(process.execPath, [SCRIPT], {
+      cwd: ROOT,
+      env: { ...process.env, DB_PATH: dbPath, ASTERISK_ETC: etc2, PATH: `${bin}:${process.env.PATH}` },
+      encoding: 'utf8',
+    });
+    assert.doesNotMatch(again, /res_indications/);
+  });
+
   test('a second run with nothing changed does nothing at all', () => {
     // The generated files carry a timestamp. Comparing them naively means a
     // rewrite and a `module reload res_pjsip.so` every single run, forever.

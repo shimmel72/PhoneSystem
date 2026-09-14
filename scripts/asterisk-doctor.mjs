@@ -1669,12 +1669,25 @@ function spoolWritable(root) {
   if (!zones) {
     warn('Ringback tones', 'could not ask the switch for its tone zones');
   } else if (/no such command|no indication zones/i.test(zones) || !/^\s*\w+\s+\S/m.test(zones.replace(/^.*\n=+\n/, ''))) {
+    const file = fs.existsSync('/etc/asterisk/indications.conf');
+    const loaded = /res_indications\.so\s+\S.*\bRunning\b/i.test(asteriskCli('module show like res_indications'));
     bad('Ringback tones',
       'the switch has no tone zones loaded, so a caller already answered by a menu hears silence ' +
-        'instead of ringing while a line or ring group rings -- Dial(r) has nothing to play',
-      'copy indications.conf from the Asterisk source tree (configs/samples/indications.conf.sample) ' +
-        'to /etc/asterisk/indications.conf, then sudo asterisk -rx "module load res_indications.so" ' +
-        '(or "indication reload" if it is loaded)');
+        'instead of ringing while a line or ring group rings -- Dial(r) has nothing to play' +
+        (!file
+          ? '. /etc/asterisk/indications.conf does not exist, and res_indications declines to load without it'
+          : !loaded
+            ? '. The file exists but res_indications.so is not loaded'
+            : '. The file exists and the module is loaded, so the file defines no zones'),
+      !file
+        ? 'the sync installs the stock file when it is missing and loads the module: ' +
+          'sudo node scripts/sync-asterisk.mjs (it runs every minute on its own), then check ' +
+          '"indication show" lists us'
+        : !loaded
+          ? 'sudo asterisk -rx "module load res_indications.so", and if that refuses, read ' +
+            '/etc/asterisk/indications.conf against deploy/asterisk/indications.conf'
+          : 'put a zone in /etc/asterisk/indications.conf -- deploy/asterisk/indications.conf is the ' +
+            'stock file -- then sudo asterisk -rx "module reload res_indications.so"');
   } else {
     const country = /^country\s*=\s*(\w+)/im.exec(fs.existsSync('/etc/asterisk/indications.conf')
       ? fs.readFileSync('/etc/asterisk/indications.conf', 'utf8') : '')?.[1];

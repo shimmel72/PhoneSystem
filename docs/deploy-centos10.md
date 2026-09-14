@@ -460,6 +460,18 @@ In `menuselect`, make sure these are on — each backs a portal feature:
 > in the file — it sends the Event header directly over AMI — so it only has to
 > exist and parse.
 
+> **`indications.conf` is the other file a hand-managed switch goes without,
+> and the symptom is stranger.** It holds the tone zones, and
+> `res_indications.so` declines to load when it is absent. Everything works —
+> calls, menus, voicemail — except that a caller who has already been answered
+> by a menu hears **silence** instead of ringing while a line or ring group
+> rings, because the ringing on an answered call is a tone the switch
+> generates from its default zone, and there is none. Nothing is logged. The
+> sync installs `deploy/asterisk/indications.conf` (the stock sample,
+> `country=us`) when the file is missing and loads the module; the doctor
+> reports the state under *Ringback tones*, and `asterisk -rx "indication
+> show"` should list `us`.
+
 `ffmpeg` is optional and most deployments do not need it. The portal converts
 greetings in the browser — recording, and uploading a WAV, MP3, M4A or MP4 —
 and the server converts a plain WAV in process. It only matters for an API

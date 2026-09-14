@@ -11,6 +11,12 @@ Drop-in fragments for a switch driven by this portal. Full explanation in
   listener and the app cannot connect, with nothing in the pjsip log to say so
 - `extensions.conf` — the `from-pstn` entry context that hands inbound calls to
   the tenant that owns the dialled number
+- `indications.conf` — the stock Asterisk sample, `country=us`. Not
+  generated and never overwritten: the sync copies it into `/etc/asterisk`
+  only when there is no such file, because a switch without one has no tone
+  zones, `res_indications.so` declines to load, and a caller already answered
+  by a menu hears silence instead of ringing while a line or ring group rings.
+  The doctor reports the state under *Ringback tones*.
 - `pjsip_notify.conf` — **required to exist**, whatever is in it.
   `res_pjsip_notify.so` reads it at load and declines to load at all if it is
   absent, so without this file the `PJSIPNotify` AMI action is never
