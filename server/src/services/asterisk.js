@@ -47,6 +47,48 @@ import { ivrMailbox, recordIvrEvent } from './ivrs.js';
 const endpointId = (tenantSlug, number) => `${tenantSlug}-${number}`;
 
 /**
+ * The devices that ring for a line, by extension number.
+ *
+ * Endpoints are named after *devices* -- `[acme-k3j9x2]`, one per handset,
+ * app or softphone, with whatever tail the username was minted with -- and
+ * an extension is the line those devices share. A line's own dialplan has
+ * always rung its devices. Everything else that reached a line -- a ring
+ * group, a paging group, a queue's sign-in key, click-to-call -- dialled
+ * `PJSIP/<slug>-<number>`, an endpoint named after the extension, which
+ * exists only where a device happened to be given that exact username: the
+ * demo seed, and every test fixture. On a real account the devices are
+ * `acme-k3j9x2`, the group dialled `PJSIP/acme-1001`, Asterisk answered
+ * CHANUNAVAIL for a name it had never heard of, and nobody's phone rang.
+ *
+ * So the line is resolved to its devices here, once, with the same rule the
+ * extension's own dialplan uses: active devices, and not one held by a
+ * disabled login -- that person has no service, wherever the handset sits.
+ * A line with nothing on it resolves to nothing, and the caller says so
+ * rather than dialling a name.
+ *
+ * Read at render time, like the extension's own list: the dialplan is
+ * regenerated whenever a device changes.
+ */
+export function lineDevices(tenantId, number) {
+  return db
+    .prepare(
+      `SELECT d.sip_username FROM devices d
+         JOIN extensions e ON e.id = d.extension_id
+         LEFT JOIN users u ON u.id = d.user_id
+        WHERE e.tenant_id = ? AND e.number = ? AND e.status = 'active'
+          AND d.status = 'active' AND (d.user_id IS NULL OR u.status = 'active')
+        ORDER BY d.id`,
+    )
+    .all(tenantId, String(number))
+    .map((d) => d.sip_username);
+}
+
+/** The same, as the `&`-joined dial string a Dial() or Page() takes; '' for a line with no handset. */
+export function lineTargets(tenantId, number) {
+  return lineDevices(tenantId, number).map((s) => `PJSIP/${s}`).join('&');
+}
+
+/**
  * A caller id field from AMI, or an empty string.
  *
  * Asterisk does not leave an unset caller id empty: it writes the literal
@@ -243,7 +285,8 @@ class MockDriver {
       uniqueid: id,
       tenant_id: tenantId,
       tenant: tenant?.name ?? '',
-      channel: `PJSIP/${endpointId(tenant?.slug ?? 'x', from)}-${id.slice(-6)}`,
+      // The device that would ring, named as the AMI driver names it.
+      channel: `PJSIP/${lineDevices(tenantId, from)[0] ?? endpointId(tenant?.slug ?? 'x', from)}-${id.slice(-6)}`,
       caller: from,
       connected: to,
       direction: 'outbound',
@@ -1786,10 +1829,17 @@ export class AmiDriver {
   }
 
   async originate({ tenantId, from, to }) {
-    const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
+    // The person's handset, by device name -- see lineDevices. Click-to-call
+    // used to originate on `PJSIP/<slug>-<extension>`, an endpoint no real
+    // account has, and the switch refused every call with a channel it had
+    // never heard of. The first device on the line is the desk phone in
+    // every fixture this project has; a person with several picks up
+    // whichever rings.
+    const [device] = lineDevices(tenantId, from);
+    if (!device) return { success: false, message: `No handset is registered on ${from}` };
     const res = await this.client.action({
       Action: 'Originate',
-      Channel: `PJSIP/${endpointId(tenant.slug, from)}`,
+      Channel: `PJSIP/${device}`,
       Context: `tenant-${tenantId}`,
       Exten: to,
       Priority: 1,
@@ -3104,18 +3154,34 @@ function renderQueueSignIn(tenant, queues) {
     for (const m of members) {
       const code = `${FEATURE_CODES.queue_toggle}${q.number}*${m}`;
       const state = `Custom:queue-${tenant.id}-${q.number}-${m}`;
-      const iface = `PJSIP/${endpointId(tenant.slug, m)}`;
+      // The queue's members are the line's *devices* -- see ast_queue_members
+      // in schema.sql, one row per handset -- so signing a person out pauses
+      // every one of them, and the first one's state is the person's. This
+      // used to name an endpoint after the extension, which the queue had
+      // never been given, so the key answered "logged off" and paused nobody.
+      const ifaces = lineDevices(tenant.id, m).map((s) => `PJSIP/${s}`);
+      if (!ifaces.length) {
+        L.push(
+          `exten => ${code},1,NoOp(${m} has no handset to sign in or out of ${sanitize(q.name)})`,
+          ' same => n,Answer()',
+          ' same => n,Playback(pbx-invalid)',
+          ' same => n,Hangup()',
+          `exten => ${code},hint,${state}`,
+          '',
+        );
+        continue;
+      }
       L.push(
         `exten => ${code},1,NoOp(${m} signing in or out of ${sanitize(q.name)})`,
         ' same => n,Answer()',
         // QUEUE_MEMBER(...,paused) is the switch's own answer, so this reads
         // the state rather than keeping a second copy that can disagree.
-        ` same => n,GotoIf($["\${QUEUE_MEMBER(${q.number},paused,${iface})}" = "1"]?in)`,
-        ` same => n,PauseQueueMember(${q.number},${iface})`,
+        ` same => n,GotoIf($["\${QUEUE_MEMBER(${q.number},paused,${ifaces[0]})}" = "1"]?in)`,
+        ...ifaces.map((iface) => ` same => n,PauseQueueMember(${q.number},${iface})`),
         ` same => n,Set(DEVICE_STATE(${state})=NOT_INUSE)`,
         ' same => n,Playback(agent-loggedoff)',
         ' same => n,Hangup()',
-        ` same => n(in),UnpauseQueueMember(${q.number},${iface})`,
+        ...ifaces.map((iface, i) => ` same => n${i === 0 ? '(in)' : ''},UnpauseQueueMember(${q.number},${iface})`),
         ` same => n,Set(DEVICE_STATE(${state})=INUSE)`,
         ' same => n,Playback(agent-loggedon)',
         ' same => n,Hangup()',
@@ -3192,13 +3258,18 @@ function renderPaging(tenant) {
     } catch {
       members = [];
     }
-    const targets = members.map((m) => `PJSIP/${endpointId(tenant.slug, m)}`).join('&');
+    // Every handset on every member line -- see lineDevices. A member with
+    // no handset contributes nothing, and is named so nobody wonders why the
+    // warehouse did not hear the page.
+    const silent = members.filter((m) => !lineDevices(tenant.id, m).length);
+    const targets = members.map((m) => lineTargets(tenant.id, m)).filter(Boolean).join('&');
 
     L.push(`exten => ${g.number},1,NoOp(Paging ${sanitize(g.name)})`);
+    for (const m of silent) L.push(` same => n,NoOp(member ${m} has no handset to page)`);
     if (!targets) {
       // An empty group is a number that answers and does nothing. Say so.
       L.push(
-        ` same => n,NoOp(paging group ${sanitize(g.name)} has no members)`,
+        ` same => n,NoOp(paging group ${sanitize(g.name)} has no members${silent.length ? ' with a handset' : ''})`,
         ' same => n,Playback(pbx-invalid)',
         ' same => n,Hangup()',
         '',
@@ -4641,15 +4712,20 @@ function renderRingGroupContexts(tenant, groups) {
     );
     if (wrapUp) {
       // Whoever answered is left alone for a while, from the moment the call
-      // ended -- which is now. The comparison includes the '-' Asterisk puts
-      // before the unique id: without it an endpoint whose name is a prefix
-      // of another's (acme-100 and acme-1001) would rest the wrong person.
+      // ended -- which is now. The answering channel is one of the member's
+      // *devices* (`PJSIP/acme-k3j9x2-0000002a`), so each is matched, and
+      // whichever handset they picked up rests the person. The comparison
+      // includes the '-' Asterisk puts before the unique id: without it an
+      // endpoint whose name is a prefix of another's would rest the wrong
+      // person.
       for (const m of memberNumbers) {
-        const endpoint = `PJSIP/${endpointId(tenant.slug, m)}-`;
-        L.push(
-          ` same => n,ExecIf($["\${RGOUTCOME_${g.id}}" = "answered" & "\${RGAGENT_${g.id}:0:${endpoint.length}}" = "${endpoint}"]?`
-            + `Set(DB(wrapup/${tenant.id}/${g.number}/${m})=$[\${EPOCH} + ${wrapUp}]))`,
-        );
+        for (const sip of lineDevices(tenant.id, m)) {
+          const endpoint = `PJSIP/${sip}-`;
+          L.push(
+            ` same => n,ExecIf($["\${RGOUTCOME_${g.id}}" = "answered" & "\${RGAGENT_${g.id}:0:${endpoint.length}}" = "${endpoint}"]?`
+              + `Set(DB(wrapup/${tenant.id}/${g.number}/${m})=$[\${EPOCH} + ${wrapUp}]))`,
+          );
+        }
       }
     }
     L.push(
@@ -6443,8 +6519,13 @@ export function renderDialplan(tenantId) {
         // REC_TOUCH_OPT is the x or X that offers the one-touch key, and is
         // empty on a call that is already being recorded or on a line that
         // may not. Both come out of the rec-<tenant> gosub above.
+        // `r` first: the caller hears ringing while the handsets ring, even
+        // when their channel was answered before it got here -- a menu, a
+        // recording notice, a queue that overflowed. Without it that caller
+        // heard silence until somebody picked up, and silence reads as a
+        // dead line. On an unanswered channel it changes nothing audible.
         L.push(
-          ` same => n,Set(DIALOPTS=${xfer}\${REC_TOUCH_OPT}b(qospre-${tenant.id}^s^1)\${IF($["\${REC_ANNOUNCE}"!=""]?A(\${REC_ANNOUNCE}))})`,
+          ` same => n,Set(DIALOPTS=r${xfer}\${REC_TOUCH_OPT}b(qospre-${tenant.id}^s^1)\${IF($["\${REC_ANNOUNCE}"!=""]?A(\${REC_ANNOUNCE}))})`,
           ` same => n,Dial(${targets.join('&')},${ringTime(e)},\${DIALOPTS})`,
         );
       } else {
@@ -6452,7 +6533,7 @@ export function renderDialplan(tenantId) {
         // the only hook that reaches the handset's own leg -- and that leg is
         // the one that answers "which phone is bad".
         L.push(
-          ` same => n,Dial(${targets.join('&')},${ringTime(e)},${xfer}b(qospre-${tenant.id}^s^1))`,
+          ` same => n,Dial(${targets.join('&')},${ringTime(e)},r${xfer}b(qospre-${tenant.id}^s^1))`,
         );
       }
     } else {
@@ -6515,11 +6596,13 @@ export function renderDialplan(tenantId) {
       // option Asterisk hangs the caller up when the member does, so a line
       // placed after Dial to note who answered runs only when nobody did.
       ` same => n,Set(CHANNEL(hangup_handler_push)=rg-done-${g.id},s,1)`,
-      // Whether the phones ring with a ringing tone or in silence. Empty
-      // until the call is answered here for an announcement; then Dial gets
-      // `r`, because an answered channel hears nothing while it rings
-      // otherwise.
-      ' same => n,Set(RGOPTS=)',
+      // `r`: the caller hears ringing while the phones ring, whatever state
+      // their channel is in. Without it a caller whose channel was already
+      // answered -- by a menu, an announcement, a recording notice -- heard
+      // silence until somebody picked up, and silence on a phone line reads
+      // as a dead call. On a channel not yet answered it costs nothing: the
+      // 180 goes out as it would have anyway.
+      ' same => n,Set(RGOPTS=r)',
     );
 
     if (announced) {
@@ -6535,16 +6618,11 @@ export function renderDialplan(tenantId) {
         // A menu answers whether or not the recording exists yet, because the
         // options are the point and a menu with no announcement is still a
         // menu -- the form says so before anybody saves one like that.
-        L.push(
-          ' same => n,Answer()',
-          ' same => n,Set(RGOPTS=r)',
-          ` same => n,Goto(rg-menu-${g.id},s,1)`,
-        );
+        L.push(' same => n,Answer()', ` same => n,Goto(rg-menu-${g.id},s,1)`);
       } else {
         L.push(
           ` same => n,GotoIf($[\${STAT(e,\${RGANNOUNCE_${g.id}}.wav)} = 0]?ring)`,
           ' same => n,Answer()',
-          ' same => n,Set(RGOPTS=r)',
           ` same => n,Playback(\${RGANNOUNCE_${g.id}})`,
         );
       }
@@ -6595,7 +6673,14 @@ export function renderDialplan(tenantId) {
     // read later as a path a caller took.
     L.push(holding ? ' same => n(try),Set(GRPTARGETS=)' : ' same => n,Set(GRPTARGETS=)');
     for (const m of memberNumbers) {
-      const chan = `PJSIP/${endpointId(tenant.slug, m)}`;
+      // The member's handsets, all of them -- see lineDevices. This used to
+      // dial an endpoint named after the extension, which exists on no real
+      // account, and a group of five phones rang none of them.
+      const chan = lineTargets(tenant.id, m);
+      if (!chan) {
+        L.push(` same => n,NoOp(member ${m} has no handset to ring)`);
+        continue;
+      }
       // Two reasons to leave somebody out, and they are both read at call
       // time from Asterisk's own database rather than baked in here: this
       // file is written minutes or hours before the call arrives.

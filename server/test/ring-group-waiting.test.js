@@ -66,6 +66,11 @@ describe('a ring group that holds callers and rests members', () => {
       db.prepare(
         'INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (?,1,?,?)',
       ).run(id, n, `Line ${n}`);
+      // A group rings a line's devices, so each line needs one to be rung on.
+      db.prepare(
+        `INSERT INTO devices (tenant_id,extension_id,label,sip_username,sip_password,status)
+         VALUES (1,?,?,?,'x','active')`,
+      ).run(id, `Desk ${n}`, `acme-${n}`);
     }
   });
 

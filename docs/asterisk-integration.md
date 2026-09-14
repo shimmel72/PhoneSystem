@@ -251,6 +251,31 @@ The generated per-tenant dialplan (`/api/system/config/dialplan`) already
 contains the matching `exten => +1216555xxxx` entries that route each number to
 its extension, ring group, queue or IVR.
 
+### What rings when a line is rung
+
+Endpoints are named after **devices**, one per handset, app or softphone —
+`[acme-k3j9x2]`, with whatever tail the username was minted with. An extension
+is the line those devices share. Every route to a line — the extension itself,
+a ring group, a paging group, a queue's sign-in key, click-to-call — resolves
+the number to the devices that ring for it (active, and not held by a disabled
+login) and dials those by name. A member with nothing to ring is named in the
+plan (`NoOp(member 1003 has no handset to ring)`) rather than dialled.
+
+That was not always so. Ring groups, paging, queue sign-in and click-to-call
+used to dial `PJSIP/<slug>-<extension>`, an endpoint named after the extension,
+which exists only where a device happened to be given that exact username —
+the demo seed, and the test fixtures. On a real account a ring group rang
+nobody and Asterisk logged CHANUNAVAIL for a name it had never heard of. If a
+group is silent on an older deployment, that is what it was: pull, restart,
+and the regenerated plan rings the devices.
+
+**Every handset dial rings with a tone.** Dial's `r` is on by default for
+extensions and ring groups, so a caller whose channel was already answered —
+by a menu, an announcement, a recording notice — hears ringing rather than
+silence until somebody picks up. On a channel not yet answered it changes
+nothing audible. Trunk dials pass the far end's own early media; paging answers
+rather than rings; queues keep their own music setting.
+
 ---
 
 ## 4d. Opus

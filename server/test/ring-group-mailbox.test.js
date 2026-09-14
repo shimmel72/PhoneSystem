@@ -62,8 +62,9 @@ describe('the mailbox a ring group owns', () => {
       db.prepare(
         'INSERT INTO extensions (id,tenant_id,number,display_name,voicemail_enabled) VALUES (?,1,?,?,1)',
       ).run(id, n, `Line ${n}`);
-      // The endpoint a group dials is named <slug>-<number>; the report
-      // resolves an answering channel back through this row.
+      // A group dials the line's devices by their own names; this fixture
+      // happens to name the device after the number. The report resolves an
+      // answering channel back through this row.
       db.prepare(
         `INSERT INTO devices (tenant_id,extension_id,label,sip_username,sip_password,status)
          VALUES (1,?,?,?,'x','active')`,
@@ -243,9 +244,10 @@ describe('the mailbox a ring group owns', () => {
     // it from a handset this afternoon and the next caller hears it.
     assert.match(b, /Set\(RGANNOUNCE_10=\$\{ASTSPOOLDIR\}\/voicemail\/tenant-1\/640\/greet\)/);
     assert.match(b, /GotoIf\(\$\[\$\{STAT\(e,\$\{RGANNOUNCE_10\}\.wav\)\} = 0\]\?ring\)/);
-    // Answered to play it, and then told to ring with a tone: an answered
-    // channel otherwise hears silence while the phones ring.
-    assert.match(b, /Answer\(\)[\s\S]*Set\(RGOPTS=r\)[\s\S]*Playback\(\$\{RGANNOUNCE_10\}\)[\s\S]*n\(ring\)/);
+    // Answered to play it, and the phones ring with a tone: an answered
+    // channel otherwise hears silence while they ring. The tone is set once,
+    // before anything, because every route rings with one now.
+    assert.match(b, /Set\(RGOPTS=r\)[\s\S]*Answer\(\)[\s\S]*Playback\(\$\{RGANNOUNCE_10\}\)[\s\S]*n\(ring\)/);
     assert.match(b, /Dial\(\$\{GRPTARGETS\},\$\{RGLEFT\},\$\{RGOPTS\}\)/);
   });
 
@@ -271,7 +273,7 @@ describe('the mailbox a ring group owns', () => {
     const b = block(plan, '642');
     // A menu answers and goes to its context rather than playing the file
     // inline: the keys are matched there and nowhere else.
-    assert.match(b, /Answer\(\)[\s\S]*Set\(RGOPTS=r\)[\s\S]*Goto\(rg-menu-12,s,1\)/);
+    assert.match(b, /Set\(RGOPTS=r\)[\s\S]*Answer\(\)[\s\S]*Goto\(rg-menu-12,s,1\)/);
     assert.doesNotMatch(b, /Playback\(/);
     const m = ctx(plan, 'rg-menu-12');
     assert.match(m, /Background\(\$\{RGANNOUNCE_12\}\)/);
