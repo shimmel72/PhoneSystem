@@ -114,9 +114,62 @@ describe('sending through Telnyx', () => {
     assert.equal(body.text_body, 'plain');
     assert.equal(body.html_body, '<p>rich</p>');
     assert.equal(body.subject, 'Hello');
-    assert.equal(body.from, 'Skyway <noreply@example.com>');
     assert.deepEqual(body.to, ['dana@example.com']);
     assert.ok(!('text' in body) && !('html' in body));
+  });
+
+  test('the From is sent as an address and a name, apart', async () => {
+    // A real deployment sent `Skyway <no-reply@cloudpathway.org>` as one
+    // string and got "from_email has invalid format" back -- a complaint
+    // about angle brackets that reads as a complaint about the domain.
+    reply(200, {});
+    await mailer().send({ to: 'dana@example.com', subject: 'Hello', text: 'Hi' });
+    const body = sent();
+    assert.equal(body.from_email, 'noreply@example.com');
+    assert.equal(body.from_name, 'Skyway');
+    assert.ok(!('from' in body), 'the combined form is not sent at all');
+  });
+
+  test('a bare MAIL_FROM sends no name, and a quoted name loses its quotes', async () => {
+    const { telnyxFrom } = await import('../src/services/mailer.js');
+    assert.deepEqual(telnyxFrom('noreply@example.com'), { address: 'noreply@example.com', name: '' });
+    assert.deepEqual(telnyxFrom('"Skyway Voice" <noreply@example.com>'), { address: 'noreply@example.com', name: 'Skyway Voice' });
+    assert.deepEqual(telnyxFrom('  Skyway  <noreply@example.com>  '), { address: 'noreply@example.com', name: 'Skyway' });
+  });
+
+  test('if Telnyx rejects the name field itself, the message is sent again without it', async () => {
+    // Whether `from_name` exists could not be read from the documentation.
+    // The message is worth more than the name.
+    let n = 0;
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url, init });
+      n++;
+      if (n === 1) {
+        return new Response(JSON.stringify({ errors: [{ title: 'Validation Failed', detail: 'from_name is not a valid field' }] }), { status: 422 });
+      }
+      return new Response(JSON.stringify({ data: { id: 'em_2' } }), { status: 200 });
+    };
+    const out = await mailer().send({ to: 'dana@example.com', subject: 'Hello', text: 'Hi' });
+    assert.equal(calls.length, 2);
+    assert.ok('from_name' in JSON.parse(calls[0].init.body));
+    assert.ok(!('from_name' in JSON.parse(calls[1].init.body)));
+    assert.equal(JSON.parse(calls[1].init.body).from_email, 'noreply@example.com');
+    assert.match(out.detail, /em_2/);
+  });
+
+  test('a refusal about the shape of a field points at the code, not the account', async () => {
+    reply(422, { errors: [{ title: 'Validation Failed', detail: 'from_email has invalid format' }] });
+    await assert.rejects(
+      () => mailer().send({ to: 'dana@example.com', subject: 'x', text: 'y' }),
+      (err) => {
+        assert.match(err.message, /from_email has invalid format/);
+        assert.match(err.message, /shape of the request/);
+        assert.doesNotMatch(err.message, /Email -> Domains/, 'a format error is not a DNS errand');
+        return true;
+      },
+    );
+    // Only one attempt: the value was rejected, not the field.
+    assert.equal(calls.length, 1);
   });
 
   test('a recipient is always a list, however it arrived', async () => {

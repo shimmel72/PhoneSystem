@@ -172,10 +172,15 @@ and prints whatever Telnyx said back.
   you nothing about this.
 - **A complaint naming the domain or the sender.** `MAIL_FROM` is not on a
   domain Telnyx will send for. Re-run `--domain` and read step 3.
-- **A complaint naming a field.** The API has moved. The request body is built
-  in one place — `telnyxDriver()` in `server/src/services/mailer.js` — and
-  attachments in one function beside it, `telnyxAttachment()`. The script prints
-  the field names it sent so they can be compared against current docs.
+- **A complaint naming a field.** The API has moved, or the value is the
+  wrong shape. The request body is built in one place — `telnyxBody()` in
+  `server/src/services/mailer.js` — and attachments in one function beside it,
+  `telnyxAttachment()`; the script sends exactly that body, so a test that
+  passes proves the portal's own request. The From goes as `from_email` (the
+  address alone) and `from_name`: `from_email has invalid format` was the
+  display-name form, `Skyway <no-reply@…>`, being sent as one string, and is
+  fixed. If Telnyx rejects `from_name` as a field, the message is sent again
+  without it.
 - **Mail stops after a while.** Telnyx monitors the DNS records for drift. If
   they are removed or edited at your DNS provider, sending stops. `--domain`
   re-checks all of them.

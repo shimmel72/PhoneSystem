@@ -3,6 +3,7 @@ import path from 'node:path';
 import nodemailer from 'nodemailer';
 import { signRequest } from '../lib/aws-sig.js';
 import { storageRoot } from './recording.js';
+import { telnyxFrom, telnyxBody, telnyxAttachment } from '../lib/telnyx-mail.js';
 
 /**
  * Sending mail.
@@ -416,42 +417,38 @@ function telnyxDriver() {
         );
       }
 
-      const body = JSON.stringify({
-        from: envelopeFrom(),
-        to: [].concat(message.to ?? []),
-        ...(message.cc ? { cc: [].concat(message.cc) } : {}),
-        ...(message.bcc ? { bcc: [].concat(message.bcc) } : {}),
-        ...(message.replyTo ? { reply_to: [].concat(message.replyTo) } : {}),
-        subject: message.subject ?? '',
-        // `text_body` and `html_body`, which is what Telnyx documents -- not
-        // the `text` and `html` nodemailer uses. Getting this wrong sends a
-        // message with an empty body that is accepted and delivered.
-        ...(message.text ? { text_body: message.text } : {}),
-        ...(message.html ? { html_body: message.html } : {}),
-        ...(message.attachments?.length
-          ? { attachments: message.attachments.map(telnyxAttachment) }
-          : {}),
-      });
+      const post = async (payload) => {
+        try {
+          const res = await fetch(`${base}/v2/email_messages`, {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${key}`,
+              'content-type': 'application/json',
+              accept: 'application/json',
+            },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(20_000),
+          });
+          return { res, text: await res.text() };
+        } catch (err) {
+          // Never reached them. DNS, a dropped connection and a timeout are
+          // all temporary and none of them says anything about the message.
+          throw new MailError(`Could not reach ${base}: ${err.message}`);
+        }
+      };
 
-      let res;
-      try {
-        res = await fetch(`${base}/v2/email_messages`, {
-          method: 'POST',
-          headers: {
-            authorization: `Bearer ${key}`,
-            'content-type': 'application/json',
-            accept: 'application/json',
-          },
-          body,
-          signal: AbortSignal.timeout(20_000),
-        });
-      } catch (err) {
-        // Never reached them. DNS, a dropped connection and a timeout are all
-        // temporary and none of them says anything about the message.
-        throw new MailError(`Could not reach ${base}: ${err.message}`);
+      const payload = telnyxBody(message, envelopeFrom());
+      let { res, text } = await post(payload);
+
+      // The display name travels in a field of its own, and whether that
+      // field exists could not be read from the documentation. If Telnyx
+      // rejects the field rather than the value, the message is worth more
+      // than the name: send it again without one, once.
+      if (res.status === 422 && 'from_name' in payload && /from_name/i.test(text)) {
+        const { from_name: _dropped, ...bare } = payload;
+        ({ res, text } = await post(bare));
       }
 
-      const text = await res.text();
       if (res.ok) {
         let id = '';
         try {
@@ -472,29 +469,12 @@ function telnyxDriver() {
   };
 }
 
-/**
- * One attachment, in the shape the API takes.
- *
- * This is the part of the payload that could not be checked against the
- * published documentation from here, so it is one function rather than
- * scattered through the body above: if Telnyx names these fields differently,
- * this is the only place to correct, and `npm run telnyx-email --attach`
- * sends a real one to find out.
- *
- * The portal attaches two things -- a received fax as PDF and a voicemail as
- * audio -- and both arrive here as nodemailer attachments, which is a Buffer
- * or a string plus a name and a type.
- */
-function telnyxAttachment(attachment) {
-  const content = Buffer.isBuffer(attachment.content)
-    ? attachment.content
-    : Buffer.from(String(attachment.content ?? ''), attachment.encoding || 'utf8');
-  return {
-    content: content.toString('base64'),
-    filename: attachment.filename ?? 'attachment',
-    type: attachment.contentType ?? 'application/octet-stream',
-  };
-}
+// The request itself lives in lib/telnyx-mail.js, with no imports, so the
+// test-mail script can build the same body without loading this module --
+// which reaches the database through the recording service, and a script
+// run under sudo must not open that as root. Re-exported here for callers
+// that already have this module.
+export { telnyxFrom, telnyxBody, telnyxAttachment };
 
 /**
  * What a refusal from Telnyx means, in the words that name the fix.
@@ -519,7 +499,14 @@ function telnyxRefusal(status, text) {
     return `${detail}. Check TELNYX_API_KEY -- it is the same key the number and SMS features use, ` +
       'and the Email API has to be enabled on that account.';
   }
-  if (/domain|sender|from/i.test(detail)) {
+  // A complaint about the *shape* of a field is about this code, not about
+  // the account: the request is built in telnyxBody(), and that is where to
+  // look. Sending somebody to their DNS over a format error costs a day.
+  if (/format|invalid|must be|should be/i.test(detail) && /from|to|subject|body|attach/i.test(detail)) {
+    return `${detail}. That is the shape of the request, not your account: the fields are built in ` +
+      'telnyxBody() in server/src/services/mailer.js and named in the error.';
+  }
+  if (/domain|sender|verif/i.test(detail)) {
     return `${detail}. The From address has to be on a sending domain verified in the Telnyx ` +
       'portal (Email -> Domains), and MAIL_FROM is what the portal sends as.';
   }

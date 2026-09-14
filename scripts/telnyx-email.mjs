@@ -104,24 +104,25 @@ const PDF = Buffer.from(
   'utf8',
 );
 
-const body = {
-  from,
-  to: [to],
+// Built by the portal's own driver, so what this sends is what the portal
+// sends -- a test message assembled by other code proves that other code.
+// This is what turned "from_email has invalid format" from a mystery into
+// a one-line fix: the script and the driver used to build the request
+// separately, and only one of them was wrong.
+const { telnyxBody } = await import('../server/src/lib/telnyx-mail.js');
+const body = telnyxBody({
+  to,
   subject: 'Skyway test message',
-  text_body:
+  text:
     'If you are reading this, the portal can send mail through Telnyx.\n\n' +
     'Sent by scripts/telnyx-email.mjs.\n',
-  html_body:
+  html:
     '<p>If you are reading this, the portal can send mail through Telnyx.</p>' +
     '<p style="color:#666">Sent by <code>scripts/telnyx-email.mjs</code>.</p>',
   ...(attaching
-    ? {
-        attachments: [
-          { content: PDF.toString('base64'), filename: 'test.pdf', type: 'application/pdf' },
-        ],
-      }
+    ? { attachments: [{ content: PDF, filename: 'test.pdf', contentType: 'application/pdf' }] }
     : {}),
-};
+}, from);
 
 let res;
 let text = '';
