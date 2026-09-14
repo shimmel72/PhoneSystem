@@ -26,6 +26,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { compareTxt, compareMx, compareCname, domainVerified } from './lib/dns-records.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const serverDir = path.join(here, '..', 'server');
@@ -46,12 +47,15 @@ const to = typeof flag('to') === 'string' ? flag('to') : null;
 const attaching = Boolean(flag('attach'));
 const domain = typeof flag('domain') === 'string' ? flag('domain') : null;
 const creating = Boolean(flag('create'));
+const verifying = Boolean(flag('verify'));
 
 console.log('');
 if (!to && !domain) {
   console.log('  Nothing to do. Two modes:');
   console.log('');
   console.log('    --domain yourdomain.com   set up and check your own sending domain');
+  console.log('      --create                  add the domain to your account if it is not there');
+  console.log('      --verify                  ask Telnyx to check the DNS records again');
   console.log('    --to you@example.com      send one real message through it');
   console.log('');
   process.exit(1);
@@ -275,15 +279,23 @@ async function domainMode(name) {
     console.log('');
     process.exit(1);
   } else {
-    step(2, 'the domain', true, statusOf(mine) || 'present');
+    // Telnyx's own word for it. "failed" and "pending" are not ok, whatever
+    // the records below say: it is their check that decides whether they
+    // will send as this domain, and this line used to print ok beside
+    // "failed" as though presence were the same as verification.
+    const status = statusOf(mine) || 'present';
+    step(2, 'the domain', domainVerified(status), `Telnyx says ${status}`);
   }
 
   // 3. The records Telnyx wants published, and whether they are actually
   //    live. Asked of DNS from this machine rather than taken on trust: a
   //    record that was pasted into the wrong zone, or is still propagating,
-  //    looks identical in a dashboard to one that was never added.
+  //    looks identical in a dashboard to one that was never added -- and a
+  //    record that resolves with the wrong value looks identical to one
+  //    that is right, so each is compared, not merely found.
   const records = recordsOf(mine);
   console.log('');
+  let wrong = 0;
   if (!records.length) {
     console.log('  Telnyx returned no DNS records for it. The raw record is below -- if the');
     console.log('  records are in there under a name this does not know, that is the field to');
@@ -291,18 +303,73 @@ async function domainMode(name) {
     console.log('');
     console.log(`    ${JSON.stringify(mine).slice(0, 900)}`);
   } else {
-    console.log('  DNS records to publish, and whether they resolve from here');
+    console.log('  DNS records to publish, and whether they resolve from here with that value');
     for (const rec of records) {
-      const live = await resolves(rec);
-      console.log(`    ${live ? 'live' : 'MISSING'}  ${String(rec.type).padEnd(5)} ${rec.name}`);
-      console.log(`            ${String(rec.value).slice(0, 150)}`);
+      const r = await checkRecord(rec);
+      const word = r.state === 'live' ? 'live   ' : r.state === 'differs' ? 'DIFFERS' : 'MISSING';
+      if (r.state !== 'live') wrong++;
+      console.log(`    ${word}  ${String(rec.type).padEnd(5)} ${rec.name}`);
+      // The whole value, however long. This line is what people paste into
+      // their DNS provider, and it used to be cut at 150 characters for
+      // tidiness -- so a DKIM key was published as its first 150 characters,
+      // resolved, read as live, and failed Telnyx's check, with nothing on
+      // screen to say why.
+      console.log(`             ${rec.value}`);
+      if (r.state === 'differs') {
+        for (const f of r.found.slice(0, 3)) console.log(`             found instead: ${f}`);
+        if (r.truncated) {
+          console.log('             -- the published value is the start of the right one and stops short.');
+          console.log('                Either it was copied from something that cut it off, or the DNS');
+          console.log('                provider kept only the first 255 characters. A key this long is one');
+          console.log('                TXT record made of several quoted strings; enter the whole value.');
+        }
+      }
     }
     console.log('');
     console.log('  MISSING means this machine could not find it. That is usually propagation');
     console.log('  (wait, then re-run) or the record landing in the wrong zone -- publishing');
     console.log('  "mail.example.com" inside the example.com zone gives you');
     console.log('  mail.example.com.example.com, which resolves nowhere and reads as a typo');
-    console.log('  nobody can see.');
+    console.log('  nobody can see. DIFFERS means something is published under that name and it');
+    console.log('  is not this: an old verification token from a domain created twice, a key');
+    console.log('  that was cut short, an SPF that does not include Telnyx.');
+  }
+
+  // What to do about a domain Telnyx has not verified.
+  if (!domainVerified(statusOf(mine))) {
+    console.log('');
+    if (records.length && !wrong) {
+      console.log(`  Every record is published as Telnyx asked, and Telnyx still says ${statusOf(mine) || 'nothing'}.`);
+      console.log('  Their check ran before the records existed, and it does not run again on its');
+      console.log('  own. Ask for another one:');
+      console.log(`    sudo node scripts/telnyx-email.mjs --domain ${name} --verify`);
+      console.log('  or press Verify on the domain in the Telnyx portal under Email -> Domains.');
+    } else if (records.length) {
+      console.log(`  Telnyx says ${statusOf(mine) || 'nothing'}, and ${wrong} record(s) above explain why. Fix those,`);
+      console.log('  wait for them to propagate, then re-run this -- with --verify to ask Telnyx to');
+      console.log('  check again.');
+    }
+  }
+
+  if (verifying) {
+    console.log('');
+    const outcome = await requestVerification(found.path, mine);
+    if (outcome.ok) {
+      const refreshed = await call('GET', found.path);
+      const fresh = refreshed.ok ? pickDomain(rowsOf(refreshed.json), name) : null;
+      const now = statusOf(fresh) || statusOf(mine) || 'unknown';
+      console.log(`  Asked Telnyx to check again (${outcome.path} answered ${outcome.status}). Status now: ${now}.`);
+      if (!domainVerified(now)) {
+        console.log('  A check can take a minute. Re-run without --verify shortly to read the result;');
+        console.log('  if it still says failed with every record live, the Telnyx portal shows which');
+        console.log('  record their side could not see.');
+      }
+    } else {
+      console.log('  Could not find a way to ask for a re-check over the API:');
+      for (const line of outcome.tried) console.log(`    ${line}`);
+      console.log('  Press Verify on the domain in the Telnyx portal under Email -> Domains, and if');
+      console.log('  their documentation names the endpoint, add it to VERIFY_PATHS in this script.');
+    }
   }
 
   // 4. Does the address the portal actually sends as live on this domain?
@@ -417,24 +484,58 @@ function recordsOf(row) {
 }
 
 /**
- * Whether a record is actually published, asked of real DNS.
+ * Whether a record is published, and whether it says what it should, asked
+ * of real DNS.
  *
- * Only whether *something* of that type is there under that name -- not
- * whether the value matches. A DKIM key wraps across strings and a resolver
- * hands it back joined differently from how it was pasted, so comparing values
- * produces confident false alarms; presence is the part worth reporting.
+ * Compared after normalising, because a resolver hands a long TXT back as
+ * several strings joined differently from how it was pasted -- see
+ * lib/dns-records.mjs, which is where the comparison lives so it can be
+ * tested without a resolver.
  */
-async function resolves(rec) {
+async function checkRecord(rec) {
   const dns = await import('node:dns/promises');
   const type = String(rec.type).toUpperCase();
   const host = String(rec.name).replace(/\.$/, '');
-  if (!host) return false;
+  if (!host) return { state: 'missing', found: [] };
+  // A resolver that never answers -- a host with no DNS egress -- must read
+  // as MISSING after a few seconds, not hang the script on the first record.
+  const ask = (p) =>
+    Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new Error('DNS timed out')), 4000))]);
   try {
-    const answers = await dns.resolve(host, type === 'CNAME' ? 'CNAME' : type === 'MX' ? 'MX' : 'TXT');
-    return Array.isArray(answers) && answers.length > 0;
+    if (type === 'MX') return compareMx(rec.value, await ask(dns.resolveMx(host)));
+    if (type === 'CNAME') return compareCname(rec.value, await ask(dns.resolveCname(host)));
+    return compareTxt(rec.value, await ask(dns.resolveTxt(host)));
   } catch {
-    return false;
+    return { state: 'missing', found: [] };
   }
+}
+
+/**
+ * Where a re-check is requested. Discovered like the domain path: the
+ * candidates are tried with the key, and the one that answers is reported.
+ *
+ * A function declaration, not a const: domainMode runs from the top of the
+ * file before this line is reached, and a const here is in its temporal
+ * dead zone at that moment -- the same trap the credentials comment near
+ * the top describes, met again one screen down.
+ */
+function verifyPaths(base, id) {
+  return [`${base}/${id}/verify`, `${base}/${id}/actions/verify`, `${base}/${id}/verification`];
+}
+
+async function requestVerification(domainsPath, row) {
+  const id = row?.id ?? row?.domain_id ?? '';
+  const tried = [];
+  if (!id) return { ok: false, tried: ['the domain record carries no id to verify by'] };
+  for (const p of verifyPaths(domainsPath, id)) {
+    const res = await call('POST', p, {});
+    if (res.ok) return { ok: true, path: p, status: res.status };
+    tried.push(`${p} answered ${res.status || res.text}`);
+    // 401/403 is the key or the product, not the path; trying more paths
+    // repeats the same answer.
+    if (res.status === 401 || res.status === 403) break;
+  }
+  return { ok: false, tried };
 }
 
 /** The domain half of a From, in either shape people write it. */

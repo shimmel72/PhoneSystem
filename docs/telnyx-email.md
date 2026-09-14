@@ -70,6 +70,12 @@ Re-run it as often as you like; it changes nothing without `--create`.
 Add them at your DNS provider exactly as printed, then re-run the command. Any
 line that still says `MISSING` is one this machine could not resolve.
 
+**Copy the whole value.** The DKIM key is around 400 characters and the script
+prints all of it; a terminal that wraps it is still showing all of it. A key
+published as its first part resolves, reads as live, and fails Telnyx's check.
+(An earlier version of this script cut the printed value at 150 characters,
+which is exactly how one deployment ended up with a 150-character key in DNS.)
+
 **The mistake that costs an afternoon:** most DNS interfaces append the zone
 for you. Pasting `tlnx1._domainkey.yourdomain.com` into a form that already
 appends `yourdomain.com` gives you
@@ -77,9 +83,29 @@ appends `yourdomain.com` gives you
 looks perfectly correct in the dashboard. If a record stays `MISSING` after
 propagation, that is almost always why.
 
-The check reports **presence, not exact value**, on purpose: a DKIM key wraps
-across strings and a resolver hands it back joined differently from how it was
-pasted, so comparing values produces confident false alarms.
+Each record is compared with what Telnyx asked for, after the normalisation
+that makes comparing TXT safe (a long key comes back from a resolver in
+pieces, and quoting and spacing are not part of the value). Three words:
+
+- **live** — published, and says what it should.
+- **DIFFERS** — something is published under that name and it is not this.
+  The two usual reasons: a DKIM key cut short by a DNS provider that keeps
+  only the first 255 characters (enter it as one record made of several quoted
+  strings), or a verification token left over from creating the domain twice.
+  The line says what was found.
+- **MISSING** — nothing of that type under that name, from this machine.
+
+**"the domain … Telnyx says failed" with every record live.** Telnyx's check
+ran before the records existed, and it does not run again on its own. Ask for
+another:
+
+```bash
+sudo node scripts/telnyx-email.mjs --domain yourdomain.com --verify
+```
+
+or press **Verify** on the domain in the Telnyx portal under Email → Domains.
+The re-check endpoint is discovered the way the domain endpoint is; if none
+answers, the portal button does the same thing.
 
 ### 4. Switch the transport over
 
