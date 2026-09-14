@@ -254,12 +254,20 @@ for (const d of devices) {
   if (d.vendor === 'Yealink') {
     // The two this has actually been wrong about, named as parameters rather
     // than as "codecs" -- the point is which spelling reached the file.
-    if (has(/^account\.\d+\.codec\.[a-z0-9_]+\.enable/)) {
-      const on = params.filter((l) => /codec\..*\.enable = 1/.test(l)).length;
-      console.log(ok(`codecs written the way Yealink indexes them (${on} enabled)`));
-    } else if (has(/payload_type/)) {
-      console.log(bad('codecs written as numbered slots with payload_type -- Yealink ignores these'));
-      console.log(note('this is the old broken form; the template or the build is out of date'));
+    // Yealink's table is numbered slots of four lines each -- enable,
+    // payload_type, priority, rtpmap -- and both earlier forms this project
+    // wrote were ignored in silence: slots without their rtpmap, and then a
+    // table indexed by codec name, which Yealink does not have.
+    if (has(/^account\.\d+\.codec\.\d+\.payload_type/) && has(/^account\.\d+\.codec\.\d+\.rtpmap/)) {
+      const on = params.filter((l) => /codec\.\d+\.enable = 1/.test(l)).length;
+      console.log(ok(`codecs written as Yealink's numbered slots, with rtpmap (${on} enabled)`));
+    } else if (has(/^account\.\d+\.codec\.\d+\.payload_type/)) {
+      console.log(bad('codecs written as numbered slots without rtpmap -- a slot keeps its old payload number'));
+      console.log(note('opus in a slot that held PCMU goes out as payload 0; upgrade the portal, the block is generated'));
+      problems++;
+    } else if (has(/^account\.\d+\.codec\.[a-z][a-z0-9_]*\.enable/)) {
+      console.log(bad('codecs written by codec name (account.1.codec.opus.enable) -- Yealink has no such parameter'));
+      console.log(note('the whole block is ignored; upgrade the portal, the block is generated at render time'));
       problems++;
     } else {
       console.log(bad('no codec parameters in the file at all'));

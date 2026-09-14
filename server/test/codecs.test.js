@@ -70,47 +70,62 @@ describe('what may be saved', () => {
 
 describe('telling a Yealink', () => {
   /**
-   * Indexed by the codec, not by a row number.
+   * Numbered slots of four lines, which is what Yealink documents.
    *
-   * This is the whole of a fault that reached a customer's desk. The generator
-   * used to write a numbered slot with the codec named inside it --
-   * `account.1.codec.1.payload_type = opus` -- and Yealink indexes the table
-   * by the codec itself. A Yealink ignores a parameter name it does not
-   * recognise without a word, so the file provisioned cleanly, looked right in
-   * the portal, and left every handset on the codecs it shipped with.
+   * This has been wrong twice, and both times the file provisioned cleanly
+   * and the phone kept the codecs it shipped with: a Yealink drops a
+   * parameter it does not recognise without a word. The first form wrote
+   * numbered slots without their rtpmap, so a slot kept the payload number
+   * it already had; the second concluded the numbered form was the fault and
+   * wrote a table indexed by codec name, which Yealink does not have at all.
    *
-   * Asserted as whole lines rather than fragments: `codec.1.enable` is a
-   * substring of nothing here, but `codec.opus` is a substring of
-   * `codec.opus.priority`, and a test that matched loosely would pass on the
-   * next spelling that is nearly right.
+   * Asserted as whole lines rather than fragments, so the next spelling that
+   * is nearly right does not pass.
    */
-  test('names each codec the way Yealink indexes them', () => {
+  test('writes each chosen codec into a numbered slot with all four lines', () => {
     const lines = codecsYealink('opus,ulaw').split('\n');
-    assert.ok(lines.includes('account.1.codec.opus.enable = 1'), lines.join(' | '));
-    assert.ok(lines.includes('account.1.codec.opus.priority = 1'));
-    assert.ok(lines.includes('account.1.codec.pcmu.enable = 1'));
-    assert.ok(lines.includes('account.1.codec.pcmu.priority = 2'));
+    for (const want of [
+      'account.1.codec.1.enable = 1',
+      'account.1.codec.1.payload_type = opus',
+      'account.1.codec.1.priority = 1',
+      'account.1.codec.1.rtpmap = 107',
+      'account.1.codec.2.enable = 1',
+      'account.1.codec.2.payload_type = PCMU',
+      'account.1.codec.2.priority = 2',
+      'account.1.codec.2.rtpmap = 0',
+    ]) {
+      assert.ok(lines.includes(want), `${want} -- got ${lines.join(' | ')}`);
+    }
+    // The name-indexed form, gone. Kept as an explicit refusal because it is
+    // the mistake that made a whole block disappear.
+    assert.doesNotMatch(codecsYealink('opus,ulaw'), /codec\.[a-z]/);
+  });
 
-    // The old shape, gone. Kept as an explicit refusal because it is the one
-    // mistake here that costs a site visit to find.
-    assert.doesNotMatch(codecsYealink('opus,ulaw'), /payload_type/);
-    assert.doesNotMatch(codecsYealink('opus,ulaw'), /codec\.\d+\./);
+  test('the payload numbers are the ones Yealink advertises by default', () => {
+    const table = Object.fromEntries(
+      codecsYealink('opus,g722,ulaw,alaw,g729,g726')
+        .split('\n')
+        .filter((l) => /payload_type|rtpmap/.test(l))
+        .reduce((acc, l, i, all) => {
+          if (/payload_type/.test(l)) acc.push([l.split(' = ')[1], all[i + 1].split(' = ')[1]]);
+          return acc;
+        }, []),
+    );
+    assert.deepEqual(table, { opus: '107', G722: '9', PCMU: '0', PCMA: '8', G729: '18', 'G726-32': '2' });
   });
 
   /**
-   * The table belongs to the phone, not to the file. A codec the file never
+   * The table belongs to the phone, not to the file. A slot the file never
    * mentions keeps whatever the handset shipped with, so a phone told to
    * prefer Opus still offers G.729 underneath it.
    */
-  test('turns off every codec nobody asked for, by name', () => {
+  test('turns off every slot past the chosen ones', () => {
     const lines = codecsYealink('opus,ulaw').split('\n');
-    assert.ok(lines.includes('account.1.codec.pcma.enable = 0'));
-    assert.ok(lines.includes('account.1.codec.g722.enable = 0'));
-    assert.ok(lines.includes('account.1.codec.g729.enable = 0'));
-    assert.ok(lines.includes('account.1.codec.g726_32.enable = 0'));
-    // Off, and with no priority: a disabled codec ranked third is a
-    // contradiction the phone has to resolve for us.
-    assert.doesNotMatch(codecsYealink('opus,ulaw'), /codec\.g722\.priority/);
+    for (let slot = 3; slot <= 12; slot++) {
+      assert.ok(lines.includes(`account.1.codec.${slot}.enable = 0`), `slot ${slot} left as shipped`);
+      assert.ok(!lines.some((l) => l.startsWith(`account.1.codec.${slot}.priority`)), `slot ${slot} ranked while off`);
+    }
+    assert.ok(!lines.includes('account.1.codec.13.enable = 0'), 'twelve slots, not more');
   });
 
   test('says which codecs it had no parameter for', () => {

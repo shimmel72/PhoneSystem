@@ -1710,12 +1710,14 @@ describe('registering a phone with the vendor, so it never has to be touched', (
       assert.match(body, /^local_time\.time_format = 0$/m);
       assert.match(body, /^features\.missed_call_popup\.enable = 0$/m);
       assert.match(body, /^features\.intercom\.allow = 1$/m);
-      // And the codecs, named the way Yealink indexes them rather than by a
-      // row number. This is the assertion that would have caught the parameter
-      // family being wrong.
-      assert.match(body, /^account\.1\.codec\.opus\.enable = 1$/m);
-      assert.match(body, /^account\.1\.codec\.opus\.priority = 1$/m);
-      assert.doesNotMatch(body, /payload_type/);
+      // And the codecs, as Yealink's numbered slots with all four lines. The
+      // rtpmap is the line the first numbered version left out, and the
+      // name-indexed form that replaced it is one Yealink does not have.
+      assert.match(body, /^account\.1\.codec\.1\.enable = 1$/m);
+      assert.match(body, /^account\.1\.codec\.1\.payload_type = opus$/m);
+      assert.match(body, /^account\.1\.codec\.1\.priority = 1$/m);
+      assert.match(body, /^account\.1\.codec\.1\.rtpmap = 107$/m);
+      assert.doesNotMatch(body, /codec\.[a-z]/);
     } finally {
       point(was);
       write.close();
