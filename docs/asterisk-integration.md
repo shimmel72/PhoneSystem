@@ -296,10 +296,12 @@ once the call is up. With no zone loaded the core has nothing to play, plays
 nothing, and logs nothing, because it is deliberately quiet about a channel
 driver declining to ring an answered call. So a switch built without `make
 samples`, or with `indications.conf` removed, has a correct dialplan and a
-caller who presses 1 into silence — and `res_indications.so` declines to load
-without the file, so it is not enough to add it later and reload. The sync
-installs `deploy/asterisk/indications.conf` (the stock sample, `country=us`)
-whenever the file is missing and loads the module; it never touches a file
+caller who presses 1 into silence — one warning in the boot log and nothing
+after. The sync installs `deploy/asterisk/indications.conf` (the stock
+sample, `country=us`) whenever the file is missing and has the switch read
+it — `module reload indications` on Asterisk 21 and later, where the reader
+is a core module, `module load res_indications.so` before that, where it was
+a module that declined to load without the file; it never touches a file
 that exists. `asterisk -rx "indication show"` must list zones and `[general]
 country=` must name one of them; the doctor checks both under *Ringback
 tones*. The generated plan was verified on a stock Asterisk:

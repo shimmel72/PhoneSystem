@@ -101,8 +101,8 @@ describe('pushing configuration to Asterisk', () => {
   });
 
   test('a switch with no tone zones is given the stock indications.conf, once', () => {
-    // Without the file res_indications declines to load, the switch has no
-    // zones, and a caller already answered by a menu hears silence instead
+    // Without the file the switch starts with no zones -- one warning in the
+    // boot log -- and a caller already answered by a menu hears silence instead
     // of ringing while the phones ring -- on a correct dialplan, with
     // nothing logged. The first run above wrote it.
     const file = path.join(etc, 'indications.conf');
@@ -119,9 +119,10 @@ describe('pushing configuration to Asterisk', () => {
     assert.match(fs.readFileSync(file, 'utf8'), /country=gb/);
   });
 
-  test('installing the tone zones loads the module that declined without them', () => {
+  test('installing the tone zones has the switch read them', () => {
     // A fresh /etc/asterisk with no indications.conf, and a stand-in asterisk
-    // CLI. `indication reload` would do nothing: the module is not loaded.
+    // CLI. Reloaded by the core module's name, which is what Asterisk 21 and
+    // later have; the sync falls back to res_indications.so on older builds.
     const etc2 = path.join(dir, 'etc-zones');
     fs.mkdirSync(etc2, { recursive: true });
     const bin = path.join(dir, 'bin-zones');
@@ -133,14 +134,40 @@ describe('pushing configuration to Asterisk', () => {
       encoding: 'utf8',
     });
     assert.match(out, /wrote\s+\S+indications\.conf/);
-    assert.match(out, /reloaded\s+module load res_indications\.so/);
+    assert.match(out, /reloaded\s+module reload indications/);
     // And not on the next run, when the file is there.
     const again = execFileSync(process.execPath, [SCRIPT], {
       cwd: ROOT,
       env: { ...process.env, DB_PATH: dbPath, ASTERISK_ETC: etc2, PATH: `${bin}:${process.env.PATH}` },
       encoding: 'utf8',
     });
-    assert.doesNotMatch(again, /res_indications/);
+    assert.doesNotMatch(again, /indications/);
+  });
+
+  test('on a switch older than 21 the tone zones are loaded through res_indications', () => {
+    // No core module by that name there: "No such module". What that switch
+    // has is res_indications.so, which declined at boot without the file and
+    // can be loaded now that it exists.
+    const etc3 = path.join(dir, 'etc-zones-old');
+    fs.mkdirSync(etc3, { recursive: true });
+    const bin = path.join(dir, 'bin-zones-old');
+    fs.mkdirSync(bin, { recursive: true });
+    const seen = path.join(dir, 'zones-old.log');
+    fs.writeFileSync(
+      path.join(bin, 'asterisk'),
+      `#!/bin/sh\necho "$2" >> ${seen}\ncase "$2" in\n  "module reload indications") echo "No such module 'indications'";;\n  *) echo "Loaded $2";;\nesac\n`,
+      { mode: 0o755 },
+    );
+    const out = execFileSync(process.execPath, [SCRIPT], {
+      cwd: ROOT,
+      env: { ...process.env, DB_PATH: dbPath, ASTERISK_ETC: etc3, PATH: `${bin}:${process.env.PATH}` },
+      encoding: 'utf8',
+    });
+    const cmds = fs.readFileSync(seen, 'utf8').trim().split('\n');
+    assert.ok(cmds.includes('module reload indications'), 'the modern spelling is tried first');
+    assert.ok(cmds.includes('module load res_indications.so'), 'then the old module is loaded');
+    assert.ok(!cmds.includes('module reload res_indications.so'), 'a load that worked needs no reload after it');
+    assert.doesNotMatch(out, /FAILED/);
   });
 
   test('a second run with nothing changed does nothing at all', () => {

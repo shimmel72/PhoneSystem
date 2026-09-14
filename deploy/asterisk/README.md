@@ -13,10 +13,12 @@ Drop-in fragments for a switch driven by this portal. Full explanation in
   the tenant that owns the dialled number
 - `indications.conf` — the stock Asterisk sample, `country=us`. Not
   generated and never overwritten: the sync copies it into `/etc/asterisk`
-  only when there is no such file, because a switch without one has no tone
-  zones, `res_indications.so` declines to load, and a caller already answered
-  by a menu hears silence instead of ringing while a line or ring group rings.
-  The doctor reports the state under *Ringback tones*.
+  only when there is no such file, and then has the switch read it (`module
+  reload indications`, or `module load res_indications.so` on builds older
+  than 21). A switch without it starts with no tone zones at all, and a
+  caller already answered by a menu hears silence instead of ringing while a
+  line or ring group rings. The doctor reports the state under *Ringback
+  tones*.
 - `pjsip_notify.conf` — **required to exist**, whatever is in it.
   `res_pjsip_notify.so` reads it at load and declines to load at all if it is
   absent, so without this file the `PJSIPNotify` AMI action is never

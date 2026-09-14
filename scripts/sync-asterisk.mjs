@@ -307,8 +307,9 @@ writeIfChanged(path.join(ETC, 'res_parking.conf'), renderParkingConf(), 'parking
 // been answered -- by a menu, an announcement. With no zone the core plays
 // nothing and logs nothing, so a caller who presses 1 on the IVR hears
 // silence until somebody picks up, on a dialplan that is entirely correct.
-// And res_indications declines to load when the file is missing, so once the
-// file exists the module has to be loaded, not reloaded.
+// The switch starts anyway -- "Can't find indications config file" is one
+// warning in a boot log nobody reads -- with zero zones, until told to
+// re-read.
 //
 // So the stock file ships with the deployment and is written only when
 // absent. The doctor reports the state; this is what repairs it.
@@ -381,10 +382,11 @@ if (changed.voicemail || pinsPushed || forceReload) reloads.push('module reload 
 // lots it loaded at boot -- so a newly created parking lot does not exist
 // until somebody restarts Asterisk.
 if (changed.parking || forceReload) reloads.push('module reload res_parking.so');
-// Load, not reload: the module declined at startup because the file was not
-// there. If it is loaded after all -- the file was removed after boot -- the
-// load is refused and the loop below falls back to a reload.
-if (indicationsInstalled) reloads.push('module load res_indications.so');
+// Asterisk 21 and later read the file in the core `indications` module, which
+// is reloaded by name; before that it was res_indications.so, which declined
+// to load without the file and so has to be loaded rather than reloaded. The
+// loop below tries the modern spelling and falls back to the old ones.
+if (indicationsInstalled) reloads.push('module reload indications');
 
 // SELinux, on the hosts that have it. A file created fresh in /etc/asterisk
 // normally inherits the directory's label, so this is belt and braces -- but
@@ -433,14 +435,14 @@ if (!wrote && !removed && !forceReload) {
         timeout: 15_000,
         encoding: 'utf8',
       });
-      // A module asked to load that is already loaded answers "Unable to
-      // load module"; what it needs then is to re-read the file it now has.
-      if (/^module load /.test(cmd) && /unable to load/i.test(out)) {
-        out = execFileSync('asterisk', ['-rx', cmd.replace(/^module load /, 'module reload ')], {
-          stdio: 'pipe',
-          timeout: 15_000,
-          encoding: 'utf8',
-        });
+      // The tone zones, on a switch older than 21: no core module by that
+      // name, but a res_indications.so that declined to load without the
+      // file and now can -- and if it is loaded after all, a reload.
+      if (cmd === 'module reload indications' && /no such module|not found|unable/i.test(out)) {
+        for (const older of ['module load res_indications.so', 'module reload res_indications.so']) {
+          out = execFileSync('asterisk', ['-rx', older], { stdio: 'pipe', timeout: 15_000, encoding: 'utf8' });
+          if (!/no such module|not found|unable to load/i.test(out)) break;
+        }
       }
       // `asterisk -rx` exits 0 whatever it thinks of the command, including
       // for one that does not exist -- so the exit status is not the answer
