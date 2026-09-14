@@ -1671,23 +1671,33 @@ function spoolWritable(root) {
   } else if (/no such command|no indication zones/i.test(zones) || !/^\s*\w+\s+\S/m.test(zones.replace(/^.*\n=+\n/, ''))) {
     const file = fs.existsSync('/etc/asterisk/indications.conf');
     const loaded = /res_indications\.so\s+\S.*\bRunning\b/i.test(asteriskCli('module show like res_indications'));
+    // "Unable to load module" is what Asterisk says for every reason it
+    // could not, and the commonest on a source build is that the module was
+    // never built -- menuselect left it out, and nothing anywhere says so.
+    const modDir = /Module directory:\s*(\S+)/i.exec(asteriskCli('core show settings'))?.[1] || '';
+    const built = !modDir || fs.existsSync(path.join(modDir, 'res_indications.so'));
     bad('Ringback tones',
       'the switch has no tone zones loaded, so a caller already answered by a menu hears silence ' +
         'instead of ringing while a line or ring group rings -- Dial(r) has nothing to play' +
-        (!file
-          ? '. /etc/asterisk/indications.conf does not exist, and res_indications declines to load without it'
+        (!built
+          ? `. res_indications.so is not in ${modDir}: it was never built`
+          : !file
+            ? '. /etc/asterisk/indications.conf does not exist, and res_indications declines to load without it'
+            : !loaded
+              ? '. The file exists but res_indications.so is not loaded'
+              : '. The file exists and the module is loaded, so the file defines no zones'),
+      !built
+        ? 'in the Asterisk source tree: make menuselect, Resource Modules, tick res_indications, then ' +
+          'make && sudo make install, then sudo asterisk -rx "module load res_indications.so" -- no restart'
+        : !file
+          ? 'the sync installs the stock file when it is missing and loads the module: ' +
+            'sudo node scripts/sync-asterisk.mjs (it runs every minute on its own), then check ' +
+            '"indication show" lists us'
           : !loaded
-            ? '. The file exists but res_indications.so is not loaded'
-            : '. The file exists and the module is loaded, so the file defines no zones'),
-      !file
-        ? 'the sync installs the stock file when it is missing and loads the module: ' +
-          'sudo node scripts/sync-asterisk.mjs (it runs every minute on its own), then check ' +
-          '"indication show" lists us'
-        : !loaded
-          ? 'sudo asterisk -rx "module load res_indications.so", and if that refuses, read ' +
-            '/etc/asterisk/indications.conf against deploy/asterisk/indications.conf'
-          : 'put a zone in /etc/asterisk/indications.conf -- deploy/asterisk/indications.conf is the ' +
-            'stock file -- then sudo asterisk -rx "module reload res_indications.so"');
+            ? 'sudo asterisk -rx "module load res_indications.so"; if that refuses, the reason is in ' +
+              '/var/log/asterisk/messages (grep -i indication)'
+            : 'put a zone in /etc/asterisk/indications.conf -- deploy/asterisk/indications.conf is the ' +
+              'stock file -- then sudo asterisk -rx "module reload res_indications.so"');
   } else {
     const country = /^country\s*=\s*(\w+)/im.exec(fs.existsSync('/etc/asterisk/indications.conf')
       ? fs.readFileSync('/etc/asterisk/indications.conf', 'utf8') : '')?.[1];
