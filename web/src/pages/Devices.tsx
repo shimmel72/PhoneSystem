@@ -9,7 +9,7 @@ import { toastMessage } from '../lib/errors';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
-  PageHeader, Select, StatusDot, cx, statusTone,
+  PageHeader, Select, StatusDot, cx,
 } from '../components/ui';
 
 type Device = {
@@ -41,6 +41,20 @@ type Device = {
   push_error: string | null;
   is_mine: boolean;
 };
+
+/** One row of /system/registrations: what the switch says about a device right now. */
+type Registration = {
+  device_id: number;
+  state: string;
+  registered: boolean;
+  on_switch: boolean;
+  contact: string;
+  user_agent: string;
+  latency_ms: number | null;
+  last_seen_at?: string | null;
+};
+
+type LiveTone = 'neutral' | 'good' | 'warning' | 'critical';
 
 /** A device the mobile app signed itself in as, rather than one somebody added. */
 const isAppInstall = (d: Device) => d.kind === 'mobile' && !!d.install_id;
@@ -115,6 +129,83 @@ export function Devices() {
     queryFn: () => api<Device[]>(`/devices${qs(params)}`),
     enabled: ready,
   });
+
+  /**
+   * What is registered right now, from the switch, every ten seconds.
+   *
+   * The Status column used to show the row's own `status` -- active or
+   * disabled -- which is a decision somebody made in the edit dialog, read on
+   * a list of phones as though it were a fact about the phones. It is not: a
+   * device can be "active" and sitting unplugged in a drawer. The question
+   * anybody looking at this page is asking is whether the handset is
+   * registered, and the switch is the only thing that knows. This is the same
+   * answer the Live calls page draws, joined to each row here and refreshed
+   * without anybody pressing anything.
+   *
+   * The switch's silence is a state of its own, not a row of grey badges: a
+   * portal that cannot ask says so, rather than showing every phone as
+   * unregistered on a morning when the fault is the AMI connection.
+   */
+  const registrations = useQuery({
+    queryKey: ['registrations', params],
+    queryFn: () => api<Registration[]>(`/system/registrations${qs(params)}`),
+    enabled: ready,
+    refetchInterval: 10_000,
+  });
+  const liveByDevice = new Map((registrations.data ?? []).map((r) => [r.device_id, r]));
+
+  /**
+   * The one line the Status column says, in order of what matters most.
+   *
+   * Switched off and signed out come first: they are decisions, and a phone
+   * somebody switched off is not "not registered" as though something were
+   * wrong with it. Then the switch's answer, or the fact that it gave none.
+   */
+  const live = (d: Device): { tone: LiveTone; label: string; hint: string; detail?: string } => {
+    if (isSignedOut(d)) {
+      // Disabled in the same column and for the same reason a handset is --
+      // it cannot register, it is not dialled -- but this one was switched
+      // off by the person holding it, by signing out, and the row survives
+      // so that signing back in is the same install rather than a second.
+      return { tone: 'neutral', label: 'signed out', hint: 'Nobody is signed in on this install.' };
+    }
+    if (d.status === 'disabled') {
+      return {
+        tone: 'neutral',
+        label: 'switched off',
+        hint: 'Disabled on the device: it is not dialled and cannot register. Edit it to switch it back on.',
+      };
+    }
+    if (registrations.isError) {
+      return {
+        tone: 'warning',
+        label: 'switch not answering',
+        hint: 'The portal could not ask the switch who is registered, so this is unknown rather than off.',
+      };
+    }
+    const r = liveByDevice.get(d.id);
+    if (!r) return { tone: 'neutral', label: registrations.isPending ? 'checking…' : 'no answer', hint: '' };
+    if (!r.on_switch) {
+      return {
+        tone: 'critical',
+        label: 'unknown to switch',
+        hint: 'The switch has no endpoint by this name. Its configuration has not been reloaded since the device was added, so this phone cannot register whatever it does.',
+      };
+    }
+    const detail = [r.user_agent, r.latency_ms ? `${r.latency_ms} ms` : ''].filter(Boolean).join(' · ');
+    if (r.state === 'Reachable') {
+      return { tone: 'good', label: 'registered', hint: r.contact ? `Registered from ${r.contact}` : 'Registered', detail };
+    }
+    if (r.registered) {
+      return {
+        tone: 'warning',
+        label: 'registered, not answering',
+        hint: 'Registered, but not answering the switch\'s probes right now -- usually a NAT that has gone quiet. Calls may not reach it.',
+        detail,
+      };
+    }
+    return { tone: 'critical', label: 'not registered', hint: 'No handset is registered as this device right now.' };
+  };
 
   const remove = useAction({
     request: (d: Device) => del(`/devices/${d.id}`),
@@ -265,54 +356,54 @@ export function Devices() {
     {
       key: 'status',
       header: 'Status',
-      render: (d) => (
-        <div className="flex flex-col items-start gap-1">
-          {/*
-            An app install that is merely signed out says so. It is disabled in
-            the same column and for the same reason a handset is -- it cannot
-            register, and it is not dialled -- but "disabled" on a phone means
-            somebody switched it off, and this one was switched off by the
-            person holding it. The row survives a sign-out so that signing back
-            in is the same install rather than a second one, so this state is
-            now ordinary rather than something to investigate.
-          */}
-          {isSignedOut(d) ? (
-            <Badge tone="neutral">
-              <StatusDot tone="neutral" />
-              signed out
+      render: (d) => {
+        // Live, from the switch -- see `live` above. Not the row's own
+        // active/disabled, which is a setting, and lives in the edit dialog.
+        const s = live(d);
+        return (
+          <div className="flex flex-col items-start gap-1">
+            <Badge tone={s.tone} title={s.hint}>
+              <StatusDot tone={s.tone} />
+              {s.label}
             </Badge>
-          ) : (
-            <Badge tone={statusTone(d.status)}>
-              <StatusDot tone={statusTone(d.status)} />
-              {d.status}
-            </Badge>
-          )}
-          {/*
-            Whether this app can be woken for a call. An install with no push
-            token rings only while somebody is looking at it -- the phone is
-            registered, the line is right, everything on every other screen
-            says healthy, and the calls are missed anyway.
+            {s.detail && (
+              <span className="text-[11px] text-slate-500 dark:text-neutral-400">{s.detail}</span>
+            )}
+            {/*
+              Whether this app can be woken for a call. An install with no push
+              token rings only while somebody is looking at it -- the phone is
+              registered, the line is right, everything on every other screen
+              says healthy, and the calls are missed anyway.
 
-            Not asked of a signed-out install: its push token is destroyed at
-            sign-out, so the warning would be true of every one of them and
-            would send somebody chasing a push fault that is just a handset
-            nobody is signed in on.
-          */}
-          {isAppInstall(d) &&
-            !isSignedOut(d) &&
-            (d.push_status === 'active' ? (
-              <Badge tone="good">can be woken</Badge>
-            ) : d.push_status === 'rejected' ? (
-              <Badge tone="critical" title={d.push_error ?? ''}>
-                push rejected
-              </Badge>
-            ) : (
-              <Badge tone="warning">rings only when open</Badge>
-            ))}
-        </div>
+              Not asked of a signed-out install: its push token is destroyed at
+              sign-out, so the warning would be true of every one of them and
+              would send somebody chasing a push fault that is just a handset
+              nobody is signed in on.
+            */}
+            {isAppInstall(d) &&
+              !isSignedOut(d) &&
+              (d.push_status === 'active' ? (
+                <Badge tone="good">can be woken</Badge>
+              ) : d.push_status === 'rejected' ? (
+                <Badge tone="critical" title={d.push_error ?? ''}>
+                  push rejected
+                </Badge>
+              ) : (
+                <Badge tone="warning">rings only when open</Badge>
+              ))}
+          </div>
+        );
+      },
+    },
+    {
+      key: 'seen',
+      header: 'Last seen',
+      // The switch's stamp when it has one, so this moves with the poll
+      // rather than waiting for the list to be reloaded.
+      render: (d) => (
+        <span className="text-xs">{relative(liveByDevice.get(d.id)?.last_seen_at ?? d.last_seen_at)}</span>
       ),
     },
-    { key: 'seen', header: 'Last seen', render: (d) => <span className="text-xs">{relative(d.last_seen_at)}</span> },
     {
       key: 'act',
       header: '',
