@@ -59,7 +59,7 @@ export function envFileProblems() {
     // Absent is not a problem this reports: a deployment configured entirely
     // through the environment is legitimate, and preflight already says what
     // is missing regardless of where it should have come from.
-    return { readable: err.code === 'ENOENT', lost: [], culprit: null, odd: [] };
+    return { readable: err.code === 'ENOENT', lost: [], culprit: null, odd: [], shadowed: [] };
   }
 
   return { readable: true, ...analyzeEnvText(raw) };
@@ -158,5 +158,32 @@ export function analyzeEnvText(raw) {
     });
   });
 
-  return { lost, culprit, odd };
+  /**
+   * A setting written twice, where the later line wins and says something
+   * different.
+   *
+   * dotenv keeps the last assignment, and `server/.env.example` ships every
+   * key with an empty placeholder -- so the documented way to switch a
+   * transport, adding `MAIL_DRIVER=telnyx`, silently does nothing when the
+   * line lands above the placeholder `MAIL_DRIVER=` that was already there.
+   * The portal then carries on with the previous transport and every screen
+   * says the file is fine, because it is: the setting is plainly in it.
+   *
+   * Only differing values are reported. Two identical lines are untidy and
+   * harmless, and flagging them would teach people to ignore this.
+   */
+  const seen = new Map();
+  const shadowed = [];
+  lines.forEach((line, i) => {
+    const m = KEY.exec(line);
+    if (!m || /^\s*#/.test(line)) return;
+    const value = line.slice(line.indexOf('=') + 1).trim();
+    const earlier = seen.get(m[1]);
+    if (earlier && earlier.value !== value) {
+      shadowed.push({ key: m[1], ignored: earlier.line, ignoredValue: earlier.value, wins: i + 1, value });
+    }
+    seen.set(m[1], { line: i + 1, value });
+  });
+
+  return { lost, culprit, odd, shadowed };
 }

@@ -177,6 +177,27 @@ describe('a .env that silently loses settings', () => {
     assert.match(odd[0].characters, /U\+200B/);
   });
 
+  test('a setting written twice with different values names both lines and the winner', async () => {
+    const { analyzeEnvText } = await import('../src/lib/env.js');
+    // The exact shape of the trap: the example file's empty placeholder,
+    // with the real value added above it. dotenv keeps the later line, so
+    // the real value is silently ignored and the file reads as correct.
+    const { shadowed } = analyzeEnvText('MAIL_DRIVER=telnyx\nJWT_SECRET=x\nMAIL_DRIVER=\n');
+    assert.deepEqual(shadowed, [
+      { key: 'MAIL_DRIVER', ignored: 1, ignoredValue: 'telnyx', wins: 3, value: '' },
+    ]);
+    // Reported in the direction the file is read: the later line wins even
+    // when it is the one with the value.
+    const other = analyzeEnvText('MAIL_DRIVER=\nMAIL_DRIVER=telnyx\n').shadowed;
+    assert.equal(other[0].value, 'telnyx');
+    assert.equal(other[0].ignoredValue, '');
+  });
+
+  test('two identical lines are not reported, and a comment is not a line', async () => {
+    const { analyzeEnvText } = await import('../src/lib/env.js');
+    assert.deepEqual(analyzeEnvText('MAIL_DRIVER=telnyx\n# MAIL_DRIVER=ses\nMAIL_DRIVER=telnyx\n').shadowed, []);
+  });
+
   test('a non-breaking space around the key is tolerated, because dotenv tolerates it', async () => {
     const { analyzeEnvText } = await import('../src/lib/env.js');
     // Reporting this would be a false alarm: the setting does load. The check

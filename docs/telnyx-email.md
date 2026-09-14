@@ -90,7 +90,22 @@ MAIL_FROM=Skyway <no-reply@yourdomain.com>
 # TELNYX_API_KEY is already set, for numbers and SMS
 ```
 
-Then restart the portal.
+Then restart the portal. The file is read once, at start; editing it changes
+nothing until the service restarts. The first lines of the log say which
+transport is in use and why:
+
+```
+[mail] Telnyx Email as Skyway <no-reply@yourdomain.com> -- MAIL_DRIVER=telnyx
+```
+
+If that line names SES or SMTP instead, the value did not reach the process,
+and preflight will say why just above it. The usual cause: `MAIL_DRIVER` is in
+the file twice. `server/.env.example` ships it as an empty placeholder
+(`MAIL_DRIVER=`), and a `MAIL_DRIVER=telnyx` added *above* that line loses to
+it, because the later line wins. Preflight reports the two line numbers;
+remove the one you did not mean. **Settings → Email delivery** shows the same
+transport and reason beside the test button, so this can be checked from a
+browser too.
 
 **Telnyx is never selected for you.** `TELNYX_API_KEY` is already set on any
 deployment that buys numbers there, and moving every password reset and

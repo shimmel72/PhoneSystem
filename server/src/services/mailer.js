@@ -561,24 +561,51 @@ const noneDriver = () => ({
  * unset is a bad afternoon. MAIL_DRIVER overrides when you want the file
  * driver despite having SMTP details, or want mail off despite having them.
  */
+export const MAIL_DRIVERS = ['ses', 'telnyx', 'smtp', 'file', 'none'];
+
 export function mailer() {
-  const explicit = (process.env.MAIL_DRIVER || '').toLowerCase();
-  if (explicit === 'ses') return sesDriver();
+  const raw = (process.env.MAIL_DRIVER || '').trim();
+  const explicit = raw.toLowerCase();
+  // Every driver carries *why* it was the one picked, in words, because the
+  // question this answers in practice is "why is it still sending through
+  // SES when the file says Telnyx" -- and the answer is one of: the file was
+  // not re-read (no restart), the value never reached the process (a later
+  // duplicate line wins; preflight reports those), or the value is not one
+  // of the five and was ignored. Saying which, at boot and on the screen
+  // with the test button, is cheaper than the afternoon.
+  const chosen = (driver, why) => Object.assign(driver, { why });
+
+  if (explicit === 'ses') return chosen(sesDriver(), 'MAIL_DRIVER=ses');
   // Never chosen on its own, however configured. TELNYX_API_KEY is already
   // set on any deployment that buys numbers through them, and quietly moving
   // every password reset and voicemail onto a beta email product because a
   // key for something else happens to exist is not a decision this should
   // make for somebody.
-  if (explicit === 'telnyx') return telnyxDriver();
-  if (explicit === 'smtp') return smtpDriver();
-  if (explicit === 'file') return fileDriver();
-  if (explicit === 'none') return noneDriver();
+  if (explicit === 'telnyx') return chosen(telnyxDriver(), 'MAIL_DRIVER=telnyx');
+  if (explicit === 'smtp') return chosen(smtpDriver(), 'MAIL_DRIVER=smtp');
+  if (explicit === 'file') return chosen(fileDriver(), 'MAIL_DRIVER=file');
+  if (explicit === 'none') return chosen(noneDriver(), 'MAIL_DRIVER=none');
+
+  // A value that is not a transport is not "off": it is ignored, and the
+  // fallback below runs as though nothing had been set. Named as such, so
+  // "telynx" does not read as Telnyx quietly failing.
+  const unset = explicit
+    ? `MAIL_DRIVER is "${raw}", which is not one of ${MAIL_DRIVERS.join(', ')}, so it was ignored`
+    : 'MAIL_DRIVER is unset';
 
   // SES before SMTP when both are configured. Somebody who has set up the
   // API has chosen it, and leaving SMTP credentials in the file is the
   // ordinary state of a deployment that has just moved -- picking the older
   // one there would silently ignore the change.
   const ses = sesDriver();
-  if (ses.configured) return ses;
-  return process.env.SMTP_HOST ? smtpDriver() : noneDriver();
+  if (ses.configured) return chosen(ses, `${unset} and SES_REGION is set`);
+  return process.env.SMTP_HOST
+    ? chosen(smtpDriver(), `${unset} and SMTP_HOST is set`)
+    : chosen(noneDriver(), `${unset} and no transport is configured`);
 }
+
+/** Whether MAIL_DRIVER names something that exists. Preflight asks. */
+export const mailDriverRecognised = (env = process.env) => {
+  const value = (env.MAIL_DRIVER || '').trim().toLowerCase();
+  return !value || MAIL_DRIVERS.includes(value);
+};

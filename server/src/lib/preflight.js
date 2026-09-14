@@ -1,4 +1,4 @@
-import { mailer } from '../services/mailer.js';
+import { mailer, mailDriverRecognised, MAIL_DRIVERS } from '../services/mailer.js';
 import { driverKind } from '../services/asterisk.js';
 import { pushStatus } from '../services/push-provider.js';
 import { appTransport } from './mobile.js';
@@ -70,6 +70,18 @@ export function preflight(env = process.env) {
       incomplete.push(
         `${ENV_FILE} line ${line.line} looks like a setting but contains ${line.characters}, ` +
           'so it is not one. That is usually a non-breaking space from pasting; retype the line.',
+      );
+    }
+    // A setting written twice with different values. The later line wins, and
+    // the example file ships every key as an empty placeholder -- so a real
+    // value added above one of those is silently ignored, and the file reads
+    // as correct every time somebody checks it.
+    for (const dup of file.shadowed ?? []) {
+      const show = (v) => (v === '' ? 'nothing' : `"${v}"`);
+      incomplete.push(
+        `${dup.key} is set twice in ${ENV_FILE}: line ${dup.ignored} says ${show(dup.ignoredValue)} and ` +
+          `line ${dup.wins} says ${show(dup.value)}. The later line wins, so ${dup.key} is ` +
+          `${dup.value === '' ? 'unset' : show(dup.value)}. Remove the one you do not mean.`,
       );
     }
   }
@@ -299,6 +311,17 @@ export function preflight(env = process.env) {
       'No mail transport is configured. Voicemail will not be emailed to the people it is left for, ' +
         'received faxes will not be emailed on, quotes cannot be sent from the portal, and expiring ' +
         'quotes will not remind anybody.',
+    );
+  }
+
+  // A transport name that is not one of the five is ignored rather than
+  // refused, and the fallback then picks whatever else is configured -- so
+  // MAIL_DRIVER=telynx sends through SES and looks, from the outside, like
+  // Telnyx not working.
+  if (!mailDriverRecognised(env)) {
+    incomplete.push(
+      `MAIL_DRIVER is "${env.MAIL_DRIVER}", which is not one of ${MAIL_DRIVERS.join(', ')}. It is ignored, ` +
+        `and mail goes through ${mailer().describe} instead.`,
     );
   }
 

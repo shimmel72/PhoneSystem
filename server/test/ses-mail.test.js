@@ -181,12 +181,50 @@ describe('choosing between SES and SMTP', () => {
   before(() => keys.forEach((k) => (stash[k] = process.env[k])));
   after(() => keys.forEach((k) => (stash[k] === undefined ? delete process.env[k] : (process.env[k] = stash[k]))));
 
-  const pick = async (env) => {
+  const chosen = async (env) => {
     keys.forEach((k) => delete process.env[k]);
     Object.assign(process.env, env);
     const { mailer } = await import('../src/services/mailer.js');
-    return mailer().name;
+    return mailer();
   };
+  const pick = async (env) => (await chosen(env)).name;
+
+  test('every choice says why it was made', async () => {
+    // The question this answers in practice is "why is it still SES when the
+    // file says Telnyx", and the answer is in the wording: unset, ignored, or
+    // exactly what was asked for.
+    const ses = { SES_REGION: 'us-east-2', AWS_ACCESS_KEY_ID: 'AKIA', AWS_SECRET_ACCESS_KEY: 'secret' };
+    assert.equal((await chosen(ses)).why, 'MAIL_DRIVER is unset and SES_REGION is set');
+    assert.equal((await chosen({ ...ses, MAIL_DRIVER: 'ses' })).why, 'MAIL_DRIVER=ses');
+    assert.equal((await chosen({ SMTP_HOST: 'smtp.example.com' })).why, 'MAIL_DRIVER is unset and SMTP_HOST is set');
+    assert.equal((await chosen({})).why, 'MAIL_DRIVER is unset and no transport is configured');
+  });
+
+  test('a value that is not a transport is ignored, and said to be', async () => {
+    // "telynx" used to fall through to SES in silence and look, from the
+    // outside, like Telnyx not working.
+    const ses = { SES_REGION: 'us-east-2', AWS_ACCESS_KEY_ID: 'AKIA', AWS_SECRET_ACCESS_KEY: 'secret' };
+    const d = await chosen({ ...ses, MAIL_DRIVER: 'telynx' });
+    assert.equal(d.name, 'ses');
+    assert.match(d.why, /^MAIL_DRIVER is "telynx", which is not one of ses, telnyx, smtp, file, none, so it was ignored and SES_REGION is set$/);
+    const { mailDriverRecognised } = await import('../src/services/mailer.js');
+    assert.equal(mailDriverRecognised({ MAIL_DRIVER: 'telynx' }), false);
+    assert.equal(mailDriverRecognised({ MAIL_DRIVER: ' Telnyx ' }), true, 'case and padding are forgiven');
+    assert.equal(mailDriverRecognised({}), true);
+  });
+
+  test('preflight names a MAIL_DRIVER that is not a transport, and which one it fell back to', async () => {
+    const ses = { SES_REGION: 'us-east-2', AWS_ACCESS_KEY_ID: 'AKIA', AWS_SECRET_ACCESS_KEY: 'secret' };
+    await chosen({ ...ses, MAIL_DRIVER: 'telynx' });
+    const { preflight } = await import('../src/lib/preflight.js');
+    const { incomplete } = preflight({ ...process.env });
+    const line = incomplete.find((l) => /MAIL_DRIVER is "telynx"/.test(l));
+    assert.ok(line, 'the misspelling is reported');
+    assert.match(line, /ignored, and mail goes through SES us-east-2 instead/);
+    // And a real value is not complained about.
+    await chosen({ ...ses, MAIL_DRIVER: 'ses' });
+    assert.equal(preflight({ ...process.env }).incomplete.some((l) => /MAIL_DRIVER is "/.test(l)), false);
+  });
 
   test('SES wins when both are configured', async () => {
     // Leaving SMTP credentials behind is the ordinary state of a deployment

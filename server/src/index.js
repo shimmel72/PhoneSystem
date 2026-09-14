@@ -87,6 +87,16 @@ if (isEmpty()) {
 // where somebody is watching, rather than three weeks later.
 reportPreflight();
 
+// Which transport the mail goes through, and why it was the one picked. Said
+// here, once, because the question in practice is "why is it still sending
+// through SES when the file says Telnyx" -- and the answer (no restart, a
+// later duplicate line, a misspelt value) is in this line or in the preflight
+// lines just above it.
+{
+  const mail = mailer();
+  console.log(`[mail] ${mail.describe} -- ${mail.why}`);
+}
+
 const app = express();
 app.set('trust proxy', true);
 // Express advertises itself by default, which tells a scanner what to try.

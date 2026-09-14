@@ -299,6 +299,12 @@ function SwitchCard() {
 function MailCard() {
   const { user } = useAuth();
   const [result, setResult] = useState<any>(null);
+  // Which transport, and why, before anything is sent. "Still using SES" is
+  // a thing this card says, not a thing a refusal from SES implies.
+  const { data: mail } = useQuery({
+    queryKey: ['mail-transport'],
+    queryFn: () => api<any>('/system/mail'),
+  });
 
   const send = useAction({
     request: () => post('/system/mail/test'),
@@ -314,6 +320,22 @@ function MailCard() {
       />
       <div className="space-y-3 p-5">
         <ErrorNote error={send.error} />
+        {mail && (
+          <dl className="rounded-lg border border-slate-200 px-3 py-2.5 text-xs dark:border-neutral-800">
+            <div className="flex flex-wrap justify-between gap-x-4 gap-y-1">
+              <dt className="text-slate-500 dark:text-neutral-400">Sending through</dt>
+              <dd className="font-medium text-slate-800 dark:text-neutral-200">{mail.via}</dd>
+            </div>
+            <div className="mt-1 flex flex-wrap justify-between gap-x-4 gap-y-1">
+              <dt className="text-slate-500 dark:text-neutral-400">Because</dt>
+              <dd className="text-right text-slate-700 dark:text-neutral-300">{mail.why}</dd>
+            </div>
+            <p className="mt-1.5 text-slate-500 dark:text-neutral-400">
+              Read from the server as it is running now. A change to the env file takes effect at the next
+              restart, and a setting written twice in that file is reported at start.
+            </p>
+          </dl>
+        )}
         <p className="text-sm text-slate-600 dark:text-neutral-400">
           Sends a test message to <strong>{user?.email}</strong>. It can only go to you.
         </p>

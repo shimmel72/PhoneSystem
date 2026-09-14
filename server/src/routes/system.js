@@ -440,6 +440,25 @@ router.get(
  * to read documentation; "535 5.7.8 Username and Password not accepted" is
  * the answer.
  */
+/**
+ * Which transport mail goes through, and why it was the one picked.
+ *
+ * Read before the test button is pressed, so "it is still using SES" is
+ * something the screen says rather than something a 403 from SES implies.
+ * No key material: the driver's description names the transport and the
+ * sending address, and `why` names the setting that chose it.
+ */
+router.get(
+  '/mail',
+  requireRole('reseller_admin'),
+  wrap(async (_req, res) => {
+    const driver = mailer();
+    res.json({
+      data: { driver: driver.name, via: driver.describe, why: driver.why, configured: driver.configured },
+    });
+  }),
+);
+
 router.post(
   '/mail/test',
   requireRole('reseller_admin'),
@@ -491,6 +510,7 @@ router.post(
         to,
         driver: driver.name,
         via: driver.describe,
+        why: driver.why,
         detail: result?.detail ?? 'accepted',
         // Said out loud, because it is the limit of what this can prove.
         // A server accepting a message is not the same as an inbox receiving
