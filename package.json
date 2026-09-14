@@ -23,6 +23,7 @@
     "compliance": "node scripts/compliance-report.mjs",
     "trace-outbound": "node scripts/trace-outbound.mjs",
     "parked": "node scripts/parked.mjs",
+    "push-doctor": "node scripts/push-doctor.mjs",
     "setup": "npm install && npm run seed && npm run doctor",
     "init-db": "node scripts/init-db.mjs",
     "create-admin": "node scripts/create-admin.mjs",

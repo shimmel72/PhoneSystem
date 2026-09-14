@@ -1,0 +1,371 @@
+#!/usr/bin/env node
+/**
+ * Why the app did not ring.
+ *
+ *   sudo node scripts/push-doctor.mjs             every line with an app on it
+ *   sudo node scripts/push-doctor.mjs 1001        one line
+ *   sudo node scripts/push-doctor.mjs 1001 --wake and actually send one
+ *
+ * ---------------------------------------------------------------------------
+ * Why this exists
+ *
+ * Waking a suspended app is a chain of six things, and five of them fail
+ * silently. The credential is unreadable in the environment the *sync* runs
+ * in, so the dialplan is generated without a wake step -- while the portal's
+ * own status page, running with a different working directory, reports push as
+ * configured. The AMI login is not granted the `user` read class, so the
+ * UserEvent the dialplan raises never arrives, and Asterisk does not refuse
+ * the login or log the drop. The call reaches the line through a ring group,
+ * whose Gosub was generated before the group had an app in it. The token was
+ * retired by Apple or Google a week ago. Every one of those looks identical
+ * from a handset: the caller hears ringing, nobody's phone lights up, and
+ * there is nothing in any log that says why.
+ *
+ * So this walks the whole chain in order and stops being confident at the
+ * first link that is broken.
+ * ---------------------------------------------------------------------------
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { requireDatabase } from './lib/require-db.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const serverDir = path.join(here, '..', 'server');
+const envFile = path.join(serverDir, '.env');
+if (fs.existsSync(envFile)) {
+  const dotenv = await import('dotenv');
+  dotenv.config({ path: envFile });
+}
+requireDatabase({ serverDir, envFile, what: 'Diagnosing app wake-ups' });
+
+const argv = process.argv.slice(2);
+const sendWake = argv.includes('--wake');
+const wanted = argv.filter((a) => !a.startsWith('--'))[0] ?? null;
+
+const ETC = process.env.ASTERISK_ETC || '/etc/asterisk';
+
+const { db } = await import(path.join(serverDir, 'src', 'db', 'index.js'));
+const { pushStatus, wakeInstalls } = await import(
+  path.join(serverDir, 'src', 'services', 'push-provider.js')
+);
+const { renderDialplan } = await import(path.join(serverDir, 'src', 'services', 'asterisk.js'));
+
+let broken = 0;
+const ok = (what, detail) => console.log(`  ok    ${what}${detail ? ` -- ${detail}` : ''}`);
+const warn = (what, detail) => console.log(`  warn  ${what}${detail ? ` -- ${detail}` : ''}`);
+const bad = (what, detail, fix) => {
+  broken++;
+  console.log(`  BAD   ${what}${detail ? ` -- ${detail}` : ''}`);
+  if (fix) console.log(`        fix: ${fix}`);
+};
+const head = (title) => console.log(`\n${title}\n${'-'.repeat(title.length)}`);
+
+/* ------------------------------------------------- 1. is there a provider -- */
+
+head('1. The provider, in this process');
+
+const status = pushStatus();
+console.log(`  reading ${envFile}`);
+console.log(`  working directory ${process.cwd()}`);
+if (status.ios) ok('iOS', status.ios);
+if (status.android) ok('Android', status.android);
+for (const t of status.trouble) bad('credential', t);
+if (!status.configured && !status.trouble.length) {
+  bad(
+    'no push provider is configured',
+    'neither FCM_SERVICE_ACCOUNT nor the APNS_* set is present in this environment',
+    `set them in ${envFile}. A relative path is resolved against that file's own directory.`,
+  );
+}
+
+// The number that decides whether the wake is generated at all, read the same
+// way the renderer reads it.
+const wakeSeconds = Math.max(0, Number(process.env.MOBILE_WAKE_SECONDS ?? 8));
+if (wakeSeconds <= 0) {
+  bad(
+    'MOBILE_WAKE_SECONDS is 0',
+    'the wake is switched off, so no dialplan carries one',
+    `set MOBILE_WAKE_SECONDS=8 in ${envFile}`,
+  );
+} else {
+  ok('MOBILE_WAKE_SECONDS', `${wakeSeconds}s`);
+}
+
+/* --------------------------------------------------------- 2. the installs -- */
+
+head('2. The installs');
+
+const lines = db
+  .prepare(
+    `SELECT e.id, e.number, e.display_name, e.tenant_id, t.name AS tenant
+       FROM extensions e
+       JOIN tenants t ON t.id = e.tenant_id
+      WHERE e.status = 'active'
+        AND EXISTS (SELECT 1 FROM devices d
+                     WHERE d.extension_id = e.id AND d.kind = 'mobile' AND d.status = 'active')
+        ${wanted ? 'AND e.number = ?' : ''}
+      ORDER BY e.tenant_id, e.number`,
+  )
+  .all(...(wanted ? [String(wanted)] : []));
+
+if (!lines.length) {
+  bad(
+    wanted ? `no line numbered ${wanted} has a mobile app on it` : 'no line on this platform has a mobile app on it',
+    'nothing to wake',
+    'sign in on the app; the install registers itself as a device on the line',
+  );
+  console.log('');
+  process.exit(1);
+}
+
+const installsOf = db.prepare(
+  `SELECT d.id, d.label, d.sip_username, d.install_id, d.app_seen_at
+     FROM devices d
+    WHERE d.extension_id = ? AND d.kind = 'mobile' AND d.status = 'active'
+    ORDER BY d.id`,
+);
+const tokensOf = db.prepare(
+  `SELECT platform, voip, status, last_error, last_push_at, updated_at
+     FROM push_tokens WHERE device_id = ? ORDER BY id`,
+);
+
+for (const line of lines) {
+  console.log(`\n  ${line.tenant} / ${line.number} ${line.display_name || ''}`.trimEnd());
+  for (const install of installsOf.all(line.id)) {
+    const tokens = tokensOf.all(install.id);
+    const seen = install.app_seen_at ? `last opened ${install.app_seen_at}` : 'never opened the app';
+    if (!tokens.length) {
+      bad(
+        `${install.label || install.sip_username}: no push token`,
+        seen,
+        'open the app and sign in -- it registers its token on the way. On iOS a token ' +
+          'only exists at all in a build signed with the push entitlement.',
+      );
+      continue;
+    }
+    for (const t of tokens) {
+      const what = `${install.label || install.sip_username}: ${t.platform}${t.voip ? ' voip' : ''}`;
+      const when = t.last_push_at ? `last used ${t.last_push_at}` : 'never used';
+      if (t.status !== 'active') {
+        bad(`${what} was retired`, `${t.last_error || 'no reason recorded'} (${when})`,
+          'sign out and back in on the handset to register a fresh token');
+      } else if (t.last_error) {
+        warn(`${what}`, `last error: ${t.last_error} (${when})`);
+      } else {
+        ok(what, when);
+      }
+    }
+  }
+}
+
+/* -------------------------------------------------------- 3. the dialplan -- */
+
+head('3. The dialplan on the switch');
+
+/** A generated file without the line that changes on every render. */
+const withoutStamp = (text) => text.split('\n').filter((l) => !l.startsWith('; generated ')).join('\n');
+
+/**
+ * Everything the switch would run for one number in one context, and nothing
+ * from the next one.
+ *
+ * Bounded deliberately. Matching "is there a Gosub after this line" against
+ * the whole file finds the *next* extension's Gosub and reports a wake that
+ * is not there, which is the one answer this script must never give.
+ */
+function entryOf(text, context, number) {
+  const at = text.indexOf(`[${context}]`);
+  if (at === -1) return '';
+  const ctx = text.slice(at);
+  const from = ctx.indexOf(`exten => ${number},1,`);
+  if (from === -1) return '';
+  const rest = ctx.slice(from);
+  const next = rest.slice(1).search(/\nexten => |\n\[/);
+  return next === -1 ? rest : rest.slice(0, next + 1);
+}
+
+// Every number that can ring this line: the line itself, and every group or
+// queue it is a member of. Each one needs its own entry in the wake context,
+// because a call that arrives through a group never touches the extension.
+const groupsOf = db.prepare('SELECT number, name, members FROM ring_groups WHERE tenant_id = ?');
+const queuesOf = db.prepare(
+  `SELECT q.number, q.name FROM queues q
+     JOIN queue_members m ON m.queue_id = q.id
+    WHERE q.tenant_id = ? AND m.extension_id = ?`,
+);
+
+for (const tenantId of [...new Set(lines.map((l) => l.tenant_id))]) {
+  const file = path.join(ETC, 'extensions.d', `tenant-${tenantId}.conf`);
+  let onDisk = '';
+  try {
+    onDisk = fs.readFileSync(file, 'utf8');
+    ok(`${file}`, `${onDisk.split('\n').length} lines`);
+  } catch (err) {
+    bad(`${file}`, `cannot be read (${err.code || err.message})`,
+      'run this on the switch, as root: sudo node scripts/push-doctor.mjs');
+    continue;
+  }
+
+  // What the code would write *now*, from this environment. A difference here
+  // is the whole of the first failure mode: the sync ran with no credential in
+  // its environment, so it wrote a file with no wake in it.
+  const fresh = renderDialplan(tenantId);
+  if (!fresh.includes(`[mobwake-${tenantId}]`)) {
+    bad(
+      'this environment would generate no wake at all',
+      'so would the sync, if it runs with this environment',
+      'fix section 1 above, then: sudo node scripts/sync-asterisk.mjs',
+    );
+  }
+  if (!onDisk.includes(`[mobwake-${tenantId}]`)) {
+    bad(
+      `the file on the switch has no [mobwake-${tenantId}] context`,
+      'nothing on this account can wake an app',
+      'fix section 1, then: sudo node scripts/sync-asterisk.mjs',
+    );
+    // Compared without the timestamp the renderer stamps on every pass, which
+    // differs on every render and would make "the file is stale" always true.
+  } else if (withoutStamp(onDisk) !== withoutStamp(fresh)) {
+    warn(
+      'the file on the switch is not what this code would write',
+      'it is from an older sync, or from a different environment',
+    );
+  }
+
+  for (const line of lines.filter((l) => l.tenant_id === tenantId)) {
+    const routes = [
+      { kind: 'the line itself', number: line.number },
+      ...groupsOf
+        .all(tenantId)
+        .filter((g) => {
+          try {
+            return JSON.parse(g.members || '[]').map(String).includes(String(line.number));
+          } catch {
+            return false;
+          }
+        })
+        .map((g) => ({ kind: `ring group ${g.name}`, number: g.number })),
+      ...queuesOf.all(tenantId, line.id).map((q) => ({ kind: `queue ${q.name}`, number: q.number })),
+    ];
+
+    for (const route of routes) {
+      const hasEntry = /NoOp\(waking /.test(entryOf(onDisk, `mobwake-${tenantId}`, route.number));
+      const hasGosub = new RegExp(`Gosub\\(mobwake-${tenantId}`).test(
+        entryOf(onDisk, `tenant-${tenantId}`, route.number),
+      );
+      if (hasEntry && hasGosub) ok(`${line.number} via ${route.kind}`, `dialled as ${route.number}`);
+      else {
+        bad(
+          `${line.number} via ${route.kind} does not wake it`,
+          hasGosub ? 'it asks for a wake that was never generated' : 'nothing on that path asks for a wake',
+          'sudo node scripts/sync-asterisk.mjs',
+        );
+      }
+    }
+  }
+}
+
+/* ------------------------------------------------------------- 4. the AMI -- */
+
+head('4. The event the dialplan raises, and whether anybody hears it');
+
+const { AmiClient } = await import(path.join(serverDir, 'src', 'services', 'ami.js'));
+const amiUser = process.env.AMI_USER || 'portal';
+
+if ((process.env.ASTERISK_DRIVER || '') !== 'ami') {
+  warn('ASTERISK_DRIVER is not ami', 'this portal does not hold an AMI connection, so nothing hears the wake');
+} else {
+  const client = new AmiClient({
+    host: process.env.AMI_HOST || '127.0.0.1',
+    port: Number(process.env.AMI_PORT || 5038),
+    username: amiUser,
+    password: process.env.AMI_PASSWORD || '',
+  });
+  try {
+    await client.connect();
+    ok('AMI', `connected as ${amiUser}`);
+
+    // The decisive test. `read=user` is what decides whether Asterisk sends a
+    // UserEvent to this login, and there is no way to ask for one and be told
+    // no: without it the event simply never arrives. So raise one and see.
+    const nonce = `probe-${process.pid}-${Math.floor(Math.random() * 1e6)}`;
+    const heard = new Promise((resolve) => {
+      const onEvent = (e) => {
+        if (e.UserEvent === 'PushWakeProbe' && e.PProbe === nonce) {
+          client.off('event', onEvent);
+          resolve(true);
+        }
+      };
+      client.on('event', onEvent);
+      setTimeout(() => {
+        client.off('event', onEvent);
+        resolve(false);
+      }, 3000);
+    });
+
+    const raised = await client
+      .action({ Action: 'UserEvent', UserEvent: 'PushWakeProbe', PProbe: nonce })
+      .then(() => true)
+      .catch(() => false);
+
+    if (!raised) {
+      // Raising one needs the `user` *write* class, which the wake itself does
+      // not -- the dialplan raises it, not the portal. So this is inconclusive
+      // rather than a fault, and the file is the next best answer.
+      warn(`[${amiUser}] may not raise a UserEvent`, 'cannot prove the read class from here; reading manager.conf instead');
+      const conf = path.join(ETC, 'manager.conf');
+      try {
+        const text = fs.readFileSync(conf, 'utf8');
+        const section = new RegExp(`^\\[${amiUser}\\]\\s*$([\\s\\S]*?)(?=^\\[|(?![\\s\\S]))`, 'm').exec(text);
+        const read = (section?.[1].match(/^\s*read\s*=\s*(.+)$/mi)?.[1] ?? '')
+          .replace(/;.*$/, '').split(',').map((x) => x.trim().toLowerCase());
+        if (read.includes('user') || read.includes('all')) ok('manager.conf', `[${amiUser}] read= grants user`);
+        else {
+          bad(`[${amiUser}] cannot hear UserEvents`, `read = ${read.join(',') || '(unset)'}`,
+            `add "user" to the read= line of [${amiUser}] in ${conf}, then: sudo asterisk -rx "manager reload"`);
+        }
+      } catch (err) {
+        warn(`${conf} could not be read`, String(err.code || err.message));
+      }
+    } else if (await heard) {
+      ok(`[${amiUser}] hears UserEvents`, 'the wake reaches the portal');
+    } else {
+      bad(
+        `[${amiUser}] does not hear UserEvents`,
+        'the event was raised and never came back, so the dialplan can ask all it likes',
+        `add "user" to the read= line of [${amiUser}] in ${path.join(ETC, 'manager.conf')}, ` +
+          'then: sudo asterisk -rx "manager reload"',
+      );
+    }
+  } catch (err) {
+    bad('AMI', `could not connect as ${amiUser}: ${err.message}`,
+      'check AMI_USER / AMI_PASSWORD against manager.conf');
+  }
+  client.close?.();
+}
+
+/* -------------------------------------------------------- 5. send a real one -- */
+
+if (sendWake) {
+  head('5. Sending a wake');
+  for (const line of lines) {
+    const res = await wakeInstalls({
+      extensionId: line.id,
+      tenantId: line.tenant_id,
+      caller: { number: '0000', name: 'Push doctor', extension: line.number },
+    }).catch((err) => ({ error: err.message }));
+    if (res.error) bad(`${line.number}`, res.error);
+    else if (res.woken) ok(`${line.number}`, `${res.woken} install(s) woken, ${res.failed} failed`);
+    else bad(`${line.number}`, `nothing was woken (${res.failed} failed of ${res.tokens ?? 0} token(s))`);
+  }
+  console.log('\n  A woken app registers within a second or two. Watch it happen:');
+  console.log('    sudo asterisk -rx "pjsip show contacts" | grep <the app endpoint>');
+}
+
+console.log(
+  broken
+    ? `\n${broken} link(s) in the chain are broken. Fix them top down: each one below the first is often its consequence.\n`
+    : `\nEvery link checks out.${sendWake ? '' : ' Run again with --wake to send a real one.'}\n`,
+);
+process.exit(broken ? 1 : 0);

@@ -573,7 +573,20 @@ describe('waking an app before the call is dialled at it', () => {
     const dp = dialplan({ PUSH_PROVIDER: 'simulated' });
     const ctx = dp.slice(dp.indexOf('[mobwake-1]'));
     assert.match(ctx, /DEVICE_STATE\(PJSIP\/acme-app-one\)/);
-    assert.match(ctx, /!="UNAVAILABLE"\]\?ready/);
+    // The check leaves the loop rather than falling through it: the endpoint
+    // being anything but UNAVAILABLE jumps past the Wait, and the label it
+    // jumps to reaches Return without another tick.
+    const [, label] = /DEVICE_STATE\(PJSIP\/acme-app-one\)}"!="UNAVAILABLE"\]\?(\w+)/.exec(ctx) ?? [];
+    assert.ok(label, 'the wait does not watch the endpoint at all');
+    // Walked as the switch would: from the label to the first jump out of it.
+    const lines = ctx.slice(ctx.indexOf(`(${label}),`)).split('\n');
+    const path = [];
+    for (const l of lines) {
+      path.push(l);
+      if (/Goto\(|Return\(\)/.test(l)) break;
+    }
+    assert.match(path.at(-1), /Goto\(ready\)|Return\(\)/);
+    assert.ok(!path.some((l) => /Wait\(/.test(l)), 'a registered app is still made to wait');
   });
 
   /**

@@ -2916,6 +2916,142 @@ const WAKE_TICK = 0.25;
 const wakingApps = () => wakeSeconds() > 0 && pushStatus().configured;
 
 /**
+ * Every line on the account with a mobile app on it, keyed by extension
+ * number.
+ *
+ * One query, read by everything that has to answer "is there an app behind
+ * this number": the line's own dialplan, the ring groups it belongs to, the
+ * queues it takes calls for, and the wake context all three call into. Asked
+ * separately in each place, the four answers drift, and the way they drift is
+ * a Gosub into an extension nobody generated.
+ */
+function appLines(tenantId) {
+  const rows = db
+    .prepare(
+      // The holder filter is the same one lineDevices and the extension's own
+      // block apply, and it has to be: an app belonging to a disabled login
+      // is not dialled by any of them, so waiting for it would hold every
+      // caller for the full window on a handset nothing was ever going to
+      // ring.
+      `SELECT e.id, e.number, d.sip_username
+         FROM extensions e
+         JOIN devices d ON d.extension_id = e.id AND d.kind = 'mobile' AND d.status = 'active'
+         LEFT JOIN users u ON u.id = d.user_id
+        WHERE e.tenant_id = ? AND e.status = 'active'
+          AND (d.user_id IS NULL OR u.status = 'active')
+        ORDER BY e.number, d.id`,
+    )
+    .all(tenantId);
+  const byNumber = new Map();
+  for (const r of rows) {
+    const number = String(r.number);
+    const line = byNumber.get(number) ?? { id: r.id, number, endpoints: [] };
+    line.endpoints.push(r.sip_username);
+    byNumber.set(number, line);
+  }
+  return byNumber;
+}
+
+/** Those of a member list that have an app on them, in the order given. */
+const appsAmong = (lines, numbers) => numbers.map((n) => lines.get(String(n))).filter(Boolean);
+
+/**
+ * One entry in the wake context: raise the event for every line behind this
+ * number, then hold the caller until the apps are back.
+ *
+ * `waiting` is what separates a queue from everything else. A ring group and
+ * an extension dial once, so an app that registers after the Dial has gone
+ * out does not ring at all -- the caller has to be held. A queue keeps
+ * looking at its members for as long as somebody is waiting in it, so the
+ * event alone is enough there and holding the caller before they enter the
+ * queue would only delay their place in it.
+ *
+ * Waiting means waiting for *all* of them, and that is a deliberate
+ * difference from the single line below it. The handsets on one line are one
+ * person, so the first one back is that person answered for; the lines in a
+ * group are different people, and dialling the moment the quickest phone
+ * registers drops the rest from a call that was addressed to all of them. The
+ * cost is that one member with a phone that is switched off holds every
+ * caller for the full window -- MOBILE_WAKE_SECONDS, over ringback rather
+ * than silence, and shorten it if that is the trade an account would rather
+ * not make.
+ */
+function wakeEntry(tenant, number, lines, what, { waiting }) {
+  const installs = lines.reduce((n, l) => n + l.endpoints.length, 0);
+  const L = [`exten => ${number},1,NoOp(waking ${installs} app install(s) ${what})`];
+  for (const line of lines) {
+    // Everything the portal needs to know which line to wake and what to put
+    // on the handset's screen before the INVITE arrives. The extension *id*
+    // rather than the number: the number is unique per account and the id is
+    // unique full stop, so the handler needs no second lookup to know whose
+    // line this is.
+    L.push(
+      ` same => n,UserEvent(PushWake,PTenant: ${tenant.id},PExtId: ${line.id},` +
+        `PExten: ${line.number},PCaller: \${CALLERID(num)},PName: \${CALLERID(name)})`,
+    );
+  }
+  if (!waiting) {
+    L.push(' same => n,Return()', '');
+    return L;
+  }
+
+  const ticks = Math.max(1, Math.round(wakeSeconds() / WAKE_TICK));
+  L.push(
+    // Ringback, so the wait is not silence.
+    //
+    // Nothing has answered and nothing is ringing yet, so without this the
+    // caller gets dead air for however long the wake takes -- which was
+    // tolerable at three seconds and is not at eight. Ringing() sends 180
+    // and the caller hears their own network's ringback, which is also the
+    // truth: the phone is about to ring.
+    //
+    // Safe when the wait turns out to be zero. A handset that is already
+    // registered leaves the loop on the first check, and all this costs is a
+    // 180 sent a fraction of a second before Dial() would have sent one.
+    //
+    // Both forms, because by here the caller's channel may already have been
+    // answered -- by an IVR they pressed a key on, by a ring group's
+    // announcement, by a recording notice -- and a 180 on an answered channel
+    // is dropped on the floor. That is the case that would have been silent,
+    // so it is the one that needs the tone generated into the audio instead.
+    ' same => n,ExecIf($["${CHANNEL(state)}" != "Up"]?Ringing())',
+    ' same => n,ExecIf($["${CHANNEL(state)}" = "Up"]?Playtones(ring))',
+    ' same => n,Set(PWTRY=0)',
+    // The label has to sit on an application. A bare `same => n(poll)` is
+    // not a priority Asterisk will load -- it rejects the extension, and a
+    // rejected extension is a line nobody can call.
+    ' same => n(poll),NoOp(waiting for the app to register: try ${PWTRY})',
+  );
+  lines.forEach((line, i) => {
+    // Any one handset on this line registering is enough for this line: the
+    // Dial that follows rings all of them, and holding the caller while a
+    // second phone in the same pocket wakes would let the slowest device
+    // somebody owns set the delay on every call.
+    for (const ep of line.endpoints) {
+      L.push(` same => n,GotoIf($["\${DEVICE_STATE(PJSIP/${ep})}"!="UNAVAILABLE"]?up${i})`);
+    }
+    L.push(
+      ' same => n,Goto(again)',
+      ` same => n(up${i}),NoOp(${line.number} is registered)`,
+    );
+  });
+  L.push(
+    // Falling off the end of the list means every line checked out.
+    ' same => n,Goto(ready)',
+    ' same => n(again),Set(PWTRY=$[${PWTRY} + 1])',
+    ` same => n,GotoIf($[\${PWTRY} >= ${ticks}]?ready)`,
+    ` same => n,Wait(${WAKE_TICK})`,
+    ' same => n,Goto(poll)',
+    // Whatever the tone was, it stops here: the Dial that follows does its own
+    // ringback, and a tone left running would play under it.
+    ' same => n(ready),StopPlaytones()',
+    ' same => n,Return()',
+    '',
+  );
+  return L;
+}
+
+/**
  * Waking a mobile app before the call is dialled at it.
  *
  * The thing that makes a mobile softphone different from a desk phone is that
@@ -2939,67 +3075,47 @@ const wakingApps = () => wakeSeconds() > 0 && pushStatus().configured;
  * Rendered only when push is actually configured. Without it there is nothing
  * to wake the app *with*, and every call to a line with an app on it would
  * spend the timeout achieving nothing.
+ *
+ * One entry per number that can ring an app: the line itself, and every ring
+ * group and queue that number is a member of. See wakeEntry.
  */
-function renderMobileWake(tenant) {
+function renderMobileWake(tenant, { lines, groups, queues, queueMembers }) {
   if (!wakingApps()) return [];
+  if (!lines.size) return [];
 
-  const lines = db
-    .prepare(
-      `SELECT e.id, e.number, group_concat(d.sip_username) AS endpoints
-         FROM extensions e
-         JOIN devices d ON d.extension_id = e.id AND d.kind = 'mobile' AND d.status = 'active'
-        WHERE e.tenant_id = ? AND e.status = 'active'
-        GROUP BY e.id`,
-    )
-    .all(tenant.id);
-  if (!lines.length) return [];
-
-  const ticks = Math.max(1, Math.round(wakeSeconds() / WAKE_TICK));
   const L = ['; ---- waking mobile apps ----', `[mobwake-${tenant.id}]`];
 
-  for (const line of lines) {
-    const endpoints = String(line.endpoints || '').split(',').filter(Boolean);
-    L.push(
-      `exten => ${line.number},1,NoOp(waking ${endpoints.length} app install(s) on ${line.number})`,
-      // Everything the portal needs to know which line to wake and what to
-      // put on the handset's screen before the INVITE arrives. The extension
-      // *id* rather than the number: the number is unique per account and the
-      // id is unique full stop, so the handler needs no second lookup to know
-      // whose line this is.
-      ` same => n,UserEvent(PushWake,PTenant: ${tenant.id},PExtId: ${line.id},` +
-        `PExten: ${line.number},PCaller: \${CALLERID(num)},PName: \${CALLERID(name)})`,
-      // Ringback, so the wait is not silence.
-      //
-      // Nothing has answered and nothing is ringing yet, so without this the
-      // caller gets dead air for however long the wake takes -- which was
-      // tolerable at three seconds and is not at eight. Ringing() sends 180
-      // and the caller hears their own network's ringback, which is also the
-      // truth: the phone is about to ring.
-      //
-      // Safe when the wait turns out to be zero. A handset that is already
-      // registered leaves the loop on the first check, and all this cost is a
-      // 180 sent a fraction of a second before Dial() would have sent one.
-      ' same => n,Ringing()',
-      ' same => n,Set(PWTRY=0)',
-      // The label has to sit on an application. A bare `same => n(poll)` is
-      // not a priority Asterisk will load -- it rejects the extension, and a
-      // rejected extension is a line nobody can call.
-      ' same => n(poll),NoOp(waiting for the app to register: try ${PWTRY})',
-    );
-    // Any one of them registering is enough to stop waiting -- the Dial below
-    // rings all of them, and holding the caller while a second handset wakes
-    // would mean the slowest device on the line sets the delay for every call.
-    for (const ep of endpoints) {
-      L.push(` same => n,GotoIf($["\${DEVICE_STATE(PJSIP/${ep})}"!="UNAVAILABLE"]?ready)`);
-    }
-    L.push(
-      ' same => n,Set(PWTRY=$[${PWTRY} + 1])',
-      ` same => n,GotoIf($[\${PWTRY} >= ${ticks}]?ready)`,
-      ` same => n,Wait(${WAKE_TICK})`,
-      ' same => n,Goto(poll)',
-      ' same => n(ready),Return()',
-      '',
-    );
+  for (const line of lines.values()) {
+    L.push(...wakeEntry(tenant, line.number, [line], `on ${line.number}`, { waiting: true }));
+  }
+
+  /*
+   * Groups and queues need their own entries, keyed by their own number.
+   *
+   * A call that reaches a line through one of these never touches that line's
+   * own extension, so the Gosub on it never runs: a ring group dials its
+   * members' *handsets* (see lineTargets -- the group is not a number the
+   * switch dials, it is a list of endpoints) and a queue's members are
+   * devices in app_queue's own table. Both were dialling apps that were
+   * asleep, from a dialplan that had a perfectly good wake context in it,
+   * because nothing on either path called into it. A line with an app that
+   * anybody reached through a group -- which is most of them, because that is
+   * how a company answers its main number -- rang out every time.
+   *
+   * Keyed by the group's or queue's number in the same context as the
+   * extensions, which is safe for the same reason the tenant context itself
+   * is: all three are numbers dialled in one dialplan, so they were already
+   * unique or the account had a bigger problem than push.
+   */
+  for (const g of groups) {
+    const members = appsAmong(lines, JSON.parse(g.members || '[]'));
+    if (!members.length) continue;
+    L.push(...wakeEntry(tenant, g.number, members, `in ${sanitize(g.name)}`, { waiting: true }));
+  }
+  for (const q of queues) {
+    const members = appsAmong(lines, queueMembers(q.id));
+    if (!members.length) continue;
+    L.push(...wakeEntry(tenant, q.number, members, `agenting ${sanitize(q.name)}`, { waiting: false }));
   }
 
   // A line that has since lost its app, on a dialplan written before it did.
@@ -3286,6 +3402,12 @@ function renderPaging(tenant) {
     // Every handset on every member line -- see lineDevices. A member with
     // no handset contributes nothing, and is named so nobody wonders why the
     // warehouse did not hear the page.
+    //
+    // No app wake here, unlike a ring group or a queue, and that is a
+    // decision rather than an oversight: a page is an announcement into a
+    // room, and holding the person speaking for eight seconds while a phone
+    // in somebody's pocket wakes up is not a page. An app that happens to be
+    // registered is paged like any other handset; one that is asleep is not.
     const silent = members.filter((m) => !lineDevices(tenant.id, m).length);
     const targets = members.map((m) => lineTargets(tenant.id, m)).filter(Boolean).join('&');
 
@@ -6468,6 +6590,17 @@ export function renderDialplan(tenantId) {
     .all(tenantId);
   const groups = db.prepare('SELECT * FROM ring_groups WHERE tenant_id=?').all(tenantId);
   const queues = db.prepare('SELECT * FROM queues WHERE tenant_id=?').all(tenantId);
+  // Which lines have an app on them, asked once and read by the extension
+  // block, the ring groups, the queues and the wake context they all call
+  // into. See appLines.
+  const appOnLine = appLines(tenantId);
+  const agentsOfQueue = db.prepare(
+    `SELECT e.number FROM queue_members m
+       JOIN extensions e ON e.id = m.extension_id
+      WHERE m.queue_id = ? AND e.status = 'active'
+      ORDER BY m.position, e.number`,
+  );
+  const queueMembers = (queueId) => agentsOfQueue.all(queueId).map((r) => String(r.number));
   const ivrs = db.prepare('SELECT * FROM ivrs WHERE tenant_id=?').all(tenantId);
   const bots = db
     .prepare("SELECT * FROM ai_receptionists WHERE tenant_id=? AND status='active'")
@@ -6826,6 +6959,16 @@ export function renderDialplan(tenantId) {
     // of handsets every second.
     const RETRY = 10;
 
+    // Wake any app in this group before its handsets are dialled.
+    //
+    // Here rather than at the top of the group, so a caller who presses a key
+    // on the announcement menu and goes somewhere else has not woken five
+    // phones on the way past -- and outside the retry label below, so a
+    // caller held for a busy group wakes them once rather than every ten
+    // seconds. The group's own number is the EXTEN here, which is the entry
+    // wakeEntry generated for it.
+    if (wakingApps() && appsAmong(appOnLine, memberNumbers).length) L.push(wakeMobile(tenant));
+
     if (bounded) {
       // One deadline for the whole visit rather than one per ring cycle.
       //
@@ -7116,6 +7259,14 @@ export function renderDialplan(tenantId) {
       // both say so rather than showing a bare caller id.
       ` same => n,Set(CHANNEL(musicclass)=${sanitize(q.music_class || 'default')})`,
       ` same => n,Set(__QUEUE_NAME=${sanitize(q.name)})`,
+      // Wake the agents who are apps. No wait here, unlike everywhere else:
+      // app_queue keeps looking at its members for as long as somebody is
+      // waiting, so an app that registers two seconds from now is rung two
+      // seconds from now -- and holding the caller outside the queue would
+      // only delay the place in it they are waiting for.
+      ...(wakingApps() && appsAmong(appOnLine, queueMembers(q.id)).length
+        ? [wakeMobile(tenant)]
+        : []),
       ...queueRecording(tenant, q, recordingSettings, queueTouch),
       // max_wait 0 means wait indefinitely; app_queue reads an empty timeout
       // that way, and passing a literal 0 would drop the caller at once.
@@ -7295,7 +7446,7 @@ export function renderDialplan(tenantId) {
    * rather than trusting the reading of this file.
    * -------------------------------------------------------------------------
    */
-  L.push(...renderMobileWake(tenant));
+  L.push(...renderMobileWake(tenant, { lines: appOnLine, groups, queues, queueMembers }));
   L.push(...renderHopGuard(tenant));
   L.push(...renderScreening(tenant));
   L.push(...renderSpam(tenant));
