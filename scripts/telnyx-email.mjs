@@ -511,8 +511,9 @@ async function checkRecord(rec) {
 }
 
 /**
- * Where a re-check is requested. Discovered like the domain path: the
- * candidates are tried with the key, and the one that answers is reported.
+ * Where a re-check is requested. The first candidate is the one that answered
+ * on a real account (200, and the domain went from failed to verified); the
+ * others are kept in case the path moves, tried in order and reported.
  *
  * A function declaration, not a const: domainMode runs from the top of the
  * file before this line is reached, and a const here is in its temporal

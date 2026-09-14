@@ -104,8 +104,10 @@ sudo node scripts/telnyx-email.mjs --domain yourdomain.com --verify
 ```
 
 or press **Verify** on the domain in the Telnyx portal under Email → Domains.
-The re-check endpoint is discovered the way the domain endpoint is; if none
-answers, the portal button does the same thing.
+The re-check is `POST /v2/email_domains/{id}/verify`, confirmed against a real
+account (it answered 200 and the domain went from failed to verified in the
+same run); the script still tries the alternatives after it in case the path
+moves.
 
 ### 4. Switch the transport over
 
