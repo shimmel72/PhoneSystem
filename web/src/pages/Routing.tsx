@@ -313,10 +313,18 @@ export function Routing() {
         // or absent, and nothing on the call sounds wrong until an option is
         // missing from what it offers.
         render: (r: any) =>
-          r.assistant_id ? (
-            <Badge tone="neutral">yours</Badge>
+          r.agent_sync === 'failed' ? (
+            <span title={r.agent_sync_error}>
+              <Badge tone="critical">push failed</Badge>
+            </span>
+          ) : r.assistant_id ? (
+            <span title={r.agent_sip_uri ? `the switch dials ${r.agent_sip_uri}` : undefined}>
+              <Badge tone="neutral">yours</Badge>
+            </span>
           ) : r.agent_sync === 'synced' ? (
-            <Badge tone="good">synced</Badge>
+            <span title={r.agent_sip_uri ? `the switch dials ${r.agent_sip_uri}` : undefined}>
+              <Badge tone="good">synced</Badge>
+            </span>
           ) : r.agent_sync === 'failed' ? (
             <span title={r.agent_sync_error}>
               <Badge tone="critical">push failed</Badge>
@@ -1327,7 +1335,7 @@ function AiReceptionistFields({
 
       <div className="grid gap-4 sm:grid-cols-3">
         <Field label="Voice" hint="Whatever your provider calls it">
-          <Input value={form.voice ?? ''} onChange={(e) => set({ voice: e.target.value })} placeholder="alloy" />
+          <Input value={form.voice ?? ''} onChange={(e) => set({ voice: e.target.value })} placeholder="Telnyx.KokoroTTS.af_heart" />
         </Field>
         <Field label="Language">
           <Input value={form.language ?? 'en'} onChange={(e) => set({ language: e.target.value })} />
@@ -1360,12 +1368,12 @@ function AiReceptionistFields({
 
       <Field
         label="Agent id"
-        hint="Only if this account has its own agent at the provider. Blank uses the platform's."
+        hint="Only if this account has its own agent at the provider. Blank: the portal creates and maintains one from this form. On Telnyx, the assistant id or its SIP address."
       >
         <Input
           value={form.assistant_id ?? ''}
           onChange={(e) => set({ assistant_id: e.target.value })}
-          placeholder="assistant-4f2c…"
+          placeholder="assistant-4f2c…  or  ai@front-desk.sip.telnyx.com"
         />
       </Field>
 

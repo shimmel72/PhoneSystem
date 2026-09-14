@@ -1690,6 +1690,38 @@ function spoolWritable(root) {
   }
 }
 
+// The AI receptionist on Telnyx: every receptionist has to have an address the
+// switch can dial, and the endpoint it is dialled through has to exist.
+if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
+  const bots = db
+    .prepare(
+      `SELECT r.name, r.number, r.agent_sip_uri, r.agent_sync, r.agent_sync_error, t.name AS tenant
+         FROM ai_receptionists r JOIN tenants t ON t.id = r.tenant_id
+        WHERE r.status = 'active' AND t.status != 'cancelled'`,
+    )
+    .all();
+  if (bots.length) {
+    const unreachable = bots.filter((b) => !b.agent_sip_uri);
+    if (unreachable.length) {
+      bad('AI receptionists',
+        `${unreachable.length} of ${bots.length} receptionist(s) have no SIP address at Telnyx, so ` +
+          'callers reach their fallback: ' +
+          unreachable.slice(0, 5).map((b) => `${b.tenant} ${b.number} (${b.agent_sync || 'not pushed'}${b.agent_sync_error ? `: ${b.agent_sync_error.slice(0, 80)}` : ''})`).join('; '),
+        'open each one in Call routing and press Push agent; the message on the row says what Telnyx refused');
+    } else {
+      ok('AI receptionists', `${bots.length} receptionist(s), each with an address at Telnyx`);
+    }
+    const ep = asteriskCli('pjsip show endpoint ai-agent');
+    if (ep && /Unable to find|not found/i.test(ep)) {
+      bad('AI receptionists', 'the ai-agent endpoint is not on the switch, so no receptionist can be dialled',
+        'sudo node scripts/sync-asterisk.mjs --reload, then look for [ai-agent] in pjsip.d/trunks.conf');
+    } else if (ep && /transport\s*:\s*\S*tls/i.test(ep)) {
+      bad('AI receptionists', 'the ai-agent endpoint is on a TLS transport, and Telnyx does not take subdomain calls over TLS',
+        'the sync picks a UDP or TCP transport for it; regenerate with sudo node scripts/sync-asterisk.mjs --reload');
+    }
+  }
+}
+
 // Voicemail, which fails in three separate places and looks the same from a
 // handset in all of them: the mailbox does not exist on the switch, the switch
 // writes messages somewhere the portal does not read, or the line has

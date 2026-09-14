@@ -627,6 +627,10 @@ export const ADDED_COLUMNS = [
   ['ai_receptionists', 'agent_sync', "TEXT NOT NULL DEFAULT ''"],
   ['ai_receptionists', 'agent_sync_error', "TEXT NOT NULL DEFAULT ''"],
   ['ai_receptionists', 'agent_synced_at', 'TEXT'],
+  // Where the switch dials to reach the agent, on a provider that gives each
+  // assistant an address of its own (Telnyx: ai@<subdomain>.sip.telnyx.com).
+  // Arranged by the sync and recorded here so the dialplan is a plain string.
+  ['ai_receptionists', 'agent_sip_uri', "TEXT NOT NULL DEFAULT ''"],
   // How many times one call may be handed on before it is cut off somewhere
   // definite.
   //

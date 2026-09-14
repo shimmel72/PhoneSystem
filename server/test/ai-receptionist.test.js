@@ -222,14 +222,45 @@ describe('the AI receptionist', () => {
     assert.match(ctx, /Playback\(ss-noservice\)/, 'silence and a dropped call is the one thing worse');
   });
 
-  test('the caller may not transfer, only the agent', () => {
-    // tT would let a caller inside a receptionist context move themselves onto
-    // the account's trunk, which is toll fraud with extra steps.
+  test('neither party gets a DTMF transfer; the agent transfers by REFER', () => {
+    // t or T would let one side move the call by keypress -- T the caller,
+    // which is somebody inside a receptionist context putting themselves onto
+    // the account's trunk: toll fraud with extra steps. The agent's way out is
+    // a SIP REFER, which is allow_transfer on its endpoint and no Dial option.
     configured();
     const id = add();
     const ctx = contextFor(id);
-    assert.match(ctx, /,300,T\)/);
-    assert.doesNotMatch(ctx, /,300,tT\)/);
+    assert.match(ctx, /Dial\(PJSIP\/platform-agent@ai-agent,300,b\(ai-headers-1\^s\^1\)\)/);
+    assert.doesNotMatch(ctx, /,300,t?T[,)]/, 'no DTMF transfer for anybody');
+  });
+
+  test('the transfer context is set on the caller before the agent is dialled', () => {
+    // A REFER arrives on the agent's leg and Asterisk resolves its target in
+    // that channel's TRANSFER_CONTEXT, falling back to the agent endpoint's
+    // own context -- the do-nothing one. So the confinement only holds if the
+    // caller carries the receptionist context into the leg it dials, which is
+    // what the double underscore does. Without this line every transfer the
+    // agent made landed nowhere.
+    configured();
+    const id = add();
+    const ctx = contextFor(id);
+    const set = ctx.indexOf(`Set(__TRANSFER_CONTEXT=ai-${id})`);
+    const dial = ctx.indexOf('Dial(');
+    assert.ok(set > -1, 'TRANSFER_CONTEXT is never set');
+    assert.ok(set < dial, 'it must be set before the leg that inherits it is dialled');
+  });
+
+  test('the agent leg carries who is calling, as headers it can read', () => {
+    configured();
+    add();
+    const conf = renderDialplan(tenantId);
+    const at = conf.indexOf('[ai-headers-1]');
+    assert.ok(at > -1, 'no header context');
+    const ctx = conf.slice(at, conf.indexOf('\n\n', at));
+    assert.match(ctx, /PJSIP_HEADER\(add,X-Caller-Number\)=\$\{CALLERID\(num\)\}/);
+    assert.match(ctx, /PJSIP_HEADER\(add,X-Caller-Name\)=\$\{FILTER\(/, 'a name is filtered before it becomes a header');
+    assert.match(ctx, /PJSIP_HEADER\(add,X-Account-Name\)=Acme/);
+    assert.match(ctx, /Return\(\)/);
   });
 
   test('a disabled receptionist is not generated at all', () => {
@@ -292,22 +323,34 @@ describe('the AI receptionist', () => {
       { name: 'Acme', sip_domain: 'acme.sip.example' },
     );
 
-    const transfer = payload.tools.find((t) => t.type === 'transfer');
+    // refer, not transfer. A transfer has Telnyx place a fresh call to the
+    // target and drop the leg the switch holds; a refer is a SIP REFER on
+    // that leg, whose user part Asterisk resolves in the receptionist's own
+    // context. Only the second one is confined.
+    assert.ok(!payload.tools.some((t) => t.type === 'transfer'), 'a transfer leaves the switch');
+    const refer = payload.tools.find((t) => t.type === 'refer');
     assert.deepEqual(
-      transfer.transfer.targets.map((t) => t.to),
+      refer.refer.targets.map((t) => t.sip_address),
       ['sip:new-enquiries@acme.sip.example', 'sip:billing-1-goto-outbound@acme.sip.example'],
       'targets are the slugs, the unusable name is absent, and nothing raw leaked into a URI',
     );
+    assert.deepEqual(refer.refer.targets.map((t) => t.name), ['Sales', 'billing-1-goto-outbound']);
     assert.ok(payload.tools.some((t) => t.type === 'hangup'), 'ending the call is a tool too');
     assert.match(payload.instructions, /Transfer to nothing else/);
     assert.equal(payload.greeting, 'Hello.');
     assert.equal(payload.voice_settings.voice, 'alloy');
     assert.match(payload.name, /Acme — Front desk/);
+    // The dialplan's ceiling on the leg, told to the agent as well.
+    assert.equal(payload.telephony_settings.time_limit_secs, 300);
+    assert.equal(
+      assistantPayload({ name: 'x', options: [], max_seconds: 90 }, {}).telephony_settings.time_limit_secs,
+      90,
+    );
   });
 
-  test('a receptionist with no options gets no transfer tool at all', () => {
+  test('a receptionist with no options gets no refer tool at all', () => {
     const payload = assistantPayload({ name: 'Bare', options: [] }, { name: 'Acme', sip_domain: 'a.x' });
-    assert.ok(!payload.tools.some((t) => t.type === 'transfer'), 'a tool with no targets invites invention');
+    assert.ok(!payload.tools.some((t) => t.type === 'refer' || t.type === 'transfer'), 'a tool with no targets invites invention');
     assert.ok(payload.tools.some((t) => t.type === 'hangup'));
   });
 
@@ -331,39 +374,94 @@ describe('the AI receptionist', () => {
     process.env.TELNYX_API_KEY = 'test-key';
   };
 
-  test('saving creates the agent at Telnyx and remembers its id', async () => {
+  /**
+   * A Telnyx with one assistant and its telephony application, answering the
+   * way the real one does: the AI endpoints bare, OpenAI-shaped; everything
+   * else wrapped in { data }. `subdomain` is what the application already
+   * has, '' for a fresh one.
+   */
+  const telnyxWith = ({ assistantId = 'assistant-abc123', subdomain = '', taken = [] } = {}) => {
+    const app = { id: 'app-1', inbound: subdomain ? { sip_subdomain: subdomain, sip_subdomain_receive_settings: 'only_my_connections' } : {} };
+    return stubTelnyx((call) => {
+      if (/\/ai\/assistants(\/[^/]+)?$/.test(call.url)) {
+        return [200, { id: assistantId, telephony_settings: { default_texml_app_id: 'app-1' } }];
+      }
+      if (/\/texml_applications\/app-1$/.test(call.url) && call.method === 'GET') return [200, { data: app }];
+      if (/\/texml_applications\/app-1$/.test(call.url) && call.method === 'PATCH') {
+        const want = call.body?.inbound?.sip_subdomain;
+        if (taken.includes(want)) return [422, { errors: [{ detail: 'sip_subdomain is already in use' }] }];
+        app.inbound = { ...call.body.inbound };
+        return [200, { data: app }];
+      }
+      return [404, { errors: [{ detail: `nothing at ${call.method} ${call.url}` }] }];
+    });
+  };
+
+  test('saving creates the agent at Telnyx, gives it an address, and dials that', async () => {
     telnyxEnv();
     const id = add({ options: [{ intent: 'billing', dest_type: 'hangup' }] });
-    // The AI endpoints answer OpenAI-shaped -- bare, no { data } wrapper --
-    // which is exactly the case telnyxRequest used to flatten to undefined.
-    const telnyx = stubTelnyx(() => [200, { id: 'assistant-abc123' }]);
+    const telnyx = telnyxWith();
     try {
       const result = await syncAssistant(id);
       assert.equal(result.status, 'synced', result.error);
-      assert.equal(telnyx.calls.length, 1);
-      assert.match(telnyx.calls[0].url, /\/ai\/assistants$/);
-      assert.equal(telnyx.calls[0].method, 'POST');
+      const [create, readApp, setSub] = telnyx.calls;
+      assert.match(create.url, /\/ai\/assistants$/);
+      assert.equal(create.method, 'POST');
+      // The address the switch will dial: the assistant's telephony
+      // application, given a subdomain of this account's, open to the
+      // account's own connections only -- a subdomain open to the internet is
+      // a free number the platform pays the minutes on.
+      assert.equal(readApp.method, 'GET');
+      assert.match(readApp.url, /\/texml_applications\/app-1$/);
+      assert.equal(setSub.method, 'PATCH');
+      assert.deepEqual(setSub.body, {
+        inbound: { sip_subdomain: `acme-ai-${id}`, sip_subdomain_receive_settings: 'only_my_connections' },
+      });
+      assert.equal(telnyx.calls.length, 3);
 
       const row = db.prepare('SELECT * FROM ai_receptionists WHERE id=?').get(id);
       assert.equal(row.managed_assistant_id, 'assistant-abc123');
+      assert.equal(row.agent_sip_uri, `ai@acme-ai-${id}.sip.telnyx.com`);
       assert.equal(row.agent_sync, 'synced');
-      // And the dialplan now dials the agent that was just created.
-      assert.match(contextFor(id), /Dial\(PJSIP\/assistant-abc123@ai-agent,/);
+      // And the dialplan dials the address, whole, through the endpoint.
+      assert.match(
+        contextFor(id),
+        new RegExp(`Dial\\(PJSIP/ai-agent/sip:ai@acme-ai-${id}\\.sip\\.telnyx\\.com,300,b\\(ai-headers-1\\^s\\^1\\)\\)`),
+      );
     } finally {
       telnyx.restore();
       delete process.env.TELNYX_API_KEY;
     }
   });
 
-  test('saving again updates the same agent rather than minting another', async () => {
+  test('a subdomain already taken gets a suffix rather than a failure', async () => {
+    telnyxEnv();
+    const id = add({});
+    const telnyx = telnyxWith({ taken: [`acme-ai-${id}`] });
+    try {
+      const result = await syncAssistant(id);
+      assert.equal(result.status, 'synced', result.error);
+      const row = db.prepare('SELECT agent_sip_uri FROM ai_receptionists WHERE id=?').get(id);
+      assert.match(row.agent_sip_uri, new RegExp(`^ai@acme-ai-${id}-[a-z0-9]{4}\\.sip\\.telnyx\\.com$`));
+    } finally {
+      telnyx.restore();
+      delete process.env.TELNYX_API_KEY;
+    }
+  });
+
+  test('saving again updates the same agent and leaves an address it has alone', async () => {
     telnyxEnv();
     const id = add({});
     db.prepare("UPDATE ai_receptionists SET managed_assistant_id='assistant-abc123' WHERE id=?").run(id);
-    const telnyx = stubTelnyx(() => [200, { id: 'assistant-abc123' }]);
+    const telnyx = telnyxWith({ subdomain: 'already-there' });
     try {
       await syncAssistant(id);
-      assert.equal(telnyx.calls.length, 1);
       assert.match(telnyx.calls[0].url, /\/ai\/assistants\/assistant-abc123$/);
+      assert.equal(telnyx.calls[0].method, 'POST');
+      assert.ok(!telnyx.calls.some((c) => c.method === 'PATCH'), 'an application with a subdomain is not rewritten');
+      assert.ok(!telnyx.calls.some((c) => /\/ai\/assistants$/.test(c.url) && c.method === 'POST'), 'no second agent');
+      const row = db.prepare('SELECT agent_sip_uri FROM ai_receptionists WHERE id=?').get(id);
+      assert.equal(row.agent_sip_uri, 'ai@already-there.sip.telnyx.com');
     } finally {
       telnyx.restore();
       delete process.env.TELNYX_API_KEY;
@@ -374,30 +472,85 @@ describe('the AI receptionist', () => {
     telnyxEnv();
     const id = add({});
     db.prepare("UPDATE ai_receptionists SET managed_assistant_id='assistant-gone' WHERE id=?").run(id);
-    const telnyx = stubTelnyx((call) =>
-      call.url.endsWith('/assistant-gone')
-        ? [404, { errors: [{ detail: 'assistant not found' }] }]
-        : [200, { id: 'assistant-new' }],
-    );
+    const inner = telnyxWith({ assistantId: 'assistant-new' });
+    const original = globalThis.fetch;
+    globalThis.fetch = async (url, opts) =>
+      String(url).endsWith('/assistant-gone')
+        ? { ok: false, status: 404, json: async () => ({ errors: [{ detail: 'assistant not found' }] }) }
+        : original(url, opts);
     try {
       const result = await syncAssistant(id);
       assert.equal(result.status, 'synced', result.error);
       const row = db.prepare('SELECT managed_assistant_id FROM ai_receptionists WHERE id=?').get(id);
       assert.equal(row.managed_assistant_id, 'assistant-new');
     } finally {
+      globalThis.fetch = original;
+      inner.restore();
+      delete process.env.TELNYX_API_KEY;
+    }
+  });
+
+  test("a customer's own agent is read for its address and never written to", async () => {
+    // assistant_id may be shared -- it may *be* the platform default -- and
+    // rewriting it from one account's row would rewrite the agent that
+    // answers for everybody else. The switch still needs somewhere to dial,
+    // so the address is looked up, and an agent with none is a failure in
+    // words rather than "yours" next to a receptionist nobody can reach.
+    telnyxEnv();
+    const id = add({ assistant_id: 'their-own-agent' });
+    const telnyx = telnyxWith({ assistantId: 'their-own-agent', subdomain: 'theirs' });
+    try {
+      const result = await syncAssistant(id);
+      assert.equal(result.status, 'external', result.error);
+      assert.ok(telnyx.calls.every((c) => c.method === 'GET'), 'reads only');
+      const row = db.prepare('SELECT agent_sip_uri FROM ai_receptionists WHERE id=?').get(id);
+      assert.equal(row.agent_sip_uri, 'ai@theirs.sip.telnyx.com');
+    } finally {
       telnyx.restore();
       delete process.env.TELNYX_API_KEY;
     }
   });
 
-  test("a customer's own agent is never written to", async () => {
-    // assistant_id may be shared -- it may *be* the platform default -- and
-    // rewriting it from one account's row would rewrite the agent that
-    // answers for everybody else.
+  test("a customer's own agent with no address is a failure that says what to do", async () => {
     telnyxEnv();
     const id = add({ assistant_id: 'their-own-agent' });
+    const telnyx = telnyxWith({ assistantId: 'their-own-agent', subdomain: '' });
+    try {
+      const result = await syncAssistant(id);
+      assert.equal(result.status, 'failed');
+      assert.match(result.error, /SIP subdomain/);
+      assert.ok(!telnyx.calls.some((c) => c.method === 'PATCH'), 'never written to');
+      // And the dialplan sends callers to the fallback, saying why.
+      assert.match(contextFor(id), /WARNING receptionist unreachable: this receptionist has no SIP address/);
+    } finally {
+      telnyx.restore();
+      delete process.env.TELNYX_API_KEY;
+    }
+  });
+
+  test("an address typed straight into the agent field is used without asking Telnyx", async () => {
+    telnyxEnv();
+    const id = add({ assistant_id: 'ai@front-desk.sip.telnyx.com' });
     const telnyx = stubTelnyx(() => {
-      throw new Error('Telnyx must not be called for an agent the customer manages');
+      throw new Error('nothing to look up');
+    });
+    try {
+      const result = await syncAssistant(id);
+      assert.equal(result.status, 'external');
+      assert.equal(telnyx.calls.length, 0);
+      assert.match(contextFor(id), /Dial\(PJSIP\/ai-agent\/sip:ai@front-desk\.sip\.telnyx\.com,/);
+    } finally {
+      telnyx.restore();
+      delete process.env.TELNYX_API_KEY;
+    }
+  });
+
+  test('on another provider the customer agent is untouched and unlooked-up', async () => {
+    configured();
+    process.env.TELNYX_API_KEY = 'test-key';
+    const id = add({ assistant_id: 'their-own-agent' });
+    const telnyx = stubTelnyx(() => {
+      throw new Error('Telnyx must not be called for an agent the customer manages elsewhere');
     });
     try {
       const result = await syncAssistant(id);
@@ -407,6 +560,57 @@ describe('the AI receptionist', () => {
       telnyx.restore();
       delete process.env.TELNYX_API_KEY;
     }
+  });
+
+  // ------------------------------------------------- the endpoint it dials ---
+
+  test('on Telnyx the agent endpoint borrows the trunk’s identity and claims no inbound calls', async () => {
+    telnyxEnv();
+    const { renderTrunks } = await import('../src/services/asterisk.js');
+    const { encrypt } = await import('../src/lib/secrets.js');
+    db.prepare(
+      `INSERT INTO trunks (id,owner_type,name,provider,host,port,username,password,transport,max_channels,registration,status)
+       VALUES (90,'platform','Carrier','telnyx','sip.telnyx.com',5060,'skyway1234',?,'transport-udp',100,1,'registered')`,
+    ).run(encrypt('trunk-secret'));
+    try {
+      const conf = renderTrunks();
+      const at = conf.indexOf('[ai-agent]');
+      assert.ok(at > -1, 'no agent endpoint');
+      const block = conf.slice(at);
+      // The subdomain answers connections on the same Telnyx account only, and
+      // the connection Telnyx recognises is the trunk's: its credentials, and
+      // its username where Telnyx looks for it.
+      assert.match(block, /^outbound_auth=ai-agent$/m);
+      assert.match(block, /^from_user=skyway1234$/m);
+      assert.match(block, /^contact_user=skyway1234$/m);
+      assert.match(block, /^username=skyway1234$/m);
+      assert.match(block, /^password=trunk-secret$/m);
+      assert.match(block, /^outbound_proxy=sip:sip\.telnyx\.com\\;lr$/m, 'routed through the proxy, whatever the subdomain resolves to');
+      assert.match(block, /^transport=transport-udp$/m);
+      assert.match(block, /^allow_transfer=yes$/m);
+      // The trunk already claims INVITEs from sip.telnyx.com. A second claim
+      // would land every inbound call from the carrier in the agent's
+      // do-nothing context.
+      assert.doesNotMatch(block, /\[ai-agent-identify\]/);
+      assert.doesNotMatch(block, /match=sip\.telnyx\.com/);
+      // A trunk on TLS lends its credentials but not its transport: Telnyx
+      // does not take subdomain calls over TLS.
+      db.prepare("UPDATE trunks SET transport='transport-tls' WHERE id=90").run();
+      assert.match(renderTrunks().slice(renderTrunks().indexOf('[ai-agent]')), /^transport=transport-udp$/m);
+    } finally {
+      db.prepare('DELETE FROM trunks WHERE id=90').run();
+      delete process.env.TELNYX_API_KEY;
+    }
+  });
+
+  test('on another provider the endpoint claims the agent host, as before', async () => {
+    configured();
+    const { renderTrunks } = await import('../src/services/asterisk.js');
+    const conf = renderTrunks();
+    const block = conf.slice(conf.indexOf('[ai-agent]'));
+    assert.match(block, /\[ai-agent-identify\]/);
+    assert.match(block, /^match=agent\.example\.com$/m);
+    assert.doesNotMatch(block, /outbound_proxy/);
   });
 
   test('a refused push is recorded on the row, in their words', async () => {

@@ -38,6 +38,12 @@ import { telnyxRequest } from './telnyx.js';
  * generated endpoint below sends auth only when there is some to send.
  */
 const PRESETS = {
+  // Telnyx is the one the portal drives end to end: it writes the agent
+  // itself, gives it a SIP address of its own, and dials that address over
+  // the same connection the carrier trunk already uses. AI_SIP_USERNAME /
+  // AI_SIP_PASSWORD are only a fallback here, for a platform whose trunk is
+  // authenticated by address and has no credentials to borrow -- see
+  // renderAiEndpoint in asterisk.js.
   telnyx: {
     label: 'Telnyx AI Assistant',
     host: 'sip.telnyx.com',
@@ -138,6 +144,49 @@ export function aiProvider() {
  */
 export const AI_ENDPOINT = 'ai-agent';
 
+/**
+ * A SIP address the dialplan may carry verbatim: user@host, nothing else.
+ *
+ * It ends up inside a Dial() in a generated file, so it is held to the
+ * characters a SIP user and hostname are made of rather than passed through
+ * the general sanitizer, which would quietly eat the '@'.
+ */
+export const SIP_ADDRESS = /^[A-Za-z0-9_.+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
+
+/**
+ * What the dialplan dials to reach this receptionist's agent, or why it cannot.
+ *
+ * Two shapes, because the providers differ in one respect only. Vapi, Retell
+ * and a SIP agent of your own answer at a fixed host and pick the agent from
+ * the user part, so the endpoint's contact carries the host and the dial
+ * string carries the user. Telnyx gives each assistant a SIP address of its
+ * own -- a subdomain under sip.telnyx.com that the portal arranges when it
+ * pushes the agent (see syncAssistant) -- so the whole address is dialled
+ * through the endpoint, and an assistant that has none yet is a receptionist
+ * the switch cannot reach, said in the file rather than dialled at nothing.
+ */
+export function agentDialTarget(bot, ai = aiProvider()) {
+  if (!ai.configured) return { dial: null, problem: ai.problem };
+  if (ai.provider === 'telnyx') {
+    const uri = String(bot.agent_sip_uri || '').trim();
+    if (!uri) {
+      return {
+        dial: null,
+        problem:
+          'this receptionist has no SIP address at Telnyx yet -- save it again or press Push agent, ' +
+          'and read what the push says',
+      };
+    }
+    if (!SIP_ADDRESS.test(uri)) {
+      return { dial: null, problem: `the stored SIP address "${uri}" is not user@host` };
+    }
+    return { dial: `PJSIP/${AI_ENDPOINT}/sip:${uri}`, problem: null };
+  }
+  const who = String(bot.assistant_id || bot.managed_assistant_id || ai.assistant || 'assistant')
+    .replace(/[^A-Za-z0-9_.+-]/g, '');
+  return { dial: `PJSIP/${who}@${AI_ENDPOINT}`, problem: null };
+}
+
 /** Every receptionist on an account, options parsed. */
 export function listReceptionists(tenantId) {
   return db
@@ -237,13 +286,39 @@ export function agentBriefing(row) {
 // hand in the provider's console drifts the week somebody edits one side.
 //
 // Telnyx's AI endpoints follow OpenAI's assistant shape: POST /ai/assistants
-// creates, POST /ai/assistants/{id} updates, DELETE removes. The transfer
-// tool is what turns a decision into telephony -- the agent picks a named
-// target and Telnyx REFERs the call, and Asterisk resolves the user part of
-// that URI in the receptionist's own context.
+// creates, POST /ai/assistants/{id} updates, DELETE removes.
+//
+// The tool that turns a decision into telephony is `refer`, and it matters
+// that it is that one and not `transfer`. A transfer has Telnyx place a new
+// call to the target from a number the platform owns -- out over the PSTN
+// and back in, if the target is a SIP address it has to be one Telnyx can
+// reach -- and the caller's leg to the switch is torn down. A refer sends a
+// SIP REFER on the leg the switch already has, naming the target; Asterisk
+// takes the user part of that URI as an extension and looks it up in the
+// receptionist's own context, which is exactly the confinement this whole
+// design rests on. The host part is decoration.
+//
+// How the switch reaches the assistant is the other half. A Telnyx assistant
+// answers on the phone numbers assigned to it, and on a SIP subdomain if its
+// telephony application has one: sip:<anything>@<subdomain>.sip.telnyx.com,
+// reachable from any connection on the same Telnyx account -- which the
+// carrier trunk is. So after the agent is written the sync makes sure its
+// application has a subdomain, and the dialplan dials that address through
+// the trunk's own credentials. No number to buy per receptionist, nothing to
+// click in their console, and the audio never crosses the PSTN.
 
-/** The model the platform's agents run on. One knob, because taste varies. */
-const aiModel = () => process.env.AI_MODEL || 'meta-llama/Meta-Llama-3.1-70B-Instruct';
+/**
+ * The model the platform's agents run on. One knob, because taste varies.
+ *
+ * The default is the one Telnyx documents as the balance of intelligence and
+ * cost among the models it runs itself, which need no key of their own.
+ * `anthropic/claude-haiku-4-5` is the other native choice; an OpenAI model
+ * needs an API key stored as a Telnyx integration secret first.
+ */
+const aiModel = () => process.env.AI_MODEL || 'moonshotai/Kimi-K2.5';
+
+/** The user part of the address the switch dials. Any word does; this one reads. */
+const SIP_USER = 'ai';
 
 /**
  * What the agent at Telnyx should look like, given the row.
@@ -262,7 +337,7 @@ export function assistantPayload(row, tenant) {
   const targets = r.options
     .map((o) => {
       const slug = intentSlug(o.intent);
-      return slug ? { name: o.label || slug, to: `sip:${slug}@${host}` } : null;
+      return slug ? { name: o.label || slug, sip_address: `sip:${slug}@${host}` } : null;
     })
     .filter(Boolean);
 
@@ -272,10 +347,12 @@ export function assistantPayload(row, tenant) {
     instructions: agentBriefing(r),
     greeting: r.greeting || '',
     ...(r.voice ? { voice_settings: { voice: r.voice } } : {}),
+    // The same ceiling the dialplan puts on the leg, told to the agent as
+    // well: an assistant that stops on its own ends cleanly, where one cut
+    // off by Dial's timeout is a conversation that just goes dead.
+    telephony_settings: { time_limit_secs: Math.max(30, Number(r.max_seconds) || 300) },
     tools: [
-      ...(targets.length
-        ? [{ type: 'transfer', transfer: { targets, from: '{{telnyx_end_user_target}}' } }]
-        : []),
+      ...(targets.length ? [{ type: 'refer', refer: { targets } }] : []),
       // Ending the call is a tool too, or the agent talks until the dialplan's
       // ceiling cuts it off. A hangup lands back in the context as a normal
       // ANSWER-then-ended leg, which is the unresolved path -- exactly right.
@@ -300,20 +377,56 @@ export async function syncAssistant(id) {
   const row = db.prepare('SELECT * FROM ai_receptionists WHERE id = ?').get(Number(id));
   if (!row) return { status: 'failed', error: 'The receptionist no longer exists.' };
 
+  const telnyx = aiProviderName() === 'telnyx';
+  const apiKey = process.env.TELNYX_API_KEY;
+
   // The customer named their own agent, so theirs answers and the portal
   // keeps its hands off it -- it may be shared, and rewriting it here would
-  // rewrite an agent that answers for somebody else.
+  // rewrite an agent that answers for somebody else. On Telnyx the switch
+  // still needs an address to dial, so that is looked up -- read, never
+  // written -- and an agent with none is said so, because "yours" next to a
+  // receptionist nobody can reach is the worst of both.
   if (row.assistant_id) {
-    return settleSync(row.id, { status: 'external', error: '' });
+    if (!telnyx || !apiKey) return settleSync(row.id, { status: 'external', error: '' });
+    const own = String(row.assistant_id).trim();
+    if (SIP_ADDRESS.test(own)) {
+      db.prepare('UPDATE ai_receptionists SET agent_sip_uri = ? WHERE id = ?').run(own, row.id);
+      return settleSync(row.id, { status: 'external', error: '' });
+    }
+    try {
+      const assistant = await telnyxRequest({
+        apiKey,
+        method: 'GET',
+        path: `/ai/assistants/${encodeURIComponent(own)}`,
+        what: 'the AI receptionist',
+      });
+      const address = await sipAddressFor(apiKey, assistant, null);
+      if (!address) {
+        return settleSync(row.id, {
+          status: 'failed',
+          error:
+            'That assistant has no SIP subdomain on its telephony application at Telnyx, so the ' +
+            'switch has no address to dial. Give it one in the Telnyx portal (the TeXML application ' +
+            'the assistant uses, "SIP subdomain"), or put the address itself -- user@subdomain.sip.telnyx.com ' +
+            '-- in the Agent id field.',
+        });
+      }
+      db.prepare('UPDATE ai_receptionists SET agent_sip_uri = ? WHERE id = ?').run(address, row.id);
+      return settleSync(row.id, { status: 'external', error: '' });
+    } catch (err) {
+      return settleSync(row.id, {
+        status: 'failed',
+        error: String(err.message ?? err).slice(0, 300),
+      });
+    }
   }
 
-  if (aiProviderName() !== 'telnyx') {
+  if (!telnyx) {
     return settleSync(row.id, {
       status: 'skipped',
       error: 'AI_PROVIDER is not telnyx, so there is nowhere to push the agent.',
     });
   }
-  const apiKey = process.env.TELNYX_API_KEY;
   if (!apiKey) {
     return settleSync(row.id, {
       status: 'skipped',
@@ -363,6 +476,23 @@ export async function syncAssistant(id) {
       String(assistantId),
       row.id,
     );
+
+    // The address the switch dials. Arranged now rather than at call time,
+    // and recorded on the row, so the dialplan is a plain string and a
+    // receptionist whose address could not be arranged fails *here*, in
+    // words, instead of as a call that goes nowhere.
+    const wanted = subdomainFor(tenant, row);
+    const address = await sipAddressFor(apiKey, { ...assistant, id: assistantId }, wanted);
+    if (!address) {
+      return settleSync(row.id, {
+        status: 'failed',
+        error:
+          'The agent was written, but Telnyx returned no telephony application for it, so there is ' +
+          'no SIP address for the switch to dial. Open the assistant in the Telnyx portal, note the ' +
+          'TeXML application it uses, give that a SIP subdomain, and press Push agent again.',
+      });
+    }
+    db.prepare('UPDATE ai_receptionists SET agent_sip_uri = ? WHERE id = ?').run(address, row.id);
     return settleSync(row.id, { status: 'synced', error: '' });
   } catch (err) {
     return settleSync(row.id, {
@@ -370,6 +500,81 @@ export async function syncAssistant(id) {
       error: String(err.message ?? err).slice(0, 300),
     });
   }
+}
+
+/**
+ * The subdomain this receptionist's assistant is asked to answer on.
+ *
+ * Global across Telnyx, not just this account, so it carries the account's
+ * slug and the row id rather than a pretty name -- two customers called
+ * "Front desk" must not collide, and neither must two platforms.
+ */
+export function subdomainFor(tenant, row) {
+  const slug = String(tenant?.slug || 'pbx').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+  return `${slug || 'pbx'}-ai-${row.id}`.slice(0, 60);
+}
+
+/**
+ * The SIP address an assistant answers on, arranging one when asked to.
+ *
+ * An assistant has a telephony application -- Telnyx creates one with it --
+ * and the application may carry a SIP subdomain, which is what makes
+ * sip:ai@<subdomain>.sip.telnyx.com ring the assistant from any connection on
+ * the account. Reads it; sets it when the application has none and `wanted`
+ * names one, retrying once with a suffix if the name is taken. Restricted to
+ * the account's own connections, because a subdomain open to the internet is
+ * a number anybody can call for free and the platform pays the minutes.
+ *
+ * Returns '' when there is nothing to be done: no application on the
+ * assistant, or none we may write and none set. Never throws for a missing
+ * application -- that is a state, and the caller has the sentence for it.
+ */
+export async function sipAddressFor(apiKey, assistant, wanted) {
+  let appId = assistant?.telephony_settings?.default_texml_app_id;
+  if (!appId && assistant?.id) {
+    // A create response is not guaranteed to carry the settings; a read is.
+    const full = await telnyxRequest({
+      apiKey,
+      method: 'GET',
+      path: `/ai/assistants/${encodeURIComponent(assistant.id)}`,
+      what: 'the AI receptionist',
+    });
+    appId = full?.telephony_settings?.default_texml_app_id;
+  }
+  if (!appId) return '';
+
+  const app = await telnyxRequest({
+    apiKey,
+    method: 'GET',
+    path: `/texml_applications/${encodeURIComponent(appId)}`,
+    what: 'the AI receptionist',
+  });
+  const address = (sub) => (sub ? `${SIP_USER}@${sub}.sip.telnyx.com` : '');
+  const have = String(app?.inbound?.sip_subdomain || '').trim();
+  if (have) {
+    // Somebody else's subdomain is left alone, and so is its reach setting.
+    if (!wanted || app?.inbound?.sip_subdomain_receive_settings) return address(have);
+  }
+  if (!wanted) return '';
+
+  for (const name of [wanted, `${wanted}-${Math.random().toString(36).slice(2, 6)}`]) {
+    try {
+      const updated = await telnyxRequest({
+        apiKey,
+        method: 'PATCH',
+        path: `/texml_applications/${encodeURIComponent(appId)}`,
+        body: {
+          inbound: { sip_subdomain: have || name, sip_subdomain_receive_settings: 'only_my_connections' },
+        },
+        what: 'the AI receptionist',
+      });
+      return address(updated?.inbound?.sip_subdomain || have || name);
+    } catch (err) {
+      // Taken, presumably -- 422 is the only refusal worth a second try.
+      if (err.providerStatus !== 422 || have) throw err;
+    }
+  }
+  return '';
 }
 
 /**

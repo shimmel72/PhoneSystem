@@ -658,6 +658,59 @@ A call has more than one leg and each is answered separately:
   protected by file permissions and not by encryption; and anything past the
   carrier, which is the PSTN.
 
+## 4g. The AI receptionist on Telnyx
+
+A receptionist a caller talks to instead of pressing through a menu. The
+listening, thinking and talking happen at Telnyx; the switch owns the two
+ends — handing the call over, and acting on where the agent sends it. With
+`AI_PROVIDER=telnyx` and `TELNYX_API_KEY` set there is nothing to click in
+the Telnyx console:
+
+- **Saving a receptionist writes its assistant** (`POST /ai/assistants`, then
+  `POST /ai/assistants/{id}` on every later save): name, instructions with the
+  options list appended, greeting, voice (`Telnyx.KokoroTTS.af_heart` and the
+  like), the time limit, and the tools — a `refer` tool whose targets are
+  exactly the slugged option names as `sip:<slug>@<account domain>`, and
+  `hangup`. `AI_MODEL` picks the model; the default is one Telnyx runs itself.
+- **The assistant gets a SIP address.** Telnyx creates a telephony (TeXML)
+  application with every assistant; the sync gives that application a SIP
+  subdomain, `<account slug>-ai-<n>`, open to *this account's connections
+  only*, and records `ai@<subdomain>.sip.telnyx.com` on the row. A subdomain
+  open to anyone would be a free number the platform pays the minutes on. An
+  assistant the customer made themselves (the *Agent id* field) is read for
+  its address and never written; a customer may also type the address itself.
+- **The switch dials the address through the trunk's identity.** One
+  endpoint, `[ai-agent]` in `pjsip.d/trunks.conf`, carries the credentials of
+  the trunk whose provider is `telnyx` (its username in From and Contact, which
+  is how Telnyx tells a credential connection apart), routes through
+  `sip.telnyx.com`, and is never on TLS — Telnyx does not take subdomain calls
+  over it. It has **no identify section**: `sip.telnyx.com` is the trunk's,
+  and a second claim on it would land every inbound carrier call in the
+  agent's do-nothing context. The dial is
+  `Dial(PJSIP/ai-agent/sip:ai@<subdomain>.sip.telnyx.com,<seconds>,b(ai-headers-<tenant>^s^1))`.
+- **The agent hands the call back with a SIP REFER**, naming the option.
+  Asterisk resolves the user part of the Refer-To in the channel's
+  `TRANSFER_CONTEXT`, which the caller sets to the receptionist's own context
+  before dialling and the agent leg inherits — so `sales` is found there and
+  nowhere else, whatever the model was talked into. Without that variable a
+  REFER is resolved in the agent endpoint's own context, which contains
+  nothing. No `t` or `T` on the Dial: those are DTMF transfers, and neither
+  party gets one.
+- **The agent is told who is calling.** The pre-dial handler puts
+  `X-Caller-Number`, `X-Caller-Name` and `X-Account-Name` on the INVITE; Telnyx
+  maps `X-Foo-Bar` to the dynamic variable `{{foo_bar}}`, so a greeting may
+  say "thanks for calling, {{caller_name}}".
+- **What can go wrong is on the row.** The *Agent* column shows synced, yours,
+  push failed or not pushed, with Telnyx's words on hover; *Push agent*
+  retries. A receptionist with no address sends callers to its fallback and
+  the generated file says why. `sudo node scripts/asterisk-doctor.mjs` lists
+  receptionists without an address and checks the endpoint under *AI
+  receptionists*.
+
+Vapi, Retell and a SIP agent of your own keep the older shape: the agent is
+made in their console, the endpoint's contact is their host, and the
+receptionist's agent id is the user part of the dial.
+
 ## 4. Recording and voicemail
 
 - `call_recording` on an extension (`off | inbound | outbound | all`) is

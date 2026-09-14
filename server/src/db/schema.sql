@@ -1758,6 +1758,12 @@ CREATE TABLE IF NOT EXISTS ai_receptionists (
   agent_sync        TEXT NOT NULL DEFAULT '',
   agent_sync_error  TEXT NOT NULL DEFAULT '',
   agent_synced_at   TEXT,
+  -- Where the switch dials to reach the agent, on a provider that gives each
+  -- assistant an address of its own (Telnyx: ai@<subdomain>.sip.telnyx.com).
+  -- Arranged by the sync from the assistant's telephony application and
+  -- recorded here, so the dialplan carries a plain string and a receptionist
+  -- with no address fails at save time, in words, not as a dead call.
+  agent_sip_uri     TEXT NOT NULL DEFAULT '',
   created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
   UNIQUE (tenant_id, number)
 );

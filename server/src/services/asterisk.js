@@ -30,7 +30,7 @@ import {
   appQualifySeconds,
 } from '../lib/sip.js';
 import { pushStatus, wakeInstalls, notifyInstalls } from './push-provider.js';
-import { AI_ENDPOINT, aiProvider, intentSlug } from './ai-receptionist.js';
+import { AI_ENDPOINT, agentDialTarget, aiProvider, intentSlug } from './ai-receptionist.js';
 import { groupMailbox, recordGroupCall } from './ring-groups.js';
 import { ivrMailbox, recordIvrEvent } from './ivrs.js';
 
@@ -3928,6 +3928,7 @@ function renderAiEndpoint() {
   }
 
   const id = AI_ENDPOINT;
+  if (ai.provider === 'telnyx') return renderTelnyxAiEndpoint(ai);
   return [
     '; ---- AI receptionist',
     `; the speech agent at ${ai.host} (${ai.label}). Receptionists are dialled`,
@@ -3986,6 +3987,95 @@ function renderAiEndpoint() {
     '',
     // Where an unexpected INVITE from the agent lands: nowhere useful, on
     // purpose. See context= above.
+    '',
+  ];
+}
+
+/**
+ * The Telnyx trunk the AI leg borrows its identity from.
+ *
+ * A Telnyx assistant's SIP address answers calls from connections on the
+ * same Telnyx account, and the carrier trunk is one. Platform-owned first,
+ * because the assistants are the platform's; any Telnyx trunk otherwise.
+ */
+function aiTrunk() {
+  return (
+    db
+      .prepare(
+        `SELECT * FROM trunks WHERE status != 'disabled' AND lower(provider) = 'telnyx'
+          ORDER BY CASE owner_type WHEN 'platform' THEN 0 WHEN 'reseller' THEN 1 ELSE 2 END, id
+          LIMIT 1`,
+      )
+      .get() ?? null
+  );
+}
+
+/**
+ * The endpoint every Telnyx assistant is dialled through.
+ *
+ * Differs from the generic one in three ways, each of which is a call that
+ * did not connect until it was got right:
+ *
+ *   - It authenticates as the carrier trunk. A subdomain address is open only
+ *     to connections on the same Telnyx account, and the connection Telnyx
+ *     recognises is the one the trunk registers or sends from -- so the leg
+ *     carries the trunk's credentials and its username in From and Contact,
+ *     which is how Telnyx tells a credential connection apart. A trunk
+ *     authenticated by address needs none of that, and the endpoint then
+ *     sends none.
+ *   - No identify section. The generic endpoint claims INVITEs from the
+ *     agent's host; here that host is sip.telnyx.com, which is the trunk's,
+ *     and a second claim on it would have every inbound call from the carrier
+ *     land in the agent's do-nothing context.
+ *   - Never TLS: Telnyx does not take subdomain calls over it. UDP or TCP,
+ *     whichever the trunk uses, and UDP when the trunk is on TLS.
+ *
+ * Everything is routed through the Telnyx proxy rather than resolved from
+ * the subdomain, so it works whether or not the subdomain has a DNS record
+ * of its own.
+ */
+function renderTelnyxAiEndpoint(ai) {
+  const id = AI_ENDPOINT;
+  const trunk = aiTrunk();
+  const username = trunk?.username || ai.username || '';
+  const password = trunk?.username ? decrypt(trunk.password) : ai.password || '';
+  const transport = trunk?.transport && !/tls/i.test(trunk.transport) ? trunk.transport : 'transport-udp';
+
+  return [
+    '; ---- AI receptionist',
+    `; Telnyx assistants, dialled by their own SIP address through this endpoint,`,
+    trunk
+      ? `; presenting the ${sanitize(trunk.name)} trunk's identity so Telnyx admits the call.`
+      : '; with no Telnyx trunk on the platform to borrow an identity from -- the',
+    ...(trunk ? [] : ['; leg sends AI_SIP_USERNAME/AI_SIP_PASSWORD if set, else nothing.']),
+    `[${id}]`,
+    'type=endpoint',
+    'context=ai-agent-inbound',
+    'disallow=all',
+    'allow=ulaw,alaw',
+    `aors=${id}`,
+    `transport=${transport}`,
+    ...(username ? [`outbound_auth=${id}`, `from_user=${username}`, `contact_user=${username}`] : []),
+    `from_domain=${ai.host}`,
+    `outbound_proxy=sip:${ai.host}\\;lr`,
+    'rtp_symmetric=yes',
+    'force_rport=yes',
+    'rewrite_contact=yes',
+    'direct_media=no',
+    `dtmf_mode=${dtmfMode()}`,
+    // The agent ends the conversation by referring the call back to the
+    // switch; the REFER is refused unless this is on.
+    'allow_transfer=yes',
+    '',
+    `[${id}]`,
+    'type=aor',
+    `contact=sip:${ai.host}`,
+    'qualify_frequency=60',
+    '',
+    ...(username
+      ? [`[${id}]`, 'type=auth', 'auth_type=userpass', `username=${username}`, `password=${password}`, '']
+      : []),
+    '; no identify section: INVITEs from sip.telnyx.com are the trunk\'s.',
     '',
   ];
 }
@@ -5032,19 +5122,38 @@ function renderAiReceptionists(tenant, bots) {
             ]),
         '',
       );
+    } else if (!agentDialTarget(bot, ai).dial) {
+      // The platform is configured and this receptionist is not reachable
+      // on it -- on Telnyx, an agent whose address was never arranged. Same
+      // treatment as no provider: callers go to the fallback, the file says
+      // why, and the sync's own words are on the row.
+      L.push(
+        ` same => n,NoOp(WARNING receptionist unreachable: ${sanitize(agentDialTarget(bot, ai).problem)})`,
+        ...(fallback
+          ? destinationLines(tenant, fallback, `receptionist ${sanitize(bot.number)} fallback`)
+          : [' same => n,Playback(ss-noservice)', ' same => n,Hangup()']),
+        '',
+      );
     } else {
       L.push(
         // Which receptionist this is, on the channel, so the agent leg and
         // the CDR can both be traced back to a row.
         ` same => n,Set(__AI_RECEPTIONIST=${bot.id})`,
-        // T, not tT: the *agent* may transfer, the caller may not. A caller
-        // able to transfer from inside a receptionist context could move
-        // themselves onto the account's trunk, which is toll fraud with extra
-        // steps.
-        // Which agent answers: the customer's own if they named one, else the
-        // one the portal created for this receptionist, else the platform
-        // default from the environment.
-        ` same => n,Dial(PJSIP/${sanitize(bot.assistant_id || bot.managed_assistant_id || ai.assistant || 'assistant')}@${AI_ENDPOINT},${Number(bot.max_seconds || 300)},T)`,
+        // Where the agent's transfer is resolved. A REFER arrives on the
+        // *agent's* leg, and Asterisk looks its target up in that channel's
+        // TRANSFER_CONTEXT, else in the agent endpoint's own context -- which
+        // is the do-nothing one. Inherited onto the agent leg with the double
+        // underscore, so `sales` is found here and nowhere else. Without this
+        // line the whole confinement was a context nothing consulted.
+        ` same => n,Set(__TRANSFER_CONTEXT=ai-${bot.id})`,
+        // No t and no T. Those are the DTMF transfer features, and neither
+        // party gets them: the agent transfers by SIP REFER, which is
+        // allow_transfer on its endpoint and nothing to do with Dial options,
+        // and a caller able to transfer from inside a receptionist context
+        // could move themselves onto the account's trunk -- toll fraud with
+        // extra steps. b() runs on the agent leg before it is sent and puts
+        // the caller's identity in headers the agent can read.
+        ` same => n,Dial(${agentDialTarget(bot, ai).dial},${Number(bot.max_seconds || 300)},b(ai-headers-${tenant.id}^s^1))`,
         // Reached only when the agent leg ended without transferring. Which
         // of the two reasons it was decides where the caller goes, and they
         // are genuinely different: an agent that answered and finished had a
@@ -5115,6 +5224,24 @@ function renderAiReceptionists(tenant, bots) {
       'exten => _[a-z]!,1,NoOp(WARNING the agent transferred to ${EXTEN}, which is not an option here)',
       ' same => n,Goto(unresolved,1)',
       '',
+    );
+  }
+
+  // What the agent is told about the caller, as SIP headers on its leg.
+  // Telnyx maps X-Foo-Bar to the dynamic variable {{foo_bar}}, so a greeting
+  // may say the caller's name and the instructions may act on their number;
+  // other providers ignore what they do not read. Run as a pre-dial handler
+  // on the agent leg, which is the only place a header can be put on the
+  // INVITE that leg is about to send.
+  if (ai.configured) {
+    L.push(
+      '',
+      `[ai-headers-${tenant.id}]`,
+      '; on the agent leg, before it is sent -- who is calling, for the agent to read',
+      'exten => s,1,Set(PJSIP_HEADER(add,X-Caller-Number)=${CALLERID(num)})',
+      " same => n,Set(PJSIP_HEADER(add,X-Caller-Name)=${FILTER(A-Za-z0-9 .'-,${CALLERID(name)})})",
+      ` same => n,Set(PJSIP_HEADER(add,X-Account-Name)=${sanitize(tenant.name)})`,
+      ' same => n,Return()',
     );
   }
 
