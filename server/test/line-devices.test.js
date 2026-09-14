@@ -180,4 +180,43 @@ describe('what rings for a line', () => {
     assert.ok(opts, 'no dial options found for the line');
     assert.match(opts, /(DIALOPTS=|,\d+,)r\$\{IF\(\$\["\$\{CALL_DIRECTION\}"="inbound"\]\?t:tT\)\}/);
   });
+
+  // A call moves from one place to another in more ways than a line or a
+  // group ringing: it is forwarded out over the trunk, it comes back from
+  // parking to whoever parked it. Every one of those is a caller who was
+  // answered earlier, and an answered caller hears nothing during a Dial
+  // unless told to -- ringing that stops, then silence, reads as a dead line.
+
+  test('a line forwarded off-switch rings the far end with a tone', () => {
+    db.prepare(
+      `INSERT INTO trunks (id,owner_type,owner_id,name,provider,host,port,username,password,
+                           transport,max_channels,registration,status)
+       VALUES (40,'tenant',1,'Carrier','telnyx','sip.telnyx.com',5060,'u','p','transport-udp',20,1,'registered')`,
+    ).run();
+    db.prepare("UPDATE extensions SET call_forward = '+15551230000' WHERE id = 2").run();
+    try {
+      const plan = render(1);
+      const line = plan.split('\n').find((l) => l.includes('Dial(PJSIP/+15551230000@'));
+      assert.ok(line, 'the forward is dialled over the trunk');
+      assert.match(line, /,30,r\)$/, 'the caller hears ringing while the forward rings');
+    } finally {
+      db.prepare("UPDATE extensions SET call_forward = '' WHERE id = 2").run();
+      db.prepare('DELETE FROM trunks WHERE id = 40').run();
+    }
+  });
+
+  test('a parked call rung back to its parker rings with a tone', () => {
+    db.prepare(
+      `INSERT INTO park_groups (id,tenant_id,name,park_ext,start_slot,slots,timeout,return_type)
+       VALUES (50,1,'Lot','70',71,5,45,'origin')`,
+    ).run();
+    try {
+      const plan = render(1);
+      const line = plan.split('\n').find((l) => l.includes('Dial(${PARKER},'));
+      assert.ok(line, 'the parker is rung back');
+      assert.match(line, /Dial\(\$\{PARKER\},45,r\)/);
+    } finally {
+      db.prepare('DELETE FROM park_groups WHERE id = 50').run();
+    }
+  });
 });

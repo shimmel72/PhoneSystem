@@ -280,12 +280,15 @@ nobody and Asterisk logged CHANUNAVAIL for a name it had never heard of. If a
 group is silent on an older deployment, that is what it was: pull, restart,
 and the regenerated plan rings the devices.
 
-**Every handset dial rings with a tone.** Dial's `r` is on by default for
-extensions and ring groups, so a caller whose channel was already answered —
-by a menu, an announcement, a recording notice — hears ringing rather than
-silence until somebody picks up. On a channel not yet answered it changes
-nothing audible. Trunk dials pass the far end's own early media; paging answers
-rather than rings; queues keep their own music setting.
+**Every move rings with a tone.** Dial's `r` is on wherever a call moves from
+one place to another: a line ringing its handsets, a ring group ringing its
+members, a line forwarded off-switch over the trunk, a parked call rung back
+to whoever parked it. A caller whose channel was already answered — by a menu,
+an announcement, a recording notice, the parking lot's music — hears ringing
+rather than silence until somebody picks up. On a channel not yet answered it
+changes nothing audible. An ordinary outbound call passes the far end's own
+early media; paging answers rather than rings; queues keep their own music
+setting.
 
 ---
 
@@ -563,7 +566,7 @@ answered on it).
   is hung up on in silence. There is nowhere to put a fallback.
 
   Off, the call comes back to `t<id>-park-<lot>-timeout`, which does the same
-  ring-back with `Dial(${PARKER},…)` and then has somewhere to send a caller
+  ring-back with `Dial(${PARKER},…,r)` and then has somewhere to send a caller
   nobody claimed. Same behaviour whenever the parker answers; the difference
   is only in the case Asterisk drops. res_parking sets `PARKER` (the dial
   string), `PARKER_FLAT`, `PARKING_SPACE` and `PARKEDLOT` on the channel for

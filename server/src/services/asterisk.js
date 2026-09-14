@@ -3473,8 +3473,12 @@ function renderParkTimeout(tenant) {
       // The next line is the whole point of this context. Asterisk has none:
       // its `park-dial` extension is one priority, so an unanswered callback
       // is a caller cut off in silence after holding the full parking time.
+      //
+      // `r`: a parked caller was answered long ago, so without it they hear
+      // nothing while the parker is rung back -- hold music stopping and then
+      // silence, which is the sound of being hung up on.
       L.push(
-        ` same => n,Dial(\${PARKER},${Math.max(10, Math.min(60, lot.timeout))})`,
+        ` same => n,Dial(\${PARKER},${Math.max(10, Math.min(60, lot.timeout))},r)`,
         ` same => n,NoOp(${sanitize(lot.name)}: nobody answered the call back)`,
         ...parkNoAnswer(tenant, lot),
       );
@@ -6487,7 +6491,11 @@ export function renderDialplan(tenantId) {
       const trunk = outboundTrunkFor(tenant.id);
       L.push(
         trunk
-          ? ` same => n,Dial(PJSIP/${toE164(e.call_forward)}@${trunkId(trunk)},30)`
+          // `r`: the caller hears ringing while the forward rings. A call
+          // that reached this line through a menu is already answered, and
+          // an answered caller hears nothing while a far end is dialled
+          // unless told to -- which reads as a dead line.
+          ? ` same => n,Dial(PJSIP/${toE164(e.call_forward)}@${trunkId(trunk)},30,r)`
           : ` same => n,NoOp(WARNING ${e.number} forwards to ${sanitize(e.call_forward)} but the account has no trunk)`,
       );
     }

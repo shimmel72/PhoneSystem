@@ -282,7 +282,8 @@ describe('the park orbit', () => {
     const block = body.slice(0, body.indexOf('\n\n'));
     // Rung back exactly as res_parking would have done -- ${PARKER} is the
     // dial string it sets on the channel for this.
-    assert.match(block, /Dial\(\$\{PARKER\},\d+\)/);
+    // With a tone: the caller was answered long ago and hears nothing otherwise.
+    assert.match(block, /Dial\(\$\{PARKER\},\d+,r\)/);
     // And then, the line Asterisk does not have.
     assert.match(block, /Goto\(tenant-1,2000,1\)/,
       'a caller nobody claimed should reach the operator, not a hangup');
