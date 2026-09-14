@@ -6775,10 +6775,19 @@ export function renderDialplan(tenantId) {
         ` same => n,Set(RGANNOUNCE_${g.id}=\${ASTSPOOLDIR}/voicemail/tenant-${tenant.id}/${ownBox.mailbox}/greet)`,
       );
       if (menu) {
-        // A menu answers whether or not the recording exists yet, because the
-        // options are the point and a menu with no announcement is still a
-        // menu -- the form says so before anybody saves one like that.
-        L.push(' same => n,Answer()', ` same => n,Goto(rg-menu-${g.id},s,1)`);
+        // A menu is only a menu once the announcement exists. Until it is
+        // recorded the keys are a secret nobody has been told, and answering
+        // into the menu context meant the caller sat through the whole menu
+        // timeout in silence -- five seconds of dead air after pressing a key
+        // on the IVR, which reads as no ringback, or as a dead call -- and
+        // only then heard the phones ring. So with no recording the group
+        // rings at once, exactly as it would with no menu at all; the moment
+        // the announcement is recorded the menu is live, without a sync.
+        L.push(
+          ` same => n,GotoIf($[\${STAT(e,\${RGANNOUNCE_${g.id}}.wav)} = 0]?ring)`,
+          ' same => n,Answer()',
+          ` same => n,Goto(rg-menu-${g.id},s,1)`,
+        );
       } else {
         L.push(
           ` same => n,GotoIf($[\${STAT(e,\${RGANNOUNCE_${g.id}}.wav)} = 0]?ring)`,

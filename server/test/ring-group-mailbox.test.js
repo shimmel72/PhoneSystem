@@ -275,6 +275,16 @@ describe('the mailbox a ring group owns', () => {
     // inline: the keys are matched there and nowhere else.
     assert.match(b, /Set\(RGOPTS=r\)[\s\S]*Answer\(\)[\s\S]*Goto\(rg-menu-12,s,1\)/);
     assert.doesNotMatch(b, /Playback\(/);
+    // But not before the announcement exists. A menu nobody has recorded yet
+    // is keys nobody has been told, and answering into it was five seconds
+    // of silence before the phones rang -- to a caller who has just pressed
+    // a key on the IVR, that is no ringback. With no recording the group
+    // rings at once; the recording makes the menu live, with no sync.
+    assert.match(
+      b,
+      /GotoIf\(\$\[\$\{STAT\(e,\$\{RGANNOUNCE_12\}\.wav\)\} = 0\]\?ring\)\n same => n,Answer\(\)\n same => n,Goto\(rg-menu-12,s,1\)/,
+      'the skip must sit right before the answer into the menu',
+    );
     const m = ctx(plan, 'rg-menu-12');
     assert.match(m, /Background\(\$\{RGANNOUNCE_12\}\)/);
     assert.match(m, /^exten => 1,1,NoOp\(Support\)\n same => n,Set\(RGOUTCOME_12=menu\)\n same => n,Goto\(tenant-1,1002,1\)/m);
