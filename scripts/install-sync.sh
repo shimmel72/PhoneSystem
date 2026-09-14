@@ -72,6 +72,28 @@ say "database:  $DATA_DIR"
 ASTERISK_ETC="${ASTERISK_ETC:-/etc/asterisk}"
 [ -d "$ASTERISK_ETC" ] || fail "$ASTERISK_ETC does not exist -- is Asterisk installed on this host?"
 say "asterisk:  $ASTERISK_ETC"
+
+# ---- the voicemail spool, so ReadWritePaths covers that too
+#
+# Every run pushes a PIN changed in the portal into secret.conf beside its
+# mailbox -- the only copy app_voicemail reads once anybody has used the
+# retrieval menu. The unit is ProtectSystem=strict, so a tree not named here
+# is read-only for it however the files are owned: the sync completes, writes
+# the dialplan, and reports every minute that the PINs are not reaching the
+# switch while the mailbox keeps wanting the old one. Taken from VOICEMAIL_DIR
+# the same way the portal reads it, so the two agree on where the spool is.
+if [ -z "${VOICEMAIL_DIR:-}" ] && [ -f "$ENV_FILE" ]; then
+  VOICEMAIL_DIR="$(sed -n 's/^[[:space:]]*VOICEMAIL_DIR[[:space:]]*=[[:space:]]*//p' "$ENV_FILE" | tail -1 | tr -d '"'"'"'' | tr -d '\r')"
+fi
+VOICEMAIL_DIR="${VOICEMAIL_DIR:-/var/spool/asterisk/voicemail}"
+case "$VOICEMAIL_DIR" in
+  /*) ;;
+  # Relative, like the laptop default ./data/voicemail: against the server
+  # directory, as server/src/services/voicemail.js resolves it.
+  *)  VOICEMAIL_DIR="$(cd "$APP/server" && cd "$VOICEMAIL_DIR" 2>/dev/null && pwd || echo "$APP/server/$VOICEMAIL_DIR")" ;;
+esac
+say "voicemail: $VOICEMAIL_DIR"
+[ -d "$VOICEMAIL_DIR" ] || say "  ! $VOICEMAIL_DIR does not exist yet; the unit names it anyway and PINs are pushed once it does"
 say ""
 
 # ---- the include lines
@@ -157,6 +179,15 @@ RestrictAddressFamilies=AF_UNIX
 ReadWritePaths=$ASTERISK_ETC
 ReadWritePaths=$DATA_DIR
 ReadWritePaths=/var/run/asterisk
+# The apply spool: the portal's "Apply changes" leaves a request here and
+# reads the answer back -- see phonesystem-apply.path. It exists only while
+# the portal runs, hence the dash: a path named here that does not exist
+# fails the unit (226/NAMESPACE), and the sync must still run with the
+# portal down.
+ReadWritePaths=-/run/phonesystem
+# The voicemail spool: PINs set in the portal are written beside the mailbox.
+# Same dash, for a host whose spool is not there yet.
+ReadWritePaths=-$VOICEMAIL_DIR
 ReadOnlyPaths=$APP
 UNIT
 

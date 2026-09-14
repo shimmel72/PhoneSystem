@@ -612,7 +612,23 @@ cause it and they are fixed in different places —
 `EROFS` is the **systemd sandbox**, not the file mode: `ProtectSystem=strict`
 with `ReadOnlyPaths=/var/spool/asterisk` makes the tree read-only for that
 process however it is owned, and no chmod will move it. That is what the
-`ReadWritePaths=/var/spool/asterisk/voicemail` line in §4 is for.
+`ReadWritePaths=/var/spool/asterisk/voicemail` line in §4 is for — and there
+are **two** units that write here, each under a sandbox of its own. The portal
+writes a greeting or a PIN when somebody saves it; the sync
+(`phonesystem-sync.service`, root, every minute) pushes every PIN set in the
+portal into `secret.conf` beside its mailbox. The sync's unit is
+`ProtectSystem=strict` too, so it needs the same line, and a unit installed
+before the sync pushed PINs does not have it: the sync completes, writes the
+dialplan, and says every minute
+
+```
+PROBLEM      voicemail PINs are not reaching the switch: …/secret.conf is read-only for the phonesystem-sync unit
+```
+
+The message names the unit that was refused. For the sync, re-run
+`sudo ./scripts/install-sync.sh`, which writes the unit with the line (taken
+from `VOICEMAIL_DIR` in `server/.env`); for the portal, add it to
+`phonesystem.service` by hand as in §4.
 
 `EACCES` is **group membership**: the commands above. Remember that adding a
 user to a group only takes effect for new processes, so restart the portal
@@ -761,7 +777,10 @@ rather than leaving the first result to be discovered later.
 If you would rather do it by hand, `deploy/systemd/` has both units — but
 check `ExecStart` matches `command -v node` and that `ReadWritePaths` covers
 your `DB_PATH` directory, since SQLite in WAL mode writes `-wal` and `-shm`
-files beside the database.
+files beside the database, and your `VOICEMAIL_DIR`, since the sync pushes
+PINs into the spool (*Spool permissions*, §6). The installer derives both from
+`server/.env`; re-run it after changing either, or after an update that adds a
+path the unit did not have — it is safe to run again.
 
 Every minute, and a run that finds nothing changed exits without touching
 Asterisk — so a change is live within a minute rather than whenever somebody

@@ -35,6 +35,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
+// Who is writing, for the one message that has to say so: a spool the systemd
+// sandbox has made read-only is repaired on *this* unit, not the portal's.
+process.env.PHONESYSTEM_UNIT ??= 'phonesystem-sync';
 process.chdir(path.join(import.meta.dirname, '..', 'server'));
 // Resolved against the server directory rather than against wherever this was
 // started from. It happens to be the same thing after the chdir above, but

@@ -1583,6 +1583,33 @@ function spoolWritable(root) {
     return;
   }
 
+  // The other writer. The sync runs as root every minute and pushes every
+  // PIN set in the portal into the spool, under a sandbox of its own --
+  // ProtectSystem=strict, which makes everything it does not name read-only
+  // for root too. A unit installed before the sync pushed PINs names
+  // /etc/asterisk and the database and nothing else, so the sync completes,
+  // writes the dialplan, and says every minute that the PINs are not landing.
+  // The portal's unit being right does not help: the file the sync writes is
+  // refused in the sync's own mount namespace.
+  const sync = systemctl('show', 'phonesystem-sync', '-p', 'LoadState', '-p', 'ProtectSystem',
+    '-p', 'ReadOnlyPaths', '-p', 'ReadWritePaths', '--no-pager');
+  const syncSetting = (name) => new RegExp(`${name}=(.*)`).exec(sync || '')?.[1]?.trim() ?? '';
+  if (syncSetting('LoadState') === 'loaded') {
+    // ReadWritePaths comes back the way it was written, dash included.
+    const syncWrite = syncSetting('ReadWritePaths').replace(/(^|\s)-/g, '$1');
+    const strict = /^(strict|full)$/.test(syncSetting('ProtectSystem'));
+    if ((strict && !covers(syncWrite, root)) || (covers(syncSetting('ReadOnlyPaths'), root) && !covers(syncWrite, root))) {
+      bad('Voicemail spool writes',
+        `the phonesystem-sync unit mounts ${root} read-only, so a PIN set in the portal is pushed ` +
+          'nowhere: the sync reports "voicemail PINs are not reaching the switch" every minute and the ' +
+          'mailbox keeps wanting the old one',
+        'sudo scripts/install-sync.sh rewrites the unit with ' +
+          `ReadWritePaths=-${root}; or add that line to /etc/systemd/system/phonesystem-sync.service ` +
+          'and sudo systemctl daemon-reload');
+      return;
+    }
+  }
+
   // Unix permissions, worked out for the portal user rather than for root.
   const who = (setting('User') || 'phonesystem').trim();
   const account = (() => {

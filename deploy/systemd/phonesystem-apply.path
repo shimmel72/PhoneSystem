@@ -16,7 +16,7 @@
 #   sudo systemctl enable --now phonesystem-apply.path
 #
 # The sync service must be allowed to answer: phonesystem-sync.service carries
-# ReadWritePaths=/run/phonesystem for that. And the portal needs the spool --
+# ReadWritePaths=-/run/phonesystem for that. And the portal needs the spool --
 # RuntimeDirectory=phonesystem on phonesystem.service, as for the unban helper.
 
 [Unit]

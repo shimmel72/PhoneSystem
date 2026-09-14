@@ -149,9 +149,13 @@ sudo systemctl enable --now phonesystem-apply.path
 ```
 
 The second copy matters: `phonesystem-sync.service` gained
-`ReadWritePaths=/run/phonesystem` so it can answer, and an older copy of the
+`ReadWritePaths=-/run/phonesystem` so it can answer, and an older copy of the
 unit will run the sync and then be refused when it writes the reply — the
-portal then waits for its minute and falls back.
+portal then waits for its minute and falls back. It also gained
+`ReadWritePaths=-/var/spool/asterisk/voicemail`, without which the PINs the
+sync pushes into the spool every minute are refused and the sync says so on
+every run. `sudo scripts/install-sync.sh` writes both lines, with the spool
+path taken from `VOICEMAIL_DIR`, and is the better way to refresh the unit.
 
 The portal needs the same `RuntimeDirectory=phonesystem` on its own unit as the
 unban helper does, described above.

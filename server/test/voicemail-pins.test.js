@@ -209,6 +209,25 @@ describe('the portal PIN and the switch PIN', () => {
     assert.match(sandbox, /read-only/i);
     assert.match(sandbox, /ReadWritePaths/, 'the systemd fix is the one that applies to EROFS');
     assert.doesNotMatch(sandbox, /chmod/, 'no chmod will move a read-only mount');
+    // And it names the process that was refused. The sync pushes PINs under a
+    // sandbox of its own, and on the host where this was found the portal's
+    // unit was already right -- the sentence sent somebody to re-check it
+    // while the sync's unit, the one actually refused, stayed as it was.
+    assert.match(sandbox, /phonesystem unit/, 'nothing said, it is the portal');
+    assert.match(sandbox, /phonesystem\.service/);
+    assert.doesNotMatch(sandbox, /install-sync/);
+    process.env.PHONESYSTEM_UNIT = 'phonesystem-sync';
+    try {
+      const fromSync = vm.cannotWrite('/var/spool/asterisk/voicemail/x', { code: 'EROFS' });
+      assert.match(fromSync, /phonesystem-sync unit/);
+      assert.match(fromSync, /install-sync\.sh/, 'the installer is what writes that unit');
+      assert.doesNotMatch(fromSync, /phonesystem\.service/, 'not the portal’s unit');
+      // The path it names is the spool this process actually uses, which is
+      // what the unit has to be told -- not a stock path that may be wrong.
+      assert.match(fromSync, new RegExp(`ReadWritePaths=${vm.storageRoot().replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}`));
+    } finally {
+      delete process.env.PHONESYSTEM_UNIT;
+    }
 
     const perms = vm.cannotWrite('/var/spool/asterisk/voicemail/x', { code: 'EACCES' });
     assert.match(perms, /not allowed to write/i);

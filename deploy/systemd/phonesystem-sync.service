@@ -39,6 +39,18 @@ ReadWritePaths=/etc/asterisk
 ReadWritePaths=/opt/phonesystem/data
 ReadWritePaths=/var/run/asterisk
 # The apply spool: the portal's "Apply changes" leaves a request here and
-# reads the answer back -- see phonesystem-apply.path.
-ReadWritePaths=/run/phonesystem
+# reads the answer back -- see phonesystem-apply.path. The dash: the portal
+# creates this directory and systemd removes it when the portal stops, and a
+# path named here that does not exist fails the unit (226/NAMESPACE) -- which
+# would stop the timer syncing whenever the portal is down, the one time the
+# files most need to be right for when it comes back.
+ReadWritePaths=-/run/phonesystem
+# The voicemail spool: every run pushes a PIN changed in the portal into
+# secret.conf beside its mailbox, which is the only copy app_voicemail reads
+# once anybody has used the retrieval menu. Without this line the sync runs
+# to completion, writes the dialplan, and reports every minute that the PINs
+# are not reaching the switch -- and the mailbox keeps wanting the old one.
+# The dash: ignored rather than fatal on a host where the tree is elsewhere;
+# VOICEMAIL_DIR in server/.env is the path that must be named here.
+ReadWritePaths=-/var/spool/asterisk/voicemail
 ReadOnlyPaths=/opt/phonesystem/app

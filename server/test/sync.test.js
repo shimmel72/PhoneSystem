@@ -245,6 +245,66 @@ describe('pushing configuration to Asterisk', () => {
     assert.match(answer.at, /^\d{4}-\d{2}-\d{2}T/);
   });
 
+  test('the sync names itself, so a refused spool write blames the right unit', () => {
+    // The sync pushes PINs into the voicemail spool under a sandbox of its own.
+    // When that sandbox refused it, the message blamed the portal's unit, and
+    // on the host where this was found the portal's unit was already right.
+    const src = fs.readFileSync(SCRIPT, 'utf8');
+    assert.match(src, /process\.env\.PHONESYSTEM_UNIT \?\?= 'phonesystem-sync'/);
+    // And the shipped unit lets it write there at all. The dash: a host whose
+    // spool is elsewhere must not fail to start over a path it does not have.
+    const unit = fs.readFileSync(path.join(ROOT, 'deploy/systemd/phonesystem-sync.service'), 'utf8');
+    assert.match(unit, /^ReadWritePaths=-\/var\/spool\/asterisk\/voicemail$/m);
+  });
+
+  test('the installer writes the unit with the voicemail spool it was told about', (t) => {
+    // install-sync.sh insists on root because on a real host it writes
+    // /etc/systemd/system and /etc/asterisk; here every path is a scratch
+    // directory and systemctl is a stand-in that accepts everything.
+    if (typeof process.getuid !== 'function' || process.getuid() !== 0) {
+      t.skip('install-sync.sh checks for root');
+      return;
+    }
+    const units = path.join(dir, 'units');
+    const astEtc = path.join(dir, 'ast-etc');
+    const vmDir = path.join(dir, 'vm-spool');
+    const bin = path.join(dir, 'bin-install');
+    for (const d of [units, astEtc, vmDir, bin]) fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(astEtc, 'extensions.conf'), '[general]\n');
+    fs.writeFileSync(path.join(astEtc, 'pjsip.conf'), '[global]\n');
+    for (const tool of ['systemctl', 'journalctl']) {
+      fs.writeFileSync(path.join(bin, tool), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    }
+    // No `asterisk` on this PATH: the installer takes its "not installed"
+    // branch rather than talking to a switch.
+    const out = execFileSync('bash', [path.join(ROOT, 'scripts/install-sync.sh')], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        SYSTEMD_UNIT_DIR: units,
+        ASTERISK_ETC: astEtc,
+        VOICEMAIL_DIR: vmDir,
+        PATH: `${bin}:${process.env.PATH}`,
+      },
+      encoding: 'utf8',
+    });
+    const esc = (v) => v.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+    assert.match(out, new RegExp(`voicemail: ${esc(vmDir)}`));
+
+    const unit = fs.readFileSync(path.join(units, 'phonesystem-sync.service'), 'utf8');
+    assert.match(unit, new RegExp(`^ReadWritePaths=-${esc(vmDir)}$`, 'm'),
+      'the sync must be allowed to write the spool it pushes PINs into');
+    // The apply directory exists only while the portal runs, so it is named
+    // with the dash: without it a sync that fires while the portal is down
+    // fails to start at all (226/NAMESPACE).
+    assert.match(unit, /^ReadWritePaths=-\/run\/phonesystem$/m, 'and to answer the Apply button');
+    assert.match(unit, new RegExp(`^ReadWritePaths=${esc(astEtc)}$`, 'm'));
+    assert.match(unit, /^ProtectSystem=strict$/m);
+    assert.ok(fs.existsSync(path.join(units, 'phonesystem-sync.timer')));
+    // The include lines it added to the switch's own files.
+    assert.match(fs.readFileSync(path.join(astEtc, 'extensions.conf'), 'utf8'), /#include "extensions\.d\/\*\.conf"/);
+  });
+
   test('a dry run does not consume a request it will not act on', () => {
     const spool = path.join(dir, 'apply-dry');
     fs.mkdirSync(spool, { recursive: true });

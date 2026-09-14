@@ -204,16 +204,30 @@ export function spoolPin(box) {
  * makes the tree read-only for that process however the files are owned, and
  * no amount of chmod will move it.
  *
+ * And it names the unit that hit the wall. Two processes write here under two
+ * sandboxes: the portal, and the sync that runs as root every minute to push
+ * PINs. The sentence used to blame the portal's unit whichever of them was
+ * refused, and on a host where the portal's unit was already right that sent
+ * somebody to re-check a file that was fine while the sync's own unit -- the
+ * one that had actually been refused -- stayed as it was. The sync says who
+ * it is through PHONESYSTEM_UNIT; anything else is the portal.
+ *
  * Exported so the mapping can be tested. The tests run as root, and root
  * ignores permission bits -- there is no way to provoke a real EACCES from
  * inside them, so the sentence each errno produces is checked directly.
  */
 export const cannotWrite = (target, err) => {
   if (err.code === 'EROFS') {
+    const unit = process.env.PHONESYSTEM_UNIT || 'phonesystem';
+    const repair =
+      unit === 'phonesystem-sync'
+        ? 're-run sudo scripts/install-sync.sh, which writes the unit with that line, or add it to ' +
+          '/etc/systemd/system/phonesystem-sync.service and systemctl daemon-reload'
+        : 'add it to /etc/systemd/system/phonesystem.service, then systemctl daemon-reload and ' +
+          'restart the portal';
     return (
-      `${target} is read-only for the portal. That is usually the systemd sandbox rather than the ` +
-      'file: the phonesystem unit needs ReadWritePaths=/var/spool/asterisk/voicemail (and not ' +
-      'ReadOnlyPaths=/var/spool/asterisk).'
+      `${target} is read-only for the ${unit} unit. That is the systemd sandbox rather than the ` +
+      `file: the unit needs ReadWritePaths=${storageRoot()} (and not ReadOnlyPaths over it) -- ${repair}.`
     );
   }
   if (err.code === 'EACCES' || err.code === 'EPERM') {

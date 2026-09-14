@@ -683,11 +683,14 @@ A call has more than one leg and each is answered separately:
   and updates its own copy — which is exactly why the missing reload went
   unnoticed.
 - The portal must be able to **write** the voicemail tree — greetings and
-  `secret.conf` both live there. On a systemd deployment that means
-  `ReadWritePaths=/var/spool/asterisk/voicemail`, and in the filesystem it
-  means group membership; `EROFS` is the first, `EACCES` the second, and the
-  portal names which. `sudo node scripts/voicemail-pin.mjs` follows one PIN
-  through all four stages and prints what each holds.
+  `secret.conf` both live there — and so must the sync, which pushes every
+  PIN set in the portal on each run. On a systemd deployment that means
+  `ReadWritePaths=/var/spool/asterisk/voicemail` on *both* units
+  (`install-sync.sh` writes the sync's), and in the filesystem it means group
+  membership; `EROFS` is the first, `EACCES` the second, and the message
+  names which — and which unit was refused. `sudo node
+  scripts/voicemail-pin.mjs` follows one PIN through all four stages and
+  prints what each holds.
 - `reconcilePins()` settles the two sides when they differ, newest change
   winning — a PIN changed from a handset beats an older portal one, and a PIN
   changed in the portal beats an older handset one. `pin_changed_at` is its
