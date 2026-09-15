@@ -139,12 +139,18 @@ describe('what the portal generates for the switch', () => {
     const plan = render.renderDialplan(1);
     for (const line of plan.split('\n')) {
       if (!/^\s*(exten|same)\s*=>/.test(line)) continue;
-      const code = line.split(';')[0];
+      // What Asterisk's parser keeps: everything up to the first *unescaped*
+      // semicolon, with the backslash dropped from the escaped ones. `\;` is
+      // how a line carries a literal semicolon into an argument -- the
+      // auto-answer Call-Info header needs one -- and reading it as a comment
+      // here would flag a line the switch parses perfectly.
+      const code = line.replace(/\\;/g, ' ').split(';')[0];
       const opens = (code.match(/\(/g) || []).length;
       const closes = (code.match(/\)/g) || []).length;
       assert.equal(opens, closes, `unbalanced parentheses before any comment: ${line}`);
     }
   });
+
 
   test('every account is stamped on its own calls', () => {
     // Attribution by context alone loses every outbound call: the tenant

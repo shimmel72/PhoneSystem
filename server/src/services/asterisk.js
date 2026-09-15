@@ -3376,15 +3376,58 @@ function renderNightSwitch(tenant) {
 }
 
 /**
+ * The two headers that tell a handset to answer a page itself.
+ *
+ * A Gosub run on each outgoing leg, not on the caller's, and that is the whole
+ * point. These used to be written with SIPAddHeader, which is wrong twice
+ * over:
+ *
+ *   SIPAddHeader belongs to chan_sip, and chan_sip was removed in Asterisk 21.
+ *   On 21, 22 and anything after, the page answers the caller and then dies on
+ *   "No application 'SIPAddHeader'" -- so the phones never ring at all and the
+ *   log says nothing about paging.
+ *
+ *   chan_pjsip's replacement, PJSIP_HEADER(add), applies to the channel it is
+ *   set on. Setting it on the caller adds headers to the caller's own leg,
+ *   where no handset will ever read them. The header has to be put on each
+ *   paged channel before its INVITE goes out, which is what Page()'s and
+ *   Dial()'s `b(...)` pre-dial handler is for.
+ *
+ * `\;` because a bare semicolon starts a comment in an Asterisk config file.
+ * Unescaped, the parser cut the line at `broadworks.net>` and the rest -- the
+ * `answer-after=0` that is the entire instruction -- was silently dropped,
+ * leaving a Call-Info header that means nothing. Asterisk logged one warning
+ * about a missing parenthesis and carried on, so the only visible symptom was
+ * Polycom and Cisco handsets ringing instead of answering.
+ *
+ * Both headers, because handsets disagree about which one they read: Yealink,
+ * Grandstream, Algo and CyberData take Alert-Info; Polycom and Cisco want
+ * Call-Info with answer-after. Sending both costs nothing and is the
+ * difference between paging that works on the whole estate and paging that
+ * works on the phones somebody happened to test.
+ */
+const PAGE_HEADERS = (tenantId) => `page-headers-${tenantId}`;
+
+function renderPageHeaders(tenant) {
+  return [
+    `[${PAGE_HEADERS(tenant.id)}]  ; auto-answer headers, added to each paged handset's own leg`,
+    'exten => s,1,Set(PJSIP_HEADER(add,Alert-Info)=Ring Answer)',
+    ' same => n,Set(PJSIP_HEADER(add,Call-Info)=<sip:broadworks.net>\\;answer-after=0)',
+    ' same => n,Return()',
+    '',
+  ];
+}
+
+/**
  * One-way announcement to a set of desk phones.
  *
  * Page() rings them all and bridges whoever answers into one conference. What
  * makes it a page rather than a conference call is two things:
  *
- *   the Alert-Info header, which tells the handset to answer itself rather
- *   than ring. A phone that has not been configured to obey it just rings,
- *   which is the usual reason "paging does not work" -- the dialplan is fine
- *   and the phone was never told.
+ *   the auto-answer headers above, which tell the handset to answer itself
+ *   rather than ring. A phone that has not been configured to obey them just
+ *   rings, which is the other usual reason "paging does not work" -- the
+ *   dialplan is fine and the phone was never told.
  *
  *   the `d` option's absence. Without duplex the paged phones are muted, so
  *   an open microphone in somebody's office is not broadcast to the building.
@@ -3436,14 +3479,9 @@ function renderPaging(tenant) {
 
     L.push(
       ' same => n,Answer()',
-      // Both headers, because handsets disagree about which one they read.
-      // Yealink and Grandstream take Alert-Info; Polycom and Cisco want
-      // Call-Info with answer-after. Sending both costs nothing and is the
-      // difference between a page that works on the whole estate and one that
-      // works on the phones somebody happened to test.
-      ' same => n,SIPAddHeader(Alert-Info: Ring Answer)',
-      ' same => n,SIPAddHeader(Call-Info: <sip:broadworks.net>;answer-after=0)',
-      ` same => n,Page(${targets},${options})`,
+      // b() puts the auto-answer headers on each paged handset's own leg --
+      // see renderPageHeaders for why they cannot go on the caller's.
+      ` same => n,Page(${targets},${options}b(${PAGE_HEADERS(tenant.id)}^s^1))`,
       ' same => n,Hangup()',
       '',
     );
@@ -6722,20 +6760,16 @@ export function renderDialplan(tenantId) {
     // far end to negotiate with, and dialling it like a handset gives ringback
     // to somebody who expected to be talking to the warehouse.
     //
-    // The two headers are what tell the adapter to pick up: Alert-Info is what
-    // Algo and CyberData read, Call-Info is Polycom's spelling of the same
-    // thing. Sending both costs nothing and covers what people actually buy.
+    // The auto-answer headers are what tell the adapter to pick up, and they
+    // go on the adapter's leg via b() rather than on the caller's -- see
+    // renderPageHeaders, which is also why they are no longer SIPAddHeader.
     if (e.kind === 'paging') {
       L.push(
         // Answered here so the talk path is open the instant the adapter
         // picks up, rather than the pager hearing a moment of nothing.
         ' same => n,Answer()',
         ...(targets.length
-          ? [
-              ' same => n,SIPAddHeader(Alert-Info: Ring Answer)',
-              ' same => n,SIPAddHeader(Call-Info: answer-after=0)',
-              ` same => n,Dial(${targets.join('&')},30)`,
-            ]
+          ? [` same => n,Dial(${targets.join('&')},30,b(${PAGE_HEADERS(tenant.id)}^s^1))`]
           : [` same => n,NoOp(no paging adapter registered for ${e.number})`]),
         ' same => n,Hangup()',
         '',
@@ -7449,6 +7483,11 @@ export function renderDialplan(tenantId) {
    * -------------------------------------------------------------------------
    */
   L.push(...renderMobileWake(tenant, { lines: appOnLine, groups, queues, queueMembers }));
+  // Always, not only when the account has a paging group: an overhead paging
+  // adapter is an extension rather than a group, and both Gosub here. A Gosub
+  // into a context that does not exist is a runtime error on a live page,
+  // which is the worst moment to discover it.
+  L.push(...renderPageHeaders(tenant));
   L.push(...renderHopGuard(tenant));
   L.push(...renderScreening(tenant));
   L.push(...renderSpam(tenant));

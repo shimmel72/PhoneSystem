@@ -1709,6 +1709,91 @@ function spoolWritable(root) {
   }
 }
 
+// Paging, which fails in three ways that all look like "the page group does
+// not work" and are told apart only from the switch.
+//
+//   The number is not in the loaded dialplan. Asterisk answers the INVITE with
+//   484 Address Incomplete rather than 404, because a short number is also the
+//   start of a ten-digit one and the outbound pattern can still match it -- so
+//   the handset says "Address Incomplete" and nobody reads that as "this
+//   account's dialplan on the switch is older than the portal".
+//
+//   The auto-answer headers are written with SIPAddHeader, which went with
+//   chan_sip in Asterisk 21. The page answers the caller and dies on the next
+//   line. Only an old generated file still on the switch has this.
+//
+//   The pre-dial context the current file Gosubs into is missing, which fails
+//   at the moment somebody presses the page key.
+{
+  const groups = db
+    .prepare(
+      `SELECT p.number, p.name, p.tenant_id, t.name AS tenant
+         FROM paging_groups p JOIN tenants t ON t.id = p.tenant_id
+        WHERE t.status != 'cancelled' ORDER BY p.tenant_id, p.number`,
+    )
+    .all();
+  const horns = db
+    .prepare(
+      `SELECT e.number, e.tenant_id, t.name AS tenant
+         FROM extensions e JOIN tenants t ON t.id = e.tenant_id
+        WHERE e.kind = 'paging' AND e.status = 'active' AND t.status != 'cancelled'`,
+    )
+    .all();
+
+  // Only worth asking if the switch is answering. A stopped Asterisk makes
+  // every CLI call empty, and reporting that as "none of your paging numbers
+  // exist" would send somebody after the wrong fault entirely.
+  const answering = /^Asterisk\s/i.test(asteriskCli('core show version').trim());
+
+  if (answering && (groups.length || horns.length)) {
+    const missing = [];
+    for (const g of [...groups, ...horns]) {
+      const shown = asteriskCli(`dialplan show ${g.number}@tenant-${g.tenant_id}`);
+      // "There is no existence of 'tenant-N' context", or the context is there
+      // and the number is not. Either way nothing answers that number. Quoted
+      // and literal: a pattern that happens to cover the number is not the
+      // paging entry, and a call reaching it is not a page.
+      const literal = String(g.number).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (!shown || !new RegExp(`'${literal}'\\s*=>`).test(shown)) {
+        missing.push(`${g.tenant} ${g.number}${g.name ? ` (${g.name})` : ''}`);
+      }
+    }
+    if (missing.length) {
+      bad('Paging',
+        `${missing.length} paging number(s) are not in the dialplan the switch has loaded, so dialling one ` +
+          'is refused -- as 484 Address Incomplete, which a handset shows as "Address Incomplete" rather ' +
+          `than "no such number": ${missing.slice(0, 5).join(', ')}`,
+        'sudo node scripts/sync-asterisk.mjs --reload writes the current dialplan and reloads it; ' +
+          'sudo asterisk -rx "dialplan reload" alone is enough if the file is already current');
+    } else {
+      ok('Paging', `${groups.length + horns.length} paging number(s), each answering on the switch`);
+    }
+
+    // The two faults inside the page itself, read from the switch rather than
+    // from the file on disk -- what is loaded is what runs.
+    const tenantIds = [...new Set([...groups, ...horns].map((g) => g.tenant_id))];
+    const stale = tenantIds.filter((id) => /SIPAddHeader/.test(asteriskCli(`dialplan show tenant-${id}`)));
+    if (stale.length) {
+      bad('Paging',
+        `${stale.length} account(s) still page with SIPAddHeader, which belongs to chan_sip and was removed ` +
+          'in Asterisk 21 -- the page answers the caller and then stops on "No application \'SIPAddHeader\'", ' +
+          'so no handset is ever rung',
+        'sudo node scripts/sync-asterisk.mjs --reload regenerates the dialplan with PJSIP_HEADER on a ' +
+          'pre-dial handler, which is what a PJSIP switch reads');
+    }
+    const noContext = tenantIds.filter((id) => {
+      const shown = asteriskCli(`dialplan show page-headers-${id}`);
+      return !shown || /no existence/i.test(shown);
+    });
+    if (noContext.length && !stale.length) {
+      bad('Paging',
+        `${noContext.length} account(s) page into a page-headers context the switch does not have, so the ` +
+          'handsets ring instead of answering -- or the page fails outright',
+        'sudo node scripts/sync-asterisk.mjs --reload');
+    }
+  }
+}
+
 // Ring group rests that outlast the call. A member is left out of a group
 // while `wrapup/<t>/<num>/<member>` is in the future -- the seconds after
 // their last call. Written as EPOCH + wrap-up seconds, so it is never more

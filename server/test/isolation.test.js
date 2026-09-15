@@ -5982,9 +5982,14 @@ describe('resources', () => {
     assert.ok(at > -1, 'the paging line should be in the dialplan');
     const block = conf.slice(at, conf.indexOf('\n\n', at));
     // The headers are what tell the adapter to pick up. Without them it rings,
-    // and whoever dialled gets ringback instead of the warehouse.
-    assert.match(block, /Alert-Info: Ring Answer/);
-    assert.match(block, /answer-after=0/);
+    // and whoever dialled gets ringback instead of the warehouse. They go on
+    // the adapter's own leg, via the pre-dial handler -- set on the caller's
+    // they reach nothing, and SIPAddHeader does not exist past Asterisk 20.
+    assert.match(block, /Dial\([^)]*,30,b\(page-headers-1\^s\^1\)\)/);
+    assert.doesNotMatch(conf, /SIPAddHeader/);
+    const headers = conf.slice(conf.indexOf('[page-headers-1]'));
+    assert.match(headers, /Set\(PJSIP_HEADER\(add,Alert-Info\)=Ring Answer\)/);
+    assert.match(headers, /Set\(PJSIP_HEADER\(add,Call-Info\)=<sip:broadworks\.net>\\;answer-after=0\)/);
     // A page is never recorded and never falls into a mailbox: the adapter
     // answers instantly, so nothing ever rings out.
     assert.doesNotMatch(block, /VoiceMail\(/);

@@ -671,6 +671,50 @@ A call has more than one leg and each is answered separately:
   protected by file permissions and not by encryption; and anything past the
   carrier, which is the PSTN.
 
+## 4h. Paging
+
+A page group dials every member's handset at once and drops them into a muted
+conference — `Page()`, with `s` so a phone already on a call is left alone and
+without `d` so nobody's open microphone is broadcast to the building. An
+overhead paging adapter is not a group but an extension of kind `paging`, and
+it is `Dial()`ed; both want the same thing from the far end, which is for it to
+answer itself rather than ring.
+
+Two headers say so, because handsets disagree about which one they read:
+`Alert-Info: Ring Answer` (Yealink, Grandstream, Algo, CyberData) and
+`Call-Info: <sip:broadworks.net>;answer-after=0` (Polycom, Cisco). Both are
+sent. Where they are sent from is the part that is easy to get wrong three
+separate ways, each of them silent:
+
+- **They belong on the paged handset's leg, not on the caller's.** chan_pjsip's
+  `PJSIP_HEADER(add,…)` applies to the channel it is set on, so setting it
+  before the page adds headers to the leg of the person *doing* the paging,
+  where no handset will ever see them. Both `Page()` and `Dial()` take a
+  `b(context^exten^priority)` pre-dial handler that runs on each outgoing
+  channel before its INVITE — that is where they go, in a generated
+  `[page-headers-<tenant>]` context, which is rendered for every account
+  whether or not it has a group, because a `Gosub` into a missing context fails
+  at the moment somebody presses the key.
+- **`SIPAddHeader` is not available.** It belongs to chan_sip, which was
+  removed in Asterisk 21. On 21, 22 and later the page answers the caller and
+  then stops on `No application 'SIPAddHeader'`: no handset is rung, and
+  nothing in the log mentions paging.
+- **A semicolon in a config file starts a comment.** `answer-after=0` sits
+  after one, so unescaped it is dropped by the parser before Asterisk ever sees
+  it; the line is written `<sip:broadworks.net>\;answer-after=0`. Asterisk
+  warns once about a missing parenthesis and carries on, so the only symptom is
+  Polycom and Cisco phones ringing instead of answering.
+
+A phone still has to be configured to obey the header it reads — see *A page
+comes out of the speaker* in `docs/phone-provisioning.md`. `asterisk-doctor`
+reports **Paging**: every paging number checked against the dialplan the switch
+has actually loaded, plus both faults above. A paging number that is missing
+from the loaded dialplan is refused with **484 Address Incomplete** rather than
+404, because a short number is also the beginning of a ten-digit one and the
+account's outbound pattern can still match it — so the handset shows "Address
+Incomplete", which reads like a dialling fault and means the switch's dialplan
+is older than the portal's.
+
 ## 4g. The AI receptionist on Telnyx
 
 A receptionist a caller talks to instead of pressing through a menu. The

@@ -960,11 +960,13 @@ Four things, added to the templates that can carry them:
   The box has to be dismissed before the phone can be used again, so on a busy
   desk it stands between somebody and the next call. The missed call is still
   in the history.
-- **A page comes out of the speaker.** The switch has always sent both headers
-  a paged handset might read — `Alert-Info: Ring Answer` and
-  `Call-Info: <sip:broadworks.net>;answer-after=0` — and a phone that was never
-  told to obey them just rings. That is the usual reason paging "does not
-  work": the dialplan is right and the handset was never configured. Polycom
+- **A page comes out of the speaker.** The switch sends both headers a paged
+  handset might read — `Alert-Info: Ring Answer` and
+  `Call-Info: <sip:broadworks.net>;answer-after=0` — on each paged handset's
+  own leg (see *Paging* in `docs/asterisk-integration.md` for how, and for the
+  two ways that used to go wrong silently). A phone that was never told to obey
+  them just rings. That is the other usual reason paging "does not work": the
+  dialplan is right and the handset was never configured. Polycom
   maps the exact string to the answering class
   (`voIpProt.SIP.alertInfo.1.value="Ring Answer"` with
   `.class="autoAnswer"`); Yealink gets `features.intercom.allow = 1`.

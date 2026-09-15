@@ -299,15 +299,42 @@ describe('pickup, park and paging groups', () => {
     const plan = await text('/system/config/dialplan?tenantId=1');
     assert.match(plan.body, /exten => 600,1,NoOp\(Paging All phones\)/);
 
-    // Both headers. Handsets disagree about which one they read, and a page
-    // that works on the phones somebody tested is not a working page.
-    assert.match(plan.body, /SIPAddHeader\(Alert-Info: Ring Answer\)/);
-    assert.match(plan.body, /SIPAddHeader\(Call-Info: .*answer-after=0\)/);
-
     // Skip-busy on, duplex off: the paged phones are muted, so an open
-    // microphone in somebody's office is not broadcast to the building.
+    // microphone in somebody's office is not broadcast to the building. And
+    // b(), which is what puts the auto-answer headers on the paged handsets'
+    // own legs rather than on the caller's.
     const line = plan.body.split('\n').find((l) => l.includes('Page(')) ?? '';
-    assert.match(line, /Page\(PJSIP\/acme-1001&PJSIP\/acme-1002,s\)/, `unexpected Page options: ${line}`);
+    assert.match(
+      line,
+      /Page\(PJSIP\/acme-1001&PJSIP\/acme-1002,sb\(page-headers-1\^s\^1\)\)/,
+      `unexpected Page options: ${line}`,
+    );
+  });
+
+  test('the auto-answer headers go on the paged handset, in a form the switch still has', async () => {
+    // Three faults in two lines, and all three were invisible from the portal.
+    //
+    // SIPAddHeader belongs to chan_sip, gone since Asterisk 21: on 21 and 22
+    // the page answered the caller and then died on "No application".
+    // PJSIP_HEADER, its replacement, applies to the channel it is set on --
+    // the caller's, where no handset reads it -- unless it runs on each
+    // outgoing leg via the pre-dial handler. And the semicolon before
+    // answer-after was unescaped, so the config parser read it as a comment
+    // and dropped the only part of Call-Info that means anything.
+    const plan = await text('/system/config/dialplan?tenantId=1');
+    assert.doesNotMatch(plan.body, /SIPAddHeader/, 'chan_sip is gone from Asterisk 21 on');
+
+    const headers = plan.body.slice(plan.body.indexOf('[page-headers-1]'));
+    assert.ok(headers.startsWith('[page-headers-1]'), 'the handler context should exist');
+    assert.match(headers, /^exten => s,1,Set\(PJSIP_HEADER\(add,Alert-Info\)=Ring Answer\)$/m);
+    assert.match(headers, /^ same => n,Set\(PJSIP_HEADER\(add,Call-Info\)=<sip:broadworks\.net>\\;answer-after=0\)$/m);
+    assert.match(headers, /^ same => n,Return\(\)$/m);
+
+    // Rendered whether or not the account has a paging group: an overhead
+    // adapter is an extension, not a group, and Gosub into a context that
+    // does not exist fails at the moment somebody presses the page key.
+    const other = await text('/system/config/dialplan?tenantId=2');
+    assert.match(other.body, /\[page-headers-2\]/);
   });
 
   test('a paging group takes a number nothing else can have', async () => {
