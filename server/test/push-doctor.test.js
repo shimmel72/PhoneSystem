@@ -1,6 +1,6 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -142,5 +142,150 @@ describe('the push doctor', () => {
     const run = doctor({ FCM_SERVICE_ACCOUNT: keyFile }, '1002');
     assert.match(run.stdout, /no line numbered 1002 has a mobile app on it/);
     assert.equal(run.status, 1);
+  });
+});
+
+
+/**
+ * The link that is neither the file nor the switch, but the distance between
+ * them.
+ *
+ * Asterisk holds the manager accounts it read at boot, or at the last
+ * `manager reload`, and re-reads that file on no other occasion. So a read=
+ * line corrected by hand is right on disk and absent from the running switch,
+ * and the two cases need opposite advice: one is a line to edit, the other is
+ * a command to run. Telling somebody to add a word their file already
+ * contains is how a deployment spends a second evening staring at a line that
+ * was already correct.
+ *
+ * The stand-in switch runs in its own process because spawnSync below holds
+ * this one's event loop shut for the length of the doctor's run -- a server
+ * listening here would accept the connection and never answer it.
+ */
+describe('a read class the switch has not re-read', () => {
+  let dir;
+  let dbPath;
+  let etc;
+  let switchProc;
+  let port;
+
+  const conf = () => path.join(etc, 'manager.conf');
+  const account = (read) =>
+    `[general]\nenabled = yes\n\n[portal]\nsecret = s\nread   = ${read}\nwrite  = system,call\n`;
+
+  const doctor = () =>
+    spawnSync(process.execPath, [DOCTOR], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath,
+        ASTERISK_ETC: etc,
+        ASTERISK_DRIVER: 'ami',
+        AMI_HOST: '127.0.0.1',
+        AMI_PORT: String(port),
+        AMI_USER: 'portal',
+        AMI_PASSWORD: 's',
+        FCM_SERVICE_ACCOUNT: '',
+        APNS_KEY: '',
+        APNS_KEY_ID: '',
+        APNS_TEAM_ID: '',
+      },
+      encoding: 'utf8',
+    });
+
+  before(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'push-ami-'));
+    dbPath = path.join(dir, 'test.db');
+    etc = path.join(dir, 'etc');
+    fs.mkdirSync(path.join(etc, 'extensions.d'), { recursive: true });
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+         db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain)
+                     VALUES (1,1,'Acme','acme','acme.example.com')\`).run();
+         db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (1,1,'1001','Dana')").run();
+         db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,kind,sip_username,
+                                          sip_password,transport,codecs,install_id)
+                     VALUES (1,1,1,'app','mobile','acme-app-dana','x','transport-udp','opus','i-1')\`).run();`,
+      ],
+      { cwd: SERVER, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
+    );
+
+    // Logs the portal in, succeeds at everything, and never sends an event
+    // back -- which is exactly what a login without the `user` class looks
+    // like from this end. Asterisk does not refuse one; it just does not
+    // deliver.
+    const script = path.join(dir, 'deaf-switch.mjs');
+    fs.writeFileSync(
+      script,
+      `import net from 'node:net';
+       const server = net.createServer((socket) => {
+         socket.setEncoding('utf8');
+         socket.write('Asterisk Call Manager/1.1\\r\\n');
+         let buffer = '';
+         socket.on('data', (chunk) => {
+           buffer += chunk;
+           let at;
+           while ((at = buffer.indexOf('\\r\\n\\r\\n')) !== -1) {
+             const id = /^ActionID: (.*)$/m.exec(buffer.slice(0, at))?.[1] ?? '';
+             buffer = buffer.slice(at + 4);
+             socket.write('Response: Success\\r\\nActionID: ' + id + '\\r\\n\\r\\n');
+           }
+         });
+         socket.on('error', () => {});
+       });
+       server.listen(0, '127.0.0.1', () => console.log('PORT ' + server.address().port));`,
+    );
+    switchProc = spawn(process.execPath, [script], { stdio: ['ignore', 'pipe', 'inherit'] });
+    port = await new Promise((resolve, reject) => {
+      switchProc.stdout.setEncoding('utf8');
+      switchProc.stdout.on('data', (d) => {
+        const found = /PORT (\d+)/.exec(d);
+        if (found) resolve(Number(found[1]));
+      });
+      switchProc.once('exit', () => reject(new Error('the stand-in switch died before it listened')));
+    });
+  });
+
+  after(() => {
+    switchProc?.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a file that already grants it names the reload, not the line', () => {
+    fs.writeFileSync(conf(), account('system,call,cdr,reporting,agent,user'));
+    const out = doctor().stdout;
+    assert.match(out, /does not hear UserEvents, though \S+manager\.conf grants them/);
+    assert.match(out, /it loaded at boot/);
+    assert.match(out, /manager reload/);
+    // The advice somebody has already followed, which would send them back to
+    // a line that is correct.
+    assert.doesNotMatch(out, /add "user" to the read= line/);
+  });
+
+  test('"all" counts as granting it, so that file is not edited either', () => {
+    fs.writeFileSync(conf(), account('all'));
+    assert.doesNotMatch(doctor().stdout, /add "user" to the read= line/);
+  });
+
+  test('a file that really is missing it is still told to add it', () => {
+    fs.writeFileSync(conf(), account('system,call,cdr,reporting,agent'));
+    const out = doctor().stdout;
+    assert.match(out, /add "user" to the read= line/);
+    // And says what it found, so the line does not have to be gone and read.
+    assert.match(out, /read = system,call,cdr,reporting,agent/);
+    assert.doesNotMatch(out, /grants them/);
+  });
+
+  test('an unreadable manager.conf still reports the deafness it measured', () => {
+    fs.rmSync(conf());
+    const out = doctor().stdout;
+    assert.match(out, /does not hear UserEvents/);
+    assert.match(out, /add "user" to the read= line/);
   });
 });

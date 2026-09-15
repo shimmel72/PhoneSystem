@@ -359,18 +359,34 @@ if (driver !== 'ami') {
       .then(() => true)
       .catch(() => false);
 
+    /**
+     * What the file grants, which is a different fact from what the switch
+     * is enforcing.
+     *
+     * Asterisk holds the manager accounts it read at boot, or at the last
+     * `manager reload`, and nothing re-reads that file on its own. So a line
+     * edited by hand and never reloaded is correct on disk and absent from
+     * the running switch -- and the advice for the two cases is not the same
+     * one. Told apart here rather than left to somebody editing a line that
+     * already says what they are about to write.
+     */
+    const conf = path.join(ETC, 'manager.conf');
+    const granted = () => {
+      const text = fs.readFileSync(conf, 'utf8');
+      const section = new RegExp(`^\\[${amiUser}\\]\\s*$([\\s\\S]*?)(?=^\\[|(?![\\s\\S]))`, 'm').exec(text);
+      const read = (section?.[1].match(/^\s*read\s*=\s*(.+)$/mi)?.[1] ?? '')
+        .replace(/;.*$/, '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+      return { user: read.includes('user') || read.includes('all'), read };
+    };
+
     if (!raised) {
       // Raising one needs the `user` *write* class, which the wake itself does
       // not -- the dialplan raises it, not the portal. So this is inconclusive
       // rather than a fault, and the file is the next best answer.
       warn(`[${amiUser}] may not raise a UserEvent`, 'cannot prove the read class from here; reading manager.conf instead');
-      const conf = path.join(ETC, 'manager.conf');
       try {
-        const text = fs.readFileSync(conf, 'utf8');
-        const section = new RegExp(`^\\[${amiUser}\\]\\s*$([\\s\\S]*?)(?=^\\[|(?![\\s\\S]))`, 'm').exec(text);
-        const read = (section?.[1].match(/^\s*read\s*=\s*(.+)$/mi)?.[1] ?? '')
-          .replace(/;.*$/, '').split(',').map((x) => x.trim().toLowerCase());
-        if (read.includes('user') || read.includes('all')) ok('manager.conf', `[${amiUser}] read= grants user`);
+        const { user, read } = granted();
+        if (user) ok('manager.conf', `[${amiUser}] read= grants user`);
         else {
           bad(`[${amiUser}] cannot hear UserEvents`, `read = ${read.join(',') || '(unset)'}`,
             `add "user" to the read= line of [${amiUser}] in ${conf}, then: sudo asterisk -rx "manager reload"`);
@@ -381,12 +397,31 @@ if (driver !== 'ami') {
     } else if (await heard) {
       ok(`[${amiUser}] hears UserEvents`, 'the wake reaches the portal');
     } else {
-      bad(
-        `[${amiUser}] does not hear UserEvents`,
-        'the event was raised and never came back, so the dialplan can ask all it likes',
-        `add "user" to the read= line of [${amiUser}] in ${path.join(ETC, 'manager.conf')}, ` +
-          'then: sudo asterisk -rx "manager reload"',
-      );
+      // Raised, and never came back. Whether that is the file being wrong or
+      // the switch never having read a file that is right is the difference
+      // between editing a line and running one command.
+      let onDisk = null;
+      try {
+        onDisk = granted();
+      } catch {
+        // Unreadable from here; the file cannot be ruled in or out.
+      }
+      if (onDisk?.user) {
+        bad(
+          `[${amiUser}] does not hear UserEvents, though ${conf} grants them`,
+          'the file says read=user and the running switch disagrees, so it is still on the accounts ' +
+            'it loaded at boot; nothing re-reads manager.conf on its own',
+          'sudo asterisk -rx "manager reload"',
+        );
+      } else {
+        bad(
+          `[${amiUser}] does not hear UserEvents`,
+          'the event was raised and never came back, so the dialplan can ask all it likes' +
+            (onDisk ? `; read = ${onDisk.read.join(',') || '(unset)'}` : ''),
+          `add "user" to the read= line of [${amiUser}] in ${conf}, ` +
+            'then: sudo asterisk -rx "manager reload"',
+        );
+      }
     }
   } catch (err) {
     bad('AMI', `could not connect as ${amiUser}: ${err.message}`,
