@@ -470,3 +470,104 @@ describe('warning when a dialplan cannot wake the apps on it', () => {
     assert.doesNotMatch(run.stderr, /T2:/);
   });
 });
+
+/**
+ * The AMI read class, which decides whether the portal is sent a UserEvent at
+ * all.
+ *
+ * The manager.conf this platform shipped for years granted
+ * system,call,cdr,reporting,agent and not `user`. Asterisk does not refuse a
+ * login that lacks a class and there is no way to ask for an event and be told
+ * no: it simply never arrives. So a switch set up from that file raised a
+ * PushWake on every call to a mobile line and woke nothing, while the
+ * provider, the token, the dialplan and the portal each checked out on their
+ * own. Nothing else in the deployment ever rewrites manager.conf, so a switch
+ * installed before the template was fixed stays broken forever.
+ *
+ * The file holds the AMI secret, so it is repaired a line at a time rather
+ * than replaced with the shipped one.
+ */
+describe('repairing the AMI read class', () => {
+  before(freshScratch);
+  after(removeScratch);
+
+  const conf = () => path.join(etc, 'manager.conf');
+  const shipped = (read) =>
+    '[general]\nenabled  = yes\nport     = 5038\nbindaddr = 127.0.0.1\n\n' +
+    `[portal]\nsecret = hunter2\ndeny   = 0.0.0.0/0.0.0.0\nread   = ${read}\n` +
+    'write  = system,call,originate\n';
+
+  test('grants "user" to an account that shipped without it', () => {
+    fs.writeFileSync(conf(), shipped('system,call,cdr,reporting,agent'));
+    assert.match(sync(), /wrote\s+\S+manager\.conf/);
+    const after = fs.readFileSync(conf(), 'utf8');
+    assert.match(after, /^read   = system,call,cdr,reporting,agent,user$/m);
+    // The secret is the operator's; the rest of the file is the switch's.
+    assert.match(after, /^secret = hunter2$/m);
+    assert.match(after, /^write  = system,call,originate$/m);
+    assert.match(after, /^enabled  = yes$/m);
+  });
+
+  test('a second run leaves the repaired file alone', () => {
+    assert.doesNotMatch(sync(), /manager\.conf/);
+    assert.match(fs.readFileSync(conf(), 'utf8'), /^read   = \S*,user$/m);
+  });
+
+  test('an account granted "all" already hears everything', () => {
+    fs.writeFileSync(conf(), shipped('all'));
+    assert.doesNotMatch(sync(), /manager\.conf/);
+    assert.match(fs.readFileSync(conf(), 'utf8'), /^read   = all$/m);
+  });
+
+  test('a comment on the read line survives being repaired', () => {
+    fs.writeFileSync(conf(), '[portal]\nsecret = s\nread = system,call  ; what we hear\n');
+    sync();
+    assert.match(fs.readFileSync(conf(), 'utf8'), /^read = system,call,user  ; what we hear$/m);
+  });
+
+  test('no other manager account is touched', () => {
+    fs.writeFileSync(conf(), `${shipped('system,call')}\n[monitoring]\nsecret = other\nread   = system\n`);
+    sync();
+    const after = fs.readFileSync(conf(), 'utf8');
+    assert.match(after, /^read   = system,call,user$/m);
+    assert.match(after, /\[monitoring\]\nsecret = other\nread   = system\n/);
+  });
+
+  test('the account the portal actually logs in as is the one repaired', () => {
+    fs.writeFileSync(conf(), '[portal]\nread = system\n\n[pbx]\nsecret = s\nread = system,call\n');
+    syncBoth({ AMI_USER: 'pbx' });
+    const after = fs.readFileSync(conf(), 'utf8');
+    assert.match(after, /\[pbx\]\nsecret = s\nread = system,call,user\n/);
+    assert.match(after, /\[portal\]\nread = system\n/);
+  });
+
+  test('a dry run says what it would do and writes nothing', () => {
+    const before = shipped('system,call');
+    fs.writeFileSync(conf(), before);
+    assert.match(sync('--dry-run'), /would write\s+\S+manager\.conf/);
+    assert.equal(fs.readFileSync(conf(), 'utf8'), before);
+  });
+
+  test('a switch with no manager.conf is left to the doctor', () => {
+    fs.rmSync(conf());
+    assert.doesNotMatch(sync(), /manager\.conf/);
+    assert.ok(!fs.existsSync(conf()), 'a file was invented, secret and all');
+  });
+
+  test('repairing it has the switch re-read its accounts', () => {
+    // Without the reload the corrected line sits on disk while the portal
+    // keeps the session it logged in on, with the permissions it held then.
+    const etc2 = path.join(dir, 'etc-ami');
+    fs.mkdirSync(etc2, { recursive: true });
+    fs.writeFileSync(path.join(etc2, 'manager.conf'), shipped('system,call'));
+    const bin = path.join(dir, 'bin-ami');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'asterisk'), '#!/bin/sh\necho "Reloaded $3"\n', { mode: 0o755 });
+    const out = execFileSync(process.execPath, [SCRIPT], {
+      cwd: ROOT,
+      env: { ...process.env, DB_PATH: dbPath, ASTERISK_ETC: etc2, PATH: `${bin}:${process.env.PATH}` },
+      encoding: 'utf8',
+    });
+    assert.match(out, /reloaded\s+manager reload/);
+  });
+});

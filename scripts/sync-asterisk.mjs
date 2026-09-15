@@ -370,6 +370,64 @@ let indicationsInstalled = false;
   }
 }
 
+// -------------------------------------------------------- the read class ---
+//
+// `user` in the portal account's read= line is what decides whether the
+// portal is sent a UserEvent, and the manager.conf this platform shipped for
+// years did not grant it. Asterisk does not refuse a login that lacks a
+// class, and there is no way to ask for an event and be told no: they simply
+// never arrive. So every PushWake the dialplan raises -- the whole of how a
+// closed app is told about a call -- went into the switch and came out
+// nowhere, while the provider, the token, the dialplan and the portal all
+// checked out one by one. CallQuality and OutboundCeiling go the same way.
+//
+// Not generated, because the file holds the AMI secret and that is the
+// operator's: copying the shipped one over it would replace a working
+// credential with CHANGE-ME. So the one line that must change is rewritten in
+// place and the rest of the file is left byte for byte.
+let managerRepaired = false;
+{
+  const target = path.join(ETC, 'manager.conf');
+  const amiUser = process.env.AMI_USER || 'portal';
+  let text = null;
+  try {
+    text = fs.readFileSync(target, 'utf8');
+  } catch {
+    // Missing or unreadable. A switch with no manager.conf has no AMI account
+    // at all -- a bigger fault than this one, and not one to be repaired by
+    // inventing a secret. The doctor reports it and names the file to copy.
+  }
+
+  const quoted = amiUser.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // The account's own block: its header through to the next one, or the end.
+  const block = text && new RegExp(`^\\[${quoted}\\][^\\S\\n]*$[\\s\\S]*?(?=^\\[|(?![\\s\\S]))`, 'm').exec(text);
+  // read=, split from any trailing `; comment`, which manager.conf allows.
+  const READ = /^([^\S\n]*read[^\S\n]*=[^\S\n]*)([^;\n]*?)([^\S\n]*;[^\n]*)?$/im;
+  const line = block && READ.exec(block[0]);
+  const classes = line ? line[2].split(',').map((c) => c.trim().toLowerCase()).filter(Boolean) : [];
+
+  if (line && !classes.includes('user') && !classes.includes('all')) {
+    const repaired =
+      text.slice(0, block.index) +
+      block[0].replace(READ, (_m, lead, value, comment) => `${lead}${value.trimEnd()},user${comment ?? ''}`) +
+      text.slice(block.index + block[0].length);
+
+    if (dryRun) {
+      log(`  would write  ${target}  ([${amiUser}] read= lacks "user", so no mobile app is ever woken)`);
+    } else {
+      // Atomic, like every other file here, and keeping the mode it already
+      // had: this one holds a password and is not ours to widen.
+      const tmp = `${target}.tmp-${process.pid}`;
+      fs.writeFileSync(tmp, repaired, { mode: fs.statSync(target).mode & 0o777 });
+      adoptOwnership(tmp, ETC);
+      fs.renameSync(tmp, target);
+      log(`  wrote        ${target}  (added "user" to [${amiUser}] read=; mobile apps could not be woken without it)`);
+      managerRepaired = true;
+      wrote++;
+    }
+  }
+}
+
 // ----------------------------------------------------------------- prune ---
 
 /**
@@ -429,6 +487,12 @@ if (changed.parking || forceReload) reloads.push('module reload res_parking.so')
 // to load without the file and so has to be loaded rather than reloaded. The
 // loop below tries the modern spelling and falls back to the old ones.
 if (indicationsInstalled) reloads.push('module reload indications');
+// Re-reads the manager accounts and the classes each is granted. Without it a
+// repaired read= line sits on disk being correct while the portal keeps the
+// session it logged in on, with the permissions it held then -- so the fix
+// lands at the next Asterisk restart, which on a switch nobody restarts is
+// never. The portal's own session is dropped by the reload and reconnects.
+if (managerRepaired) reloads.push('manager reload');
 
 // SELinux, on the hosts that have it. A file created fresh in /etc/asterisk
 // normally inherits the directory's label, so this is belt and braces -- but
