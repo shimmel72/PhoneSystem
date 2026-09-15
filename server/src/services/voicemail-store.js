@@ -215,7 +215,9 @@ export function ingest({
       notification: {
         type: 'voicemail',
         message_id: String(row.id),
-        from: String(row.caller_id_num ?? ''),
+        // `from_number`: Google reserves `from` and refuses the push. See
+        // fcmReservedKey in push-provider.js.
+        from_number: String(row.caller_id_num ?? ''),
         from_name: String(row.caller_id_name ?? ''),
         seconds: String(row.duration ?? 0),
       },

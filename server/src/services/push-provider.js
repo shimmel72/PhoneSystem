@@ -558,6 +558,19 @@ async function deliver(rows, { build, voip, ttlSeconds = 30 }) {
         return;
       }
       try {
+        const payload = build(row);
+        // A programming error in whoever built the payload, not a fault in
+        // this token -- but recorded against the token, because that is
+        // where somebody reading the doctor's output will look, and the
+        // message names the key rather than the row.
+        const reserved = fcmReservedKey(payload);
+        if (reserved) {
+          throw new PushError(
+            `the payload uses the data key "${reserved}", which Google reserves and refuses ` +
+              'outright -- rename it in the code that built this push (see fcmReservedKey)',
+            { permanent: false },
+          );
+        }
         await driver.send({
           platform: row.platform,
           token: decrypt(row.token),
@@ -567,7 +580,7 @@ async function deliver(rows, { build, voip, ttlSeconds = 30 }) {
           // an iOS app killed.
           voip: voip && !!row.voip,
           ttlSeconds,
-          payload: build(row),
+          payload,
         });
         db.prepare(
           `UPDATE push_tokens SET last_push_at = datetime('now'), last_error = '' WHERE id = ?`,
@@ -610,13 +623,62 @@ function payloadFor({ row, caller, tenantId }) {
     call_id: crypto.randomUUID(),
     account_id: String(tenantId ?? row.tenant_id),
     // What a person needs to decide whether to answer.
-    from: String(caller.number ?? ''),
+    //
+    // `from_number`, never `from`. Google reserves `from` in a data message
+    // and refuses the whole push -- "Invalid data payload key: from" -- so
+    // every call wake to every Android handset on the platform was refused,
+    // while the Settings screen's wake-up test, which sends no caller, went
+    // through and reported push as working. See fcmReservedKey.
+    from_number: String(caller.number ?? ''),
     from_name: String(caller.name ?? ''),
-    to: String(caller.extension ?? ''),
+    // `to` is on Google's reserved list as well.
+    to_extension: String(caller.extension ?? ''),
     // So a push that arrives late -- after the caller gave up -- can be
     // discarded rather than ringing a phone about nothing.
     sent_at: new Date().toISOString(),
   };
+}
+
+/**
+ * The data keys Google will not carry.
+ *
+ * FCM refuses a data message outright -- the whole push, not the key -- when
+ * any key is `from`, `message_type`, `notification`, starts with `google` or
+ * `gcm`, or is one of the field names of its legacy protocol. The refusal is
+ * an HTTP 400 that reads as one failed token in the log, indistinguishable
+ * at a glance from a dead registration, and it happens on every send.
+ *
+ * Checked in deliver(), before any driver, for every payload this module
+ * builds and every notice a caller hands it: the same shape goes to Apple and
+ * Google, so a key Google refuses has no business in the payload at all, and
+ * a test running against the simulated driver then fails the same way
+ * production would -- which is how this went unnoticed for as long as it did.
+ */
+const FCM_RESERVED = new Set([
+  'from',
+  'to',
+  'notification',
+  'message_type',
+  'data',
+  'collapse_key',
+  'priority',
+  'content_available',
+  'mutable_content',
+  'time_to_live',
+  'restricted_package_name',
+  'dry_run',
+  'registration_ids',
+  'condition',
+  'notification_key',
+]);
+
+/** The first key in a payload Google would refuse, or null when there is none. */
+export function fcmReservedKey(payload) {
+  for (const key of Object.keys(payload ?? {})) {
+    const k = String(key).toLowerCase();
+    if (FCM_RESERVED.has(k) || k.startsWith('google') || k.startsWith('gcm')) return key;
+  }
+  return null;
 }
 
 /** Records why a push failed, and retires a token the far end says is dead. */

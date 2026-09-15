@@ -185,11 +185,11 @@ describe('what reaches a closed handset', () => {
     await push.notifyInstalls({
       extensionId,
       tenantId,
-      notification: { type: 'missed_call', from: '12125551234' },
+      notification: { type: 'missed_call', from_number: '12125551234' },
     });
 
     assert.equal(sent[0].payload.type, 'missed_call');
-    assert.equal(sent[0].payload.from, '12125551234');
+    assert.equal(sent[0].payload.from_number, '12125551234');
     assert.equal(sent[0].payload.account_id, String(tenantId));
     assert.ok(sent[0].payload.sent_at, 'so a stale push can be discarded');
   });
@@ -208,5 +208,63 @@ describe('what reaches a closed handset', () => {
     const out = await push.notifyInstalls({ extensionId, tenantId, notification: { type: 'voicemail' } });
     assert.deepEqual(out, { woken: 0, failed: 0, tokens: 0 });
     assert.equal(sent.length, 0);
+  });
+});
+
+/**
+ * The keys Google will not carry.
+ *
+ * FCM refuses a data message whose keys include `from`, `to`, `notification`,
+ * `message_type`, anything starting `google` or `gcm`, or a field name from
+ * its legacy protocol. The refusal is the whole push, as an HTTP 400 that
+ * reads in the log as one failed token -- and the call wake carried the
+ * caller as `from` from the day it was written, so every call to every
+ * Android handset was refused while the Settings screen's wake-up test, which
+ * sends no caller, went through and said push was fine.
+ *
+ * So the check runs in deliver(), ahead of every driver including the
+ * simulated one, and these are the tests that would have caught it.
+ */
+describe('the keys Google refuses', () => {
+  test('the call wake names the caller under a key Google accepts', async () => {
+    addInstall({ platform: 'android', voip: 0 });
+    capture();
+    const out = await push.wakeInstalls({
+      extensionId,
+      tenantId,
+      caller: { number: '12125551234', name: 'Harbor Freight', extension: '1002' },
+    });
+    assert.equal(out.failed, 0, 'the wake was refused before it left');
+    assert.equal(sent[0].payload.from_number, '12125551234');
+    assert.equal(sent[0].payload.from_name, 'Harbor Freight');
+    assert.equal(sent[0].payload.to_extension, '1002');
+    assert.equal(push.fcmReservedKey(sent[0].payload), null);
+  });
+
+  test('a notice carrying a reserved key is refused before any driver sees it', async () => {
+    const id = addInstall({ platform: 'android', voip: 0 });
+    capture();
+    const out = await push.notifyInstalls({
+      extensionId,
+      tenantId,
+      notification: { type: 'missed_call', from: '12125551234' },
+    });
+    assert.deepEqual({ woken: out.woken, failed: out.failed }, { woken: 0, failed: 1 });
+    assert.equal(sent.length, 0, 'the driver was handed a payload Google would refuse');
+    // Recorded where the doctor and the Devices page look, naming the key
+    // rather than blaming the token.
+    const row = db.prepare('SELECT status, last_error FROM push_tokens WHERE id = ?').get(id);
+    assert.match(row.last_error, /data key "from"/);
+    assert.equal(row.status, 'active', 'a programming error must not retire a working token');
+  });
+
+  test('every spelling Google documents as reserved', () => {
+    for (const key of ['from', 'to', 'notification', 'message_type', 'collapse_key', 'priority',
+      'time_to_live', 'google.ttl', 'googleAnything', 'gcm.notification', 'GCM_X', 'FROM']) {
+      assert.equal(push.fcmReservedKey({ ok: '1', [key]: 'x' }), key, key);
+    }
+    for (const key of ['from_number', 'from_name', 'to_extension', 'type', 'call_id', 'sent_at', 'seconds']) {
+      assert.equal(push.fcmReservedKey({ [key]: 'x' }), null, key);
+    }
   });
 });

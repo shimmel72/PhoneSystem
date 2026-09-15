@@ -25,6 +25,7 @@
  * first link that is broken.
  * ---------------------------------------------------------------------------
  */
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,10 +34,51 @@ import { requireDatabase } from './lib/require-db.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const serverDir = path.join(here, '..', 'server');
 const envFile = path.join(serverDir, '.env');
-if (fs.existsSync(envFile)) {
-  const dotenv = await import('dotenv');
-  dotenv.config({ path: envFile });
+const dotenv = await import('dotenv');
+if (fs.existsSync(envFile)) dotenv.config({ path: envFile });
+
+/**
+ * What the portal *service* has in its environment, beyond server/.env.
+ *
+ * A deployment configured through the unit -- Environment= lines, or an
+ * EnvironmentFile= somewhere under /etc -- is legitimate and common, and a
+ * script that reads only server/.env then reports the portal as simulated
+ * while it is taking real calls. So the unit is asked, and anything it has
+ * that the file did not is taken. The file still wins where both say
+ * something: it is what the code reads first too.
+ */
+function serviceEnvironment(unit) {
+  const found = {};
+  let shown = '';
+  try {
+    shown = execFileSync('systemctl', ['show', unit, '-p', 'Environment', '-p', 'EnvironmentFiles'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    return found;
+  }
+  for (const line of shown.split('\n')) {
+    if (line.startsWith('EnvironmentFiles=')) {
+      // "EnvironmentFiles=/etc/phonesystem/env (ignore_errors=no)"
+      const file = line.slice('EnvironmentFiles='.length).split(' ')[0].replace(/^-/, '');
+      try {
+        Object.assign(found, dotenv.parse(fs.readFileSync(file, 'utf8')));
+      } catch {
+        // Unreadable from here; whatever it holds stays unknown.
+      }
+    } else if (line.startsWith('Environment=')) {
+      for (const pair of line.slice('Environment='.length).split(' ')) {
+        const at = pair.indexOf('=');
+        if (at > 0) found[pair.slice(0, at)] = pair.slice(at + 1).replace(/^"|"$/g, '');
+      }
+    }
+  }
+  return found;
 }
+const PORTAL_UNIT = process.env.PHONESYSTEM_PORTAL_UNIT || 'phonesystem';
+const fromUnit = serviceEnvironment(PORTAL_UNIT);
+for (const [k, v] of Object.entries(fromUnit)) process.env[k] ??= v;
 requireDatabase({ serverDir, envFile, what: 'Diagnosing app wake-ups' });
 
 const argv = process.argv.slice(2);
@@ -273,8 +315,16 @@ head('4. The event the dialplan raises, and whether anybody hears it');
 const { AmiClient } = await import(path.join(serverDir, 'src', 'services', 'ami.js'));
 const amiUser = process.env.AMI_USER || 'portal';
 
-if ((process.env.ASTERISK_DRIVER || '') !== 'ami') {
-  warn('ASTERISK_DRIVER is not ami', 'this portal does not hold an AMI connection, so nothing hears the wake');
+// The same reading the factory in services/asterisk.js does.
+const driver = String(process.env.ASTERISK_DRIVER || 'mock').trim().toLowerCase();
+if (driver !== 'ami') {
+  // Not a verdict on the portal: it may have this from somewhere this script
+  // did not look. It is a verdict on what could be checked from here.
+  warn(
+    `ASTERISK_DRIVER is "${driver}" in ${envFile}${Object.keys(fromUnit).length ? ` and in the ${PORTAL_UNIT} unit` : ''}`,
+    'if the portal is on a real switch it reads that setting from somewhere else; if it is not, ' +
+      'it holds no AMI connection and nothing hears the wake. Set ASTERISK_DRIVER=ami where the portal reads it.',
+  );
 } else {
   const client = new AmiClient({
     host: process.env.AMI_HOST || '127.0.0.1',
