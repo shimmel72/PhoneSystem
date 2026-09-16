@@ -170,11 +170,12 @@ describe('a read class the switch has not re-read', () => {
   let port;
 
   const conf = () => path.join(etc, 'manager.conf');
+  const contactsFile = () => path.join(dir, 'contacts.json');
   const account = (read) =>
     `[general]\nenabled = yes\n\n[portal]\nsecret = s\nread   = ${read}\nwrite  = system,call\n`;
 
-  const doctor = () =>
-    spawnSync(process.execPath, [DOCTOR], {
+  const doctor = (...args) =>
+    spawnSync(process.execPath, [DOCTOR, ...args], {
       cwd: ROOT,
       env: {
         ...process.env,
@@ -211,7 +212,11 @@ describe('a read class the switch has not re-read', () => {
          db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (1,1,'1001','Dana')").run();
          db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,kind,sip_username,
                                           sip_password,transport,codecs,install_id)
-                     VALUES (1,1,1,'app','mobile','acme-app-dana','x','transport-udp','opus','i-1')\`).run();`,
+                     VALUES (1,1,1,'app','mobile','acme-app-dana','x','transport-udp','opus','i-1')\`).run();
+         db.prepare(\`INSERT INTO users (id,email,name,password_hash,role)
+                     VALUES (1,'d@acme.test','Dana','x','user')\`).run();
+         db.prepare(\`INSERT INTO push_tokens (tenant_id,user_id,device_id,platform,token,token_hash,status)
+                     VALUES (1,1,1,'android','ciphertext','hash','active')\`).run();`,
       ],
       { cwd: SERVER, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
     );
@@ -224,6 +229,9 @@ describe('a read class the switch has not re-read', () => {
     fs.writeFileSync(
       script,
       `import net from 'node:net';
+       import fs from 'node:fs';
+       const CONTACTS = ${JSON.stringify(contactsFile())};
+       let asked = 0;
        const server = net.createServer((socket) => {
          socket.setEncoding('utf8');
          socket.write('Asterisk Call Manager/1.1\\r\\n');
@@ -232,9 +240,28 @@ describe('a read class the switch has not re-read', () => {
            buffer += chunk;
            let at;
            while ((at = buffer.indexOf('\\r\\n\\r\\n')) !== -1) {
-             const id = /^ActionID: (.*)$/m.exec(buffer.slice(0, at))?.[1] ?? '';
+             const msg = buffer.slice(0, at);
+             const id = /^ActionID: (.*)$/m.exec(msg)?.[1] ?? '';
              buffer = buffer.slice(at + 4);
-             socket.write('Response: Success\\r\\nActionID: ' + id + '\\r\\n\\r\\n');
+             if (!/^Action: PJSIPShowContacts$/m.test(msg)) {
+               socket.write('Response: Success\\r\\nActionID: ' + id + '\\r\\n\\r\\n');
+               continue;
+             }
+             let plan = { mode: 'list', aors: [] };
+             try { plan = JSON.parse(fs.readFileSync(CONTACTS, 'utf8')); } catch {}
+             asked++;
+             // 'appear' is a handset that was not there when the doctor looked
+             // and is there once the wake has landed.
+             const aors = plan.mode === 'appear' && asked === 1 ? [] : plan.aors;
+             if (plan.mode === 'refuse') {
+               socket.write('Response: Error\\r\\nActionID: ' + id + '\\r\\nMessage: Permission denied\\r\\n\\r\\n');
+               continue;
+             }
+             socket.write('Response: Success\\r\\nActionID: ' + id + '\\r\\nEventList: start\\r\\n\\r\\n');
+             for (const aor of aors) {
+               socket.write('Event: ContactList\\r\\nActionID: ' + id + '\\r\\nAOR: ' + aor + '\\r\\nStatus: Reachable\\r\\n\\r\\n');
+             }
+             socket.write('Event: ContactListComplete\\r\\nActionID: ' + id + '\\r\\nEventList: Complete\\r\\n\\r\\n');
            }
          });
          socket.on('error', () => {});
@@ -287,5 +314,47 @@ describe('a read class the switch has not re-read', () => {
     const out = doctor().stdout;
     assert.match(out, /does not hear UserEvents/);
     assert.match(out, /add "user" to the read= line/);
+  });
+
+  /*
+   * The last link, which the doctor used to hand over as a command with
+   * `<the app endpoint>` in it.
+   *
+   * A push Google accepted and a handset that did nothing with it is a
+   * completely different fault from one that never got the push, and until now
+   * telling them apart meant knowing which endpoint to grep pjsip for. Asked as
+   * an AMI *action*, so it still answers on a switch whose portal login cannot
+   * hear events -- which is the switch this whole describe is about.
+   */
+  const contacts = (plan) => fs.writeFileSync(contactsFile(), JSON.stringify(plan));
+
+  test('a contact that appears after the wake is the app coming back', () => {
+    contacts({ mode: 'appear', aors: ['acme-app-dana'] });
+    assert.match(doctor('--wake').stdout, /acme-app-dana registered -- the wake reached the app/);
+  });
+
+  test('no contact at all is the wake landing on a handset that ignored it', () => {
+    contacts({ mode: 'list', aors: [] });
+    const out = doctor('--wake').stdout;
+    assert.match(out, /acme-app-dana did not register/);
+    assert.match(out, /the app did nothing with it/);
+    // The advice has to name the one cause no build can fix.
+    assert.match(out, /force-stopped/);
+  });
+
+  test('a handset that was already registered proves nothing, and says so', () => {
+    contacts({ mode: 'list', aors: ['acme-app-dana'] });
+    const out = doctor('--wake').stdout;
+    assert.match(out, /already registered/);
+    assert.doesNotMatch(out, /did not register/);
+  });
+
+  test('a refused contact list is never read as an absent handset', () => {
+    // The wrong answer this check must not give: treated as an empty list, a
+    // permission error would condemn an app that is registered and fine.
+    contacts({ mode: 'refuse' });
+    const out = doctor('--wake').stdout;
+    assert.match(out, /could not check whether the app came back/);
+    assert.doesNotMatch(out, /did not register/);
   });
 });

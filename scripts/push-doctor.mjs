@@ -167,6 +167,16 @@ const installsOf = db.prepare(
     WHERE d.extension_id = ? AND d.kind = 'mobile' AND d.status = 'active'
     ORDER BY d.id`,
 );
+/**
+ * The endpoint name each woken app should come back on.
+ *
+ * renderPjsipConf names an endpoint and its AOR after the device's
+ * sip_username, so this is what to look for in pjsip's contacts once a wake
+ * has gone out -- and the thing section 5 could only ask somebody to go and
+ * check by hand.
+ */
+const appEndpoints = new Set();
+
 const tokensOf = db.prepare(
   `SELECT platform, voip, status, last_error, last_push_at, updated_at
      FROM push_tokens WHERE device_id = ? ORDER BY id`,
@@ -192,10 +202,14 @@ for (const line of lines) {
       if (t.status !== 'active') {
         bad(`${what} was retired`, `${t.last_error || 'no reason recorded'} (${when})`,
           'sign out and back in on the handset to register a fresh token');
-      } else if (t.last_error) {
-        warn(`${what}`, `last error: ${t.last_error} (${when})`);
       } else {
-        ok(what, when);
+        // Still a token the switch will push to, whatever the last attempt
+        // did, so it is still an endpoint worth watching for after a wake.
+        // Keyed off the error and this skipped exactly the handset whose
+        // previous push failed -- the one most worth watching.
+        appEndpoints.add(install.sip_username);
+        if (t.last_error) warn(`${what}`, `last error: ${t.last_error} (${when})`);
+        else ok(what, when);
       }
     }
   }
@@ -444,8 +458,95 @@ if (sendWake) {
     else if (res.woken) ok(`${line.number}`, `${res.woken} install(s) woken, ${res.failed} failed`);
     else bad(`${line.number}`, `nothing was woken (${res.failed} failed of ${res.tokens ?? 0} token(s))`);
   }
-  console.log('\n  A woken app registers within a second or two. Watch it happen:');
-  console.log('    sudo asterisk -rx "pjsip show contacts" | grep <the app endpoint>');
+  await confirmRegistered();
+}
+
+/**
+ * Whether the handset actually came back, which is the only link the doctor
+ * used to leave to somebody else.
+ *
+ * It printed a command with `<the app endpoint>` in it and stopped. That is
+ * the last question in the chain -- a push Google accepted and a handset that
+ * did nothing with it is a completely different fault from one that never got
+ * it -- and it was the one thing nobody could answer without knowing which
+ * endpoint to grep for.
+ *
+ * Asked over AMI as an action, so it works on a switch whose portal login
+ * cannot hear UserEvents: that is a read class on *events*, and a response to
+ * an action is not one. A contact seen before the wake is not counted, or a
+ * handset that was already registered would vouch for a wake that did
+ * nothing.
+ */
+async function confirmRegistered() {
+  if (!appEndpoints.size) return;
+
+  const wanted = [...appEndpoints];
+  if (driver !== 'ami') {
+    console.log('\n  A woken app registers within a second or two. Watch it happen:');
+    console.log(`    sudo asterisk -rx "pjsip show contacts" | grep -E '${wanted.join('|')}'`);
+    return;
+  }
+
+  const client = new AmiClient({
+    host: process.env.AMI_HOST || '127.0.0.1',
+    port: Number(process.env.AMI_PORT || 5038),
+    username: amiUser,
+    password: process.env.AMI_PASSWORD || '',
+    reconnect: false,
+  });
+
+  /** The AORs pjsip currently holds a contact for. */
+  const registered = async () => {
+    const res = await client.action({ Action: 'PJSIPShowContacts' });
+    // A refused action resolves like any other, with no rows on it. Treated as
+    // an empty contact list it would report a registered handset as absent,
+    // which is the one wrong answer this check must not give.
+    if (!/success/i.test(String(res.Response ?? ''))) {
+      throw new Error(res.Message || `the switch refused PJSIPShowContacts to [${amiUser}]`);
+    }
+    const found = new Set();
+    for (const row of res.rows ?? []) {
+      // Asterisk has spelled this AOR and Aor across versions, and ObjectName
+      // is "<aor>/<uri>" when neither is there.
+      const aor = row.AOR ?? row.Aor ?? String(row.ObjectName ?? '').split('/')[0];
+      if (aor) found.add(String(aor));
+    }
+    return found;
+  };
+
+  try {
+    await client.connect();
+    const before = await registered();
+
+    // The switch gives a woken app MOBILE_WAKE_SECONDS to appear, so this
+    // waits the same window rather than a guess of its own.
+    const limitMs = Math.max(4, Number(process.env.MOBILE_WAKE_SECONDS ?? 8)) * 1000;
+    const until = Date.now() + limitMs;
+    let now = before;
+    while (Date.now() < until && !wanted.some((e) => now.has(e) && !before.has(e))) {
+      await new Promise((r) => setTimeout(r, 500));
+      now = await registered();
+    }
+
+    for (const endpoint of wanted) {
+      if (now.has(endpoint) && !before.has(endpoint)) {
+        ok(`${endpoint} registered`, 'the wake reached the app and it came back');
+      } else if (now.has(endpoint)) {
+        warn(`${endpoint} was already registered`, 'nothing to prove -- close the app fully and run this again');
+      } else {
+        bad(
+          `${endpoint} did not register`,
+          `Google accepted the push and no contact appeared within ${limitMs / 1000}s, so the wake ` +
+            'reached the handset and the app did nothing with it',
+          'check the app is a build that registers from the wake, that it is signed in, and that ' +
+            'the handset was closed rather than force-stopped -- a force-stopped app is sent nothing',
+        );
+      }
+    }
+  } catch (err) {
+    warn('could not check whether the app came back', err.message);
+  }
+  client.close?.();
 }
 
 console.log(
