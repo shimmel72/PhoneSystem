@@ -386,6 +386,7 @@ let indicationsInstalled = false;
 // credential with CHANGE-ME. So the one line that must change is rewritten in
 // place and the rest of the file is left byte for byte.
 let managerRepaired = false;
+let managerStale = false;
 {
   const target = path.join(ETC, 'manager.conf');
   const amiUser = process.env.AMI_USER || 'portal';
@@ -424,6 +425,34 @@ let managerRepaired = false;
       log(`  wrote        ${target}  (added "user" to [${amiUser}] read=; mobile apps could not be woken without it)`);
       managerRepaired = true;
       wrote++;
+    }
+  } else if (line) {
+    /*
+     * The file grants it. Whether the switch has read the file is a separate
+     * fact, and the one this kept coming back to: manager.conf is read at
+     * boot and at `manager reload` and on no other occasion, so a line
+     * corrected by hand sits right on disk while every session Asterisk
+     * accepts is granted what it loaded last time. The doctor names the
+     * reload. Nobody ran it. A root oneshot with the control socket, once a
+     * minute, is the one thing on the box that can -- and the file is the
+     * only thing an operator should ever have had to get right.
+     */
+    try {
+      const shown = execFileSync('asterisk', ['-rx', `manager show user ${amiUser}`], {
+        stdio: 'pipe',
+        timeout: 15_000,
+        encoding: 'utf8',
+      });
+      const loaded = /^\s*read\s*perm\s*:\s*(.*)$/im.exec(shown)?.[1];
+      if (loaded !== undefined) {
+        const have = loaded.split(',').map((c) => c.trim().toLowerCase()).filter(Boolean);
+        if (!have.includes('user') && !have.includes('all')) {
+          managerStale = true;
+          log(`  stale        ${target}  (grants "user" to [${amiUser}]; the running switch has not read it)`);
+        }
+      }
+    } catch {
+      // No switch to ask from here. The doctor reports it.
     }
   }
 }
@@ -492,7 +521,7 @@ if (indicationsInstalled) reloads.push('module reload indications');
 // session it logged in on, with the permissions it held then -- so the fix
 // lands at the next Asterisk restart, which on a switch nobody restarts is
 // never. The portal's own session is dropped by the reload and reconnects.
-if (managerRepaired) reloads.push('manager reload');
+if (managerRepaired || managerStale) reloads.push('manager reload');
 
 // SELinux, on the hosts that have it. A file created fresh in /etc/asterisk
 // normally inherits the directory's label, so this is belt and braces -- but

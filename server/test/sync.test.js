@@ -554,6 +554,55 @@ describe('repairing the AMI read class', () => {
     assert.ok(!fs.existsSync(conf()), 'a file was invented, secret and all');
   });
 
+  /**
+   * The stand-in switch, asked what it loaded. READ_PERM is what it answers
+   * for the portal account, so one script serves a switch that is behind the
+   * file and one that is not.
+   */
+  const staleSwitch = (readPerm, etcDir) => {
+    const bin = path.join(dir, `bin-${path.basename(etcDir)}`);
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(
+      path.join(bin, 'asterisk'),
+      [
+        '#!/bin/sh',
+        'case "$2" in',
+        '  "manager show user portal") printf "   username: portal\\n  read perm: %s\\n" "$READ_PERM" ;;',
+        '  *) echo "Reloaded" ;;',
+        'esac',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    return execFileSync(process.execPath, [SCRIPT], {
+      cwd: ROOT,
+      env: { ...process.env, DB_PATH: dbPath, ASTERISK_ETC: etcDir, PATH: `${bin}:${process.env.PATH}`, READ_PERM: readPerm },
+      encoding: 'utf8',
+    });
+  };
+
+  test('a switch that has not read a correct file is made to', () => {
+    // The file grants it and the running switch, asked, does not: the gap a
+    // hand edit without a reload leaves, which the doctor could only report
+    // and which stayed open for a week of somebody being told to run one
+    // command. The file itself is right and must be left alone.
+    const etc2 = path.join(dir, 'etc-stale');
+    fs.mkdirSync(etc2, { recursive: true });
+    fs.writeFileSync(path.join(etc2, 'manager.conf'), shipped('system,call,cdr,reporting,agent,user'));
+    const out = staleSwitch('system,call,cdr,reporting,agent', etc2);
+    assert.match(out, /stale\s+\S+manager\.conf/);
+    assert.match(out, /reloaded\s+manager reload/);
+    assert.doesNotMatch(out, /wrote\s+\S+manager\.conf/);
+  });
+
+  test('a switch that has read a correct file is not reloaded for it', () => {
+    const etc2 = path.join(dir, 'etc-current');
+    fs.mkdirSync(etc2, { recursive: true });
+    fs.writeFileSync(path.join(etc2, 'manager.conf'), shipped('system,call,cdr,reporting,agent,user'));
+    const out = staleSwitch('system,call,cdr,reporting,agent,user', etc2);
+    assert.doesNotMatch(out, /stale/);
+    assert.doesNotMatch(out, /manager reload/);
+  });
+
   test('repairing it has the switch re-read its accounts', () => {
     // Without the reload the corrected line sits on disk while the portal
     // keeps the session it logged in on, with the permissions it held then.
