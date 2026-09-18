@@ -178,7 +178,7 @@ const installsOf = db.prepare(
 const appEndpoints = new Set();
 
 const tokensOf = db.prepare(
-  `SELECT platform, voip, status, last_error, last_push_at, updated_at
+  `SELECT platform, voip, status, last_error, last_push_at, updated_at, app_version
      FROM push_tokens WHERE device_id = ? ORDER BY id`,
 );
 
@@ -197,7 +197,14 @@ for (const line of lines) {
       continue;
     }
     for (const t of tokens) {
-      const what = `${install.label || install.sip_username}: ${t.platform}${t.voip ? ' voip' : ''}`;
+      // The build as well as the platform. Two APKs a day carry the same
+      // version, and which of them a handset is running is the first question
+      // when a closed one does not ring -- and the one that was being answered
+      // by asking. The app sends it with the token, from the commit it was
+      // built at.
+      const what =
+        `${install.label || install.sip_username}: ${t.platform}${t.voip ? ' voip' : ''}` +
+        (t.app_version ? ` (${t.app_version})` : ' (build unknown -- an older app)');
       const when = t.last_push_at ? `last used ${t.last_push_at}` : 'never used';
       if (t.status !== 'active') {
         bad(`${what} was retired`, `${t.last_error || 'no reason recorded'} (${when})`,
@@ -350,41 +357,9 @@ if (driver !== 'ami') {
     await client.connect();
     ok('AMI', `connected as ${amiUser}`);
 
-    // The decisive test. `read=user` is what decides whether Asterisk sends a
-    // UserEvent to this login, and there is no way to ask for one and be told
-    // no: without it the event simply never arrives. So raise one and see.
-    const nonce = `probe-${process.pid}-${Math.floor(Math.random() * 1e6)}`;
-    const heard = new Promise((resolve) => {
-      const onEvent = (e) => {
-        if (e.UserEvent === 'PushWakeProbe' && e.PProbe === nonce) {
-          client.off('event', onEvent);
-          resolve(true);
-        }
-      };
-      client.on('event', onEvent);
-      setTimeout(() => {
-        client.off('event', onEvent);
-        resolve(false);
-      }, 3000);
-    });
-
-    const raised = await client
-      .action({ Action: 'UserEvent', UserEvent: 'PushWakeProbe', PProbe: nonce })
-      .then(() => true)
-      .catch(() => false);
-
-    /**
-     * What the file grants, which is a different fact from what the switch
-     * is enforcing.
-     *
-     * Asterisk holds the manager accounts it read at boot, or at the last
-     * `manager reload`, and nothing re-reads that file on its own. So a line
-     * edited by hand and never reloaded is correct on disk and absent from
-     * the running switch -- and the advice for the two cases is not the same
-     * one. Told apart here rather than left to somebody editing a line that
-     * already says what they are about to write.
-     */
     const conf = path.join(ETC, 'manager.conf');
+
+    /** What the file grants: the value up to any trailing `; comment`. */
     const granted = () => {
       const text = fs.readFileSync(conf, 'utf8');
       const section = new RegExp(`^\\[${amiUser}\\]\\s*$([\\s\\S]*?)(?=^\\[|(?![\\s\\S]))`, 'm').exec(text);
@@ -393,47 +368,153 @@ if (driver !== 'ami') {
       return { user: read.includes('user') || read.includes('all'), read };
     };
 
-    if (!raised) {
-      // Raising one needs the `user` *write* class, which the wake itself does
-      // not -- the dialplan raises it, not the portal. So this is inconclusive
-      // rather than a fault, and the file is the next best answer.
-      warn(`[${amiUser}] may not raise a UserEvent`, 'cannot prove the read class from here; reading manager.conf instead');
+    /**
+     * What the running switch is enforcing, which is the only fact that
+     * decides anything.
+     *
+     * The file and the switch's memory of it are different things: manager.conf
+     * is read at boot and at `manager reload` and on no other occasion. And a
+     * probe cannot settle it either -- see below. So the switch is asked
+     * outright, over the control socket, which needs root and needs no manager
+     * class at all. Null when that cannot be done from here.
+     */
+    const enforced = () => {
       try {
-        const { user, read } = granted();
-        if (user) ok('manager.conf', `[${amiUser}] read= grants user`);
-        else {
-          bad(`[${amiUser}] cannot hear UserEvents`, `read = ${read.join(',') || '(unset)'}`,
-            `add "user" to the read= line of [${amiUser}] in ${conf}, then: sudo asterisk -rx "manager reload"`);
-        }
-      } catch (err) {
-        warn(`${conf} could not be read`, String(err.code || err.message));
+        const shown = execFileSync('asterisk', ['-rx', `manager show user ${amiUser}`], {
+          stdio: 'pipe',
+          timeout: 15_000,
+          encoding: 'utf8',
+        });
+        const perm = /^\s*read\s*perm\s*:\s*(.*)$/im.exec(shown)?.[1];
+        if (perm === undefined) return null;
+        const read = perm.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+        return { user: read.includes('user') || read.includes('all'), read };
+      } catch {
+        return null;
       }
-    } else if (await heard) {
+    };
+
+    /*
+     * The probe: raise a UserEvent and see whether it comes back.
+     *
+     * Decisive when it can be run, and it often cannot. Raising one needs the
+     * `user` *write* class, which the wake itself never needs -- the dialplan
+     * raises it, not the portal -- so an account granted read=user and not
+     * write=user is refused here and hears real calls perfectly. This used to
+     * treat any answer as "raised", so a refusal read as an event that was
+     * raised and never returned -- indistinguishable from the real fault, and
+     * answered with the same advice whether or not it applied.
+     */
+    const nonce = `probe-${process.pid}-${Math.floor(Math.random() * 1e6)}`;
+    let stopListening = () => {};
+    const heard = new Promise((resolve) => {
+      const onEvent = (e) => {
+        if (e.UserEvent === 'PushWakeProbe' && e.PProbe === nonce) finish(true);
+      };
+      const timer = setTimeout(() => finish(false), 3000);
+      const finish = (answer) => {
+        clearTimeout(timer);
+        client.off('event', onEvent);
+        resolve(answer);
+      };
+      stopListening = () => finish(false);
+      client.on('event', onEvent);
+    });
+    const answer = await client
+      .action({ Action: 'UserEvent', UserEvent: 'PushWakeProbe', PProbe: nonce })
+      .catch(() => null);
+    const raised = answer !== null && /success/i.test(String(answer.Response ?? ''));
+    if (!raised) stopListening();
+
+    let onDisk = null;
+    try {
+      onDisk = granted();
+    } catch {
+      // Unreadable from here; the file cannot be ruled in or out.
+    }
+    let running = enforced();
+    const list = (perms) => (perms ? perms.read.join(',') || '(none)' : '(unreadable)');
+
+    if (raised && (await heard)) {
       ok(`[${amiUser}] hears UserEvents`, 'the wake reaches the portal');
     } else {
-      // Raised, and never came back. Whether that is the file being wrong or
-      // the switch never having read a file that is right is the difference
-      // between editing a line and running one command.
-      let onDisk = null;
-      try {
-        onDisk = granted();
-      } catch {
-        // Unreadable from here; the file cannot be ruled in or out.
+      if (!raised) {
+        warn(
+          `[${amiUser}] cannot raise a UserEvent from here`,
+          `${answer?.Message || 'refused'} -- that needs write=user, which the wake does not: the dialplan ` +
+            'raises it. So the probe proves nothing either way, and the running switch is asked instead',
+        );
       }
-      if (onDisk?.user) {
+
+      if (running?.user) {
+        // The switch is enforcing the class, whatever the probe could or could
+        // not do. This is the answer that matters for a real call.
+        ok(`[${amiUser}] is granted "user" by the running switch`, `read perm = ${list(running)}; real calls are heard`);
+      } else if (running && onDisk?.user) {
+        /*
+         * The file is right and the switch has not read it. The doctor could
+         * read what the switch enforces, so it can tell the switch to re-read
+         * -- and does, rather than prescribing for a fourth time a command
+         * that a week of prescribing did not get run. A reload of the manager
+         * accounts is graceful: the portal's session reconnects.
+         */
+        try {
+          execFileSync('asterisk', ['-rx', 'manager reload'], { stdio: 'pipe', timeout: 15_000, encoding: 'utf8' });
+          running = enforced();
+          if (running?.user) {
+            ok(
+              `[${amiUser}] reloaded`,
+              `${conf} granted "user" and the running switch had not read it; it has now (read perm = ${list(running)})`,
+            );
+          } else {
+            bad(
+              `[${amiUser}] is still not granted "user" after a manager reload`,
+              `running read perm = ${list(running)} while ${conf} says ${list(onDisk)}`,
+              `the switch may be reading a different manager.conf: sudo asterisk -rx "manager show settings"`,
+            );
+          }
+        } catch (err) {
+          bad(
+            `[${amiUser}] does not hear UserEvents, though ${conf} grants them`,
+            'the file says read=user and the running switch disagrees, so it is still on the accounts ' +
+              `it loaded at boot, and the reload failed from here: ${String(err.message).split('\n')[0]}`,
+            'sudo asterisk -rx "manager reload"',
+          );
+        }
+      } else if (running) {
+        bad(
+          `[${amiUser}] cannot hear UserEvents`,
+          `running read perm = ${list(running)}; ${conf} read = ${list(onDisk)}`,
+          `add "user" to the read= line of [${amiUser}] in ${conf}, then: sudo asterisk -rx "manager reload" ` +
+            '-- the sync repairs both on its next run',
+        );
+      } else if (raised && onDisk?.user) {
+        // Raised, never came back, and what the switch enforces cannot be read
+        // from here (not root, or no asterisk on PATH). The file is right, so
+        // the likeliest reason is that the switch has not read it.
         bad(
           `[${amiUser}] does not hear UserEvents, though ${conf} grants them`,
           'the file says read=user and the running switch disagrees, so it is still on the accounts ' +
             'it loaded at boot; nothing re-reads manager.conf on its own',
-          'sudo asterisk -rx "manager reload"',
+          'sudo asterisk -rx "manager reload"  (run this doctor as root and it reloads for you)',
+        );
+      } else if (raised) {
+        bad(
+          `[${amiUser}] does not hear UserEvents`,
+          `the event was raised and never came back, so the dialplan can ask all it likes; read = ${list(onDisk)}`,
+          `add "user" to the read= line of [${amiUser}] in ${conf}, then: sudo asterisk -rx "manager reload"`,
+        );
+      } else if (onDisk?.user) {
+        warn(
+          `${conf} grants "user" to [${amiUser}]`,
+          'whether the running switch has read it cannot be told from here: run this doctor as root, ' +
+            `or: sudo asterisk -rx "manager show user ${amiUser}"`,
         );
       } else {
         bad(
-          `[${amiUser}] does not hear UserEvents`,
-          'the event was raised and never came back, so the dialplan can ask all it likes' +
-            (onDisk ? `; read = ${onDisk.read.join(',') || '(unset)'}` : ''),
-          `add "user" to the read= line of [${amiUser}] in ${conf}, ` +
-            'then: sudo asterisk -rx "manager reload"',
+          `[${amiUser}] cannot hear UserEvents`,
+          `${conf} read = ${list(onDisk)}`,
+          `add "user" to the read= line of [${amiUser}] in ${conf}, then: sudo asterisk -rx "manager reload"`,
         );
       }
     }

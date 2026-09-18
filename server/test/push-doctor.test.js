@@ -243,12 +243,18 @@ describe('a read class the switch has not re-read', () => {
              const msg = buffer.slice(0, at);
              const id = /^ActionID: (.*)$/m.exec(msg)?.[1] ?? '';
              buffer = buffer.slice(at + 4);
+             let plan = { mode: 'list', aors: [] };
+             try { plan = JSON.parse(fs.readFileSync(CONTACTS, 'utf8')); } catch {}
+             // A login without write=user is refused a UserEvent, with an
+             // Error the client resolves rather than rejects.
+             if (plan.probe === 'refuse' && /^Action: UserEvent$/m.test(msg)) {
+               socket.write('Response: Error\\r\\nActionID: ' + id + '\\r\\nMessage: Permission denied\\r\\n\\r\\n');
+               continue;
+             }
              if (!/^Action: PJSIPShowContacts$/m.test(msg)) {
                socket.write('Response: Success\\r\\nActionID: ' + id + '\\r\\n\\r\\n');
                continue;
              }
-             let plan = { mode: 'list', aors: [] };
-             try { plan = JSON.parse(fs.readFileSync(CONTACTS, 'utf8')); } catch {}
              asked++;
              // 'appear' is a handset that was not there when the doctor looked
              // and is there once the wake has landed.
@@ -357,4 +363,115 @@ describe('a read class the switch has not re-read', () => {
     assert.match(out, /could not check whether the app came back/);
     assert.doesNotMatch(out, /did not register/);
   });
+
+  /*
+   * What the running switch enforces, asked over the control socket.
+   *
+   * The stand-in `asterisk` answers "manager show user" with READ_PERM until a
+   * "manager reload" has been run, and READ_PERM_AFTER from then on -- so a
+   * reload that changes something and one that changes nothing can both be
+   * staged. The doctor inherits the environment, which is how the answers
+   * reach it.
+   */
+  const doctorWith = (env, ...args) => {
+    const bin = path.join(dir, 'bin-enforced');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(
+      path.join(bin, 'asterisk'),
+      [
+        '#!/bin/sh',
+        'case "$2" in',
+        '  "manager show user portal")',
+        '    if [ -e "$MARK" ]; then P="$READ_PERM_AFTER"; else P="$READ_PERM"; fi',
+        '    printf "   username: portal\\n  read perm: %s\\n" "$P" ;;',
+        '  "manager reload") : > "$MARK"; echo "Reloaded" ;;',
+        '  *) echo "ok" ;;',
+        'esac',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    const mark = path.join(dir, `mark-${Math.random().toString(36).slice(2)}`);
+    return spawnSync(process.execPath, [DOCTOR, ...args], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath,
+        ASTERISK_ETC: etc,
+        ASTERISK_DRIVER: 'ami',
+        AMI_HOST: '127.0.0.1',
+        AMI_PORT: String(port),
+        AMI_USER: 'portal',
+        AMI_PASSWORD: 's',
+        FCM_SERVICE_ACCOUNT: '',
+        APNS_KEY: '',
+        APNS_KEY_ID: '',
+        APNS_TEAM_ID: '',
+        PATH: `${bin}:${process.env.PATH}`,
+        MARK: mark,
+        ...env,
+      },
+      encoding: 'utf8',
+    }).stdout;
+  };
+  const plan = (p) => fs.writeFileSync(contactsFile(), JSON.stringify({ mode: 'list', aors: [], ...p }));
+
+  test('a refused probe is reported as unable to ask, never as unable to hear', () => {
+    // No write=user: the switch refuses the UserEvent action, and the client
+    // resolves that refusal like any answer. This used to count as "raised",
+    // and a silence that followed as "not heard" -- the real fault's exact
+    // wording, for an account that hears real calls perfectly well.
+    fs.writeFileSync(conf(), account('system,call,cdr,reporting,agent,user'));
+    plan({ probe: 'refuse' });
+    const out = doctor().stdout;
+    assert.match(out, /cannot raise a UserEvent from here -- Permission denied/);
+    assert.match(out, /which the wake does not/);
+    assert.doesNotMatch(out, /does not hear UserEvents/);
+    // Nothing on PATH to ask the switch with, so the file is all that is left,
+    // and it is reported as what it is: a file, not a verdict.
+    assert.match(out, /cannot be told from here/);
+  });
+
+  test('a class the running switch grants is the answer, whatever the probe could do', () => {
+    fs.writeFileSync(conf(), account('system,call,cdr,reporting,agent,user'));
+    plan({ probe: 'refuse' });
+    const out = doctorWith({ READ_PERM: 'system,call,cdr,reporting,agent,user', READ_PERM_AFTER: 'x' });
+    assert.match(out, /is granted "user" by the running switch/);
+    assert.match(out, /real calls are heard/);
+    // Other sections may be red in this environment; section 4 must not be.
+    assert.doesNotMatch(out, /BAD\s+\[portal\]/);
+  });
+
+  test('a switch behind its own correct file is reloaded here, not prescribed to', () => {
+    // The file says user, the switch says otherwise, and the doctor can reach
+    // the control socket -- so the reload it would have printed for somebody
+    // else to run is run, and the switch is asked again.
+    fs.writeFileSync(conf(), account('system,call,cdr,reporting,agent,user'));
+    plan({});
+    const out = doctorWith({
+      READ_PERM: 'system,call,cdr,reporting,agent',
+      READ_PERM_AFTER: 'system,call,cdr,reporting,agent,user',
+    });
+    assert.match(out, /\[portal\] reloaded -- \S+manager\.conf granted "user" and the running switch had not read it; it has now/);
+    assert.doesNotMatch(out, /fix: sudo asterisk -rx "manager reload"/);
+  });
+
+  test('a reload that changes nothing is not called a fix', () => {
+    fs.writeFileSync(conf(), account('system,call,cdr,reporting,agent,user'));
+    plan({});
+    const out = doctorWith({
+      READ_PERM: 'system,call,cdr,reporting,agent',
+      READ_PERM_AFTER: 'system,call,cdr,reporting,agent',
+    });
+    assert.match(out, /still not granted "user" after a manager reload/);
+    assert.match(out, /manager show settings/);
+  });
+
+  test('a file that is itself wrong is told so, with what the switch and the file each say', () => {
+    fs.writeFileSync(conf(), account('system,call,cdr,reporting,agent'));
+    plan({});
+    const out = doctorWith({ READ_PERM: 'system,call,cdr,reporting,agent', READ_PERM_AFTER: 'x' });
+    assert.match(out, /cannot hear UserEvents -- running read perm = system,call,cdr,reporting,agent; \S+manager\.conf read = system,call,cdr,reporting,agent/);
+    assert.match(out, /add "user" to the read= line/);
+  });
+
 });
