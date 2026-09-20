@@ -219,4 +219,114 @@ describe('what rings for a line', () => {
       db.prepare('DELETE FROM park_groups WHERE id = 50').run();
     }
   });
+
+  // A person with the app in their pocket and a phone on their desk used to
+  // get both at once on every call. The app carries a switch, "Call
+  // controller", and the line reads it: the controller takes the calls, or
+  // with none the handsets do and the apps stay quiet. See ringable().
+
+  test('ringable: the controller, else the handsets, else everything', () => {
+    const desk = { sip_username: 'd', kind: 'desk_phone', call_controller: 0 };
+    const soft = { sip_username: 's', kind: 'softphone', call_controller: 0 };
+    const app = { sip_username: 'a', kind: 'mobile', call_controller: 0 };
+    const boss = { sip_username: 'b', kind: 'mobile', call_controller: 1 };
+    assert.deepEqual(asterisk.ringable([desk, soft, app]), [desk, soft], 'no controller: the handsets, not the app');
+    assert.deepEqual(asterisk.ringable([desk, soft, boss]), [boss], 'a controller: it alone');
+    assert.deepEqual(asterisk.ringable([desk, app, boss]), [boss], 'the other app is quiet too');
+    assert.deepEqual(asterisk.ringable([app]), [app], 'an app alone rings, controller or not');
+    assert.deepEqual(asterisk.ringable([app, app]), [app, app], 'two apps alone both ring');
+    assert.deepEqual(asterisk.ringable([app, boss]), [boss], 'two apps and one controller: the controller');
+    assert.deepEqual(asterisk.ringable([desk]), [desk]);
+    assert.deepEqual(asterisk.ringable([]), []);
+    // The column is the app's: set on anything else it means nothing.
+    const odd = { ...desk, call_controller: 1 };
+    assert.deepEqual(asterisk.ringable([odd, app]), [odd]);
+  });
+
+  test('an app beside a desk phone leaves the ringing to the desk phone until it is made the call controller', () => {
+    // 1002 has one phone, acme-m2n4bb. Give it the app as well, and a seat
+    // in the queue so the members view is exercised too.
+    db.prepare(
+      `INSERT INTO devices (id,tenant_id,extension_id,label,kind,sip_username,sip_password,install_id)
+       VALUES (90,1,2,'app','mobile','acme-app-two','x','i-two')`,
+    ).run();
+    db.prepare('INSERT INTO queue_members (queue_id,extension_id,position,penalty) VALUES (30,2,3,0)').run();
+    const queueHas = () =>
+      db
+        .prepare(
+          `SELECT interface FROM ast_queue_members
+            WHERE queue_name = 'acme-700' AND membername = 'Line 1002' ORDER BY interface`,
+        )
+        .all()
+        .map((r) => r.interface);
+    const dials = (plan, sip) => plan.split('\n').some((l) => new RegExp(`Dial\\(PJSIP/${sip},`).test(l));
+    try {
+      // Off: the desk phone, everywhere the line rings.
+      assert.deepEqual(asterisk.lineDevices(1, '1002'), ['acme-m2n4bb', 'acme-app-two'], 'both are on the line');
+      assert.deepEqual(asterisk.ringingDevices(1, '1002'), ['acme-m2n4bb']);
+      assert.equal(asterisk.lineTargets(1, '1002'), 'PJSIP/acme-m2n4bb');
+      let plan = render(1);
+      assert.match(block(plan, '640'), /GRPTARGETS\}&PJSIP\/acme-m2n4bb\)\}\)/);
+      assert.doesNotMatch(block(plan, '640'), /acme-app-two/);
+      assert.ok(dials(plan, 'acme-m2n4bb'), 'the line dials its desk phone alone');
+      assert.ok(!dials(plan, 'acme-app-two'), 'the app is quiet');
+      assert.deepEqual(queueHas(), ['PJSIP/acme-m2n4bb']);
+      assert.match(plan, /PauseQueueMember\(700,PJSIP\/acme-m2n4bb\)/);
+      assert.doesNotMatch(plan, /PauseQueueMember\(700,PJSIP\/acme-app-two\)/);
+      // A page is not a call: every handset, still.
+      assert.match(
+        block(plan, '600', 'Paging'),
+        /Page\(PJSIP\/acme-k3j9x2&PJSIP\/acme-p8q1zz&PJSIP\/acme-m2n4bb&PJSIP\/acme-app-two,/,
+      );
+
+      // On: the app, and only the app, everywhere the line rings.
+      db.prepare('UPDATE devices SET call_controller = 1 WHERE id = 90').run();
+      assert.deepEqual(asterisk.ringingDevices(1, '1002'), ['acme-app-two']);
+      assert.equal(asterisk.lineTargets(1, '1002'), 'PJSIP/acme-app-two');
+      plan = render(1);
+      assert.match(block(plan, '640'), /GRPTARGETS\}&PJSIP\/acme-app-two\)\}\)/);
+      assert.doesNotMatch(block(plan, '640'), /acme-m2n4bb/);
+      assert.ok(dials(plan, 'acme-app-two'), 'the line dials the app alone');
+      assert.ok(!dials(plan, 'acme-m2n4bb'), 'the desk phone is quiet');
+      assert.deepEqual(queueHas(), ['PJSIP/acme-app-two']);
+      assert.match(plan, /PauseQueueMember\(700,PJSIP\/acme-app-two\)/);
+      assert.doesNotMatch(plan, /PauseQueueMember\(700,PJSIP\/acme-m2n4bb\)/);
+      assert.match(block(plan, '600', 'Paging'), /PJSIP\/acme-m2n4bb&PJSIP\/acme-app-two,/, 'a page still reaches the desk');
+      // Wrap-up rests the person whichever of the two answered.
+      const done = ctx(plan, 'rg-done-10');
+      assert.match(done, /"PJSIP\/acme-app-two-"\]\?Set\(DB\(wrapup\/1\/640\/1002\)/);
+      assert.match(done, /"PJSIP\/acme-m2n4bb-"\]\?Set\(DB\(wrapup\/1\/640\/1002\)/);
+    } finally {
+      db.prepare('DELETE FROM devices WHERE id = 90').run();
+      db.prepare('DELETE FROM queue_members WHERE queue_id = 30 AND extension_id = 2').run();
+    }
+  });
+
+  test('a line that is nothing but the app rings it, controller or not', () => {
+    db.prepare(
+      `INSERT INTO devices (id,tenant_id,extension_id,label,kind,sip_username,sip_password,install_id)
+       VALUES (91,1,3,'app','mobile','acme-app-three','x','i-three')`,
+    ).run();
+    try {
+      assert.equal(asterisk.lineTargets(1, '1003'), 'PJSIP/acme-app-three');
+      assert.match(block(render(1), '640'), /GRPTARGETS\}&PJSIP\/acme-app-three\)\}\)/);
+    } finally {
+      db.prepare('DELETE FROM devices WHERE id = 91').run();
+    }
+  });
+
+  test('a handset held by a disabled login is not a queue member either', () => {
+    // 1004's phone belongs to a disabled login. Every other path that rings
+    // a line already left it out; the members view used to hand it to the
+    // queue regardless.
+    db.prepare('INSERT INTO queue_members (queue_id,extension_id,position,penalty) VALUES (30,4,4,0)').run();
+    try {
+      const rows = db
+        .prepare("SELECT interface FROM ast_queue_members WHERE queue_name = 'acme-700' AND membername = 'Line 1004'")
+        .all();
+      assert.deepEqual(rows, []);
+    } finally {
+      db.prepare('DELETE FROM queue_members WHERE queue_id = 30 AND extension_id = 4').run();
+    }
+  });
 });

@@ -424,8 +424,12 @@ describe('warning when a dialplan cannot wake the apps on it', () => {
     // A mobile install on account 1, which is what makes the wake matter.
     inDb(`
       const ext = db.prepare('SELECT id FROM extensions WHERE tenant_id=1').get();
-      db.prepare(\`INSERT INTO devices (tenant_id,extension_id,label,kind,sip_username,sip_password,status)
-                  VALUES (1,?,'Phone','mobile','alpha-app-1','s3cret','active')\`).run(ext.id);
+      // Its call controller: beside the desk phone the account already has,
+      // an app that is not one does not ring, and one that does not ring is
+      // not woken -- see the last test in this block.
+      db.prepare(\`INSERT INTO devices (tenant_id,extension_id,label,kind,sip_username,sip_password,status,
+                                       call_controller)
+                  VALUES (1,?,'Phone','mobile','alpha-app-1','s3cret','active',1)\`).run(ext.id);
     `);
     keyFile = path.join(dir, 'fcm.json');
     fs.writeFileSync(keyFile, JSON.stringify({
@@ -468,6 +472,21 @@ describe('warning when a dialplan cannot wake the apps on it', () => {
   test('an account with no apps is never warned about', () => {
     const run = syncBoth({ FCM_SERVICE_ACCOUNT: '' });
     assert.doesNotMatch(run.stderr, /T2:/);
+  });
+
+  test('an app that leaves calls to the desk phone is not an install to warn about', () => {
+    // Not dialled, so not woken -- that is the "Call controller" switch
+    // working rather than a wake step missing, and a warning would send
+    // somebody looking for a push problem the account does not have.
+    inDb(`db.prepare("UPDATE devices SET call_controller = 0 WHERE sip_username = 'alpha-app-1'").run();`);
+    try {
+      const run = syncBoth({ FCM_SERVICE_ACCOUNT: '', APNS_KEY: '', APNS_KEY_ID: '', APNS_TEAM_ID: '' });
+      assert.equal(run.status, 0, run.stderr);
+      assert.doesNotMatch(run.stderr, /WARNING\s+T1:/);
+      assert.doesNotMatch(run.stderr, /cannot wake/);
+    } finally {
+      inDb(`db.prepare("UPDATE devices SET call_controller = 1 WHERE sip_username = 'alpha-app-1'").run();`);
+    }
   });
 });
 

@@ -520,6 +520,18 @@ describe('waking an app before the call is dialled at it', () => {
     return JSON.parse(out.slice(out.indexOf('@@') + 2));
   };
 
+  /** Runs one statement against the seeded database. */
+  const sql = (statement) =>
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db } = await import('./src/db/index.js'); db.prepare(${JSON.stringify(statement)}).run();`,
+      ],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: db2 }, stdio: 'pipe' },
+    );
+
   before(() => {
     dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'mobwake-'));
     db2 = path.join(dir2, 'test.db');
@@ -542,9 +554,13 @@ describe('waking an app before the call is dialled at it', () => {
          db.prepare(\`INSERT INTO devices (id,tenant_id,user_id,extension_id,label,kind,
                                           sip_username,sip_password,transport,codecs)
                      VALUES (1,1,10,1,'desk','desk_phone','acme-1001','x','transport-udp','ulaw')\`).run();
+         // The line's call controller. Beside a desk phone an app that is not
+         // one is left to the desk phone, and an app that does not ring is
+         // not woken -- see the last test in this block.
          db.prepare(\`INSERT INTO devices (id,tenant_id,user_id,extension_id,label,kind,
-                                          sip_username,sip_password,transport,codecs,install_id)
-                     VALUES (2,1,10,1,'app','mobile','acme-app-one','x','transport-udp','opus','i-1')\`).run();
+                                          sip_username,sip_password,transport,codecs,install_id,
+                                          call_controller)
+                     VALUES (2,1,10,1,'app','mobile','acme-app-one','x','transport-udp','opus','i-1',1)\`).run();
          // A line with no app on it at all, to check it is left alone.
          db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,kind,
                                           sip_username,sip_password,transport,codecs)
@@ -656,6 +672,24 @@ describe('waking an app before the call is dialled at it', () => {
   test('the mechanism can be switched off outright', () => {
     const dp = dialplan({ PUSH_PROVIDER: 'simulated', MOBILE_WAKE_SECONDS: '0' });
     assert.ok(!dp.includes('mobwake-1'));
+  });
+
+  test('an app that leaves calls to the desk phone is neither dialled nor woken', () => {
+    // The app's "Call controller" switch, off. The desk phone takes the
+    // line's calls, so the app is not in the Dial -- and not in the wake
+    // either: holding the caller for a handset that was never going to ring
+    // is the full window spent on nothing, and a phone lit up in a pocket
+    // for a call the desk is already taking.
+    sql('UPDATE devices SET call_controller = 0 WHERE id = 2');
+    try {
+      const dp = dialplan({ PUSH_PROVIDER: 'simulated' });
+      const dial = dp.split('\n').find((l) => l.includes('Dial(PJSIP/acme-1001'));
+      assert.ok(dial, 'the desk phone is dialled');
+      assert.doesNotMatch(dial, /acme-app-one/, 'the app rings beside it');
+      assert.ok(!dp.includes('mobwake'), 'a wake for an app the line does not ring');
+    } finally {
+      sql('UPDATE devices SET call_controller = 1 WHERE id = 2');
+    }
   });
 });
 

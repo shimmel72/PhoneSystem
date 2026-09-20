@@ -50,6 +50,7 @@ const {
   renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderOutbound, renderTrunks,
   renderVoicemailConf,
   renderParkingConf,
+  wakeableInstalls,
 } = await import('../server/src/services/asterisk.js');
 const { reconcilePins } = await import('../server/src/services/voicemail.js');
 const { pushStatus } = await import('../server/src/services/push-provider.js');
@@ -271,11 +272,11 @@ log(`  ${ETC}, ${tenants.length} account(s)\n`);
  * journal. Not silenced by --quiet: a warning that only appears when nobody
  * asked for quiet is a warning that never appears in production.
  */
-const appInstalls = db.prepare(
-  `SELECT count(*) AS n FROM devices d
-     JOIN extensions e ON e.id = d.extension_id AND e.status = 'active'
-    WHERE d.tenant_id = ? AND d.kind = 'mobile' AND d.status = 'active'`,
-);
+//
+// Counted the way the dialplan counts them -- the apps their lines ring, see
+// wakeableInstalls -- rather than every app row on the account. An app that
+// is not the call controller on a line with a desk phone is not dialled and
+// so not woken, and that is the setting working, not a wake step missing.
 let unwoken = 0;
 
 for (const t of tenants) {
@@ -283,7 +284,7 @@ for (const t of tenants) {
   const dialplan = renderDialplan(t.id);
   writeIfChanged(path.join(EXTEN_D, `tenant-${t.id}.conf`), dialplan, 'dialplan');
 
-  const installs = appInstalls.get(t.id).n;
+  const installs = wakeableInstalls(t.id);
   if (installs && !dialplan.includes(`[mobwake-${t.id}]`)) {
     unwoken++;
     const status = pushStatus();

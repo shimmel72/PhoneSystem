@@ -56,6 +56,19 @@ describe('waking an app reached through a group or a queue', () => {
     return next === -1 ? rest : rest.slice(0, next + 1);
   };
 
+  /** Runs one statement against the seeded database. */
+  const sql = (statement, ...params) =>
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db } = await import('./src/db/index.js');
+         db.prepare(${JSON.stringify(statement)}).run(...${JSON.stringify(params)});`,
+      ],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
+    );
+
   before(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wake-routes-'));
     dbPath = path.join(dir, 'test.db');
@@ -79,10 +92,14 @@ describe('waking an app reached through a group or a queue', () => {
                        VALUES (1,?,'desk','desk_phone',?,'x','transport-udp','ulaw')\`)
              .run(id, 'acme-' + num);
          }
+         // Both apps are their lines' call controllers: beside a desk phone
+         // an app that is not one is left to the desk phone, and an app
+         // that does not ring is not woken. The last test flips one back.
          for (const [ext, user] of [[1,'acme-app-dana'],[2,'acme-app-sam']]) {
            db.prepare(\`INSERT INTO devices (tenant_id,extension_id,label,kind,
-                                            sip_username,sip_password,transport,codecs,install_id)
-                       VALUES (1,?,'app','mobile',?,'x','transport-udp','opus',?)\`)
+                                            sip_username,sip_password,transport,codecs,install_id,
+                                            call_controller)
+                       VALUES (1,?,'app','mobile',?,'x','transport-udp','opus',?,1)\`)
              .run(ext, user, 'i-' + ext);
          }
          db.prepare(\`INSERT INTO ring_groups (id,tenant_id,name,number,members)
@@ -179,5 +196,27 @@ describe('waking an app reached through a group or a queue', () => {
     const dp = dialplan({ PUSH_PROVIDER: '', FCM_SERVICE_ACCOUNT: '', APNS_KEY: '' });
     assert.doesNotMatch(dp, /\[mobwake-1\]/);
     assert.doesNotMatch(dp, /Gosub\(mobwake-1/);
+  });
+
+  test('a member whose app leaves calls to the desk phone is not waited for', () => {
+    // Sam switches "Call controller" off: the desk phone on 1002 takes the
+    // calls and the app is not dialled, so a group that waited for it would
+    // hold every caller for the full window on a handset nothing rings.
+    sql('UPDATE devices SET call_controller = 0 WHERE sip_username = ?', 'acme-app-sam');
+    try {
+      const dp = dialplan({ PUSH_PROVIDER: 'simulated' });
+      const wake = entry(dp, 'mobwake-1', '2000');
+      assert.match(wake, /acme-app-dana/, 'Dana still carries the calls on 1001');
+      assert.doesNotMatch(wake, /acme-app-sam/);
+      assert.doesNotMatch(wake, /PExten: 1002/);
+      // And the group dials what rings: the desk phone on 1002, the app on 1001.
+      const group = entry(dp, 'tenant-1', '2000');
+      assert.match(group, /PJSIP\/acme-1002/);
+      assert.doesNotMatch(group, /acme-app-sam/);
+      assert.match(group, /PJSIP\/acme-app-dana/);
+      assert.doesNotMatch(group, /PJSIP\/acme-1001(?!\d)/, "Dana's desk phone rings beside her app");
+    } finally {
+      sql('UPDATE devices SET call_controller = 1 WHERE sip_username = ?', 'acme-app-sam');
+    }
   });
 });

@@ -400,12 +400,17 @@ export function appConfig(user, device) {
     // switches show the truth on the first frame. A toggle that renders off and
     // corrects itself a moment later is one somebody has already pressed.
     //
-    // Both are settable at PATCH /api/mobile/settings; both are the same
-    // columns the portal's own Extensions page writes, so the two cannot
-    // disagree about what Do Not Disturb means.
+    // All three are settable at PATCH /api/mobile/settings. The first two
+    // are the same columns the portal's own Extensions page writes, so the
+    // two cannot disagree about what Do Not Disturb means.
     settings: {
       dnd: Boolean(ext?.dnd),
       call_forward: ext?.call_forward || '',
+      // This install's own switch rather than the line's: whether the app
+      // takes the line's calls in place of the desk phone beside it, or
+      // leaves them to the desk phone. See ringable() in services/asterisk.js
+      // for what the switch makes of it.
+      call_controller: Boolean(device.call_controller),
     },
     features: {
       voicemail: process.env.VOICEMAIL_FEATURE_CODE || '*97',

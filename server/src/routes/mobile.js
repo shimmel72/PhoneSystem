@@ -102,6 +102,15 @@ router.get(
  *
  * The change lands on the switch at the next sync rather than immediately,
  * which is how every other extension edit behaves.
+ *
+ * The third setting is the install's rather than the line's. "Call
+ * controller" says whether this app takes the line's calls in place of the
+ * desk phone beside it, or leaves them to the desk phone -- one or the other,
+ * never both ringing at once, which is what a person with the app in their
+ * pocket and a phone on their desk had before. It is a column on the device
+ * row, so two installs on one line each hold their own answer, and the
+ * dialplan generator reads it (see ringable() in services/asterisk.js). Same
+ * delivery as the other two: the next sync.
  */
 router.patch(
   '/settings',
@@ -115,12 +124,14 @@ router.patch(
           // be a second source of truth for a question the target already
           // answers.
           call_forward: z.string().max(64).optional(),
+          call_controller: z.boolean().optional(),
         })
         // Otherwise a body with nothing in it reports success and changes
         // nothing, which reads on the handset as a switch that will not stay.
-        .refine((v) => v.dnd !== undefined || v.call_forward !== undefined, {
-          message: 'Send dnd, call_forward, or both.',
-        }),
+        .refine(
+          (v) => v.dnd !== undefined || v.call_forward !== undefined || v.call_controller !== undefined,
+          { message: 'Send dnd, call_forward, call_controller, or any of them together.' },
+        ),
       req.body,
     );
 
@@ -139,22 +150,37 @@ router.patch(
       sets.push('call_forward = ?');
       params.push(body.call_forward.trim());
     }
-    params.push(device.extension_id);
-    db.prepare(`UPDATE extensions SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    if (sets.length) {
+      params.push(device.extension_id);
+      db.prepare(`UPDATE extensions SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    }
+    if (body.call_controller !== undefined) {
+      db.prepare('UPDATE devices SET call_controller = ? WHERE id = ?').run(
+        body.call_controller ? 1 : 0,
+        device.id,
+      );
+    }
 
     const ext = db
       .prepare('SELECT dnd, call_forward FROM extensions WHERE id = ?')
       .get(device.extension_id);
+    const own = db.prepare('SELECT call_controller FROM devices WHERE id = ?').get(device.id);
 
     audit(req, {
       action: 'mobile.settings_updated',
       entity: 'extension',
       entityId: device.extension_id,
       tenantId: device.tenant_id,
-      detail: body,
+      detail: { ...body, device_id: device.id },
     });
 
-    res.json({ data: { dnd: Boolean(ext.dnd), call_forward: ext.call_forward || '' } });
+    res.json({
+      data: {
+        dnd: Boolean(ext.dnd),
+        call_forward: ext.call_forward || '',
+        call_controller: Boolean(own.call_controller),
+      },
+    });
   }),
 );
 

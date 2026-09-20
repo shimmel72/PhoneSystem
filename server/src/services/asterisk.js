@@ -71,22 +71,70 @@ const endpointId = (tenantSlug, number) => `${tenantSlug}-${number}`;
  * regenerated whenever a device changes.
  */
 export function lineDevices(tenantId, number) {
+  return devicesOnLine(tenantId, number).map((d) => d.sip_username);
+}
+
+/** The in-service devices on a line, with what ringable() needs to know about each. */
+function devicesOnLine(tenantId, number) {
   return db
     .prepare(
-      `SELECT d.sip_username FROM devices d
+      `SELECT d.sip_username, d.kind, d.call_controller FROM devices d
          JOIN extensions e ON e.id = d.extension_id
          LEFT JOIN users u ON u.id = d.user_id
         WHERE e.tenant_id = ? AND e.number = ? AND e.status = 'active'
           AND d.status = 'active' AND (d.user_id IS NULL OR u.status = 'active')
         ORDER BY d.id`,
     )
-    .all(tenantId, String(number))
-    .map((d) => d.sip_username);
+    .all(tenantId, String(number));
 }
 
-/** The same, as the `&`-joined dial string a Dial() or Page() takes; '' for a line with no handset. */
+/**
+ * Which of a line's devices ring when the line is called.
+ *
+ * All of them, with one exception, and the exception is the whole reason
+ * this exists. A person with a desk phone and the app on the same line got
+ * both at once on every call: the desk rings, the pocket rings, and
+ * whichever they answered, the other carried on until the switch noticed.
+ * So the app carries a switch of its own, "Call controller", and a line
+ * reads it like this:
+ *
+ *   - an app marked as the call controller takes the line's calls, and
+ *     nothing else on the line rings;
+ *   - with no controller, the handsets ring and the apps stay quiet;
+ *   - a line that is nothing but apps rings them all, controller or not,
+ *     because the alternative is a line nothing answers.
+ *
+ * Applied to what *rings* and nowhere else. A page is an announcement into
+ * a room and goes to every handset; the wrap-up match, the hint and the
+ * outbound leg of a click-to-call want the whole list too. Every path that
+ * rings a line -- its own block, a ring group, a queue (the ast_queue_members
+ * view says the same thing in SQL) and the wake that runs ahead of all three
+ * -- reads this one function, because the failure this replaces was four
+ * places answering "what rings" four ways.
+ *
+ * `rows` carry sip_username, kind and call_controller, already narrowed to
+ * the devices that are in service at all.
+ */
+export function ringable(rows) {
+  const controllers = rows.filter((d) => d.kind === 'mobile' && Number(d.call_controller) === 1);
+  if (controllers.length) return controllers;
+  const handsets = rows.filter((d) => d.kind !== 'mobile');
+  return handsets.length ? handsets : rows;
+}
+
+/** The devices that ring for a line: lineDevices, narrowed by ringable. */
+export function ringingDevices(tenantId, number) {
+  return ringable(devicesOnLine(tenantId, number)).map((d) => d.sip_username);
+}
+
+/**
+ * What a Dial() at this line rings, as the `&`-joined string it takes; ''
+ * for a line with nothing to ring. The devices that ring, not every device
+ * on the line -- see ringable. A Page() wants every handset and builds its
+ * own list from lineDevices.
+ */
 export function lineTargets(tenantId, number) {
-  return lineDevices(tenantId, number).map((s) => `PJSIP/${s}`).join('&');
+  return ringingDevices(tenantId, number).map((s) => `PJSIP/${s}`).join('&');
 }
 
 /**
@@ -2918,14 +2966,20 @@ const WAKE_TICK = 0.25;
 const wakingApps = () => wakeSeconds() > 0 && pushStatus().configured;
 
 /**
- * Every line on the account with a mobile app on it, keyed by extension
- * number.
+ * Every line on the account with a mobile app that *rings* on it, keyed by
+ * extension number.
  *
  * One query, read by everything that has to answer "is there an app behind
  * this number": the line's own dialplan, the ring groups it belongs to, the
  * queues it takes calls for, and the wake context all three call into. Asked
  * separately in each place, the four answers drift, and the way they drift is
  * a Gosub into an extension nobody generated.
+ *
+ * Rings, not merely sits: an app that its line does not dial -- one that is
+ * not the call controller on a line with a desk phone, see ringable -- is
+ * left out. Waking it would hold every caller for the full window on a
+ * handset that was never going to ring, and light up a phone in somebody's
+ * pocket for a call their desk is taking.
  */
 function appLines(tenantId) {
   const rows = db
@@ -2935,23 +2989,47 @@ function appLines(tenantId) {
       // is not dialled by any of them, so waiting for it would hold every
       // caller for the full window on a handset nothing was ever going to
       // ring.
-      `SELECT e.id, e.number, d.sip_username
+      `SELECT e.id, e.number, d.sip_username, d.kind, d.call_controller
          FROM extensions e
-         JOIN devices d ON d.extension_id = e.id AND d.kind = 'mobile' AND d.status = 'active'
+         JOIN devices d ON d.extension_id = e.id AND d.status = 'active'
          LEFT JOIN users u ON u.id = d.user_id
         WHERE e.tenant_id = ? AND e.status = 'active'
           AND (d.user_id IS NULL OR u.status = 'active')
         ORDER BY e.number, d.id`,
     )
     .all(tenantId);
-  const byNumber = new Map();
+  // Every device first, because which apps ring is a question about the
+  // whole line: an app on its own rings, and the same app beside a desk
+  // phone does not.
+  const perLine = new Map();
   for (const r of rows) {
     const number = String(r.number);
-    const line = byNumber.get(number) ?? { id: r.id, number, endpoints: [] };
-    line.endpoints.push(r.sip_username);
-    byNumber.set(number, line);
+    const line = perLine.get(number) ?? { id: r.id, number, devices: [] };
+    line.devices.push(r);
+    perLine.set(number, line);
+  }
+  const byNumber = new Map();
+  for (const line of perLine.values()) {
+    const endpoints = ringable(line.devices)
+      .filter((d) => d.kind === 'mobile')
+      .map((d) => d.sip_username);
+    if (endpoints.length) byNumber.set(line.number, { id: line.id, number: line.number, endpoints });
   }
   return byNumber;
+}
+
+/**
+ * How many app installs on the account the dialplan is expected to wake.
+ *
+ * Read by the sync's "no wake step" warning, so that it counts what the
+ * dialplan counts. An app its line does not ring is not one a missing wake
+ * step fails, and warning about it would send somebody looking for a push
+ * problem on an account that has none.
+ */
+export function wakeableInstalls(tenantId) {
+  let n = 0;
+  for (const line of appLines(tenantId).values()) n += line.endpoints.length;
+  return n;
 }
 
 /** Those of a member list that have an app on them, in the order given. */
@@ -3302,7 +3380,12 @@ function renderQueueSignIn(tenant, queues) {
       // every one of them, and the first one's state is the person's. This
       // used to name an endpoint after the extension, which the queue had
       // never been given, so the key answered "logged off" and paused nobody.
-      const ifaces = lineDevices(tenant.id, m).map((s) => `PJSIP/${s}`);
+      //
+      // The devices the queue *has*: the view narrows a line with a call
+      // controller on it to that controller (see ringable), and pausing a
+      // handset the queue was never given answers NOTFOUND rather than
+      // pausing anything.
+      const ifaces = ringingDevices(tenant.id, m).map((s) => `PJSIP/${s}`);
       if (!ifaces.length) {
         L.push(
           `exten => ${code},1,NoOp(${m} has no handset to sign in or out of ${sanitize(q.name)})`,
@@ -3453,8 +3536,15 @@ function renderPaging(tenant) {
     // room, and holding the person speaking for eight seconds while a phone
     // in somebody's pocket wakes up is not a page. An app that happens to be
     // registered is paged like any other handset; one that is asleep is not.
+    //
+    // Every handset, and not only the ones that ring -- see ringable. The
+    // app's call-controller switch decides who answers a call; a page is not
+    // a call, and the desk phone in the room is the thing a page is for.
     const silent = members.filter((m) => !lineDevices(tenant.id, m).length);
-    const targets = members.map((m) => lineTargets(tenant.id, m)).filter(Boolean).join('&');
+    const targets = members
+      .map((m) => lineDevices(tenant.id, m).map((s) => `PJSIP/${s}`).join('&'))
+      .filter(Boolean)
+      .join('&');
 
     L.push(`exten => ${g.number},1,NoOp(Paging ${sanitize(g.name)})`);
     for (const m of silent) L.push(` same => n,NoOp(member ${m} has no handset to page)`);
@@ -6653,12 +6743,14 @@ export function renderDialplan(tenantId) {
   L.push(...renderEmergency(tenant));
 
   // Every active device on the extension rings at once, so a desk phone and a
-  // softphone behave as one person rather than two places to try.
+  // softphone behave as one person rather than two places to try -- unless an
+  // app on the line has been made its call controller, in which case the app
+  // is the one place. See ringable, which every row below goes through.
   const devicesFor = db.prepare(
     // The holder filter matters on a *shared* line: the line itself has no
     // holder, but a handset on it assigned to a disabled login must not ring
     // -- that handset's person has no service, wherever the phone sits.
-    `SELECT d.sip_username, d.kind FROM devices d
+    `SELECT d.sip_username, d.kind, d.call_controller FROM devices d
        LEFT JOIN users u ON u.id = d.user_id
       WHERE d.extension_id = ? AND d.status = 'active'
         AND (d.user_id IS NULL OR u.status = 'active')
@@ -6696,7 +6788,7 @@ export function renderDialplan(tenantId) {
   L.push(...renderVoicemailAccess(tenant));
 
   for (const e of exts) {
-    const onLine = devicesFor.all(e.id);
+    const onLine = ringable(devicesFor.all(e.id));
     const targets = onLine.map((d) => `PJSIP/${d.sip_username}`);
     // Whether anything on this line is an app that may be asleep. See
     // renderMobileWake: a suspended app has no registration to send an INVITE

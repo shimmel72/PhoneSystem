@@ -583,6 +583,12 @@ CREATE TABLE IF NOT EXISTS devices (
   codecs         TEXT    NOT NULL DEFAULT 'opus,ulaw,alaw',
   max_contacts   INTEGER NOT NULL DEFAULT 1,
   status         TEXT    NOT NULL DEFAULT 'active', -- active | disabled
+  -- Whether this device, when it is the mobile app, takes the line's calls
+  -- in place of the handsets on it. Set from the app's own Settings screen
+  -- ("Call controller"), never for any other kind of device, and off until
+  -- the person switches it on. What the switch does with it is ringable()
+  -- in services/asterisk.js, and the ast_queue_members view below.
+  call_controller INTEGER NOT NULL DEFAULT 0,
   last_seen_at   TEXT,
   created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
 );
@@ -2525,4 +2531,31 @@ CREATE VIEW ast_queue_members AS
   JOIN extensions e ON e.id = m.extension_id
   JOIN tenants t    ON t.id = q.tenant_id
   JOIN devices d    ON d.extension_id = e.id AND d.status = 'active'
- WHERE q.status = 'active' AND e.status = 'active';
+  -- A handset held by a disabled login has no service, wherever it sits:
+  -- the same holder rule every other path that rings a line applies.
+  LEFT JOIN users u ON u.id = d.user_id
+ WHERE q.status = 'active' AND e.status = 'active'
+   AND (d.user_id IS NULL OR u.status = 'active')
+   -- Only the devices that ring for the line, which is ringable() in
+   -- services/asterisk.js said in SQL: an app made the line's call
+   -- controller is the one member the queue gets for that line; with no
+   -- controller the handsets are its members and the apps are not; and a
+   -- line that is nothing but apps gives the queue all of them.
+   AND (
+     (d.kind = 'mobile' AND d.call_controller = 1)
+     OR (
+       NOT EXISTS (
+         SELECT 1 FROM devices c LEFT JOIN users cu ON cu.id = c.user_id
+          WHERE c.extension_id = e.id AND c.status = 'active'
+            AND (c.user_id IS NULL OR cu.status = 'active')
+            AND c.kind = 'mobile' AND c.call_controller = 1)
+       AND (
+         d.kind <> 'mobile'
+         OR NOT EXISTS (
+           SELECT 1 FROM devices h LEFT JOIN users hu ON hu.id = h.user_id
+            WHERE h.extension_id = e.id AND h.status = 'active'
+              AND (h.user_id IS NULL OR hu.status = 'active')
+              AND h.kind <> 'mobile')
+       )
+     )
+   );

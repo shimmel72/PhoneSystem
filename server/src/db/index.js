@@ -695,6 +695,9 @@ export const ADDED_COLUMNS = [
   // Empty for every device that is not a mobile app install, which is why it
   // is not unique on its own -- see the partial index in migrate().
   ['devices', 'install_id', "TEXT NOT NULL DEFAULT ''"],
+  // The app's "Call controller" switch: an app that takes the line's calls
+  // in place of the handsets on it. See ringable() in services/asterisk.js.
+  ['devices', 'call_controller', 'INTEGER NOT NULL DEFAULT 0'],
   // When the app last asked for its configuration. Distinct from
   // last_seen_at, which is the SIP registration: an app can be signed in and
   // not registered, and that difference is the whole of "why is my phone not

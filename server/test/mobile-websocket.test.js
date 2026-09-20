@@ -245,7 +245,7 @@ describe('call handling changed from the handset', () => {
    * corrects itself a moment later is one somebody has already pressed.
    */
   test('the current state arrives with the configuration', async () => {
-    assert.deepEqual((await config()).settings, { dnd: false, call_forward: '' });
+    assert.deepEqual((await config()).settings, { dnd: false, call_forward: '', call_controller: false });
   });
 
   test('turning Do Not Disturb on sticks', async () => {
@@ -277,6 +277,37 @@ describe('call handling changed from the handset', () => {
     assert.equal((await config()).settings.call_forward, '2000');
     await patch({ call_forward: '' });
     assert.equal((await config()).settings.call_forward, '');
+  });
+
+  /**
+   * The install's own switch. A person with the app in their pocket and a
+   * phone on their desk gets one or the other, never both ringing at once,
+   * and this is where they say which.
+   */
+  test('the app can make itself the line’s call controller, and stand down again', async () => {
+    const on = await patch({ call_controller: true });
+    assert.equal(on.status, 200, JSON.stringify(on.body));
+    assert.equal(on.body.data.call_controller, true);
+    assert.equal((await config()).settings.call_controller, true);
+    // On the device row, which is what the dialplan generator reads -- and
+    // this install's row, not the line's.
+    const row = server.query(
+      "return db.prepare(\"SELECT call_controller FROM devices WHERE install_id = 'iphone-1'\").get();",
+    );
+    assert.equal(row.call_controller, 1);
+    const off = await patch({ call_controller: false });
+    assert.equal(off.status, 200, JSON.stringify(off.body));
+    assert.equal(off.body.data.call_controller, false);
+    assert.equal((await config()).settings.call_controller, false);
+  });
+
+  test('the switch on its own is a complete request', async () => {
+    // Nothing on the extension changes, and that must be neither a refusal
+    // nor an UPDATE with nothing after SET.
+    const res = await patch({ call_controller: true });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(res.body.data, { dnd: false, call_forward: '', call_controller: true });
+    await patch({ call_controller: false });
   });
 
   /**
