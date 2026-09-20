@@ -256,6 +256,19 @@ describe('a read class the switch has not re-read', () => {
                socket.write('Response: Error\\r\\nActionID: ' + id + '\\r\\nMessage: Permission denied\\r\\n\\r\\n');
                continue;
              }
+             // A dial, acknowledged at once and judged a moment later; and the
+             // leg it makes, for Status. Both from the plan.
+             if (/^Action: Originate$/m.test(msg)) {
+               socket.write('Response: Success\\r\\nActionID: ' + id + '\\r\\nMessage: Originate successfully queued\\r\\n\\r\\n');
+               if (plan.originate) setTimeout(() => socket.write('Event: OriginateResponse\\r\\nResponse: Failure\\r\\nReason: ' + plan.originate.reason + '\\r\\nChannel: PJSIP/' + (plan.aors[0] || 'x') + '-00000001\\r\\nUniqueid: 1.1\\r\\n\\r\\n'), 500);
+               continue;
+             }
+             if (/^Action: Status$/m.test(msg)) {
+               socket.write('Response: Success\\r\\nActionID: ' + id + '\\r\\nEventList: start\\r\\nMessage: Channel status will follow\\r\\n\\r\\n');
+               if (plan.originate && plan.originate.state) socket.write('Event: Status\\r\\nActionID: ' + id + '\\r\\nChannel: PJSIP/' + (plan.aors[0] || 'x') + '-00000001\\r\\nChannelStateDesc: ' + plan.originate.state + '\\r\\n\\r\\n');
+               socket.write('Event: StatusComplete\\r\\nActionID: ' + id + '\\r\\nEventList: Complete\\r\\n\\r\\n');
+               continue;
+             }
              if (!/^Action: PJSIPShowContacts$/m.test(msg)) {
                socket.write('Response: Success\\r\\nActionID: ' + id + '\\r\\n\\r\\n');
                continue;
@@ -495,6 +508,39 @@ describe('a read class the switch has not re-read', () => {
     const out = doctorWith({ READ_PERM: 'system,call,cdr,reporting,agent', READ_PERM_AFTER: 'x' });
     assert.match(out, /cannot hear UserEvents -- running read perm = system,call,cdr,reporting,agent; \S+manager\.conf read = system,call,cdr,reporting,agent/);
     assert.match(out, /add "user" to the read= line/);
+  });
+
+
+  /*
+   * --call: the dial the doctor places once the handset has registered, and
+   * the verdict the switch gives on it. A leg the handset answered ringing is
+   * an INVITE that arrived, which puts the fault past registration; one that
+   * failed at once never got there.
+   */
+  test('--call reports a handset that rang and was not answered as having had the call', () => {
+    contacts({ mode: 'appear', aors: ['acme-app-dana'], naming: 'modern', originate: { reason: 3, state: 'Ringing' } });
+    const out = doctor('--call').stdout;
+    assert.match(out, /acme-app-dana is being called now/);
+    assert.match(out, /the switch has a channel to acme-app-dana -- PJSIP\/acme-app-dana-00000001: Ringing/);
+    assert.match(out, /acme-app-dana rang and was not answered/);
+    assert.match(out, /the app had the call and did not show it/);
+    assert.match(out, /that is Telecom, not registration/);
+  });
+
+  test('--call reports a dial that failed at once as one that never reached the handset', () => {
+    contacts({ mode: 'appear', aors: ['acme-app-dana'], naming: 'modern', originate: { reason: 8 } });
+    const out = doctor('--call').stdout;
+    assert.match(out, /shows no channel to acme-app-dana two seconds in/);
+    assert.match(out, /acme-app-dana could not be reached/);
+    assert.match(out, /did not reach a ringing handset/);
+    assert.match(out, /pjsip show endpoint acme-app-dana/);
+  });
+
+  test('a build that calls itself local is told it predates receipts', () => {
+    contacts({ mode: 'list', aors: [] });
+    const out = doctor('--wake').stdout;
+    assert.match(out, /sent no receipt -- this build reports itself as "(unknown|1\.1\.0\+local)"/);
+    assert.match(out, /rebuild from current HEAD/);
   });
 
 });

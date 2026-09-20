@@ -181,6 +181,8 @@ const installsOf = db.prepare(
 const appEndpoints = new Set();
 /** The token behind each of those endpoints, for the receipt it may send back. */
 const appTokenIds = new Map();
+/** The build each endpoint reported, to tell an old app from a silent one. */
+const appBuilds = new Map();
 /** When the wake went out, so a contact's arrival can be timed against it. */
 let wakeSentAt = 0;
 
@@ -223,6 +225,7 @@ for (const line of lines) {
         // previous push failed -- the one most worth watching.
         appEndpoints.add(install.sip_username);
         appTokenIds.set(install.sip_username, t.id);
+        appBuilds.set(install.sip_username, t.app_version || '');
         if (t.last_error) warn(`${what}`, `last error: ${t.last_error} (${when})`);
         else ok(what, when);
       }
@@ -613,39 +616,119 @@ async function awaitReceipts() {
     if (pending.size) await new Promise((r) => setTimeout(r, 250));
   }
   for (const endpoint of pending.keys()) {
-    warn(
-      `${endpoint} sent no receipt`,
-      'the wake task never ran, the build predates receipts, or it had no network to send one with',
-    );
+    const build = appBuilds.get(endpoint) || '';
+    // A build stamped with its commit is one that can send receipts. One that
+    // calls itself local, or says nothing, is older than the receipt code.
+    if (!/\+[0-9a-f]{7}/.test(build)) {
+      warn(
+        `${endpoint} sent no receipt`,
+        `this build reports itself as "${build || 'unknown'}", which predates receipts -- rebuild from current HEAD (npm run apk stamps the commit now), reinstall, sign in once`,
+      );
+    } else {
+      warn(
+        `${endpoint} sent no receipt`,
+        'the wake task never ran, or it had no network to send one with, or the portal was not restarted after the pull and refused it',
+      );
+    }
   }
 }
 
 /**
- * Ring the handset that just registered, the way a real call would.
+ * Ring the handset that just registered, the way a real call would, and say
+ * what became of it.
  *
  * --wake proves the switch can get the app to register; it stops there. What
  * a caller hears is decided by the next step -- the INVITE arriving, and
  * Telecom being told to ring -- and until now the only way to test it was to
  * phone the line and report back. Originate over the same AMI session dials
- * the endpoint directly, and the handset's receipt says what it did with it.
+ * the endpoint the moment it registers.
+ *
+ * "Successfully queued" is all the acknowledgement says. The verdict is the
+ * OriginateResponse that follows, and it splits the remaining fault in two.
+ * A leg the handset answered ringing, or that the switch waited out its
+ * whole timeout for, is an INVITE that arrived: the app had the call, and
+ * what it did with it is Telecom's business and the receipt's. A leg that
+ * failed within a couple of seconds never got there. The channel's state a
+ * moment in says the same thing from the other side.
  */
 async function ringIt(client, endpoint) {
+  const TIMEOUT_S = 25;
+
+  // Listening before asking: with Async the failure can come back faster than
+  // the acknowledgement.
+  let dismiss = () => {};
+  const verdict = new Promise((resolve) => {
+    const onEvent = (e) => {
+      if (e.Event !== 'OriginateResponse') return;
+      if (e.Channel && !String(e.Channel).includes(endpoint)) return;
+      finish(e);
+    };
+    const timer = setTimeout(() => finish(null), (TIMEOUT_S + 8) * 1000);
+    const finish = (e) => {
+      clearTimeout(timer);
+      client.off('event', onEvent);
+      resolve(e);
+    };
+    dismiss = () => finish(null);
+    client.on('event', onEvent);
+  });
+
+  const askedAt = Date.now();
   const res = await client
     .action({
       Action: 'Originate',
       Channel: `PJSIP/${endpoint}`,
       Application: 'Wait',
-      Data: '25',
+      Data: String(TIMEOUT_S),
       CallerID: '"Push doctor" <0000>',
-      Timeout: '25000',
+      Timeout: String(TIMEOUT_S * 1000),
       Async: 'true',
     })
     .catch((err) => ({ Response: 'Error', Message: err.message }));
-  if (/success/i.test(String(res.Response ?? ''))) {
-    ok(`${endpoint} is being called now`, 'from the switch, as "Push doctor" -- the handset should be ringing; its receipt below says what it saw');
-  } else {
+  if (!/success/i.test(String(res.Response ?? ''))) {
+    dismiss();
     bad(`${endpoint} could not be called`, res.Message || 'the switch refused the Originate',
       'the AMI account needs write=originate for this; the wake itself does not');
+    return;
+  }
+  ok(`${endpoint} is being called now`, `from the switch, as "Push doctor" -- answer it if it rings; the verdict follows in up to ${TIMEOUT_S}s`);
+
+  // The leg to the handset, a moment in, from the switch's side.
+  await new Promise((r) => setTimeout(r, 2500));
+  const status = await client.action({ Action: 'Status' }).catch(() => null);
+  const legs = (status?.rows ?? []).filter((r) => String(r.Channel ?? '').startsWith(`PJSIP/${endpoint}-`));
+  if (legs.length) {
+    ok(`the switch has a channel to ${endpoint}`,
+      legs.map((r) => `${r.Channel}: ${r.ChannelStateDesc ?? r.State ?? '?'}`).join(', '));
+  } else {
+    warn(`the switch shows no channel to ${endpoint} two seconds in`, 'the INVITE may have failed at once; the verdict below says');
+  }
+
+  const e = await verdict;
+  const took = (Date.now() - askedAt) / 1000;
+  if (!e) {
+    warn(`${endpoint}: no verdict from the switch within ${TIMEOUT_S + 8}s`,
+      'it may still be up, or the AMI account lacks read=call for OriginateResponse');
+    return;
+  }
+  const reason = Number(e.Reason);
+  const said = { 0: 'failed', 1: 'was hung up', 3: 'rang and was not answered', 4: 'was answered', 5: 'was busy', 8: 'could not be reached' }[reason]
+    ?? `ended with reason ${e.Reason}`;
+  const detail = `OriginateResponse ${e.Response ?? '?'}, reason ${e.Reason ?? '?'}, after ${took.toFixed(1)}s`;
+  if (reason === 4) {
+    ok(`${endpoint} answered`, `${detail} -- the whole path works from this side`);
+  } else if (reason === 3 || (reason === 0 && took >= TIMEOUT_S - 3)) {
+    bad(
+      `${endpoint} ${said}`,
+      `${detail}: the INVITE reached the handset${reason === 3 ? ' and it replied ringing' : ', which never replied ringing or answered'} -- the app had the call and did not show it`,
+      'that is Telecom, not registration or the wake. A build with receipts says what the OS answered: rebuild from current HEAD, reinstall, run this again',
+    );
+  } else {
+    bad(
+      `${endpoint} ${said}`,
+      `${detail}: the INVITE did not reach a ringing handset`,
+      `check the endpoint's transport and the switch log around the dial: sudo asterisk -rx "pjsip show endpoint ${endpoint}"`,
+    );
   }
 }
 
