@@ -603,13 +603,35 @@ async function awaitReceipts() {
         .map((s) => `${s.what}${s.registration ? `=${s.registration}` : ''}${s.status ? `=${s.status}` : ''} @${((s.at ?? 0) / 1000).toFixed(1)}s${s.registeredAfterMs != null ? ` (registered at ${(s.registeredAfterMs / 1000).toFixed(1)}s)` : ''}${s.error ? ` (${s.error})` : ''}`)
         .join(' -> ');
       const tel = report.telecom;
-      const telecom = tel ? ` | telecom: available=${tel.available}, account=${tel.account}, presented=${tel.presented ? `NO (${tel.presented})` : 'yes'}` : '';
+      // The channel is only in receipts from builds that report it; older
+      // ones say nothing about it rather than "never created".
+      const channel = tel && 'channel' in tel
+        ? `, channel=${tel.channel ? `importance ${tel.channel.importance}` : 'never created'}`
+        : '';
+      const telecom = tel ? ` | telecom: available=${tel.available}, account=${tel.account}, presented=${tel.presented ? `NO (${tel.presented})` : 'yes'}${channel}` : '';
       const line = `build ${report.build ?? '?'}, ${((report.ms ?? 0) / 1000).toFixed(1)}s: ${steps || 'no steps'}${telecom}`;
       if (report.outcome === 'arrived' && tel?.presented) {
         bad(`${endpoint} got the call and the OS would not show it`, line, `Telecom refused: ${tel.presented}`);
       } else if (report.outcome === 'arrived' && tel && tel.account === false) {
         bad(`${endpoint} got the call and has no calling account enabled`, line,
           'the app\'s Settings screen can enable it; without it Telecom shows nothing and the call rings out');
+      } else if (report.outcome === 'arrived' && tel && 'channel' in tel && tel.channel === null) {
+        // The store handed the call to Telecom, Telecom raised no error, and the
+        // notification that rings was never created -- so onShowIncomingCallUi
+        // never ran. Telecom accepted the call and showed nothing for it.
+        bad(
+          `${endpoint} got the call, Telecom took it, and never asked the app to ring`,
+          line,
+          'the ringing notification\'s channel does not exist, so Telecom never called onShowIncomingCallUi: ' +
+            'check the handset for another calling app holding Telecom, an ongoing call, or a Do Not Disturb ' +
+            'rule that blocks calls from apps that are not the phone app',
+        );
+      } else if (report.outcome === 'arrived' && tel?.channel && Number(tel.channel.importance) === 0) {
+        bad(
+          `${endpoint} got the call and its ringing notification is turned off`,
+          line,
+          'on the handset: Settings > Apps > Skyway > Notifications > Incoming calls, and turn it on',
+        );
       } else if (report.outcome === 'arrived') ok(`${endpoint} says the call arrived and was shown`, line);
       else bad(`${endpoint} says: ${report.outcome ?? 'unknown'}`, line, receiptAdvice(report));
     }
