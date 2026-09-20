@@ -539,8 +539,8 @@ describe('a read class the switch has not re-read', () => {
   test('a build that calls itself local is told it predates receipts', () => {
     contacts({ mode: 'list', aors: [] });
     const out = doctor('--wake').stdout;
-    assert.match(out, /sent no receipt -- this build reports itself as "(unknown|1\.1\.0\+local)"/);
-    assert.match(out, /rebuild from current HEAD/);
+    assert.match(out, /sent no receipt -- this build carries no commit stamp \("(unknown|1\.1\.0\+local)"\)/);
+    assert.match(out, /predates receipts, or it was built where git could not be read/);
   });
 
 });

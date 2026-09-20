@@ -680,6 +680,11 @@ CREATE TABLE IF NOT EXISTS push_tokens (
   last_wake_at          TEXT,
   last_wake_report      TEXT    NOT NULL DEFAULT '',
   last_wake_reported_at TEXT,
+  -- The last time this install tried to send a receipt, whatever became of
+  -- it. A refused one still proves the build has the code and can reach the
+  -- portal, which a missing receipt on its own cannot say.
+  last_receipt_attempt_at    TEXT,
+  last_receipt_attempt_error TEXT    NOT NULL DEFAULT '',
   -- active until the far end tells us otherwise. Apple and Google both report
   -- a token that has been uninstalled or rotated, and a platform that ignores
   -- that keeps paying to push at handsets that are gone.

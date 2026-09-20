@@ -32,13 +32,27 @@ router.post(
     const body = parse(receiptSchema, req.body);
     const token = db
       .prepare(
-        `SELECT t.id FROM push_tokens t
+        `SELECT t.id, t.last_wake_id FROM push_tokens t
            JOIN devices d ON d.id = t.device_id
           WHERE d.install_id = ? AND d.kind = 'mobile'
-            AND t.last_wake_id <> '' AND t.last_wake_id = ?`,
+          ORDER BY t.id DESC LIMIT 1`,
       )
-      .get(body.install_id, body.call_id);
-    if (!token) throw new HttpError(404, 'No wake with that id was sent to that install.');
+      .get(body.install_id);
+    if (!token) throw new HttpError(404, 'No such install.');
+    if (!token.last_wake_id || token.last_wake_id !== body.call_id) {
+      // Recorded before it is refused. A refusal still says the build has
+      // the receipt code and could reach the portal, which is most of what a
+      // missing receipt leaves in doubt -- and the doctor reads it.
+      db.prepare(
+        `UPDATE push_tokens SET last_receipt_attempt_at = datetime('now'), last_receipt_attempt_error = ? WHERE id = ?`,
+      ).run(
+        token.last_wake_id
+          ? 'the wake id did not match the last wake sent to this install'
+          : 'no wake has been sent to this install',
+        token.id,
+      );
+      throw new HttpError(404, 'No wake with that id was sent to that install.');
+    }
 
     let report = '';
     try {
@@ -47,7 +61,10 @@ router.post(
       report = '';
     }
     db.prepare(
-      `UPDATE push_tokens SET last_wake_report = ?, last_wake_reported_at = datetime('now') WHERE id = ?`,
+      `UPDATE push_tokens
+          SET last_wake_report = ?, last_wake_reported_at = datetime('now'),
+              last_receipt_attempt_at = datetime('now'), last_receipt_attempt_error = ''
+        WHERE id = ?`,
     ).run(report, token.id);
     res.json({ data: { ok: true } });
   }),

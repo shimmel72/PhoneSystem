@@ -101,4 +101,27 @@ describe('the wake receipt', () => {
     const res = await receipt({ install_id: 'i-1', report: {} });
     assert.ok([400, 422].includes(res.status), `expected a validation status, got ${res.status}`);
   });
+
+  const attempt = () =>
+    JSON.parse(
+      inDb(
+        `process.stdout.write(JSON.stringify(db.prepare(
+           "SELECT last_receipt_attempt_at, last_receipt_attempt_error FROM push_tokens WHERE id = 1").get()));`,
+      ),
+    );
+
+  test('a refused receipt is recorded against the install, so a trying build is told from a silent one', async () => {
+    const res = await receipt({ install_id: 'i-1', call_id: 'not-this-one', report: {} });
+    assert.equal(res.status, 404);
+    const a = attempt();
+    assert.ok(a.last_receipt_attempt_at, 'the attempt was not recorded');
+    assert.match(a.last_receipt_attempt_error, /did not match the last wake/);
+  });
+
+  test('an accepted receipt clears the recorded refusal', async () => {
+    const res = await receipt({ install_id: 'i-1', call_id: 'wake-abc', report: { outcome: 'ceiling' } });
+    assert.equal(res.status, 200);
+    assert.equal(attempt().last_receipt_attempt_error, '');
+  });
+
 });

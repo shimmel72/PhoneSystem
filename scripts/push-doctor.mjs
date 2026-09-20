@@ -637,14 +637,28 @@ async function awaitReceipts() {
     }
     if (pending.size) await new Promise((r) => setTimeout(r, 250));
   }
-  for (const endpoint of pending.keys()) {
+  const attempted = db.prepare(
+    'SELECT last_receipt_attempt_at, last_receipt_attempt_error FROM push_tokens WHERE id = ?',
+  );
+  for (const [endpoint, id] of pending) {
     const build = appBuilds.get(endpoint) || '';
-    // A build stamped with its commit is one that can send receipts. One that
-    // calls itself local, or says nothing, is older than the receipt code.
-    if (!/\+[0-9a-f]{7}/.test(build)) {
+    const a = attempted.get(id);
+    // A refusal recorded since the wake went out is a handset that tried: the
+    // build has the code and the portal was reachable, whatever the answer.
+    const tried = a?.last_receipt_attempt_at && Date.parse(`${a.last_receipt_attempt_at}Z`) >= wakeSentAt - 5000;
+    if (tried) {
+      warn(
+        `${endpoint} tried to send a receipt and was refused`,
+        `${a.last_receipt_attempt_at} UTC: ${a.last_receipt_attempt_error || 'no reason recorded'} -- so this build has the ` +
+          'receipt code and can reach the portal; the refusal is on this side',
+      );
+    } else if (!/\+[0-9a-f]{7}/.test(build)) {
+      // No stamp means one of two things, and this used to say only the first.
       warn(
         `${endpoint} sent no receipt`,
-        `this build reports itself as "${build || 'unknown'}", which predates receipts -- rebuild from current HEAD (npm run apk stamps the commit now), reinstall, sign in once`,
+        `this build carries no commit stamp ("${build || 'unknown'}"): it predates receipts, or it was built where git ` +
+          'could not be read. If it was built from current HEAD, the portal must be restarted after the pull for the ' +
+          'receipt route to exist',
       );
     } else {
       warn(
