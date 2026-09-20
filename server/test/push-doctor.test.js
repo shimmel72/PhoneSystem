@@ -232,6 +232,7 @@ describe('a read class the switch has not re-read', () => {
        import fs from 'node:fs';
        const CONTACTS = ${JSON.stringify(contactsFile())};
        let asked = 0;
+       let lastPlan = null;
        const server = net.createServer((socket) => {
          socket.setEncoding('utf8');
          socket.write('Asterisk Call Manager/1.1\\r\\n');
@@ -244,7 +245,11 @@ describe('a read class the switch has not re-read', () => {
              const id = /^ActionID: (.*)$/m.exec(msg)?.[1] ?? '';
              buffer = buffer.slice(at + 4);
              let plan = { mode: 'list', aors: [] };
-             try { plan = JSON.parse(fs.readFileSync(CONTACTS, 'utf8')); } catch {}
+             let raw = '';
+             try { raw = fs.readFileSync(CONTACTS, 'utf8'); plan = JSON.parse(raw); } catch {}
+             // A fresh plan is a fresh run: 'appear' counts looks from the
+             // moment a test wrote it, not from this switch's own start.
+             if (raw !== lastPlan) { lastPlan = raw; asked = 0; }
              // A login without write=user is refused a UserEvent, with an
              // Error the client resolves rather than rejects.
              if (plan.probe === 'refuse' && /^Action: UserEvent$/m.test(msg)) {
@@ -265,7 +270,10 @@ describe('a read class the switch has not re-read', () => {
              }
              socket.write('Response: Success\\r\\nActionID: ' + id + '\\r\\nEventList: start\\r\\n\\r\\n');
              for (const aor of aors) {
-               socket.write('Event: ContactList\\r\\nActionID: ' + id + '\\r\\nAOR: ' + aor + '\\r\\nStatus: Reachable\\r\\n\\r\\n');
+               const named = plan.naming === 'modern'
+                 ? 'ObjectName: ' + aor + ';@deadbeef\\r\\nEndpoint: ' + aor
+                 : 'AOR: ' + aor;
+               socket.write('Event: ContactList\\r\\nActionID: ' + id + '\\r\\n' + named + '\\r\\nStatus: Reachable\\r\\n\\r\\n');
              }
              socket.write('Event: ContactListComplete\\r\\nActionID: ' + id + '\\r\\nEventList: Complete\\r\\n\\r\\n');
            }
@@ -337,6 +345,21 @@ describe('a read class the switch has not re-read', () => {
   test('a contact that appears after the wake is the app coming back', () => {
     contacts({ mode: 'appear', aors: ['acme-app-dana'] });
     assert.match(doctor('--wake').stdout, /acme-app-dana registered -- the wake reached the app/);
+  });
+
+  test('a contact named the modern way, "aor;@hash" with no AOR field, is still the app', () => {
+    // What a switch from the last several years actually sends. Split on a
+    // slash, this read as "acme-app-dana;@deadbeef", matched nothing, and a
+    // handset that had registered was reported as absent.
+    contacts({ mode: 'appear', aors: ['acme-app-dana'], naming: 'modern' });
+    assert.match(doctor('--wake').stdout, /acme-app-dana registered -- the wake reached the app/);
+  });
+
+  test('an absent handset is reported with every contact the switch did show', () => {
+    contacts({ mode: 'list', aors: ['somebody-else'], naming: 'modern' });
+    const out = doctor('--wake').stdout;
+    assert.match(out, /acme-app-dana did not register/);
+    assert.match(out, /contacts seen: somebody-else;@deadbeef/);
   });
 
   test('no contact at all is the wake landing on a handset that ignored it', () => {

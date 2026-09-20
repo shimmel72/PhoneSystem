@@ -57,6 +57,7 @@ import { router as resourceRoutes, documentRouter as faxDocumentRouter } from '.
 import { router as portingRoutes } from './routes/porting.js';
 import { router as deviceRoutes } from './routes/devices.js';
 import { router as mobileRoutes } from './routes/mobile.js';
+import { router as wakeReceiptRoutes } from './routes/wake-receipt.js';
 import { router as provisioningRoutes } from './routes/provisioning.js';
 import { router as provisioningPublicRoutes } from './routes/provisioning-public.js';
 import { router as recordingRoutes, audioRouter as recordingAudioRouter } from './routes/recordings.js';
@@ -332,6 +333,12 @@ secured.use('/system', systemRoutes);
 // The mobile softphone's own slice. Guarded inside the router by both the
 // account kind and the token audience, so a portal session cannot reach it.
 secured.use('/app', appRoutes);
+// A handset's account of a call wake, ahead of the gate. It is sent from a
+// headless start where restoring the session may be the thing that failed,
+// so it authenticates with the wake's own id instead. Only POST /wake-receipt
+// lives here; everything else under /api/mobile falls through to the gate.
+// See routes/wake-receipt.js.
+app.use('/api/mobile', wakeReceiptRoutes);
 app.use('/api', secured);
 
 // Serve the built SPA when it exists, so one process can host everything.

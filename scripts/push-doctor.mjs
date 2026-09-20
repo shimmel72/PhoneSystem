@@ -176,9 +176,11 @@ const installsOf = db.prepare(
  * check by hand.
  */
 const appEndpoints = new Set();
+/** The token behind each of those endpoints, for the receipt it may send back. */
+const appTokenIds = new Map();
 
 const tokensOf = db.prepare(
-  `SELECT platform, voip, status, last_error, last_push_at, updated_at, app_version
+  `SELECT id, platform, voip, status, last_error, last_push_at, updated_at, app_version
      FROM push_tokens WHERE device_id = ? ORDER BY id`,
 );
 
@@ -215,6 +217,7 @@ for (const line of lines) {
         // Keyed off the error and this skipped exactly the handset whose
         // previous push failed -- the one most worth watching.
         appEndpoints.add(install.sip_username);
+        appTokenIds.set(install.sip_username, t.id);
         if (t.last_error) warn(`${what}`, `last error: ${t.last_error} (${when})`);
         else ok(what, when);
       }
@@ -540,6 +543,74 @@ if (sendWake) {
     else bad(`${line.number}`, `nothing was woken (${res.failed} failed of ${res.tokens ?? 0} token(s))`);
   }
   await confirmRegistered();
+  await awaitReceipts();
+}
+
+/**
+ * What the handset itself says it did, which is the one account nothing on
+ * this side can give.
+ *
+ * Every other check here watches the switch for the handset's shadow: a
+ * contact appearing, or not. When it does not, the reasons range from a task
+ * that never ran to a registration refused with a reason only the handset
+ * saw, and from here they are all the same silence. So a build that can
+ * reports back -- what it restored, whether it rebuilt the stack, what the
+ * registration said and when, whether the call arrived -- against the wake's
+ * own id, and it is printed here. A handset that says nothing is reported as
+ * that, which is itself a finding: no task ran, or an older build.
+ */
+async function awaitReceipts() {
+  if (!appTokenIds.size) return;
+  const receipt = db.prepare(
+    `SELECT last_wake_id, last_wake_at, last_wake_report, last_wake_reported_at
+       FROM push_tokens WHERE id = ?`,
+  );
+  const until = Date.now() + 4000;
+  const pending = new Map(appTokenIds);
+  while (pending.size && Date.now() < until) {
+    for (const [endpoint, id] of pending) {
+      const row = receipt.get(id);
+      if (!row?.last_wake_reported_at || !row.last_wake_report) continue;
+      pending.delete(endpoint);
+      let report = null;
+      try {
+        report = JSON.parse(row.last_wake_report);
+      } catch {
+        warn(`${endpoint} sent a receipt that would not parse`, row.last_wake_report.slice(0, 120));
+        continue;
+      }
+      const steps = (report.steps ?? [])
+        .map((s) => `${s.what}${s.registration ? `=${s.registration}` : ''}${s.status ? `=${s.status}` : ''} @${((s.at ?? 0) / 1000).toFixed(1)}s${s.error ? ` (${s.error})` : ''}`)
+        .join(' -> ');
+      const line = `build ${report.build ?? '?'}, ${((report.ms ?? 0) / 1000).toFixed(1)}s: ${steps || 'no steps'}`;
+      if (report.outcome === 'arrived') ok(`${endpoint} says the call arrived`, line);
+      else bad(`${endpoint} says: ${report.outcome ?? 'unknown'}`, line, receiptAdvice(report));
+    }
+    if (pending.size) await new Promise((r) => setTimeout(r, 250));
+  }
+  for (const endpoint of pending.keys()) {
+    warn(
+      `${endpoint} sent no receipt`,
+      'the wake task never ran, the build predates receipts, or it had no network to send one with',
+    );
+  }
+}
+
+/** The next thing to look at, from what the handset reported. */
+function receiptAdvice(report) {
+  switch (report.outcome) {
+    case 'no_session':
+      return 'the app could not restore its sign-in headless; sign out and back in on the handset';
+    case 'failed':
+      return 'the registration was refused -- the error above is the switch\'s own words';
+    case 'ceiling':
+      return 'it registered (or tried) and no INVITE reached it inside the hold; check MOBILE_WAKE_SECONDS ' +
+        'against the registration time above, and that the switch dialled the app endpoint';
+    case 'threw':
+      return 'the wake path threw; the error above names where';
+    default:
+      return 'read the steps above; the last one is where it stopped';
+  }
 }
 
 /**
@@ -576,7 +647,10 @@ async function confirmRegistered() {
     reconnect: false,
   });
 
-  /** The AORs pjsip currently holds a contact for. */
+  /** Every contact name the switch has shown, verbatim, for the report. */
+  const rawSeen = new Set();
+
+  /** The endpoints pjsip currently holds a contact for. */
   const registered = async () => {
     const res = await client.action({ Action: 'PJSIPShowContacts' });
     // A refused action resolves like any other, with no rows on it. Treated as
@@ -587,9 +661,15 @@ async function confirmRegistered() {
     }
     const found = new Set();
     for (const row of res.rows ?? []) {
-      // Asterisk has spelled this AOR and Aor across versions, and ObjectName
-      // is "<aor>/<uri>" when neither is there.
-      const aor = row.AOR ?? row.Aor ?? String(row.ObjectName ?? '').split('/')[0];
+      // A registered contact is named "<aor>;@<hash>" on a modern switch and
+      // "<aor>/<uri>" on an old one, and the event carries no AOR field on
+      // either -- the Endpoint field is the exact name, when it is there.
+      // This split only on the slash, so on a modern switch every contact
+      // read as "<aor>;@<hash>", matched nothing, and a handset that had
+      // registered perfectly was reported as one that never appeared.
+      const name = String(row.ObjectName ?? row.Endpoint ?? '');
+      if (name) rawSeen.add(name);
+      const aor = row.Endpoint ?? row.AOR ?? row.Aor ?? name.split(/[;/]/)[0];
       if (aor) found.add(String(aor));
     }
     return found;
@@ -618,7 +698,7 @@ async function confirmRegistered() {
         bad(
           `${endpoint} did not register`,
           `Google accepted the push and no contact appeared within ${limitMs / 1000}s, so the wake ` +
-            'reached the handset and the app did nothing with it',
+            `reached the handset and the app did nothing with it (contacts seen: ${[...rawSeen].join(', ') || 'none'})`,
           'check the app is a build that registers from the wake, that it is signed in, and that ' +
             'the handset was closed rather than force-stopped -- a force-stopped app is sent nothing',
         );

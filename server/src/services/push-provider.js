@@ -582,9 +582,23 @@ async function deliver(rows, { build, voip, ttlSeconds = 30 }) {
           ttlSeconds,
           payload,
         });
-        db.prepare(
-          `UPDATE push_tokens SET last_push_at = datetime('now'), last_error = '' WHERE id = ?`,
-        ).run(row.id);
+        // A call wake leaves its id on the token, so the receipt the handset
+        // sends back can be matched to it -- and so a receipt can only come
+        // from a handset that actually received this push. A new wake clears
+        // the last receipt, so a stale one is never read as this one's.
+        if (payload.type === 'incoming_call' && payload.call_id) {
+          db.prepare(
+            `UPDATE push_tokens
+                SET last_push_at = datetime('now'), last_error = '',
+                    last_wake_id = ?, last_wake_at = datetime('now'),
+                    last_wake_report = '', last_wake_reported_at = NULL
+              WHERE id = ?`,
+          ).run(String(payload.call_id), row.id);
+        } else {
+          db.prepare(
+            `UPDATE push_tokens SET last_push_at = datetime('now'), last_error = '' WHERE id = ?`,
+          ).run(row.id);
+        }
         woken++;
         // One line per success, because until now a push that worked and a
         // push that was never attempted left the same journal: nothing. The

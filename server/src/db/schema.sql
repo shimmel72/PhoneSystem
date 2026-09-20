@@ -671,6 +671,15 @@ CREATE TABLE IF NOT EXISTS push_tokens (
   -- enough priority to register and answer in time.
   voip         INTEGER NOT NULL DEFAULT 1,
   app_version  TEXT    NOT NULL DEFAULT '',
+  -- The last call wake sent to this token, and what the handset said it did
+  -- with it. The id is the wake's own call_id, which only the handset the
+  -- push reached can know -- so a receipt quoting it needs no session, and
+  -- the state it describes is one where restoring a session may be exactly
+  -- what failed. See /mobile/wake-receipt.
+  last_wake_id          TEXT    NOT NULL DEFAULT '',
+  last_wake_at          TEXT,
+  last_wake_report      TEXT    NOT NULL DEFAULT '',
+  last_wake_reported_at TEXT,
   -- active until the far end tells us otherwise. Apple and Google both report
   -- a token that has been uninstalled or rotated, and a platform that ignores
   -- that keeps paying to push at handsets that are gone.

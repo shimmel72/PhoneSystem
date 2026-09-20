@@ -726,6 +726,11 @@ export const ADDED_COLUMNS = [
   // same code. Empty is every group that was not made into one.
   ['ring_groups', 'options', "TEXT NOT NULL DEFAULT '[]'"],
   ['ring_groups', 'menu_timeout', 'INTEGER NOT NULL DEFAULT 5'],
+  // What the handset did with the last call wake -- see /mobile/wake-receipt.
+  ['push_tokens', 'last_wake_id', "TEXT NOT NULL DEFAULT ''"],
+  ['push_tokens', 'last_wake_at', 'TEXT'],
+  ['push_tokens', 'last_wake_report', "TEXT NOT NULL DEFAULT ''"],
+  ['push_tokens', 'last_wake_reported_at', 'TEXT'],
 ];
 
 /**
