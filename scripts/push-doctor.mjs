@@ -608,13 +608,50 @@ async function awaitReceipts() {
       const channel = tel && 'channel' in tel
         ? `, channel=${tel.channel ? `importance ${tel.channel.importance}` : 'never created'}`
         : '';
-      const telecom = tel ? ` | telecom: available=${tel.available}, account=${tel.account}, presented=${tel.presented ? `NO (${tel.presented})` : 'yes'}${channel}` : '';
+      // Telecom's own record, from builds that keep one: when it built the
+      // connection and when it asked the app to show it, in milliseconds after
+      // the app reported the call. Everything else on this line is inference.
+      const asked = tel && 'shown' in tel
+        ? `, telecom ${
+          tel.failed ? `refused to build the call (${tel.failed})`
+            : tel.shown != null ? `asked the app to ring at +${(tel.shown / 1000).toFixed(2)}s`
+              : tel.built != null ? 'built the call and never asked the app to show it'
+                : 'never built the call'}`
+        : '';
+      const telecom = tel ? ` | telecom: available=${tel.available}, account=${tel.account}, presented=${tel.presented ? `NO (${tel.presented})` : 'yes'}${channel}${asked}` : '';
       const line = `build ${report.build ?? '?'}, ${((report.ms ?? 0) / 1000).toFixed(1)}s: ${steps || 'no steps'}${telecom}`;
+      const recorded = report.outcome === 'arrived' && tel && 'shown' in tel;
       if (report.outcome === 'arrived' && tel?.presented) {
         bad(`${endpoint} got the call and the OS would not show it`, line, `Telecom refused: ${tel.presented}`);
       } else if (report.outcome === 'arrived' && tel && tel.account === false) {
         bad(`${endpoint} got the call and has no calling account enabled`, line,
           'the app\'s Settings screen can enable it; without it Telecom shows nothing and the call rings out');
+      } else if (recorded && tel.failed) {
+        bad(
+          `${endpoint} got the call and Telecom would not build it`,
+          line,
+          `onCreateIncomingConnectionFailed for the ${tel.failed} call: another call was in progress on the ` +
+            'handset, or Telecom refused this account -- end the other call and run this again',
+        );
+      } else if (recorded && tel.shown == null) {
+        bad(
+          `${endpoint} got the call, Telecom ${tel.built != null ? 'built it and never asked the app to show it' : 'never built it'}`,
+          line,
+          tel.built != null
+            ? 'the connection exists and onShowIncomingCallUi never ran. Android only makes that call for a ' +
+              'connection carrying PROPERTY_SELF_MANAGED -- builds before the fix did not set it -- or Telecom ' +
+              'is showing its own screen because another call is in progress'
+            : 'Telecom never bound the ConnectionService: a second calling app may hold Telecom, or the service ' +
+              'declaration is missing from the installed build\'s manifest',
+        );
+      } else if (recorded && tel.channel && Number(tel.channel.importance) === 0) {
+        bad(
+          `${endpoint} got the call, Telecom asked for it to ring, and the ringing notification is turned off`,
+          line,
+          'on the handset: Settings > Apps > Skyway > Notifications > Incoming calls, and turn it on',
+        );
+      } else if (recorded) {
+        ok(`${endpoint} says Telecom asked it to ring at +${(tel.shown / 1000).toFixed(2)}s`, line);
       } else if (report.outcome === 'arrived' && tel && 'channel' in tel && tel.channel === null) {
         // The store handed the call to Telecom, Telecom raised no error, and the
         // notification that rings was never created -- so onShowIncomingCallUi
