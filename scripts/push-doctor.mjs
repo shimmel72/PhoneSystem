@@ -618,7 +618,17 @@ async function awaitReceipts() {
               : tel.built != null ? 'built the call and never asked the app to show it'
                 : 'never built the call'}`
         : '';
-      const telecom = tel ? ` | telecom: available=${tel.available}, account=${tel.account}, presented=${tel.presented ? `NO (${tel.presented})` : 'yes'}${channel}${asked}` : '';
+      // What the ringing notification found when it was posted, from builds
+      // that record it: a ring the system asked for can still make no sound.
+      const ringing = tel && 'posted' in tel
+        ? [
+          tel.posted === false ? 'the ringing notification was refused' : '',
+          tel.notifications === false ? 'notifications are off for the app' : '',
+          tel.importance != null && Number(tel.importance) < 4 ? `Incoming calls channel importance ${tel.importance} (needs 4, High)` : '',
+          tel.fullScreen === false ? 'full-screen notifications are off for the app' : '',
+        ].filter(Boolean)
+        : [];
+      const telecom = tel ? ` | telecom: available=${tel.available}, account=${tel.account}, presented=${tel.presented ? `NO (${tel.presented})` : 'yes'}${channel}${asked}${ringing.length ? `; ${ringing.join('; ')}` : ''}` : '';
       const line = `build ${report.build ?? '?'}, ${((report.ms ?? 0) / 1000).toFixed(1)}s: ${steps || 'no steps'}${telecom}`;
       const recorded = report.outcome === 'arrived' && tel && 'shown' in tel;
       if (report.outcome === 'arrived' && tel?.presented) {
@@ -643,6 +653,14 @@ async function awaitReceipts() {
               'is showing its own screen because another call is in progress'
             : 'Telecom never bound the ConnectionService: a second calling app may hold Telecom, or the service ' +
               'declaration is missing from the installed build\'s manifest',
+        );
+      } else if (recorded && tel.shown != null && (tel.posted === false || tel.notifications === false)) {
+        bad(
+          `${endpoint} got the call, Telecom asked for it to ring, and the ringing notification ${tel.posted === false ? 'was refused' : 'is not allowed'}`,
+          line,
+          tel.notifications === false
+            ? 'on the handset: Settings > Apps > Skyway > Notifications, and allow them -- Android 13 asks once and never again'
+            : 'the system refused the notification; the handset\'s Last wake-up line and logcat carry the reason',
         );
       } else if (recorded && tel.channel && Number(tel.channel.importance) === 0) {
         bad(
