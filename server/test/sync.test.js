@@ -491,6 +491,49 @@ describe('warning when a dialplan cannot wake the apps on it', () => {
 });
 
 /**
+ * A checkout ahead of the portal that runs it.
+ *
+ * git pull hands the timer this generator the next minute; the portal's own
+ * process, which is what migrates the database, keeps running the old code
+ * until somebody restarts it. In between, every minute, new code meets a
+ * database without the call-controller column.
+ */
+describe('a database the portal has not migrated yet', () => {
+  before(() => {
+    freshScratch();
+    inDb(`
+      db.exec('DROP VIEW ast_queue_members');
+      db.exec('ALTER TABLE devices DROP COLUMN call_controller');
+      db.exec(\`CREATE VIEW ast_queue_members AS
+        SELECT m.id AS uniqueid, 'PJSIP/' || d.sip_username AS interface
+          FROM queue_members m JOIN devices d ON d.extension_id = m.extension_id\`);
+    `);
+  });
+
+  after(removeScratch);
+
+  test('is rendered rather than failed every minute until the restart', () => {
+    const run = syncBoth();
+    assert.equal(run.status, 0, run.stderr);
+    assert.doesNotMatch(run.stderr, /no such column/);
+    const dialplan = fs.readFileSync(path.join(etc, 'extensions.d', 'tenant-1.conf'), 'utf8');
+    assert.match(dialplan, /Dial\(PJSIP\/alpha-1001,/, 'the handset rings as it did');
+  });
+
+  test('and the restart adds the column, with the rule behind it', () => {
+    const out = inDb(`
+      migrate();
+      console.log('COLUMN=' + db.prepare('PRAGMA table_info(devices)').all().some((c) => c.name === 'call_controller'));
+      console.log('VIEW=' + db.prepare("SELECT sql FROM sqlite_master WHERE name = 'ast_queue_members'").get().sql.includes('call_controller'));
+    `).toString();
+    assert.match(out, /COLUMN=true/);
+    assert.match(out, /VIEW=true/);
+    const run = syncBoth();
+    assert.equal(run.status, 0, run.stderr);
+  });
+});
+
+/**
  * The AMI read class, which decides whether the portal is sent a UserEvent at
  * all.
  *

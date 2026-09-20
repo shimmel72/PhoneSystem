@@ -2031,7 +2031,7 @@ function agreementSeed() {
   retireAgreement('fixed_margin');
 }
 
-function hasColumn(table, column) {
+export function hasColumn(table, column) {
   return (
     db.prepare(`SELECT count(*) AS n FROM pragma_table_info(?) WHERE name = ?`).get(table, column).n >
     0

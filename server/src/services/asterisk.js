@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { decrypt } from '../lib/secrets.js';
-import { db } from '../db/index.js';
+import { db, hasColumn } from '../db/index.js';
 import { blockPatterns, describeBlock } from '../lib/call-blocks.js';
 import { FEATURE_CODES } from '../lib/feature-codes.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
@@ -74,11 +74,37 @@ export function lineDevices(tenantId, number) {
   return devicesOnLine(tenantId, number).map((d) => d.sip_username);
 }
 
+/**
+ * `d.call_controller`, or a zero standing in for it on a database that does
+ * not have the column yet.
+ *
+ * The sync runs from the checkout, so a git pull hands it this generator the
+ * next minute; the portal's own process, which is what migrates the database,
+ * keeps running the old code until somebody restarts it. Between the two the
+ * column does not exist, and a query that names it fails every minute -- and
+ * silently, as far as anybody watching phones is concerned: the dialplan
+ * simply stops being updated. Until the restart the switch behaves as though
+ * no app had been made a controller, which is what every app is until
+ * somebody switches it on.
+ *
+ * Asked once per process. The sync is a oneshot, and the portal migrates
+ * before it renders anything.
+ */
+let controllerColumn;
+function callController() {
+  if (controllerColumn === undefined) {
+    controllerColumn = hasColumn('devices', 'call_controller')
+      ? 'd.call_controller'
+      : '0 AS call_controller';
+  }
+  return controllerColumn;
+}
+
 /** The in-service devices on a line, with what ringable() needs to know about each. */
 function devicesOnLine(tenantId, number) {
   return db
     .prepare(
-      `SELECT d.sip_username, d.kind, d.call_controller FROM devices d
+      `SELECT d.sip_username, d.kind, ${callController()} FROM devices d
          JOIN extensions e ON e.id = d.extension_id
          LEFT JOIN users u ON u.id = d.user_id
         WHERE e.tenant_id = ? AND e.number = ? AND e.status = 'active'
@@ -2989,7 +3015,7 @@ function appLines(tenantId) {
       // is not dialled by any of them, so waiting for it would hold every
       // caller for the full window on a handset nothing was ever going to
       // ring.
-      `SELECT e.id, e.number, d.sip_username, d.kind, d.call_controller
+      `SELECT e.id, e.number, d.sip_username, d.kind, ${callController()}
          FROM extensions e
          JOIN devices d ON d.extension_id = e.id AND d.status = 'active'
          LEFT JOIN users u ON u.id = d.user_id
@@ -6750,7 +6776,7 @@ export function renderDialplan(tenantId) {
     // The holder filter matters on a *shared* line: the line itself has no
     // holder, but a handset on it assigned to a disabled login must not ring
     // -- that handset's person has no service, wherever the phone sits.
-    `SELECT d.sip_username, d.kind, d.call_controller FROM devices d
+    `SELECT d.sip_username, d.kind, ${callController()} FROM devices d
        LEFT JOIN users u ON u.id = d.user_id
       WHERE d.extension_id = ? AND d.status = 'active'
         AND (d.user_id IS NULL OR u.status = 'active')
