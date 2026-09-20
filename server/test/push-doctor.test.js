@@ -344,7 +344,7 @@ describe('a read class the switch has not re-read', () => {
 
   test('a contact that appears after the wake is the app coming back', () => {
     contacts({ mode: 'appear', aors: ['acme-app-dana'] });
-    assert.match(doctor('--wake').stdout, /acme-app-dana registered -- the wake reached the app/);
+    assert.match(doctor('--wake').stdout, /acme-app-dana registered in [\d.]+s -- the wake reached the app/);
   });
 
   test('a contact named the modern way, "aor;@hash" with no AOR field, is still the app', () => {
@@ -352,7 +352,7 @@ describe('a read class the switch has not re-read', () => {
     // slash, this read as "acme-app-dana;@deadbeef", matched nothing, and a
     // handset that had registered was reported as absent.
     contacts({ mode: 'appear', aors: ['acme-app-dana'], naming: 'modern' });
-    assert.match(doctor('--wake').stdout, /acme-app-dana registered -- the wake reached the app/);
+    assert.match(doctor('--wake').stdout, /acme-app-dana registered in [\d.]+s -- the wake reached the app/);
   });
 
   test('an absent handset is reported with every contact the switch did show', () => {

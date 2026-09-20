@@ -82,7 +82,10 @@ for (const [k, v] of Object.entries(fromUnit)) process.env[k] ??= v;
 requireDatabase({ serverDir, envFile, what: 'Diagnosing app wake-ups' });
 
 const argv = process.argv.slice(2);
-const sendWake = argv.includes('--wake');
+// --call goes one step further than --wake: once the handset has registered,
+// the switch is asked to ring it, as a real call would.
+const placeCall = argv.includes('--call');
+const sendWake = argv.includes('--wake') || placeCall;
 const wanted = argv.filter((a) => !a.startsWith('--'))[0] ?? null;
 
 const ETC = process.env.ASTERISK_ETC || '/etc/asterisk';
@@ -178,6 +181,8 @@ const installsOf = db.prepare(
 const appEndpoints = new Set();
 /** The token behind each of those endpoints, for the receipt it may send back. */
 const appTokenIds = new Map();
+/** When the wake went out, so a contact's arrival can be timed against it. */
+let wakeSentAt = 0;
 
 const tokensOf = db.prepare(
   `SELECT id, platform, voip, status, last_error, last_push_at, updated_at, app_version
@@ -267,6 +272,17 @@ for (const tenantId of [...new Set(lines.map((l) => l.tenant_id))]) {
   try {
     onDisk = fs.readFileSync(file, 'utf8');
     ok(`${file}`, `${onDisk.split('\n').length} lines`);
+    // What the switch will actually wait for the app, read from the file it is
+    // running rather than from this process's environment. The two drift: the
+    // environment is what the next sync renders, the file is what the last one
+    // did. The wait is a loop of quarter-second ticks; see wakeEntry.
+    const ticks = /GotoIf\(\$\[\$\{PWTRY\} >= (\d+)\]\?ready\)/.exec(onDisk)?.[1];
+    if (ticks) {
+      const waits = Number(ticks) / 4;
+      const env = Number(process.env.MOBILE_WAKE_SECONDS ?? 8);
+      if (Math.abs(waits - env) < 0.3) ok(`the switch waits ${waits}s for the app to register`, 'as MOBILE_WAKE_SECONDS says');
+      else warn(`the switch waits ${waits}s for the app to register`, `MOBILE_WAKE_SECONDS is ${env}s here; the sync re-renders the file within a minute of that changing`);
+    }
   } catch (err) {
     bad(`${file}`, `cannot be read (${err.code || err.message})`,
       'run this on the switch, as root: sudo node scripts/push-doctor.mjs');
@@ -532,6 +548,7 @@ if (driver !== 'ami') {
 
 if (sendWake) {
   head('5. Sending a wake');
+  wakeSentAt = Date.now();
   for (const line of lines) {
     const res = await wakeInstalls({
       extensionId: line.id,
@@ -565,7 +582,7 @@ async function awaitReceipts() {
     `SELECT last_wake_id, last_wake_at, last_wake_report, last_wake_reported_at
        FROM push_tokens WHERE id = ?`,
   );
-  const until = Date.now() + 4000;
+  const until = Date.now() + (placeCall ? 14000 : 4000);
   const pending = new Map(appTokenIds);
   while (pending.size && Date.now() < until) {
     for (const [endpoint, id] of pending) {
@@ -580,10 +597,17 @@ async function awaitReceipts() {
         continue;
       }
       const steps = (report.steps ?? [])
-        .map((s) => `${s.what}${s.registration ? `=${s.registration}` : ''}${s.status ? `=${s.status}` : ''} @${((s.at ?? 0) / 1000).toFixed(1)}s${s.error ? ` (${s.error})` : ''}`)
+        .map((s) => `${s.what}${s.registration ? `=${s.registration}` : ''}${s.status ? `=${s.status}` : ''} @${((s.at ?? 0) / 1000).toFixed(1)}s${s.registeredAfterMs != null ? ` (registered at ${(s.registeredAfterMs / 1000).toFixed(1)}s)` : ''}${s.error ? ` (${s.error})` : ''}`)
         .join(' -> ');
-      const line = `build ${report.build ?? '?'}, ${((report.ms ?? 0) / 1000).toFixed(1)}s: ${steps || 'no steps'}`;
-      if (report.outcome === 'arrived') ok(`${endpoint} says the call arrived`, line);
+      const tel = report.telecom;
+      const telecom = tel ? ` | telecom: available=${tel.available}, account=${tel.account}, presented=${tel.presented ? `NO (${tel.presented})` : 'yes'}` : '';
+      const line = `build ${report.build ?? '?'}, ${((report.ms ?? 0) / 1000).toFixed(1)}s: ${steps || 'no steps'}${telecom}`;
+      if (report.outcome === 'arrived' && tel?.presented) {
+        bad(`${endpoint} got the call and the OS would not show it`, line, `Telecom refused: ${tel.presented}`);
+      } else if (report.outcome === 'arrived' && tel && tel.account === false) {
+        bad(`${endpoint} got the call and has no calling account enabled`, line,
+          'the app\'s Settings screen can enable it; without it Telecom shows nothing and the call rings out');
+      } else if (report.outcome === 'arrived') ok(`${endpoint} says the call arrived and was shown`, line);
       else bad(`${endpoint} says: ${report.outcome ?? 'unknown'}`, line, receiptAdvice(report));
     }
     if (pending.size) await new Promise((r) => setTimeout(r, 250));
@@ -593,6 +617,35 @@ async function awaitReceipts() {
       `${endpoint} sent no receipt`,
       'the wake task never ran, the build predates receipts, or it had no network to send one with',
     );
+  }
+}
+
+/**
+ * Ring the handset that just registered, the way a real call would.
+ *
+ * --wake proves the switch can get the app to register; it stops there. What
+ * a caller hears is decided by the next step -- the INVITE arriving, and
+ * Telecom being told to ring -- and until now the only way to test it was to
+ * phone the line and report back. Originate over the same AMI session dials
+ * the endpoint directly, and the handset's receipt says what it did with it.
+ */
+async function ringIt(client, endpoint) {
+  const res = await client
+    .action({
+      Action: 'Originate',
+      Channel: `PJSIP/${endpoint}`,
+      Application: 'Wait',
+      Data: '25',
+      CallerID: '"Push doctor" <0000>',
+      Timeout: '25000',
+      Async: 'true',
+    })
+    .catch((err) => ({ Response: 'Error', Message: err.message }));
+  if (/success/i.test(String(res.Response ?? ''))) {
+    ok(`${endpoint} is being called now`, 'from the switch, as "Push doctor" -- the handset should be ringing; its receipt below says what it saw');
+  } else {
+    bad(`${endpoint} could not be called`, res.Message || 'the switch refused the Originate',
+      'the AMI account needs write=originate for this; the wake itself does not');
   }
 }
 
@@ -691,7 +744,18 @@ async function confirmRegistered() {
 
     for (const endpoint of wanted) {
       if (now.has(endpoint) && !before.has(endpoint)) {
-        ok(`${endpoint} registered`, 'the wake reached the app and it came back');
+        // The number a real call lives or dies on: the dialplan waits
+        // MOBILE_WAKE_SECONDS for this contact and then dials whatever it
+        // has. A handset that comes back in twelve seconds against an
+        // eight-second wait registers perfectly and is never rung.
+        const took = ((Date.now() - wakeSentAt) / 1000).toFixed(1);
+        const window = Number(process.env.MOBILE_WAKE_SECONDS ?? 8);
+        ok(
+          `${endpoint} registered in ${took}s`,
+          `the wake reached the app and it came back` +
+            (Number(took) > window - 2 ? ` -- inside ${window}s, but with under two seconds to spare` : ` (the switch waits ${window}s)`),
+        );
+        if (placeCall) await ringIt(client, endpoint);
       } else if (now.has(endpoint)) {
         warn(`${endpoint} was already registered`, 'nothing to prove -- close the app fully and run this again');
       } else {
