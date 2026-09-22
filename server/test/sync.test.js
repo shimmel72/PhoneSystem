@@ -161,6 +161,108 @@ describe('pushing configuration to Asterisk', () => {
     assert.doesNotMatch(again, /indications/);
   });
 
+  test('a switch with no confbridge.conf is given the paging profiles, once, and the module is loaded', () => {
+    // Page() is a conference. app_page gives up before dialling anything if
+    // ConfBridge is not registered, and app_confbridge declines to load
+    // without confbridge.conf -- so on a switch built without `make samples`
+    // a page answered and hung up in the same second. The first run above
+    // wrote the file; here a fresh /etc/asterisk shows the write and the
+    // load, and the next run leaves both alone.
+    const file = path.join(etc, 'confbridge.conf');
+    assert.ok(fs.existsSync(file), 'the shipped file was not installed');
+    const shipped = fs.readFileSync(path.join(ROOT, 'deploy/asterisk/confbridge.conf'), 'utf8');
+    assert.equal(fs.readFileSync(file, 'utf8'), shipped);
+    // The two profiles Page() names by default, and nothing a page must not have.
+    assert.match(shipped, /^\[default_user\]\ntype=user/m);
+    assert.match(shipped, /^\[default_bridge\]\ntype=bridge/m);
+    assert.match(shipped, /^music_on_hold_when_empty=no/m);
+    assert.match(shipped, /^announce_user_count=no/m);
+
+    const etc2 = path.join(dir, 'etc-page');
+    fs.mkdirSync(etc2, { recursive: true });
+    const bin = path.join(dir, 'bin-page');
+    fs.mkdirSync(bin, { recursive: true });
+    const seen = path.join(dir, 'page-seen');
+    fs.writeFileSync(path.join(bin, 'asterisk'), `#!/bin/sh\necho "$2" >> ${seen}\necho "Loaded $2"\n`, { mode: 0o755 });
+    const run = () => execFileSync(process.execPath, [SCRIPT], {
+      cwd: ROOT,
+      env: { ...process.env, DB_PATH: dbPath, ASTERISK_ETC: etc2, PATH: `${bin}:${process.env.PATH}` },
+      encoding: 'utf8',
+    });
+    const out = run();
+    assert.match(out, /wrote\s+\S+confbridge\.conf/);
+    assert.match(out, /reloaded\s+module load app_confbridge\.so/);
+    // And app_page after it: it requires app_confbridge, so the loader
+    // refused it at the same boot, and loading app_confbridge alone leaves
+    // "No application 'Page'" exactly as it was.
+    assert.match(out, /reloaded\s+module load app_page\.so/);
+    const order = fs.readFileSync(seen, 'utf8');
+    assert.match(order, /^module load app_confbridge\.so$/m);
+    assert.ok(order.indexOf('module load app_confbridge.so') < order.indexOf('module load app_page.so'), 'the dependency first');
+    // A file that exists is the switch's own: not rewritten, not reloaded.
+    fs.writeFileSync(file, '[general]\n\n[default_user]\ntype=user\n\n[default_bridge]\ntype=bridge\nmax_members=5\n');
+    const again = run();
+    assert.doesNotMatch(again, /confbridge/);
+    assert.match(fs.readFileSync(path.join(etc2, 'confbridge.conf'), 'utf8'), /Page\(\) needs/, 'etc2 keeps the copy it was given');
+  });
+
+  test('a module that turns out to be running already is reloaded rather than reported', () => {
+    // `module load` on a module that is loaded answers "already loaded and
+    // running" and "Unable to load module" -- on stdout, exit 0. That is not a
+    // failure; it is a switch on which the file just written is not yet the
+    // one in force, and a reload is what makes it so.
+    const etc2 = path.join(dir, 'etc-page2');
+    fs.mkdirSync(etc2, { recursive: true });
+    const bin = path.join(dir, 'bin-page2');
+    fs.mkdirSync(bin, { recursive: true });
+    const seen = path.join(dir, 'page2-seen');
+    fs.writeFileSync(
+      path.join(bin, 'asterisk'),
+      `#!/bin/sh\necho "$2" >> ${seen}\ncase "$2" in\n  "module load app_confbridge.so") echo "Module 'app_confbridge.so' already loaded and running."; echo "Unable to load module app_confbridge.so";;\n  "module load app_page.so") echo "Module 'app_page.so' already loaded and running."; echo "Unable to load module app_page.so";;\n  *) echo "Loaded $2";;\nesac\n`,
+      { mode: 0o755 },
+    );
+    const out = execFileSync(process.execPath, [SCRIPT], {
+      cwd: ROOT,
+      env: { ...process.env, DB_PATH: dbPath, ASTERISK_ETC: etc2, PATH: `${bin}:${process.env.PATH}` },
+      encoding: 'utf8',
+    });
+    const cmds = fs.readFileSync(seen, 'utf8');
+    assert.match(cmds, /^module load app_confbridge\.so$/m);
+    assert.match(cmds, /^module reload app_confbridge\.so$/m);
+    assert.match(cmds, /^module reload app_page\.so$/m);
+    assert.doesNotMatch(out, /FAILED|failed/);
+  });
+
+  test('a paging module that will not load at all is a failure, not a reload', () => {
+    // "Unable to load module" with no "already loaded" beside it is a module
+    // that was not built. The sync has to say so and exit non-zero, because
+    // the file it just wrote is fine and the page still cannot be placed.
+    const etc2 = path.join(dir, 'etc-page3');
+    fs.mkdirSync(etc2, { recursive: true });
+    const bin = path.join(dir, 'bin-page3');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(
+      path.join(bin, 'asterisk'),
+      `#!/bin/sh\ncase "$2" in\n  "module load app_page.so") echo "Unable to load module app_page.so";;\n  *) echo "Loaded $2";;\nesac\n`,
+      { mode: 0o755 },
+    );
+    let out = '';
+    let status = 0;
+    try {
+      out = execFileSync(process.execPath, [SCRIPT], {
+        cwd: ROOT,
+        env: { ...process.env, DB_PATH: dbPath, ASTERISK_ETC: etc2, PATH: `${bin}:${process.env.PATH}` },
+        encoding: 'utf8',
+        stdio: 'pipe',
+      });
+    } catch (err) {
+      status = err.status;
+      out = `${err.stdout}${err.stderr}`;
+    }
+    assert.equal(status, 1);
+    assert.match(out, /FAILED\s+module load app_page\.so: app_page\.so could not be loaded -- was it built/);
+  });
+
   test('on a switch older than 21 the tone zones are loaded through res_indications', () => {
     // No core module by that name there: "No such module". What that switch
     // has is res_indications.so, which declined at boot without the file and

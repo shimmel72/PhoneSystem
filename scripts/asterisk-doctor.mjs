@@ -1769,6 +1769,38 @@ function spoolWritable(root) {
       ok('Paging', `${groups.length + horns.length} paging number(s), each answering on the switch`);
     }
 
+    // The two applications a page is made of. Page() is a conference: app_page
+    // looks ConfBridge up before dialling anything and returns at once without
+    // it, so the page answers and hangs up in the same second -- and ConfBridge
+    // is missing whenever confbridge.conf is, because app_confbridge declines
+    // to load without the file. A source build without `make samples` has
+    // neither the file nor, therefore, the application.
+    //
+    // app_page *requires* app_confbridge, so at that boot the loader refused
+    // both, and what the log says on a page is "No application 'Page'" --
+    // nothing about ConfBridge or the file. Both are named here, and the
+    // file, because loading app_page by hand on such a switch fails on the
+    // dependency and sends somebody looking for a build problem.
+    const registered = (app) => !/not registered/i.test(asteriskCli(`core show application ${app}`));
+    const hasPage = registered('Page');
+    const hasConf = registered('ConfBridge');
+    if (!hasPage || !hasConf) {
+      const conf = fs.existsSync(path.join(ETC, 'confbridge.conf'));
+      const missing = [!hasPage && 'Page', !hasConf && 'ConfBridge'].filter(Boolean).join(' and ');
+      bad('Paging',
+        `the ${missing} application${hasPage || hasConf ? ' is' : 's are'} not on the switch, so a page answers the caller ` +
+          'and hangs up in the same second ("No application \'Page\'" in the log). Page() is a conference: app_page ' +
+          'needs app_confbridge, and app_confbridge declines to load without confbridge.conf' +
+          (conf ? '' : ' -- which /etc/asterisk does not have'),
+        conf
+          ? 'sudo asterisk -rx "module load app_confbridge.so" then "module load app_page.so"; if either fails the module ' +
+            'was not built -- enable app_confbridge and app_page in menuselect'
+          : 'sudo node scripts/sync-asterisk.mjs --reload installs deploy/asterisk/confbridge.conf where there is none ' +
+            'and loads both modules');
+    } else {
+      ok('Paging', 'Page and ConfBridge are both on the switch');
+    }
+
     // The two faults inside the page itself, read from the switch rather than
     // from the file on disk -- what is loaded is what runs.
     const tenantIds = [...new Set([...groups, ...horns].map((g) => g.tenant_id))];

@@ -371,6 +371,35 @@ let indicationsInstalled = false;
   }
 }
 
+// --------------------------------------------------------- paging bridge ---
+//
+// The same shape as the tone zones, for the same reason. Page() is a
+// conference: app_page looks the ConfBridge application up before it dials
+// anything and gives up on the spot if it is not registered -- so a page
+// answers the caller and hangs up in the same second, with one warning in
+// the log ("There is no ConfBridge application available!") and nothing on
+// any handset. And ConfBridge is not registered whenever confbridge.conf is
+// not there: app_confbridge reads it at load and declines without it. A
+// switch built from source without `make samples` has no such file.
+//
+// Installed only when absent -- a switch that has one keeps it -- and then
+// the module is loaded, because it declined at boot and a reload of a module
+// that is not running does nothing.
+let confbridgeInstalled = false;
+{
+  const target = path.join(ETC, 'confbridge.conf');
+  const shipped = path.join(import.meta.dirname, '..', 'deploy', 'asterisk', 'confbridge.conf');
+  if (!fs.existsSync(target) && fs.existsSync(shipped)) {
+    if (dryRun) {
+      log(`  would write  ${target}  (missing: app_confbridge cannot load, so a page hangs up at once)`);
+    } else {
+      writeIfChanged(target, fs.readFileSync(shipped, 'utf8'), 'confbridge');
+      log('               the switch had no confbridge.conf; installed the profiles Page() needs');
+      confbridgeInstalled = true;
+    }
+  }
+}
+
 // -------------------------------------------------------- the read class ---
 //
 // `user` in the portal account's read= line is what decides whether the
@@ -517,6 +546,14 @@ if (changed.parking || forceReload) reloads.push('module reload res_parking.so')
 // to load without the file and so has to be loaded rather than reloaded. The
 // loop below tries the modern spelling and falls back to the old ones.
 if (indicationsInstalled) reloads.push('module reload indications');
+// Loaded, not reloaded: it declined at boot without the file. And app_page
+// after it, because app_page *requires* app_confbridge -- the loader refused
+// it at the same boot for want of its dependency, so the customer's log
+// says "No application 'Page'" rather than anything about ConfBridge, and
+// loading app_confbridge alone leaves that exactly as it was. On a switch
+// where either is running after all, the loop below turns the load into a
+// reload so the file just written is the one in force.
+if (confbridgeInstalled) reloads.push('module load app_confbridge.so', 'module load app_page.so');
 // Re-reads the manager accounts and the classes each is granted. Without it a
 // repaired read= line sits on disk being correct while the portal keeps the
 // session it logged in on, with the permissions it held then -- so the fix
@@ -585,6 +622,18 @@ if (!wrote && !removed && !forceReload) {
           out = execFileSync('asterisk', ['-rx', older], { stdio: 'pipe', timeout: 15_000, encoding: 'utf8' });
           if (!/no such module|not found|unable to load/i.test(out)) break;
         }
+      }
+      // The paging bridge: loaded because it declined at boot without its
+      // file. A switch on which it is running after all answers "already
+      // loaded and running" -- and "Unable to load module", on stdout, exit
+      // 0 -- which is not a failure but a module that has not read the file
+      // just written; a reload makes it. Anything else that could not load
+      // is a module that was not built, and that is a failure to report.
+      const paging = /^module load (app_confbridge|app_page)\.so$/.exec(cmd);
+      if (paging && /already loaded/i.test(out)) {
+        out = execFileSync('asterisk', ['-rx', `module reload ${paging[1]}.so`], { stdio: 'pipe', timeout: 15_000, encoding: 'utf8' });
+      } else if (paging && /unable to load/i.test(out)) {
+        throw new Error(`${paging[1]}.so could not be loaded -- was it built? (enable ${paging[1]} in menuselect)`);
       }
       // `asterisk -rx` exits 0 whatever it thinks of the command, including
       // for one that does not exist -- so the exit status is not the answer

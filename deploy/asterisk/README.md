@@ -15,6 +15,15 @@ Drop-in fragments for a switch driven by this portal. Full explanation in
   listener and the app cannot connect, with nothing in the pjsip log to say so
 - `extensions.conf` — the `from-pstn` entry context that hands inbound calls to
   the tenant that owns the dialled number
+- `confbridge.conf` — the two profiles `Page()` needs (`default_user`,
+  `default_bridge`) and the settings a page must not have (hold music when
+  alone, join chimes, a participant count). Not generated and never
+  overwritten: the sync copies it in only when `/etc/asterisk` has none, and
+  then loads `app_confbridge` and `app_page`. Paging is a conference under
+  the hood: `app_page` requires `app_confbridge`, and `app_confbridge`
+  declines to load without this file — so at boot the loader refuses both,
+  and a page answers the caller and hangs up in the same second with
+  `No application 'Page'` in the log. The doctor reports it under *Paging*.
 - `indications.conf` — the stock Asterisk sample, `country=us`. Not
   generated and never overwritten: the sync copies it into `/etc/asterisk`
   only when there is no such file, and then has the switch read it (`module

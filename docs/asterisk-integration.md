@@ -706,10 +706,24 @@ separate ways, each of them silent:
   warns once about a missing parenthesis and carries on, so the only symptom is
   Polycom and Cisco phones ringing instead of answering.
 
+- **A page that answers and hangs up in the same second is a switch without
+  `confbridge.conf`.** `Page()` is a conference: `app_page` *requires*
+  `app_confbridge`, and `app_confbridge` declines to load when there is no
+  `confbridge.conf` — so at boot the loader refuses both, the dialplan's
+  `Page()` line fails with *No application 'Page'* in the log, and the
+  `Hangup()` after it drops the caller. Nothing on any handset. A switch
+  built from source without `make samples` has no such file — the same gap
+  that left this switch with no `indications.conf`.
+  `deploy/asterisk/confbridge.conf` ships the two profiles `Page()` uses; the
+  sync installs it where there is none and loads both modules, the dependency
+  first. Loading `app_page` by hand on such a switch fails on the dependency,
+  which reads like a build problem and is not one.
+
 A phone still has to be configured to obey the header it reads — see *A page
 comes out of the speaker* in `docs/phone-provisioning.md`. `asterisk-doctor`
 reports **Paging**: every paging number checked against the dialplan the switch
-has actually loaded, plus both faults above. A paging number that is missing
+has actually loaded, whether the `Page` and `ConfBridge` applications are
+registered, plus the faults above. A paging number that is missing
 from the loaded dialplan is refused with **484 Address Incomplete** rather than
 404, because a short number is also the beginning of a ten-digit one and the
 account's outbound pattern can still match it — so the handset shows "Address

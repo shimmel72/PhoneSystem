@@ -474,6 +474,17 @@ In `menuselect`, make sure these are on — each backs a portal feature:
 > before); the doctor reports the state under *Ringback tones*, and
 > `asterisk -rx "indication show"` should list `us`.
 
+> **`confbridge.conf` is the third, and it takes paging with it.** `Page()`
+> is a conference: `app_page` requires `app_confbridge`, and `app_confbridge`
+> declines to load when the file is missing — so at boot the loader refuses
+> both, and a page **answers and hangs up in the same second** with
+> `No application 'Page'` in the log. A source build without `make samples`
+> has no such file. The sync installs `deploy/asterisk/confbridge.conf` (the
+> two profiles `Page()` uses) when the file is missing and loads both
+> modules, the dependency first; the doctor reports it under *Paging*, and
+> `asterisk -rx "core show application Page"` should describe the
+> application rather than say it is not registered.
+
 `ffmpeg` is optional and most deployments do not need it. The portal converts
 greetings in the browser — recording, and uploading a WAV, MP3, M4A or MP4 —
 and the server converts a plain WAV in process. It only matters for an API
