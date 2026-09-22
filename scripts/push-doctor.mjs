@@ -948,6 +948,118 @@ async function confirmRegistered() {
   client.close?.();
 }
 
+/* ------------------------------------------- 6. voicemail, as the app sees it -- */
+
+/*
+ * Not part of the ringing chain, and asked here because it fails the same
+ * way: quietly, and with three different causes that all look like an empty
+ * tab. The app lists whatever GET /voicemail returns, and for a phone user
+ * that is every message, in every folder but Deleted, from the mailboxes of
+ * lines that login holds. So an empty tab is one of: the line has no mailbox;
+ * the app's login does not hold the line, so the portal shows it nothing; or
+ * the portal cannot read the spool, so nothing was ever indexed. Each is
+ * named, with the number of messages on disk against the number indexed.
+ */
+head('6. Voicemail, as the app sees it');
+
+{
+  const { storageRoot } = await import('../server/src/services/voicemail.js');
+  const root = storageRoot();
+  const boxesOf = db.prepare(
+    'SELECT id, mailbox, name FROM voicemail_boxes WHERE extension_id = ? ORDER BY id',
+  );
+  const holderOf = db.prepare('SELECT user_id FROM extensions WHERE id = ?');
+  const userOf = db.prepare('SELECT id, name, email, role, status FROM users WHERE id = ?');
+  const appsOf = db.prepare(
+    `SELECT d.label, d.sip_username, d.user_id FROM devices d
+      WHERE d.extension_id = ? AND d.kind = 'mobile' AND d.status = 'active' ORDER BY d.id`,
+  );
+  const tally = db.prepare(
+    `SELECT folder, status, count(*) AS n FROM voicemail_messages WHERE box_id = ? GROUP BY folder, status`,
+  );
+  const sweepSeconds = Number(process.env.VOICEMAIL_SWEEP_SECONDS || 60);
+  let anyBox = false;
+
+  for (const line of lines) {
+    console.log(`\n  ${line.tenant} / ${line.number} ${line.display_name || ''}`.trimEnd());
+    const boxes = boxesOf.all(line.id);
+    if (!boxes.length) {
+      warn(`${line.number} has no mailbox`, 'so there is nothing for the app to list -- callers who are not answered hear nothing and leave nothing');
+      continue;
+    }
+    anyBox = true;
+    const holder = holderOf.get(line.id)?.user_id ?? null;
+    const holderName = holder ? userOf.get(holder)?.name ?? `user ${holder}` : 'nobody';
+
+    for (const box of boxes) {
+      // What Asterisk wrote, folder by folder, against what the portal indexed.
+      let onDisk = 0;
+      let unreadable = '';
+      for (const folder of ['INBOX', 'Old', 'Urgent']) {
+        const dir = path.join(root, `tenant-${line.tenant_id}`, box.mailbox, folder);
+        try {
+          onDisk += fs.readdirSync(dir).filter((f) => /^msg\d+\.wav$/i.test(f)).length;
+        } catch (err) {
+          if (err.code !== 'ENOENT') unreadable = `${dir}: ${err.code}`;
+        }
+      }
+      const rows = tally.all(box.id);
+      const count = (folder, status) =>
+        rows.filter((r) => (!folder || r.folder === folder) && (!status || r.status === status)).reduce((n, r) => n + r.n, 0);
+      const indexed = count(null, 'stored') + count(null, 'missing');
+      const shape = `${count('INBOX', 'stored')} in the inbox, ${count('Old', 'stored')} saved` +
+        `${count(null, 'missing') ? `, ${count(null, 'missing')} with the audio gone` : ''}` +
+        `${count(null, 'deleted') ? `, ${count(null, 'deleted')} deleted` : ''}`;
+
+      if (!fs.existsSync(root)) {
+        bad(
+          `mailbox ${box.mailbox}: the voicemail spool is not at ${root}`,
+          `${indexed} message(s) indexed, none reachable`,
+          'VOICEMAIL_DIR in server/.env must be the directory Asterisk writes voicemail into -- the one ' +
+            `holding tenant-${line.tenant_id}/${box.mailbox}/INBOX -- and the portal must be able to read it`,
+        );
+      } else if (unreadable) {
+        bad(
+          `mailbox ${box.mailbox}: the portal cannot read the spool`,
+          unreadable,
+          'give the portal\'s service user read access to the voicemail spool (a group with read on ' +
+            'the mailbox directories), or point VOICEMAIL_DIR at a copy it can read',
+        );
+      } else if (onDisk > indexed) {
+        warn(
+          `mailbox ${box.mailbox}: ${onDisk} message(s) on disk and ${indexed} indexed`,
+          `the portal's sweep runs every ${sweepSeconds}s and indexes what it can read; ` +
+            'journalctl -u phonesystem | grep voicemail says why the rest are not',
+        );
+      } else {
+        ok(`mailbox ${box.mailbox}: ${indexed} message(s) indexed`, `${shape}; ${onDisk} on disk`);
+      }
+
+      // Who the portal shows them to. A phone user sees the mailboxes of the
+      // lines their login holds and no others; an admin sees the account.
+      for (const app of appsOf.all(line.id)) {
+        const who = app.label || app.sip_username;
+        const user = app.user_id ? userOf.get(app.user_id) : null;
+        if (!user) {
+          bad(`${who}: signed in as a login that no longer exists`, '', 'sign in again on the app');
+        } else if (user.role === 'customer_user' && holder !== user.id) {
+          bad(
+            `${who}: signed in as ${user.name}, who does not hold line ${line.number}`,
+            `the line is held by ${holderName}, and a phone user is shown only the mailboxes of lines assigned to them -- the app lists nothing`,
+            `on the portal's Users page assign line ${line.number} to ${user.name}, or sign the app in as ${holderName}`,
+          );
+        } else {
+          ok(`${who}: ${user.name} (${user.role}) is shown ${indexed} message(s)`);
+        }
+      }
+    }
+  }
+
+  if (!anyBox) {
+    warn('no line with an app on it has a mailbox', 'create one on the line, on the portal\'s Voicemail page');
+  }
+}
+
 console.log(
   broken
     ? `\n${broken} link(s) in the chain are broken. Fix them top down: each one below the first is often its consequence.\n`
