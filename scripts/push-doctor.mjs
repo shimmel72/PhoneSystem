@@ -137,6 +137,18 @@ if (wakeSeconds <= 0) {
   ok('MOBILE_WAKE_SECONDS', `${wakeSeconds}s`);
 }
 
+// The zone the switch's clock is taken to be in. Asterisk writes a call's
+// start time in its own local zone and the portal moves it to UTC from here;
+// a switch in a different zone from the portal is SWITCH_TIMEZONE's to say.
+{
+  const { switchZone } = await import('../server/src/lib/switch-time.js');
+  ok(
+    'switch clock',
+    `${switchZone()} -- call times are converted from it to UTC` +
+      (process.env.SWITCH_TIMEZONE ? ' (SWITCH_TIMEZONE)' : `; set SWITCH_TIMEZONE in ${envFile} if the switch's clock is in another zone`),
+  );
+}
+
 /* --------------------------------------------------------- 2. the installs -- */
 
 head('2. The installs');

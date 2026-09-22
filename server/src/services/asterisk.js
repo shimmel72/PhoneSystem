@@ -11,6 +11,7 @@ import { recordCeilingHit } from './ceiling-alerts.js';
 import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spam.js';
 import { recordQuality } from './call-quality.js';
 import { AmiClient } from './ami.js';
+import { switchTimeToUtc } from '../lib/switch-time.js';
 import { GRACEFUL_RELOADS } from './apply-config.js';
 import { rateCall, defaultDeckFor, taxPctFor } from './rating.js';
 import { locationFor, isDispatchable, formatAddress, callerName } from './e911.js';
@@ -1155,7 +1156,11 @@ export class AmiDriver {
       .run(
         tenantId,
         e.UniqueID || e.Uniqueid || '',
-        e.StartTime || new Date().toISOString(),
+        // The switch's wall clock, moved to UTC: an AMI StartTime is written
+        // in the Asterisk process's local zone, and stored as it arrived it
+        // put every call hours out on a switch not set to UTC. See
+        // lib/switch-time.js.
+        switchTimeToUtc(e.StartTime),
         e.CallerID || '',
         e.Source || '',
         dst,
@@ -1216,7 +1221,7 @@ export class AmiDriver {
         // Out of the CDR's `"Name" <number>`, not e911's callerName -- that
         // one names a *location's* contact and takes an address.
         from_name: this.#nameFromClid(e.CallerID || ''),
-        at: e.StartTime || new Date().toISOString(),
+        at: switchTimeToUtc(e.StartTime),
       },
     }).catch((err) => console.warn('[push] could not report a missed call:', err.message));
   }
@@ -1282,7 +1287,7 @@ export class AmiDriver {
           direction,
           src: e.Source || '',
           dst: e.Destination || '',
-          startedAt: e.StartTime || new Date().toISOString(),
+          startedAt: switchTimeToUtc(e.StartTime),
           // The billed seconds are the whole call. A one-touch recording
           // covers part of it, and the file is the only thing that knows how
           // much -- so it is measured rather than assumed.
@@ -1335,7 +1340,7 @@ export class AmiDriver {
         from: e.Source || '',
         to: e.Destination || '',
         faxLineId: line?.id ?? null,
-        receivedAt: e.StartTime || new Date().toISOString(),
+        receivedAt: switchTimeToUtc(e.StartTime),
       });
     } catch (err) {
       // A fax on disk that nothing has indexed is a fax nobody can find, so
