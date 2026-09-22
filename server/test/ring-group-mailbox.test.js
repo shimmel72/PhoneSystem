@@ -366,6 +366,35 @@ describe('the mailbox a ring group owns', () => {
     assert.match(block(render(1), '645'), /n\(allbusy\),Set\(RGOUTCOME_15=busy\)\n same => n,Goto\(fallback-15,busy,1\)/);
   });
 
+  test('a chosen mailbox that has since gone lands in the group\'s own box, and says so', () => {
+    // The portal refuses the save if the box is not there, but a box deleted
+    // afterwards left the group hanging up on callers without a word in the
+    // log. Its own mailbox always exists now, so the caller can still leave a
+    // message -- and the log names the move, because whoever chose the other
+    // box will not know it moved.
+    const g = group(17, '647');
+    rg.ensureBoxForGroup(g);
+    db.prepare("UPDATE ring_groups SET fallback_type = 'voicemail', fallback_id = 999999 WHERE id = 17").run();
+    const f = ctx(render(1), 'fallback-17');
+    assert.match(f, /^exten => s,1,NoOp\([^\n]*WARNING the chosen mailbox no longer exists; using 647\)/m);
+    assert.match(f, /VoiceMail\(647@tenant-1,u\)/);
+    // The move is only reported when a box was chosen: the default -- the
+    // group's own -- is not a move.
+    db.prepare("UPDATE ring_groups SET fallback_id = NULL WHERE id = 17").run();
+    assert.doesNotMatch(ctx(render(1), 'fallback-17'), /WARNING/);
+  });
+
+  test('"hang up" is logged as the choice it was, not as a missing fallback', () => {
+    const g = group(18, '648');
+    rg.ensureBoxForGroup(g);
+    db.prepare("UPDATE ring_groups SET fallback_type = 'hangup', fallback_id = NULL WHERE id = 18").run();
+    const f = ctx(render(1), 'fallback-18');
+    assert.match(f, /^exten => s,1,NoOp\([^\n]*hangs up, as set in the portal\)\n same => n,Hangup\(\)$/m);
+    assert.doesNotMatch(f, /WARNING|VoiceMail\(/);
+    // And busy is the same door.
+    assert.match(f, /^exten => busy,1,Goto\(s,1\)$/m);
+  });
+
   test('a fallback that is not a mailbox has no separate busy door', () => {
     db.prepare("UPDATE ring_groups SET fallback_type = 'extension', fallback_id = 2 WHERE id = 15").run();
     const f = ctx(render(1), 'fallback-15');

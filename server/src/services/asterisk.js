@@ -5029,8 +5029,12 @@ function renderVoicemail(tenant) {
         '',
       );
     } else if (fallbackBox) {
+      // A mailbox chosen in the portal and since deleted lands in the group's
+      // own box rather than nowhere -- the ?? chain above -- and the log says
+      // so, because the person who chose it will not know it moved.
+      const moved = g.fallback_type === 'voicemail' && g.fallback_id && !boxes.some((b) => b.id === g.fallback_id);
       L.push(
-        `exten => s,1,NoOp(${sanitize(g.name)} unanswered -- voicemail)`,
+        `exten => s,1,NoOp(${sanitize(g.name)} unanswered -- voicemail${moved ? ` (WARNING the chosen mailbox no longer exists; using ${fallbackBox.mailbox})` : ''})`,
         ' same => n,Answer()',
         ` same => n,VoiceMail(${fallbackBox.mailbox}@tenant-${tenant.id},u)`,
         ' same => n,Hangup()',
@@ -5046,8 +5050,13 @@ function renderVoicemail(tenant) {
         '',
       );
     } else {
+      // "Hang up" chosen in the portal, or a mailbox chosen that no longer
+      // exists and no box of the group's own to fall to. Named apart in the
+      // log: one is what was asked for, the other is a route that has broken.
       L.push(
-        `exten => s,1,NoOp(${sanitize(g.name)} unanswered -- no fallback configured)`,
+        g.fallback_type === 'hangup'
+          ? `exten => s,1,NoOp(${sanitize(g.name)} unanswered -- hangs up, as set in the portal)`
+          : `exten => s,1,NoOp(WARNING ${sanitize(g.name)} unanswered -- its fallback mailbox no longer exists)`,
         ' same => n,Hangup()',
         '',
       );
@@ -5735,8 +5744,12 @@ function queueOverflow(tenant, queue) {
     ? db.prepare(`SELECT number FROM ${table} WHERE id = ? AND tenant_id = ?`).get(queue.overflow_id, tenant.id)
     : null;
   if (!row) {
+    // Told, not dropped. The caller has just waited out a queue; being hung
+    // up on in silence reads as a fault in their phone, and the fault is in
+    // the portal -- a destination deleted after it was chosen.
     return [
       ` same => n,NoOp(WARNING queue ${queue.number} overflows to a ${queue.overflow_type} that no longer exists)`,
+      ' same => n,Playback(ss-noservice)',
       ' same => n,Hangup()',
     ];
   }
