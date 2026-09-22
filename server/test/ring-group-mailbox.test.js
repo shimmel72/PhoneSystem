@@ -294,6 +294,32 @@ describe('the mailbox a ring group owns', () => {
     assert.match(m, /^exten => t,1,Goto\(tenant-1,642,ring\)$/m);
     // And no extension is dialable from inside the menu.
     assert.doesNotMatch(m, /^exten => 100\d,/m);
+    // `*` during the announcement is the mailbox login -- "mailbox?", then
+    // the PIN -- so a member can re-record the announcement and the rest of
+    // the group's greetings by ringing it from any phone. The box is asked
+    // for, in this account's context and no other.
+    assert.match(
+      m,
+      /^exten => \*,1,NoOp\([^\n]*login[^\n]*\)\n same => n,Set\(RGOUTCOME_12=menu\)\n same => n,VoiceMailMain\(@tenant-1\)\n same => n,Hangup\(\)$/m,
+    );
+    assert.doesNotMatch(m, /VoiceMailMain\([^)]*,s\)/);
+  });
+
+  test('an option on * keeps it; the login is offered at the voicemail greeting instead', () => {
+    const g = group(16, '646', {
+      options: [{ digit: '*', dest_type: 'extension', dest_id: 2, label: 'Star' }],
+    });
+    rg.ensureBoxForGroup(g);
+    const plan = render(1);
+    const m = ctx(plan, 'rg-menu-16');
+    assert.equal((m.match(/^exten => \*,1,/gm) || []).length, 1);
+    assert.match(m, /^exten => \*,1,NoOp\(Star\)/m);
+    assert.doesNotMatch(m, /VoiceMailMain/);
+    // Every VoiceMail() greeting on the platform takes `*` through the
+    // account's `a` extension -- the fallback's included, so the group's
+    // mailbox is still reachable from outside on the PIN.
+    assert.match(ctx(plan, 'fallback-16'), /VoiceMail\(646@tenant-1,u\)/);
+    assert.match(ctx(plan, 'vm-operator-1'), /^exten => a,1,[\s\S]*VoiceMailMain\(@tenant-1\)/m);
   });
 
   test('the hangup handler settles the outcome and is where wrap-up is written', () => {

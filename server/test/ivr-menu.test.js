@@ -201,9 +201,59 @@ describe('the mailbox a menu owns, and what it says', () => {
     // Not through `i`: the tries are left alone.
     const star = c.slice(c.indexOf('exten => *,1'), c.indexOf('\n\n', c.indexOf('exten => *,1')));
     assert.doesNotMatch(star, /IVR_TRIES/);
-    // No key: no such extension.
+    // No replay key: * goes back to being the mailbox login, and nothing
+    // replays.
     menu(8, '540', { options: [{ digit: '1', dest_type: 'extension', dest_id: 1 }] });
-    assert.doesNotMatch(ivrCtx(8), /^exten => \*,/m);
+    assert.doesNotMatch(ivrCtx(8), /hear the menu again/);
+    assert.match(ivrCtx(8), /^exten => \*,1,NoOp\([^\n]*login[^\n]*\)/m);
+  });
+
+  test('* while the greeting plays is the mailbox login, unless the key is taken', () => {
+    // "Mailbox?", then the PIN -- *98 from any phone. The menu's own greeting
+    // is a recording in the mailbox numbered like it, so this is how it gets
+    // re-recorded by ringing the menu from outside. The box is asked for, not
+    // assumed: whoever rang the main number may want the sales group's box.
+    // No `s`, and the report knows it was a login, not a caller.
+    // Ids of its own: the menus the tests below build on 11 and 12 count on
+    // their contexts being exactly what they make.
+    const m = menu(31, '560', {
+      repeat: '#',
+      options: [{ digit: '1', dest_type: 'extension', dest_id: 1, label: 'Sales' }],
+    });
+    ivrs.ensureBoxForIvr(m);
+    let c = ivrCtx(31);
+    assert.match(
+      c,
+      /^exten => \*,1,NoOp\([^\n]*login[^\n]*\)\n same => n,UserEvent\(IvrKey,ITenant: 1,IIvr: 31,IId: \$\{UNIQUEID\},IKind: login,IKey: \*\)\n same => n,VoiceMailMain\(@tenant-1\)\n same => n,Hangup\(\)$/m,
+    );
+    assert.doesNotMatch(c, /VoiceMailMain\([^)]*,s\)/);
+
+    // An option on * was put there on purpose and wins; so does the replay key.
+    menu(31, '560', { options: [{ digit: '*', dest_type: 'extension', dest_id: 1, label: 'Star' }] });
+    c = ivrCtx(31);
+    assert.equal((c.match(/^exten => \*,1,/gm) || []).length, 1);
+    assert.doesNotMatch(c, /VoiceMailMain/);
+    menu(31, '560', { repeat: '*' });
+    c = ivrCtx(31);
+    assert.match(c, /^exten => \*,1,NoOp\(hear the menu again\)/m);
+    assert.doesNotMatch(c, /VoiceMailMain/);
+
+    // A menu with no mailbox of its own still offers the door: the box is
+    // asked for, so there is always something on the account to open.
+    const bare = menu(32, '561', {});
+    assert.equal(ivrs.ivrMailbox(bare), null);
+    assert.match(ivrCtx(32), /^exten => \*,1,[\s\S]*VoiceMailMain\(@tenant-1\)/m);
+  });
+
+  test('a login is filed like any other key, and counted apart from callers', () => {
+    const m = menu(33, '562', {});
+    ivrs.ensureBoxForIvr(m);
+    assert.ok(ivrs.recordIvrEvent({ ITenant: '1', IIvr: '33', IId: 'u1', IKind: 'enter', IKey: '' }));
+    assert.ok(ivrs.recordIvrEvent({ ITenant: '1', IIvr: '33', IId: 'u1', IKind: 'login', IKey: '*' }));
+    const s = ivrs.stats(33);
+    assert.equal(s.entries, 1);
+    assert.equal(s.logins, 1);
+    assert.equal(s.chose, 0, 'somebody re-recording the menu did not choose an option');
   });
 
   test('the option wins when the replay key is also an option', () => {
@@ -255,14 +305,15 @@ describe('the mailbox a menu owns, and what it says', () => {
     assert.match(c, ev('direct', '3001'));
     assert.match(c, ev('invalid', ''));
     assert.match(c, ev('timeout', ''));
+    assert.match(c, ev('login', '\\*'));
     // The event comes before the destination, because the destination may
     // leave the context -- and after the NoOp, which is what the log reads.
     assert.match(c, /^exten => 2,1,NoOp\(Sales\)\n same => n,UserEvent\(IvrKey,[^\n]*\n same => n,Goto\(tenant-1,1001,1\)/m);
     assert.match(c, /^exten => i,1,NoOp\(invalid\)\n same => n,UserEvent\(IvrKey,[^\n]*IKind: invalid[^\n]*\n same => n,Playback\(invalid\)/m);
     assert.match(c, /^exten => t,1,NoOp\(no entry\)\n same => n,UserEvent\(IvrKey,[^\n]*IKind: timeout[^\n]*\n same => n,Playback\(vm-goodbye\)/m);
     // enter, two options, the replay, three direct dials (1001, 3001 and
-    // the 700 made above), invalid, timeout -- and nothing else.
-    assert.equal((c.match(/UserEvent\(IvrKey/g) || []).length, 9);
+    // the 700 made above), invalid, timeout, the * login -- and nothing else.
+    assert.equal((c.match(/UserEvent\(IvrKey/g) || []).length, 10);
   });
 
   // ------------------------------------------------------------ the report ---

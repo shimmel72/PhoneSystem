@@ -10,13 +10,18 @@ import { numberedMailbox, ensureNumberedBox, renumberNumberedBox } from './numbe
  * at call time. Three of that mailbox's slots mean something to a menu:
  *
  *   greet.wav    the menu greeting. "Thank you for calling, press 1 for..."
- *                From a handset: 0, then 3.
+ *                From the mailbox menu: 0, then 3.
  *   temp.wav     a temporary greeting that overrides it until a date -- the
  *                holiday message that comes down by itself, because the
  *                portal already takes temporary greetings down when they are
  *                due. 0, then 4.
  *   unavail.wav  what a caller hears if a key sends them to this menu's own
  *                mailbox to leave a message. 0, then 1.
+ *
+ * The mailbox menu is reached two ways, and both ask which mailbox and then
+ * the PIN: *98 from a handset on the account, or `*` while the menu's
+ * greeting plays -- from any phone, including an outside line that rang the
+ * menu's number. Either way only this account's boxes exist. See renderIvrs.
  *
  * And its history: every key pressed, every silence and every wrong key,
  * from the UserEvent the dialplan raises for each. That is what "what do
@@ -29,13 +34,13 @@ export const renumberIvrBox = (ivr, newNumber) => renumberNumberedBox(ivr, newNu
 
 // ------------------------------------------------------------------ events ---
 
-const KINDS = new Set(['enter', 'option', 'direct', 'repeat', 'invalid', 'timeout']);
+const KINDS = new Set(['enter', 'option', 'direct', 'repeat', 'invalid', 'timeout', 'login']);
 
 /**
  * One thing that happened inside a menu, from the UserEvent the dialplan
  * raises: a caller arriving, a key that meant something, an extension
- * dialled straight through, a replay, a key that meant nothing, or a
- * silence.
+ * dialled straight through, a replay, a key that meant nothing, a silence,
+ * or `*` -- somebody opening the menu's mailbox to re-record it.
  */
 export function recordIvrEvent(e) {
   const tenantId = Number(e.ITenant) || null;
@@ -121,6 +126,8 @@ export function stats(ivrId, { days = 7 } = {}) {
     repeats: byKind.repeat ?? 0,
     invalids: byKind.invalid ?? 0,
     timeouts: byKind.timeout ?? 0,
+    // `*` at the greeting: not a caller, somebody re-recording it.
+    logins: byKind.login ?? 0,
     // Of the callers who arrived, how many ended up choosing something. Over
     // entries rather than events, so a caller who needed two goes counts once.
     chose_pct: entries ? Math.min(100, Math.round((chose / entries) * 100)) : null,

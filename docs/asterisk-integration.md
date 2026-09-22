@@ -530,6 +530,7 @@ answered on it).
 | `*97` | Your own mailbox, from your own handset. PIN still asked for. |
 | `*98` | Any mailbox — asks which, then the PIN. |
 | `*98<ext>` | That mailbox directly. **The PIN is still asked for**, and that is the whole of the access control. `VoiceMailMain`'s `s` option would skip it and turn every mailbox-watch key into a button that reads somebody else's messages. |
+| `*` at a greeting | Not a code, and the one way in **from any phone, including an outside line**: `*98` without the handset. While any mailbox's greeting plays — a line's, a ring group's fallback, a menu's leave-a-message — and while a menu's greeting or a ring group's announcement plays, `*` asks "mailbox?", then the PIN; an option or replay key on `*` wins. Only the boxes of the account the caller rang exist there — `VoiceMailMain(@tenant-<id>)` names the voicemail context app_voicemail searches, and another account's 1001 is not in it. Ring the main number from a mobile, press `*`, give the sales group's mailbox and PIN, `0` then `3`: its announcement is re-recorded. |
 | `**<ext>` | Answer the call ringing at that desk (`PickupChan`). |
 | `*8` | Answer a call ringing in any pickup group you are in. |
 | `*8<n>` | Answer a call ringing in pickup group *n*. |
@@ -817,6 +818,19 @@ receptionist's agent id is the user part of the dial.
   winning — a PIN changed from a handset beats an older portal one, and a PIN
   changed in the portal beats an older handset one. `pin_changed_at` is its
   own column so that editing a mailbox name cannot outrank a real change.
+- **`*` at a greeting is the dialplan's doing, not app_voicemail's.** The
+  application listens for `*` only when an `a` extension exists in the
+  mailbox's `exitcontext`, and then jumps to it — nothing built in logs
+  anybody in. No `a` was generated, on the belief that `*` reached the login
+  by itself, so `*` was silently ignored at every greeting on the platform.
+  `[vm-operator-<id>]` — already every mailbox's `exitcontext` — now has one:
+  `VoiceMailMain(@tenant-<id>)`, which asks for the mailbox and then the PIN.
+  Asked rather than taken from the greeting that was playing, because the
+  person ringing the main number to re-record the sales group's announcement
+  is at the menu's greeting, not the group's. Verified on a real switch with
+  two accounts loaded: `*` at tenant 4's greeting asks "mailbox?", 1002 and
+  its PIN log in, and 9001 — which exists only on tenant 5 — is refused as
+  no such mailbox.
 - `voicemail.conf` is **generated**, by `renderVoicemailConf()`, and installed
   by `scripts/sync-asterisk.mjs`. There is no realtime `voicemail` family:
   PINs are encrypted at rest, so an ODBC lookup handed app_voicemail

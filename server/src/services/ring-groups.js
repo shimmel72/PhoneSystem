@@ -11,9 +11,11 @@ import { numberedMailbox, ensureNumberedBox, renumberNumberedBox } from './numbe
  * A ring group's greetings live in the mailbox that holds the group's number.
  * Not "a mailbox somebody picked" and not "the first member's": the one
  * numbered 600 for group 600. That is what lets a greeting be changed from any
- * handset without a laptop -- dial into voicemail, open mailbox 600, press 0,
- * record -- because app_voicemail's own menu writes into that mailbox's folder
- * and the dialplan reads the same folder at call time.
+ * phone without a laptop -- *98 from a handset on the account, or ring the
+ * group from anywhere and press `*` at its announcement or its voicemail
+ * greeting; give mailbox 600 and its PIN, press 0, record -- because
+ * app_voicemail's own menu writes into that mailbox's folder and the dialplan
+ * reads the same folder at call time.
  *
  * Every greeting the group plays is one of that mailbox's slots:
  *

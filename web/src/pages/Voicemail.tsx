@@ -193,7 +193,7 @@ export function Voicemail() {
         <StatTile
           label="Retrieval"
           value="*97"
-          sub="From your own handset — *98 for any mailbox"
+          sub="From your handset — *98 for any mailbox; * at any greeting does the same from any phone"
         />
       </div>
 

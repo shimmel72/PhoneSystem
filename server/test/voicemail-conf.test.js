@@ -266,6 +266,55 @@ describe('pressing 0, calling back, and the directory', () => {
     assert.match(ctx, /no operator configured/);
   });
 
+  test('pressing * at any greeting asks which mailbox, then the PIN, from any phone', () => {
+    // app_voicemail listens for `*` only when the exit context has an `a`
+    // extension, and then jumps to it -- nothing built in logs anybody in.
+    // No `a` was generated, on the belief that `*` reached the login by
+    // itself, so `*` was ignored at every greeting on the platform: no way
+    // to re-record a group's or a menu's greeting by ringing it from outside,
+    // and no way to check your own messages by ringing your own line.
+    const dialplan = asterisk.renderDialplan(1);
+    const ctx = dialplan.slice(dialplan.indexOf('[vm-operator-1]'), dialplan.indexOf('\n[', dialplan.indexOf('[vm-operator-1]') + 1));
+    // No mailbox on the call: the box is asked for, so ringing the main
+    // number is enough to reach any box on the account -- *98 from anywhere.
+    // No `s`: the PIN is the whole of the access control from any phone in
+    // the world, and skipping it would make every greeting a door into
+    // somebody's messages.
+    assert.match(ctx, /^exten => a,1,NoOp\([^\n]*\*[^\n]*\)\n same => n,VoiceMailMain\(@tenant-1\)\n same => n,Hangup\(\)$/m);
+    assert.doesNotMatch(ctx, /VoiceMailMain\([^)]*,s\)/);
+    // And it is in the one context every mailbox names as its exit -- so it
+    // is reached from a line's greeting, a group's fallback and a menu's
+    // leave-a-message alike.
+    for (const line of mailboxLines(asterisk.renderVoicemailConf())) {
+      assert.match(line, /exitcontext=vm-operator-\d+/);
+    }
+  });
+
+  test('the mailbox asked for is looked up in the account the caller rang, and no other', () => {
+    // Acme and Other both have a mailbox 1001. `@tenant-<id>` is the voicemail
+    // context app_voicemail searches, and nothing else: a caller who reached
+    // Acme's greeting and keys 1001 gets Acme's 1001, and a box that exists
+    // only on Other's account is "no such mailbox" to them, PIN or no PIN.
+    // Every login door on the platform names the account it was rendered
+    // for, and no door is rendered without one.
+    for (const tenantId of [1, 2]) {
+      const dialplan = asterisk.renderDialplan(tenantId);
+      const doors = dialplan.split('\n').filter((l) => /VoiceMailMain\(/.test(l));
+      assert.ok(doors.length >= 3, `account ${tenantId} should have *97, *98 and the * door`);
+      for (const line of doors) {
+        // endsWith rather than a regex: *97's argument carries CALLERID(num),
+        // whose own parenthesis is what a "no ) inside" pattern trips on.
+        assert.ok(line.endsWith(`@tenant-${tenantId})`), `a door into the wrong account, or none: ${line}`);
+        assert.equal((line.match(/@tenant-/g) || []).length, 1, `two accounts on one door: ${line}`);
+      }
+    }
+    // The file agrees: one 1001 in each account's own section.
+    const conf = asterisk.renderVoicemailConf();
+    const section = (id) => conf.slice(conf.indexOf(`[tenant-${id}]`), conf.indexOf('\n[', conf.indexOf(`[tenant-${id}]`) + 1));
+    assert.match(section(1), /^1001 => /m);
+    assert.match(section(2), /^1001 => /m);
+  });
+
   test('with one configured, 0 reaches it', () => {
     db.prepare("UPDATE tenants SET operator_type='extension', operator_id=2 WHERE id=1").run();
     const ctx = asterisk.renderDialplan(1).slice(asterisk.renderDialplan(1).indexOf('[vm-operator-1]'));

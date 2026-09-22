@@ -26,7 +26,7 @@ export const KEYPAD = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#
 export const IVR_GREETING_LABEL: Record<string, { title: string; hint: string }> = {
   name: {
     title: 'Menu greeting',
-    hint: 'What every caller hears: the options, in the order of the keys. While it plays they can press one. From a handset: voicemail, this mailbox, then 0 and 3.',
+    hint: 'What every caller hears: the options, in the order of the keys. While it plays they can press one — or *, which asks for a mailbox and its PIN. From the mailbox menu: 0, then 3.',
   },
   temp: {
     title: 'Temporary greeting',
@@ -65,11 +65,18 @@ export function useIvrMailbox(ivrId: number | null) {
  * that only has the rows somebody added.
  */
 export function Keypad({
-  labels, repeat, onPick,
+  labels, repeat, login, onPick,
 }: {
   /** Key -> what the caller hears, for keys that do something. */
   labels: Record<string, string>;
   repeat?: string;
+  /**
+   * Whether an unassigned * is the mailbox login -- "mailbox?", then the
+   * PIN. Shown on the key rather than left as a surprise: it is what a
+   * caller gets by pressing *, and the person assigning keys should know the
+   * key is doing something before they take it for an option.
+   */
+  login?: boolean;
   onPick: (key: string) => void;
 }) {
   return (
@@ -77,22 +84,26 @@ export function Keypad({
       {KEYPAD.map((k) => {
         const label = labels[k];
         const isRepeat = repeat === k;
+        const isLogin = login === true && k === '*' && !label && !isRepeat;
         const assigned = Boolean(label) || isRepeat;
+        const says = isRepeat ? 'hear the menu again' : isLogin ? 'mailbox login: asks which, then the PIN' : label;
         return (
           <button
             key={k}
             type="button"
             onClick={() => onPick(k)}
-            title={assigned ? `${k}: ${label ?? 'hear the menu again'}` : `Assign ${k}`}
+            title={assigned || isLogin ? `${k}: ${says}` : `Assign ${k}`}
             className={
               assigned
                 ? 'flex h-16 flex-col items-center justify-center rounded-xl border border-brand-300 bg-brand-50 px-1 text-slate-900 dark:border-brand-800 dark:bg-brand-950 dark:text-neutral-100'
-                : 'flex h-16 flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 text-slate-400 hover:border-slate-400 hover:text-slate-600 dark:border-neutral-700 dark:text-neutral-500 dark:hover:text-neutral-300'
+                : isLogin
+                  ? 'flex h-16 flex-col items-center justify-center rounded-xl border border-dotted border-slate-400 px-1 text-slate-500 hover:border-slate-500 hover:text-slate-700 dark:border-neutral-600 dark:text-neutral-400 dark:hover:text-neutral-200'
+                  : 'flex h-16 flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 text-slate-400 hover:border-slate-400 hover:text-slate-600 dark:border-neutral-700 dark:text-neutral-500 dark:hover:text-neutral-300'
             }
           >
             <span className="text-lg font-semibold leading-none">{k}</span>
             <span className="mt-1 max-w-full truncate text-[11px] leading-tight">
-              {isRepeat ? 'hear again' : label ?? 'unused'}
+              {isRepeat ? 'hear again' : isLogin ? 'mailbox login' : label ?? 'unused'}
             </span>
           </button>
         );
@@ -121,9 +132,10 @@ export function IvrGreeting({
         <>
           <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400">
             The greeting is a recording in <strong>mailbox {number}</strong>, so it can be re-recorded
-            from any handset: dial <code>*98</code>, open mailbox <code>{number}</code> with its PIN,
-            press <code>0</code>, then the number beside each greeting. Callers hear whatever was recorded
-            last, from here or from a phone. Record the options in the order of the keys.
+            from any phone: ring the menu and press <code>*</code> while the greeting plays — or, from a
+            handset on this account, dial <code>*98</code>. Give mailbox <code>{number}</code> and its PIN,
+            press <code>0</code>, then the number beside each greeting. Callers hear whatever was
+            recorded last, from here or from a phone. Record the options in the order of the keys.
           </p>
           <Greetings box={box} labels={IVR_GREETING_LABEL} />
         </>
@@ -179,7 +191,11 @@ export function IvrReports({ ivrId }: { ivrId: number | null }) {
       </Field>
 
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-        <StatTile label="Callers" value={fmtNumber(stats.entries)} sub="Reached this menu" />
+        <StatTile
+          label="Callers"
+          value={fmtNumber(stats.entries)}
+          sub={stats.logins ? `Reached this menu · ${fmtNumber(stats.logins)} pressed * to open its mailbox` : 'Reached this menu'}
+        />
         <StatTile
           label="Chose a key"
           value={stats.chose_pct === null ? '—' : `${stats.chose_pct}%`}

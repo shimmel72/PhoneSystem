@@ -1598,7 +1598,7 @@ function IvrOptions({
         <div className="grid gap-6 lg:grid-cols-[auto_1fr]">
           <div>
             <p className="mb-2 text-xs font-medium text-slate-700 dark:text-neutral-300">What each key does</p>
-            <Keypad labels={labels} repeat={form.repeat_digit || undefined} onPick={pick} />
+            <Keypad labels={labels} repeat={form.repeat_digit || undefined} login onPick={pick} />
             <p className="mt-2 max-w-xs text-xs text-slate-500 dark:text-neutral-400">
               Press an unused key to give it something to do. A key with nothing on it plays
               &ldquo;invalid&rdquo; to a caller who presses it.

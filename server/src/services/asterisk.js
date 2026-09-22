@@ -4895,9 +4895,25 @@ function renderVoicemail(tenant) {
    * beep -- serviceable, and it tells them nothing about why. Saying that
    * nobody is available is the same length and is true.
    *
-   * `a` is deliberately not defined. Pressing `*` at the greeting reaches the
-   * mailbox login, which is how somebody checks their own messages after
-   * ringing their own extension, and defining `a` would take that away.
+   * `a` is where pressing `*` at the greeting goes, and it is the mailbox
+   * login: "mailbox?", then the PIN -- *98 from any phone in the world. This
+   * used to say the opposite -- that `*` reached the login on its own and
+   * defining `a` would take that away. It does not: app_voicemail only
+   * listens for `*` at all when an `a` extension exists in the exit context,
+   * and then jumps to it, whatever it does. With none defined `*` was
+   * silently ignored at every greeting on the platform, so the one way to
+   * re-record a group's or a menu's greeting from outside -- ring it, press
+   * `*`, give the mailbox and the PIN -- did not exist, and neither did
+   * checking your own messages by ringing your own line from a mobile.
+   *
+   * The mailbox is asked for rather than taken from the greeting that was
+   * playing, on purpose: somebody ringing the main number to re-record the
+   * sales group's announcement is at the menu's greeting, not the group's,
+   * and a door that opened only the box behind the current greeting would
+   * send them ringing round the system looking for the right one. One
+   * question, any box on the account -- the same as *98 from a handset. The
+   * PIN is the whole of the access control, and three wrong ones hang up
+   * (app_voicemail's maxlogins).
    */
   L.push(`[vm-operator-${tenant.id}]`);
   L.push(
@@ -4914,6 +4930,11 @@ function renderVoicemail(tenant) {
           ' same => n,Playback(vm-nobodyavail)',
           ' same => n,Hangup()',
         ]),
+    '',
+    'exten => a,1,NoOp(caller pressed * at a greeting -- mailbox login)',
+    // No mailbox given, so it asks; no `s`, so it asks for the PIN too.
+    ` same => n,VoiceMailMain(@tenant-${tenant.id})`,
+    ' same => n,Hangup()',
     '',
   );
 
@@ -5086,6 +5107,22 @@ function renderRingGroupContexts(tenant, groups) {
           '',
         );
       }
+      if (!options.some((o) => String(o.digit) === '*')) {
+        // `*` during the announcement is the mailbox login -- "mailbox?",
+        // then the PIN -- so a member can re-record the announcement and the
+        // rest of the group's greetings (recordings in the mailbox numbered
+        // like the group) by ringing it from any phone. An option on `*` was
+        // put there on purpose and wins. A group with no menu plays its
+        // announcement uninterrupted and offers `*` at the voicemail greeting
+        // instead, like every mailbox.
+        L.push(
+          'exten => *,1,NoOp(caller pressed * -- mailbox login)',
+          ` same => n,Set(RGOUTCOME_${g.id}=menu)`,
+          ` same => n,VoiceMailMain(@tenant-${tenant.id})`,
+          ' same => n,Hangup()',
+          '',
+        );
+      }
       L.push(
         // A key that is not on the menu, and no key at all: both ring the
         // group. The menu is an offer on the way in, not a gate.
@@ -5246,6 +5283,22 @@ function renderIvrs(tenant, ivrs, exts) {
         `exten => ${repeat},1,NoOp(hear the menu again)`,
         event('repeat', sanitize(repeat)),
         ' same => n,Goto(s,menu)',
+        '',
+      );
+    }
+
+    // `*` while the greeting plays is the mailbox login -- "mailbox?", then
+    // the PIN -- the same as `*` at any voicemail greeting, so the menu's own
+    // greeting (a recording in the mailbox numbered like it) can be
+    // re-recorded by ringing the menu from any phone. Only when nothing else
+    // has claimed the key: an option or the replay key on `*` was put there
+    // on purpose and wins.
+    if (!(replays && repeat === '*') && !options.some((o) => String(o.digit) === '*')) {
+      L.push(
+        'exten => *,1,NoOp(caller pressed * -- mailbox login)',
+        event('login', '*'),
+        ` same => n,VoiceMailMain(@tenant-${tenant.id})`,
+        ' same => n,Hangup()',
         '',
       );
     }

@@ -141,9 +141,11 @@ export function RingGroupGreetings({ groupId, number }: { groupId: number | null
           presses Record here. */}
       <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400">
         Everything this group says to callers is a recording in <strong>mailbox {number}</strong>, so any
-        of it can be changed from a handset without coming here: dial <code>*98</code>, open mailbox{' '}
-        <code>{number}</code> with its PIN, press <code>0</code>, then the number beside each greeting
-        below. What a caller hears next is whatever was recorded last, from either place.
+        of it can be changed from a phone without coming here: ring the group and press <code>*</code>{' '}
+        while the announcement or the voicemail greeting plays — or, from a handset on this account, dial{' '}
+        <code>*98</code>. Give mailbox <code>{number}</code> and its PIN, press <code>0</code>, then the
+        number beside each greeting below. What a caller hears next is whatever was recorded last, from
+        either place.
       </p>
       <Greetings box={box} labels={GROUP_GREETING_LABEL} />
     </div>
