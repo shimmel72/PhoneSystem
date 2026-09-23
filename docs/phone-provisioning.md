@@ -960,6 +960,14 @@ Four things, added to the templates that can carry them:
   The box has to be dismissed before the phone can be used again, so on a busy
   desk it stands between somebody and the next call. The missed call is still
   in the history.
+- **No voicemail pop-up either.** Yealink `features.voice_mail_popup.enable =
+  0`. The switch sends the message count on every registration, and a phone
+  re-registers whenever it applies a re-fetched config, reboots, or loses the
+  network for a moment — so a handset on a short re-fetch schedule with one
+  message its owner had already heard put the box up every few minutes, all
+  day. The envelope and the lamp still show. The schedule itself is
+  `PROVISIONING_REPEAT_MINUTES` (a day by default; Yealink's floor is five
+  minutes, and the doctor warns below sixty).
 - **A page comes out of the speaker.** The switch sends both headers a paged
   handset might read — `Alert-Info: Ring Answer` and
   `Call-Info: <sip:broadworks.net>;answer-after=0` — on each paged handset's

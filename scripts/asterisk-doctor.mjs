@@ -32,6 +32,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import dns from 'node:dns/promises';
 import { srtpRequired } from '../server/src/lib/sip.js';
+import { repeatMinutes } from '../server/src/lib/auto-provision.js';
 
 /**
  * Whether systemd is here *and answering*.
@@ -1706,6 +1707,32 @@ function spoolWritable(root) {
     } else {
       ok('Ringback tones', `tone zones loaded${country ? `, default ${country}` : ''}`);
     }
+  }
+}
+
+// How often a Yealink re-fetches its configuration. The template tells it to
+// re-read on a timer (static.auto_provision.repeat.minutes) so a change lands
+// without anybody rebooting a desk phone; a day by default. Yealink's floor
+// for that timer is five minutes, and at five a fleet is fetching all day --
+// and each fetch that lands a changed file is re-applied, which re-registers
+// the account, which is an MWI notify from the switch, which is the "new
+// voicemail" pop-up every five minutes that somebody reports as the phone
+// "constantly pulling a provisioning file". PROVISIONING_REPEAT_MINUTES is
+// the number, and this is the one place it is read back with its cost.
+{
+  const minutes = repeatMinutes();
+  const set = process.env.PROVISIONING_REPEAT_MINUTES;
+  if (minutes < 60) {
+    warn('Provisioning repeat',
+      `Yealink handsets are told to re-fetch their configuration every ${minutes} minute(s) ` +
+        `(PROVISIONING_REPEAT_MINUTES=${set}). Every fetch that lands a change is re-applied and the ` +
+        'account re-registers, and each re-registration is an MWI notify -- the "new voicemail" pop-up ' +
+        'on a phone with a message waiting. Five is the phone\'s own floor.',
+      'unset PROVISIONING_REPEAT_MINUTES in server/.env for the daily default, or set it to 60 or more; ' +
+        'a change that cannot wait is sent with Re-read on the Devices page. Handsets pick the new interval ' +
+        'up at their next fetch.');
+  } else {
+    ok('Provisioning repeat', `Yealink handsets re-fetch every ${minutes} minute(s)${set ? '' : ' (default)'}`);
   }
 }
 

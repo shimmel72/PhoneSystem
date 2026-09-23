@@ -2398,6 +2398,11 @@ describe('bringing a starter template forward on upgrade', () => {
       // has to be written rather than left out.
       assert.match(t, /^local_time\.time_format = 0$/m, model);
       assert.match(t, /^features\.missed_call_popup\.enable = 0$/m, model);
+      // And no voicemail pop-up: the switch sends the message count on every
+      // registration, and a phone re-registers whenever it applies a
+      // re-fetched config -- so a message already heard put the box up again
+      // every few minutes. The envelope and the lamp still show.
+      assert.match(t, /^features\.voice_mail_popup\.enable = 0$/m, model);
       // The accept switch for a page. Not account.N.auto_answer, which is
       // blanket auto-answer -- a desk phone that picks up every call.
       assert.match(t, /^features\.intercom\.allow = 1$/m, model);

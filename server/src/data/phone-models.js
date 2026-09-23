@@ -2045,12 +2045,45 @@ const FANVIL_V2 = FANVIL_V1.replace(
   '<VOIP_CONFIG_FILE>\n  <Version>2.0003</Version>\n',
 );
 
+/*
+ * The release that stopped the voicemail pop-up.
+ *
+ * A Yealink shows "New Voicemail" as a box that has to be dismissed, and it
+ * shows it on every MWI notify -- which the switch sends on every
+ * registration, and a phone re-registers whenever it applies a re-fetched
+ * config, reboots, or loses the network for a moment. So a handset told to
+ * re-fetch every few minutes, with one message waiting that its owner has
+ * already heard, put the box up every few minutes, all day. The envelope
+ * and the lamp still show; the box does not. The same judgement the
+ * missed-call pop-up got, for the same reason, written as a delta on that
+ * block so the text before it survives verbatim for `supersedes`.
+ */
+const MISSED_CALL_POPUP = [
+  '## No pop-up when a call is missed. The box has to be dismissed before the',
+  '## phone can be used again, so on a busy desk it is a modal dialog standing',
+  '## between somebody and the next call. The missed call is still in the history.',
+  'features.missed_call_popup.enable = 0',
+].join('\n');
+const NO_POPUPS = [
+  MISSED_CALL_POPUP,
+  '',
+  '## And none when a message is waiting. The envelope and the lamp still show;',
+  '## the box does not, because the switch sends the message count on every',
+  '## registration and a phone re-registers whenever it applies a re-fetched',
+  '## config or reboots -- so a message already heard put the box up again',
+  '## every few minutes, to be dismissed each time.',
+  'features.voice_mail_popup.enable = 0',
+].join('\n');
+const YEALINK_V9 = YEALINK_V8.replace(MISSED_CALL_POPUP, NO_POPUPS);
+const YEALINK_T58W_V8 = YEALINK_T58W_V7.replace(MISSED_CALL_POPUP, NO_POPUPS);
+const YEALINK_CP_V4 = YEALINK_CP_V3.replace(MISSED_CALL_POPUP, NO_POPUPS);
+
 export const LAST_RELEASE = {
-  'Yealink T4x / T5x series': YEALINK_V7 + '{{autoprovision_yealink}}\n',
-  'Yealink T58W / T58W Pro': YEALINK_T58W_V6 + '{{autoprovision_yealink}}\n',
+  'Yealink T4x / T5x series': YEALINK_V8 + '{{autoprovision_yealink}}\n',
+  'Yealink T58W / T58W Pro': YEALINK_T58W_V7 + '{{autoprovision_yealink}}\n',
   'Yealink DECT bases — W60B / W70B / W80B / W90B': YEALINK_DECT_V2 + '{{autoprovision_yealink}}\n',
   'Yealink Conference phones — CP920 / CP925 / CP935W / CP960 / CP965':
-    YEALINK_CP_V2 + '{{autoprovision_yealink}}\n',
+    YEALINK_CP_V3 + '{{autoprovision_yealink}}\n',
   'Polycom VVX series': POLYCOM_V5.replace(
     '{{codecs_polycom}}',
     '{{codecs_polycom}}\n{{autoprovision_polycom}}',
@@ -2083,8 +2116,9 @@ export const STARTER_PHONE_MODELS = [
       YEALINK_V1, YEALINK_V2, YEALINK_V3, YEALINK_V4, YEALINK_V5, YEALINK_V6,
       YEALINK_V6 + '{{autoprovision_yealink}}\n',
       YEALINK_V7 + '{{autoprovision_yealink}}\n',
+      YEALINK_V8 + '{{autoprovision_yealink}}\n',
     ],
-    template: YEALINK_V8 + '{{autoprovision_yealink}}\n',
+    template: YEALINK_V9 + '{{autoprovision_yealink}}\n',
   },
   {
     vendor: 'Yealink',
@@ -2095,6 +2129,7 @@ export const STARTER_PHONE_MODELS = [
       YEALINK_T58W_V1, YEALINK_T58W_V2, YEALINK_T58W_V3, YEALINK_T58W_V4, YEALINK_T58W_V5,
       YEALINK_T58W_V5 + '{{autoprovision_yealink}}\n',
       YEALINK_T58W_V6 + '{{autoprovision_yealink}}\n',
+      YEALINK_T58W_V7 + '{{autoprovision_yealink}}\n',
     ],
     notes:
       'The Android handsets: T56A, T58A, T58V, T58W, T58W Pro and VP59. Firmware 58.x/59.x. ' +
@@ -2105,7 +2140,7 @@ export const STARTER_PHONE_MODELS = [
       'The provisioning URL is under Settings → Advanced (admin password) → Auto Provision → ' +
       'Server URL. If a phone fetches the file and nothing changes, check its firmware in the ' +
       'User-Agent on the Last fetched column before suspecting the credentials.',
-    template: YEALINK_T58W_V7 + '{{autoprovision_yealink}}\n',
+    template: YEALINK_T58W_V8 + '{{autoprovision_yealink}}\n',
   },
   {
     vendor: 'Yealink',
@@ -2151,8 +2186,9 @@ export const STARTER_PHONE_MODELS = [
       YEALINK_CP_V1,
       YEALINK_CP_V1 + '{{autoprovision_yealink}}\n',
       YEALINK_CP_V2 + '{{autoprovision_yealink}}\n',
+      YEALINK_CP_V3 + '{{autoprovision_yealink}}\n',
     ],
-    template: YEALINK_CP_V3 + '{{autoprovision_yealink}}\n',
+    template: YEALINK_CP_V4 + '{{autoprovision_yealink}}\n',
   },
   {
     vendor: 'Grandstream',
