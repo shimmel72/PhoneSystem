@@ -204,16 +204,25 @@ describe('the Fanvil template', () => {
     assert.equal(lines[2].trim(), '<Version>2.0003</Version>');
   });
 
-  test('brings the first release forward, and differs from it by that line alone', () => {
+  test('brings each earlier release forward, and each differs from the last by its fix alone', () => {
     // Only a byte-identical row is replaced, so the outgoing text has to be
-    // exactly what shipped -- and the change has to be exactly the fix.
-    const [shipped] = fanvil().supersedes;
-    assert.ok(shipped, 'the first release is not recorded');
-    assert.ok(!shipped.includes('<Version>'));
+    // exactly what shipped -- and each change has to be exactly its fix.
+    const [first, second] = fanvil().supersedes;
+    assert.ok(first && second, 'both earlier releases are recorded');
+    // The second release was the first plus the version element.
+    assert.ok(!first.includes('<Version>'));
     assert.equal(
-      shipped.replace('<VOIP_CONFIG_FILE>\n', '<VOIP_CONFIG_FILE>\n  <Version>2.0003</Version>\n'),
-      fanvil().template,
+      first.replace('<VOIP_CONFIG_FILE>\n', '<VOIP_CONFIG_FILE>\n  <Version>2.0003</Version>\n'),
+      second,
     );
+    // The current one is the second plus the intercom block and the line's
+    // keep-alive, and nothing else.
+    const current = fanvil().template;
+    assert.ok(!second.includes('<Enable_Intercom>'));
+    const stripped = current
+      .replace(/        <!-- Keep the router's mapping[\s\S]*?<UDPUpdate_TTL>30<\/UDPUpdate_TTL>\n/, '')
+      .replace(/  <!-- Answering a page\.[\s\S]*?<\/DSP_CONFIG_MODULE>\n/, '');
+    assert.equal(stripped, second);
   });
 });
 

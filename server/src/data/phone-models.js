@@ -2077,7 +2077,7 @@ const FANVIL_V2 = FANVIL_V1.replace(
 const FANVIL_INTERCOM = `  <!-- Answering a page. The switch sends Alert-Info and Call-Info
        answer-after=0 on a page; Enable_Intercom is what makes the phone obey
        them. NOT muted: a muted Fanvil sends no RTP, and behind NAT a phone
-       that sends nothing is one the switch cannot find the way back to -- so
+       that sends nothing is one the switch cannot find the way back to, so
        the page arrives in silence and the hang-up never gets through. The
        switch discards a paged phone's audio on a one-way page anyway. -->
   <TELE_CONFIG_MODULE>
@@ -2098,8 +2098,8 @@ const FANVIL_V3 = FANVIL_V2.replace('</VOIP_CONFIG_FILE>\n', FANVIL_INTERCOM + '
         <!-- Keep the router's mapping for this line open between
              registrations: rport on every request, and a SIP keep-alive every
              thirty seconds. Without it a NAT closes the pinhole after a few
-             idle minutes, and the next thing the switch sends this phone --
-             a call, or the BYE that ends a page -- never arrives. -->
+             idle minutes, and the next thing the switch sends this phone,
+             a call or the BYE that ends a page, never arrives. -->
         <Enable_Rport>1</Enable_Rport>
         <NAT_UDPUpdate>2</NAT_UDPUpdate>
         <UDPUpdate_TTL>30</UDPUpdate_TTL>
