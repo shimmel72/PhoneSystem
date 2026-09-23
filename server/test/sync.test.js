@@ -434,6 +434,40 @@ describe('pushing configuration to Asterisk', () => {
     assert.match(answer.at, /^\d{4}-\d{2}-\d{2}T/);
   });
 
+  test('a request from a save says sync, and reloads only what changed -- here, nothing', () => {
+    // The other kind of request: a save in the portal, debounced, asking for
+    // the run the timer would have made, now. Nothing changed on disk, so
+    // nothing is reloaded -- an estate where every click reloaded PJSIP
+    // would be one where every click made every phone re-register. Consumed
+    // and answered all the same, and read as `apply` when it says nothing
+    // recognisable, which is what an older portal wrote.
+    const spool = path.join(dir, 'apply-sync');
+    fs.mkdirSync(spool, { recursive: true });
+    fs.writeFileSync(path.join(spool, '0123456789abcdef01.req'), 'sync\n');
+    const bin = path.join(dir, 'bin-sync');
+    fs.mkdirSync(bin, { recursive: true });
+    const seen = path.join(dir, 'sync-seen');
+    fs.writeFileSync(path.join(bin, 'asterisk'), `#!/bin/sh\necho "$2" >> ${seen}\necho "Module reloaded."\n`, { mode: 0o755 });
+    const run = () => execFileSync(process.execPath, [SCRIPT], {
+      cwd: ROOT,
+      env: { ...process.env, DB_PATH: dbPath, ASTERISK_ETC: etc, APPLY_SPOOL: spool, PATH: `${bin}:${process.env.PATH}` },
+      encoding: 'utf8',
+    });
+    const out = run();
+    assert.doesNotMatch(out, /reloaded\s+/, 'nothing changed, so a sync request reloads nothing');
+    assert.ok(!fs.existsSync(seen), 'no CLI command at all');
+    assert.deepEqual(fs.readdirSync(spool).sort(), ['0123456789abcdef01.res'], 'consumed and answered');
+    const answer = JSON.parse(fs.readFileSync(path.join(spool, '0123456789abcdef01.res'), 'utf8'));
+    assert.equal(answer.ok, true);
+    assert.equal(answer.reloads.length, 0);
+
+    // An unrecognised body is the button.
+    fs.unlinkSync(path.join(spool, '0123456789abcdef01.res'));
+    fs.writeFileSync(path.join(spool, '0123456789abcdef02.req'), 'whatever\n');
+    const forced = run();
+    assert.match(forced, /5 reload\(s\)/);
+  });
+
   test('the sync names itself, so a refused spool write blames the right unit', () => {
     // The sync pushes PINs into the voicemail spool under a sandbox of its own.
     // When that sandbox refused it, the message blamed the portal's unit, and

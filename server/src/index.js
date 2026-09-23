@@ -3,6 +3,7 @@
 import './lib/env.js';
 import express from 'express';
 import cors from 'cors';
+import { autoApplyMiddleware } from './services/auto-apply.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -339,6 +340,9 @@ secured.use('/app', appRoutes);
 // lives here; everything else under /api/mobile falls through to the gate.
 // See routes/wake-receipt.js.
 app.use('/api/mobile', wakeReceiptRoutes);
+// A save is live on the switch within seconds: every mutating call that
+// succeeds nudges the sync, debounced. See services/auto-apply.js.
+app.use('/api', autoApplyMiddleware());
 app.use('/api', secured);
 
 // Serve the built SPA when it exists, so one process can host everything.

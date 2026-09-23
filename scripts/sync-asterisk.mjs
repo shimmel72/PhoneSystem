@@ -85,7 +85,13 @@ const noReload = args.has('--no-reload') || dryRun;
  */
 const APPLY_SPOOL = process.env.APPLY_SPOOL || '/run/phonesystem/apply';
 const requests = dryRun ? [] : takeApplyRequests(APPLY_SPOOL);
-const forceReload = args.has('--reload') || requests.length > 0;
+// Two kinds of request. The button's says `apply`: somebody pressed it to
+// make the switch re-read now, so every module is reloaded whether or not
+// its file changed. A save's says `sync` (services/auto-apply.js): write
+// what changed and reload only that -- the run the timer would have made,
+// made now. Read as "apply" if it says nothing recognisable, which is what
+// a portal older than this distinction wrote.
+const forceReload = args.has('--reload') || requests.some((r) => r.force);
 const quiet = args.has('--quiet');
 
 function takeApplyRequests(spool) {
@@ -109,9 +115,15 @@ function takeApplyRequests(spool) {
       continue;
     }
     if (!/^[0-9a-f]{18}\.req$/.test(name)) continue;
+    let body = '';
+    try {
+      body = fs.readFileSync(file, 'utf8');
+    } catch {
+      // Consumed by a run that overlapped this one; the unlink below says so.
+    }
     try {
       fs.unlinkSync(file);
-      taken.push(name.slice(0, -4));
+      taken.push({ token: name.slice(0, -4), force: !/^\s*sync\b/i.test(body) });
     } catch {
       // Consumed by a run that overlapped this one.
     }
@@ -121,7 +133,7 @@ function takeApplyRequests(spool) {
 
 /** One result per request, renamed into place so the portal never reads half of it. */
 function answerApplyRequests(result) {
-  for (const token of requests) {
+  for (const { token } of requests) {
     const file = path.join(APPLY_SPOOL, `${token}.res`);
     try {
       fs.writeFileSync(`${file}.tmp`, `${JSON.stringify(result)}\n`, { mode: 0o644 });

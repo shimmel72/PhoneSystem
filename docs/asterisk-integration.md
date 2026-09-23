@@ -125,16 +125,27 @@ AMI line protocol — no dependency — with auto-reconnect. The driver
 | Re-read (tell a phone to fetch again) | `PJSIPNotify` — **needs `res_pjsip_notify.so`**, see below |
 | CDR capture | `Cdr` event → rated and stored |
 
+**A save is live within seconds.** Every successful save in the portal asks
+the sync for a run, the same way the button below does — a request file in
+`/run/phonesystem/apply` that `phonesystem-apply.path` watches — two seconds
+after the last save in a burst, so a form that saves in three requests or an
+administrator working through a menu is one run. The request says `sync`:
+write what changed, reload only that, gracefully. A save does not wait for
+the answer, and with the path unit not installed it asks nothing of AMI
+(re-reading the timer's last files would apply the change made a minute ago,
+not this one); the timer, still every minute, picks it up. `AUTO_APPLY=off`
+in `server/.env` turns this off; `AUTO_APPLY_DEBOUNCE_MS` is the wait.
+
 **Apply changes to the switch** is on Live calls and on Settings → System, for
-every administrator. Changes reach the switch on their own within a minute
-through the sync timer; the button is the same act done now, and it is
-graceful by construction — module reloads swap configuration in memory and
+every administrator. It is the same act, done now and waited for, and its
+request says `apply`: every module is reloaded whether or not its file
+changed, because somebody pressed the button to make the switch re-read.
+Graceful by construction — module reloads swap configuration in memory and
 calls in progress carry on. With `phonesystem-apply.path` installed (see
-`deploy/systemd/README.md`) the press writes the generated files and reloads
-only the modules that changed; without it, the portal falls back to the
-reloads in the table above against the files the timer last wrote, and says so.
-Provisioning templates are not part of this: they stay with the reseller or
-the platform that owns them.
+`deploy/systemd/README.md`) the press writes the generated files and reloads;
+without it, the portal falls back to the reloads in the table above against
+the files the timer last wrote, and says so. Provisioning templates are not
+part of this: they stay with the reseller or the platform that owns them.
 
 **One module is not in the default set on every build: `res_pjsip_notify.so`.**
 It provides the `PJSIPNotify` action, and it is the only thing here that a

@@ -125,11 +125,18 @@ address; the helper exists so you do not have to make it.
 
 # Applying changes from the portal
 
-Every administrator has an **Apply changes to the switch** button, on Live
-calls and on Settings → System. The switch takes changes on its own within a
-minute through `phonesystem-sync.timer`; the button is the same act done now.
-It is graceful either way — the sync reloads modules, never restarts — so
-calls in progress are not touched.
+A save in the portal is live on the switch within seconds: every successful
+save leaves a request in `/run/phonesystem/apply` (two seconds after the last
+one in a burst), and the path unit below starts the sync, which writes what
+changed and reloads only that. Every administrator also has an **Apply
+changes to the switch** button, on Live calls and on Settings → System, which
+is the same act waited for, with every module reloaded whether or not its
+file changed. `phonesystem-sync.timer` still runs every minute as the
+backstop — for a change that arrives without a save (a PIN changed from a
+handset, an app registering), and for a host without the path unit. It is
+graceful every way — the sync reloads modules, never restarts — so calls in
+progress are not touched. `AUTO_APPLY=off` in `server/.env` puts saves back
+on the timer alone.
 
 The portal cannot write `/etc/asterisk`, and should not be able to. So the
 button works the way Unban does: the portal leaves a request in
