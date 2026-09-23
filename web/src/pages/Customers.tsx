@@ -291,7 +291,7 @@ function CloseAccountModal({ tenant, onClose }: { tenant: Tenant; onClose: () =>
             variant="danger"
             disabled={!matches || close.isPending}
             onClick={() => {
-              if (!matches) return toast('Type the account name to confirm', 'error');
+              if (!matches) return toast('Type the account name to confirm', 'critical');
               close.mutate(undefined);
             }}
           >

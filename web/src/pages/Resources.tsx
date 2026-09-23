@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, apiPage, qs } from '../lib/api';
+import { fieldError } from '../lib/errors';
 import { useAuth } from '../lib/auth';
 import { useTenantScope } from '../lib/tenant';
 import { del, patch, post, useAction, usePaging } from '../lib/hooks';
@@ -359,7 +360,7 @@ function CreateModal({ onClose, invalidate, params }: { onClose: () => void; inv
           </Select>
         </Field>
 
-        <Field label="Name" error={create.error?.details?.name}>
+        <Field label="Name" error={fieldError(create.error, 'name')}>
           <Input
             value={form.name}
             onChange={(e) => set({ name: e.target.value })}
@@ -378,7 +379,7 @@ function CreateModal({ onClose, invalidate, params }: { onClose: () => void; inv
                     ? `${suggestion.number} is free — change it if you want another`
                     : 'What people dial from inside to reach it'
               }
-              error={create.error?.details?.number}
+              error={fieldError(create.error, 'number')}
             >
               <Input
                 type="number"
@@ -430,7 +431,7 @@ function CreateModal({ onClose, invalidate, params }: { onClose: () => void; inv
             {/* Any spelling is accepted and stored one way. A config file is
                 fetched by the exact string the box puts in the URL, so two
                 people typing one MAC two ways must not make two devices. */}
-            <Field label="MAC address" hint="Optional — needed for zero-touch provisioning" error={create.error?.details?.mac_address}>
+            <Field label="MAC address" hint="Optional — needed for zero-touch provisioning" error={fieldError(create.error, 'mac_address')}>
               <Input
                 value={form.mac_address}
                 onChange={(e) => set({ mac_address: e.target.value })}
@@ -444,7 +445,7 @@ function CreateModal({ onClose, invalidate, params }: { onClose: () => void; inv
           <Field
             label="Deliver received faxes to"
             hint="Required. Without it the switch answers, receives the whole fax, and has nowhere to put it."
-            error={create.error?.details?.deliver_to}
+            error={fieldError(create.error, 'deliver_to')}
           >
             <Input
               type="email"

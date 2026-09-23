@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
+import { fieldError } from '../lib/errors';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { patch, post, useAction } from '../lib/hooks';
@@ -581,7 +582,7 @@ function NewPortModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
             label="Numbers to port"
             className="sm:col-span-2"
             hint="E.164, separated by commas or spaces — e.g. +12165550123"
-            error={save.error?.details?.numbers}
+            error={fieldError(save.error, 'numbers')}
           >
             <Input value={form.numbers} onChange={(e) => set({ numbers: e.target.value })} placeholder="+12165550123, +12165550124" />
           </Field>

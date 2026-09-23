@@ -5,7 +5,7 @@ import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { del, patch, post, put, useAction } from '../lib/hooks';
 import { relative } from '../lib/format';
-import { toastMessage } from '../lib/errors';
+import { fieldError, toastMessage } from '../lib/errors';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
@@ -832,7 +832,7 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
           {/* A plain user's one affordance. They cannot change anything else
               here, so without this the dialog has nothing in it at all. */}
           {readOnly && (
-            <Field label="Name" className="sm:col-span-2" error={save.error?.details?.label}>
+            <Field label="Name" className="sm:col-span-2" error={fieldError(save.error, 'label')}>
               <Input value={form.label} onChange={(e) => set({ label: e.target.value })} placeholder="Dana's desk phone" />
             </Field>
           )}

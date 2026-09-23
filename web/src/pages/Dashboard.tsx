@@ -8,13 +8,96 @@ import {
   Badge, Card, CardHeader, Column, DataTable, LoadingBlock, PageHeader, StatusDot, statusTone,
 } from '../components/ui';
 
+/**
+ * What /dashboard answers, by who is asking.
+ *
+ * Three shapes for three roles, told apart by `scope`, and typed here rather
+ * than read as `any`: with `any`, a column that named a field the route no
+ * longer sends was a blank cell nobody noticed, and every row in every table
+ * came through as `unknown`. These name the fields the screens read; the
+ * route sends more, and anything not read here is not listed.
+ */
+type Pbx = {
+  connected: boolean;
+  version?: string | null;
+  version_short?: string | null;
+  version_error?: string | null;
+  active_channels?: number;
+};
+/** One point on a chart: the x key plus one number per series. */
+type Point = Record<string, string | number>;
+
+type ResellerRow = {
+  id: number;
+  name: string;
+  brand_color: string | null;
+  agreement_name: string | null;
+  tenants: number;
+  seats: number;
+  revenue_cents: number;
+};
+type ArrearsRow = { id: number; name: string; reseller_name: string; due_cents: number };
+type TenantRow = {
+  id: number;
+  name: string;
+  status: string;
+  default_plan_name: string | null;
+  seats: number;
+  mrr_cents: number;
+  calls_30d: number;
+  minutes_30d: number;
+  due_cents: number;
+};
+type RecentCall = { id: number; direction: string; src: string; dst: string; calldate: string; disposition: string };
+
+type PlatformDashboard = {
+  scope: 'platform';
+  totals: Record<string, number>;
+  mrr_cents: number;
+  seats: number;
+  revenue: Point[];
+  resellers: ResellerRow[];
+  calls: Point[];
+  arrears: ArrearsRow[];
+  pbx: Pbx;
+};
+type ResellerDashboard = {
+  scope: 'reseller';
+  reseller: { name: string; brand_name: string | null };
+  totals: Record<string, number>;
+  mrr_cents: number;
+  margin_cents: number;
+  earnings: { seats: number; agreement: { name: string } };
+  outstanding: { cents: number; count: number };
+  tenants: TenantRow[];
+  calls: Point[];
+  revenue: Point[];
+  pbx: Pbx;
+};
+type CustomerDashboard = {
+  scope: 'customer';
+  tenant: { name: string; support_phone: string | null; support_email: string | null };
+  usage: {
+    seats: number;
+    tax_cents: number;
+    estimated_total_cents: number;
+    plans: { plan_id: number; plan_name: string; seats: number; monthly_price_cents: number }[];
+  };
+  today: { calls: number; inbound: number; outbound: number; missed: number; minutes: number };
+  calls: Point[];
+  counts: Record<string, number>;
+  open_invoices: unknown[];
+  recent_calls: RecentCall[];
+};
+type DashboardData = PlatformDashboard | ResellerDashboard | CustomerDashboard;
+
 const shortDay = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 const shortMonth = (m: string) => new Date(m + '-01T00:00:00').toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
 
 export function Dashboard() {
   const { data, isLoading } = useQuery({
     queryKey: ['dashboard'],
-    queryFn: () => api<any>('/dashboard'),
+    queryFn: () => api<DashboardData>('/dashboard'),
     refetchInterval: 20_000,
   });
 
@@ -26,8 +109,8 @@ export function Dashboard() {
 
 // ------------------------------------------------------------- super admin ---
 
-function PlatformView({ d }: { d: any }) {
-  const resellerColumns: Column<any>[] = [
+function PlatformView({ d }: { d: PlatformDashboard }) {
+  const resellerColumns: Column<ResellerRow>[] = [
     {
       key: 'name',
       header: 'Reseller',
@@ -142,7 +225,7 @@ function PlatformView({ d }: { d: any }) {
 
 // ---------------------------------------------------------------- reseller ---
 
-function ResellerView({ d }: { d: any }) {
+function ResellerView({ d }: { d: ResellerDashboard }) {
   return (
     <>
       <PageHeader
@@ -246,7 +329,7 @@ function ResellerView({ d }: { d: any }) {
 
 // ---------------------------------------------------------------- customer ---
 
-function CustomerView({ d }: { d: any }) {
+function CustomerView({ d }: { d: CustomerDashboard }) {
   const { user } = useAuth();
   const u = d.usage;
   const registeredTone = d.counts.registered === d.counts.total_endpoints ? 'good' : 'warning';
@@ -291,7 +374,7 @@ function CustomerView({ d }: { d: any }) {
             {/* Nothing to meter: plans are all-inclusive, so this is a list
                 of who is subscribed to what. */}
             <dl className="space-y-1.5 text-sm">
-              {u.plans.map((p: any) => (
+              {u.plans.map((p) => (
                 <div key={p.plan_id} className="flex justify-between gap-2">
                   <dt className="text-slate-500 dark:text-neutral-400">
                     {p.plan_name} × {p.seats}

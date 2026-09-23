@@ -95,6 +95,22 @@ function plainMessage(raw: string): string {
 export type Problem = { field: string; text: string };
 
 /**
+ * The server's own words about one field, for the note under that field.
+ *
+ * A mutation's error is `unknown` -- react-query cannot know what the fetch
+ * client throws -- so the fields a form wants to mark cannot be read off it
+ * directly. This reads them the way problemsIn does: structurally, from
+ * whatever arrived carrying per-field detail, with no dependence on the
+ * fetch client's class.
+ */
+export function fieldError(error: unknown, field: string): string | undefined {
+  const details = (error as { details?: Record<string, string> } | null)?.details;
+  if (!details || typeof details !== 'object') return undefined;
+  const raw = details[field];
+  return raw === undefined || raw === null ? undefined : String(raw);
+}
+
+/**
  * One readable line per rejected field.
  *
  * Where the schema already wrote a sentence, it is used as-is. Those are the

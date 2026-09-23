@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
+import { fieldError } from '../lib/errors';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { post, put, useAction } from '../lib/hooks';
@@ -388,7 +389,7 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
         )}
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Street address" className="sm:col-span-2" error={save.error?.details?.street}>
+          <Field label="Street address" className="sm:col-span-2" error={fieldError(save.error, 'street')}>
             <Input value={form.street} onChange={(e) => set({ street: e.target.value })} placeholder="1400 Carnegie Ave" />
           </Field>
           <Field
@@ -398,13 +399,13 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
           >
             <Input value={form.unit} onChange={(e) => set({ unit: e.target.value })} placeholder="Suite 200" />
           </Field>
-          <Field label="City" error={save.error?.details?.city}>
+          <Field label="City" error={fieldError(save.error, 'city')}>
             <Input value={form.city} onChange={(e) => set({ city: e.target.value })} />
           </Field>
-          <Field label="State" error={save.error?.details?.state}>
+          <Field label="State" error={fieldError(save.error, 'state')}>
             <Input value={form.state} onChange={(e) => set({ state: e.target.value })} placeholder="OH" />
           </Field>
-          <Field label="ZIP / postal code" error={save.error?.details?.postal_code}>
+          <Field label="ZIP / postal code" error={fieldError(save.error, 'postal_code')}>
             <Input value={form.postal_code} onChange={(e) => set({ postal_code: e.target.value })} />
           </Field>
           <Field label="Country">
@@ -413,7 +414,7 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
           <Field
             label="Callback number"
             hint="What a dispatcher rings if the call drops — must reach this person, not an internal extension"
-            error={save.error?.details?.callback_number}
+            error={fieldError(save.error, 'callback_number')}
           >
             <Input
               value={form.callback_number}

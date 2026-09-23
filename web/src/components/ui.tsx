@@ -192,11 +192,13 @@ export type Tone = keyof typeof TONES;
 export function Badge({
   tone = 'neutral',
   title,
+  className,
   children,
 }: {
   tone?: Tone;
   /** Hover detail, for a badge that has to shorten what it is showing. */
   title?: string;
+  className?: string;
   children: ReactNode;
 }) {
   return (
@@ -205,6 +207,7 @@ export function Badge({
       className={cx(
         'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap',
         TONES[tone],
+        className,
       )}
     >
       {children}
@@ -223,13 +226,14 @@ export function StatusDot({ tone = 'neutral' }: { tone?: Tone }) {
   return <span className={cx('inline-block h-1.5 w-1.5 shrink-0 rounded-full', colors[tone])} />;
 }
 
-export const statusTone = (status: string): Tone =>
-  ({
-    active: 'good', registered: 'good', paid: 'good', Reachable: 'good', ANSWERED: 'good',
-    trial: 'info', draft: 'info', open: 'info', Up: 'good', Ring: 'info',
-    suspended: 'warning', overdue: 'critical', offline: 'critical', disabled: 'neutral',
-    void: 'neutral', Unreachable: 'critical', BUSY: 'warning', 'NO ANSWER': 'warning', FAILED: 'critical',
-  })[status] ?? 'neutral';
+const STATUS_TONES: Record<string, Tone> = {
+  active: 'good', registered: 'good', paid: 'good', Reachable: 'good', ANSWERED: 'good',
+  trial: 'info', draft: 'info', open: 'info', Up: 'good', Ring: 'info',
+  suspended: 'warning', overdue: 'critical', offline: 'critical', disabled: 'neutral',
+  void: 'neutral', Unreachable: 'critical', BUSY: 'warning', 'NO ANSWER': 'warning', FAILED: 'critical',
+};
+
+export const statusTone = (status: string): Tone => STATUS_TONES[status] ?? 'neutral';
 
 // ------------------------------------------------------------------ tables ---
 

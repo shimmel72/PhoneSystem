@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { problemsIn, headlineFor, toastMessage, fieldLabel } from '../../web/src/lib/errors.ts';
+import { problemsIn, headlineFor, toastMessage, fieldLabel, fieldError } from '../../web/src/lib/errors.ts';
 
 /**
  * What a person is told when a form is refused.
@@ -109,6 +109,17 @@ describe('telling somebody which field to fix', () => {
     // A message the rewrites do not know is shown rather than swallowed.
     const [p] = problemsIn(apiError('Validation failed', { pin: 'must not be a birthday' }));
     assert.equal(p.text, 'PIN must not be a birthday');
+  });
+
+  test('the note under one field is that field\'s own detail, and nothing when there is none', () => {
+    const err = apiError('Validation failed', { name: 'Name is required', email: 'Invalid email' });
+    assert.equal(fieldError(err, 'name'), 'Name is required');
+    assert.equal(fieldError(err, 'email'), 'Invalid email');
+    assert.equal(fieldError(err, 'phone'), undefined);
+    // A mutation's error is unknown until it arrives; none of these carry detail.
+    assert.equal(fieldError(null, 'name'), undefined);
+    assert.equal(fieldError(undefined, 'name'), undefined);
+    assert.equal(fieldError(new Error('fetch failed'), 'name'), undefined);
   });
 
   test('an error carrying no detail still produces something sayable', () => {

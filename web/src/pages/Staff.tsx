@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
+import { fieldError } from '../lib/errors';
 import { useAuth } from '../lib/auth';
 import { del, patch, post, useAction } from '../lib/hooks';
 import { relative } from '../lib/format';
@@ -329,10 +330,10 @@ function StaffModal({ member, onClose }: { member: StaffMember | null; onClose: 
     >
       <div className="space-y-4">
         <ErrorNote error={save.error} />
-        <Field label="Full name" error={save.error?.details?.name}>
+        <Field label="Full name" error={fieldError(save.error, 'name')}>
           <Input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Sam Vance" />
         </Field>
-        <Field label="Email" error={save.error?.details?.email}>
+        <Field label="Email" error={fieldError(save.error, 'email')}>
           <Input
             type="email"
             value={form.email}
@@ -347,7 +348,7 @@ function StaffModal({ member, onClose }: { member: StaffMember | null; onClose: 
             hint="They get a link to set their own; this is the fallback if mail is not configured."
             value={form.password}
             onChange={(v: string) => set({ password: v })}
-            error={save.error?.details?.password}
+            error={fieldError(save.error, 'password')}
           />
         )}
 
@@ -441,7 +442,7 @@ function ResetModal({ member, onClose }: { member: StaffMember; onClose: () => v
           hint="At least 8 characters"
           value={password}
           onChange={setPassword}
-          error={save.error?.details?.password}
+          error={fieldError(save.error, 'password')}
         />
       </div>
     </Modal>

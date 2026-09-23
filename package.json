@@ -37,6 +37,7 @@
     "start": "npm run start --workspace @phonesystem/server",
     "demo": "npm run build && npm run start",
     "test": "npm test --workspace @phonesystem/server",
+    "typecheck": "tsc -p web --noEmit",
     "telnyx:smoke": "node scripts/telnyx-smoke.mjs"
   },
   "engines": {
