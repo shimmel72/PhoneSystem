@@ -996,11 +996,12 @@ Four things, added to the templates that can carry them:
   page never got through either. A Yealink sends silence while muted and a
   keep-alive every thirty seconds by default, which is why the same page
   worked from one make and not the other. The Fanvil template now switches
-  intercom on and leaves it **unmuted** (`Enable_Intercom`, `Intercom_Mute 0`;
-  the switch discards a paged phone's audio on a one-way page anyway), plays
-  the intercom tone, barges, sends an RTP keep-alive (`RTP_Keep_Alive`), and
-  keeps the SIP path open with rport and a keep-alive every thirty seconds
-  (`NAT_UDPUpdate`, `UDPUpdate_TTL`). A Fanvil provisioned before this has
+  intercom on and leaves it **unmuted** (`EnableIntercom`, `IntercomMute 0`
+  in the sysConf dialect; `Enable_Intercom`, `Intercom_Mute` in the older
+  one; the switch discards a paged phone's audio on a one-way page anyway),
+  plays the intercom tone, barges, sends an RTP keep-alive (`RTPKeepAlive`),
+  and keeps the SIP path open with rport and a keep-alive every thirty
+  seconds (`NATUDPUpdate`, `UDPUpdateTTL`). A Fanvil provisioned before this has
   to fetch its file again: Re-read it from the Devices page, or reboot it, and
   check *Phone Settings → Features → Intercom Settings* afterwards shows
   Intercom enabled and mute off. If a page is still silent after that, turn on
@@ -1240,16 +1241,28 @@ particularly:
   [yealink-models.md](yealink-models.md), along with what none of them do —
   notably that a DECT base registers to the switch and rings nothing until a
   handset is paired at the base itself.
-- **Fanvil X / XU** is the `<VOIP_CONFIG_FILE>` XML format, not the older
-  flat `<<VOIP CONFIG FILE>>` text one, which Fanvil also still reads. It
-  opens with `<Version>2.0003</Version>`, which that dialect needs and which
-  the first release left out. The newest firmware — the X303 series, and the
-  X5U class and later — speaks a `<sysConf>` dialect natively and reads this
-  one in compatibility mode. `Phone_Number` is the SIP username rather than
-  the extension — the same trap as Yealink's `user_name`, and the same
-  symptom: a handset refused with credentials that are entirely correct.
-  Function keys and DTMF are left out; see the comment in the file for why an
-  omission beats a guess there.
+- **Fanvil X / XU** is the `<sysConf>` XML dialect — the one the X303 series,
+  the U series (X3U, X4U, X5U, X6U), the X7 and the V series speak natively,
+  and the one the maintained open-source template sets ship for every
+  current Fanvil. Earlier releases were the older `<VOIP_CONFIG_FILE>`
+  dialect, which that firmware reads only in a compatibility mode that takes
+  some elements and drops others: an X303W registered from it and ignored its
+  keys, which from the desk looks like a phone that read half the file. A
+  sysConf file is applied over the phone's running configuration, so the
+  template carries only what the platform sets: the line, the codecs, the
+  keys from *Devices → Keys*, and answering a page. `PhoneNumber` and
+  `RegisterUser` are both the SIP username rather than the extension — the
+  same trap as Yealink's `user_name`, and the same symptom: a handset refused
+  with credentials that are entirely correct. TLS is `<Transport>3` in this
+  dialect where the older one had 2, so the template reads
+  `{{transport_fanvil_sysconf}}`.
+- **Fanvil X-S / X-G (older firmware)** is the older dialect kept as its own
+  starter, for the X1, X2, X3, X3S, X3G, X4, X4G, X5S and X6 on their original
+  firmware, which speak nothing else. **Which dialect a phone speaks is the
+  root element of a configuration exported from its web page** (*System →
+  Configuration → Export*): `<sysConf>` or `<VOIP_CONFIG_FILE>`. Point the
+  device at whichever starter matches. DSS keys are not written in the older
+  dialect.
 - **Grandstream** configures by numbered `P` value and the numbers are not the
   same across every family. Check them against the XML configuration template
   Grandstream publishes for your exact model.
@@ -1509,6 +1522,25 @@ work is left out of the file and flagged in the editor instead:
 Shipping those anyway would produce a dark button, which from the desk is
 indistinguishable from a broken phone and sends whoever investigates to the
 wrong place entirely.
+
+**Fanvil keys** are written in the sysConf dialect as `<Fkey>` entries: key 1
+is the line (`Type 2`, `SIP1`), a watched key is a memory key with Fanvil's
+`bb` subtype (a BLF that dials when idle and blind-transfers mid-call, which is
+also how a park key and a park slot behave on the desk), and anything else is
+a speed dial (`f`). A mailbox watch is a speed dial into the mailbox with no
+lamp — the phone's message key watches only its own. The pickup of a flashing
+colleague's call is the line's `PickupNum`, written once, rather than a field
+on each key. The keys are written three ways, because the phone families spell
+the place their keys live differently and each ignores the spellings it has
+not got: `<dssSide>` for the side keys of the U series and the X7, `<internal>`
+for the DSS keys of the X1S, X303 and V series, `<SidekeyConfig1>` for the
+X3U. A phone that has two of them shows the same keys in both places.
+
+**If a Fanvil takes the file and still shows no keys**, export its
+configuration from the web page (*System → Configuration → Export*), find the
+element under `<dsskey>` that holds an `<Fkey index="1">`, and compare its name
+with the three above. A fourth spelling is a copy of the template with that
+element's name in place of one of them, and a note here.
 
 **Grandstream keys are not generated.** Same reason as the park keys below:
 a virtual multi-purpose key is set by numbered `P` value, the numbers differ

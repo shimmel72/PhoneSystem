@@ -191,38 +191,50 @@ describe('the starter provisioning templates', () => {
 });
 
 describe('the Fanvil template', () => {
-  const fanvil = () => STARTERS.find((m) => m.vendor === 'Fanvil');
+  const fanvil = () => STARTERS.find((m) => m.vendor === 'Fanvil' && m.model === 'X / XU series');
 
-  test('opens with the version element the old XML dialect needs', () => {
-    // Every template known to work in the <VOIP_CONFIG_FILE> dialect carries
-    // this first, and the one shipped here did not: a live X303W fetched the
-    // file, applied nothing and reported nothing. Newer firmware speaks a
-    // <sysConf> dialect natively and reads this one in compatibility mode.
+  test('speaks the sysConf dialect the current firmware speaks natively', () => {
+    // The older <VOIP_CONFIG_FILE> dialect is read by an X303W in a
+    // compatibility mode that takes some elements and drops others: it
+    // registered from the file and ignored its keys. This is the dialect the
+    // firmware reads whole, and the one the maintained open-source template
+    // sets ship for every current Fanvil.
     const lines = fanvil().template.split('\n');
     assert.equal(lines[0], '<?xml version="1.0" encoding="UTF-8"?>');
-    assert.equal(lines[1], '<VOIP_CONFIG_FILE>');
-    assert.equal(lines[2].trim(), '<Version>2.0003</Version>');
+    assert.equal(lines[1], '<sysConf>');
+    assert.equal(lines[2].trim(), '<Version>2.0000000000</Version>');
+    // And the older dialect's own starter still opens the way that dialect needs.
+    const older = STARTERS.find((m) => m.vendor === 'Fanvil' && /older firmware/.test(m.model)).template.split('\n');
+    assert.equal(older[1], '<VOIP_CONFIG_FILE>');
+    assert.equal(older[2].trim(), '<Version>2.0003</Version>');
   });
 
   test('brings each earlier release forward, and each differs from the last by its fix alone', () => {
     // Only a byte-identical row is replaced, so the outgoing text has to be
     // exactly what shipped -- and each change has to be exactly its fix.
-    const [first, second] = fanvil().supersedes;
-    assert.ok(first && second, 'both earlier releases are recorded');
+    const [first, second, third] = fanvil().supersedes;
+    assert.ok(first && second && third, 'all three earlier releases are recorded');
     // The second release was the first plus the version element.
     assert.ok(!first.includes('<Version>'));
     assert.equal(
       first.replace('<VOIP_CONFIG_FILE>\n', '<VOIP_CONFIG_FILE>\n  <Version>2.0003</Version>\n'),
       second,
     );
-    // The current one is the second plus the intercom block and the line's
+    // The third was the second plus the intercom block and the line's
     // keep-alive, and nothing else.
-    const current = fanvil().template;
     assert.ok(!second.includes('<Enable_Intercom>'));
-    const stripped = current
+    const stripped = third
       .replace(/        <!-- Keep the router's mapping[\s\S]*?<UDPUpdate_TTL>30<\/UDPUpdate_TTL>\n/, '')
       .replace(/  <!-- Answering a page\.[\s\S]*?<\/DSP_CONFIG_MODULE>\n/, '');
     assert.equal(stripped, second);
+    // The current one is a different dialect, so the check is that it kept
+    // everything the third set, in the new spelling.
+    const current = fanvil().template;
+    for (const kept of ['{{sip_username}}', '{{sip_password}}', '{{display_name}}', '{{server}}', '{{port}}',
+                        '{{voicemail_number}}', '{{codecs_fanvil}}', 'EnableIntercom>1', 'IntercomMute>0',
+                        'RTPKeepAlive>1', 'EnableRport>1', 'NATUDPUpdate>2', 'UDPUpdateTTL>30']) {
+      assert.ok(current.includes(kept), `the sysConf release dropped ${kept}`);
+    }
   });
 });
 

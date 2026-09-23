@@ -207,6 +207,75 @@ export function keysYealink(plan) {
 }
 
 /**
+ * Fanvil DSS keys, in the <sysConf> dialect.
+ *
+ * A key is a <Fkey> with a Type, a Value and a Title. Type 2 is the phone's
+ * own line (Value SIP1), Type 1 a memory key whose Value is
+ * `number@line/subtype`, and the subtype letter is the whole behaviour:
+ *
+ *   f    speed dial. Dials the number; no lamp, no subscription.
+ *   bb   BLF, blind transfer. Subscribes to the number for the lamp; pressed
+ *        while idle it dials the number, pressed during a call it transfers
+ *        the call there. That is what a watched colleague, a park slot and
+ *        the park key all want: the lamp, a call to it, and a transfer to it
+ *        mid-call, which is how a call is parked.
+ *
+ * The letters are Fanvil's, as the maintained open-source template sets
+ * carry them (speed dial `f` with no BLF; BLF `bc` new call, `bb` blind
+ * transfer, `ba` attended, `bf` conference; `m` message waiting; `c` call
+ * park; `i` intercom). Two are used, for the same reason the Yealink block
+ * uses three type numbers: a key written with a subtype whose behaviour has
+ * not been checked does not fail, it does something else on somebody's desk.
+ *
+ * A mailbox watch is written as a speed dial into that mailbox rather than
+ * as `m`: Fanvil's message-waiting key subscribes for the phone's own
+ * mailbox, and a key that quietly watched the wrong one would be worse than
+ * one with no lamp. The editor says the lamp is Yealink-only.
+ *
+ * The pickup of a ringing colleague's call is not on the key. Fanvil dials
+ * the line's pickup prefix in front of a BLF number when the lamp is
+ * flashing, so the prefix is written once on the line -- see the template.
+ *
+ * Where the keys sit differs by family and the three spellings are all
+ * written, because a phone ignores the ones it has not got and the file is
+ * the same: the U series and the X7 have side keys (<dssSide>), the X1S,
+ * X303 and V series have their DSS keys under <internal>, and the X3U alone
+ * spells its side keys <SidekeyConfig1>. Key 1 is the line on every one of
+ * them, and is written so, because a key wall that starts at 2 leaves
+ * nothing on 1 and a phone with nothing on 1 has no line key.
+ */
+export function keysFanvil(plan, { line = 1 } = {}) {
+  if (!plan.length) return '';
+  const fkey = (index, type, value, title, indent) =>
+    [
+      `${indent}<Fkey index="${index}">`,
+      `${indent}  <Type>${type}</Type>`,
+      `${indent}  <Value>${value}</Value>`,
+      `${indent}  <Title>${title}</Title>`,
+      `${indent}</Fkey>`,
+    ].join('\n');
+  const entries = (indent) => [
+    fkey(1, 2, `SIP${line}`, '', indent),
+    ...plan.map((key) => {
+      const value = forDialing(key.mailbox ? key.dial : key.watch || key.dial);
+      const subtype = key.watch || key.park ? 'bb' : 'f';
+      return fkey(key.position, 1, `${value}@${line}/${subtype}`, forXml(key.label), indent);
+    }),
+  ];
+  return [
+    '    <dssSide index="1">',
+    ...entries('      '),
+    '    </dssSide>',
+    '    <internal index="1">',
+    ...entries('      '),
+    '    </internal>',
+    ...entries('    ').map((e) =>
+      e.replace(/<Fkey index="(\d+)">/, '<SidekeyConfig1 index="$1">').replace('</Fkey>', '</SidekeyConfig1>'),
+    ),
+  ].join('\n');
+}
+
+/**
  * Polycom's attendant list.
  *
  * A VVX has no per-key type the way a Yealink does; the buddy list is what

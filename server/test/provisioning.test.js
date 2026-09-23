@@ -2441,26 +2441,38 @@ describe('bringing a starter template forward on upgrade', () => {
      * through the router. The parameter names are the ones the maintained
      * open-source Fanvil templates ship in this same dialect.
      */
-    const fanvil = STARTER_PHONE_MODELS.find((m) => m.vendor === 'Fanvil');
-    assert.match(fanvil.template, /<TELE_CONFIG_MODULE>[\s\S]*<Enable_Intercom>1<\/Enable_Intercom>/);
-    assert.match(fanvil.template, /<Intercom_Mute>0<\/Intercom_Mute>/, 'muted, the phone sends nothing');
-    assert.match(fanvil.template, /<Intercom_Tone>1<\/Intercom_Tone>/);
-    assert.match(fanvil.template, /<Intercom_Barge>1<\/Intercom_Barge>/);
-    assert.match(fanvil.template, /<DSP_CONFIG_MODULE>[\s\S]*<RTP_Keep_Alive>1<\/RTP_Keep_Alive>/);
-    // And the signalling path stays open between hourly registrations.
-    assert.match(fanvil.template, /<Enable_Rport>1<\/Enable_Rport>/);
-    assert.match(fanvil.template, /<NAT_UDPUpdate>2<\/NAT_UDPUpdate>\s*<UDPUpdate_TTL>30<\/UDPUpdate_TTL>/);
-    // Still the one dialect, and the intercom block sits inside the file.
-    assert.match(fanvil.template, /<Version>2\.0003<\/Version>/);
-    assert.match(fanvil.template, /<\/DSP_CONFIG_MODULE>\n<\/VOIP_CONFIG_FILE>\n$/);
-    // The clock, the pop-up and the web password are still left alone, and
-    // the notes still say so.
+    const fanvil = STARTER_PHONE_MODELS.find((m) => m.vendor === 'Fanvil' && m.model === 'X / XU series');
+    // The dialect the current firmware speaks natively, and the parameter
+    // names as the maintained open-source template sets carry them.
+    assert.match(fanvil.template, /^<\?xml[^\n]*\n<sysConf>\n  <Version>2\.0000000000<\/Version>/);
+    assert.match(fanvil.template, /<call>\s*<port index="1">[\s\S]*<EnableIntercom>1<\/EnableIntercom>/);
+    assert.match(fanvil.template, /<IntercomMute>0<\/IntercomMute>/, 'muted, the phone sends nothing');
+    assert.match(fanvil.template, /<IntercomTone>1<\/IntercomTone>/);
+    assert.match(fanvil.template, /<IntercomBarge>1<\/IntercomBarge>/);
+    assert.match(fanvil.template, /<mm>\s*(<!--[\s\S]*?-->\s*)?<RTPKeepAlive>1<\/RTPKeepAlive>/);
+    // The line: the username in both places, the keep-alive, and TLS as this
+    // dialect numbers it.
+    assert.match(fanvil.template, /<line index="1">[\s\S]*<PhoneNumber>\{\{sip_username\}\}<\/PhoneNumber>/);
+    assert.match(fanvil.template, /<RegisterUser>\{\{sip_username\}\}<\/RegisterUser>/);
+    assert.match(fanvil.template, /<EnableRport>1<\/EnableRport>\s*<NATUDPUpdate>2<\/NATUDPUpdate>\s*<UDPUpdateTTL>30<\/UDPUpdateTTL>/);
+    assert.match(fanvil.template, /<Transport>\{\{transport_fanvil_sysconf\}\}<\/Transport>/);
+    assert.doesNotMatch(fanvil.template, /\{\{transport_fanvil\}\}/, 'the old numbering puts a TLS fleet on whatever 2 means here');
+    assert.match(fanvil.template, /<PickupNum>\{\{pickup_prefix\}\}<\/PickupNum>/);
+    assert.match(fanvil.template, /\{\{codecs_fanvil\}\}/);
+    // The keys, which the older dialect never had.
+    assert.match(fanvil.template, /<dsskey>\s*\{\{keys_fanvil\}\}\s*<\/dsskey>/);
+    // The clock, the pop-up and the web password are still left alone.
     assert.doesNotMatch(fanvil.template, /time_format|24HourClock|missed_call|autoAnswer/i);
-    assert.match(fanvil.notes, /not set here/);
-    // Both earlier releases are named, so a deployment holding either is
-    // brought forward to this one.
-    assert.equal(fanvil.supersedes.length, 2);
-    assert.ok(fanvil.supersedes.every((old) => !/Enable_Intercom/.test(old)));
+    assert.match(fanvil.notes, /left as the phone has them/);
+    // Every earlier release is named, so a deployment holding any of them is
+    // brought forward to this dialect.
+    assert.equal(fanvil.supersedes.length, 3);
+    assert.ok(fanvil.supersedes.every((old) => /<VOIP_CONFIG_FILE>/.test(old) && !/<sysConf>/.test(old)));
+    // And the phones that speak only the old dialect keep a starter of their own.
+    const older = STARTER_PHONE_MODELS.find((m) => m.vendor === 'Fanvil' && /older firmware/.test(m.model));
+    assert.ok(older, 'the older-firmware starter is missing');
+    assert.equal(older.template, fanvil.supersedes[2], 'it holds the last old-dialect release');
+    assert.deepEqual(older.supersedes, [], 'nothing is brought forward into it');
   });
 
   test('the admin password in a file is this handset\'s own, and never a shared one', async () => {

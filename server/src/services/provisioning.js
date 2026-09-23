@@ -20,7 +20,8 @@ const readable = (stored) => {
 import { codecsFanvil, codecsGrandstream, codecsPolycom, codecsYealink } from '../lib/codecs.js';
 import { registrarHost, sipPort, sdesTransport, srtpRequired } from '../lib/sip.js';
 import { orbitForPhones, orbitSlots, parkKeysYealink, parkKeysPolycom } from '../lib/parking.js';
-import { fullKeyPlan, keysYealink, keysPolycom } from '../lib/phone-keys.js';
+import { fullKeyPlan, keysYealink, keysPolycom, keysFanvil } from '../lib/phone-keys.js';
+import { FEATURE_CODES } from '../lib/feature-codes.js';
 import { autoProvisionPolycom, autoProvisionYealink } from '../lib/auto-provision.js';
 
 /**
@@ -175,7 +176,12 @@ export const VARIABLES = [
   ['port', 'The SIP port for this device’s transport'],
   ['transport', 'udp, tcp, tls or wss'],
   ['transport_yealink', 'Yealink’s numbering for the transport: 0 UDP, 1 TCP, 2 TLS'],
-  ['transport_fanvil', 'Fanvil’s numbering for the transport: 0 UDP, 1 TCP, 2 TLS'],
+  ['transport_fanvil', 'Fanvil’s numbering for the transport in the older <VOIP_CONFIG_FILE> dialect: 0 UDP, 1 TCP, 2 TLS'],
+  [
+    'transport_fanvil_sysconf',
+    'The same in the <sysConf> dialect the X303, the U series and later speak, which numbers TLS 3: 0 UDP, 1 TCP, 3 TLS',
+  ],
+  ['pickup_prefix', 'What a phone dials in front of a colleague’s number to answer their ringing call'],
   [
     'srtp_yealink',
     'Yealink’s numbering for media encryption, matched to this device’s transport: ' +
@@ -245,6 +251,11 @@ export const VARIABLES = [
     'The same, as a Polycom attendant.resourceList. Speed dials are left out: a VVX watches ' +
       'everything in that list, and a key watching something that publishes nothing sits dark',
   ],
+  [
+    'keys_fanvil',
+    'The same, as Fanvil <sysConf> DSS keys: key 1 the line, a watched key a BLF, anything else a ' +
+      'speed dial, written for the side keys, the screen keys and the X3U’s spelling alike',
+  ],
 ];
 
 const NAMES = new Set(VARIABLES.map(([name]) => name));
@@ -277,6 +288,7 @@ const RAW_VALUES = new Set([
   'park_keys_polycom',
   'keys_yealink',
   'keys_polycom',
+  'keys_fanvil',
   // Same exemption and the same reason it is safe: every character of these
   // comes from lib/codecs.js -- a fixed catalogue of names, numbers and vendor
   // parameters -- and none of it from anything an account can type. What an
@@ -437,6 +449,13 @@ export function deviceVariables(deviceId) {
       // until one of the two vendors renumbered, and then provision a TLS
       // fleet over UDP without a word.
       transport_fanvil: transport === 'tls' ? '2' : transport === 'tcp' ? '1' : '0',
+      // The newer dialect renumbered TLS to 3 (2 is something else there), so
+      // a sysConf template reading transport_fanvil would provision a TLS
+      // fleet over whatever 2 means on that firmware.
+      transport_fanvil_sysconf: transport === 'tls' ? '3' : transport === 'tcp' ? '1' : '0',
+      // A Fanvil dials this in front of a flashing BLF's number to pick the
+      // call up, so it is written once on the line rather than per key.
+      pickup_prefix: FEATURE_CODES.pickup_direct,
       // The same decision the endpoint makes, so the two sides of one call
       // agree. renderPjsipConf() sets media_encryption=sdes only on a TLS
       // endpoint -- SDES carries the media key inside the SDP, so on an
@@ -518,6 +537,7 @@ export function deviceVariables(deviceId) {
       // orbit on every handset without anybody placing it eight times.
       keys_yealink: keysYealink(plan),
       keys_polycom: keysPolycom(plan, { server }),
+      keys_fanvil: keysFanvil(plan),
     },
   };
 }

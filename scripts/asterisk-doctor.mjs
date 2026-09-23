@@ -1865,7 +1865,7 @@ function spoolWritable(root) {
         const who = `${d.tenant} ${d.number} ${d.label || d.pm_model || d.model || d.kind}`;
         if (d.kind === 'mobile') {
           untold.push(`${who}: the mobile app -- it rings; an app does not answer a page on its own`);
-        } else if (d.template && /features\.intercom\.allow\s*=\s*1|alertInfo\.\d+\.class="autoAnswer"|<Enable_Intercom>1<\/Enable_Intercom>/.test(d.template)) {
+        } else if (d.template && /features\.intercom\.allow\s*=\s*1|alertInfo\.\d+\.class="autoAnswer"|<Enable_?Intercom>1<\/Enable_?Intercom>/.test(d.template)) {
           told.push(`${who}: told by its ${d.pm_vendor} template, ${d.provisioned_at ? `config fetched ${d.provisioned_at}` : 'but it has NEVER fetched its config -- reboot it'}`);
         } else if (d.template) {
           const v = String(d.pm_vendor || '').toLowerCase();

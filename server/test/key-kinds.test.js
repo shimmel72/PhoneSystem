@@ -369,6 +369,45 @@ describe('what a key can be', () => {
     assert.equal((cfg.match(/resourceList\.\d+\.address/g) ?? []).length, 2);
   });
 
+  test('Fanvil: key 1 is the line, a lamp is a BLF that transfers, a dial is a speed dial, three spellings', () => {
+    // Fanvil's memory-key subtypes as the maintained open-source template
+    // sets carry them: `f` speed dial with no lamp, `bb` BLF that dials when
+    // idle and blind-transfers mid-call -- which is also how a park key and a
+    // park slot behave on the desk. A mailbox watch is a speed dial into the
+    // mailbox: the phone's message key watches only its own.
+    const cfg = answer(
+      run(`const { keysFanvil } = await import('./src/lib/phone-keys.js');
+           const { resolveKey } = await import('./src/lib/key-kinds.js');
+           const plan = [
+             { position: 2, ...resolveKey({ kind: 'blf', target_type: 'user', target_id: 12 }, { tenantId: 1, ownExtension: '1001' }) },
+             { position: 3, ...resolveKey({ kind: 'speed_dial', value: '+12125550100' }, { tenantId: 1 }) },
+             { position: 4, ...resolveKey({ kind: 'voicemail_watch', target_type: 'user', target_id: 12 }, { tenantId: 1 }) },
+             { position: 5, ...resolveKey({ kind: 'park_slot', target_type: 'park_slot', target_id: 71 }, { tenantId: 1 }) },
+             { position: 6, ...resolveKey({ kind: 'speed_dial', value: '600' }, { tenantId: 1 }), label: 'Sales & <Co>' },
+           ];
+           process.stdout.write('@@' + keysFanvil(plan));`),
+    );
+    // The line, first, on every spelling.
+    assert.match(cfg, /<dssSide index="1">\s*<Fkey index="1">\s*<Type>2<\/Type>\s*<Value>SIP1<\/Value>/);
+    assert.match(cfg, /<internal index="1">\s*<Fkey index="1">\s*<Type>2<\/Type>/);
+    assert.match(cfg, /<SidekeyConfig1 index="1">\s*<Type>2<\/Type>\s*<Value>SIP1<\/Value>/);
+    // A colleague: BLF, transfers mid-call.
+    assert.match(cfg, /<Fkey index="2">\s*<Type>1<\/Type>\s*<Value>1002@1\/bb<\/Value>/);
+    // A number: speed dial, digits only.
+    assert.match(cfg, /<Fkey index="3">\s*<Type>1<\/Type>\s*<Value>\+12125550100@1\/f<\/Value>/);
+    // Their mailbox: a speed dial into it, no lamp.
+    assert.match(cfg, /<Fkey index="4">\s*<Type>1<\/Type>\s*<Value>\*981002@1\/f<\/Value>/);
+    // A park slot: BLF on the slot, so pressing mid-call parks there.
+    assert.match(cfg, /<Fkey index="5">\s*<Type>1<\/Type>\s*<Value>71@1\/bb<\/Value>/);
+    // Labels are escaped for XML.
+    assert.match(cfg, /<Title>Sales &amp; &lt;Co&gt;<\/Title>/);
+    // Each spelling carries every key.
+    assert.equal((cfg.match(/<Fkey index="/g) ?? []).length, 12);
+    assert.equal((cfg.match(/<SidekeyConfig1 index="/g) ?? []).length, 6);
+    // Nothing at all for nothing: the phone's keys are left as they are.
+    assert.equal(answer(run(`const { keysFanvil } = await import('./src/lib/phone-keys.js'); process.stdout.write('@@' + keysFanvil([]));`)), '');
+  });
+
   // ------------------------------------------------------------ the buttons ---
 
   test('all twenty are listed, and the first one is spoken for', () => {
