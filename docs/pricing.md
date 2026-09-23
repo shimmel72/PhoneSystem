@@ -287,3 +287,32 @@ the market says $25, something in the assumptions is wrong and it is probably
 
 Tax and E911 are already handled separately, per state, and are not part of
 this — see the tax rates screen.
+
+---
+
+## The Tax Tool: the year's money, laid out for a return
+
+For the platform operator only, under Invoices: **Tax Tool** opens the year in
+its own tab. It reads every dollar that went through the portal and splits it
+the way a federal and a state return want it.
+
+- **In.** What was invoiced, and what was actually collected — the same year
+  on an accrual basis (gross receipts invoiced) and a cash basis (payments
+  received), both given, so either kind of return can be filed from it.
+- **Held for the states.** The tax those invoices charged, split into the
+  state percentage and the per-line 911 fee, by state. That money is the
+  state's, not income, and the table is the remittance schedule.
+- **Out.** What the platform paid or owes on the business: the carrier cost
+  of every call it carried at the wholesale rate deck, the state tax on that
+  cost, and what each reseller earned under their agreement.
+- **Net**, then all of it by month, by quarter, by state, by reseller, by
+  customer, and invoice by invoice and payment by payment. Every table
+  downloads as CSV; **Download everything** is the year as one archive with a
+  README of how the figures are made; the page prints.
+
+An invoice made since the tool arrived keeps its tax state, the 911 part of
+its tax, the seats it billed and the wholesale value of each line. One made
+before that does not, so its split is worked back from the account's state
+and today's rates and it is marked *estimated* wherever it appears — check
+those against the paper. What the carrier actually charges for number rental
+is not recorded in the portal and is not in the tool.
