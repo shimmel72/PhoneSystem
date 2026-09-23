@@ -329,6 +329,38 @@ describe('pickup, park and paging groups', () => {
     assert.match(headers, /^exten => s,1,Set\(PJSIP_HEADER\(add,Alert-Info\)=Ring Answer\)$/m);
     assert.match(headers, /^ same => n,Set\(PJSIP_HEADER\(add,Call-Info\)=<sip:broadworks\.net>\\;answer-after=0\)$/m);
     assert.match(headers, /^ same => n,Return\(\)$/m);
+  });
+
+  test('the page ends for the pager when the last phone hangs up', async () => {
+    // Page() has one end: the pager hanging up, at which point app_page hangs
+    // up every paged leg itself. It has nothing for the other direction --
+    // the phones putting the handset down left the pager in an empty
+    // conference until they noticed. ConfBridge's marked-user rule cannot be
+    // borrowed for it, because app_page spends that rule on the first
+    // direction and resets each leg's profile on the way in. So the page has
+    // an end of its own: the pager's channel and a page id travel to every
+    // paged leg, each leg joins a group for the page and pushes a hangup
+    // handler, and the last one out soft-hangs the pager.
+    const plan = await text('/system/config/dialplan?tenantId=1');
+    const at = plan.body.indexOf('exten => 600,1,NoOp(Paging');
+    const page = plan.body.slice(at, plan.body.indexOf('\n\n', at));
+    // Inherited -- double underscore -- because Page() creates the paged
+    // legs, and set before Page(), because that is when they are created.
+    assert.match(page, /^ same => n,Set\(__PAGER=\$\{CHANNEL\}\)\n same => n,Set\(__PAGEID=\$\{UNIQUEID\}\)\n same => n,Page\(/m);
+    assert.doesNotMatch(page, /CONFBRIDGE\(/);
+
+    const ctx = (name) => plan.body.slice(plan.body.indexOf(`[${name}]`), plan.body.indexOf('\n[', plan.body.indexOf(`[${name}]`) + 1));
+    const headers = ctx('page-headers-1');
+    assert.match(headers, /^ same => n,Set\(GROUP\(page\)=\$\{PAGEID\}\)\n same => n,Set\(CHANNEL\(hangup_handler_push\)=page-over-1,s,1\)\n same => n,Return\(\)$/m);
+
+    // The handler: the count still includes the leg it runs on, so one means
+    // nobody else is left; and the pager may already be gone, which is the
+    // other direction arriving here, so it is checked for rather than hung
+    // up blind.
+    const over = ctx('page-over-1');
+    assert.match(over, /^exten => s,1,NoOp\([^\n]*GROUP_COUNT\(\$\{PAGEID\}@page\)[^\n]*\)$/m);
+    assert.match(over, /^ same => n,ExecIf\(\$\[\$\{GROUP_COUNT\(\$\{PAGEID\}@page\)\} <= 1 & \$\{CHANNEL_EXISTS\(\$\{PAGER\}\)\}\]\?SoftHangup\(\$\{PAGER\}\)\)$/m);
+    assert.match(over, /^ same => n,Return\(\)$/m);
 
     // Rendered whether or not the account has a paging group: an overhead
     // adapter is an extension, not a group, and Gosub into a context that

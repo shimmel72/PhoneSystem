@@ -719,6 +719,19 @@ separate ways, each of them silent:
   first. Loading `app_page` by hand on such a switch fails on the dependency,
   which reads like a build problem and is not one.
 
+- **A page has two ends, and `Page()` only has one of them.** When the pager
+  hangs up, `app_page` hangs up every paged leg itself. When the paged phones
+  hang up, nothing happens to the pager: `Page()` puts them in a ConfBridge
+  with no end but their own, so a pager whose phones had all put the handset
+  down was left talking into an empty conference — and from the phones' side
+  the page was never hung up. ConfBridge's marked-user rule cannot be borrowed
+  for this (`app_page` spends it on the first direction and resets each leg's
+  profile on the way in), so the page has an end of its own: the pager's
+  channel name and a page id are inherited by every paged leg (`__PAGER`,
+  `__PAGEID`), each leg joins `GROUP(page)` for the page and pushes a hangup
+  handler (`[page-over-<tenant>]`), and the last leg out soft-hangs the pager,
+  which ends `Page()`. Both directions verified on a real switch.
+
 A phone still has to be configured to obey the header it reads — see *A page
 comes out of the speaker* in `docs/phone-provisioning.md`. `asterisk-doctor`
 reports **Paging**: every paging number checked against the dialplan the switch

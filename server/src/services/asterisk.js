@@ -3527,10 +3527,29 @@ function renderPageHeaders(tenant) {
     `[${PAGE_HEADERS(tenant.id)}]  ; auto-answer headers, added to each paged handset's own leg`,
     'exten => s,1,Set(PJSIP_HEADER(add,Alert-Info)=Ring Answer)',
     ' same => n,Set(PJSIP_HEADER(add,Call-Info)=<sip:broadworks.net>\\;answer-after=0)',
+    // The other end of the page -- see renderPaging. Every paged leg joins a
+    // group named for this page, and pushes the handler that, when the last
+    // of them hangs up, ends the page for the pager.
+    ' same => n,Set(GROUP(page)=${PAGEID})',
+    ` same => n,Set(CHANNEL(hangup_handler_push)=${PAGE_OVER(tenant.id)},s,1)`,
+    ' same => n,Return()',
+    '',
+    `[${PAGE_OVER(tenant.id)}]  ; runs when a paged handset hangs up`,
+    // GROUP_COUNT still counts this channel -- it is in its hangup handler,
+    // not gone -- so 1 means no other handset is left in the page. The pager
+    // may already be gone (they hung up first, and app_page hung up every
+    // leg, which is what brought us here), so it is checked for before it is
+    // hung up: SoftHangup on a channel that does not exist is a warning per
+    // page in the log for nothing.
+    'exten => s,1,NoOp(paged handset hung up -- ${GROUP_COUNT(${PAGEID}@page)} left in page ${PAGEID})',
+    ' same => n,ExecIf($[${GROUP_COUNT(${PAGEID}@page)} <= 1 & ${CHANNEL_EXISTS(${PAGER})}]?SoftHangup(${PAGER}))',
     ' same => n,Return()',
     '',
   ];
 }
+
+/** The context each paged handset's hangup runs, per account. */
+const PAGE_OVER = (tenantId) => `page-over-${tenantId}`;
 
 /**
  * One-way announcement to a set of desk phones.
@@ -3600,6 +3619,23 @@ function renderPaging(tenant) {
 
     L.push(
       ' same => n,Answer()',
+      // Two ends to a page, and Page() only has one of them. When the pager
+      // hangs up, app_page hangs up every paged leg itself. When the paged
+      // phones hang up -- the last one puts the handset down -- nothing
+      // happens to the pager: they stay in the conference, now empty, until
+      // they notice, and from the phones' side the page was never hung up.
+      //
+      // ConfBridge's marked-user rule cannot be borrowed for this: app_page
+      // already spends it on the first direction (the pager marked, every
+      // paged leg end_marked, each leg's profile reset on the way in), so a
+      // rule set here is wiped or contradicted. Instead the page has its own
+      // end: the pager's channel name and a page id travel to every paged
+      // leg (double underscore: inherited by the channels Page() creates),
+      // each leg joins a GROUP for the page and pushes a hangup handler, and
+      // the last leg out soft-hangs the pager -- which ends Page() and, with
+      // it, the call. See renderPageHeaders for the handler.
+      ' same => n,Set(__PAGER=${CHANNEL})',
+      ' same => n,Set(__PAGEID=${UNIQUEID})',
       // b() puts the auto-answer headers on each paged handset's own leg --
       // see renderPageHeaders for why they cannot go on the caller's.
       ` same => n,Page(${targets},${options}b(${PAGE_HEADERS(tenant.id)}^s^1))`,
