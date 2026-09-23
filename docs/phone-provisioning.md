@@ -969,7 +969,15 @@ Four things, added to the templates that can carry them:
   dialplan is right and the handset was never configured. Polycom
   maps the exact string to the answering class
   (`voIpProt.SIP.alertInfo.1.value="Ring Answer"` with
-  `.class="autoAnswer"`); Yealink gets `features.intercom.allow = 1`.
+  `.class="autoAnswer"`); Yealink gets `features.intercom.allow = 1`. A phone
+  provisioned before its template gained that line has not been told either:
+  reboot it, or Re-read it from the Devices page. Grandstream and Fanvil are
+  not told by this platform's templates (see the note below on why) — on the
+  phone itself, Grandstream is *Account → Call Settings → Allow Auto Answer by
+  Call-Info/Alert-Info*, Fanvil is the Call-Info/Alert-Info auto-answer switch
+  under *Line → Advanced*. The **mobile app rings**: an app is not a speaker
+  and does not answer a page on its own. `asterisk-doctor` says all of this
+  per paged handset under *Paging*.
 
   **Not** `account.N.auto_answer`. That is blanket auto-answer: the phone picks
   up every call, not every page, which is a desk phone that answers itself

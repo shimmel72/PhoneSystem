@@ -1801,6 +1801,65 @@ function spoolWritable(root) {
       ok('Paging', 'Page and ConfBridge are both on the switch');
     }
 
+    // The handsets. A page reaches a phone as an INVITE carrying two headers
+    // -- "Alert-Info: Ring Answer" and "Call-Info: ...;answer-after=0" -- and
+    // a phone that has not been told to obey them treats it as a call and
+    // rings. That is the other usual reason paging "does not work": the
+    // switch is right and the handset was never configured. The platform's
+    // Yealink and Polycom templates carry the accept switch; a Grandstream or
+    // Fanvil has to be told on the phone; the mobile app rings, because an
+    // app is not a speaker. Said per handset, with when each last fetched its
+    // config, because a phone provisioned before the template gained the line
+    // is a phone that has not been told either.
+    const paged = new Map();
+    for (const g of groups) {
+      let members = [];
+      try { members = JSON.parse(db.prepare('SELECT members FROM paging_groups WHERE tenant_id = ? AND number = ?').get(g.tenant_id, g.number)?.members || '[]'); } catch { members = []; }
+      for (const m of members) {
+        const rows = db
+          .prepare(
+            `SELECT d.id, d.label, d.kind, d.vendor, d.model, d.provisioned_at, e.number,
+                    pm.vendor AS pm_vendor, pm.model AS pm_model, pm.template
+               FROM devices d
+               JOIN extensions e ON e.id = d.extension_id
+               LEFT JOIN phone_models pm ON pm.id = d.phone_model_id
+              WHERE e.tenant_id = ? AND e.number = ? AND d.status = 'active'`,
+          )
+          .all(g.tenant_id, String(m));
+        for (const d of rows) paged.set(d.id, { ...d, tenant: g.tenant });
+      }
+    }
+    if (paged.size) {
+      const told = [];
+      const untold = [];
+      for (const d of paged.values()) {
+        const who = `${d.tenant} ${d.number} ${d.label || d.pm_model || d.model || d.kind}`;
+        if (d.kind === 'mobile') {
+          untold.push(`${who}: the mobile app -- it rings; an app does not answer a page on its own`);
+        } else if (d.template && /features\.intercom\.allow\s*=\s*1|alertInfo\.\d+\.class="autoAnswer"/.test(d.template)) {
+          told.push(`${who}: told by its ${d.pm_vendor} template, ${d.provisioned_at ? `config fetched ${d.provisioned_at}` : 'but it has NEVER fetched its config -- reboot it'}`);
+        } else if (d.template) {
+          const v = String(d.pm_vendor || '').toLowerCase();
+          const where = v.includes('grandstream')
+            ? 'Account > Call Settings > "Allow Auto Answer by Call-Info/Alert-Info"'
+            : v.includes('fanvil')
+              ? 'Line > Advanced > the Call-Info/Alert-Info auto-answer switch'
+              : 'its auto-answer-by-header (intercom) setting';
+          untold.push(`${who}: its ${d.pm_vendor} template does not carry the accept switch -- set it on the phone: ${where}`);
+        } else {
+          untold.push(`${who}: not provisioned by the portal -- set auto-answer by Call-Info/Alert-Info on the phone itself`);
+        }
+      }
+      if (untold.length) {
+        warn('Paging',
+          `${untold.length} of ${paged.size} paged handset(s) will ring instead of answering: ${untold.slice(0, 4).join('; ')}`,
+          'the switch sends Alert-Info: Ring Answer and Call-Info: answer-after=0 on every page; each handset has to be set to obey them');
+      } else {
+        ok('Paging', `${paged.size} paged handset(s), each told to answer a page on its own`);
+      }
+      for (const t of told) if (/NEVER fetched/.test(t)) warn('Paging', t, 'reboot the phone, or Re-read it from the Devices page, so it fetches the template that tells it');
+    }
+
     // The two faults inside the page itself, read from the switch rather than
     // from the file on disk -- what is loaded is what runs.
     const tenantIds = [...new Set([...groups, ...horns].map((g) => g.tenant_id))];
