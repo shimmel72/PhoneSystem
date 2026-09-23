@@ -803,7 +803,13 @@ describe('nothing is assigned to anything without service', () => {
     });
     assert.equal(did.status, 201, JSON.stringify(did.body));
 
-    const number = String(2400 + Math.floor(Math.random() * 400));
+    // A number nobody holds, rather than a draw from four hundred: this
+    // helper runs many times in one suite, and a draw eventually repeats.
+    const held = new Set(
+      (await api('/extensions', { token: tokens.acme })).body.data.map((e) => String(e.number)),
+    );
+    let number = String(2400 + Math.floor(Math.random() * 400));
+    while (held.has(number)) number = String(Number(number) + 1);
     // Service is a line, a number and the plan it is sold under, so a grant
     // names all three.
     const aPlan = (await api('/billing/plans', { token: tokens.acme })).body.data[0];

@@ -27,7 +27,6 @@ export function subscriptions(tenantId) {
       `SELECT p.id           AS plan_id,
               p.name         AS plan_name,
               p.monthly_price_cents,
-              p.wholesale_price_cents,
               count(*)       AS seats
          FROM users u
          JOIN plans p ON p.id = u.plan_id
@@ -168,7 +167,7 @@ export function usageSummary(tenantId, periodStart, periodEnd) {
     // The number lines as the invoice will carry them, and what they add up
     // to; the archive likewise. Both are what the screen lists between the
     // plans and the tax.
-    number_lines: numberItems.map(({ numbers: _n, ...line }) => line),
+    number_lines: numberItems.map(({ numbers: _n, wholesale_cents: _w, ...line }) => line),
     numbers_cents: numbersCents,
     archive: archive ? { description: archive.description, cents: archiveCents } : null,
     archive_cents: archiveCents,
@@ -235,6 +234,12 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
   if (existing) return existing;
 
   const plans = subscriptions(tenantId);
+  // What each plan costs at wholesale, looked up here rather than carried by
+  // subscriptions(): that list feeds the customer's own billing screen, and
+  // the reseller's cost is not the customer's business.
+  const wholesaleOf = new Map(
+    db.prepare('SELECT id, wholesale_price_cents FROM plans').all().map((p) => [p.id, p.wholesale_price_cents || 0]),
+  );
   const items = plans
     .filter((p) => p.monthly_price_cents)
     .map((p) => ({
@@ -242,7 +247,7 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
       description: `${p.plan_name} - ${p.seats} user${p.seats === 1 ? '' : 's'}, all inclusive`,
       quantity: p.seats,
       unit_cents: p.monthly_price_cents,
-      wholesale_cents: p.seats * (p.wholesale_price_cents || 0),
+      wholesale_cents: p.seats * (wholesaleOf.get(p.plan_id) || 0),
     }));
 
   // The numbers, each at its own monthly price. Recurring like the seats and
