@@ -2423,14 +2423,44 @@ describe('bringing a starter template forward on upgrade', () => {
     assert.match(poly, /voIpProt\.SIP\.alertInfo\.1\.value="Ring Answer"/);
     assert.match(poly, /voIpProt\.SIP\.alertInfo\.1\.class="autoAnswer"/);
 
-    for (const vendor of ['Grandstream', 'Fanvil']) {
-      const t = STARTER_PHONE_MODELS.find((m) => m.vendor === vendor).template;
+    {
+      const t = STARTER_PHONE_MODELS.find((m) => m.vendor === 'Grandstream').template;
       assert.doesNotMatch(t, /time_format|24HourClock|missed_call|autoAnswer|intercom/i,
-        `${vendor}: a parameter this project has not verified for it`);
+        'Grandstream: a parameter this project has not verified for it');
       // And the template says why, so nobody has to rediscover it.
-      const notes = STARTER_PHONE_MODELS.find((m) => m.vendor === vendor).notes;
+      const notes = STARTER_PHONE_MODELS.find((m) => m.vendor === 'Grandstream').notes;
       assert.match(notes, /not set here|left alone here/);
     }
+
+    /**
+     * The Fanvil answers a page, and carries its audio.
+     *
+     * A Fanvil in intercom mode mutes its own microphone and, muted, sends no
+     * RTP -- so behind NAT the switch never learns the way back to it, the
+     * page arrives in silence, and the BYE that ends the page never gets
+     * through the router. The parameter names are the ones the maintained
+     * open-source Fanvil templates ship in this same dialect.
+     */
+    const fanvil = STARTER_PHONE_MODELS.find((m) => m.vendor === 'Fanvil');
+    assert.match(fanvil.template, /<TELE_CONFIG_MODULE>[\s\S]*<Enable_Intercom>1<\/Enable_Intercom>/);
+    assert.match(fanvil.template, /<Intercom_Mute>0<\/Intercom_Mute>/, 'muted, the phone sends nothing');
+    assert.match(fanvil.template, /<Intercom_Tone>1<\/Intercom_Tone>/);
+    assert.match(fanvil.template, /<Intercom_Barge>1<\/Intercom_Barge>/);
+    assert.match(fanvil.template, /<DSP_CONFIG_MODULE>[\s\S]*<RTP_Keep_Alive>1<\/RTP_Keep_Alive>/);
+    // And the signalling path stays open between hourly registrations.
+    assert.match(fanvil.template, /<Enable_Rport>1<\/Enable_Rport>/);
+    assert.match(fanvil.template, /<NAT_UDPUpdate>2<\/NAT_UDPUpdate>\s*<UDPUpdate_TTL>30<\/UDPUpdate_TTL>/);
+    // Still the one dialect, and the intercom block sits inside the file.
+    assert.match(fanvil.template, /<Version>2\.0003<\/Version>/);
+    assert.match(fanvil.template, /<\/DSP_CONFIG_MODULE>\n<\/VOIP_CONFIG_FILE>\n$/);
+    // The clock, the pop-up and the web password are still left alone, and
+    // the notes still say so.
+    assert.doesNotMatch(fanvil.template, /time_format|24HourClock|missed_call|autoAnswer/i);
+    assert.match(fanvil.notes, /not set here/);
+    // Both earlier releases are named, so a deployment holding either is
+    // brought forward to this one.
+    assert.equal(fanvil.supersedes.length, 2);
+    assert.ok(fanvil.supersedes.every((old) => !/Enable_Intercom/.test(old)));
   });
 
   test('the admin password in a file is this handset\'s own, and never a shared one', async () => {

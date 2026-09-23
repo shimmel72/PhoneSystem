@@ -1833,8 +1833,10 @@ function spoolWritable(root) {
     // a phone that has not been told to obey them treats it as a call and
     // rings. That is the other usual reason paging "does not work": the
     // switch is right and the handset was never configured. The platform's
-    // Yealink and Polycom templates carry the accept switch; a Grandstream or
-    // Fanvil has to be told on the phone; the mobile app rings, because an
+    // Yealink, Polycom and Fanvil templates carry the accept switch (the
+    // Fanvil's also leaves intercom unmuted and sends keep-alives, without
+    // which a Fanvil behind NAT answers a page in silence and never sees the
+    // hang-up); a Grandstream has to be told on the phone; the mobile app rings, because an
     // app is not a speaker. Said per handset, with when each last fetched its
     // config, because a phone provisioned before the template gained the line
     // is a phone that has not been told either.
@@ -1863,14 +1865,14 @@ function spoolWritable(root) {
         const who = `${d.tenant} ${d.number} ${d.label || d.pm_model || d.model || d.kind}`;
         if (d.kind === 'mobile') {
           untold.push(`${who}: the mobile app -- it rings; an app does not answer a page on its own`);
-        } else if (d.template && /features\.intercom\.allow\s*=\s*1|alertInfo\.\d+\.class="autoAnswer"/.test(d.template)) {
+        } else if (d.template && /features\.intercom\.allow\s*=\s*1|alertInfo\.\d+\.class="autoAnswer"|<Enable_Intercom>1<\/Enable_Intercom>/.test(d.template)) {
           told.push(`${who}: told by its ${d.pm_vendor} template, ${d.provisioned_at ? `config fetched ${d.provisioned_at}` : 'but it has NEVER fetched its config -- reboot it'}`);
         } else if (d.template) {
           const v = String(d.pm_vendor || '').toLowerCase();
           const where = v.includes('grandstream')
             ? 'Account > Call Settings > "Allow Auto Answer by Call-Info/Alert-Info"'
             : v.includes('fanvil')
-              ? 'Line > Advanced > the Call-Info/Alert-Info auto-answer switch'
+              ? 'Phone Settings > Features > Intercom Settings: Enable Intercom on, Intercom Mute off -- or fetch the current template, which sets both'
               : 'its auto-answer-by-header (intercom) setting';
           untold.push(`${who}: its ${d.pm_vendor} template does not carry the accept switch -- set it on the phone: ${where}`);
         } else {

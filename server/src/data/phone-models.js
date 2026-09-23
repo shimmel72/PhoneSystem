@@ -2046,6 +2046,67 @@ const FANVIL_V2 = FANVIL_V1.replace(
 );
 
 /*
+ * The release that made a Fanvil answer a page and carry its audio.
+ *
+ * The first two releases left intercom alone, on the rule that a parameter
+ * name this project could not verify against Fanvil's own material is worse
+ * than an omission: a phone stores a name it does not know and reports
+ * nothing. The names below are the ones the maintained open-source template
+ * sets have shipped to Fanvil fleets for years, in this same dialect, and
+ * they are the four switches on the phone's own Intercom page.
+ *
+ * Found on a Fanvil paged from a switch on the internet: the phone answered
+ * and heard nothing, and when the pager hung up the phone stayed in the
+ * call. Both are the same fault. A Fanvil in intercom mode mutes its own
+ * microphone and, muted, sends no RTP at all -- and a phone behind NAT that
+ * sends nothing is a phone the switch cannot learn the return path to
+ * (`rtp_symmetric` learns it from the first packet the phone sends), so the
+ * page's audio went to an address inside somebody else's LAN. The router's
+ * UDP mapping for SIP had closed for the same reason, an idle hour since the
+ * last registration, so the BYE never got back through either. A Yealink
+ * sends silence while muted and a keep-alive every thirty seconds by
+ * default, which is why the same page worked from one and not the other.
+ *
+ * So: intercom on, and NOT muted -- the switch drops a paged phone's audio
+ * anyway on a one-way page and wants it on a two-way one; the tone, so
+ * people know a page has opened; barge, so a page reaches a phone that is
+ * already on a call the way the group is set to; an RTP keep-alive, so a
+ * silent leg still sends packets; rport and a SIP keep-alive every thirty
+ * seconds, so the signalling path stays open between registrations.
+ */
+const FANVIL_INTERCOM = `  <!-- Answering a page. The switch sends Alert-Info and Call-Info
+       answer-after=0 on a page; Enable_Intercom is what makes the phone obey
+       them. NOT muted: a muted Fanvil sends no RTP, and behind NAT a phone
+       that sends nothing is one the switch cannot find the way back to -- so
+       the page arrives in silence and the hang-up never gets through. The
+       switch discards a paged phone's audio on a one-way page anyway. -->
+  <TELE_CONFIG_MODULE>
+    <Enable_Intercom>1</Enable_Intercom>
+    <Intercom_Mute>0</Intercom_Mute>
+    <Intercom_Tone>1</Intercom_Tone>
+    <Intercom_Barge>1</Intercom_Barge>
+  </TELE_CONFIG_MODULE>
+  <!-- Packets on a silent leg, so the return path is learned even when
+       nobody at this end is talking. -->
+  <DSP_CONFIG_MODULE>
+    <RTP_Keep_Alive>1</RTP_Keep_Alive>
+  </DSP_CONFIG_MODULE>
+`;
+const FANVIL_V3 = FANVIL_V2.replace('</VOIP_CONFIG_FILE>\n', FANVIL_INTERCOM + '</VOIP_CONFIG_FILE>\n').replace(
+  '        <Register_TTL>3600</Register_TTL>\n',
+  `        <Register_TTL>3600</Register_TTL>
+        <!-- Keep the router's mapping for this line open between
+             registrations: rport on every request, and a SIP keep-alive every
+             thirty seconds. Without it a NAT closes the pinhole after a few
+             idle minutes, and the next thing the switch sends this phone --
+             a call, or the BYE that ends a page -- never arrives. -->
+        <Enable_Rport>1</Enable_Rport>
+        <NAT_UDPUpdate>2</NAT_UDPUpdate>
+        <UDPUpdate_TTL>30</UDPUpdate_TTL>
+`,
+);
+
+/*
  * The release that stopped the voicemail pop-up.
  *
  * A Yealink shows "New Voicemail" as a box that has to be dismissed, and it
@@ -2287,14 +2348,20 @@ export const STARTER_PHONE_MODELS = [
     // phone whose firmware asks under a different shape is still served.
     file_pattern: '{mac}.cfg',
     format: 'xml',
-    // The first release's text, so a deployment holding it receives the
-    // <Version> element without anybody editing a template.
-    supersedes: [FANVIL_V1],
+    // Every earlier release's text, so a deployment holding one receives the
+    // <Version> element and the intercom block without anybody editing a
+    // template.
+    supersedes: [FANVIL_V1, FANVIL_V2],
     notes:
-      'The 12-hour clock, the missed-call pop-up, the phone\'s own web password and answering a ' +
-      'page are not set here. Fanvil does not publish the provisioning parameter names for them, ' +
-      'and a name this project guessed at would read as configured on the screen and do nothing ' +
-      'on the phone. Set them on the handset or in an FDPS configuration group. ' +
+      'Answers a page: intercom is switched on and left unmuted, with an RTP keep-alive and a ' +
+      'SIP keep-alive every thirty seconds, because a muted Fanvil behind NAT sends nothing and ' +
+      'the switch then has no way back to it -- the page arrives in silence and the hang-up never ' +
+      'gets through. A phone provisioned before this release has to fetch its file again: ' +
+      'Re-read it from the Devices page, or reboot it. ' +
+      'The 12-hour clock, the missed-call pop-up and the phone\'s own web password are not set ' +
+      'here. Fanvil does not publish the provisioning parameter names for them, and a name this ' +
+      'project guessed at would read as configured on the screen and do nothing on the phone. ' +
+      'Set them on the handset or in an FDPS configuration group. ' +
       'X1 / X2 / X3 / X4 / X5 / X6 / X7 and the XU refresh of the same, plus the V and J series ' +
       'that share the firmware. Fanvil reads either its older flat "<<VOIP CONFIG FILE>>" text ' +
       'format or this XML one; the XML is what current firmware and the maintained open-source ' +
@@ -2308,6 +2375,6 @@ export const STARTER_PHONE_MODELS = [
       'firmware (X303, X5U and later) speaks a <sysConf> dialect natively and reads this one in ' +
       'compatibility mode. Export the phone\'s configuration from its web page to see which it ' +
       'speaks.',
-    template: FANVIL_V2,
+    template: FANVIL_V3,
   },
 ];

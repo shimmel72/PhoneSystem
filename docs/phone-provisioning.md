@@ -979,20 +979,42 @@ Four things, added to the templates that can carry them:
   (`voIpProt.SIP.alertInfo.1.value="Ring Answer"` with
   `.class="autoAnswer"`); Yealink gets `features.intercom.allow = 1`. A phone
   provisioned before its template gained that line has not been told either:
-  reboot it, or Re-read it from the Devices page. Grandstream and Fanvil are
-  not told by this platform's templates (see the note below on why) — on the
-  phone itself, Grandstream is *Account → Call Settings → Allow Auto Answer by
-  Call-Info/Alert-Info*, Fanvil is the Call-Info/Alert-Info auto-answer switch
-  under *Line → Advanced*. The **mobile app rings**: an app is not a speaker
-  and does not answer a page on its own. `asterisk-doctor` says all of this
-  per paged handset under *Paging*.
+  reboot it, or Re-read it from the Devices page. Fanvil gets its Intercom
+  page set — see the next bullet. Grandstream is not told by this platform's
+  template (see the note below on why) — on the phone itself it is *Account →
+  Call Settings → Allow Auto Answer by Call-Info/Alert-Info*. The **mobile app
+  rings**: an app is not a speaker and does not answer a page on its own.
+  `asterisk-doctor` says all of this per paged handset under *Paging*.
+- **A Fanvil answers a page in silence, and stays in it after the pager hangs
+  up.** Both are one fault, and the template fixes it. A Fanvil in intercom
+  mode mutes its own microphone and, muted, sends no RTP at all. A phone
+  behind NAT that sends nothing is a phone the switch cannot learn the way
+  back to — `rtp_symmetric` learns the return path from the first packet the
+  phone sends — so the page's audio goes to an address inside the office LAN
+  and never arrives. The router's mapping for SIP had closed for the same
+  reason (an idle hour since the last registration), so the BYE that ends the
+  page never got through either. A Yealink sends silence while muted and a
+  keep-alive every thirty seconds by default, which is why the same page
+  worked from one make and not the other. The Fanvil template now switches
+  intercom on and leaves it **unmuted** (`Enable_Intercom`, `Intercom_Mute 0`;
+  the switch discards a paged phone's audio on a one-way page anyway), plays
+  the intercom tone, barges, sends an RTP keep-alive (`RTP_Keep_Alive`), and
+  keeps the SIP path open with rport and a keep-alive every thirty seconds
+  (`NAT_UDPUpdate`, `UDPUpdate_TTL`). A Fanvil provisioned before this has
+  to fetch its file again: Re-read it from the Devices page, or reboot it, and
+  check *Phone Settings → Features → Intercom Settings* afterwards shows
+  Intercom enabled and mute off. If a page is still silent after that, turn on
+  `pjsip set logger on` and `rtp set debug on` at the switch console, page
+  once, and look at the paged leg: a `c=` line in the phone's 200 OK naming a
+  10.x or 192.168.x address with no RTP arriving from the phone is this fault
+  still — the phone did not take the new file.
 
   **Not** `account.N.auto_answer`. That is blanket auto-answer: the phone picks
   up every call, not every page, which is a desk phone that answers itself
   while its owner is out of the room.
 - **The phone's own web password** — see below.
 
-**Grandstream and Fanvil get none of the four.** Grandstream configures by
+**Grandstream gets none of the four, and Fanvil gets only the page.** Grandstream configures by
 numbered P-value and the numbers differ between families, so a wrong one is
 stored against whatever setting that number happens to be; Fanvil does not
 publish the parameter names at all. A name this project guessed at would read

@@ -743,8 +743,23 @@ separate ways, each of them silent:
   handler (`[page-over-<tenant>]`), and the last leg out soft-hangs the pager,
   which ends `Page()`. Both directions verified on a real switch.
 
+- **A phone that answers and sends nothing is a phone the switch cannot find.**
+  Every endpoint is `rtp_symmetric=yes`, which learns the phone's real address
+  from the first RTP packet it sends — a phone behind NAT offers its LAN
+  address in SDP, and that is the only way the switch ever learns the public
+  one. A paged phone in intercom mode with its microphone muted may send no
+  packets at all (a Fanvil does not; a Yealink sends silence), so the page's
+  audio goes to an address inside somebody's office and the phone hears
+  nothing; and if the router's SIP mapping has closed since the last
+  registration, the BYE that ends the page does not arrive either, so the
+  phone stays in a page the pager has already left. The fix is on the phone
+  — unmuted intercom, an RTP keep-alive and a SIP keep-alive, which the
+  Fanvil template now sets — because nothing at the switch can learn a path
+  from silence.
+
 A phone still has to be configured to obey the header it reads — see *A page
-comes out of the speaker* in `docs/phone-provisioning.md`. `asterisk-doctor`
+comes out of the speaker* and the Fanvil bullet after it in
+`docs/phone-provisioning.md`. `asterisk-doctor`
 reports **Paging**: every paging number checked against the dialplan the switch
 has actually loaded, whether the `Page` and `ConfBridge` applications are
 registered, plus the faults above. A paging number that is missing
