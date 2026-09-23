@@ -141,7 +141,7 @@ export function CallHistory() {
               { key: 'dur', header: 'Talk time', align: 'right', render: (c: any) => <span className="tnum">{duration(c.billsec)}</span> },
               {
                 key: 'cost', header: 'Cost', align: 'right',
-                render: (c: any) => <span className="tnum">{c.cost_cents ? money(c.cost_cents) : '--'}</span>,
+                render: (c: any) => <span className="tnum">{c.cost_cents ? money(c.cost_cents) : '—'}</span>,
               },
             ]}
             paginate={{ ...paging, total }}
@@ -158,7 +158,7 @@ export function CallHistory() {
           empty="No outbound calls in this range"
           columns={[
             { key: 'ext', header: 'Extension', render: (r: any) => <span className="tnum font-medium">{r.extension}</span> },
-            { key: 'name', header: 'User', render: (r: any) => r.display_name ?? '--' },
+            { key: 'name', header: 'User', render: (r: any) => r.display_name ?? '—' },
             { key: 'calls', header: 'Calls', align: 'right', render: (r: any) => <span className="tnum">{number(r.calls)}</span> },
             { key: 'min', header: 'Minutes', align: 'right', render: (r: any) => <span className="tnum">{number(r.minutes)}</span> },
             { key: 'cost', header: 'Cost', align: 'right', render: (r: any) => <span className="tnum">{money(r.cost_cents)}</span> },

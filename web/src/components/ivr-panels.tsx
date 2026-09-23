@@ -157,7 +157,7 @@ export function IvrGreeting({
           <div className="mt-2 max-w-md">
             <Field
               label="Sound file"
-              hint="An Asterisk sound name without its extension, e.g. custom/welcome. Played only when no greeting is recorded above."
+              hint="A sound file on the switch, named without its extension, e.g. custom/welcome. Played only when no greeting is recorded above."
             >
               <Input value={file ?? ''} onChange={(e) => onFileChange(e.target.value)} placeholder="custom/welcome" />
             </Field>

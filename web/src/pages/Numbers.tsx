@@ -276,7 +276,7 @@ export function Numbers() {
             rows={dids}
             rowKey={(d) => d.id}
             paginate="numbers"
-            empty={filter === 'spare' ? 'No spare numbers -- add some to inventory' : 'No numbers yet'}
+            empty={filter === 'spare' ? 'No spare numbers — add some to inventory' : 'No numbers yet'}
           />
         )}
       </Card>
@@ -423,13 +423,13 @@ function AtTheCarrier() {
     return (
       <Card className="mb-4 border-amber-200 bg-amber-50/60 px-5 py-4 dark:border-amber-900 dark:bg-amber-950/30">
         <p className="text-sm font-medium text-amber-900 dark:text-amber-200">
-          This portal is not talking to a carrier, so numbers will never import
+          This portal is not connected to a carrier, so numbers will never import
         </p>
         <p className="mt-1 text-xs leading-relaxed text-amber-800 dark:text-amber-300">
-          NUMBER_PROVIDER is <span className="font-mono">{data.provider}</span>. Nothing bought or
-          assigned in the carrier’s own console will ever appear here, and the reconcile that runs
-          every five minutes is doing nothing at all. Set{' '}
-          <span className="font-mono">NUMBER_PROVIDER=telnyx</span> in <span className="font-mono">server/.env</span>{' '}
+          The number provider is set to <span className="font-mono">{data.provider}</span>. Nothing bought or
+          assigned in the carrier’s own console will appear here, and the reconcile that runs every
+          five minutes is doing nothing. Set{' '}
+          <span className="font-mono">NUMBER_PROVIDER=telnyx</span> in the server’s environment file
           and restart the portal.
         </p>
       </Card>
@@ -772,7 +772,7 @@ function AssignSpareModal({
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={!picked || assign.isPending} onClick={() => assign.mutate(undefined)}>
-            {assign.isPending ? 'Assigning...' : 'Assign'}
+            {assign.isPending ? 'Assigning…' : 'Assign'}
           </Button>
         </>
       }
@@ -784,18 +784,18 @@ function AssignSpareModal({
         ) : spares.length ? (
           <Field label="Spare number">
             <Select value={picked} onChange={(e) => setPicked(e.target.value)}>
-              <option value="">Choose a number...</option>
+              <option value="">Choose a number…</option>
               {spares.map((d) => (
                 <option key={d.id} value={d.id}>
                   {phone(d.e164)}
-                  {d.label ? ` -- ${d.label}` : ''}
+                  {d.label ? ` — ${d.label}` : ''}
                 </option>
               ))}
             </Select>
           </Field>
         ) : (
           <p className="rounded-lg border border-dashed border-slate-300 px-4 py-6 text-center text-sm text-slate-500 dark:border-neutral-700 dark:text-neutral-400">
-            No spare numbers. Buy one, port one in, or add one manually -- then it can be given to
+            No spare numbers. Buy one, port one in, or add one manually — then it can be given to
             this account.
           </p>
         )}
@@ -844,7 +844,7 @@ function RouteModal({ did, onClose, invalidate }: { did: Did; onClose: () => voi
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
-            {save.isPending ? 'Saving...' : 'Save'}
+            {save.isPending ? 'Saving…' : 'Save'}
           </Button>
         </>
       }
@@ -1066,7 +1066,7 @@ function BuyNumbersModal({ onClose, invalidate }: { onClose: () => void; invalid
           >
             {live
               ? 'These are real numbers from your carrier. Ordering bills your account and cannot be undone.'
-              : 'Simulated carrier — these numbers are not real and ordering costs nothing. Set NUMBER_PROVIDER=telnyx to buy for real.'}
+              : 'Simulated carrier — these numbers are not real and ordering costs nothing. Connect a carrier (NUMBER_PROVIDER=telnyx) to buy real ones.'}
           </div>
         )}
 
@@ -1375,11 +1375,11 @@ function CnamModal({ did, onClose, invalidate }: { did: Did; onClose: () => void
           <Button onClick={onClose}>Cancel</Button>
           {did.cnam_status === 'pending' && (
             <Button disabled={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
-              {refresh.isPending ? 'Checking...' : 'Check if it is live'}
+              {refresh.isPending ? 'Checking…' : 'Check if it is live'}
             </Button>
           )}
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
-            {save.isPending ? 'Publishing...' : 'Save and publish'}
+            {save.isPending ? 'Publishing…' : 'Save and publish'}
           </Button>
         </>
       }

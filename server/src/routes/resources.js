@@ -248,7 +248,7 @@ router.patch(
       sets.push(`${key} = ?`);
       params.push(body[key]);
     }
-    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    if (!sets.length) throw new HttpError(400, 'Nothing to change');
     params.push(line.id);
     db.prepare(`UPDATE fax_lines SET ${sets.join(', ')}, updated_at = datetime('now') WHERE id = ?`).run(...params);
 
@@ -392,7 +392,7 @@ router.post(
       `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}_${randomText(8)}${ext}`,
     );
     const full = resolveFax(relative);
-    if (!full) throw new HttpError(500, 'Could not place the document in the fax store');
+    if (!full) throw new HttpError(500, 'The document could not be stored. Try again.');
     fs.mkdirSync(path.dirname(full), { recursive: true });
     fs.writeFileSync(full, raw);
 

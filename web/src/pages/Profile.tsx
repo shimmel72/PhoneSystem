@@ -461,7 +461,7 @@ function Voicemail({ person, canEdit }: { person: any; canEdit: boolean }) {
             label="Voicemail PIN"
             hint={
               form.pin
-                ? 'Saving replaces the current PIN. Tell them -- it is not emailed again.'
+                ? 'Saving replaces the current PIN. Tell them — it is not emailed again.'
                 : 'Leave blank to keep the current one. 4-10 digits, and not one anybody guesses first.'
             }
           >

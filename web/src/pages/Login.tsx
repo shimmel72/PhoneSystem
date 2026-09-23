@@ -134,7 +134,7 @@ export function Login() {
               <SkywayLockup markClass="h-9 w-9" textClass="text-lg" />
             </h1>
             <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">
-              Multi-tenant Asterisk portal
+              Cloud phone system portal
             </p>
           </div>
 
@@ -164,7 +164,7 @@ export function Login() {
                     className="text-sm text-brand-600 hover:underline disabled:opacity-60 dark:text-brand-400"
                   >
                     {sending
-                      ? 'Sending...'
+                      ? 'Sending…'
                       : texted
                         ? 'Send another code'
                         : methods.includes('totp')
@@ -195,7 +195,7 @@ export function Login() {
               </label>
               <ErrorNote error={error} />
               <Button type="submit" variant="primary" className="w-full" disabled={busy}>
-                {busy ? 'Checking...' : 'Continue'}
+                {busy ? 'Checking…' : 'Continue'}
               </Button>
             </form>
           ) : step === 'enrol' ? (
@@ -224,7 +224,7 @@ export function Login() {
             </Field>
             <ErrorNote error={error} />
             <Button type="submit" variant="primary" className="w-full" disabled={busy}>
-              {busy ? 'Signing in...' : 'Sign in'}
+              {busy ? 'Signing in…' : 'Sign in'}
             </Button>
           </form>
           )}

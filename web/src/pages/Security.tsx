@@ -99,7 +99,7 @@ export function Security() {
       key: 'banned',
       header: 'Banned now',
       align: 'right',
-      render: (j) => <span className="tnum">{j.currently_banned ?? '--'}</span>,
+      render: (j) => <span className="tnum">{j.currently_banned ?? '—'}</span>,
     },
     {
       key: 'failed',
@@ -110,7 +110,7 @@ export function Security() {
       // nothing when the truth is that we cannot see them from here.
       render: (j) => (
         <span className="tnum" title={j.total_failed === null ? 'Not available when read from the database' : undefined}>
-          {j.total_failed ?? '--'}
+          {j.total_failed ?? '—'}
         </span>
       ),
     },
@@ -119,7 +119,7 @@ export function Security() {
       header: 'Watching',
       render: (j) => (
         <span className="text-xs text-slate-500 dark:text-neutral-400">
-          {j.files.length ? j.files.join(', ') : '--'}
+          {j.files.length ? j.files.join(', ') : '—'}
         </span>
       ),
     },
@@ -146,7 +146,7 @@ export function Security() {
       header: 'Banned',
       render: (b) => (
         <span className="text-xs" title={b.banned_at ?? undefined}>
-          {b.banned_at ? relative(b.banned_at) : '--'}
+          {b.banned_at ? relative(b.banned_at) : '—'}
         </span>
       ),
     },
@@ -158,7 +158,7 @@ export function Security() {
           <Badge tone="critical">permanent</Badge>
         ) : (
           <span className="text-xs" title={b.expires_at ?? undefined}>
-            {b.expires_at ? relative(b.expires_at) : '--'}
+            {b.expires_at ? relative(b.expires_at) : '—'}
           </span>
         ),
     },
@@ -170,7 +170,7 @@ export function Security() {
       // addresses and are never seen twice.
       render: (b) => (
         <span className="tnum">
-          {b.count ?? '--'}
+          {b.count ?? '—'}
           {(b.count ?? 0) > 1 ? <span className="ml-1 text-amber-600 dark:text-amber-400">repeat</span> : null}
         </span>
       ),

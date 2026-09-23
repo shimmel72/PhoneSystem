@@ -127,7 +127,7 @@ const planSchema = z.object({
  */
 function sourcePlanFor(id) {
   if (!id) {
-    throw new HttpError(422, 'Choose the platform plan this is based on -- it sets what you pay for it', {
+    throw new HttpError(422, 'Choose the platform plan this is based on — it sets what you pay for it', {
       source_plan_id: 'Choose the platform plan this is based on',
     });
   }
@@ -332,7 +332,7 @@ router.patch(
       sets.push('source_plan_id = ?', 'wholesale_price_cents = ?');
       params.push(source.id, source.wholesale_price_cents);
     }
-    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    if (!sets.length) throw new HttpError(400, 'Nothing to change');
     params.push(plan.id);
     db.prepare(`UPDATE plans SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 
@@ -416,7 +416,7 @@ router.get(
   requireCapability('pricing'),
   wrap(async (req, res) => {
     const id = req.scope.isSuper && req.query.resellerId ? Number(req.query.resellerId) : req.scope.resellerId;
-    if (!id) throw new HttpError(400, 'resellerId is required');
+    if (!id) throw new HttpError(400, 'Choose a reseller first');
     req.scope.assertReseller(id);
     res.json({ data: resellerEarnings(id) });
   }),

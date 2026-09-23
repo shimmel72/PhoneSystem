@@ -181,7 +181,7 @@ export function Billing() {
                 </span>
               ),
             },
-            { key: 'holder', header: 'Holder', render: (c: any) => c.holder || '--' },
+            { key: 'holder', header: 'Holder', render: (c: any) => c.holder || '—' },
             {
               key: 'exp', header: 'Expires',
               render: (c: any) => <span className="tnum">{String(c.exp_month).padStart(2, '0')}/{c.exp_year}</span>,
@@ -264,7 +264,7 @@ export function InvoiceDetail({
           */}
           {payable && adminView && (
             <Button variant="primary" disabled={pay.isPending} onClick={() => pay.mutate(undefined)}>
-              {pay.isPending ? 'Recording...' : `Record payment of ${money(invoice.total_cents - paid)}`}
+              {pay.isPending ? 'Recording…' : `Record payment of ${money(invoice.total_cents - paid)}`}
             </Button>
           )}
         </>
@@ -379,7 +379,7 @@ function AddCardModal({ onClose }: { onClose: () => void }) {
       open
       onClose={onClose}
       title="Add a payment method"
-      description="In production this form is replaced by your processor's hosted fields -- card numbers never touch this server."
+      description="Only the card's brand, last four digits, expiry and name are kept here, for the record. The portal records payments; it does not charge cards."
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>

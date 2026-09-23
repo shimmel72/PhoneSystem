@@ -257,7 +257,7 @@ router.post(
   wrap(async (req, res) => {
     const body = parse(didSchema, req.body);
     const resellerId = req.scope.isSuper ? (body.reseller_id ?? null) : req.scope.resellerId;
-    if (!resellerId) throw new HttpError(400, 'reseller_id is required');
+    if (!resellerId) throw new HttpError(400, 'Choose which reseller owns this number');
     req.scope.assertReseller(resellerId);
     if (body.tenant_id) assertTenantServed(req.scope.assertTenant(body.tenant_id), 'give it this number');
 
@@ -406,7 +406,7 @@ router.post(
   wrap(async (req, res) => {
     const body = parse(orderSchema, req.body);
     const resellerId = req.scope.isSuper ? (body.reseller_id ?? null) : req.scope.resellerId;
-    if (!resellerId) throw new HttpError(400, 'reseller_id is required');
+    if (!resellerId) throw new HttpError(400, 'Choose which reseller owns this number');
     req.scope.assertReseller(resellerId);
     if (body.tenant_id) req.scope.assertTenant(body.tenant_id);
 
@@ -600,7 +600,7 @@ router.patch(
       params.push('unrouted', null);
     }
 
-    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    if (!sets.length) throw new HttpError(400, 'Nothing to change');
 
     // Handing a number to a customer moves it onto that customer's connection
     // at the carrier, and taking it back detaches it. Done before the row is

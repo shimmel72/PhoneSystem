@@ -37,7 +37,7 @@ const API = process.env.TELNYX_API_URL || 'https://api.telnyx.com/v2';
  */
 export async function telnyxRequest({ apiKey, method, path, body, what = 'Telnyx' }) {
   if (!apiKey) {
-    throw new HttpError(503, `TELNYX_API_KEY is not set -- ${what} cannot reach Telnyx`);
+    throw new HttpError(503, `${what} cannot reach the carrier: this platform has no carrier API key configured (TELNYX_API_KEY)`);
   }
   const res = await fetch(`${API}${path}`, {
     method,

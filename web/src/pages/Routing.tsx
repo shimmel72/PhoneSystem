@@ -624,7 +624,7 @@ function RoutingForm({
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={save.isPending} onClick={submit}>
-            {save.isPending ? 'Saving...' : 'Save'}
+            {save.isPending ? 'Saving…' : 'Save'}
           </Button>
         </>
       }
@@ -837,7 +837,7 @@ function RoutingForm({
               <Field label="Park on" hint="Transfer a call here to park it">
                 <Input value={form.park_ext} onChange={(e) => set({ park_ext: e.target.value })} placeholder="70" />
               </Field>
-              <Field label="First slot" hint="Asterisk announces the slot to whoever parked it">
+              <Field label="First slot" hint="The switch announces the slot to whoever parked it">
                 <Input
                   type="number"
                   value={form.start_slot}
@@ -924,7 +924,7 @@ function RoutingForm({
               <>
                 <Field
                   label="And if they do not answer"
-                  hint="Asterisk's own answer here is to hang up on the caller, in silence, after they have already held for the whole parking time. This is the setting that stops that."
+                  hint="Left unset, the switch hangs up on the caller, in silence, after they have already held for the whole parking time. This is the setting that stops that."
                 >
                   <Select
                     value={form.no_answer_type}
@@ -1203,7 +1203,7 @@ function DestinationPicker({
       <Field label={labelled ? 'Destination' : undefined}>
         {wantsTarget ? (
           <Select value={value?.dest_id ?? ''} onChange={(e) => onChange({ dest_id: Number(e.target.value) })}>
-            <option value="">Choose...</option>
+            <option value="">Choose…</option>
             {targets(type).map((t) => (
               <option key={t.id} value={t.id}>
                 {t.label}

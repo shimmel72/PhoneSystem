@@ -199,7 +199,7 @@ export function Compliance() {
               </p>
             )}
             <Button className="mt-4" disabled={verify.isPending} onClick={() => verify.mutate(undefined)}>
-              {verify.isPending ? 'Checking every file...' : 'Check every file against its hash'}
+              {verify.isPending ? 'Checking every file…' : 'Check every file against its hash'}
             </Button>
             {verify.data ? (
               <p className="mt-2 text-xs text-slate-500">

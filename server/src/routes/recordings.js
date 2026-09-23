@@ -472,7 +472,7 @@ router.put(
     requireCustomerAdmin(req);
     const body = parse(holdSchema, req.body);
     if (rec.status === 'deleted') {
-      throw new HttpError(409, 'This recording has already been deleted -- a hold cannot bring it back');
+      throw new HttpError(409, 'This recording has already been deleted — a hold cannot bring it back');
     }
     if (body.legal_hold && !body.reason?.trim()) {
       // An unexplained hold is one nobody can lift later with any confidence.
@@ -670,7 +670,7 @@ router.put(
       sets.push(`${key} = ?`);
       params.push(key === 'archive_enabled' ? (body[key] ? 1 : 0) : body[key]);
     }
-    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    if (!sets.length) throw new HttpError(400, 'Nothing to change');
 
     // The settings row may not exist yet -- an account that has never opened
     // the recording page has none, and an UPDATE would silently change

@@ -579,7 +579,7 @@ router.patch(
       else if ((def.objectFields ?? []).includes(key)) params.push(value ? JSON.stringify(value) : '');
       else params.push(normalize(value));
     }
-    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    if (!sets.length) throw new HttpError(400, 'Nothing to change');
     params.push(row.id);
     db.prepare(`UPDATE ${def.table} SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 

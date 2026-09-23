@@ -562,7 +562,7 @@ function PlayerModal({ recording, onClose }: { recording: Recording; onClose: ()
               disabled={remove.isPending}
               onClick={() => (confirmDelete ? remove.mutate(undefined) : setConfirmDelete(true))}
             >
-              {remove.isPending ? 'Deleting...' : confirmDelete ? 'Delete permanently' : 'Delete'}
+              {remove.isPending ? 'Deleting…' : confirmDelete ? 'Delete permanently' : 'Delete'}
             </Button>
           )}
         </>
@@ -700,10 +700,10 @@ function SettingsModal({ settings, onClose }: { settings: Settings; onClose: () 
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button disabled={sweep.isPending} onClick={() => sweep.mutate(undefined)}>
-            {sweep.isPending ? 'Running...' : 'Run retention now'}
+            {sweep.isPending ? 'Running…' : 'Run retention now'}
           </Button>
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
-            {save.isPending ? 'Saving...' : 'Save'}
+            {save.isPending ? 'Saving…' : 'Save'}
           </Button>
         </>
       }
@@ -993,7 +993,7 @@ function ArchiveCard({
                 })
               }
             >
-              {save.isPending ? 'Saving...' : 'Save archive settings'}
+              {save.isPending ? 'Saving…' : 'Save archive settings'}
             </Button>
           )}
         </div>

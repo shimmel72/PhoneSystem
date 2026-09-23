@@ -35,7 +35,7 @@ type Agreement = { id: number; name: string; model: string; rate: number; descri
 
 /** The rate means something different under each model, so spell it out. */
 function rateSummary(model: string | null, rate: number | null) {
-  if (rate === null || model === null) return '--';
+  if (rate === null || model === null) return '—';
   if (model === 'markup') return 'retail − wholesale';
   // Kept for any reseller still on a withdrawn agreement: the offer is gone,
   // the rows that reference it are not.
@@ -232,7 +232,7 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
-            {save.isPending ? 'Saving...' : 'Save'}
+            {save.isPending ? 'Saving…' : 'Save'}
           </Button>
         </>
       }
@@ -277,7 +277,7 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
               value={form.reseller_plan_id ?? ''}
               onChange={(e) => set({ reseller_plan_id: e.target.value ? Number(e.target.value) : null })}
             >
-              <option value="">Choose an agreement...</option>
+              <option value="">Choose an agreement…</option>
               {agreements.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.name} — {rateSummary(a.model, a.rate)}

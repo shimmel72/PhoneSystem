@@ -422,7 +422,7 @@ class MockDriver {
     return {
       success: true,
       simulated: true,
-      message: `NOTIFY ${event} to ${endpoint} (simulated -- no phone was told anything)`,
+      message: `NOTIFY ${event} to ${endpoint} (simulated — no phone was told anything)`,
     };
   }
 

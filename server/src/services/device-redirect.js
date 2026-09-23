@@ -406,7 +406,7 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed' } = {}) 
       secret: account.access_key ? decrypt(account.access_key) : '',
       baseUrl: account.base_url,
     });
-  if (!driver) return { attempted: false, ok: false, reason: `no driver for ${vendor}` };
+  if (!driver) return { attempted: false, ok: false, reason: `No redirection service is set up for ${vendor}` };
 
   // The account's credential goes to the vendor -- see ensureTenantCredentials
   // for why it cannot be the handset's. The handset still gets its own, which
@@ -550,7 +550,7 @@ export async function vendorDevicesFor({ driver, owner = '', macs = [], limit = 
     devices: [],
     enumerated: false,
     readable: false,
-    error: 'this build cannot list devices for that make',
+    error: 'This portal cannot list devices for that make',
   };
 }
 

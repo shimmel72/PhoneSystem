@@ -785,7 +785,7 @@ export async function emailQuote(id, { by = '' } = {}) {
       attempts: quote.delivery_attempts,
       nextAttemptAt: null,
     });
-    throw new HttpError(503, 'No mail transport is configured. Set SMTP_HOST, or send it yourself and mark it sent.');
+    throw new HttpError(503, 'No mail transport is configured on this platform, so nothing was sent. Send it yourself and mark it sent.');
   }
 
   // The link goes out with the message, so it has to exist by now. Minting

@@ -338,14 +338,14 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button disabled={check.isPending} onClick={() => check.mutate(form)}>
-            {check.isPending ? 'Checking...' : 'Check address'}
+            {check.isPending ? 'Checking…' : 'Check address'}
           </Button>
           <Button disabled={save.isPending} onClick={() => save.mutate(form)}>
-            {save.isPending ? 'Saving...' : 'Save only'}
+            {save.isPending ? 'Saving…' : 'Save only'}
           </Button>
           {canRegister && (
             <Button variant="primary" disabled={register.isPending} onClick={() => register.mutate(form)}>
-              {register.isPending ? 'Registering...' : 'Save & register with carrier'}
+              {register.isPending ? 'Registering…' : 'Save & register with carrier'}
             </Button>
           )}
         </>

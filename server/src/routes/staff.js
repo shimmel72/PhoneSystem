@@ -204,7 +204,7 @@ router.patch(
       const role = body.role ?? target.role;
       if (role === 'reseller_tech') (sets.push('can_price = ?'), params.push(body.can_price ? 1 : 0));
     }
-    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    if (!sets.length) throw new HttpError(400, 'Nothing to change');
     params.push(target.id);
     db.prepare(`UPDATE staff SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 

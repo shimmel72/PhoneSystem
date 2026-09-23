@@ -89,7 +89,7 @@ export function Trunks() {
       key: 'host', header: 'SIP host',
       render: (t) => <code className="text-xs">{t.host}:{t.port}</code>,
     },
-    { key: 'auth', header: 'Auth user', render: (t) => <span className="tnum text-xs">{t.username || '--'}</span> },
+    { key: 'auth', header: 'Auth user', render: (t) => <span className="tnum text-xs">{t.username || '—'}</span> },
     { key: 'reg', header: 'Registers', render: (t) => (t.registration ? 'Yes' : 'IP auth') },
     { key: 'cap', header: 'Channels', align: 'right', render: (t) => <span className="tnum">{t.max_channels}</span> },
     {

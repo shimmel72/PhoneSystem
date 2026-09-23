@@ -60,9 +60,9 @@ export function AuditLog() {
                 ),
               },
               ...(!isCustomer
-                ? [{ key: 'tenant', header: 'Account', render: (e: any) => <span className="text-xs">{e.tenant_name ?? '--'}</span> }]
+                ? [{ key: 'tenant', header: 'Account', render: (e: any) => <span className="text-xs">{e.tenant_name ?? '—'}</span> }]
                 : []),
-              { key: 'ip', header: 'IP', render: (e) => <code className="text-[11px] text-slate-400">{e.ip || '--'}</code> },
+              { key: 'ip', header: 'IP', render: (e) => <code className="text-[11px] text-slate-400">{e.ip || '—'}</code> },
             ]}
           />
         )}

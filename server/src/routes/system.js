@@ -151,7 +151,7 @@ router.post(
   wrap(async (req, res) => {
     const channels = await asterisk().listChannels(req.scope.isSuper ? null : req.scope.tenantIds());
     const target = channels.find((c) => c.uniqueid === req.params.uniqueid);
-    if (!target) throw new HttpError(404, 'Channel not found or not yours');
+    if (!target) throw new HttpError(404, 'That call is not up, or is not on this account');
     const result = await asterisk().hangup(req.params.uniqueid);
     audit(req, { action: 'call.hangup', entity: 'channel', entityId: req.params.uniqueid, tenantId: target.tenant_id });
     res.json({ data: result });
@@ -262,7 +262,7 @@ async function recordable(req, { starting = true } = {}) {
   const target = channels.find((c) => c.uniqueid === req.params.uniqueid);
   // 404 rather than 403 across the boundary, as everywhere else -- the API
   // never confirms that somebody else's call is in progress.
-  if (!target) throw new HttpError(404, 'Channel not found or not yours');
+  if (!target) throw new HttpError(404, 'That call is not up, or is not on this account');
 
   const tenant = req.scope.assertTenant(target.tenant_id);
   const settings = settingsFor(tenant.id);
@@ -271,7 +271,7 @@ async function recordable(req, { starting = true } = {}) {
   // A plain user records their own calls and nobody else's, which is the same
   // rule that governs playing them back afterwards.
   if (req.user.role === 'customer_user' && extension?.user_id !== req.user.id) {
-    throw new HttpError(404, 'Channel not found or not yours');
+    throw new HttpError(404, 'That call is not up, or is not on this account');
   }
 
   if (starting) {

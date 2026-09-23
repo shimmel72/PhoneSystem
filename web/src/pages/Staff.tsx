@@ -232,7 +232,7 @@ function Reinstate({ member }: { member: StaffMember }) {
   });
   return (
     <Button size="sm" variant="primary" disabled={back.isPending} onClick={() => back.mutate(undefined)}>
-      {back.isPending ? 'Enabling...' : 'Enable'}
+      {back.isPending ? 'Enabling…' : 'Enable'}
     </Button>
   );
 }
@@ -250,7 +250,7 @@ function ResendWelcome({ member }: { member: StaffMember }) {
   });
   return (
     <Button size="sm" variant="ghost" disabled={again.isPending} onClick={() => again.mutate(undefined)}>
-      {again.isPending ? 'Emailing...' : 'Send welcome'}
+      {again.isPending ? 'Emailing…' : 'Send welcome'}
     </Button>
   );
 }
@@ -322,7 +322,7 @@ function StaffModal({ member, onClose }: { member: StaffMember | null; onClose: 
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
-            {save.isPending ? 'Saving...' : 'Save'}
+            {save.isPending ? 'Saving…' : 'Save'}
           </Button>
         </>
       }
@@ -377,7 +377,7 @@ function StaffModal({ member, onClose }: { member: StaffMember | null; onClose: 
         {isSuper && form.role !== 'super_admin' && !member && (
           <Field label="Works for" hint="Which reseller’s book they administer">
             <Select value={form.reseller_id} onChange={(e) => set({ reseller_id: e.target.value })}>
-              <option value="">Choose a reseller...</option>
+              <option value="">Choose a reseller…</option>
               {resellers.map((r: any) => (
                 <option key={r.id} value={r.id}>
                   {r.name}
@@ -429,7 +429,7 @@ function ResetModal({ member, onClose }: { member: StaffMember; onClose: () => v
             disabled={save.isPending || password.length < 8}
             onClick={() => save.mutate(undefined)}
           >
-            {save.isPending ? 'Resetting...' : 'Reset password'}
+            {save.isPending ? 'Resetting…' : 'Reset password'}
           </Button>
         </>
       }

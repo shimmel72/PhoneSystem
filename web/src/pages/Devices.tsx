@@ -200,7 +200,7 @@ export function Devices() {
       return {
         tone: 'warning',
         label: 'registered, not answering',
-        hint: 'Registered, but not answering the switch\'s probes right now -- usually a NAT that has gone quiet. Calls may not reach it.',
+        hint: 'Registered, but not answering the switch\'s probes right now — usually a NAT that has gone quiet. Calls may not reach it.',
         detail,
       };
     }
@@ -821,7 +821,7 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
-            {save.isPending ? 'Saving...' : 'Save device'}
+            {save.isPending ? 'Saving…' : 'Save device'}
           </Button>
         </>
       }

@@ -564,7 +564,7 @@ function LinkNote({ quote }: { quote: Quote }) {
   if (!quote.accept_url) {
     return (
       <Note tone="warning">
-        A link exists but PUBLIC_BASE_URL is not set, so there is no address to send anyone to.
+        A link exists, but the portal's public address is not configured (PUBLIC_BASE_URL), so there is no address to send anyone to.
       </Note>
     );
   }

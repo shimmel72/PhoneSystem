@@ -161,7 +161,7 @@ router.post(
     // other kind left in it -- so there is one branch rather than three.
     let { tenant_id = null } = body;
     tenant_id = s.isCustomer ? s.tenantId : tenant_id;
-    if (!tenant_id) throw new HttpError(400, 'tenant_id is required for a customer user');
+    if (!tenant_id) throw new HttpError(400, 'Choose the customer account this user belongs to');
     const tenant = s.assertTenant(tenant_id);
     // A login is assigned to the account it lives on, and an account with no
     // service gets nothing new assigned to it.
@@ -338,7 +338,7 @@ router.patch(
       );
     }
 
-    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    if (!sets.length) throw new HttpError(400, 'Nothing to change');
     params.push(target.id);
     db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 

@@ -73,13 +73,13 @@ export const asActor = (row) => (row ? { ...row, tenant_id: null, is_staff: true
 export function authenticate(req, _res, next) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
-  if (!token) return next(new HttpError(401, 'Authentication required'));
+  if (!token) return next(new HttpError(401, 'Sign in to continue'));
 
   let claims;
   try {
     claims = jwt.verify(token, JWT_SECRET);
   } catch {
-    return next(new HttpError(401, 'Session expired or invalid'));
+    return next(new HttpError(401, 'Your session has expired. Sign in again to continue.'));
   }
 
   // A token issued before staff and users were separate tables cannot be
@@ -88,7 +88,7 @@ export function authenticate(req, _res, next) {
   // customer user. Signing those sessions out is a re-login after an upgrade;
   // guessing would authenticate somebody as a person they are not.
   if (claims.actor !== 'staff' && claims.actor !== 'user') {
-    return next(new HttpError(401, 'Session predates a security change -- please sign in again'));
+    return next(new HttpError(401, 'Please sign in again to continue.'));
   }
 
   // Re-read the account so role/status changes take effect without waiting
@@ -99,8 +99,8 @@ export function authenticate(req, _res, next) {
     claims.actor === 'staff'
       ? asActor(db.prepare('SELECT * FROM staff WHERE id = ?').get(claims.sub))
       : db.prepare('SELECT * FROM users WHERE id = ?').get(claims.sub);
-  if (!user) return next(new HttpError(401, 'Account no longer exists'));
-  if (user.status !== 'active') return next(new HttpError(403, 'Account is disabled'));
+  if (!user) return next(new HttpError(401, 'This account no longer exists'));
+  if (user.status !== 'active') return next(new HttpError(403, 'This account is disabled'));
 
   // A session older than the account's last password change is over.
   //
@@ -127,7 +127,7 @@ export function authenticate(req, _res, next) {
     Number.isFinite(claims.iat) &&
     claims.iat < Math.floor(changedAt / 1000)
   ) {
-    return next(new HttpError(401, 'Your password was changed -- please sign in again'));
+    return next(new HttpError(401, 'Your password was changed. Sign in again to continue.'));
   }
 
   // The session behind the token: still open, and not idle.
@@ -362,7 +362,7 @@ export function requireCapability(capability) {
         403,
         capability === 'pricing'
           ? 'Your account does not have pricing access. A reseller administrator can turn it on.'
-          : 'Insufficient permissions for this action',
+          : 'You do not have permission to do that',
       ),
     );
   };
@@ -372,7 +372,7 @@ export function requireRole(...roles) {
   const floor = Math.min(...roles.map((r) => RANK[r] ?? 99));
   return (req, _res, next) => {
     if ((RANK[req.user.role] ?? 0) < floor) {
-      return next(new HttpError(403, 'Insufficient permissions for this action'));
+      return next(new HttpError(403, 'You do not have permission to do that'));
     }
     next();
   };

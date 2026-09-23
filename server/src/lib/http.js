@@ -11,12 +11,28 @@ export class HttpError extends Error {
 /** Wraps an async route so rejected promises reach the error middleware. */
 export const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
+/**
+ * What a person is told when the server itself failed.
+ *
+ * An error nobody chose to raise -- a constraint the database refused, a
+ * driver that threw, a bug -- carries a message written for whoever reads
+ * the log: "UNIQUE constraint failed: dids.e164", "fetch failed", a stack
+ * frame. None of that is for the person at the screen, and some of it says
+ * more about the schema than the API should. So it goes to the log in full
+ * and to the response as this. An error that was raised on purpose with a
+ * status -- an HttpError, whatever the status -- keeps its words, because
+ * somebody chose them.
+ */
+export const SERVER_FAILED =
+  'Something went wrong on the server. Try again in a moment, and contact support if it keeps happening.';
+
 export function errorHandler(err, req, res, _next) {
-  const status = err.status || 500;
+  const deliberate = Number.isInteger(err.status);
+  const status = deliberate ? err.status : 500;
   if (status >= 500) console.error('[error]', req.method, req.originalUrl, err);
   res.status(status).json({
-    error: err.message || 'Internal server error',
-    ...(err.details ? { details: err.details } : {}),
+    error: deliberate && err.message ? err.message : SERVER_FAILED,
+    ...(deliberate && err.details ? { details: err.details } : {}),
   });
 }
 

@@ -193,7 +193,7 @@ export function Provisioning() {
 
   const bundle = useAction({
     request: () => download(`/provisioning/bundle${qs(params)}`, 'provisioning.tar'),
-    success: 'Archive downloaded — tar xf it into your provisioning directory',
+    success: 'Archive downloaded — unpack it into your provisioning directory',
   });
 
   const modelColumns: Column<Model>[] = [
@@ -1222,7 +1222,7 @@ function ServerCard({ server, params }: { server: Server | null; params: any }) 
         <>
           <div className="mt-4 flex items-center gap-2">
             <code className="tnum block flex-1 overflow-x-auto rounded-lg bg-slate-900 px-3 py-2 font-mono text-[11px] text-slate-100">
-              {server.url || 'PUBLIC_BASE_URL is not set'}
+              {server.url || "The portal's public address is not configured (PUBLIC_BASE_URL)"}
             </code>
             {server.url && (
               <Button

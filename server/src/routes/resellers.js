@@ -212,7 +212,7 @@ router.patch(
     for (const key of allowed) {
       if (body[key] !== undefined) (sets.push(`${key} = ?`), params.push(body[key]));
     }
-    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    if (!sets.length) throw new HttpError(400, 'Nothing to change');
     params.push(reseller.id);
     db.prepare(`UPDATE resellers SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 

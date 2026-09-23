@@ -97,7 +97,7 @@ export function MfaEnrolment({
         {intro ? <p className="text-sm text-slate-600 dark:text-neutral-300">{intro}</p> : null}
         <ErrorNote error={error} />
         <Button variant="primary" className="w-full" onClick={begin} disabled={busy}>
-          {busy ? 'Just a moment...' : 'Set up an authenticator app'}
+          {busy ? 'Just a moment…' : 'Set up an authenticator app'}
         </Button>
       </div>
     );
@@ -127,7 +127,7 @@ export function MfaEnrolment({
       </Field>
       <ErrorNote error={error} />
       <Button type="submit" variant="primary" className="w-full" disabled={busy}>
-        {busy ? 'Checking...' : 'Turn it on'}
+        {busy ? 'Checking…' : 'Turn it on'}
       </Button>
     </form>
   );

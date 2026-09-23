@@ -64,7 +64,7 @@ export function attachScope(req, _res, next) {
     /** Throws unless the caller may act on this tenant. Returns the tenant. */
     assertTenant(id) {
       const tenantId = Number(id);
-      if (!Number.isInteger(tenantId)) throw new HttpError(400, 'A valid tenant id is required');
+      if (!Number.isInteger(tenantId)) throw new HttpError(400, 'Choose a valid customer account');
       const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
       // Same response whether the tenant is missing or simply not yours --
       // otherwise the API leaks which tenant ids exist.
@@ -95,7 +95,7 @@ export function attachScope(req, _res, next) {
       if (scope.isCustomer) return scope.assertTenant(scope.tenantId);
       const raw = req.params.tenantId ?? req.query.tenantId ?? req.body?.tenant_id;
       if (raw === undefined || raw === null || raw === '') {
-        throw new HttpError(400, 'tenantId is required for this request');
+        throw new HttpError(400, 'Choose a customer account first');
       }
       return scope.assertTenant(raw);
     },

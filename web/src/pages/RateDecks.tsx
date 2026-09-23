@@ -99,7 +99,7 @@ export function RateDecks() {
           deck?.editable && (
             <>
               <Button onClick={() => rerate.mutate(undefined)} disabled={rerate.isPending}>
-                {rerate.isPending ? 'Re-rating...' : 'Re-rate existing calls'}
+                {rerate.isPending ? 'Re-rating…' : 'Re-rate existing calls'}
               </Button>
               <Button variant="primary" onClick={() => setAdding(true)}>
                 Add rate
@@ -164,14 +164,14 @@ export function RateDecks() {
                 empty="No rates in this deck"
                 columns={[
                   { key: 'prefix', header: 'Prefix', render: (r) => <span className="tnum font-medium">{r.prefix}</span> },
-                  { key: 'desc', header: 'Destination', render: (r) => r.description || '--' },
+                  { key: 'desc', header: 'Destination', render: (r) => r.description || '—' },
                   {
                     key: 'rate', header: 'Per minute', align: 'right',
                     render: (r) => <span className="tnum">{perMinute(r.millicents_per_min)}</span>,
                   },
                   {
                     key: 'connect', header: 'Connect fee', align: 'right',
-                    render: (r) => <span className="tnum">{r.connect_fee_millicents ? perMinute(r.connect_fee_millicents) : '--'}</span>,
+                    render: (r) => <span className="tnum">{r.connect_fee_millicents ? perMinute(r.connect_fee_millicents) : '—'}</span>,
                   },
                   { key: 'inc', header: 'Increment', align: 'right', render: (r) => `${r.increment_sec}s` },
                   ...(deck.editable
@@ -211,7 +211,7 @@ export function RateDecks() {
                       <span className="text-slate-500 dark:text-neutral-400">Not set</span>
                     ),
                 },
-                { key: 'name', header: '', render: (t) => t.name || '--' },
+                { key: 'name', header: '', render: (t) => t.name || '—' },
                 {
                   key: 'pct', header: 'On wholesale', align: 'right',
                   render: (t) => <span className="tnum">{t.tax_pct.toFixed(2)}%</span>,
@@ -292,7 +292,7 @@ function RenameModal({ deck, onClose }: { deck: Deck; onClose: () => void }) {
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={save.isPending || !name.trim()} onClick={() => save.mutate(undefined)}>
-            {save.isPending ? 'Saving...' : 'Rename'}
+            {save.isPending ? 'Saving…' : 'Rename'}
           </Button>
         </>
       }

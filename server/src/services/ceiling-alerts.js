@@ -189,7 +189,7 @@ export function composeCeilingAlert(tenantId) {
 export async function sendCeilingAlert(tenantId) {
   const { to } = alertRecipients(tenantId);
   if (!to.length) {
-    return { sent: false, error: 'No support_email on the reseller and no ALERT_EMAIL set.' };
+    return { sent: false, error: 'The reseller has no support email and the platform has no alert address (ALERT_EMAIL), so nobody was emailed.' };
   }
   const driver = mailer();
   if (!driver.configured) {

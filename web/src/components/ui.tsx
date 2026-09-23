@@ -746,7 +746,7 @@ export function LoadingBlock({ label = 'Loading' }: { label?: string }) {
   return (
     <div className="flex items-center justify-center gap-2 px-5 py-12 text-sm text-slate-500 dark:text-neutral-400">
       <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-slate-300 border-t-brand-600" />
-      {label}...
+      {label}…
     </div>
   );
 }

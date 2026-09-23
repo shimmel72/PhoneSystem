@@ -267,7 +267,7 @@ router.post(
 
     // Resellers always create inside their own book; only super admin picks.
     const resellerId = req.scope.isSuper ? body.reseller_id : req.scope.resellerId;
-    if (!resellerId) throw new HttpError(400, 'reseller_id is required');
+    if (!resellerId) throw new HttpError(400, 'Choose the reseller this account belongs to');
     req.scope.assertReseller(resellerId);
 
     const slug = slugify(body.slug || body.name);
@@ -484,7 +484,7 @@ router.patch(
             : body[key],
       );
     }
-    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    if (!sets.length) throw new HttpError(400, 'Nothing to change');
     params.push(tenant.id);
     db.prepare(`UPDATE tenants SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 
@@ -826,7 +826,7 @@ router.delete(
         // Already absent counts. Somebody removing it in the console first is
         // the outcome this wanted, not a failure to report.
         if (gone?.deleted || gone?.absent) connectionsRemoved.push(id);
-        else connectionsKept.push({ connection_id: id, error: 'the carrier did not confirm the deletion' });
+        else connectionsKept.push({ connection_id: id, error: 'The carrier did not confirm the deletion' });
       } catch (err) {
         connectionsKept.push({ connection_id: id, error: String(err.message ?? err).slice(0, 200) });
       }

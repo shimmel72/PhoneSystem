@@ -251,7 +251,7 @@ function MailboxSettingsPanel({ box }: { box: Box }) {
       <MailboxSettingsFields box={box} s={s} />
       <div className="flex justify-end">
         <Button variant="primary" disabled={s.save.isPending} onClick={s.submit}>
-          {s.save.isPending ? 'Saving...' : 'Save mailbox settings'}
+          {s.save.isPending ? 'Saving…' : 'Save mailbox settings'}
         </Button>
       </div>
       <p className="text-xs text-slate-500 dark:text-neutral-400">

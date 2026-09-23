@@ -425,13 +425,13 @@ export async function syncAssistant(id) {
   if (!telnyx) {
     return settleSync(row.id, {
       status: 'skipped',
-      error: 'AI_PROVIDER is not telnyx, so there is nowhere to push the agent.',
+      error: 'The receptionist could not be pushed: this platform is not set up with an AI provider (AI_PROVIDER).',
     });
   }
   if (!apiKey) {
     return settleSync(row.id, {
       status: 'skipped',
-      error: 'TELNYX_API_KEY is not set, so the agent could not be pushed.',
+      error: 'The receptionist could not be pushed: this platform has no carrier API key configured (TELNYX_API_KEY).',
     });
   }
 

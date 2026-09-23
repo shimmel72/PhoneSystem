@@ -302,7 +302,7 @@ router.post(
       throw new HttpError(422, 'The address is incomplete, so the carrier would reject it');
     }
     if (!loc.callback_number) {
-      throw new HttpError(422, 'A callback number is required -- a PSAP needs a number that rings back');
+      throw new HttpError(422, 'A callback number is required — a PSAP needs a number that rings back');
     }
 
     const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(device.tenant_id);

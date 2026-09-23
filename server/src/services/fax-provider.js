@@ -41,7 +41,7 @@ class TelnyxFax {
   }
 
   #call(method, path, body) {
-    return telnyxRequest({ apiKey: this.apiKey, method, path, body, what: 'fax sending' });
+    return telnyxRequest({ apiKey: this.apiKey, method, path, body, what: 'Fax sending' });
   }
 
   async submit({ from, to, mediaUrl, header }) {
@@ -52,7 +52,7 @@ class TelnyxFax {
       );
     }
     if (!this.connectionId) {
-      throw new HttpError(503, 'TELNYX_FAX_CONNECTION_ID is not set -- Telnyx needs a fax application to send from');
+      throw new HttpError(503, 'Faxes cannot be sent: this platform has no fax application configured at the carrier (TELNYX_FAX_CONNECTION_ID)');
     }
 
     const data = await this.#call('POST', '/faxes', {

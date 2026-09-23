@@ -216,11 +216,11 @@ function ResellerView({ d }: { d: any }) {
           rows={d.tenants}
           rowKey={(t) => t.id}
           dense
-          empty="No customers yet -- create your first account"
+          empty="No customers yet — create your first account"
           columns={[
             { key: 'name', header: 'Account', render: (t) => <span className="font-medium text-slate-900 dark:text-neutral-100">{t.name}</span> },
             { key: 'status', header: 'Status', render: (t) => <Badge tone={statusTone(t.status)}><StatusDot tone={statusTone(t.status)} />{t.status}</Badge> },
-            { key: 'plan', header: 'Default plan', render: (t) => t.default_plan_name ?? '--' },
+            { key: 'plan', header: 'Default plan', render: (t) => t.default_plan_name ?? '—' },
             {
               key: 'seats', header: 'Subscribers', align: 'right',
               render: (t) => <span className="tnum">{number(t.seats)}</span>,

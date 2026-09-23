@@ -119,7 +119,7 @@ router.patch(
       sets.push('is_primary = ?');
       params.push(body.is_primary ? 1 : 0);
     }
-    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    if (!sets.length) throw new HttpError(400, 'Nothing to change');
 
     db.transaction(() => {
       if (body.is_primary) clearPrimary(row.tenant_id);

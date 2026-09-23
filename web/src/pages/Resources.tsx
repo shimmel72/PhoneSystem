@@ -341,7 +341,7 @@ function CreateModal({ onClose, invalidate, params }: { onClose: () => void; inv
             disabled={create.isPending || (needsNumber && !number)}
             onClick={() => create.mutate(undefined)}
           >
-            {create.isPending ? 'Creating...' : 'Create'}
+            {create.isPending ? 'Creating…' : 'Create'}
           </Button>
         </>
       }
@@ -527,7 +527,7 @@ function FaxModal({
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
-            {save.isPending ? 'Saving...' : 'Save'}
+            {save.isPending ? 'Saving…' : 'Save'}
           </Button>
         </>
       }
@@ -549,7 +549,7 @@ function FaxModal({
             value={form.did_id ?? ''}
             onChange={(e) => setForm((f) => ({ ...f, did_id: e.target.value ? Number(e.target.value) : null }))}
           >
-            <option value="">{line.did_e164 ? 'Leave as it is' : 'Choose a number...'}</option>
+            <option value="">{line.did_e164 ? 'Leave as it is' : 'Choose a number…'}</option>
             {dids.map((d) => (
               <option key={d.id} value={d.id}>
                 {phone(d.e164)}
@@ -790,7 +790,7 @@ function SendFaxModal({
             disabled={send.isPending || !file || !form.to || !form.fax_line_id}
             onClick={() => send.mutate(undefined)}
           >
-            {send.isPending ? 'Sending...' : 'Send'}
+            {send.isPending ? 'Sending…' : 'Send'}
           </Button>
         </>
       }
@@ -905,7 +905,7 @@ function Redeliver({ id, invalidate }: { id: number; invalidate: any[] }) {
   });
   return (
     <Button size="sm" variant="ghost" disabled={again.isPending} onClick={() => again.mutate(undefined)}>
-      {again.isPending ? 'Emailing...' : 'Email again'}
+      {again.isPending ? 'Emailing…' : 'Email again'}
     </Button>
   );
 }
@@ -918,7 +918,7 @@ function OpenDocument({ id }: { id: number }) {
   });
   return (
     <Button size="sm" variant="ghost" disabled={open.isPending} onClick={() => open.mutate(undefined)}>
-      {open.isPending ? 'Opening...' : 'Open'}
+      {open.isPending ? 'Opening…' : 'Open'}
     </Button>
   );
 }

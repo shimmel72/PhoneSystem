@@ -167,7 +167,7 @@ export function PlayerModal({ message, onClose }: { message: Message; onClose: (
               hearing and deleting are different permissions. */}
           {isCustomer && (
             <Button variant="danger" disabled={remove.isPending} onClick={() => remove.mutate(undefined)}>
-              {remove.isPending ? 'Deleting...' : 'Delete'}
+              {remove.isPending ? 'Deleting…' : 'Delete'}
             </Button>
           )}
         </>
@@ -393,7 +393,7 @@ export function BoxModal({ box, onClose }: { box: Box; onClose: () => void }) {
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={s.save.isPending} onClick={s.submit}>
-            {s.save.isPending ? 'Saving...' : 'Save'}
+            {s.save.isPending ? 'Saving…' : 'Save'}
           </Button>
         </>
       }
@@ -851,7 +851,7 @@ export function ForwardModal({
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={send.isPending || !ready} onClick={() => send.mutate(undefined)}>
-            {send.isPending ? 'Sending...' : 'Forward'}
+            {send.isPending ? 'Sending…' : 'Forward'}
           </Button>
         </>
       }

@@ -149,7 +149,7 @@ export function ExtensionForm({
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={action.isPending} onClick={() => action.mutate(form)}>
-            {action.isPending ? 'Saving...' : 'Save'}
+            {action.isPending ? 'Saving…' : 'Save'}
           </Button>
         </>
       }
@@ -216,7 +216,7 @@ export function ExtensionForm({
           <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-neutral-400">
             Call handling
           </p>
-          <Toggle checked={!!form.dnd} onChange={(v) => set({ dnd: v })} label="Do not disturb -- send calls straight to voicemail" />
+          <Toggle checked={!!form.dnd} onChange={(v) => set({ dnd: v })} label="Do not disturb — send calls straight to voicemail" />
           <Toggle checked={!!form.voicemail_enabled} onChange={(v) => set({ voicemail_enabled: v })} label="Voicemail enabled" />
           <Toggle checked={!!form.vm_to_email} onChange={(v) => set({ vm_to_email: v })} label="Email voicemail recordings" />
           <Field label="Call forward" hint="Leave blank for no forwarding. Accepts an extension or full number.">

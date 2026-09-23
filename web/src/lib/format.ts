@@ -95,7 +95,7 @@ export const date = (value: string | null | undefined) =>
         day: 'numeric',
         year: 'numeric',
       })
-    : '--';
+    : '—';
 
 /**
  * Date and time, in the reader's own timezone, and named.
@@ -116,7 +116,7 @@ export const dateTime = (value: string | null | undefined) =>
         minute: '2-digit',
         timeZoneName: 'short',
       })
-    : '--';
+    : '—';
 
 /** Just the clock, in the reader's own zone -- for something happening today. */
 export const timeOfDay = (value: string | null | undefined) =>
@@ -127,7 +127,7 @@ export const timeOfDay = (value: string | null | undefined) =>
         minute: '2-digit',
         timeZoneName: 'short',
       })
-    : '--';
+    : '—';
 
 export const relative = (value: string | null | undefined) => {
   if (!value) return 'never';
@@ -154,7 +154,7 @@ export const relative = (value: string | null | undefined) => {
 
 /** +12165550100 -> (216) 555-0100 */
 export const phone = (value: string | null | undefined) => {
-  if (!value) return '--';
+  if (!value) return '—';
   const d = value.replace(/\D/g, '');
   if (d.length === 11 && d.startsWith('1')) return `(${d.slice(1, 4)}) ${d.slice(4, 7)}-${d.slice(7)}`;
   if (d.length === 10) return `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}`;

@@ -280,7 +280,7 @@ export function Quality() {
                       {r.mos_derived ? (
                         <span
                           className="text-[11px] text-slate-400 dark:text-neutral-500"
-                          title="Estimated here from loss, jitter and round trip — this Asterisk does not report a MOS of its own"
+                          title="Estimated here from loss, jitter and round trip — the switch does not report a MOS of its own"
                         >
                           est.
                         </span>

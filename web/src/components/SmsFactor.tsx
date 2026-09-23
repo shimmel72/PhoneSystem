@@ -123,7 +123,7 @@ export function SmsFactor({
         <ErrorNote error={error} />
         <div className="flex gap-2">
           <Button type="submit" variant="primary" disabled={busy}>
-            {busy ? 'Checking...' : 'Confirm the number'}
+            {busy ? 'Checking…' : 'Confirm the number'}
           </Button>
           <Button type="button" onClick={() => { setStep('idle'); setError(null); }}>
             Use a different number
@@ -155,7 +155,7 @@ export function SmsFactor({
       </Field>
       <ErrorNote error={error} />
       <Button type="submit" variant="primary" disabled={busy || number.trim().length < 7}>
-        {busy ? 'Sending...' : 'Text me a code'}
+        {busy ? 'Sending…' : 'Text me a code'}
       </Button>
     </form>
   );

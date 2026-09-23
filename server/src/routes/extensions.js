@@ -482,7 +482,7 @@ router.patch(
     }
 
     if (!sets.length && body.voicemail_pin === undefined) {
-      throw new HttpError(400, 'No updatable fields were provided');
+      throw new HttpError(400, 'Nothing to change');
     }
     if (sets.length) {
       params.push(ext.id);

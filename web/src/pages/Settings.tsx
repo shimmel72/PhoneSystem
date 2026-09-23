@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api, getToken, setToken, qs } from '../lib/api';
+import { api, setToken, qs } from '../lib/api';
 import { useAuth, ROLE_LABEL } from '../lib/auth';
 import { useTenant, useTenantParam } from '../lib/tenant';
 import { del, patch, post, put, useAction } from '../lib/hooks';
@@ -162,7 +162,7 @@ export function Settings() {
               <Card className="lg:col-span-2">
                 <CardHeader
                   title="Generated Asterisk configuration"
-                  subtitle="What your settings produce on the switch -- read-only"
+                  subtitle="What your settings produce on the switch — read-only"
                   action={
                     <div className="flex gap-2">
                       <Select
@@ -208,7 +208,7 @@ export function Settings() {
                 </p>
                 <pre className="overflow-x-auto rounded-lg bg-slate-900 p-4 font-mono text-[11px] text-slate-100">
 {`curl ${location.origin}/api/dashboard \\
-  -H "Authorization: Bearer ${(getToken() ?? '').slice(0, 24)}..."`}
+  -H "Authorization: Bearer <your token>"`}
                 </pre>
               </div>
             </Card>
@@ -297,18 +297,18 @@ function SwitchCard() {
 
   const rows: [string, React.ReactNode][] = [
     ['Asterisk version', data?.version ?? <span className="text-slate-400">{data?.version_error ?? 'not reported'}</span>],
-    ['Manager (AMI) version', data?.ami_version ?? '--'],
-    ['Connected to', data?.endpoint ?? '--'],
+    ['Manager (AMI) version', data?.ami_version ?? '—'],
+    ['Connected to', data?.endpoint ?? '—'],
     ['Driver', data?.driver === 'ami' ? 'Live AMI' : 'Simulated'],
-    ['Up for', data?.uptime_seconds != null ? duration(data.uptime_seconds) : '--'],
-    ['Last reload', data?.reloaded ?? '--'],
+    ['Up for', data?.uptime_seconds != null ? duration(data.uptime_seconds) : '—'],
+    ['Last reload', data?.reloaded ?? '—'],
     [
       'Call records',
-      data?.cdr_enabled == null ? '--' : data.cdr_enabled
+      data?.cdr_enabled == null ? '—' : data.cdr_enabled
         ? 'Enabled on the switch'
         : <span className="text-rose-600 dark:text-rose-400">Disabled — no call history or invoices</span>,
     ],
-    ['Realtime config', data?.realtime_enabled == null ? '--' : data.realtime_enabled ? 'On' : 'Off (generated files)'],
+    ['Realtime config', data?.realtime_enabled == null ? '—' : data.realtime_enabled ? 'On' : 'Off (generated files)'],
   ];
 
   return (
@@ -390,8 +390,8 @@ function MailCard() {
               <dd className="text-right text-slate-700 dark:text-neutral-300">{mail.why}</dd>
             </div>
             <p className="mt-1.5 text-slate-500 dark:text-neutral-400">
-              Read from the server as it is running now. A change to the env file takes effect at the next
-              restart, and a setting written twice in that file is reported at start.
+              Read from the server as it is running now. A change to the server's environment file takes
+              effect at the next restart.
             </p>
           </dl>
         )}
@@ -399,7 +399,7 @@ function MailCard() {
           Sends a test message to <strong>{user?.email}</strong>. It can only go to you.
         </p>
         <Button variant="primary" disabled={send.isPending} onClick={() => send.mutate(undefined)}>
-          {send.isPending ? 'Sending...' : 'Send a test email'}
+          {send.isPending ? 'Sending…' : 'Send a test email'}
         </Button>
         {result && (
           <div className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
@@ -425,7 +425,7 @@ function ProfileCard() {
           ['Email', user?.email],
           ['Access level', ROLE_LABEL[user!.role]],
           ['Reseller', user?.reseller?.name ?? 'Platform'],
-          ['Account', user?.tenant?.name ?? '--'],
+          ['Account', user?.tenant?.name ?? '—'],
           // Said here as well as in the card that sets it, because "why does
           // this call say 2:14" is a question somebody asks while looking at
           // a call log, not while looking for a preference.
@@ -531,7 +531,7 @@ function TimeZoneCard() {
           disabled={save.isPending || choice === (user?.timezone_own ?? '')}
           onClick={() => save.mutate(undefined)}
         >
-          {save.isPending ? 'Saving...' : 'Save'}
+          {save.isPending ? 'Saving…' : 'Save'}
         </Button>
       </div>
     </Card>
@@ -949,14 +949,14 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
         ].map(([k, v]) => (
           <div key={k as string}>
             <dt className="text-xs text-slate-500 dark:text-neutral-400">{k}</dt>
-            <dd className="text-slate-900 dark:text-neutral-100">{v || '--'}</dd>
+            <dd className="text-slate-900 dark:text-neutral-100">{v || '—'}</dd>
           </div>
         ))}
       </dl>
 
       {canEdit && (
         <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
-          {save.isPending ? 'Saving...' : 'Save account details'}
+          {save.isPending ? 'Saving…' : 'Save account details'}
         </Button>
       )}
     </div>
@@ -983,7 +983,7 @@ function BrandingCard() {
         support_phone: values.support_phone,
       }),
     invalidate: [['reseller', user?.reseller_id]],
-    success: 'Branding updated -- your customers see this immediately',
+    success: 'Branding updated — your customers see this immediately',
   });
 
   if (!reseller) return null;
@@ -1077,7 +1077,7 @@ function LoopProtectionCard({ tenant, canEdit }: { tenant: any; canEdit: boolean
       <LoopProtection form={form} setForm={setForm} tenant={tenant} canEdit={canEdit} />
       {canEdit && (
         <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
-          {save.isPending ? 'Saving...' : 'Save loop protection'}
+          {save.isPending ? 'Saving…' : 'Save loop protection'}
         </Button>
       )}
     </div>
@@ -1172,7 +1172,7 @@ function LoopProtection({
                     }))
                   }
                 >
-                  <option value="">Choose...</option>
+                  <option value="">Choose…</option>
                   {options.map((o: any) => (
                     <option key={o.id} value={o.id}>
                       {o.number ?? o.mailbox} — {o.display_name ?? o.name}
@@ -1256,7 +1256,7 @@ function OperatorField({
               setForm((f: any) => ({ ...f, operator_id: e.target.value ? Number(e.target.value) : null }))
             }
           >
-            <option value="">Choose...</option>
+            <option value="">Choose…</option>
             {options.map((o: any) => (
               <option key={o.id} value={o.id}>
                 {label(o)}
@@ -1447,7 +1447,7 @@ function HoursCard({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
             disabled={saveHours.isPending}
             onClick={() => saveHours.mutate(undefined)}
           >
-            {saveHours.isPending ? 'Saving...' : 'Save hours'}
+            {saveHours.isPending ? 'Saving…' : 'Save hours'}
           </Button>
         )}
       </div>
@@ -1571,7 +1571,7 @@ function AfterHoursField({ tenant, canEdit, data }: { tenant: any; canEdit: bool
                 setForm((f) => ({ ...f, after_hours_id: e.target.value ? Number(e.target.value) : null }))
               }
             >
-              <option value="">Choose...</option>
+              <option value="">Choose…</option>
               {options.map((o: any) => (
                 <option key={o.id} value={o.id}>
                   {o.number ?? o.mailbox} — {o.display_name ?? o.name}
@@ -1584,7 +1584,7 @@ function AfterHoursField({ tenant, canEdit, data }: { tenant: any; canEdit: bool
       <ErrorNote error={save.error} />
       {canEdit && (
         <Button className="mt-3" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
-          {save.isPending ? 'Saving...' : 'Save after-hours routing'}
+          {save.isPending ? 'Saving…' : 'Save after-hours routing'}
         </Button>
       )}
     </div>
@@ -1648,7 +1648,7 @@ function HolidayModal({
             disabled={save.isPending}
             onClick={() => (form.name && form.on_date ? save.mutate(undefined) : toast('Name it and give it a date', 'critical'))}
           >
-            {save.isPending ? 'Saving...' : 'Add'}
+            {save.isPending ? 'Saving…' : 'Add'}
           </Button>
         </>
       }
@@ -1711,7 +1711,7 @@ function HolidayModal({
                 value={form.dest_id ?? ''}
                 onChange={(e) => set({ dest_id: e.target.value ? Number(e.target.value) : null })}
               >
-                <option value="">Choose...</option>
+                <option value="">Choose…</option>
                 {options.map((o: any) => (
                   <option key={o.id} value={o.id}>
                     {o.number ?? o.mailbox} — {o.display_name ?? o.name}
@@ -1915,7 +1915,7 @@ function ContactModal({
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
-            {save.isPending ? 'Saving...' : 'Save'}
+            {save.isPending ? 'Saving…' : 'Save'}
           </Button>
         </>
       }

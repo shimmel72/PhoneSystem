@@ -98,7 +98,7 @@ export function LiveCalls() {
             and sends somebody to check a switch that is working fine. */}
         <StatTile label="Asterisk" value={status?.connected ? 'Connected' : 'Down'}
           tone={status?.connected ? 'good' : 'critical'}
-          sub={status?.version ?? (status?.connected ? (status?.version_error ?? 'version not reported') : '--')} />
+          sub={status?.version ?? (status?.connected ? (status?.version_error ?? 'version not reported') : '—')} />
       </div>
 
       <Card className="mb-6">
@@ -111,7 +111,7 @@ export function LiveCalls() {
             rowKey={(c) => c.uniqueid}
             dense
             paginate="live-channels"
-            empty="The switch is quiet -- no calls in progress"
+            empty="The switch is quiet — no calls in progress"
             columns={[
               ...(isSuper
                 ? [{ key: 'tenant', header: 'Account', render: (c: any) => c.tenant ?? `#${c.tenant_id}` }]
@@ -211,14 +211,14 @@ export function LiveCalls() {
                 </Badge>
               ),
             },
-            { key: 'ua', header: 'Device', render: (r: any) => <span className="text-xs">{r.user_agent || '--'}</span> },
+            { key: 'ua', header: 'Device', render: (r: any) => <span className="text-xs">{r.user_agent || '—'}</span> },
             {
               key: 'contact', header: 'Contact',
-              render: (r: any) => <code className="text-[11px] text-slate-500 dark:text-neutral-400">{r.contact || '--'}</code>,
+              render: (r: any) => <code className="text-[11px] text-slate-500 dark:text-neutral-400">{r.contact || '—'}</code>,
             },
             {
               key: 'lat', header: 'Latency', align: 'right',
-              render: (r: any) => <span className="tnum text-xs">{r.latency_ms ? `${r.latency_ms} ms` : '--'}</span>,
+              render: (r: any) => <span className="tnum text-xs">{r.latency_ms ? `${r.latency_ms} ms` : '—'}</span>,
             },
           ]}
         />
@@ -273,7 +273,7 @@ function ParkOrbits({ isSuper }: { isSuper: boolean }) {
         subtitle={
           answered
             ? 'Every slot, and who is waiting in it'
-            : 'The switch did not answer -- these slots are shown as configured, not as they are'
+            : 'The switch did not answer — these slots are shown as configured, not as they are'
         }
       />
       <div className="space-y-5 px-4 pb-4">

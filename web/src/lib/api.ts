@@ -88,6 +88,24 @@ export function isTransient(err: unknown): boolean {
 type Options = { method?: string; body?: unknown; raw?: boolean; envelope?: boolean };
 
 /**
+ * Words for a refusal that arrived without any.
+ *
+ * The API says what was wrong in its own sentence almost every time. When it
+ * does not -- a proxy answering for a server that is down, a body that was
+ * not JSON -- the status is all there is, and "Request failed (502)" hands a
+ * number to somebody who has no use for one.
+ */
+export function refused(status: number): string {
+  if (status === 401) return 'Your session has expired. Sign in again to continue.';
+  if (status === 403) return 'You do not have permission to do that.';
+  if (status === 404) return 'That no longer exists.';
+  if (status === 413) return 'That is too large to send.';
+  if (status === 429) return 'Too many requests. Wait a moment and try again.';
+  if (status >= 500) return 'The server could not complete that. Try again in a moment.';
+  return `The request was refused (${status}).`;
+}
+
+/**
  * Single entry point for the API. Attaches the bearer token, unwraps the
  * `{ data }` envelope, and turns error payloads into ApiError so forms can
  * show field-level messages.
@@ -128,7 +146,7 @@ export async function api<T = any>(path: string, options: Options = {}): Promise
   if (res.status === 401 && !path.startsWith('/auth/login')) {
     setToken(null);
     if (!location.pathname.startsWith('/login')) location.href = '/login';
-    throw new ApiError(401, 'Your session has expired -- please sign in again');
+    throw new ApiError(401, 'Your session has expired. Sign in again to continue.');
   }
 
   if (raw) {
@@ -138,7 +156,7 @@ export async function api<T = any>(path: string, options: Options = {}): Promise
 
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new ApiError(res.status, payload.error || `Request failed (${res.status})`, payload.details);
+    throw new ApiError(res.status, payload.error || refused(res.status), payload.details);
   }
   if (envelope) return payload as T;
   return (payload.data !== undefined ? payload.data : payload) as T;
@@ -186,7 +204,7 @@ export async function download(path: string, fallbackName: string) {
   });
   if (!res.ok) {
     const payload = await res.json().catch(() => ({}));
-    throw new ApiError(res.status, payload.error || `Download failed (${res.status})`, payload.details);
+    throw new ApiError(res.status, payload.error || refused(res.status), payload.details);
   }
 
   const disposition = res.headers.get('content-disposition') ?? '';

@@ -182,7 +182,7 @@ export function PortStatus() {
               </Button>
             )}
             <Button variant="primary" disabled={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
-              {refresh.isPending ? 'Asking the carrier...' : 'Check with carrier'}
+              {refresh.isPending ? 'Asking the carrier…' : 'Check with carrier'}
             </Button>
           </>
         }
@@ -204,9 +204,9 @@ export function PortStatus() {
             {refused.length > 5 && <li>…and {refused.length - 5} more</li>}
           </ul>
           <p className="mt-2 text-xs">
-            Statuses below are the last ones we were told, and may be out of date. A 401 or 403 means
-            the carrier rejected the credentials rather than the order — check <code>TELNYX_API_KEY</code>{' '}
-            and that the account is enabled for porting.
+            Statuses below are the last ones we were told, and may be out of date. If the carrier refused
+            the platform's credentials rather than the order, the platform's carrier API key needs
+            attention, and the carrier account has to be enabled for porting.
           </p>
         </div>
       )}

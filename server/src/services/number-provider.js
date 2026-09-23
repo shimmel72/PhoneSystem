@@ -782,7 +782,7 @@ class SimulatedNumbers {
       .map((s) => s.trim())
       .filter(Boolean);
     if (refuse.some((r) => e164 === r || e164.endsWith(r))) {
-      throw new HttpError(502, `the carrier did not answer for ${e164}`);
+      throw new HttpError(502, `The carrier did not answer for ${e164}`);
     }
     simOff.add(e164);
     return { e164, detached: true, simulated: true };
@@ -818,7 +818,7 @@ export function numberProvider() {
     const kind = (process.env.NUMBER_PROVIDER || 'simulated').toLowerCase();
     if (kind === 'telnyx') {
       if (!process.env.TELNYX_API_KEY) {
-        throw new HttpError(500, 'NUMBER_PROVIDER is telnyx but TELNYX_API_KEY is not set');
+        throw new HttpError(500, 'Numbers are set to come from Telnyx, but this platform has no carrier API key configured (TELNYX_API_KEY)');
       }
       driver = new TelnyxNumbers({ apiKey: process.env.TELNYX_API_KEY });
     } else {

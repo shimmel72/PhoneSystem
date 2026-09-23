@@ -236,7 +236,7 @@ router.patch(
       sets.push('reseller_id = ?');
       params.push(body.reseller_id ?? null);
     }
-    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    if (!sets.length) throw new HttpError(400, 'Nothing to change');
     params.push(model.id);
     db.prepare(`UPDATE phone_models SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 
@@ -1143,7 +1143,7 @@ router.post(
     }
 
     const base = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
-    if (!base) throw new HttpError(422, 'PUBLIC_BASE_URL is not set, so there is no address to send the phone to.');
+    if (!base) throw new HttpError(422, "This portal's public address is not configured (PUBLIC_BASE_URL), so there is no address to send the phone to.");
     const url = `${base}/prov/${tenant.provisioning_token}/`;
     // The account's credential, not this handset's -- both Yealink clouds keep
     // it on the RPS server entry, which is one per URL. See
@@ -1237,7 +1237,7 @@ router.post(
     requireCustomerAdmin(req);
     if (!tenant.provisioning_token) throw new HttpError(422, 'Turn the provisioning URL on for this account first.');
     const base = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
-    if (!base) throw new HttpError(422, 'PUBLIC_BASE_URL is not set.');
+    if (!base) throw new HttpError(422, "This portal's public address is not configured (PUBLIC_BASE_URL).");
     const url = `${base}/prov/${tenant.provisioning_token}/`;
 
     const rows = db

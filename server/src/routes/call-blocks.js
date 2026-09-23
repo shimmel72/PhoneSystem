@@ -104,7 +104,7 @@ router.patch(
       sets.push(`${key} = ?`);
       params.push(body[key]);
     }
-    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    if (!sets.length) throw new HttpError(400, 'Nothing to change');
     params.push(row.id);
     db.prepare(`UPDATE call_blocks SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 

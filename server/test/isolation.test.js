@@ -7186,7 +7186,7 @@ describe('quotes', () => {
       token: tokens.super, method: 'POST', body: { prospect_name: 'Unattributed Co' },
     });
     assert.equal(missing.status, 400);
-    assert.match(missing.body.error, /reseller_id is required/);
+    assert.match(missing.body.error, /Choose who is selling/);
   });
 });
 

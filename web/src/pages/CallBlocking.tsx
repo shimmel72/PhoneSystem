@@ -26,7 +26,7 @@ type Block = {
 
 const KINDS = [
   { value: 'number', label: 'One number', hint: 'Exactly this caller' },
-  { value: 'area_code', label: 'An area code', hint: 'Every caller from an NPA' },
+  { value: 'area_code', label: 'An area code', hint: 'Every caller from one area code' },
   { value: 'prefix', label: 'Anything starting with', hint: 'A country code, an exchange, a dialler’s block' },
   { value: 'anonymous', label: 'Withheld caller ID', hint: 'Callers who hide their number' },
   { value: 'pattern', label: 'A pattern', hint: 'For what the others cannot say' },
@@ -249,7 +249,7 @@ function BlockModal({
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
-            {save.isPending ? 'Saving...' : 'Save'}
+            {save.isPending ? 'Saving…' : 'Save'}
           </Button>
         </>
       }
@@ -280,7 +280,7 @@ function BlockModal({
             }
             hint={
               form.kind === 'pattern'
-                ? 'Asterisk pattern syntax: X any digit, N 2-9, Z 1-9, [1-3] a range, . one or more'
+                ? 'Pattern syntax: X any digit, N 2-9, Z 1-9, [1-3] a range, . one or more'
                 : 'Typed however you like — brackets and dashes are ignored, and it matches whichever way the carrier presents the call'
             }
           >
@@ -326,7 +326,7 @@ function BlockModal({
               value={form.action_id ?? ''}
               onChange={(e) => set({ action_id: e.target.value ? Number(e.target.value) : null })}
             >
-              <option value="">Choose...</option>
+              <option value="">Choose…</option>
               {boxes.map((b: any) => (
                 <option key={b.id} value={b.id}>
                   {b.mailbox} — {b.name}
@@ -505,7 +505,7 @@ export function SpamFilter({ params, canEdit }: { params: any; canEdit: boolean 
                             set({ [`${lv.id}_action_id`]: e.target.value ? Number(e.target.value) : null })
                           }
                         >
-                          <option value="">Choose...</option>
+                          <option value="">Choose…</option>
                           {boxes.map((b: any) => (
                             <option key={b.id} value={b.id}>
                               {b.mailbox} — {b.name}
@@ -538,7 +538,7 @@ export function SpamFilter({ params, canEdit }: { params: any; canEdit: boolean 
 
           {canEdit && (
             <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(s)}>
-              {save.isPending ? 'Saving...' : 'Save spam settings'}
+              {save.isPending ? 'Saving…' : 'Save spam settings'}
             </Button>
           )}
         </div>
@@ -604,7 +604,7 @@ function MarkNumberModal({
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
-            {save.isPending ? 'Saving...' : 'Save'}
+            {save.isPending ? 'Saving…' : 'Save'}
           </Button>
         </>
       }

@@ -403,7 +403,7 @@ router.patch(
       sets.push('extension_id = ?');
       params.push(impliedExtensionFor(body.user_id, device.tenant_id));
     }
-    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    if (!sets.length) throw new HttpError(400, 'Nothing to change');
 
     // Checked against what the row will *become*, not what was sent. Setting a
     // template that needs a serial on a phone that has none has to be refused

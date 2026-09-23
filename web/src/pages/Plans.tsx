@@ -230,7 +230,7 @@ function PriceModal({ plan, onClose }: { plan: Plan; onClose: () => void }) {
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate({})}>
-            {save.isPending ? 'Saving...' : 'Save price'}
+            {save.isPending ? 'Saving…' : 'Save price'}
           </Button>
         </>
       }
@@ -334,7 +334,7 @@ function PlanModal({ plan, onClose }: { plan: Plan | null; onClose: () => void }
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
-            {save.isPending ? 'Saving...' : 'Save plan'}
+            {save.isPending ? 'Saving…' : 'Save plan'}
           </Button>
         </>
       }

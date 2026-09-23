@@ -93,7 +93,7 @@ function sellersOnly(req) {
 function sellingReseller(req, raw) {
   if (req.scope.isReseller) return req.scope.resellerId;
   if (raw === undefined || raw === null || raw === '') {
-    throw new HttpError(400, 'reseller_id is required — a quote is sold by somebody');
+    throw new HttpError(400, 'Choose who is selling this quote');
   }
   return req.scope.assertReseller(raw).id;
 }

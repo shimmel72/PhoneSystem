@@ -295,7 +295,7 @@ function CloseAccountModal({ tenant, onClose }: { tenant: Tenant; onClose: () =>
               close.mutate(undefined);
             }}
           >
-            {close.isPending ? 'Closing...' : 'Close this account'}
+            {close.isPending ? 'Closing…' : 'Close this account'}
           </Button>
         </>
       }
@@ -466,7 +466,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
-            {save.isPending ? 'Saving...' : tenant ? 'Save changes' : 'Create account'}
+            {save.isPending ? 'Saving…' : tenant ? 'Save changes' : 'Create account'}
           </Button>
         </>
       }
@@ -486,7 +486,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
           {isSuper && !tenant && (
             <Field label="Reseller">
               <Select value={form.reseller_id ?? ''} onChange={(e) => set({ reseller_id: Number(e.target.value) })}>
-                <option value="">Choose reseller...</option>
+                <option value="">Choose reseller…</option>
                 {resellers.map((r: any) => (
                   <option key={r.id} value={r.id}>
                     {r.name}

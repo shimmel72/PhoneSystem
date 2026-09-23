@@ -154,7 +154,7 @@ router.post(
         : ownerType === 'reseller' && !req.scope.isSuper
           ? req.scope.resellerId
           : body.owner_id;
-    if (ownerType !== 'platform' && !ownerId) throw new HttpError(400, 'owner_id is required');
+    if (ownerType !== 'platform' && !ownerId) throw new HttpError(400, 'Choose who this trunk belongs to');
     if (ownerType === 'tenant') req.scope.assertTenant(ownerId);
 
     // The carrier's half.
@@ -248,7 +248,7 @@ router.patch(
       sets.push(`${k} = ?`);
       params.push(typeof v === 'boolean' ? (v ? 1 : 0) : v);
     }
-    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    if (!sets.length) throw new HttpError(400, 'Nothing to change');
     params.push(trunk.id);
     db.prepare(`UPDATE trunks SET ${sets.join(', ')} WHERE id = ?`).run(...params);
     audit(req, { action: 'trunk.updated', entity: 'trunk', entityId: trunk.id, detail: body });

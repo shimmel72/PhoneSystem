@@ -338,7 +338,7 @@ function PortDetailModal({ id, onClose }: { id: number; onClose: () => void }) {
           <Button onClick={onClose}>Close</Button>
           {order.status === 'draft' && order.numbers.length > 0 && (
             <Button disabled={checkPortability.isPending} onClick={() => checkPortability.mutate(undefined)}>
-              {checkPortability.isPending ? 'Checking...' : 'Check portability'}
+              {checkPortability.isPending ? 'Checking…' : 'Check portability'}
             </Button>
           )}
           {order.status === 'draft' && (
@@ -348,7 +348,7 @@ function PortDetailModal({ id, onClose }: { id: number; onClose: () => void }) {
           )}
           {!['completed', 'cancelled'].includes(order.status) && (
             <Button disabled={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
-              {refresh.isPending ? 'Checking...' : 'Check status'}
+              {refresh.isPending ? 'Checking…' : 'Check status'}
             </Button>
           )}
           {canEdit && !['completed', 'cancelled'].includes(order.status) && (
@@ -363,7 +363,7 @@ function PortDetailModal({ id, onClose }: { id: number; onClose: () => void }) {
               title={order.can_submit ? '' : `Still needed: ${order.blockers.join(', ')}`}
               onClick={() => submit.mutate(undefined)}
             >
-              {submit.isPending ? 'Submitting...' : 'Submit to carrier'}
+              {submit.isPending ? 'Submitting…' : 'Submit to carrier'}
             </Button>
           )}
         </>
@@ -556,7 +556,7 @@ function NewPortModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
-            {save.isPending ? 'Creating...' : 'Create draft'}
+            {save.isPending ? 'Creating…' : 'Create draft'}
           </Button>
         </>
       }
@@ -568,7 +568,7 @@ function NewPortModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
           {!isCustomer && (
             <Field label="Customer account" className="sm:col-span-2">
               <Select value={form.tenant_id} onChange={(e) => set({ tenant_id: e.target.value })}>
-                <option value="">Choose account...</option>
+                <option value="">Choose account…</option>
                 {tenants.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.name}

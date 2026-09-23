@@ -366,7 +366,7 @@ router.patch(
     // Once it is with the carrier, changing the details underneath it would
     // put the record here out of step with the order they are working.
     if (order.status !== 'draft') {
-      throw new HttpError(409, `A ${order.status} port can no longer be edited -- cancel it and raise a new one`);
+      throw new HttpError(409, `A ${order.status} port can no longer be edited — cancel it and raise a new one`);
     }
     const body = parse(orderSchema.omit({ numbers: true }).partial(), req.body);
 
@@ -381,7 +381,7 @@ router.patch(
       sets.push(`${key} = ?`);
       params.push(key === 'requested_date' ? body[key] || null : body[key]);
     }
-    if (!sets.length) throw new HttpError(400, 'No updatable fields were provided');
+    if (!sets.length) throw new HttpError(400, 'Nothing to change');
     params.push(order.id);
     db.prepare(`UPDATE port_orders SET ${sets.join(', ')}, updated_at = datetime('now') WHERE id = ?`).run(...params);
 

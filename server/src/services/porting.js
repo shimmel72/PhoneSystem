@@ -330,7 +330,7 @@ class TelnyxPorting {
 
   async #call(method, path, body) {
     if (!this.apiKey) {
-      throw new HttpError(503, 'TELNYX_API_KEY is not set -- porting cannot reach Telnyx');
+      throw new HttpError(503, 'Porting is not available: this platform has no carrier API key configured (TELNYX_API_KEY)');
     }
     const res = await fetch(`${API_BASE}${path}`, {
       method,

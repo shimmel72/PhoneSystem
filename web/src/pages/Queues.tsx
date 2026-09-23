@@ -312,7 +312,7 @@ function QueueModal({ id, onClose }: { id: number; onClose: () => void }) {
           )}
           {canEdit && (
             <Button variant="primary" disabled={!dirty || save.isPending} onClick={() => save.mutate(form)}>
-              {save.isPending ? 'Saving...' : dirty ? 'Save changes' : 'Saved'}
+              {save.isPending ? 'Saving…' : dirty ? 'Save changes' : 'Saved'}
             </Button>
           )}
         </>
@@ -324,7 +324,7 @@ function QueueModal({ id, onClose }: { id: number; onClose: () => void }) {
         {queue.warnings?.length > 0 && (
           <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 dark:border-amber-900 dark:bg-amber-950">
             <p className="text-xs font-medium text-amber-900 dark:text-amber-300">
-              Settings that will not do what they look like they do
+              Settings worth a second look
             </p>
             <ul className="mt-1 space-y-1 text-xs text-amber-800 dark:text-amber-300">
               {queue.warnings.map((w: string) => (
@@ -482,7 +482,7 @@ function AgentsTab({ queue }: { queue: any }) {
         <div className="flex flex-wrap items-end gap-2 rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
           <Field label="Add an agent" className="min-w-56 flex-1">
             <Select value={adding} onChange={(e) => setAdding(e.target.value)}>
-              <option value="">Choose an extension...</option>
+              <option value="">Choose an extension…</option>
               {candidates.map((e) => (
                 <option key={e.id} value={e.id}>
                   {e.number} — {e.display_name}
@@ -563,8 +563,8 @@ function DistributionTab({ values, set, options, save }: any) {
           label="Hand waiting callers to free agents in parallel"
         />
         <p className="text-xs text-slate-500 dark:text-neutral-400">
-          Off, the queue delivers one caller at a time even with several agents free — app_queue's historical
-          behaviour, and it surprises people.
+          Off, the queue delivers one caller at a time even with several agents free — the switch's historical
+          default, and it surprises people.
         </p>
         <Toggle
           checked={Boolean(values.ring_in_use)}
@@ -606,7 +606,7 @@ function CallersTab({ values, set, options, params, numberId, setNumberId }: any
           value={numberId}
           onChange={setNumberId}
         />
-        <Field label="Hold music" hint="A musiconhold.conf class">
+        <Field label="Hold music" hint="The name of a hold-music class on the switch">
           <Input value={values.music_class} onChange={(e) => set({ music_class: e.target.value })} />
         </Field>
         <Field label="Played on joining" hint="Sound file, without the extension. Blank for none.">
@@ -764,7 +764,7 @@ function LimitsTab({ values, set, options, queue }: any) {
                 value={values.overflow_id ?? ''}
                 onChange={(e) => set({ overflow_id: e.target.value ? Number(e.target.value) : null })}
               >
-                <option value="">Choose...</option>
+                <option value="">Choose…</option>
                 {destinations.map((d: any) => (
                   <option key={d.id} value={d.id}>
                     {d.label}
@@ -954,7 +954,7 @@ function NewQueueModal({ onClose, onCreated }: { onClose: () => void; onCreated:
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={save.isPending} onClick={submit}>
-            {save.isPending ? 'Creating...' : 'Create'}
+            {save.isPending ? 'Creating…' : 'Create'}
           </Button>
         </>
       }

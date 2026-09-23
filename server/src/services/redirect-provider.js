@@ -311,7 +311,7 @@ export class SimulatedRedirect {
   }
 
   async test() {
-    return { ok: true, simulated: true, detail: 'Simulated redirection service -- no phone is really registered.' };
+    return { ok: true, simulated: true, detail: 'Simulated redirection service — no phone is really registered.' };
   }
 }
 

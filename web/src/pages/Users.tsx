@@ -455,7 +455,7 @@ function ResendWelcome({ user }: { user: PortalUser }) {
   });
   return (
     <Button size="sm" variant="ghost" disabled={again.isPending} onClick={() => again.mutate(undefined)}>
-      {again.isPending ? 'Emailing...' : 'Send welcome'}
+      {again.isPending ? 'Emailing…' : 'Send welcome'}
     </Button>
   );
 }
@@ -761,7 +761,7 @@ function UserModal({
         {!target && (
           <PasswordField
             label="Temporary password"
-            hint="At least 8 characters -- they should change it after signing in"
+            hint="At least 8 characters — they should change it after signing in"
             required
             value={form.password}
             onChange={(v) => set({ password: v })}
@@ -1004,7 +1004,7 @@ function ResetModal({ target, onClose }: { target: PortalUser; onClose: () => vo
         <ErrorNote error={save.error} />
         <PasswordField
           label="New password"
-          hint="At least 8 characters. Read it to them before you close this -- it is not shown again."
+          hint="At least 8 characters. Read it to them before you close this — it is not shown again."
           required
           value={password}
           onChange={setPassword}

@@ -128,7 +128,7 @@ export function SetPassword() {
               />
             </Field>
             <Button type="submit" variant="primary" className="w-full" disabled={busy || !ready}>
-              {busy ? 'Setting...' : 'Set password and sign in'}
+              {busy ? 'Setting…' : 'Set password and sign in'}
             </Button>
           </form>
 
@@ -153,7 +153,7 @@ function Shell({ children }: { children: React.ReactNode }) {
           </span>
           <div>
             <h1 className="text-base font-semibold text-slate-900 dark:text-neutral-50">Skyway</h1>
-            <p className="text-xs text-slate-500 dark:text-neutral-400">Multi-tenant Asterisk portal</p>
+            <p className="text-xs text-slate-500 dark:text-neutral-400">Cloud phone system portal</p>
           </div>
         </div>
         {children}

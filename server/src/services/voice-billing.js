@@ -93,10 +93,10 @@ export function intendedBilling(did) {
 
   // Stock nobody holds cannot be presented by anybody.
   if (!did.tenant_id) {
-    return { method: CHANNEL, reason: 'unassigned stock -- nothing can present it' };
+    return { method: CHANNEL, reason: 'unassigned stock — nothing can present it' };
   }
   if (did.status !== 'active') {
-    return { method: CHANNEL, reason: `not active (${did.status}) -- nothing can present it` };
+    return { method: CHANNEL, reason: `not active (${did.status}) — nothing can present it` };
   }
 
   const presentable = presentableSet(did.tenant_id);
@@ -107,7 +107,7 @@ export function intendedBilling(did) {
         'calls from a channel-billed number',
     };
   }
-  return { method: CHANNEL, reason: 'inbound only -- nothing presents it outbound' };
+  return { method: CHANNEL, reason: 'inbound only — nothing presents it outbound' };
 }
 
 /**
