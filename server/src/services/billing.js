@@ -27,6 +27,7 @@ export function subscriptions(tenantId) {
       `SELECT p.id           AS plan_id,
               p.name         AS plan_name,
               p.monthly_price_cents,
+              p.wholesale_price_cents,
               count(*)       AS seats
          FROM users u
          JOIN plans p ON p.id = u.plan_id
@@ -66,17 +67,19 @@ export function formatNumber(e164) {
 export function numberLines(tenantId) {
   const rows = db
     .prepare(
-      `SELECT e164, monthly_price_cents FROM dids
+      `SELECT e164, monthly_price_cents, wholesale_price_cents FROM dids
         WHERE tenant_id = ? AND status = 'active' AND monthly_price_cents > 0
         ORDER BY monthly_price_cents DESC, e164`,
     )
     .all(tenantId);
   const byPrice = new Map();
   for (const r of rows) {
-    if (!byPrice.has(r.monthly_price_cents)) byPrice.set(r.monthly_price_cents, []);
-    byPrice.get(r.monthly_price_cents).push(r.e164);
+    if (!byPrice.has(r.monthly_price_cents)) byPrice.set(r.monthly_price_cents, { numbers: [], wholesale: 0 });
+    const group = byPrice.get(r.monthly_price_cents);
+    group.numbers.push(r.e164);
+    group.wholesale += r.wholesale_price_cents || 0;
   }
-  return [...byPrice].map(([unit_cents, numbers]) => ({
+  return [...byPrice].map(([unit_cents, { numbers, wholesale }]) => ({
     kind: 'recurring',
     description:
       numbers.length === 1
@@ -84,6 +87,9 @@ export function numberLines(tenantId) {
         : `Phone numbers - ${numbers.length}${numbers.length <= 6 ? `: ${numbers.map(formatNumber).join(', ')}` : ''}`,
     quantity: numbers.length,
     unit_cents,
+    // What the line is worth at wholesale, kept on the invoice for the tax
+    // tool: the reseller's earnings on it are worked out from this later.
+    wholesale_cents: wholesale,
     numbers,
   }));
 }
@@ -236,6 +242,7 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
       description: `${p.plan_name} - ${p.seats} user${p.seats === 1 ? '' : 's'}, all inclusive`,
       quantity: p.seats,
       unit_cents: p.monthly_price_cents,
+      wholesale_cents: p.seats * (p.wholesale_price_cents || 0),
     }));
 
   // The numbers, each at its own monthly price. Recurring like the seats and
@@ -296,8 +303,9 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
     const info = db
       .prepare(
         `INSERT INTO invoices (tenant_id, reseller_id, number, period_start, period_end,
-                               status, subtotal_cents, tax_cents, total_cents, due_date)
-         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+                               status, subtotal_cents, tax_cents, total_cents, due_date,
+                               tax_state, e911_cents, seats)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         tenantId,
@@ -310,10 +318,17 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
         tax,
         subtotal + tax,
         addMonths(periodStart, 1),
+        // The split the tax tool reports: which state, and how much of the
+        // tax was the flat per-line 911 fee rather than the percentage. Kept
+        // with the invoice because both the state and the rates move.
+        rated.known ? rated.state : '',
+        rated.known ? rated.e911_cents : 0,
+        seats,
       );
     const line = db.prepare(
-      `INSERT INTO invoice_items (invoice_id, kind, description, quantity, unit_cents, amount_cents)
-       VALUES (?,?,?,?,?,?)`,
+      `INSERT INTO invoice_items (invoice_id, kind, description, quantity, unit_cents, amount_cents,
+                                  wholesale_cents)
+       VALUES (?,?,?,?,?,?,?)`,
     );
     for (const i of items) {
       line.run(
@@ -323,6 +338,7 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
         i.quantity,
         i.unit_cents,
         i.quantity * i.unit_cents,
+        i.wholesale_cents ?? 0,
       );
     }
     return info.lastInsertRowid;

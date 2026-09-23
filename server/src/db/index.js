@@ -668,6 +668,14 @@ export const ADDED_COLUMNS = [
   // How many people on the account may hold a subscription. NULL is no
   // limit. Set by the platform or the reseller, never by the account.
   ['tenants', 'max_subscriptions', 'INTEGER'],
+  // What the tax tool needs that an invoice did not keep: which state it was
+  // taxed in, how much of the tax was the per-line 911 fee, how many seats
+  // it billed, and what each line was worth at wholesale. Rows from before
+  // these columns are read as estimates and said to be.
+  ['invoices', 'tax_state', "TEXT NOT NULL DEFAULT ''"],
+  ['invoices', 'e911_cents', 'INTEGER NOT NULL DEFAULT 0'],
+  ['invoices', 'seats', 'INTEGER NOT NULL DEFAULT 0'],
+  ['invoice_items', 'wholesale_cents', 'REAL NOT NULL DEFAULT 0'],
   // Long-term storage for recordings past their retention date.
   //
   // Off by default and deliberately so: it is a paid add-on, and switching it

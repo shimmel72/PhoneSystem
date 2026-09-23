@@ -35,6 +35,7 @@ import { Trunks } from './pages/Trunks';
 import { Security } from './pages/Security';
 import { RateDecks } from './pages/RateDecks';
 import { TaxRates } from './pages/TaxRates';
+import { TaxTool } from './pages/TaxTool';
 import { Users } from './pages/Users';
 import { Emergency } from './pages/Emergency';
 import { Porting } from './pages/Porting';
@@ -143,6 +144,9 @@ export function App() {
         {isAdmin && <Route path="trunks" element={<Trunks />} />}
         {isAdmin && <Route path="rates" element={<RateDecks />} />}
         {isAdmin && <Route path="tax" element={<TaxRates />} />}
+        {/* Every reseller's earnings and every customer's bill side by side:
+            the platform operator's alone. Opened in its own tab from Invoices. */}
+        {user.role === 'super_admin' && <Route path="tax-tool" element={<TaxTool />} />}
         {user.role === 'super_admin' && <Route path="resellers" element={<Resellers />} />}
         {user.role === 'super_admin' && <Route path="resellers/:id" element={<ResellerHome />} />}
         {user.role === 'super_admin' && <Route path="security" element={<Security />} />}

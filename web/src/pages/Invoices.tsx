@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { post, useAction } from '../lib/hooks';
 import { date, money, number } from '../lib/format';
 import {
@@ -25,6 +26,7 @@ type Invoice = {
 export function Invoices() {
   const [status, setStatus] = useState('');
   const [open, setOpen] = useState<number | null>(null);
+  const { isSuper } = useAuth();
 
   const { data: invoices = [], isLoading } = useQuery({
     queryKey: ['invoices', status],
@@ -101,6 +103,14 @@ export function Invoices() {
             <Button variant="primary" disabled={generate.isPending} onClick={() => generate.mutate(undefined)}>
               {generate.isPending ? 'Running…' : 'Run billing for this month'}
             </Button>
+            {/* The year's money, laid out for a return. A new tab, because it
+                is read beside a return rather than instead of this list, and
+                the operator's alone: it shows every reseller's earnings. */}
+            {isSuper && (
+              <Button as="a" href="/tax-tool" target="_blank" rel="noopener noreferrer">
+                Tax Tool
+              </Button>
+            )}
           </>
         }
       />

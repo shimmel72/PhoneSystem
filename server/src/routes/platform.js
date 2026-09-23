@@ -11,6 +11,8 @@ import { loadTrunkProvider, adoptConnectionForTenant, outboundProfileId } from '
 import { numberProvider } from '../services/number-provider.js';
 import { sweepVoiceBilling, channelBillingEnabled } from '../services/voice-billing.js';
 import { recentHits } from '../services/ceiling-alerts.js';
+import { CSV_SECTIONS, taxReport, taxReportCsv, taxReportFiles } from '../services/tax-report.js';
+import { tar } from '../lib/tar.js';
 
 export const router = Router();
 
@@ -747,5 +749,54 @@ router.get(
       data: rows.map((r) => ({ ...r, ...recentHits(r.tenant_id, minutes) })),
       window_minutes: minutes,
     });
+  }),
+);
+
+// --------------------------------------------------------------- tax tool ---
+//
+// Everything monetary that went through the portal in a year, for whoever
+// prepares the platform's taxes. The platform operator's alone: it lays out
+// every reseller's earnings and every customer's bill side by side, which is
+// exactly what no reseller may see of another.
+
+const yearOf = (req) => {
+  const year = Number(req.query.year ?? new Date().getUTCFullYear());
+  if (!Number.isInteger(year) || year < 2000 || year > 2100) throw new HttpError(422, 'Choose a tax year');
+  return year;
+};
+
+router.get(
+  '/tax-report',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    res.json({ data: taxReport(yearOf(req)) });
+  }),
+);
+
+router.get(
+  '/tax-report.csv',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const section = String(req.query.section ?? 'summary');
+    if (!CSV_SECTIONS.includes(section)) throw new HttpError(422, `Choose a section: ${CSV_SECTIONS.join(', ')}`);
+    const report = taxReport(yearOf(req));
+    audit(req, { action: 'tax_report.exported', entity: 'platform', entityId: report.year, detail: { section } });
+    res
+      .type('text/csv; charset=utf-8')
+      .set('content-disposition', `attachment; filename="tax-${report.year}-${section}.csv"`)
+      .send(taxReportCsv(report, section));
+  }),
+);
+
+router.get(
+  '/tax-report.tar',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const report = taxReport(yearOf(req));
+    audit(req, { action: 'tax_report.exported', entity: 'platform', entityId: report.year, detail: { section: 'all' } });
+    res
+      .type('application/x-tar')
+      .set('content-disposition', `attachment; filename="tax-${report.year}.tar"`)
+      .send(tar(taxReportFiles(report)));
   }),
 );
