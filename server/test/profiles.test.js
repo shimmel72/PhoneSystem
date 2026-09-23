@@ -21,6 +21,17 @@ let dir;
 let proc;
 let BASE;
 let token;
+let reseller;
+
+/** The same call, as somebody else. */
+const apiAs = async (tok, p, { method = 'GET', body } = {}) => {
+  const res = await fetch(`${BASE}${p}`, {
+    method,
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${tok}` },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  return { status: res.status, body: await res.json().catch(() => ({})) };
+};
 
 const api = async (p, { method = 'GET', body } = {}) => {
   const res = await fetch(`${BASE}${p}`, {
@@ -57,6 +68,10 @@ describe('a person and their service', () => {
          // A second spare number: the tests below run in order against one
          // server, and the first number is claimed and re-claimed by them.
          db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164,status,destination_type) VALUES (1,1,'+12125550188','active','unrouted')").run();
+         // A third, for the person the subscription-limit tests try to seat.
+         db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164,status,destination_type) VALUES (1,1,'+12125550199','active','unrouted')").run();
+         // The reseller who sold the account: the subscription limit is theirs to set.
+         db.prepare("INSERT INTO staff (email,name,password_hash,role,reseller_id) VALUES ('rs@n.com','Robin',?,'reseller_admin',1)").run(pw);
          migrate();`,
       ],
       { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
@@ -84,6 +99,12 @@ describe('a person and their service', () => {
     });
     token = (await res.json()).token;
     dana = 2;
+    const rs = await fetch(`${BASE}/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'rs@n.com', password: 'test-password-1234' }),
+    });
+    reseller = (await rs.json()).token;
   });
 
   after(() => {
@@ -356,5 +377,112 @@ describe('a person and their service', () => {
     // a thing to confirm.
     const res = await api('/people/999');
     assert.equal(res.status, 404);
+  });
+
+  /**
+   * How many subscriptions an account may have.
+   *
+   * What the customer bought is so many seats. The limit is set by the
+   * platform or the reseller that sold the account, never by the account, and
+   * it is checked at the one moment a seat is taken: when a subscription is
+   * added. Two people hold one at this point -- Dana on 1002 and Talia on
+   * 1300 -- and one login, made above, holds nothing.
+   */
+  test('the subscription limit is the reseller\'s to set, and not the account\'s', async () => {
+    const set = await apiAs(reseller, '/tenants/1', { method: 'PATCH', body: { max_subscriptions: 2 } });
+    assert.equal(set.status, 200, set.body.error);
+    assert.equal(set.body.data.max_subscriptions, 2);
+
+    const detail = (await apiAs(reseller, '/tenants/1')).body.data;
+    assert.equal(detail.subscriptions_held, 2, 'Dana and Talia hold one each');
+
+    // The account's own administrator can save its settings, and this one is
+    // silently not among them -- the same as the channel cap and the plan.
+    const tried = await api('/tenants/1', { method: 'PATCH', body: { max_subscriptions: 50, phone: '555-0100' } });
+    assert.equal(tried.status, 200, tried.body.error);
+    assert.equal((await apiAs(reseller, '/tenants/1')).body.data.max_subscriptions, 2, 'the account raised its own limit');
+  });
+
+  test('at the limit, nobody else can be given service', async () => {
+    const third = (await api('/users?tenantId=1')).body.data.find((u) => u.email === 'unsubscribed@acme.com');
+    const spare = (await api('/dids?tenantId=1')).body.data.find((d) => d.destination_type === 'unrouted');
+    assert.ok(spare, 'the fixture should have a spare number for this');
+    const refused = await api(`/people/${third.id}/service`, {
+      method: 'POST',
+      body: { extension: '1003', did_id: spare.id, plan_id: 1 },
+    });
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(refused.body.error, /limit of 2 subscriptions/);
+    // Refused before anything was written: no line, no seat.
+    assert.equal((await api(`/people/${third.id}`)).body.data.has_service, false);
+  });
+
+  test('removing a subscription puts the line out of service and keeps it', async () => {
+    const before = (await api(`/people/${dana}`)).body.data;
+    assert.equal(before.plan.id, 1);
+    assert.equal(before.line.status, 'active');
+    assert.equal(before.numbers.length, 1);
+
+    const removed = await api(`/people/${dana}/subscription`, { method: 'DELETE' });
+    assert.equal(removed.status, 200, removed.body.error);
+    assert.equal(removed.body.plan_released, 1);
+    assert.deepEqual(removed.body.lines_out_of_service, ['1002']);
+
+    const after = (await api(`/people/${dana}`)).body.data;
+    // Still theirs: the line, the number, the handset. Just not in service.
+    assert.equal(after.has_service, true);
+    assert.equal(after.plan, null, 'the subscription was not released');
+    assert.equal(after.line.status, 'disabled', 'the line stayed in service with nothing paying for it');
+    assert.equal(after.numbers.length, 1, 'the number was taken away');
+    assert.ok(after.devices.length >= 1, 'the handset was taken away');
+    assert.equal(after.account.subscriptions_held, 1);
+  });
+
+  test('a line with no subscription cannot be switched on by hand', async () => {
+    const { line } = (await api(`/people/${dana}`)).body.data;
+    const res = await api(`/extensions/${line.id}`, { method: 'PATCH', body: { status: 'active' } });
+    assert.equal(res.status, 422, JSON.stringify(res.body));
+    assert.match(res.body.error, /no subscription/);
+    assert.equal((await api(`/people/${dana}`)).body.data.line.status, 'disabled');
+  });
+
+  test('the seat that was freed can go to somebody else, and then Dana cannot have it back', async () => {
+    const third = (await api('/users?tenantId=1')).body.data.find((u) => u.email === 'unsubscribed@acme.com');
+    const spare = (await api('/dids?tenantId=1')).body.data.find((d) => d.destination_type === 'unrouted');
+    const given = await api(`/people/${third.id}/service`, {
+      method: 'POST',
+      body: { extension: '1003', did_id: spare.id, plan_id: 1 },
+    });
+    assert.equal(given.status, 201, given.body.error);
+
+    const back = await api(`/people/${dana}/subscription`, { method: 'POST', body: { plan_id: 1 } });
+    assert.equal(back.status, 422, JSON.stringify(back.body));
+    assert.match(back.body.error, /limit of 2 subscriptions/);
+  });
+
+  test('raising the limit lets the subscription back, and the line comes back with it', async () => {
+    const raised = await apiAs(reseller, '/tenants/1', { method: 'PATCH', body: { max_subscriptions: 3 } });
+    assert.equal(raised.status, 200, raised.body.error);
+
+    const back = await api(`/people/${dana}/subscription`, { method: 'POST', body: { plan_id: 1 } });
+    assert.equal(back.status, 200, JSON.stringify(back.body));
+    assert.equal(back.body.state, 'subscribed');
+
+    const after = (await api(`/people/${dana}`)).body.data;
+    assert.equal(after.plan.id, 1);
+    assert.equal(after.line.status, 'active', 'the line did not come back into service');
+    assert.equal(after.account.subscriptions_held, 3);
+
+    // Changing the plan of somebody who holds one is not taking a seat, so
+    // it is not refused at the limit.
+    const changed = await api(`/people/${dana}/subscription`, { method: 'POST', body: { plan_id: 1 } });
+    assert.equal(changed.status, 200, changed.body.error);
+    assert.equal(changed.body.state, 'plan_changed');
+  });
+
+  test('blank is no limit', async () => {
+    const cleared = await apiAs(reseller, '/tenants/1', { method: 'PATCH', body: { max_subscriptions: '' } });
+    assert.equal(cleared.status, 200, cleared.body.error);
+    assert.equal(cleared.body.data.max_subscriptions, null);
   });
 });

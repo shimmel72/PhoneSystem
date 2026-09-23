@@ -7,7 +7,7 @@ import { randomPin, sipSecret } from '../lib/slug.js';
 import { PIN_DIGITS } from '../lib/pins.js';
 import { encrypt } from '../lib/secrets.js';
 import { mailer } from '../services/mailer.js';
-import { assertTenantServed } from '../lib/service.js';
+import { assertSubscriptionAvailable, assertTenantServed, subscriptionsHeld } from '../lib/service.js';
 import { assertPlanUsable } from '../lib/plans.js';
 import { deleteLinesHeldBy } from '../lib/line-teardown.js';
 import { ensureBoxForExtension } from '../services/voicemail.js';
@@ -134,8 +134,14 @@ router.get(
       ? db.prepare('SELECT id, name, monthly_price_cents, max_extensions FROM plans WHERE id = ?').get(user.plan_id)
       : null;
     const account = db
-      .prepare('SELECT id, name, timezone, default_outbound_cid, voicemail_retention_days FROM tenants WHERE id = ?')
+      .prepare(
+        `SELECT id, name, timezone, default_outbound_cid, voicemail_retention_days, max_subscriptions
+           FROM tenants WHERE id = ?`,
+      )
       .get(user.tenant_id);
+    // So the profile can say whether a subscription can be added before
+    // somebody presses the button and is refused.
+    if (account) account.subscriptions_held = subscriptionsHeld(db, account.id);
     const recording = db
       .prepare('SELECT mode, retention_days FROM recording_settings WHERE tenant_id = ?')
       .get(user.tenant_id);
@@ -220,11 +226,15 @@ router.post(
     // Service exists under an account, and an account with none has none to
     // grant: switching a person on under a cancelled company would mint a
     // line, a credential and a number that can never carry a call.
-    assertTenantServed(
+    const tenant = assertTenantServed(
       db.prepare('SELECT * FROM tenants WHERE id = ?').get(user.tenant_id),
       'give people service',
     );
     const body = parse(serviceSchema, req.body);
+    // A new seat, checked against the account's limit before anything is
+    // written. Somebody who already holds a plan is changing it, not adding
+    // one, and the limit has nothing to say about that.
+    if (!user.plan_id) assertSubscriptionAvailable(db, tenant);
 
     const existing = line(user.id);
     if (existing && !body.extension) {
@@ -440,6 +450,107 @@ router.post(
       detail: { extension: ext?.number ?? null, did_id: body.did_id ?? null },
     });
     res.status(201).json({ data: { has_service: !!ext, extension_id: ext?.id ?? null } });
+  }),
+);
+
+/**
+ * The subscription on its own: added, or removed, on a line that stays.
+ *
+ * Service is a line, a number and a plan, and switching it off deletes the
+ * line -- the right answer for somebody who has left. It is the wrong one for
+ * somebody who is staying and stops being paid for: a seasonal worker, a
+ * contractor between projects, an account trimming seats to what it bought.
+ * Their extension, their number, their handset and their voicemail are all
+ * things somebody will want back in March.
+ *
+ * So the subscription is its own control. Removing it puts the line out of
+ * service -- the switch answers it with not-in-service and the handsets
+ * cannot register, exactly as a disabled line is -- and stops the billing;
+ * everything else stays where it is. Adding one puts the line back in
+ * service, against the account's limit. The line's status is the mechanism
+ * and the subscription is the reason, which is why the status control on
+ * the profile refuses to switch a line on whose holder has no plan.
+ */
+const subscriptionSchema = z.object({ plan_id: optionalId() });
+
+router.post(
+  '/:id/subscription',
+  wrap(async (req, res) => {
+    const user = loadPerson(req);
+    if (req.user.role === 'customer_user') throw new HttpError(403, 'Only an administrator can do this');
+    if (user.status !== 'active') {
+      throw new HttpError(
+        422,
+        `${user.name}'s login is disabled, so a subscription cannot be added for them. Re-enable the login first.`,
+      );
+    }
+    const tenant = assertTenantServed(
+      db.prepare('SELECT * FROM tenants WHERE id = ?').get(user.tenant_id),
+      'add a subscription',
+    );
+    const ext = line(user.id);
+    if (!ext) {
+      throw new HttpError(
+        422,
+        `${user.name} has no line, so there is nothing to subscribe. Give them service first, which asks for the plan with it.`,
+      );
+    }
+    const body = parse(subscriptionSchema, req.body);
+    if (!body.plan_id) throw new HttpError(422, 'Choose the plan this line is sold under');
+    assertPlanUsable(body.plan_id, tenant.reseller_id);
+    // Adding, not changing: the limit applies only when a seat is taken.
+    if (!user.plan_id) assertSubscriptionAvailable(db, tenant);
+
+    db.transaction(() => {
+      db.prepare('UPDATE users SET plan_id = ? WHERE id = ?').run(Number(body.plan_id), user.id);
+      // In service again. Every line this person holds, because a second line
+      // on the same seat went dark with the first.
+      db.prepare("UPDATE extensions SET status = 'active' WHERE user_id = ? AND status <> 'active'").run(user.id);
+    })();
+
+    audit(req, {
+      action: user.plan_id ? 'user.plan_changed' : 'user.subscription_added',
+      entity: 'user',
+      entityId: user.id,
+      tenantId: user.tenant_id,
+      detail: { from: user.plan_id ?? null, to: Number(body.plan_id), extension: ext.number },
+    });
+    res.json({
+      data: { has_service: true, in_service: true, plan_id: Number(body.plan_id), extension_id: ext.id },
+      state: user.plan_id ? 'plan_changed' : 'subscribed',
+    });
+  }),
+);
+
+router.delete(
+  '/:id/subscription',
+  wrap(async (req, res) => {
+    const user = loadPerson(req);
+    if (req.user.role === 'customer_user') throw new HttpError(403, 'Only an administrator can do this');
+    if (!user.plan_id) throw new HttpError(409, `${user.name} has no subscription to remove`);
+
+    const lines = db.prepare('SELECT id, number FROM extensions WHERE user_id = ?').all(user.id);
+    db.transaction(() => {
+      db.prepare('UPDATE users SET plan_id = NULL WHERE id = ?').run(user.id);
+      // Out of service, kept. The line answers not-in-service and its
+      // handsets stop registering; the number stays pointed at it and the
+      // mailbox keeps its messages, so adding a subscription back restores
+      // exactly what they had.
+      db.prepare("UPDATE extensions SET status = 'disabled' WHERE user_id = ?").run(user.id);
+    })();
+
+    audit(req, {
+      action: 'user.subscription_removed',
+      entity: 'user',
+      entityId: user.id,
+      tenantId: user.tenant_id,
+      detail: { plan_released: user.plan_id, lines_out_of_service: lines.map((l) => l.number) },
+    });
+    res.json({
+      ok: true,
+      plan_released: user.plan_id,
+      lines_out_of_service: lines.map((l) => l.number),
+    });
   }),
 );
 

@@ -7,7 +7,7 @@ import { useTenant } from '../lib/tenant';
 import { del, patch, post, useAction } from '../lib/hooks';
 import { money, number, phone } from '../lib/format';
 import {
-  Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
+  Badge, Button, Card, Column, cx, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, StatusDot, statusTone, useToast,
   PasswordField,
 } from '../components/ui';
@@ -25,6 +25,9 @@ type Tenant = {
   did_count: number;
   user_count: number;
   subscribed_users: number;
+  /** People holding a plan, against the limit -- null limit means none. */
+  subscriptions_held?: number;
+  max_subscriptions?: number | null;
   mrr_cents: number;
   balance_due_cents: number;
   billing_email: string;
@@ -97,12 +100,22 @@ export function Customers() {
       render: (t) => t.default_plan_name ?? <span className="text-xs text-slate-400">none set</span>,
     },
     {
-      key: 'subs', header: 'Subscribers', align: 'right',
+      key: 'subs', header: 'Subscriptions', align: 'right',
+      // Against the limit when there is one: "4 of 5" says at a glance who
+      // is about to ring asking for a seat.
       render: (t) =>
-        t.subscribed_users ? (
-          <span className="tnum">{t.subscribed_users}</span>
+        t.subscriptions_held ? (
+          <span
+            className={cx('tnum', t.max_subscriptions != null && t.subscriptions_held >= t.max_subscriptions && 'font-medium text-amber-700 dark:text-amber-400')}
+            title={t.max_subscriptions != null ? `${t.subscriptions_held} of ${t.max_subscriptions} allowed` : 'No limit set'}
+          >
+            {t.subscriptions_held}
+            {t.max_subscriptions != null && <span className="text-xs text-slate-400"> / {t.max_subscriptions}</span>}
+          </span>
         ) : (
-          <span className="text-xs text-amber-600 dark:text-amber-400">nobody</span>
+          <span className="text-xs text-amber-600 dark:text-amber-400">
+            nobody{t.max_subscriptions != null ? ` / ${t.max_subscriptions}` : ''}
+          </span>
         ),
     },
     { key: 'mrr', header: 'MRR', align: 'right', render: (t) => <span className="tnum">{money(t.mrr_cents)}</span> },
@@ -377,6 +390,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
       address: '',
       billing_state: '',
       max_channels: 20,
+      max_subscriptions: '',
       phi_mode: false,
       telnyx_connection_id: '',
       admin_email: '',
@@ -514,6 +528,24 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
           </Field>
           <Field label="Concurrent call limit">
             <Input type="number" value={form.max_channels} onChange={(e) => set({ max_channels: Number(e.target.value) })} />
+          </Field>
+          {/* What the customer bought: so many seats. Theirs to fill, not to
+              raise -- the field is not on the account's own settings page. */}
+          <Field
+            label="Subscription limit"
+            hint={
+              tenant?.subscriptions_held != null
+                ? `${tenant.subscriptions_held} in use now. Blank for no limit.`
+                : 'How many people may hold a subscription. Blank for no limit.'
+            }
+          >
+            <Input
+              type="number"
+              min={0}
+              value={form.max_subscriptions ?? ''}
+              onChange={(e) => set({ max_subscriptions: e.target.value === '' ? '' : Number(e.target.value) })}
+              placeholder="No limit"
+            />
           </Field>
           <Field label="Billing email">
             <Input type="email" value={form.billing_email} onChange={(e) => set({ billing_email: e.target.value })} />

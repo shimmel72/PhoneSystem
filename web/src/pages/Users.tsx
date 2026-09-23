@@ -362,6 +362,25 @@ export function Users() {
         <LoadingBlock />
       ) : (
         <div className="space-y-6">
+          {/* The account's seats, against what it bought. Said here, where a
+              seat is given out, so "at the limit" is read before the dialog
+              refuses rather than after. */}
+          {current && current.max_subscriptions != null && (
+            <p
+              className={cx(
+                'text-sm',
+                (current.subscriptions_held ?? 0) >= current.max_subscriptions
+                  ? 'text-amber-700 dark:text-amber-400'
+                  : 'text-slate-500 dark:text-neutral-400',
+              )}
+            >
+              {current.subscriptions_held ?? 0} of {current.max_subscriptions} subscription
+              {current.max_subscriptions === 1 ? '' : 's'} in use
+              {(current.subscriptions_held ?? 0) >= current.max_subscriptions
+                ? ' — at the limit. Ask your provider to raise it, or remove a subscription from somebody first.'
+                : '.'}
+            </p>
+          )}
           <Card>
             <div className="flex flex-wrap gap-1 border-b border-slate-200 p-2 dark:border-neutral-800">
               {([

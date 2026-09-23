@@ -484,6 +484,24 @@ router.patch(
     if (!sets.length && body.voicemail_pin === undefined) {
       throw new HttpError(400, 'Nothing to change');
     }
+
+    // In service means subscribed. A person's line is put out of service by
+    // removing their subscription and back in by adding one -- see
+    // routes/profiles.js -- so switching the line on here, underneath a
+    // holder with no plan, would be service the account is not billed for,
+    // which is the mismatch the subscription controls exist to prevent.
+    if (body.status === 'active' && ext.status !== 'active') {
+      const holderId = body.user_id !== undefined ? body.user_id : ext.user_id;
+      const holder = holderId ? db.prepare('SELECT name, plan_id FROM users WHERE id = ?').get(holderId) : null;
+      if (holder && !holder.plan_id) {
+        throw new HttpError(
+          422,
+          `${holder.name} has no subscription, so this line cannot be put in service. ` +
+            'Add a subscription on their profile, which puts the line in service with it.',
+        );
+      }
+    }
+
     if (sets.length) {
       params.push(ext.id);
       db.prepare(`UPDATE extensions SET ${sets.join(', ')} WHERE id = ?`).run(...params);

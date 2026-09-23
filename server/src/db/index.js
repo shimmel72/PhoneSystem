@@ -665,6 +665,9 @@ export const ADDED_COLUMNS = [
   // changes nothing rather than silently swallowing calls.
   ['tenants', 'after_hours_type', "TEXT NOT NULL DEFAULT ''"],
   ['tenants', 'after_hours_id', 'INTEGER'],
+  // How many people on the account may hold a subscription. NULL is no
+  // limit. Set by the platform or the reseller, never by the account.
+  ['tenants', 'max_subscriptions', 'INTEGER'],
   // Long-term storage for recordings past their retention date.
   //
   // Off by default and deliberately so: it is a paid add-on, and switching it

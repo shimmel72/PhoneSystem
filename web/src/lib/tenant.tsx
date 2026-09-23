@@ -16,6 +16,9 @@ export type TenantSummary = {
   user_count?: number;
   balance_due_cents?: number;
   reseller_id?: number;
+  /** People holding a subscription, and how many the account may have (null: no limit). */
+  subscriptions_held?: number;
+  max_subscriptions?: number | null;
 };
 
 type TenantValue = {

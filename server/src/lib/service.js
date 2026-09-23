@@ -27,6 +27,41 @@ export function assertTenantServed(tenant, doing = 'assign anything to it') {
   return tenant;
 }
 
+/** How many people on the account hold a subscription right now. */
+export function subscriptionsHeld(db, tenantId) {
+  return db
+    .prepare('SELECT count(*) AS n FROM users WHERE tenant_id = ? AND plan_id IS NOT NULL')
+    .get(tenantId).n;
+}
+
+/**
+ * Whether the account may take one more subscription.
+ *
+ * The limit is the account's, set by the platform or the reseller that sold
+ * it -- what the customer bought is so many seats, and giving out one more
+ * without somebody upstream saying so is a sale nobody made. NULL is no
+ * limit. Counted from who holds a plan, whether or not their login is
+ * enabled: a disabled login still holds its seat until somebody removes the
+ * subscription, so it is still one of the account's.
+ *
+ * Called before a subscription is added, never when one is changed or
+ * removed, and never on a read: an account already over its limit -- the
+ * limit was lowered after the fact -- keeps what it has and simply cannot
+ * add.
+ */
+export function assertSubscriptionAvailable(db, tenant) {
+  const cap = tenant?.max_subscriptions;
+  if (cap === null || cap === undefined) return;
+  const held = subscriptionsHeld(db, tenant.id);
+  if (held >= cap) {
+    throw new HttpError(
+      422,
+      `${tenant.name} is at its limit of ${cap} subscription${cap === 1 ? '' : 's'}. ` +
+        'Raise the limit on the account, or remove somebody else\'s subscription first.',
+    );
+  }
+}
+
 /**
  * Whether a line can actually carry a call right now.
  *

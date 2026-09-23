@@ -40,6 +40,7 @@ const LABELS: Record<string, string> = {
   admin_email: 'Administrator email',
   admin_name: 'Administrator name',
   admin_password: 'Administrator password',
+  max_subscriptions: 'Subscription limit',
 };
 
 /** `support_email` -> `Support email`, and `_cents` / `_pct` off the end. */

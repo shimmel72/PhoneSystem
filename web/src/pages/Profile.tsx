@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { patch, useAction } from '../lib/hooks';
+import { del, patch, post, useAction } from '../lib/hooks';
 import { money, phone, relative } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, cx, ErrorNote, Field, Input, LoadingBlock, PageHeader,
@@ -53,7 +53,9 @@ export function Profile() {
         title={data.name}
         subtitle={
           data.has_service
-            ? `Extension ${data.line.number}${data.numbers[0] ? ` · ${phone(data.numbers[0].e164)}` : ''}`
+            ? `Extension ${data.line.number}${data.numbers[0] ? ` · ${phone(data.numbers[0].e164)}` : ''}${
+                data.plan ? '' : ' · no subscription — out of service'
+              }`
             : 'No phone service — this person cannot make or take calls yet'
         }
         actions={
@@ -135,6 +137,105 @@ function WithoutService({ person }: { person: any }) {
         </div>
       </Card>
     </div>
+  );
+}
+
+/**
+ * The subscription, on its own.
+ *
+ * Service is a line, a number and a plan, and switching it off deletes the
+ * line -- right for somebody who has left, wrong for somebody who is staying
+ * and stops being paid for. So the plan is its own control here: remove it
+ * and the line goes out of service but stays theirs, with its number, its
+ * handset and its voicemail; add one and the line comes back. The account's
+ * limit applies on the way in, and is said before the button is pressed.
+ */
+function Subscription({ person, canEdit }: { person: any; canEdit: boolean }) {
+  const [planId, setPlanId] = useState('');
+  const { data: plans = [] } = useQuery({
+    queryKey: ['plans'],
+    queryFn: () => api<any[]>('/billing/plans'),
+    enabled: canEdit,
+  });
+  const refresh = [['person'], ['users'], ['extensions'], ['tenants'], ['customers'], ['billing'], ['dashboard']];
+  const add = useAction({
+    request: () => post(`/people/${person.id}/subscription`, { plan_id: Number(planId) }),
+    invalidate: refresh,
+    success: (res: any) =>
+      res?.state === 'plan_changed' ? 'Plan changed' : 'Subscription added — the line is in service',
+    onDone: () => setPlanId(''),
+  });
+  const remove = useAction({
+    request: () => del(`/people/${person.id}/subscription`),
+    invalidate: refresh,
+    success: 'Subscription removed — the line is out of service',
+  });
+
+  const held = person.account?.subscriptions_held ?? null;
+  const cap = person.account?.max_subscriptions ?? null;
+  const atLimit = !person.plan && cap != null && held != null && held >= cap;
+
+  if (person.plan) {
+    return (
+      <Field
+        label="Subscription"
+        hint={
+          canEdit
+            ? 'Removing it takes the line out of service and stops the billing. The line, its number and its handsets stay, so it can be put back.'
+            : undefined
+        }
+      >
+        <div className="flex items-center gap-2">
+          <Input value={`${person.plan.name} — ${money(person.plan.monthly_price_cents)}/mo`} disabled />
+          {canEdit && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={remove.isPending}
+              onClick={() =>
+                confirm(
+                  `Remove ${person.name}'s subscription?\n\nTheir line goes out of service: callers hear not-in-service and their phones stop registering. The line, its number and their voicemail are kept, and adding a subscription puts it all back.`,
+                ) && remove.mutate(undefined)
+              }
+            >
+              {remove.isPending ? 'Removing…' : 'Remove'}
+            </Button>
+          )}
+        </div>
+      </Field>
+    );
+  }
+
+  return (
+    <Field
+      label="Subscription"
+      hint={
+        !canEdit
+          ? 'None — the line is out of service'
+          : atLimit
+            ? `This account is at its limit of ${cap} subscription${cap === 1 ? '' : 's'}. Raise the limit on the account, or remove somebody else's first.`
+            : cap != null
+              ? `${held} of ${cap} in use. Adding one puts the line in service.`
+              : 'Adding one puts the line in service and bills it monthly.'
+      }
+      error={add.error ? String((add.error as Error).message) : undefined}
+    >
+      <div className="flex items-center gap-2">
+        <Select value={planId} onChange={(e) => setPlanId(e.target.value)} disabled={!canEdit || !plans.length || atLimit}>
+          <option value="">{plans.length ? 'Choose a plan…' : 'No plans are set up yet'}</option>
+          {plans.map((p: any) => (
+            <option key={p.id} value={p.id}>
+              {p.name} — {money(p.monthly_price_cents)}/mo
+            </option>
+          ))}
+        </Select>
+        {canEdit && (
+          <Button variant="primary" size="sm" disabled={!planId || add.isPending || atLimit} onClick={() => add.mutate(undefined)}>
+            {add.isPending ? 'Adding…' : 'Add'}
+          </Button>
+        )}
+      </div>
+    </Field>
   );
 }
 
@@ -241,26 +342,23 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
           <Field
             label="Line"
             hint={
-              form.status === 'active'
-                ? 'Disabling stops it ringing — callers hear not-in-service — and its handsets stop registering'
-                : 'This line answers not-in-service and its handsets cannot register'
+              !person.plan
+                ? 'Out of service: no subscription. Add one below to put the line back in service.'
+                : form.status === 'active'
+                  ? 'Disabling stops it ringing — callers hear not-in-service — and its handsets stop registering'
+                  : 'This line answers not-in-service and its handsets cannot register'
             }
           >
-            <Select value={form.status ?? 'active'} onChange={(e) => set({ status: e.target.value })} disabled={!canEdit}>
+            <Select
+              value={form.status ?? 'active'}
+              onChange={(e) => set({ status: e.target.value })}
+              disabled={!canEdit || !person.plan}
+            >
               <option value="active">In service</option>
               <option value="disabled">Out of service</option>
             </Select>
           </Field>
-          <Field label="Subscription">
-            <Input
-              value={
-                person.plan
-                  ? `${person.plan.name} — ${money(person.plan.monthly_price_cents)}/mo`
-                  : 'No plan — not billed'
-              }
-              disabled
-            />
-          </Field>
+          <Subscription person={person} canEdit={canEdit} />
           {/*
             Assigned here rather than only on the Phone numbers page.
             Giving somebody a number is part of setting them up, and sending

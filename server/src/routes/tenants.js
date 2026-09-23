@@ -6,6 +6,7 @@ import { outboundCeiling } from '../lib/outbound-ceiling.js';
 import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
+import { subscriptionsHeld } from '../lib/service.js';
 import { numberProvider } from '../services/number-provider.js';
 import { slugify } from '../lib/slug.js';
 import { assertPlanUsable } from '../lib/plans.js';
@@ -34,6 +35,9 @@ router.get(
                 (SELECT count(*) FROM users u WHERE u.tenant_id = t.id)      AS user_count,
                 (SELECT count(*) FROM users u
                    WHERE u.tenant_id = t.id AND u.plan_id IS NOT NULL AND u.status='active') AS subscribed_users,
+                -- Against the limit: everybody holding a plan, enabled or not.
+                (SELECT count(*) FROM users u
+                   WHERE u.tenant_id = t.id AND u.plan_id IS NOT NULL) AS subscriptions_held,
                 -- Seats and numbers: what the account is billed each month.
                 (SELECT coalesce(sum(p2.monthly_price_cents),0) FROM users u
                    JOIN plans p2 ON p2.id = u.plan_id
@@ -76,7 +80,13 @@ router.get(
     // column. Carried on the read so the number a call is refused against is
     // visible before anybody is refused, rather than being reconstructed from
     // the dialplan after a complaint.
-    res.json({ data: { ...detail, outbound_ceiling: outboundCeiling(detail) } });
+    res.json({
+      data: {
+        ...detail,
+        outbound_ceiling: outboundCeiling(detail),
+        subscriptions_held: subscriptionsHeld(db, tenant.id),
+      },
+    });
   }),
 );
 
@@ -246,6 +256,14 @@ const tenantSchema = z.object({
     .optional(),
   after_hours_id: optionalId(),
   max_channels: z.coerce.number().min(1).max(1000).optional(),
+  // How many people on the account may hold a subscription. Blank, null and
+  // absent all mean no limit -- the same "not chosen" rule as optionalId,
+  // because a form's empty box arrives as '' and coercion would read it as 0,
+  // which is a limit nobody can add under.
+  max_subscriptions: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? null : v),
+    z.coerce.number().int().min(0).max(100000).nullable(),
+  ).optional(),
   // Off by default and upstream-only. Switching either on is a decision to
   // carry a cost the platform has not priced -- see lib/dial-permissions.js.
   international_enabled: z.coerce.boolean().optional(),
@@ -280,8 +298,9 @@ router.post(
       const info = db
         .prepare(
           `INSERT INTO tenants (reseller_id, plan_id, name, slug, sip_domain, billing_email,
-                                phone, address, billing_state, timezone, status, max_channels)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+                                phone, address, billing_state, timezone, status, max_channels,
+                                max_subscriptions)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         )
         .run(
           resellerId,
@@ -296,6 +315,7 @@ router.post(
           body.timezone ?? 'America/New_York',
           body.status ?? 'active',
           body.max_channels ?? 20,
+          body.max_subscriptions ?? null,
         );
       const id = info.lastInsertRowid;
       if (body.admin_email) {
@@ -429,8 +449,12 @@ router.patch(
       // the customer list above. What an account may dial decides what it can
       // cost, and a permission the party being billed can grant themselves is
       // not a control.
+      // max_subscriptions is upstream-only for the same reason as the rest of
+      // the commercial fields: it is what the account bought, and the party
+      // that bought it does not get to raise it.
       : ['name', 'billing_email', 'phone', 'address', 'billing_state', 'timezone', 'status',
-         'max_channels', 'plan_id', 'emergency_notify', 'phi_mode', 'telnyx_connection_id',
+         'max_channels', 'max_subscriptions', 'plan_id', 'emergency_notify', 'phi_mode',
+         'telnyx_connection_id',
          'international_enabled', 'premium_enabled',
          'voicemail_retention_days', 'operator_type', 'operator_id',
          'max_hops', 'hop_limit_type', 'hop_limit_id',
