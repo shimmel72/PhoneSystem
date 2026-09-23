@@ -9,6 +9,7 @@ import {
   RingGroupAgents, RingGroupGreetings, RingGroupMailboxSettings, RingGroupReports, RingGroupVoicemails,
 } from '../components/ring-group-panels';
 import { GreetingState, IvrGreeting, IvrReports, KEYPAD, Keypad } from '../components/ivr-panels';
+import { PagingResults } from '../components/paging-panels';
 import { del, patch, post, useAction } from '../lib/hooks';
 import {
   Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
@@ -988,9 +989,10 @@ function RoutingForm({
             </div>
             <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
               The phones have to be set to auto-answer for a page to work. A handset that has not been told to
-              obey the auto-answer header simply rings — which is nearly always why a page reaches nobody, and
-              nothing here can detect it.
+              obey the auto-answer header simply rings, which is nearly always why a page reaches nobody. What
+              each phone did on the last pages is listed below.
             </div>
+            <PagingResults groupId={row?.id ?? null} />
           </div>
         )}
 

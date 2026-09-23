@@ -1004,11 +1004,26 @@ Four things, added to the templates that can carry them:
   seconds (`NATUDPUpdate`, `UDPUpdateTTL`). A Fanvil provisioned before this has
   to fetch its file again: Re-read it from the Devices page, or reboot it, and
   check *Phone Settings → Features → Intercom Settings* afterwards shows
-  Intercom enabled and mute off. If a page is still silent after that, turn on
-  `pjsip set logger on` and `rtp set debug on` at the switch console, page
-  once, and look at the paged leg: a `c=` line in the phone's 200 OK naming a
-  10.x or 192.168.x address with no RTP arriving from the phone is this fault
-  still — the phone did not take the new file.
+  Intercom enabled and mute off. The current release also turns silence
+  suppression off (`VAD 0`): a phone with VAD on sends nothing while its room
+  is quiet, which is the whole of a page, and a phone that sends nothing is
+  one the switch cannot find behind NAT.
+
+  **If a page is still silent after that, read the result rather than
+  guessing.** Every paged leg leaves an audio record when it ends, and the
+  paging group's dialog under *Call routing* lists the last pages phone by
+  phone: how many packets the switch sent, the address it sent them to, how
+  many came back, and a verdict. *Silent: the audio went to a LAN address* is
+  the NAT case above still happening — the phone sent nothing and its audio
+  was sent to a private address while its SIP came from a public one — and
+  the phone is what to look at: intercom mute, VAD, or a firmware that sends
+  nothing until it hears something (STUN on the phone is the way round the
+  last). *Audio flowed both ways* means the switch did its job and the phone
+  received the packets and did not play them: speaker volume, or the
+  intercom settings. `asterisk-doctor` reports the same verdict per paged
+  handset under Paging. The switch console still has the raw view:
+  `pjsip set logger on` and `rtp set debug on`, page once, and look at the
+  paged leg's `c=` line and whether any RTP arrives from it.
 
   **Not** `account.N.auto_answer`. That is blanket auto-answer: the phone picks
   up every call, not every page, which is a desk phone that answers itself

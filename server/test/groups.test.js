@@ -331,6 +331,30 @@ describe('pickup, park and paging groups', () => {
     assert.match(headers, /^ same => n,Return\(\)$/m);
   });
 
+  test('every paged leg leaves an audio record, marked as a page', async () => {
+    // A silent page used to be diagnosable only at the switch console during
+    // the page. Now each paged leg pushes the same quality handler every
+    // called phone gets, with its direction set to "page" -- on this channel
+    // alone, so the pager's own inherited direction is left as it was -- and
+    // the group it belonged to travels with it, so the record can be read
+    // back from the group's dialog.
+    const plan = await text('/system/config/dialplan?tenantId=1');
+    const ctx = (name) => plan.body.slice(plan.body.indexOf(`[${name}]`), plan.body.indexOf('\n[', plan.body.indexOf(`[${name}]`) + 1));
+    const headers = ctx('page-headers-1');
+    assert.match(headers, /^ same => n,Set\(CALL_DIRECTION=page\)$/m, 'the leg is marked as a page');
+    assert.doesNotMatch(headers, /Set\(__CALL_DIRECTION=page\)/, 'inherited, it would rewrite the pager');
+    assert.match(headers, /^ same => n,Set\(CHANNEL\(hangup_handler_push\)=qos-1,s,1\)$/m, 'the quality handler is pushed');
+    // Pushed before the page-over handler, so the record is written before
+    // the leg's departure ends the page for the pager.
+    assert.ok(headers.indexOf('=qos-1,s,1') < headers.indexOf('=page-over-1,s,1'));
+    // The record carries where the audio went and where the SIP came from.
+    const qos = ctx('qos-1');
+    assert.match(qos, /QGroup: \$\{PAGEGROUP\}/);
+    assert.match(qos, /QDest: \$\{CHANNEL\(rtp,dest,audio\)\}/);
+    assert.match(qos, /QRemote: \$\{CHANNEL\(pjsip,remote_addr\)\}/);
+    assert.match(qos, /QSecure: \$\{CHANNEL\(rtp,secure,audio\)\}/);
+  });
+
   test('the page ends for the pager when the last phone hangs up', async () => {
     // Page() has one end: the pager hanging up, at which point app_page hangs
     // up every paged leg itself. It has nothing for the other direction --
@@ -346,7 +370,7 @@ describe('pickup, park and paging groups', () => {
     const page = plan.body.slice(at, plan.body.indexOf('\n\n', at));
     // Inherited -- double underscore -- because Page() creates the paged
     // legs, and set before Page(), because that is when they are created.
-    assert.match(page, /^ same => n,Set\(__PAGER=\$\{CHANNEL\}\)\n same => n,Set\(__PAGEID=\$\{UNIQUEID\}\)\n same => n,Page\(/m);
+    assert.match(page, /^ same => n,Set\(__PAGER=\$\{CHANNEL\}\)\n same => n,Set\(__PAGEID=\$\{UNIQUEID\}\)\n same => n,Set\(__PAGEGROUP=\d+\)\n same => n,Page\(/m);
     assert.doesNotMatch(page, /CONFBRIDGE\(/);
 
     const ctx = (name) => plan.body.slice(plan.body.indexOf(`[${name}]`), plan.body.indexOf('\n[', plan.body.indexOf(`[${name}]`) + 1));

@@ -676,6 +676,13 @@ export const ADDED_COLUMNS = [
   ['invoices', 'e911_cents', 'INTEGER NOT NULL DEFAULT 0'],
   ['invoices', 'seats', 'INTEGER NOT NULL DEFAULT 0'],
   ['invoice_items', 'wholesale_cents', 'REAL NOT NULL DEFAULT 0'],
+  // What a paged leg leaves behind: which group paged it, where its audio
+  // was being sent, where its SIP came from, and whether the audio was
+  // encrypted. The first three are the diagnosis of a silent page.
+  ['call_quality', 'group_id', 'INTEGER'],
+  ['call_quality', 'rtp_dest', "TEXT NOT NULL DEFAULT ''"],
+  ['call_quality', 'sip_remote', "TEXT NOT NULL DEFAULT ''"],
+  ['call_quality', 'secure', 'INTEGER'],
   // Long-term storage for recordings past their retention date.
   //
   // Off by default and deliberately so: it is a paid add-on, and switching it

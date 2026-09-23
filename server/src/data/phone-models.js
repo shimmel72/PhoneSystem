@@ -2251,6 +2251,36 @@ const FANVIL_V4 = `<?xml version="1.0" encoding="UTF-8"?>
 </sysConf>
 `;
 
+/*
+ * The fifth release: no silence suppression.
+ *
+ * The sysConf release fixed the hang-up on a page and not the audio, which
+ * separates the two paths: the SIP keep-alive kept the signalling pinhole
+ * open, and the audio still went nowhere. The way the switch learns where
+ * a phone behind NAT really is, is from the first RTP packet the phone
+ * sends -- and on a page nobody at the paged end is speaking. A phone with
+ * silence suppression (VAD) on sends nothing while its room is quiet,
+ * which is the whole of a page, so the switch keeps sending to the private
+ * address in the SDP and the page is silent. A Yealink ships with VAD off
+ * and sends silence frames from the first moment, which is why the same
+ * page works on one make and not the other. Off, the phone sends packets
+ * from the moment it answers, whatever is in the room.
+ *
+ * Written as a delta on the fourth release so that text survives verbatim
+ * for `supersedes`.
+ */
+const FANVIL_V5 = FANVIL_V4.replace(
+  '    <RTPKeepAlive>1</RTPKeepAlive>\n',
+  `    <RTPKeepAlive>1</RTPKeepAlive>
+    <!-- No silence suppression. A phone that sends nothing while its room
+         is quiet is a phone the switch cannot find behind NAT, because the
+         return path is learned from the first packet the phone sends, and
+         on a page nobody at this end speaks. Off, the phone sends from the
+         moment it answers. -->
+    <VAD>0</VAD>
+`,
+);
+
 export const LAST_RELEASE = {
   'Yealink T4x / T5x series': YEALINK_V8 + '{{autoprovision_yealink}}\n',
   'Yealink T58W / T58W Pro': YEALINK_T58W_V7 + '{{autoprovision_yealink}}\n',
@@ -2463,7 +2493,7 @@ export const STARTER_PHONE_MODELS = [
     // Every earlier release's text, so a deployment holding one is brought
     // forward to the dialect the phone reads whole, keys included, without
     // anybody editing a template.
-    supersedes: [FANVIL_V1, FANVIL_V2, FANVIL_V3],
+    supersedes: [FANVIL_V1, FANVIL_V2, FANVIL_V3, FANVIL_V4],
     notes:
       'The <sysConf> dialect current Fanvil firmware speaks natively: the X303, the XU refresh, ' +
       'X5U and later, and the V and J series that share the firmware. Earlier releases of this ' +
@@ -2471,10 +2501,13 @@ export const STARTER_PHONE_MODELS = [
       'compatibility mode that takes the line and drops the rest: an X303W registered from it and ' +
       'showed none of its keys. The DSS keys are now written from the Devices page, in every ' +
       'spelling the family uses; a device with no keys set writes nothing and the phone\'s keys ' +
-      'are left as the phone has them. Answers a page: intercom on and left unmuted, with an RTP ' +
-      'keep-alive and a SIP keep-alive every thirty seconds, because a muted Fanvil behind NAT ' +
-      'sends nothing and the switch then has no way back to it. A phone provisioned before this ' +
+      'are left as the phone has them. Answers a page: intercom on and left unmuted, silence ' +
+      'suppression (VAD) off, with an RTP keep-alive and a SIP keep-alive every thirty seconds, ' +
+      'because a Fanvil behind NAT that sends nothing is one the switch has no way back to, and ' +
+      'on a page nobody at the paged end speaks. A phone provisioned before this ' +
       'release has to fetch its file again: Re-read it from the Devices page, or reboot it. ' +
+      'After a page, the paging group\'s dialog shows per phone how many packets went each way ' +
+      'and where the audio was sent, which is what to read if a page is still silent. ' +
       'The 12-hour clock, the missed-call pop-up and the phone\'s own web password are not set ' +
       'here. Fanvil does not publish the provisioning parameter names for them, and a name this ' +
       'project guessed at would read as configured on the screen and do nothing on the phone. ' +
@@ -2487,7 +2520,7 @@ export const STARTER_PHONE_MODELS = [
       'Provision. If a phone takes this file and applies nothing, it speaks the older dialect: ' +
       'export its configuration from its web page, and if the export opens with ' +
       '<VOIP_CONFIG_FILE> move the device to the "older firmware" model.',
-    template: FANVIL_V4,
+    template: FANVIL_V5,
   },
   {
     vendor: 'Fanvil',

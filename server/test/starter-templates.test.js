@@ -212,8 +212,8 @@ describe('the Fanvil template', () => {
   test('brings each earlier release forward, and each differs from the last by its fix alone', () => {
     // Only a byte-identical row is replaced, so the outgoing text has to be
     // exactly what shipped -- and each change has to be exactly its fix.
-    const [first, second, third] = fanvil().supersedes;
-    assert.ok(first && second && third, 'all three earlier releases are recorded');
+    const [first, second, third, fourth] = fanvil().supersedes;
+    assert.ok(first && second && third && fourth, 'all four earlier releases are recorded');
     // The second release was the first plus the version element.
     assert.ok(!first.includes('<Version>'));
     assert.equal(
@@ -227,14 +227,19 @@ describe('the Fanvil template', () => {
       .replace(/        <!-- Keep the router's mapping[\s\S]*?<UDPUpdate_TTL>30<\/UDPUpdate_TTL>\n/, '')
       .replace(/  <!-- Answering a page\.[\s\S]*?<\/DSP_CONFIG_MODULE>\n/, '');
     assert.equal(stripped, second);
-    // The current one is a different dialect, so the check is that it kept
+    // The fourth was a different dialect, so the check is that it kept
     // everything the third set, in the new spelling.
-    const current = fanvil().template;
+    assert.match(fourth, /^<\?xml[^\n]*\n<sysConf>/);
     for (const kept of ['{{sip_username}}', '{{sip_password}}', '{{display_name}}', '{{server}}', '{{port}}',
                         '{{voicemail_number}}', '{{codecs_fanvil}}', 'EnableIntercom>1', 'IntercomMute>0',
                         'RTPKeepAlive>1', 'EnableRport>1', 'NATUDPUpdate>2', 'UDPUpdateTTL>30']) {
-      assert.ok(current.includes(kept), `the sysConf release dropped ${kept}`);
+      assert.ok(fourth.includes(kept), `the sysConf release dropped ${kept}`);
     }
+    // The current one is the fourth with silence suppression switched off,
+    // and nothing else.
+    const current = fanvil().template;
+    assert.ok(!fourth.includes('<VAD>'));
+    assert.equal(current.replace(/    <!-- No silence suppression\.[\s\S]*?<VAD>0<\/VAD>\n/, ''), fourth);
   });
 });
 

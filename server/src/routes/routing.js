@@ -16,6 +16,7 @@ import {
   ensureBoxForGroup, renumberGroupBox, agentsOf, stats, agentStats, hourlyVolume,
 } from '../services/ring-groups.js';
 import { ivrMailbox, ensureBoxForIvr, renumberIvrBox, stats as ivrStats } from '../services/ivrs.js';
+import { pageLegs } from '../services/call-quality.js';
 
 /**
  * An AI receptionist answers the call in place of a person, which means the
@@ -648,6 +649,20 @@ router.get(
         hourly: hourlyVolume(row.id, { days }),
       },
     });
+  }),
+);
+
+/**
+ * What happened on the last pages to this group, phone by phone: how many
+ * packets the switch sent each phone and where, how many came back, and the
+ * verdict. This is the evidence a silent page leaves, and until now it lived
+ * only in the switch console during the page itself.
+ */
+router.get(
+  '/paging-groups/:id/pages',
+  wrap(async (req, res) => {
+    const row = load(req, RESOURCES['paging-groups']);
+    res.json({ data: pageLegs(row.id, { limit: req.query.limit }) });
   }),
 );
 

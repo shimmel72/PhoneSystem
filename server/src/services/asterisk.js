@@ -1039,6 +1039,10 @@ export class AmiDriver {
         endpoint: e.QEndpoint ?? '',
         direction: e.QDirection ?? '',
         qos: e.QStats ?? '',
+        group: e.QGroup ?? null,
+        rtpDest: e.QDest ?? '',
+        sipRemote: e.QRemote ?? '',
+        secure: e.QSecure ?? null,
       });
     } catch (err) {
       console.warn(`[ami] could not record call quality: ${err.message}`);
@@ -2686,9 +2690,17 @@ function renderQos(tenant) {
     // bridged natively so the switch saw no RTP. Reporting zeros would drag
     // every average down with calls that were never made.
     ' same => n,ExecIf($["${QOS}" = ""]?Return())',
+    // Beside the counters, the two addresses that say where the audio was
+    // going and where the phone's signalling came from. A phone behind NAT
+    // that sent no packets is one the switch never learned the way back to,
+    // and its audio went to the private address in its SDP -- which is what
+    // a silent page looks like, and which nothing but these two lines can
+    // show. PAGEGROUP is set on a paged leg and empty on every other.
     ` same => n,UserEvent(CallQuality,QTenant: ${tenant.id},QId: \${UNIQUEID},QLinked: \${LINKEDID},` +
       'QChannel: ${CHANNEL(name)},QEndpoint: ${CHANNEL(endpoint)},' +
-      'QDirection: ${CALL_DIRECTION},QStats: ${QOS})',
+      'QDirection: ${CALL_DIRECTION},QGroup: ${PAGEGROUP},' +
+      'QDest: ${CHANNEL(rtp,dest,audio)},QRemote: ${CHANNEL(pjsip,remote_addr)},' +
+      'QSecure: ${CHANNEL(rtp,secure,audio)},QStats: ${QOS})',
     ' same => n,Return()',
     '',
     `[qospre-${tenant.id}]`,
@@ -3527,6 +3539,16 @@ function renderPageHeaders(tenant) {
     `[${PAGE_HEADERS(tenant.id)}]  ; auto-answer headers, added to each paged handset's own leg`,
     'exten => s,1,Set(PJSIP_HEADER(add,Alert-Info)=Ring Answer)',
     ' same => n,Set(PJSIP_HEADER(add,Call-Info)=<sip:broadworks.net>\\;answer-after=0)',
+    // What happened to the audio on this leg, recorded when it ends -- the
+    // same handler every called phone gets, with the direction marked as a
+    // page so the row is kept even when no packet flowed and stays out of
+    // the quality report. Set on this channel alone (no underscores): the
+    // pager's own direction is inherited and must not be overwritten there.
+    // A silent page used to be diagnosable only with `pjsip set logger on`
+    // at the console during a page; now the paging group shows, per phone,
+    // how many packets went each way and where they went.
+    ' same => n,Set(CALL_DIRECTION=page)',
+    ` same => n,Set(CHANNEL(hangup_handler_push)=qos-${tenant.id},s,1)`,
     // The other end of the page -- see renderPaging. Every paged leg joins a
     // group named for this page, and pushes the handler that, when the last
     // of them hangs up, ends the page for the pager.
@@ -3636,6 +3658,9 @@ function renderPaging(tenant) {
       // it, the call. See renderPageHeaders for the handler.
       ' same => n,Set(__PAGER=${CHANNEL})',
       ' same => n,Set(__PAGEID=${UNIQUEID})',
+      // Which group this was, so each paged leg's audio record can be read
+      // back from the group's own page. Inherited for the same reason.
+      ` same => n,Set(__PAGEGROUP=${g.id})`,
       // b() puts the auto-answer headers on each paged handset's own leg --
       // see renderPageHeaders for why they cannot go on the caller's.
       ` same => n,Page(${targets},${options}b(${PAGE_HEADERS(tenant.id)}^s^1))`,

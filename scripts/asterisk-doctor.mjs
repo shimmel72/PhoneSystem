@@ -33,6 +33,7 @@ import { execFileSync } from 'node:child_process';
 import dns from 'node:dns/promises';
 import { srtpRequired } from '../server/src/lib/sip.js';
 import { repeatMinutes } from '../server/src/lib/auto-provision.js';
+import { pageVerdict } from '../server/src/services/call-quality.js';
 
 /**
  * Whether systemd is here *and answering*.
@@ -1847,7 +1848,7 @@ function spoolWritable(root) {
       for (const m of members) {
         const rows = db
           .prepare(
-            `SELECT d.id, d.label, d.kind, d.vendor, d.model, d.provisioned_at, e.number,
+            `SELECT d.id, d.label, d.kind, d.vendor, d.model, d.provisioned_at, d.sip_username, e.number,
                     pm.vendor AS pm_vendor, pm.model AS pm_model, pm.template
                FROM devices d
                JOIN extensions e ON e.id = d.extension_id
@@ -1887,6 +1888,32 @@ function spoolWritable(root) {
         ok('Paging', `${paged.size} paged handset(s), each told to answer a page on its own`);
       }
       for (const t of told) if (/NEVER fetched/.test(t)) warn('Paging', t, 'reboot the phone, or Re-read it from the Devices page, so it fetches the template that tells it');
+
+      // What the last page actually did on each handset. "Told" above is the
+      // template's claim; this is what the switch measured when the paged
+      // leg ended -- packets each way, and where the audio was being sent.
+      // The verdict is the same one the paging group's dialog shows, so the
+      // console and the portal never disagree about a phone.
+      for (const d of paged.values()) {
+        if (!d.sip_username) continue;
+        const leg = db
+          .prepare("SELECT * FROM call_quality WHERE direction = 'page' AND endpoint = ? ORDER BY id DESC LIMIT 1")
+          .get(d.sip_username);
+        if (!leg) continue;
+        const who = `${d.tenant} ${d.number} ${d.label || d.pm_model || d.model || d.kind}`;
+        const v = pageVerdict(leg);
+        const when = `last page ${leg.created_at}`;
+        if (v.state === 'good') {
+          ok('Paging', `${who}: ${when}, ${v.summary.toLowerCase()} (${leg.tx_count} packets to the phone, ${leg.rx_count} back)`);
+        } else {
+          (v.state === 'critical' ? bad : warn)('Paging', `${who}: ${when}, ${v.summary.toLowerCase()}. ${v.detail}`,
+            /LAN address/.test(v.summary)
+              ? 'on the phone: intercom mute off and VAD off (the current Fanvil template sets both; Re-read the file from the Devices page or reboot the phone). A phone that still sends nothing needs STUN on, so its SDP carries its public address'
+              : /sent no audio back/.test(v.summary)
+                ? 'if the page was silent at the phone, check its speaker volume and intercom settings; a firewall between the phone and the switch dropping RTP is the other possibility'
+                : 'page again with `pjsip set logger on` at the console and read the paged leg');
+        }
+      }
     }
 
     // The two faults inside the page itself, read from the switch rather than

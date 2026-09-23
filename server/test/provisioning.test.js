@@ -2464,10 +2464,17 @@ describe('bringing a starter template forward on upgrade', () => {
     // The clock, the pop-up and the web password are still left alone.
     assert.doesNotMatch(fanvil.template, /time_format|24HourClock|missed_call|autoAnswer/i);
     assert.match(fanvil.notes, /left as the phone has them/);
+    // No silence suppression: on a page nobody at the paged end speaks, and
+    // a phone that sends nothing while its room is quiet is one the switch
+    // never learns the way back to behind NAT.
+    assert.match(fanvil.template, /<mm>[\s\S]*<VAD>0<\/VAD>[\s\S]*<\/mm>/);
     // Every earlier release is named, so a deployment holding any of them is
-    // brought forward to this dialect.
-    assert.equal(fanvil.supersedes.length, 3);
-    assert.ok(fanvil.supersedes.every((old) => /<VOIP_CONFIG_FILE>/.test(old) && !/<sysConf>/.test(old)));
+    // brought forward: three in the old dialect, and the first sysConf
+    // release, which had silence suppression at the phone's default.
+    assert.equal(fanvil.supersedes.length, 4);
+    assert.ok(fanvil.supersedes.slice(0, 3).every((old) => /<VOIP_CONFIG_FILE>/.test(old) && !/<sysConf>/.test(old)));
+    assert.match(fanvil.supersedes[3], /<sysConf>/);
+    assert.doesNotMatch(fanvil.supersedes[3], /<VAD>/);
     // And the phones that speak only the old dialect keep a starter of their own.
     const older = STARTER_PHONE_MODELS.find((m) => m.vendor === 'Fanvil' && /older firmware/.test(m.model));
     assert.ok(older, 'the older-firmware starter is missing');

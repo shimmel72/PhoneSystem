@@ -101,6 +101,14 @@ is the class of every `UserEvent` the generated dialplan raises — `PushWake`
 events simply never arrive. Without it the mobile app rings only while it is
 open. `scripts/asterisk-doctor.mjs` checks the line.
 
+`CallQuality` is raised by a hangup handler on every leg the switch measured,
+paged phones included: beside the RTCP counters it carries where the leg's
+audio was being sent (`CHANNEL(rtp,dest,audio)`), where its SIP came from
+(`CHANNEL(pjsip,remote_addr)`) and whether the audio was SRTP. On a paged
+leg the direction is `page` and the paging group travels with it, which is
+what the group's dialog reads back to say, per phone, whether a page's audio
+went anywhere.
+
 Then in `server/.env`:
 
 ```ini

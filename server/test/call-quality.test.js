@@ -60,6 +60,11 @@ describe('call quality', () => {
            .run(bcrypt.hashSync('test-password-1234', 4));
          db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain)
                      VALUES (1,1,'Acme','acme','acme.example.com')\`).run();
+         db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain)
+                     VALUES (2,1,'Other','other','other.example.com')\`).run();
+         db.prepare(\`INSERT INTO users (email,name,password_hash,role,reseller_id,tenant_id)
+                     VALUES ('o@x.com','O',?,'customer_admin',1,2)\`)
+           .run(bcrypt.hashSync('test-password-1234', 4));
          db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (11,1,'1001','Reception')").run();
          db.prepare(\`INSERT INTO devices (tenant_id,extension_id,sip_username,sip_password,label,kind,
                                           codecs,transport,max_contacts,status)
@@ -82,7 +87,21 @@ describe('call quality', () => {
          // A switch that reports its own MOS. Asterisk 18 and later do.
          recordQuality({ tenantId: 1, uniqueid: 'a5', channel: 'PJSIP/acme-1001-5',
            endpoint: 'acme-1001', direction: 'inbound',
-           qos: 'ssrc=5 lp=0 rxjitter=0.001 rxcount=900 txcount=900 rlp=0 rtt=0.010 rxmos=3.11' });`,
+           qos: 'ssrc=5 lp=0 rxjitter=0.001 rxcount=900 txcount=900 rlp=0 rtt=0.010 rxmos=3.11' });
+
+         // Three pages to the phone, oldest first. Behind NAT and sending
+         // nothing; flowing both ways; and one where the switch sent nothing.
+         db.prepare(\`INSERT INTO paging_groups (id,tenant_id,name,number,members)
+                     VALUES (5,1,'All phones','600','["1001"]')\`).run();
+         recordQuality({ tenantId: 1, uniqueid: 'p1', channel: 'PJSIP/acme-1001-6', endpoint: 'acme-1001',
+           direction: 'page', group: '5', rtpDest: '192.168.1.50:10000', sipRemote: '203.0.113.9:5060', secure: '0',
+           qos: 'ssrc=6 lp=0 rxcount=0 txcount=400' });
+         recordQuality({ tenantId: 1, uniqueid: 'p2', channel: 'PJSIP/acme-1001-7', endpoint: 'acme-1001',
+           direction: 'page', group: '5', rtpDest: '203.0.113.9:40000', sipRemote: '203.0.113.9:5060', secure: '1',
+           qos: 'ssrc=7 lp=0 rxjitter=0.002 rxcount=350 txcount=400 rlp=0 rtt=0.030' });
+         recordQuality({ tenantId: 1, uniqueid: 'p3', channel: 'PJSIP/acme-1001-8', endpoint: 'acme-1001',
+           direction: 'page', group: '5', rtpDest: '203.0.113.9:40002', sipRemote: '203.0.113.9:5060', secure: '',
+           qos: 'ssrc=8 lp=0 rxcount=0 txcount=0' });`,
       ],
       { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
     );
@@ -226,5 +245,79 @@ describe('call quality', () => {
     // is refused rather than answered.
     const other = await api('/system/quality?tenantId=999');
     assert.equal(other.status, 404);
+  });
+
+  test('a paged phone that exchanged nothing is kept, and pages stay out of the quality report', async () => {
+    // The one exception to "no packets, no row": a paged phone that answered
+    // and exchanged nothing is the evidence a silent page leaves. It is
+    // recorded, and the report of call quality does not count it -- or any
+    // page, which is one-way and seconds long -- so the four measured calls
+    // above are still the whole report.
+    const r = await api('/system/quality?tenantId=1&days=7');
+    assert.equal(r.body.data.overall.legs, 4, 'a page leg leaked into the quality report');
+    assert.equal(r.body.data.by_endpoint.find((x) => x.endpoint === 'acme-1001').legs, 3);
+    const pages = await api('/routing/paging-groups/5/pages?tenantId=1');
+    assert.equal(pages.status, 200, JSON.stringify(pages.body));
+    assert.equal(pages.body.data.length, 3, 'every page leg, the empty one included');
+  });
+
+  test('each paged leg carries a verdict somebody can act on', async () => {
+    // Newest first, because the last page is the one being chased.
+    const { data } = (await api('/routing/paging-groups/5/pages?tenantId=1')).body;
+    assert.deepEqual(data.map((x) => x.uniqueid), ['p3', 'p2', 'p1']);
+    const [nothing, flowed, nat] = data;
+
+    // The switch sent nothing: the page never reached the point of audio.
+    assert.equal(nothing.verdict.state, 'critical');
+    assert.match(nothing.verdict.summary, /No audio was sent/);
+
+    // Both ways: the switch did its job, and a silent page from here is the
+    // phone not playing what it received.
+    assert.equal(flowed.verdict.state, 'good');
+    assert.match(flowed.verdict.detail, /sent 400 packets to 203\.0\.113\.9:40000 and received 350/);
+    assert.match(flowed.verdict.detail, /encrypted/);
+    assert.equal(flowed.secure, 1);
+
+    // The phone sent nothing and its audio was being sent to a LAN address
+    // while its SIP came from the internet: NAT, and the switch never learned
+    // the way back. Named as such, with both addresses, so the reader knows
+    // which network the audio went into.
+    assert.equal(nat.verdict.state, 'critical');
+    assert.match(nat.verdict.summary, /LAN address/);
+    assert.match(nat.verdict.detail, /192\.168\.1\.50:10000, a private address/);
+    assert.match(nat.verdict.detail, /SIP came from 203\.0\.113\.9:5060/);
+    assert.match(nat.verdict.detail, /VAD/);
+    // And it is named as a phone somebody recognises.
+    assert.equal(nat.device_label, 'Desk phone');
+    assert.equal(nat.extension, '1001');
+  });
+
+  test('the verdict tells a phone on the internet from one behind a router', async () => {
+    const { isPrivateAddress, pageVerdict } = await import('../src/services/call-quality.js');
+    for (const a of ['10.0.0.5:8000', '192.168.0.1:9000', '172.16.4.4:7000', '172.31.255.1:7000', '[fe80::1]:5060', '[fd12::9]:5060', '127.0.0.1:5060']) {
+      assert.ok(isPrivateAddress(a), `${a} is private`);
+    }
+    for (const a of ['172.32.0.1:5060', '203.0.113.9:5060', '[2001:db8::1]:5060', '']) {
+      assert.ok(!isPrivateAddress(a), `${a} is not private`);
+    }
+    // No packets back and a private destination, but the SIP came from a
+    // private address too: the phone is on the switch's own network, and the
+    // audio going to a private address is not the fault. Warned, not damned.
+    const lan = pageVerdict({ tx_count: 300, rx_count: 0, rtp_dest: '10.0.0.5:8000', sip_remote: '10.0.0.5:5060' });
+    assert.equal(lan.state, 'warning');
+    assert.match(lan.summary, /sent no audio back/);
+  });
+
+  test('pages are read through the group, so an account sees only its own', async () => {
+    // The group is looked up and then checked against the caller's account,
+    // like every resource under Call routing. Another account's admin asking
+    // for it is refused, and gets no rows.
+    const login = await api('/auth/login', { method: 'POST', body: { email: 'o@x.com', password: 'test-password-1234' } });
+    const res = await fetch(`${BASE}/routing/paging-groups/5/pages`, {
+      headers: { authorization: `Bearer ${login.body.token}` },
+    });
+    const body = await res.json().catch(() => ({}));
+    assert.ok(res.status === 403 || res.status === 404, `expected a refusal, got ${res.status}`);
+    assert.equal(body.data ?? null, null);
   });
 });

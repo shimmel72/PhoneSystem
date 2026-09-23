@@ -1206,10 +1206,23 @@ CREATE TABLE IF NOT EXISTS call_quality (
   -- number somebody might quote at a carrier should not be silently ours.
   mos         REAL,
   mos_derived INTEGER NOT NULL DEFAULT 0,
+  -- The paging group, when the leg was a page (direction = 'page'). Page
+  -- legs are the one kind kept even when no audio flowed, because a paged
+  -- phone that exchanged nothing is the evidence a silent page leaves.
+  group_id    INTEGER,
+  -- Where the switch was sending this leg's audio when it ended, and where
+  -- the leg's SIP came from. A private audio address beside a public SIP one
+  -- is a phone behind NAT that never taught the switch the way back.
+  rtp_dest    TEXT    NOT NULL DEFAULT '',
+  sip_remote  TEXT    NOT NULL DEFAULT '',
+  -- 1 when the audio was SRTP, 0 when it was not, NULL when the switch did
+  -- not say.
+  secure      INTEGER,
   created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_call_quality_tenant ON call_quality(tenant_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_call_quality_endpoint ON call_quality(endpoint);
+CREATE INDEX IF NOT EXISTS idx_call_quality_group ON call_quality(group_id, id);
 
 -- -------------------------------------------------------- account contacts
 -- The people behind an account, as distinct from the logins on it.
