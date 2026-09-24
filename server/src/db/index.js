@@ -1757,8 +1757,13 @@ export function migrate() {
   }
 
   // Indexes on late-added columns; must run after the ALTERs above, which is
-  // why they are not in schema.sql.
+  // why they are not in schema.sql. One of them was put there once, and every
+  // install from before its column refused to start: schema.sql runs first,
+  // the table already exists without the column, and the index fails. A test
+  // in migrate-upgrade.test.js now refuses that shape.
   db.exec('CREATE INDEX IF NOT EXISTS idx_ext_user ON extensions(user_id)');
+  // The pages sent to one paging group, newest first.
+  db.exec('CREATE INDEX IF NOT EXISTS idx_call_quality_group ON call_quality(group_id, id)');
   // One connection, one account. A partial index so the empty default -- an
   // account with no connection set -- does not collide with every other
   // account that also has none.

@@ -1222,7 +1222,9 @@ CREATE TABLE IF NOT EXISTS call_quality (
 );
 CREATE INDEX IF NOT EXISTS idx_call_quality_tenant ON call_quality(tenant_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_call_quality_endpoint ON call_quality(endpoint);
-CREATE INDEX IF NOT EXISTS idx_call_quality_group ON call_quality(group_id, id);
+-- The index on group_id is created in migrate(), after the column is added:
+-- on an install from before it, this table already exists without the column,
+-- and an index here would stop the portal starting.
 
 -- -------------------------------------------------------- account contacts
 -- The people behind an account, as distinct from the logins on it.
