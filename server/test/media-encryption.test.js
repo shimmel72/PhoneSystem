@@ -107,3 +107,42 @@ describe('what transport a new device is issued', () => {
     assert.equal((await sip()).defaultTransport(), 'transport-tls');
   });
 });
+
+describe('the alternate UDP port, for handsets behind a router SIP ALG', () => {
+  /**
+   * A router's SIP ALG finds SIP by port, 5060. On two Fanvils behind such a
+   * router the paged phone's answer was held back until the page had ended,
+   * while a hosted provider's phones -- off 5060 -- paged fine on the same
+   * network. transport-udp-alt is plain UDP on another port.
+   */
+  test('is UDP to a template, on its own port, and never offered SDES', async () => {
+    const s = await sip();
+    assert.equal(s.transportProtocol('transport-udp-alt'), 'udp');
+    assert.equal(s.transportProtocol('transport-tls'), 'tls');
+    assert.equal(s.sipPort('transport-udp-alt'), 5080);
+    assert.equal(s.sipPort('transport-udp'), 5060, 'the ordinary UDP port is unchanged');
+    assert.equal(s.sdesTransport('transport-udp-alt'), false, 'a key in clear beside the audio');
+  });
+
+  test('its port follows SIP_PORT_UDP_ALT, which has to match the bind', async () => {
+    process.env.SIP_PORT_UDP_ALT = '5090';
+    assert.equal((await sip()).sipPort('transport-udp-alt'), 5090);
+  });
+
+  test('the switch is known to have it only when a live section defines it', async () => {
+    // Commented out, as a copy of an older file would have it: not there.
+    writeTransports('[transport-udp]\nprotocol=udp\n;[transport-udp-alt]\n;protocol=udp\n');
+    assert.equal((await sip()).switchHasTransport('transport-udp-alt'), false);
+    writeTransports('[transport-udp]\nprotocol=udp\n\n[transport-udp-alt]\ntype=transport\nprotocol=udp\nbind=0.0.0.0:5080\n');
+    assert.equal((await sip()).switchHasTransport('transport-udp-alt'), true);
+    // Files that cannot be read are not evidence either way.
+    process.env.ASTERISK_ETC = path.join(dir, 'nowhere');
+    assert.equal((await sip()).switchHasTransport('transport-udp-alt'), null);
+  });
+
+  test('the shipped transports file defines it, on the default port', () => {
+    const shipped = fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'deploy', 'asterisk', 'pjsip-transports.conf'), 'utf8');
+    const live = shipped.split('\n').filter((l) => !/^\s*;/.test(l)).join('\n');
+    assert.match(live, /^\[transport-udp-alt\]\ntype = transport\nprotocol = udp\nbind = 0\.0\.0\.0:5080$/m);
+  });
+});

@@ -19,7 +19,31 @@ const ASTERISK_ETC = process.env.ASTERISK_ETC || '/etc/asterisk';
  * the signalling is encrypted, and 5060 can then be firewalled to the carrier
  * so the continuous background scanning has nothing to reach.
  */
-const TRANSPORTS = ['transport-udp', 'transport-tcp', 'transport-tls', 'transport-wss'];
+const TRANSPORTS = ['transport-udp', 'transport-tcp', 'transport-tls', 'transport-wss', 'transport-udp-alt'];
+
+/**
+ * Plain UDP on a port other than 5060, for handsets behind a router whose SIP
+ * ALG mangles SIP.
+ *
+ * A SIP ALG is a router feature that rewrites SIP passing through it, and it
+ * finds SIP by port: 5060. Found on two Fanvils behind a business gateway
+ * where the paged phone's answer was held back until the page was over, while
+ * phones from a hosted provider on the same network paged fine -- hosted
+ * providers run their handsets off 5060 for exactly this reason. Turning the
+ * ALG off is the real fix and is not always possible (some gateways keep
+ * inspecting 5060 with the setting off), so this is the one that does not
+ * depend on the router. The trunk stays on transport-udp and 5060.
+ */
+export const ALT_UDP = 'transport-udp-alt';
+
+/**
+ * The protocol a transport speaks, as a provisioning template wants it:
+ * udp, tcp, tls or wss. The alternate UDP port is still UDP -- a phone given
+ * "udp-alt" would read it as no transport it knows, and the vendor numbering
+ * (Yealink's 0/1/2, Fanvil's) keys off this.
+ */
+export const transportProtocol = (transport) =>
+  transport === ALT_UDP ? 'udp' : String(transport || '').replace(/^transport-/, '');
 
 /** True when this transport is SIP over a secure WebSocket -- i.e. a WebRTC client. */
 export const isWebSocket = (transport) => transport === 'transport-wss';
@@ -88,6 +112,8 @@ export function sipPort(transport = defaultTransport()) {
   // instead, where nothing speaks WebSocket, and the app gets a connection that
   // opens and then closes with nothing in the switch's log.
   if (isWebSocket(transport)) return Number(process.env.SIP_PORT_WSS || 8089);
+  // Must match the bind in [transport-udp-alt]; see ALT_UDP.
+  if (transport === ALT_UDP) return Number(process.env.SIP_PORT_UDP_ALT || 5080);
   return transport === 'transport-tls' ? tls : plain;
 }
 
@@ -542,6 +568,39 @@ export function switchHasTls() {
         .filter((l) => !/^\s*[;#]/.test(l))
         .join('\n');
       if (/^\s*protocol\s*=\s*tls\s*$/im.test(live)) return true;
+    }
+  }
+  return sawAnything ? false : null;
+}
+
+/**
+ * Whether the switch's configuration defines a transport by this name, with
+ * the same three answers as switchHasTls(): true, false, or null when the
+ * files cannot be read from here. An endpoint naming a transport that does
+ * not exist fails to load, and its phone cannot register -- so the portal
+ * refuses to assign one the switch is known not to have.
+ */
+export function switchHasTransport(name) {
+  const dirs = [path.join(ASTERISK_ETC, 'pjsip.d'), ASTERISK_ETC];
+  const header = new RegExp(`^\\s*\\[${name.replace(/[-]/g, '\\-')}\\]`, 'm');
+  let sawAnything = false;
+  for (const dir of dirs) {
+    let names;
+    try {
+      names = fs.readdirSync(dir).filter((n) => n.endsWith('.conf'));
+    } catch {
+      continue;
+    }
+    sawAnything = true;
+    for (const file of names) {
+      let text;
+      try {
+        text = fs.readFileSync(path.join(dir, file), 'utf8');
+      } catch {
+        continue;
+      }
+      const live = text.split('\n').filter((l) => !/^\s*[;#]/.test(l)).join('\n');
+      if (header.test(live)) return true;
     }
   }
   return sawAnything ? false : null;

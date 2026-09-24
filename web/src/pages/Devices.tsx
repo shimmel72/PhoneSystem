@@ -1053,9 +1053,17 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
                   placeholder="1234567890123"
                 />
               </Field>
-              <Field label="Transport">
+              <Field
+                label="Transport"
+                hint={
+                  form.transport === 'transport-udp-alt'
+                    ? 'Plain UDP on a port other than 5060, so a router’s SIP ALG leaves it alone. Re-read the phone after changing this.'
+                    : undefined
+                }
+              >
                 <Select value={form.transport} onChange={(e) => set({ transport: e.target.value })}>
                   <option value="transport-udp">UDP</option>
+                  <option value="transport-udp-alt">UDP, alternate port (router SIP ALG)</option>
                   <option value="transport-tcp">TCP</option>
                   <option value="transport-tls">TLS</option>
                   <option value="transport-wss">WSS (browser)</option>

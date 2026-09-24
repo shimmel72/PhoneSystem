@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { randomText, webSecret } from '../lib/slug.js';
 import { CODECS, validateCodecs } from '../lib/codecs.js';
-import { defaultTransport, sipPort, registrarHost, deviceCodecs } from '../lib/sip.js';
+import { defaultTransport, sipPort, registrarHost, deviceCodecs, transportProtocol, switchHasTransport, ALT_UDP } from '../lib/sip.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
@@ -179,7 +179,7 @@ router.get(
               : 'No registrar address is configured. Set SIP_REGISTRAR_HOST in server/.env to the ' +
                 'hostname handsets should register to.'),
         extension: ext?.number ?? '',
-        transport: device.transport.replace('transport-', ''),
+        transport: transportProtocol(device.transport),
         port: sipPort(device.transport),
         // The handset's own web-interface password, and shown even when the
         // SIP password is withheld.
@@ -221,6 +221,29 @@ function readable(stored) {
   }
 }
 
+
+/**
+ * A transport the switch is known not to have is refused here, while somebody
+ * is looking at the form. An endpoint naming a missing transport fails to
+ * load, and its phone cannot register -- with nothing on the handset to say
+ * why. Only the alternate UDP port is checked: it is the one transport a
+ * working install may simply not have added yet. Unknown (the portal cannot
+ * read the switch's files) is allowed, as everywhere else.
+ */
+function assertTransportAvailable(transport) {
+  if (transport === ALT_UDP && switchHasTransport(ALT_UDP) === false) {
+    throw new HttpError(
+      400,
+      `The switch has no alternate UDP port set up yet, so a phone given it could not register. ` +
+        `Add the [${ALT_UDP}] block from deploy/asterisk/pjsip-transports.conf to ` +
+        `/etc/asterisk/pjsip.d/00-transports.conf, restart Asterisk, and open UDP port ` +
+        `${sipPort(ALT_UDP)} in the firewall.`,
+      { field: 'transport' },
+    );
+  }
+  return transport;
+}
+
 const deviceSchema = z.object({
   label: z.string().min(2, 'Give the device a name'),
   kind: z.enum(['desk_phone', 'softphone', 'mobile', 'ata', 'conference']).optional(),
@@ -240,7 +263,7 @@ const deviceSchema = z.object({
   // Machine ID. Required for a model the portal registers with a vendor cloud;
   // see assertSerialFor.
   serial_number: z.string().optional(),
-  transport: z.enum(['transport-udp', 'transport-tcp', 'transport-tls', 'transport-wss']).optional(),
+  transport: z.enum(['transport-udp', 'transport-tcp', 'transport-tls', 'transport-wss', 'transport-udp-alt']).optional(),
   /**
    * Which codecs, in preference order.
    *
@@ -326,7 +349,7 @@ router.post(
         // render time. A phone's config file should be the same file today as
         // it was yesterday unless somebody changed something.
         encrypt(webSecret()),
-        body.transport ?? defaultTransport(),
+        assertTransportAvailable(body.transport ?? defaultTransport()),
         body.codecs ?? deviceCodecs(),
         body.max_contacts ?? 1,
         body.status ?? 'active',
@@ -387,6 +410,8 @@ router.patch(
           ? normalizeMac(body[key])
           : key === 'phone_model_id'
             ? assertModelUsable(body[key], device.tenant_id)
+            : key === 'transport'
+              ? assertTransportAvailable(body[key])
             // Trimmed on the way in, as on create. A serial pasted off a label
             // carries whitespace and the vendor compares it as a string, so an
             // untrimmed one is a device that looks right here and does not

@@ -1351,6 +1351,43 @@ same standing for the model behind each phone.
 
 ---
 
+## Phones behind a router's SIP ALG
+
+A SIP ALG is a router feature that rewrites SIP as it passes through, and it
+finds SIP by port: 5060. When it misbehaves, the symptoms are specific and
+look like a phone fault. A page connects on the paged phone and never on the
+switch, so there is no audio and the paged phone's hang-up ends nothing. The
+paged phone answers "100 Trying" and its "200 OK" only arrives after the page
+is over. Hosted providers run their handsets off 5060 for this reason, which
+is why their phones can page fine on a network where ours do not.
+
+Turning SIP ALG off on the router is the real fix. When that is not possible,
+or some gateways keep inspecting 5060 with the setting off, put the phones on
+**UDP, alternate port** on the Devices page and Re-read them. That is plain
+UDP on port 5080, which the ALG does not touch. The trunk stays on 5060.
+
+The switch has to be listening on that port first. Once per server:
+
+1. Add the `[transport-udp-alt]` block from
+   `deploy/asterisk/pjsip-transports.conf` to
+   `/etc/asterisk/pjsip.d/00-transports.conf`.
+2. Open the port and restart Asterisk. A new transport needs a restart, not a
+   reload:
+
+   ```
+   sudo firewall-cmd --permanent --add-port=5080/udp && sudo firewall-cmd --reload
+   sudo systemctl restart asterisk
+   ```
+
+Until the block is there, the portal refuses the setting and says what to
+add, because a phone given a port nothing listens on cannot register. A
+different port is set with `SIP_PORT_UDP_ALT` in `server/.env`, and it must
+match the block's `bind` line. `asterisk-doctor` reports devices on the
+alternate port when the switch has no such transport loaded.
+
+TLS also keeps SIP away from an ALG, but it needs a certificate the phones
+trust and encrypted audio on both sides. The alternate port needs neither.
+
 ## Keys on the phone
 
 The buttons beside a handset's screen. On every system anybody has used, this

@@ -630,4 +630,45 @@ describe('the T58W template', () => {
     assert.match(seen['older:transport-tls'], /<Media_Crypto>2<\/Media_Crypto>/);
     assert.match(seen['older:transport-udp'], /<Media_Crypto>0<\/Media_Crypto>/);
   });
+
+  test('a phone on the alternate UDP port is told UDP, that port, and no SRTP', () => {
+    // For a router whose SIP ALG mangles 5060: the phone must be sent to the
+    // other port, as plain UDP -- the protocol, not the transport's name, is
+    // what each vendor's numbering reads.
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         const { renderForDevice } = await import('./src/services/provisioning.js');
+         const { renderPjsipConf } = await import('./src/services/asterisk.js');
+         // The device's own model, set here: the case above leaves it on a Fanvil.
+         const t58 = db.prepare("SELECT id FROM phone_models WHERE vendor = 'Yealink' AND model LIKE 'T58W%' AND reseller_id IS NULL").get().id;
+         db.prepare("UPDATE devices SET transport = 'transport-udp-alt', phone_model_id = ? WHERE id = 1").run(t58);
+         const yealink = renderForDevice(1).body;
+         const fanvilId = db.prepare("SELECT id FROM phone_models WHERE vendor = 'Fanvil' AND model = 'X / XU series' AND reseller_id IS NULL").get().id;
+         db.prepare('UPDATE devices SET phone_model_id = ? WHERE id = 1').run(fanvilId);
+         process.stdout.write('@@' + JSON.stringify({ yealink, fanvil: renderForDevice(1).body, pjsip: renderPjsipConf(1) }));`,
+      ],
+      {
+        cwd: ROOT,
+        env: { ...process.env, DB_PATH: db2, SIP_REGISTRAR_HOST: 'pbx.example.com', SRTP_REQUIRED: 'true' },
+        stdio: 'pipe',
+        encoding: 'utf8',
+      },
+    );
+    const { yealink, fanvil, pjsip } = JSON.parse(out.slice(out.indexOf('@@') + 2));
+    assert.match(yealink, /^account\.1\.sip_server\.1\.port = 5080$/m);
+    assert.match(yealink, /^account\.1\.sip_server\.1\.transport_type = 0$/m);
+    assert.match(yealink, /^account\.1\.srtp_encryption = 0$/m);
+    assert.match(fanvil, /<RegisterPort>5080<\/RegisterPort>/);
+    assert.match(fanvil, /<Transport>0<\/Transport>/);
+    assert.match(fanvil, /<MediaCrypto>0<\/MediaCrypto>/);
+    // And the switch's side of the same phone: that transport, no SDES.
+    const endpoint = pjsip.slice(pjsip.indexOf('type=endpoint'));
+    assert.match(endpoint, /^transport=transport-udp-alt$/m);
+    assert.doesNotMatch(endpoint.split('\n[')[0], /media_encryption=/);
+  });
 });

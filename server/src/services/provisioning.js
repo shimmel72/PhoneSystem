@@ -18,7 +18,7 @@ const readable = (stored) => {
   }
 };
 import { codecsFanvil, codecsGrandstream, codecsPolycom, codecsYealink } from '../lib/codecs.js';
-import { registrarHost, sipPort, sdesTransport, srtpRequired } from '../lib/sip.js';
+import { registrarHost, sipPort, sdesTransport, srtpRequired, transportProtocol } from '../lib/sip.js';
 import { orbitForPhones, orbitSlots, parkKeysYealink, parkKeysPolycom } from '../lib/parking.js';
 import { fullKeyPlan, keysYealink, keysPolycom, keysFanvil } from '../lib/phone-keys.js';
 import { FEATURE_CODES } from '../lib/feature-codes.js';
@@ -401,7 +401,7 @@ export function deviceVariables(deviceId) {
   if (!device) return null;
 
   const mac = (device.mac_address || '').toLowerCase();
-  const transport = device.transport.replace('transport-', '');
+  const transport = transportProtocol(device.transport);
   const registrar = registrarHost();
 
   // The account's park orbit, if it has one. Everything below renders to an

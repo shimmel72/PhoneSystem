@@ -424,6 +424,20 @@ if (hasSystemctl()) {
             'sudo asterisk -rx "pjsip reload"');
       } else {
         ok('SIP transports', `${lines.length} transport(s) loaded`);
+        // Devices put on the alternate UDP port (for a router's SIP ALG) need
+        // the transport to exist on the running switch, or their endpoints do
+        // not load and the phones cannot register.
+        const onAlt = db.prepare("SELECT count(*) AS n FROM devices WHERE transport = 'transport-udp-alt'").get().n;
+        if (onAlt && !lines.some((l) => /\btransport-udp-alt\b/.test(l))) {
+          bad('SIP transports',
+            `${onAlt} device(s) are set to UDP on the alternate port, and the switch has no transport-udp-alt ` +
+              'loaded -- their endpoints fail to load and those phones cannot register',
+            'add the [transport-udp-alt] block from deploy/asterisk/pjsip-transports.conf to ' +
+              '/etc/asterisk/pjsip.d/00-transports.conf, open the port in the firewall, then ' +
+              'sudo systemctl restart asterisk');
+        } else if (onAlt) {
+          ok('SIP transports', `${onAlt} device(s) on the alternate UDP port, and the switch is listening on it`);
+        }
       }
     }
   }

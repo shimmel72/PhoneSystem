@@ -8,6 +8,7 @@ import {
   isWebSocket, websocketUri, iceServers, switchKnowsEndpoint, mobileCodecs,
   appQualifySeconds,
   appRegisterSeconds,
+  transportProtocol,
 } from './sip.js';
 import { impliedExtensionFor } from './device-lines.js';
 import { assertHoldsLine, membership } from './endpoint-users.js';
@@ -346,7 +347,7 @@ export function appConfig(user, device) {
       server,
       domain: tenant.sip_domain,
       port: sipPort(device.transport),
-      transport: device.transport.replace('transport-', ''),
+      transport: transportProtocol(device.transport),
       codecs: device.codecs.split(',').filter(Boolean),
       // What to do about the *media*, which is a separate decision from the
       // signalling and the one that is quietly got wrong. TLS encrypts who
