@@ -212,8 +212,8 @@ describe('the Fanvil template', () => {
   test('brings each earlier release forward, and each differs from the last by its fix alone', () => {
     // Only a byte-identical row is replaced, so the outgoing text has to be
     // exactly what shipped -- and each change has to be exactly its fix.
-    const [first, second, third, fourth] = fanvil().supersedes;
-    assert.ok(first && second && third && fourth, 'all four earlier releases are recorded');
+    const [first, second, third, fourth, fifth] = fanvil().supersedes;
+    assert.ok(first && second && third && fourth && fifth, 'all five earlier releases are recorded');
     // The second release was the first plus the version element.
     assert.ok(!first.includes('<Version>'));
     assert.equal(
@@ -235,11 +235,15 @@ describe('the Fanvil template', () => {
                         'RTPKeepAlive>1', 'EnableRport>1', 'NATUDPUpdate>2', 'UDPUpdateTTL>30']) {
       assert.ok(fourth.includes(kept), `the sysConf release dropped ${kept}`);
     }
-    // The current one is the fourth with silence suppression switched off,
-    // and nothing else.
-    const current = fanvil().template;
+    // The fifth is the fourth with silence suppression switched off, and
+    // nothing else.
     assert.ok(!fourth.includes('<VAD>'));
-    assert.equal(current.replace(/    <!-- No silence suppression\.[\s\S]*?<VAD>0<\/VAD>\n/, ''), fourth);
+    assert.equal(fifth.replace(/    <!-- No silence suppression\.[\s\S]*?<VAD>0<\/VAD>\n/, ''), fourth);
+    // The current one is the fifth with SRTP set from the transport, and
+    // nothing else.
+    const current = fanvil().template;
+    assert.ok(!fifth.includes('MediaCrypto'));
+    assert.equal(current.replace(/      <!-- Encrypted audio \(SRTP\)[\s\S]*?<\/MediaCrypto>\n/, ''), fifth);
   });
 });
 
@@ -586,5 +590,44 @@ describe('the T58W template', () => {
     const { cfg, pjsip } = JSON.parse(out.slice(out.indexOf('@@') + 2));
     assert.match(cfg, /^account\.1\.srtp_encryption = 2$/m);
     assert.match(pjsip, /^media_encryption_optimistic=no$/m);
+  });
+
+  test('a Fanvil is told the same thing, in both dialects', () => {
+    // Found on two X303Ws moved to TLS: every call was refused with 488 Not
+    // Acceptable Here, because the switch requires SRTP and the Fanvil
+    // template never told the phone to encrypt. Same device, rendered with
+    // each Fanvil starter, on TLS and then on UDP.
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         const { renderForDevice } = await import('./src/services/provisioning.js');
+         const model = (name) => db.prepare("SELECT id FROM phone_models WHERE vendor = 'Fanvil' AND model = ? AND reseller_id IS NULL").get(name).id;
+         const seen = {};
+         for (const [key, name] of [['sysconf', 'X / XU series'], ['older', 'X-S / X-G series (older firmware)']]) {
+           db.prepare('UPDATE devices SET phone_model_id = ? WHERE id = 1').run(model(name));
+           for (const transport of ['transport-tls', 'transport-udp']) {
+             db.prepare('UPDATE devices SET transport = ? WHERE id = 1').run(transport);
+             seen[key + ':' + transport] = renderForDevice(1).body;
+           }
+         }
+         process.stdout.write('@@' + JSON.stringify(seen));`,
+      ],
+      {
+        cwd: ROOT,
+        env: { ...process.env, DB_PATH: db2, SIP_REGISTRAR_HOST: 'pbx.example.com', SRTP_REQUIRED: 'true' },
+        stdio: 'pipe',
+        encoding: 'utf8',
+      },
+    );
+    const seen = JSON.parse(out.slice(out.indexOf('@@') + 2));
+    assert.match(seen['sysconf:transport-tls'], /<Transport>3<\/Transport>/);
+    assert.match(seen['sysconf:transport-tls'], /<MediaCrypto>2<\/MediaCrypto>/);
+    assert.match(seen['sysconf:transport-udp'], /<MediaCrypto>0<\/MediaCrypto>/);
+    assert.match(seen['older:transport-tls'], /<Media_Crypto>2<\/Media_Crypto>/);
+    assert.match(seen['older:transport-udp'], /<Media_Crypto>0<\/Media_Crypto>/);
   });
 });

@@ -2281,6 +2281,40 @@ const FANVIL_V5 = FANVIL_V4.replace(
 `,
 );
 
+/*
+ * The sixth release: encrypted audio when the line is on TLS.
+ *
+ * Found on two X303Ws moved to TLS to get their SIP past a router's SIP
+ * ALG: every call, pages included, was refused with 488 Not Acceptable
+ * Here. The switch requires SRTP on a TLS endpoint by default
+ * (SRTP_REQUIRED), and this template never told the phone to encrypt, so
+ * it offered plain audio and was refused. The Yealink template has set its
+ * equivalent from the device's transport all along; this is the same
+ * decision, in Fanvil's numbering (0 off, 1 optional, 2 compulsory), so the
+ * phone and its endpoint cannot disagree. A UDP line is written 0, as
+ * before.
+ */
+const FANVIL_V6 = FANVIL_V5.replace(
+  '      <Transport>{{transport_fanvil_sysconf}}</Transport>\n',
+  `      <Transport>{{transport_fanvil_sysconf}}</Transport>
+      <!-- Encrypted audio (SRTP), matched to the transport: off on UDP,
+           and on TLS what the switch requires. A phone that offers plain
+           audio to a switch that requires SRTP has every call refused with
+           488 Not Acceptable Here. -->
+      <MediaCrypto>{{srtp_fanvil}}</MediaCrypto>
+`,
+);
+
+/* The same fix in the older dialect, for the older-firmware starter. */
+const FANVIL_V3_SRTP = FANVIL_V3.replace(
+  '        <Transport>{{transport_fanvil}}</Transport>\n',
+  `        <Transport>{{transport_fanvil}}</Transport>
+        <!-- Encrypted audio (SRTP), matched to the transport: off on UDP,
+             and on TLS what the switch requires. -->
+        <Media_Crypto>{{srtp_fanvil}}</Media_Crypto>
+`,
+);
+
 export const LAST_RELEASE = {
   'Yealink T4x / T5x series': YEALINK_V8 + '{{autoprovision_yealink}}\n',
   'Yealink T58W / T58W Pro': YEALINK_T58W_V7 + '{{autoprovision_yealink}}\n',
@@ -2493,7 +2527,7 @@ export const STARTER_PHONE_MODELS = [
     // Every earlier release's text, so a deployment holding one is brought
     // forward to the dialect the phone reads whole, keys included, without
     // anybody editing a template.
-    supersedes: [FANVIL_V1, FANVIL_V2, FANVIL_V3, FANVIL_V4],
+    supersedes: [FANVIL_V1, FANVIL_V2, FANVIL_V3, FANVIL_V4, FANVIL_V5],
     notes:
       'The <sysConf> dialect current Fanvil firmware speaks natively: the X303, the XU refresh, ' +
       'X5U and later, and the V and J series that share the firmware. Earlier releases of this ' +
@@ -2501,7 +2535,8 @@ export const STARTER_PHONE_MODELS = [
       'compatibility mode that takes the line and drops the rest: an X303W registered from it and ' +
       'showed none of its keys. The DSS keys are now written from the Devices page, in every ' +
       'spelling the family uses; a device with no keys set writes nothing and the phone\'s keys ' +
-      'are left as the phone has them. Answers a page: intercom on and left unmuted, silence ' +
+      'are left as the phone has them. On TLS the phone encrypts its audio (SRTP), which the ' +
+      'switch requires; without it every call is refused with 488 Not Acceptable Here. Answers a page: intercom on and left unmuted, silence ' +
       'suppression (VAD) off, with an RTP keep-alive and a SIP keep-alive every thirty seconds, ' +
       'because a Fanvil behind NAT that sends nothing is one the switch has no way back to, and ' +
       'on a page nobody at the paged end speaks. A phone provisioned before this ' +
@@ -2520,19 +2555,20 @@ export const STARTER_PHONE_MODELS = [
       'Provision. If a phone takes this file and applies nothing, it speaks the older dialect: ' +
       'export its configuration from its web page, and if the export opens with ' +
       '<VOIP_CONFIG_FILE> move the device to the "older firmware" model.',
-    template: FANVIL_V5,
+    template: FANVIL_V6,
   },
   {
     vendor: 'Fanvil',
     model: 'X-S / X-G series (older firmware)',
     file_pattern: '{mac}.cfg',
     format: 'xml',
-    // The last old-dialect release, kept as a starter of its own for the
-    // phones that speak only that dialect. Nothing is brought forward into
-    // it: a deployment holding this text is on the main starter's list and
-    // is moved to the sysConf release, which is the right answer for every
-    // phone that can read it.
-    supersedes: [],
+    // The old dialect, kept as a starter of its own for the phones that speak
+    // only that dialect. A row under this model's name still holding the
+    // third release is brought forward to the same text with SRTP set from
+    // the transport; a row under the main model's name holding it goes to
+    // the sysConf release instead, which is the right answer for every phone
+    // that can read it.
+    supersedes: [FANVIL_V3],
     notes:
       'The flat <VOIP_CONFIG_FILE> dialect, for Fanvil firmware that predates <sysConf>: the ' +
       'X2 / X3 / X4 S and G models, the X1S, the H series hotel phones and the i-series ' +
@@ -2544,7 +2580,8 @@ export const STARTER_PHONE_MODELS = [
       'keep-alives, the line and its codecs, as the main template sets them. The 12-hour clock, ' +
       'the missed-call pop-up and the web password are not set. Zero-touch is via FDPS as for ' +
       'the main model, and a Fanvil set up by hand needs the provisioning server and its ' +
-      'download credentials typed into Auto Provision.',
-    template: FANVIL_V3,
+      'download credentials typed into Auto Provision. On TLS the audio is encrypted, as the ' +
+      'switch requires.',
+    template: FANVIL_V3_SRTP,
   },
 ];

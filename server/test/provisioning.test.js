@@ -2471,15 +2471,22 @@ describe('bringing a starter template forward on upgrade', () => {
     // Every earlier release is named, so a deployment holding any of them is
     // brought forward: three in the old dialect, and the first sysConf
     // release, which had silence suppression at the phone's default.
-    assert.equal(fanvil.supersedes.length, 4);
+    assert.equal(fanvil.supersedes.length, 5);
     assert.ok(fanvil.supersedes.slice(0, 3).every((old) => /<VOIP_CONFIG_FILE>/.test(old) && !/<sysConf>/.test(old)));
     assert.match(fanvil.supersedes[3], /<sysConf>/);
     assert.doesNotMatch(fanvil.supersedes[3], /<VAD>/);
+    // The fifth had no SRTP setting, so on TLS every call was refused with
+    // 488 Not Acceptable Here. The current one sets it from the transport.
+    assert.doesNotMatch(fanvil.supersedes[4], /MediaCrypto/);
+    assert.match(fanvil.template, /<Transport>\{\{transport_fanvil_sysconf\}\}<\/Transport>[\s\S]*?<MediaCrypto>\{\{srtp_fanvil\}\}<\/MediaCrypto>/);
     // And the phones that speak only the old dialect keep a starter of their own.
     const older = STARTER_PHONE_MODELS.find((m) => m.vendor === 'Fanvil' && /older firmware/.test(m.model));
     assert.ok(older, 'the older-firmware starter is missing');
-    assert.equal(older.template, fanvil.supersedes[2], 'it holds the last old-dialect release');
-    assert.deepEqual(older.supersedes, [], 'nothing is brought forward into it');
+    // It holds the last old-dialect release with SRTP added, and brings a row
+    // still holding that release forward.
+    assert.deepEqual(older.supersedes, [fanvil.supersedes[2]]);
+    assert.match(older.template, /<Media_Crypto>\{\{srtp_fanvil\}\}<\/Media_Crypto>/);
+    assert.equal(older.template.replace(/        <!-- Encrypted audio[\s\S]*?<\/Media_Crypto>\n/, ''), fanvil.supersedes[2]);
   });
 
   test('the admin password in a file is this handset\'s own, and never a shared one', async () => {

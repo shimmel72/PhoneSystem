@@ -187,6 +187,11 @@ export const VARIABLES = [
     'Yealink’s numbering for media encryption, matched to this device’s transport: ' +
       '0 off, 1 optional, 2 compulsory',
   ],
+  [
+    'srtp_fanvil',
+    'Fanvil’s numbering for media encryption (SRTP), matched to this device’s transport: ' +
+      '0 off, 1 optional, 2 compulsory',
+  ],
   ['domain', 'The account’s SIP domain'],
   ['codecs', 'Allowed codecs, comma separated — exactly what the switch will answer with'],
   [
@@ -469,6 +474,11 @@ export function deviceVariables(deviceId) {
       // succeeds and downgrades the call in silence. Hardcode 2 and every UDP
       // phone on the platform stops being able to make a call at all.
       srtp_yealink: sdesTransport(device.transport) ? (srtpRequired() ? '2' : '1') : '0',
+      // Fanvil numbers it the same way. Left out of the Fanvil template until
+      // an X303W on TLS was refused every call with 488 Not Acceptable Here:
+      // SRTP is required by default, and a phone that was never told to
+      // encrypt offers plain audio the switch will not take.
+      srtp_fanvil: sdesTransport(device.transport) ? (srtpRequired() ? '2' : '1') : '0',
       domain: device.sip_domain,
       codecs: device.codecs,
       codecs_yealink: codecsYealink(device.codecs),

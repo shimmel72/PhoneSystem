@@ -1270,7 +1270,10 @@ particularly:
   same trap as Yealink's `user_name`, and the same symptom: a handset refused
   with credentials that are entirely correct. TLS is `<Transport>3` in this
   dialect where the older one had 2, so the template reads
-  `{{transport_fanvil_sysconf}}`.
+  `{{transport_fanvil_sysconf}}`. On TLS the phone is told to encrypt its
+  audio (`MediaCrypto`, from `{{srtp_fanvil}}`), because the switch requires
+  SRTP on a TLS endpoint: a Fanvil on TLS without it has every call, pages
+  included, refused with **488 Not Acceptable Here**.
 - **Fanvil X-S / X-G (older firmware)** is the older dialect kept as its own
   starter, for the X1, X2, X3, X3S, X3G, X4, X4G, X5S and X6 on their original
   firmware, which speak nothing else. **Which dialect a phone speaks is the
