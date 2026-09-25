@@ -104,4 +104,30 @@ describe('the alternate UDP port on a device', () => {
     assert.equal(creds.body.data.transport, 'udp');
     assert.equal(creds.body.data.port, 5080);
   });
+
+  test('a provisioned phone moved to another transport is told to restart, over the one it is on', async () => {
+    // Re-read addresses the endpoint, and the switch sends it over the
+    // endpoint's transport -- which the save changes about two seconds later.
+    // After that, a check-sync to a phone still on UDP goes out over TLS and
+    // never arrives, so the phone never fetches the file that would move it.
+    // Found when no phone, of either make, ever tried TLS. So the save sends
+    // the restart itself, before it answers and so before the switch changes.
+    const models = await api('/provisioning/models?tenantId=1');
+    const fanvil = (models.body.data ?? []).find((m) => m.vendor === 'Fanvil' && m.model === 'X / XU series');
+    assert.ok(fanvil, JSON.stringify(models.body).slice(0, 300));
+    const onModel = await api('/devices/1?tenantId=1', { method: 'PATCH', body: { phone_model_id: fanvil.id } });
+    assert.equal(onModel.status, 200, JSON.stringify(onModel.body));
+    assert.equal(onModel.body.transport_notice, undefined, 'no transport change, no restart');
+
+    const r = await api('/devices/1?tenantId=1', { method: 'PATCH', body: { transport: 'transport-tls' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.transport_notice?.sent, true, JSON.stringify(r.body));
+    assert.equal(r.body.transport_notice.event, 'check-sync;reboot=true');
+    assert.match(r.body.transport_notice.message, /TLS on port 5061/);
+
+    // Saving the same transport again is not a change, and restarts nothing.
+    const again = await api('/devices/1?tenantId=1', { method: 'PATCH', body: { transport: 'transport-tls', label: 'Desk' } });
+    assert.equal(again.status, 200, JSON.stringify(again.body));
+    assert.equal(again.body.transport_notice, undefined);
+  });
 });

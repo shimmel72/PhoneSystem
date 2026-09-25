@@ -799,10 +799,16 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
             ? (body.vendor || '').trim() || 'Phone'
             : body.label,
       };
-      return device ? patch(`/devices/${device.id}`, payload) : post(`/devices${qs(params)}`, payload);
+      // The envelope on an edit, because a transport change comes back with
+      // what the phone was told -- see transport_notice in routes/devices.js.
+      return device
+        ? api<any>(`/devices/${device.id}`, { method: 'PATCH', body: payload, envelope: true })
+        : post(`/devices${qs(params)}`, payload);
     },
     invalidate: [['devices'], ['extensions'], ['provisioning-status']],
-    success: device ? 'Device saved' : 'Device added',
+    success: (data: any) =>
+      !device ? 'Device added' : data?.transport_notice?.message ? `Device saved. ${data.transport_notice.message}` : 'Device saved',
+    tone: (data: any) => (data?.transport_notice && !data.transport_notice.sent ? 'warning' : 'good'),
     onDone: onClose,
   });
 

@@ -21,6 +21,8 @@ import { assertTenantServed } from '../lib/service.js';
 import {
   forgetDeviceRedirect, modelNeedsSerial, syncDeviceRedirect, vendorOfDevice,
 } from '../services/device-redirect.js';
+import { asterisk } from '../services/asterisk.js';
+import { rebootEvent } from '../lib/reboot-event.js';
 
 export const router = Router();
 
@@ -496,7 +498,47 @@ router.patch(
       redirect = await syncDeviceRedirect(device.id, { reason: 'changed' });
     }
 
-    res.json({ data: publicDevice(device.id), ...(redirect ? { redirect } : {}) });
+    // A transport change has to reach the phone over the transport it is on
+    // now. Re-read is a check-sync NOTIFY addressed to the endpoint, and the
+    // switch sends it over the endpoint's configured transport -- which the
+    // save is about to change, about two seconds from now (auto-apply). Once
+    // it has, a check-sync to a phone still on UDP goes out over TLS to a
+    // port the phone is not listening on and never arrives, so the phone
+    // never fetches the file that would move it: found when no phone, of any
+    // make, ever tried TLS after being set to it and "re-read". Sent here,
+    // before the response and so before the switch changes, it goes the way
+    // the phone can hear it. A restart rather than a re-read, so the phone
+    // registers afresh on the new transport.
+    let transportNotice;
+    if (body.transport !== undefined && body.transport !== device.transport && device.phone_model_id) {
+      const vendor = db.prepare('SELECT vendor FROM phone_models WHERE id = ?').get(device.phone_model_id)?.vendor;
+      const event = rebootEvent(vendor);
+      const result = await asterisk()
+        .notifyEndpoint(device.sip_username, event)
+        .catch((err) => ({ success: false, message: err.message }));
+      transportNotice = {
+        sent: Boolean(result.success),
+        event,
+        message: result.success
+          ? `${device.label} was told to restart and fetch its new settings before the switch moved it to ` +
+            `${transportProtocol(body.transport).toUpperCase()} on port ${sipPort(body.transport)}.`
+          : `${device.label} could not be told to restart (${result.message}). Restart it by hand: until it ` +
+            'fetches its new settings it is on the old transport, and the switch will not reach it.',
+      };
+      audit(req, {
+        action: 'provisioning.reboot_sent',
+        entity: 'device',
+        entityId: device.id,
+        tenantId: device.tenant_id,
+        detail: { event, success: transportNotice.sent, message: result.message, reason: 'transport changed' },
+      });
+    }
+
+    res.json({
+      data: publicDevice(device.id),
+      ...(redirect ? { redirect } : {}),
+      ...(transportNotice ? { transport_notice: transportNotice } : {}),
+    });
   }),
 );
 

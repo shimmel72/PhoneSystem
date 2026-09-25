@@ -1388,6 +1388,15 @@ alternate port when the switch has no such transport loaded.
 TLS also keeps SIP away from an ALG, but it needs a certificate the phones
 trust and encrypted audio on both sides. The alternate port needs neither.
 
+**Changing a phone's transport restarts it on save.** Re-read reaches a phone
+over the transport its endpoint is set to. Once the switch has moved the
+endpoint to the new transport, which happens within seconds of a save, a
+Re-read goes out over a transport the phone is not using yet, and the phone
+never hears it. So saving a new transport on a provisioned phone sends the
+restart at once, over the old transport, before the switch changes. The
+message after saving says whether it went. If it did not, restart the phone
+by hand: until it fetches its new file, the switch cannot reach it.
+
 ## Keys on the phone
 
 The buttons beside a handset's screen. On every system anybody has used, this
