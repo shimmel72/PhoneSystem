@@ -16,11 +16,27 @@ import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// The portal's own settings first. Without them this read DB_PATH from the
+// shell only, fell back to the default path on a server that keeps its
+// database elsewhere, and opened an empty file there: "no such table:
+// audit_log", from a log that was full of requests.
+const { loadEnv } = await import('./lib/load-env.mjs');
+loadEnv(path.join(here, '..', 'server', '.env'));
 const dbPath = process.env.DB_PATH
   ? path.resolve(path.join(here, '..', 'server'), process.env.DB_PATH)
   : path.join(here, '..', 'server', 'data', 'phonesystem.db');
 
-const db = new Database(dbPath, { readonly: true });
+let db;
+try {
+  db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  db.prepare('SELECT 1 FROM audit_log LIMIT 1').get();
+} catch (err) {
+  console.error(
+    `\nThe portal's database is not at ${dbPath} (${err.message}).\n` +
+      'Set DB_PATH in server/.env to where it is, or pass it: DB_PATH=/path/to/phonesystem.db\n',
+  );
+  process.exit(1);
+}
 const hours = Number(process.argv[2] || 24);
 
 const rows = db
