@@ -2356,7 +2356,9 @@ describe('bringing a starter template forward on upgrade', () => {
     const { STARTER_PHONE_MODELS, LAST_RELEASE } = await import('../src/data/phone-models.js');
 
     const carrying = STARTER_PHONE_MODELS.filter((m) => /\{\{\s*autoprovision_/.test(m.template));
-    assert.equal(carrying.length, 5, 'the set of templates carrying the block changed');
+    // Five Yealink and Polycom starters, and the two Fanvil ones since their
+    // files began writing the provisioning server too.
+    assert.equal(carrying.length, 7, 'the set of templates carrying the block changed');
     assert.equal(
       Object.keys(LAST_RELEASE).length,
       carrying.length,
@@ -2471,7 +2473,7 @@ describe('bringing a starter template forward on upgrade', () => {
     // Every earlier release is named, so a deployment holding any of them is
     // brought forward: three in the old dialect, and the first sysConf
     // release, which had silence suppression at the phone's default.
-    assert.equal(fanvil.supersedes.length, 5);
+    assert.equal(fanvil.supersedes.length, 6);
     assert.ok(fanvil.supersedes.slice(0, 3).every((old) => /<VOIP_CONFIG_FILE>/.test(old) && !/<sysConf>/.test(old)));
     assert.match(fanvil.supersedes[3], /<sysConf>/);
     assert.doesNotMatch(fanvil.supersedes[3], /<VAD>/);
@@ -2479,14 +2481,24 @@ describe('bringing a starter template forward on upgrade', () => {
     // 488 Not Acceptable Here. The current one sets it from the transport.
     assert.doesNotMatch(fanvil.supersedes[4], /MediaCrypto/);
     assert.match(fanvil.template, /<Transport>\{\{transport_fanvil_sysconf\}\}<\/Transport>[\s\S]*?<MediaCrypto>\{\{srtp_fanvil\}\}<\/MediaCrypto>/);
+    // And where to fetch from next time, in every file: FDPS says it once.
+    assert.doesNotMatch(fanvil.supersedes[5], /autoprovision_fanvil/);
+    assert.match(fanvil.template, /\{\{autoprovision_fanvil\}\}\n<\/sysConf>\n$/);
     // And the phones that speak only the old dialect keep a starter of their own.
     const older = STARTER_PHONE_MODELS.find((m) => m.vendor === 'Fanvil' && /older firmware/.test(m.model));
     assert.ok(older, 'the older-firmware starter is missing');
     // It holds the last old-dialect release with SRTP added, and brings a row
     // still holding that release forward.
-    assert.deepEqual(older.supersedes, [fanvil.supersedes[2]]);
+    assert.equal(older.supersedes[0], fanvil.supersedes[2]);
+    assert.equal(older.supersedes.length, 2);
     assert.match(older.template, /<Media_Crypto>\{\{srtp_fanvil\}\}<\/Media_Crypto>/);
-    assert.equal(older.template.replace(/        <!-- Encrypted audio[\s\S]*?<\/Media_Crypto>\n/, ''), fanvil.supersedes[2]);
+    assert.match(older.template, /\{\{autoprovision_fanvil_legacy\}\}\n<\/VOIP_CONFIG_FILE>\n$/);
+    assert.equal(
+      older.template
+        .replace(/        <!-- Encrypted audio[\s\S]*?<\/Media_Crypto>\n/, '')
+        .replace('{{autoprovision_fanvil_legacy}}\n', ''),
+      fanvil.supersedes[2],
+    );
   });
 
   test('the admin password in a file is this handset\'s own, and never a shared one', async () => {

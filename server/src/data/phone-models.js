@@ -2315,6 +2315,24 @@ const FANVIL_V3_SRTP = FANVIL_V3.replace(
 `,
 );
 
+/*
+ * The seventh release: the file says where to fetch from next time.
+ *
+ * The Yealink and Polycom templates have always carried their provisioning
+ * server and the phone's fetch credential; the Fanvil one left it to FDPS,
+ * which writes it into the phone once, when it redirects it. Found when two
+ * X303Ws stopped fetching entirely: restarts sent from the portal reached
+ * them and no request followed, so every template change after that -- the
+ * encryption setting, the transport -- sat in the portal and never reached a
+ * phone. {{autoprovision_fanvil}} renders nothing on an account with no
+ * public provisioning URL, so nothing blank is ever written into a phone.
+ */
+const FANVIL_V7 = FANVIL_V6.replace('</sysConf>\n', '{{autoprovision_fanvil}}\n</sysConf>\n');
+const FANVIL_V3_SRTP_AP = FANVIL_V3_SRTP.replace(
+  '</VOIP_CONFIG_FILE>\n',
+  '{{autoprovision_fanvil_legacy}}\n</VOIP_CONFIG_FILE>\n',
+);
+
 export const LAST_RELEASE = {
   'Yealink T4x / T5x series': YEALINK_V8 + '{{autoprovision_yealink}}\n',
   'Yealink T58W / T58W Pro': YEALINK_T58W_V7 + '{{autoprovision_yealink}}\n',
@@ -2325,6 +2343,9 @@ export const LAST_RELEASE = {
     '{{codecs_polycom}}',
     '{{codecs_polycom}}\n{{autoprovision_polycom}}',
   ),
+  // The release before the Fanvil files wrote their provisioning server.
+  'Fanvil X / XU series': FANVIL_V6,
+  'Fanvil X-S / X-G series (older firmware)': FANVIL_V3_SRTP,
 };
 
 export const STARTER_PHONE_MODELS = [
@@ -2527,7 +2548,7 @@ export const STARTER_PHONE_MODELS = [
     // Every earlier release's text, so a deployment holding one is brought
     // forward to the dialect the phone reads whole, keys included, without
     // anybody editing a template.
-    supersedes: [FANVIL_V1, FANVIL_V2, FANVIL_V3, FANVIL_V4, FANVIL_V5],
+    supersedes: [FANVIL_V1, FANVIL_V2, FANVIL_V3, FANVIL_V4, FANVIL_V5, FANVIL_V6],
     notes:
       'The <sysConf> dialect current Fanvil firmware speaks natively: the X303, the XU refresh, ' +
       'X5U and later, and the V and J series that share the firmware. Earlier releases of this ' +
@@ -2548,14 +2569,14 @@ export const STARTER_PHONE_MODELS = [
       'project guessed at would read as configured on the screen and do nothing on the phone. ' +
       'Set them on the handset or in an FDPS configuration group. DTMF is left alone too; see ' +
       'the comment in the file. Zero-touch is via FDPS — add the client credentials above, and ' +
-      'registering a phone puts its MAC in a configuration group pointing here. That group is ' +
-      'also what writes the provisioning server and its download credentials into the handset, ' +
-      'so unlike the Yealink and Polycom templates this one does not repeat them: FDPS has ' +
-      'already put them there. A Fanvil set up by hand or by DHCP needs them typed into Auto ' +
-      'Provision. If a phone takes this file and applies nothing, it speaks the older dialect: ' +
+      'registering a phone puts its MAC in a configuration group pointing here. FDPS writes the ' +
+      'provisioning server into the handset once, when it redirects it; this file writes it again ' +
+      'every time, with the phone\'s own download credential and a fetch at every restart, so a ' +
+      'restart sent from the portal always brings the phone back here. A Fanvil set up by hand or ' +
+      'by DHCP needs the server typed into Auto Provision once, for its first fetch. If a phone takes this file and applies nothing, it speaks the older dialect: ' +
       'export its configuration from its web page, and if the export opens with ' +
       '<VOIP_CONFIG_FILE> move the device to the "older firmware" model.',
-    template: FANVIL_V6,
+    template: FANVIL_V7,
   },
   {
     vendor: 'Fanvil',
@@ -2568,7 +2589,7 @@ export const STARTER_PHONE_MODELS = [
     // the transport; a row under the main model's name holding it goes to
     // the sysConf release instead, which is the right answer for every phone
     // that can read it.
-    supersedes: [FANVIL_V3],
+    supersedes: [FANVIL_V3, FANVIL_V3_SRTP],
     notes:
       'The flat <VOIP_CONFIG_FILE> dialect, for Fanvil firmware that predates <sysConf>: the ' +
       'X2 / X3 / X4 S and G models, the X1S, the H series hotel phones and the i-series ' +
@@ -2579,9 +2600,9 @@ export const STARTER_PHONE_MODELS = [
       'Devices page are not written into this file. Intercom on and unmuted, RTP and SIP ' +
       'keep-alives, the line and its codecs, as the main template sets them. The 12-hour clock, ' +
       'the missed-call pop-up and the web password are not set. Zero-touch is via FDPS as for ' +
-      'the main model, and a Fanvil set up by hand needs the provisioning server and its ' +
-      'download credentials typed into Auto Provision. On TLS the audio is encrypted, as the ' +
+      'the main model, and the file writes the provisioning server and the phone\'s download ' +
+      'credential every time, as the main template does. On TLS the audio is encrypted, as the ' +
       'switch requires.',
-    template: FANVIL_V3_SRTP,
+    template: FANVIL_V3_SRTP_AP,
   },
 ];

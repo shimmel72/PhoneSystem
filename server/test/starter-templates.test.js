@@ -212,8 +212,8 @@ describe('the Fanvil template', () => {
   test('brings each earlier release forward, and each differs from the last by its fix alone', () => {
     // Only a byte-identical row is replaced, so the outgoing text has to be
     // exactly what shipped -- and each change has to be exactly its fix.
-    const [first, second, third, fourth, fifth] = fanvil().supersedes;
-    assert.ok(first && second && third && fourth && fifth, 'all five earlier releases are recorded');
+    const [first, second, third, fourth, fifth, sixth] = fanvil().supersedes;
+    assert.ok(first && second && third && fourth && fifth && sixth, 'all six earlier releases are recorded');
     // The second release was the first plus the version element.
     assert.ok(!first.includes('<Version>'));
     assert.equal(
@@ -239,11 +239,14 @@ describe('the Fanvil template', () => {
     // nothing else.
     assert.ok(!fourth.includes('<VAD>'));
     assert.equal(fifth.replace(/    <!-- No silence suppression\.[\s\S]*?<VAD>0<\/VAD>\n/, ''), fourth);
-    // The current one is the fifth with SRTP set from the transport, and
-    // nothing else.
-    const current = fanvil().template;
+    // The sixth is the fifth with SRTP set from the transport, and nothing
+    // else.
     assert.ok(!fifth.includes('MediaCrypto'));
-    assert.equal(current.replace(/      <!-- Encrypted audio \(SRTP\)[\s\S]*?<\/MediaCrypto>\n/, ''), fifth);
+    assert.equal(sixth.replace(/      <!-- Encrypted audio \(SRTP\)[\s\S]*?<\/MediaCrypto>\n/, ''), fifth);
+    // The current one is the sixth with the provisioning server written in,
+    // and nothing else.
+    const current = fanvil().template;
+    assert.equal(current.replace('{{autoprovision_fanvil}}\n', ''), sixth);
   });
 });
 
@@ -629,6 +632,56 @@ describe('the T58W template', () => {
     assert.match(seen['sysconf:transport-udp'], /<MediaCrypto>0<\/MediaCrypto>/);
     assert.match(seen['older:transport-tls'], /<Media_Crypto>2<\/Media_Crypto>/);
     assert.match(seen['older:transport-udp'], /<Media_Crypto>0<\/Media_Crypto>/);
+  });
+
+  test('a Fanvil file says where to fetch from next time, in both dialects', () => {
+    // FDPS writes the provisioning server into a Fanvil once. Nothing in our
+    // file said it again, and two X303Ws stopped fetching: restarts sent from
+    // the portal reached them and no request followed. The file now writes
+    // it every time -- and nothing at all on an account with no public URL,
+    // so a blank server is never written into a phone.
+    const render = (base) => {
+      const out = execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `const { db, migrate } = await import('./src/db/index.js');
+           migrate();
+           db.prepare("UPDATE devices SET transport = 'transport-udp' WHERE id = 1").run();
+           db.prepare("UPDATE tenants SET provisioning_token = 'tok123' WHERE id = (SELECT tenant_id FROM devices WHERE id = 1) AND provisioning_token = ''").run();
+           const { renderForDevice } = await import('./src/services/provisioning.js');
+           const model = (name) => db.prepare("SELECT id FROM phone_models WHERE vendor = 'Fanvil' AND model = ? AND reseller_id IS NULL").get(name).id;
+           const seen = {};
+           for (const [key, name] of [['sysconf', 'X / XU series'], ['older', 'X-S / X-G series (older firmware)']]) {
+             db.prepare('UPDATE devices SET phone_model_id = ? WHERE id = 1').run(model(name));
+             seen[key] = renderForDevice(1).body;
+           }
+           seen.token = db.prepare('SELECT t.provisioning_token FROM tenants t JOIN devices d ON d.tenant_id = t.id WHERE d.id = 1').get().provisioning_token;
+           process.stdout.write('@@' + JSON.stringify(seen));`,
+        ],
+        {
+          cwd: ROOT,
+          env: { ...process.env, DB_PATH: db2, SIP_REGISTRAR_HOST: 'pbx.example.com', PUBLIC_BASE_URL: base },
+          stdio: 'pipe',
+          encoding: 'utf8',
+        },
+      );
+      return JSON.parse(out.slice(out.indexOf('@@') + 2));
+    };
+
+    const withUrl = render('https://portal.example.com');
+    const url = `https://portal.example.com/prov/${withUrl.token}/`;
+    assert.match(withUrl.sysconf, new RegExp(`<ap>[\\s\\S]*<FlashServerIP>${url.replace(/[./]/g, '\\$&')}</FlashServerIP>[\\s\\S]*</ap>\\n</sysConf>`));
+    assert.match(withUrl.sysconf, /<FlashMode>1<\/FlashMode>/, 'fetch at every restart');
+    assert.match(withUrl.sysconf, /<SaveProvisionInfo>1<\/SaveProvisionInfo>/);
+    assert.match(withUrl.older, new RegExp(`<Download_Server_IP>${url.replace(/[./]/g, '\\$&')}</Download_Server_IP>`));
+    assert.match(withUrl.older, /<AUTOUPDATE_CONFIG_MODULE>[\s\S]*<\/AUTOUPDATE_CONFIG_MODULE>\n<\/VOIP_CONFIG_FILE>/);
+
+    const without = render('');
+    assert.doesNotMatch(without.sysconf, /<ap>|FlashServerIP/);
+    assert.doesNotMatch(without.older, /AUTOUPDATE_CONFIG_MODULE/);
+    assert.doesNotMatch(without.sysconf, /\{\{/, 'a placeholder left unrendered');
   });
 
   test('a phone on the alternate UDP port is told UDP, that port, and no SRTP', () => {

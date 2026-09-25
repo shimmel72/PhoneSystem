@@ -944,6 +944,8 @@ use are:
 | `{{codecs_fanvil}}` | Those codecs as a Fanvil `VoiceCodecMap` — the list *is* the preference, so nothing is ranked or zeroed |
 | `{{autoprovision_yealink}}` | **Where this phone fetches from next time**, and the credential it presents — as `static.auto_provision.*` parameters. Empty when the account has no credential, so nothing blank is ever written into a handset |
 | `{{autoprovision_polycom}}` | The same as `device.prov.*` attributes, each with the `.set="1"` companion it needs |
+| `{{autoprovision_fanvil}}` | The same for a Fanvil in the `<sysConf>` dialect, as its `<ap>` section: address, credential, fetch at every restart |
+| `{{autoprovision_fanvil_legacy}}` | The same in the older `<VOIP_CONFIG_FILE>` dialect, as `AUTOUPDATE_CONFIG_MODULE` |
 | `{{provisioning_url}}` | Just the address, for a template that wants to place it itself |
 | `{{provisioning_user}}` / `{{provisioning_password}}` | Just the credential |
 | `{{admin_password}}` | **This handset's own web-interface password** — generated, one per device, and readable under that phone's *SIP details* |
@@ -1139,13 +1141,16 @@ same reason in different words:
   P-value is stored against whatever setting that number happens to be. Set the
   config server path, username and password on the phone, or add the P-values
   from Grandstream's own template for your model.
-- **Fanvil** does not need it on the FDPS path: the configuration group *is*
-  the phone's Auto Provision page, so FDPS has already written the address and
-  the download credentials into the handset. What it has not necessarily
-  written is the update mode — the portal does not set one on the group — so
-  a phone that never fetches after a successful redirect is worth checking
-  there first; see *The phone reaches FDPS and nothing happens* above. A
-  Fanvil set up by hand does need them typed in.
+- **Fanvil** writes it too, as `{{autoprovision_fanvil}}` (the `<ap>`
+  section) in the current dialect and `{{autoprovision_fanvil_legacy}}`
+  (`AUTOUPDATE_CONFIG_MODULE`) in the older one: the address, the phone's own
+  download credential, and a fetch at every restart. It used to be left to
+  FDPS, which writes the address into the handset once, when it redirects it.
+  Nothing said it again, and two X303Ws stopped fetching: restarts sent from
+  the portal reached them and no request followed, so every change after
+  that stayed in the portal. A phone holding a file from before this has to
+  be pointed here once by hand, on its Auto Provision page, or factory reset
+  so FDPS redirects it again. After that it keeps the portal's address.
 
 **The address is written even when there is no credential.** An account served
 through a window, or with *let phones fetch at any time* on, has no

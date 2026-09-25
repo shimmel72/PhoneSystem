@@ -22,7 +22,7 @@ import { registrarHost, sipPort, sdesTransport, srtpRequired, transportProtocol 
 import { orbitForPhones, orbitSlots, parkKeysYealink, parkKeysPolycom } from '../lib/parking.js';
 import { fullKeyPlan, keysYealink, keysPolycom, keysFanvil } from '../lib/phone-keys.js';
 import { FEATURE_CODES } from '../lib/feature-codes.js';
-import { autoProvisionPolycom, autoProvisionYealink } from '../lib/auto-provision.js';
+import { autoProvisionFanvil, autoProvisionFanvilLegacy, autoProvisionPolycom, autoProvisionYealink } from '../lib/auto-provision.js';
 
 /**
  * Auto-provisioning: turning a handset's settings into the file it asks for.
@@ -234,6 +234,15 @@ export const VARIABLES = [
     'autoprovision_polycom',
     'The same for a Polycom, as device.prov attributes with the .set="1" companions each one needs',
   ],
+  [
+    'autoprovision_fanvil',
+    'The same for a Fanvil in the <sysConf> dialect, as its <ap> section: server, credential, and '
+      + 'fetch at every restart',
+  ],
+  [
+    'autoprovision_fanvil_legacy',
+    'The same for a Fanvil in the older <VOIP_CONFIG_FILE> dialect, as its AUTOUPDATE_CONFIG_MODULE',
+  ],
   ['admin_password', 'This handset’s own web-interface password — generated, one per device, and readable under its SIP details'],
   ['park_ext', 'What this account transfers a call to in order to park it — blank if it has no orbit'],
   ['park_slots', 'The orbit’s slot numbers, comma separated — 71,72,73'],
@@ -307,6 +316,8 @@ const RAW_VALUES = new Set([
   // lib/auto-provision.js for why they must be able to render to nothing.
   'autoprovision_yealink',
   'autoprovision_polycom',
+  'autoprovision_fanvil',
+  'autoprovision_fanvil_legacy',
 ]);
 
 /** `{{name}}`, with optional spaces inside the braces. */
@@ -519,6 +530,14 @@ export function deviceVariables(deviceId) {
         ...creds,
       }),
       autoprovision_polycom: autoProvisionPolycom({
+        url: provisioningUrl(device.provisioning_token),
+        ...creds,
+      }),
+      autoprovision_fanvil: autoProvisionFanvil({
+        url: provisioningUrl(device.provisioning_token),
+        ...creds,
+      }),
+      autoprovision_fanvil_legacy: autoProvisionFanvilLegacy({
         url: provisioningUrl(device.provisioning_token),
         ...creds,
       }),

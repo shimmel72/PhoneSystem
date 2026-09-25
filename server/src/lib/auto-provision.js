@@ -135,3 +135,76 @@ export function autoProvisionPolycom({ url, user, password } = {}) {
   }
   return lines.join('\n');
 }
+
+/**
+ * The same for a Fanvil, in the <sysConf> dialect: the `<ap>` section.
+ *
+ * Left out of the Fanvil template until an X303W stopped fetching. The
+ * reasoning had been that FDPS writes the provisioning server into the phone
+ * when it redirects it -- which it does, once. Nothing in our file ever said
+ * it again, so a phone was left holding whatever server it last had, and a
+ * restart sent from the portal made it ask somewhere that was not the portal.
+ * The maintained open-source Fanvil templates write this section in every
+ * file, with these element names.
+ *
+ *   FlashServerIP   the directory the phone fetches {mac}.cfg from
+ *   FlashProtocol   5, HTTPS -- the portal refuses a plaintext fetch anyway
+ *   FlashMode       1, check at every restart, which is what a restart sent
+ *                   from the portal relies on
+ *   SaveProvisionInfo 1, keep this server rather than asking DHCP or FDPS
+ *
+ * Escaped for XML: a password with & or < in it would otherwise make the
+ * whole file unparseable, and a phone that cannot parse its file keeps its
+ * old settings and says nothing.
+ */
+const xml = (value) =>
+  String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+export function autoProvisionFanvil({ url, user, password } = {}) {
+  if (!hasAddress(url)) return '';
+  const lines = [
+    '  <!-- Where this phone fetches its file from next time, and what it presents',
+    '       when it asks. Written in every file, because FDPS says it only once. -->',
+    '  <ap>',
+  ];
+  if (hasCredential(user, password)) {
+    lines.push(
+      `    <DefaultUsername>${xml(user)}</DefaultUsername>`,
+      `    <DefaultPassword>${xml(password)}</DefaultPassword>`,
+    );
+  }
+  lines.push(
+    '    <SaveProvisionInfo>1</SaveProvisionInfo>',
+    `    <FlashServerIP>${xml(url)}</FlashServerIP>`,
+    '    <FlashProtocol>5</FlashProtocol>',
+    '    <FlashMode>1</FlashMode>',
+    '    <FlashInterval>1</FlashInterval>',
+    '  </ap>',
+  );
+  return lines.join('\n');
+}
+
+/** The same in the older <VOIP_CONFIG_FILE> dialect, as that dialect spells it. */
+export function autoProvisionFanvilLegacy({ url, user, password } = {}) {
+  if (!hasAddress(url)) return '';
+  const lines = [
+    '  <!-- Where this phone fetches its file from next time, and what it presents',
+    '       when it asks. Written in every file, because FDPS says it only once. -->',
+    '  <AUTOUPDATE_CONFIG_MODULE>',
+  ];
+  if (hasCredential(user, password)) {
+    lines.push(
+      `    <Download_Username>${xml(user)}</Download_Username>`,
+      `    <Download_Password>${xml(password)}</Download_Password>`,
+    );
+  }
+  lines.push(
+    '    <Save_Provision_Info>1</Save_Provision_Info>',
+    `    <Download_Server_IP>${xml(url)}</Download_Server_IP>`,
+    '    <Download_Protocol>5</Download_Protocol>',
+    '    <Download_Mode>1</Download_Mode>',
+    '    <Download_Interval>1</Download_Interval>',
+    '  </AUTOUPDATE_CONFIG_MODULE>',
+  );
+  return lines.join('\n');
+}
