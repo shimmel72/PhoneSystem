@@ -4,7 +4,7 @@ import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import {
-  coverage, locationFor, isDispatchable, isComplete, isProvisioned, formatAddress, callerName,
+  coverage, locationFor, isDispatchable, isComplete, isProvisioned, formatAddress, callerName, missingFields,
 } from '../services/e911.js';
 import { emergencyProvider } from '../services/telnyx.js';
 import { requireCustomerAdmin } from './extensions.js';
@@ -103,6 +103,8 @@ router.get(
     });
   }),
 );
+
+const FIELD_LABELS = { street: 'street address', city: 'city', state: 'state', postal_code: 'ZIP code' };
 
 const locationSchema = z.object({
   street: z.string().min(1, 'Street address is required'),
@@ -298,8 +300,12 @@ router.post(
 
     const loc = locationFor(device.id);
     if (!loc) throw new HttpError(400, 'Register an address for this device first');
+    // Named, so there is something to fix. A previous rejection by the
+    // carrier is not a reason to refuse here: registering again is how a
+    // rejected address is retried.
     if (!isComplete(loc)) {
-      throw new HttpError(422, 'The address is incomplete, so the carrier would reject it');
+      const missing = missingFields(loc).map((f) => FIELD_LABELS[f] ?? f);
+      throw new HttpError(422, `The address is missing: ${missing.join(', ')}. Fill ${missing.length === 1 ? 'it' : 'them'} in and save before registering.`);
     }
     if (!loc.callback_number) {
       throw new HttpError(422, 'A callback number is required — a PSAP needs a number that rings back');

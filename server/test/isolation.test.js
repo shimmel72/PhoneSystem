@@ -3077,6 +3077,42 @@ describe('E911 carrier provisioning', () => {
     assert.match(res.body.error, /callback number/i);
   });
 
+  test('a complete address the carrier rejected once can be registered again', async () => {
+    // Reported as "the address is incomplete" when it was not. A rejected
+    // address used to count as incomplete, and saving the same address again
+    // keeps it rejected -- the page even echoes the status back -- so after
+    // one failed registration, for any reason, every retry was refused with
+    // a message that had nothing in it to fix.
+    const device = (await myDevices())[1];
+    await api(`/e911/${device.id}`, { token: tokens.acmeUser, method: 'PUT', body: GOOD });
+    // The state a failed registration leaves, set the way an operator can.
+    const marked = await api(`/e911/${device.id}`, {
+      token: tokens.super, method: 'PUT', body: { ...GOOD, status: 'rejected' },
+    });
+    assert.equal(marked.status, 200, JSON.stringify(marked.body));
+    const rejected = (await api(`/e911/${device.id}`, { token: tokens.acme })).body.data;
+    assert.equal(rejected.dispatchable, false, 'a rejected address is not one a PSAP will see');
+
+    // "Save & register": the page saves the form, status and all, then registers.
+    await api(`/e911/${device.id}`, { token: tokens.super, method: 'PUT', body: { ...GOOD, status: 'rejected' } });
+    const reg = await api(`/e911/${device.id}/register`, { token: tokens.super, method: 'POST' });
+    assert.equal(reg.status, 200, JSON.stringify(reg.body));
+    assert.doesNotMatch(JSON.stringify(reg.body), /incomplete/i);
+    assert.equal(reg.body.data.dispatchable, true);
+  });
+
+  test('an address that really is incomplete says which part is missing', async () => {
+    const device = (await myDevices())[1];
+    await api(`/e911/${device.id}`, {
+      token: tokens.acmeUser, method: 'PUT', body: { ...GOOD, city: '   ' },
+    });
+    const res = await api(`/e911/${device.id}/register`, { token: tokens.acme, method: 'POST' });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /missing: city/);
+    // Put it back for the tests after this one.
+    await api(`/e911/${device.id}`, { token: tokens.acmeUser, method: 'PUT', body: GOOD });
+  });
+
   test('a plain user cannot register with the carrier', async () => {
     const device = (await myDevices())[0];
     const res = await api(`/e911/${device.id}/register`, { token: tokens.acmeUser, method: 'POST' });

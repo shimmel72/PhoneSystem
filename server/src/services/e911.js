@@ -32,10 +32,16 @@ export function locationFor(deviceId) {
 /**
  * Has somebody typed in a full address? Necessary, and on its own worth
  * nothing to a caller in trouble.
+ *
+ * Fields only. A carrier rejection used to count as incomplete too, and a
+ * rejected row stays rejected when the same address is saved again -- so one
+ * failed registration, for whatever reason, left a complete address refused
+ * as "incomplete" on every retry, with nothing in it to fix. Rejection is
+ * its own state: it keeps a device from being dispatchable (below) and is
+ * reported as a rejection, and registering again is how it is cleared.
  */
 export function isComplete(loc) {
   if (!loc) return false;
-  if (loc.status === 'rejected') return false;
   return REQUIRED.every((f) => String(loc[f] ?? '').trim().length > 0);
 }
 
@@ -55,7 +61,7 @@ export function isProvisioned(loc) {
  * and neither is a registration whose address has since been emptied.
  */
 export function isDispatchable(loc) {
-  return isComplete(loc) && isProvisioned(loc);
+  return isComplete(loc) && isProvisioned(loc) && loc.status !== 'rejected';
 }
 
 export function missingFields(loc) {
