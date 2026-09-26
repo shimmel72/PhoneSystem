@@ -72,8 +72,14 @@ class TelnyxEmergency {
     return 'telnyx';
   }
 
-  constructor({ apiKey } = {}) {
+  constructor({ apiKey, activationWaitMs, pollMs } = {}) {
     this.apiKey = apiKey;
+    // How long one registration waits for Telnyx to activate the address
+    // before handing back "still validating". Telnyx usually takes seconds;
+    // the wait is bounded so a slow validation is a message, not a hung
+    // request. Both are settable for the tests.
+    this.activationWaitMs = activationWaitMs ?? Number(process.env.E911_ACTIVATION_WAIT_MS || 20_000);
+    this.pollMs = pollMs ?? Number(process.env.E911_ACTIVATION_POLL_MS || 2_000);
   }
 
   #assertConfigured() {
@@ -159,13 +165,36 @@ class TelnyxEmergency {
    * `callbackNumber` is what a PSAP dials back if the call drops, so it must
    * be a real number that reaches the caller -- not an internal extension.
    */
-  async provision({ address, callbackNumber, callerName }) {
-    const created = await this.#call('POST', '/dynamic_emergency_addresses', toTelnyxEmergencyAddress(address));
+  /**
+   * Registers one device: address, activation, then endpoint.
+   *
+   * A dynamic emergency address is created "pending" and Telnyx validates it
+   * in the background -- seconds, usually -- before it is "activated" or
+   * "rejected". An endpoint can only be created on an activated one; asked
+   * sooner, Telnyx answers "Dynamic Emergency Address must be activated to
+   * use", which is what the first real registration hit. So this waits for
+   * the activation, bounded, and if Telnyx is still deciding it hands the
+   * address id back (a pending refusal, see below) so the next attempt
+   * carries on from that address rather than creating another.
+   */
+  async provision({ address, callbackNumber, callerName, existingAddressId = '' }) {
+    let created = null;
+    if (existingAddressId) {
+      // An earlier attempt left an address Telnyx was still validating. Read
+      // it back; one that has since gone is simply created again.
+      created = await this.#call('GET', `/dynamic_emergency_addresses/${encodeURIComponent(existingAddressId)}`)
+        .catch(() => null);
+      if (created?.status === 'rejected') created = null;
+    }
+    if (!created?.id) {
+      created = await this.#call('POST', '/dynamic_emergency_addresses', toTelnyxEmergencyAddress(address));
+    }
     // A reply without the id is a reply we cannot use. Read blindly, it was a
     // TypeError, and the page said only that the server could not complete it.
     if (!created?.id) {
       throw new HttpError(424, 'Telnyx accepted the emergency address but returned no id for it, so it cannot be used. Try again; if it repeats, check the address in the Telnyx portal.');
     }
+    await this.#awaitActivation(created);
 
     const endpoint = await this.#call('POST', '/dynamic_emergency_endpoints', {
       dynamic_emergency_address_id: created.id,
@@ -182,6 +211,33 @@ class TelnyxEmergency {
       sip_from_id: endpoint.sip_from_id,
       sip_geolocation_id: endpoint.sip_geolocation_id,
     };
+  }
+
+  async #awaitActivation(created) {
+    const deadline = Date.now() + this.activationWaitMs;
+    let current = created;
+    for (;;) {
+      const status = String(current?.status ?? '').toLowerCase();
+      if (status === 'activated') return;
+      if (status === 'rejected') {
+        throw new HttpError(
+          422,
+          'Telnyx rejected this emergency address: it could not be matched to a dispatchable ' +
+            'location. Check the house number, street, city, state and ZIP against the postal ' +
+            'address, then save and register again.',
+        );
+      }
+      if (Date.now() >= deadline) {
+        throw new HttpError(
+          409,
+          'Telnyx is still validating this emergency address. It is kept, and nothing is registered ' +
+            'yet: press Save & register again in a minute to finish.',
+          { pending: true, address_id: created.id },
+        );
+      }
+      await new Promise((r) => setTimeout(r, this.pollMs));
+      current = await this.#call('GET', `/dynamic_emergency_addresses/${encodeURIComponent(created.id)}`);
+    }
   }
 
   async deprovision({ endpointId, addressId }) {

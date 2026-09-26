@@ -59,6 +59,7 @@ const KINDS: Record<string, string> = {
 const STATUS_TONE: Record<string, 'good' | 'warning' | 'critical'> = {
   verified: 'good',
   unverified: 'warning',
+  pending: 'warning',
   rejected: 'critical',
 };
 
@@ -149,6 +150,16 @@ export function Emergency() {
               <Badge tone="critical">
                 <StatusDot tone="critical" />
                 rejected
+              </Badge>
+            </span>
+          );
+        }
+        if (l.status === 'pending') {
+          return (
+            <span title="The carrier is still validating this address. Register again to finish.">
+              <Badge tone="warning">
+                <StatusDot tone="warning" />
+                carrier validating
               </Badge>
             </span>
           );
@@ -436,6 +447,7 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
             >
               <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>
                 <option value="unverified">Unverified</option>
+                <option value="pending">Carrier validating</option>
                 <option value="verified">Verified</option>
                 <option value="rejected">Rejected by carrier</option>
               </Select>

@@ -21,6 +21,9 @@ afterEach(() => {
 async function provider() {
   process.env.E911_PROVIDER = 'telnyx';
   process.env.TELNYX_API_KEY = 'test-key';
+  // Activation is polled; the tests must not wait twenty real seconds.
+  process.env.E911_ACTIVATION_WAIT_MS = '300';
+  process.env.E911_ACTIVATION_POLL_MS = '20';
   const mod = await import(`../src/services/telnyx.js?case=${Math.random().toString(36).slice(2)}`);
   return mod.emergencyProvider();
 }
@@ -65,7 +68,7 @@ describe('registering with the carrier, when it goes wrong', () => {
     let n = 0;
     globalThis.fetch = async () => {
       n += 1;
-      const data = n === 1 ? { id: 'addr-1' } : { id: 'ep-1' };
+      const data = n === 1 ? { id: 'addr-1', status: 'activated' } : { id: 'ep-1' };
       return new Response(JSON.stringify({ data }), { status: 200 });
     };
     const p = await provider();
@@ -172,7 +175,7 @@ describe('the address as the dynamic emergency endpoint wants it', () => {
     const seen = [];
     globalThis.fetch = async (url, init) => {
       seen.push({ url: String(url), body: JSON.parse(init.body) });
-      const data = seen.length === 1 ? { id: 'addr-1' } : { id: 'ep-1', sip_from_id: 'from-1', sip_geolocation_id: 'geo-1' };
+      const data = seen.length === 1 ? { id: 'addr-1', status: 'activated' } : { id: 'ep-1', sip_from_id: 'from-1', sip_geolocation_id: 'geo-1' };
       return new Response(JSON.stringify({ data }), { status: 200 });
     };
     const p = await provider();
@@ -184,5 +187,89 @@ describe('the address as the dynamic emergency endpoint wants it', () => {
     assert.ok(!('street_address' in seen[0].body));
     assert.equal(seen[1].body.dynamic_emergency_address_id, 'addr-1');
     assert.equal(result.sip_from_id, 'from-1');
+  });
+});
+
+describe('waiting for Telnyx to activate the address', () => {
+  // A dynamic emergency address is created pending and validated in the
+  // background. An endpoint on a pending one is refused: "Dynamic Emergency
+  // Address must be activated to use" -- the first real registration.
+  const endpoint = { id: 'ep-1', sip_from_id: 'from-1', sip_geolocation_id: 'geo-1' };
+  const reply = (data, status = 200) => new Response(JSON.stringify({ data }), { status });
+
+  test('the endpoint is only created once the address is activated', async () => {
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      calls.push(`${init?.method ?? 'GET'} ${String(url).replace(/^.*\/v2/, '')}`);
+      if (calls.length === 1) return reply({ id: 'addr-1', status: 'pending' });
+      if (calls.length === 2) return reply({ id: 'addr-1', status: 'pending' });
+      if (calls.length === 3) return reply({ id: 'addr-1', status: 'activated' });
+      return reply(endpoint);
+    };
+    const p = await provider();
+    const result = await p.provision({ address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme' });
+    assert.deepEqual(calls, [
+      'POST /dynamic_emergency_addresses',
+      'GET /dynamic_emergency_addresses/addr-1',
+      'GET /dynamic_emergency_addresses/addr-1',
+      'POST /dynamic_emergency_endpoints',
+    ]);
+    assert.equal(result.address_id, 'addr-1');
+    assert.equal(result.sip_from_id, 'from-1');
+  });
+
+  test("a rejection during validation is Telnyx's answer, said as one", async () => {
+    let n = 0;
+    globalThis.fetch = async () => reply({ id: 'addr-1', status: ++n === 1 ? 'pending' : 'rejected' });
+    const p = await provider();
+    await assert.rejects(
+      p.provision({ address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme' }),
+      (err) => err.status === 422 && /rejected this emergency address/.test(err.message),
+    );
+  });
+
+  test('still pending when the wait runs out hands the address back to finish later', async () => {
+    globalThis.fetch = async () => reply({ id: 'addr-1', status: 'pending' });
+    const p = await provider();
+    await assert.rejects(
+      p.provision({ address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme' }),
+      (err) => {
+        assert.equal(err.status, 409);
+        assert.match(err.message, /still validating/);
+        assert.deepEqual(err.details, { pending: true, address_id: 'addr-1' });
+        return true;
+      },
+    );
+  });
+
+  test('the next attempt carries on from that address rather than creating another', async () => {
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      calls.push(`${init?.method ?? 'GET'} ${String(url).replace(/^.*\/v2/, '')}`);
+      if (calls.length === 1) return reply({ id: 'addr-1', status: 'activated' });
+      return reply(endpoint);
+    };
+    const p = await provider();
+    const result = await p.provision({
+      address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme', existingAddressId: 'addr-1',
+    });
+    assert.deepEqual(calls, ['GET /dynamic_emergency_addresses/addr-1', 'POST /dynamic_emergency_endpoints']);
+    assert.equal(result.address_id, 'addr-1');
+  });
+
+  test('an earlier address that has gone, or was rejected, is created afresh', async () => {
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      calls.push(`${init?.method ?? 'GET'} ${String(url).replace(/^.*\/v2/, '')}`);
+      if (calls.length === 1) return reply({ id: 'addr-old', status: 'rejected' });
+      if (calls.length === 2) return reply({ id: 'addr-2', status: 'activated' });
+      return reply(endpoint);
+    };
+    const p = await provider();
+    const result = await p.provision({
+      address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme', existingAddressId: 'addr-old',
+    });
+    assert.equal(calls[1], 'POST /dynamic_emergency_addresses');
+    assert.equal(result.address_id, 'addr-2');
   });
 });

@@ -120,7 +120,7 @@ const locationSchema = z.object({
   notes: z.string().optional(),
   // Only the operator says an address passed carrier validation; a customer
   // marking their own address "verified" would mean nothing.
-  status: z.enum(['unverified', 'verified', 'rejected']).optional(),
+  status: z.enum(['unverified', 'verified', 'rejected', 'pending']).optional(),
 });
 
 /** Register or correct the location for one device. */
@@ -323,8 +323,28 @@ router.post(
         address: loc,
         callbackNumber: loc.callback_number,
         callerName: callerName(loc, { company: tenant.name, person: holder?.name ?? device.label }),
+        // An address the carrier was still validating last time: carry on
+        // from it rather than creating another.
+        existingAddressId:
+          loc.status === 'pending' && loc.provider === provider.name ? loc.provider_address_id : '',
       });
     } catch (err) {
+      // Not a failure: the carrier has the address and has not finished
+      // validating it. Kept as pending with the carrier's id, so the next
+      // attempt finishes rather than starting over.
+      if (err?.details?.pending) {
+        db.prepare(
+          `UPDATE e911_locations SET status='pending', provider=?, provider_address_id=?, provider_error='' WHERE device_id=?`,
+        ).run(provider.name, String(err.details.address_id ?? ''), device.id);
+        audit(req, {
+          action: 'e911.register_pending',
+          entity: 'e911_location',
+          entityId: loc.id,
+          tenantId: device.tenant_id,
+          detail: { device: device.label, provider: provider.name, address_id: err.details.address_id },
+        });
+        throw err;
+      }
       // The carrier's own words are what the person fixing this needs, so
       // they are stored rather than flattened into "provisioning failed".
       db.prepare(

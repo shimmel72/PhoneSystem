@@ -879,9 +879,11 @@ CREATE TABLE IF NOT EXISTS e911_locations (
   state        TEXT    NOT NULL DEFAULT '',
   postal_code  TEXT    NOT NULL DEFAULT '',
   country      TEXT    NOT NULL DEFAULT 'US',
-  -- unverified until the carrier's address validation accepts it; a rejected
-  -- address must not be treated as usable
-  status       TEXT    NOT NULL DEFAULT 'unverified', -- unverified|verified|rejected
+  -- unverified until the carrier's address validation accepts it; pending
+  -- while the carrier is still validating (provider_address_id holds the
+  -- address it is validating); a rejected address must not be treated as
+  -- usable
+  status       TEXT    NOT NULL DEFAULT 'unverified', -- unverified|pending|verified|rejected
   -- What a PSAP dials back if the call drops. Must be a real number that
   -- reaches this caller -- an internal extension is no use to a dispatcher.
   callback_number TEXT NOT NULL DEFAULT '',

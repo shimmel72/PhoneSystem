@@ -139,6 +139,8 @@ export function coverage(tenantId) {
           ? null
           : loc.status === 'rejected'
             ? `address rejected by the carrier${r.provider_error ? `: ${r.provider_error}` : ''}`
+            : loc.status === 'pending'
+              ? 'the carrier is still validating the address -- register again to finish'
             : !isComplete(loc)
               ? `incomplete address: missing ${missingFields(loc).join(', ')}`
               : !r.callback_number
