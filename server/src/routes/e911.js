@@ -282,6 +282,64 @@ router.post(
 );
 
 /**
+ * What the carrier holds for this device, read back by the stored ids.
+ *
+ * "The portal says registered and the carrier's portal shows nothing" is
+ * the question this answers. Dynamic emergency addresses do not appear
+ * where Telnyx's portal lists E911 on numbers; reading them back through
+ * the API is the only way to see them, and comparing what comes back with
+ * what the portal stored is the only way to know the two still agree.
+ */
+router.get(
+  '/:deviceId/carrier',
+  wrap(async (req, res) => {
+    const device = loadDevice(req, { write: false });
+    const loc = locationFor(device.id);
+    // The endpoint is the registration. An address id on its own is one the
+    // carrier was still validating, or one left from a registration that a
+    // changed address has since undone -- neither is a 911 call's location.
+    if (!loc?.provider_endpoint_id) {
+      throw new HttpError(
+        409,
+        loc?.status === 'pending'
+          ? 'The carrier is still validating this address; nothing is registered yet. Press Save & register again to finish.'
+          : 'This device is not registered with the carrier, so there is nothing to read back.',
+      );
+    }
+    const provider = emergencyProvider();
+    if (loc.provider && loc.provider !== provider.name) {
+      throw new HttpError(409, `This device was registered with ${loc.provider}, and the portal is now set to ${provider.name}.`);
+    }
+    const held = await provider.inspect({ addressId: loc.provider_address_id, endpointId: loc.provider_endpoint_id });
+    const fromMatches = held.endpoint.found && (!held.endpoint.sip_from_id || held.endpoint.sip_from_id === loc.sip_from_id);
+    const verdict = !held.endpoint.found
+      ? 'The carrier has no endpoint under the id the portal stored. A 911 call from this device would carry no location. Register again.'
+      : !held.address.found
+        ? 'The carrier has the endpoint but not the address it was registered to. Register again.'
+        : String(held.address.status).toLowerCase() !== 'activated'
+          ? `The carrier holds the address as "${held.address.status || 'unknown'}", not activated. Register again, or check it in the carrier portal.`
+          : !fromMatches
+            ? 'The carrier holds an endpoint, but its identity differs from the one the portal stored. Register again so the two agree.'
+            : 'The carrier holds this address, activated, and an endpoint for this device. A 911 call from it will carry this location.';
+    res.json({
+      data: {
+        provider: provider.name,
+        ok: held.endpoint.found && held.address.found && String(held.address.status).toLowerCase() === 'activated' && fromMatches,
+        verdict,
+        ...held,
+        stored: {
+          address_id: loc.provider_address_id,
+          endpoint_id: loc.provider_endpoint_id,
+          sip_from_id: loc.sip_from_id,
+          sip_geolocation_id: loc.sip_geolocation_id,
+          provisioned_at: loc.provisioned_at,
+        },
+      },
+    });
+  }),
+);
+
+/**
  * Registers this device's location with the carrier and stores the ids the
  * dialplan needs.
  *

@@ -299,3 +299,41 @@ describe('waiting for Telnyx to activate the address', () => {
     assert.equal(result.address_id, 'addr-2');
   });
 });
+
+describe('reading the registration back from the carrier', () => {
+  // "The portal says registered and the carrier's portal shows nothing."
+  // Dynamic emergency addresses are not shown where Telnyx lists E911 on
+  // numbers, so the portal reads them back through the API by the ids it
+  // stored.
+  const reply = (data, status = 200) => new Response(JSON.stringify(data), { status });
+
+  test('both found: status, address and callback number as the carrier holds them', async () => {
+    globalThis.fetch = async (url) =>
+      String(url).includes('/dynamic_emergency_addresses/')
+        ? reply({ data: { id: 'addr-1', status: 'activated', house_number: '437', street_name: 'Township Road 286', locality: 'Richmond', administrative_area: 'OH', postal_code: '43944', sip_geolocation_id: 'geo-1' } })
+        : reply({ data: { id: 'ep-1', status: 'active', callback_number: '+17405550100', caller_name: 'Acme', sip_from_id: 'from-1' } });
+    const p = await provider();
+    const held = await p.inspect({ addressId: 'addr-1', endpointId: 'ep-1' });
+    assert.equal(held.address.found, true);
+    assert.equal(held.address.status, 'activated');
+    assert.equal(held.address.formatted, '437 Township Road 286, Richmond, OH, 43944');
+    assert.equal(held.endpoint.found, true);
+    assert.equal(held.endpoint.callback_number, '+17405550100');
+    assert.equal(held.endpoint.sip_from_id, 'from-1');
+  });
+
+  test('a 404 from the carrier is "not found", and any other refusal is still an error', async () => {
+    globalThis.fetch = async (url) =>
+      String(url).includes('/dynamic_emergency_endpoints/')
+        ? reply({ errors: [{ title: 'Resource not found', detail: 'The requested resource could not be found.' }] }, 404)
+        : reply({ data: { id: 'addr-1', status: 'activated' } });
+    const p = await provider();
+    const held = await p.inspect({ addressId: 'addr-1', endpointId: 'ep-gone' });
+    assert.equal(held.address.found, true);
+    assert.equal(held.endpoint.found, false);
+
+    globalThis.fetch = async () => reply({ errors: [{ detail: 'Unauthorized' }] }, 401);
+    const q = await provider();
+    await assert.rejects(q.inspect({ addressId: 'addr-1', endpointId: 'ep-1' }), /Telnyx: Unauthorized/);
+  });
+});

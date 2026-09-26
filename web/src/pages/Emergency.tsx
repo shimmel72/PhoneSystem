@@ -312,6 +312,7 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
   });
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
   const [checked, setChecked] = useState<{ valid: boolean; errors: string[] } | null>(null);
+  const [held, setHeld] = useState<any>(null);
 
   const invalidate = [['e911'], ['e911-coverage']];
 
@@ -328,6 +329,16 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
     request: (body: any) => post(`/e911/${target.device_id}/validate`, body),
     success: undefined,
     onDone: (result: any) => setChecked(result),
+  });
+
+  // What the carrier holds right now, read back by the ids the portal
+  // stored. The portal's row says what it was told; this says whether it is
+  // still true -- dynamic emergency addresses are not shown where the
+  // carrier's own portal lists E911 on numbers.
+  const carrier = useAction({
+    request: () => api<any>(`/e911/${target.device_id}/carrier`),
+    success: undefined,
+    onDone: (result: any) => setHeld(result),
   });
 
   // The step that makes the address real. Saving records it here; this sends
@@ -352,6 +363,11 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
           <Button disabled={check.isPending} onClick={() => check.mutate(form)}>
             {check.isPending ? 'Checking…' : 'Check address'}
           </Button>
+          {Boolean(target.provider_endpoint_id) && (
+            <Button disabled={carrier.isPending} onClick={() => carrier.mutate(undefined)}>
+              {carrier.isPending ? 'Asking the carrier…' : 'Check with carrier'}
+            </Button>
+          )}
           <Button disabled={save.isPending} onClick={() => save.mutate(form)}>
             {save.isPending ? 'Saving…' : 'Save only'}
           </Button>
@@ -364,7 +380,24 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
       }
     >
       <div className="space-y-4">
-        <ErrorNote error={save.error || check.error || register.error} />
+        <ErrorNote error={save.error || check.error || register.error || carrier.error} />
+
+        {held && (
+          <div
+            className={
+              held.ok
+                ? 'rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs leading-relaxed text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
+                : 'rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs leading-relaxed text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300'
+            }
+          >
+            <div className="font-medium">{held.verdict}</div>
+            <div className="tnum mt-1 opacity-80">
+              Address: {held.address.found ? `${held.address.status || 'found'}${held.address.formatted ? `, ${held.address.formatted}` : ''}` : 'not found'}
+              {' · '}
+              Endpoint: {held.endpoint.found ? `${held.endpoint.status || 'found'}${held.endpoint.callback_number ? `, calls back ${held.endpoint.callback_number}` : ''}` : 'not found'}
+            </div>
+          </div>
+        )}
 
         {checked && (
           <div

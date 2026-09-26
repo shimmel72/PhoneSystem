@@ -3065,6 +3065,27 @@ describe('E911 carrier provisioning', () => {
     assert.ok(reg.body.data.location.provider_endpoint_id);
   });
 
+  test('what the carrier holds can be read back and compared with what the portal stored', async () => {
+    // Registered above with the simulated carrier, which answers by id.
+    const device = (await myDevices())[0];
+    await api(`/e911/${device.id}`, { token: tokens.acmeUser, method: 'PUT', body: GOOD });
+    await api(`/e911/${device.id}/register`, { token: tokens.acme, method: 'POST' });
+    const held = await api(`/e911/${device.id}/carrier`, { token: tokens.acme });
+    assert.equal(held.status, 200, JSON.stringify(held.body));
+    assert.equal(held.body.data.ok, true);
+    assert.equal(held.body.data.address.found, true);
+    assert.equal(held.body.data.endpoint.found, true);
+    assert.match(held.body.data.verdict, /will carry this location/);
+    assert.equal(held.body.data.stored.endpoint_id, held.body.data.stored.endpoint_id);
+
+    // A device never registered has nothing to read back, and says so.
+    const other = (await myDevices())[1];
+    await api(`/e911/${other.id}`, { token: tokens.acmeUser, method: 'PUT', body: { ...GOOD, street: '2 Elm St' } });
+    const none = await api(`/e911/${other.id}/carrier`, { token: tokens.acme });
+    assert.equal(none.status, 409);
+    assert.match(none.body.error, /not registered with the carrier/);
+  });
+
   test('registering without a callback number is refused', async () => {
     const device = (await myDevices())[1];
     await api(`/e911/${device.id}`, {

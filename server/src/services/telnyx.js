@@ -135,7 +135,9 @@ class TelnyxEmergency {
           })
           .filter(Boolean)
           .join('; ') || `Telnyx returned ${res.status}`;
-      throw new HttpError(res.status >= 500 ? 424 : 422, `Telnyx: ${detail}`);
+      const err = new HttpError(res.status >= 500 ? 424 : 422, `Telnyx: ${detail}`);
+      err.telnyxStatus = res.status;
+      throw err;
     }
     return payload.data;
   }
@@ -251,6 +253,53 @@ class TelnyxEmergency {
     if (addressId) await this.#call('DELETE', `/dynamic_emergency_addresses/${addressId}`);
     return { ok: true };
   }
+
+  /**
+   * What the carrier holds for this device right now, read back by the ids
+   * the portal stored. The portal's own row says what it was told at
+   * registration; this says whether it is still true. Dynamic emergency
+   * addresses are managed through the API and do not appear where the
+   * Telnyx portal lists E911 on numbers, so this is the way to see them.
+   */
+  async inspect({ addressId, endpointId }) {
+    const read = async (path) => {
+      try {
+        return { found: true, data: await this.#call('GET', path) };
+      } catch (err) {
+        if (err.telnyxStatus === 404) return { found: false, data: null };
+        throw err;
+      }
+    };
+    const address = addressId
+      ? await read(`/dynamic_emergency_addresses/${encodeURIComponent(addressId)}`)
+      : { found: false, data: null };
+    const endpoint = endpointId
+      ? await read(`/dynamic_emergency_endpoints/${encodeURIComponent(endpointId)}`)
+      : { found: false, data: null };
+    const a = address.data ?? {};
+    const e = endpoint.data ?? {};
+    return {
+      address: {
+        found: address.found,
+        status: a.status ?? '',
+        formatted: address.found
+          ? [
+              [a.house_number, a.house_suffix, a.street_pre_directional, a.street_name, a.street_suffix, a.street_post_directional]
+                .filter(Boolean).join(' '),
+              a.extended_address, a.locality, a.administrative_area, a.postal_code,
+            ].filter(Boolean).join(', ')
+          : '',
+        sip_geolocation_id: a.sip_geolocation_id ?? '',
+      },
+      endpoint: {
+        found: endpoint.found,
+        status: e.status ?? '',
+        callback_number: e.callback_number ?? '',
+        caller_name: e.caller_name ?? '',
+        sip_from_id: e.sip_from_id ?? '',
+      },
+    };
+  }
 }
 
 /**
@@ -289,6 +338,14 @@ class SimulatedEmergency {
 
   async deprovision() {
     return { ok: true };
+  }
+
+  async inspect({ addressId, endpointId }) {
+    const found = (id) => Boolean(id && String(id).startsWith('sim-'));
+    return {
+      address: { found: found(addressId), status: found(addressId) ? 'activated' : '', formatted: '', sip_geolocation_id: '' },
+      endpoint: { found: found(endpointId), status: found(endpointId) ? 'active' : '', callback_number: '', caller_name: '', sip_from_id: '' },
+    };
   }
 }
 
