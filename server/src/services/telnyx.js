@@ -103,7 +103,7 @@ class TelnyxEmergency {
       });
     } catch (err) {
       const why = err?.cause?.code || err?.cause?.message || err?.message || 'no response';
-      throw new HttpError(502, `Could not reach Telnyx to register the emergency address (${why}). Check that this server can reach api.telnyx.com, then try again.`);
+      throw new HttpError(424, `Could not reach Telnyx to register the emergency address (${why}). Check that this server can reach api.telnyx.com, then try again.`);
     }
 
     const payload = await res.json().catch(() => ({}));
@@ -111,10 +111,25 @@ class TelnyxEmergency {
       // Telnyx returns { errors: [{ detail, title, ... }] }. Surface their
       // words rather than ours -- "address not found in the MSAG" means
       // something specific to whoever has to fix it.
+      //
+      // With the field it is about, when Telnyx says: "A required parameter
+      // was missing" alone does not say which.
+      //
+      // And never as a 5xx. A web server in front of the portal commonly
+      // replaces a 502 body with its own error page, so the browser got no
+      // message at all and said only "The server could not complete that".
+      // Telnyx refusing the request (4xx) is 422; Telnyx failing (5xx) is 424,
+      // the request depended on something that failed.
       const detail =
-        payload?.errors?.map((e) => e.detail || e.title).filter(Boolean).join('; ') ||
-        `Telnyx returned ${res.status}`;
-      throw new HttpError(res.status === 422 ? 422 : 502, detail);
+        payload?.errors
+          ?.map((e) => {
+            const text = e.detail || e.title;
+            const field = String(e.source?.pointer ?? e.source?.parameter ?? '').replace(/^\//, '');
+            return text && field ? `${text} (${field})` : text;
+          })
+          .filter(Boolean)
+          .join('; ') || `Telnyx returned ${res.status}`;
+      throw new HttpError(res.status >= 500 ? 424 : 422, `Telnyx: ${detail}`);
     }
     return payload.data;
   }
@@ -145,11 +160,11 @@ class TelnyxEmergency {
    * be a real number that reaches the caller -- not an internal extension.
    */
   async provision({ address, callbackNumber, callerName }) {
-    const created = await this.#call('POST', '/dynamic_emergency_addresses', toTelnyxAddress(address));
+    const created = await this.#call('POST', '/dynamic_emergency_addresses', toTelnyxEmergencyAddress(address));
     // A reply without the id is a reply we cannot use. Read blindly, it was a
     // TypeError, and the page said only that the server could not complete it.
     if (!created?.id) {
-      throw new HttpError(502, 'Telnyx accepted the emergency address but returned no id for it, so it cannot be used. Try again; if it repeats, check the address in the Telnyx portal.');
+      throw new HttpError(424, 'Telnyx accepted the emergency address but returned no id for it, so it cannot be used. Try again; if it repeats, check the address in the Telnyx portal.');
     }
 
     const endpoint = await this.#call('POST', '/dynamic_emergency_endpoints', {
@@ -158,7 +173,7 @@ class TelnyxEmergency {
       caller_name: callerName,
     });
     if (!endpoint?.id || !endpoint?.sip_from_id) {
-      throw new HttpError(502, 'Telnyx created the emergency address but returned no endpoint for it, so a 911 call would carry no location. Try again; if it repeats, check the callback number.');
+      throw new HttpError(424, 'Telnyx created the emergency address but returned no endpoint for it, so a 911 call would carry no location. Try again; if it repeats, check the callback number.');
     }
 
     return {
@@ -245,6 +260,84 @@ export function toTelnyxAddress(a) {
   for (const key of ['business_name', 'first_name', 'last_name', 'extended_address']) {
     if (!out[key]) delete out[key];
   }
+  return out;
+}
+
+/*
+ * The address as Telnyx's dynamic emergency endpoint wants it, which is not
+ * the shape its general address endpoints take.
+ *
+ * /dynamic_emergency_addresses requires the house number and the street name
+ * as separate fields -- house_number, street_name, with the directionals and
+ * the suffix optional beside them -- and has no street_address at all. The
+ * portal sent street_address, the general form, so every registration was
+ * refused with "A required parameter was missing". Found on the first real
+ * registration; the simulated provider never checked the shape.
+ *
+ * So the one street line people type is split: a leading house number (with
+ * a fraction like 1/2 as its suffix), a leading or trailing direction, and a
+ * trailing street type, normalised to the USPS abbreviation. What is left is
+ * the street name. A word is only taken as a direction or a type when
+ * something would be left for the name, so "North Ave" stays a street named
+ * North and "Park Pl" does not lose the Park.
+ */
+const DIRECTIONS = {
+  N: 'N', S: 'S', E: 'E', W: 'W', NE: 'NE', NW: 'NW', SE: 'SE', SW: 'SW',
+  NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W',
+  NORTHEAST: 'NE', NORTHWEST: 'NW', SOUTHEAST: 'SE', SOUTHWEST: 'SW',
+};
+const SUFFIXES = {
+  ALLEY: 'ALY', ALY: 'ALY', AVENUE: 'AVE', AVE: 'AVE', AV: 'AVE', BOULEVARD: 'BLVD', BLVD: 'BLVD',
+  CIRCLE: 'CIR', CIR: 'CIR', COURT: 'CT', CT: 'CT', COVE: 'CV', CV: 'CV', CROSSING: 'XING', XING: 'XING',
+  DRIVE: 'DR', DR: 'DR', EXPRESSWAY: 'EXPY', EXPY: 'EXPY', FREEWAY: 'FWY', FWY: 'FWY',
+  HIGHWAY: 'HWY', HWY: 'HWY', LANE: 'LN', LN: 'LN', LOOP: 'LOOP', PARKWAY: 'PKWY', PKWY: 'PKWY',
+  PATH: 'PATH', PIKE: 'PIKE', PLACE: 'PL', PL: 'PL', PLAZA: 'PLZ', PLZ: 'PLZ', POINT: 'PT', PT: 'PT',
+  ROAD: 'RD', RD: 'RD', RUN: 'RUN', SQUARE: 'SQ', SQ: 'SQ', STREET: 'ST', ST: 'ST',
+  TERRACE: 'TER', TER: 'TER', TRAIL: 'TRL', TRL: 'TRL', TURNPIKE: 'TPKE', TPKE: 'TPKE', WAY: 'WAY',
+};
+const bare = (w) => String(w).replace(/[.,]$/g, '').toUpperCase();
+
+export function splitStreet(street) {
+  const words = String(street ?? '').trim().replace(/,/g, ' ').split(/\s+/).filter(Boolean);
+  const out = {};
+  if (!words.length || !/^\d[\dA-Za-z-]*$/.test(words[0])) return null;
+  out.house_number = words.shift();
+  if (words.length && /^\d+\/\d+$/.test(words[0])) out.house_suffix = words.shift();
+  // The end first, then the start, so a leading direction is only taken when
+  // a name is left after the type has come off: "5 North Ave" is a street
+  // named North, not an Ave to the north.
+  if (words.length > 1 && DIRECTIONS[bare(words[words.length - 1])]) {
+    out.street_post_directional = DIRECTIONS[bare(words.pop())];
+  }
+  if (words.length > 1 && SUFFIXES[bare(words[words.length - 1])]) {
+    out.street_suffix = SUFFIXES[bare(words.pop())];
+  }
+  if (words.length > 1 && DIRECTIONS[bare(words[0])]) {
+    out.street_pre_directional = DIRECTIONS[bare(words.shift())];
+  }
+  if (!words.length) return null;
+  out.street_name = words.join(' ');
+  return out;
+}
+
+export function toTelnyxEmergencyAddress(a) {
+  const street = splitStreet(a.street);
+  if (!street) {
+    throw new HttpError(
+      422,
+      'The street address has to start with a house number, the way a responder would find it -- ' +
+        'for example "600 Congress Ave". Telnyx cannot register an emergency address without one.',
+    );
+  }
+  const out = {
+    ...street,
+    extended_address: String(a.unit ?? '').trim(),
+    locality: a.city,
+    administrative_area: a.state,
+    postal_code: a.postal_code,
+    country_code: (a.country || 'US').toUpperCase(),
+  };
+  if (!out.extended_address) delete out.extended_address;
   return out;
 }
 

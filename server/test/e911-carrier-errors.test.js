@@ -40,7 +40,7 @@ describe('registering with the carrier, when it goes wrong', () => {
     await assert.rejects(
       p.provision({ address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme' }),
       (err) => {
-        assert.equal(err.status, 502);
+        assert.equal(err.status, 424);
         assert.match(err.message, /Could not reach Telnyx/);
         assert.match(err.message, /ENOTFOUND/);
         return true;
@@ -54,7 +54,7 @@ describe('registering with the carrier, when it goes wrong', () => {
     await assert.rejects(
       p.provision({ address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme' }),
       (err) => {
-        assert.equal(err.status, 502);
+        assert.equal(err.status, 424);
         assert.match(err.message, /returned no id/);
         return true;
       },
@@ -72,7 +72,7 @@ describe('registering with the carrier, when it goes wrong', () => {
     await assert.rejects(
       p.provision({ address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme' }),
       (err) => {
-        assert.equal(err.status, 502);
+        assert.equal(err.status, 424);
         assert.match(err.message, /no endpoint/);
         return true;
       },
@@ -87,9 +87,102 @@ describe('registering with the carrier, when it goes wrong', () => {
       p.provision({ address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme' }),
       (err) => {
         assert.equal(err.status, 422);
-        assert.equal(err.message, 'Address not found in the MSAG');
+        assert.equal(err.message, 'Telnyx: Address not found in the MSAG');
         return true;
       },
     );
+  });
+
+  test("a refusal that names a field says which one, and a Telnyx outage is not a 5xx of ours", async () => {
+    // "A required parameter was missing" alone does not say which; Telnyx
+    // usually says in source.pointer. And a 5xx from the portal is a status a
+    // web server in front of it commonly replaces with its own page, so the
+    // browser got no message at all.
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ errors: [{ detail: 'A required parameter was missing.', source: { pointer: '/house_number' } }] }), { status: 422 });
+    let p = await provider();
+    await assert.rejects(
+      p.provision({ address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme' }),
+      (err) => {
+        assert.equal(err.status, 422);
+        assert.equal(err.message, 'Telnyx: A required parameter was missing. (house_number)');
+        return true;
+      },
+    );
+    globalThis.fetch = async () => new Response('<html>bad gateway</html>', { status: 502 });
+    p = await provider();
+    await assert.rejects(
+      p.provision({ address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme' }),
+      (err) => {
+        assert.equal(err.status, 424);
+        assert.match(err.message, /Telnyx returned 502/);
+        return true;
+      },
+    );
+  });
+});
+
+describe('the address as the dynamic emergency endpoint wants it', () => {
+  // /dynamic_emergency_addresses takes house_number and street_name apart,
+  // with the directionals and the type beside them, and has no street_address
+  // at all. Sending the general address shape got every registration refused
+  // with "A required parameter was missing."
+  test('one street line is split into the fields Telnyx requires', async () => {
+    const { splitStreet } = await import('../src/services/telnyx.js');
+    assert.deepEqual(splitStreet('600 Congress Ave'), { house_number: '600', street_name: 'Congress', street_suffix: 'AVE' });
+    assert.deepEqual(splitStreet('1400 Carnegie Avenue'), { house_number: '1400', street_name: 'Carnegie', street_suffix: 'AVE' });
+    assert.deepEqual(splitStreet('123 N Main St.'), {
+      house_number: '123', street_pre_directional: 'N', street_name: 'Main', street_suffix: 'ST',
+    });
+    assert.deepEqual(splitStreet('77 Euclid Ave NW'), {
+      house_number: '77', street_name: 'Euclid', street_suffix: 'AVE', street_post_directional: 'NW',
+    });
+    assert.deepEqual(splitStreet('12 1/2 Elm Street'), { house_number: '12', house_suffix: '1/2', street_name: 'Elm', street_suffix: 'ST' });
+    // A name that looks like a direction or a type is kept when nothing else
+    // would be left for the name.
+    assert.deepEqual(splitStreet('5 North Ave'), { house_number: '5', street_name: 'North', street_suffix: 'AVE' });
+    assert.deepEqual(splitStreet('9 Park Pl'), { house_number: '9', street_name: 'Park', street_suffix: 'PL' });
+    assert.deepEqual(splitStreet('100 Broadway'), { house_number: '100', street_name: 'Broadway' });
+    assert.deepEqual(splitStreet('10-12 Hudson Yards'), { house_number: '10-12', street_name: 'Hudson Yards' });
+    // No house number is no emergency address.
+    assert.equal(splitStreet('PO Box 12'), null);
+    assert.equal(splitStreet('Main St'), null);
+    assert.equal(splitStreet(''), null);
+  });
+
+  test('the request carries the split fields, the unit only when there is one, and never street_address', async () => {
+    const { toTelnyxEmergencyAddress } = await import('../src/services/telnyx.js');
+    assert.deepEqual(
+      toTelnyxEmergencyAddress({ street: '1400 Carnegie Ave', unit: 'Suite 200', city: 'Cleveland', state: 'OH', postal_code: '44115', country: 'us' }),
+      {
+        house_number: '1400', street_name: 'Carnegie', street_suffix: 'AVE', extended_address: 'Suite 200',
+        locality: 'Cleveland', administrative_area: 'OH', postal_code: '44115', country_code: 'US',
+      },
+    );
+    const bare = toTelnyxEmergencyAddress({ street: '600 Congress Ave', unit: '', city: 'Austin', state: 'TX', postal_code: '78701' });
+    assert.ok(!('extended_address' in bare));
+    assert.ok(!('street_address' in bare));
+    assert.throws(
+      () => toTelnyxEmergencyAddress({ street: 'Congress Ave', city: 'Austin', state: 'TX', postal_code: '78701' }),
+      (err) => err.status === 422 && /house number/.test(err.message),
+    );
+  });
+
+  test('and that is what a registration sends', async () => {
+    const seen = [];
+    globalThis.fetch = async (url, init) => {
+      seen.push({ url: String(url), body: JSON.parse(init.body) });
+      const data = seen.length === 1 ? { id: 'addr-1' } : { id: 'ep-1', sip_from_id: 'from-1', sip_geolocation_id: 'geo-1' };
+      return new Response(JSON.stringify({ data }), { status: 200 });
+    };
+    const p = await provider();
+    const result = await p.provision({ address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme' });
+    assert.match(seen[0].url, /\/dynamic_emergency_addresses$/);
+    assert.equal(seen[0].body.house_number, '1400');
+    assert.equal(seen[0].body.street_name, 'Carnegie');
+    assert.equal(seen[0].body.street_suffix, 'AVE');
+    assert.ok(!('street_address' in seen[0].body));
+    assert.equal(seen[1].body.dynamic_emergency_address_id, 'addr-1');
+    assert.equal(result.sip_from_id, 'from-1');
   });
 });

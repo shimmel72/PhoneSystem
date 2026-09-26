@@ -339,9 +339,11 @@ router.post(
       });
       // Whatever failed, the person registering sees what it was. An error
       // without a status used to reach them as "The server could not
-      // complete that".
-      if (Number.isInteger(err.status)) throw err;
-      throw new HttpError(502, `Registering with the carrier failed: ${err.message}`);
+      // complete that" -- and so did one with a 5xx, because a web server in
+      // front of the portal replaces a 502 body with its own page. 424: the
+      // request depended on the carrier, and the carrier failed.
+      if (Number.isInteger(err.status) && err.status < 500) throw err;
+      throw new HttpError(424, `Registering with the carrier failed: ${err.message}`);
     }
 
     db.prepare(
