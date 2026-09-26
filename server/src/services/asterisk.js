@@ -4812,8 +4812,10 @@ function renderEmergency(tenant) {
     // the address on file and routes to the right PSAP.
     ' same => n,Set(CALLERID(num)=${E911_FROM_ID})',
     ` same => n,Set(PJSIP_HEADER(add,P-Asserted-Identity)=<sip:\${E911_FROM_ID}@${trunkHost}>)`,
-    ' same => n,Set(PJSIP_HEADER(add,Geolocation)=<${E911_GEO_ID}>)',
-    ' same => n,Set(PJSIP_HEADER(add,Geolocation-Routing)=yes)',
+    // Only when there is one: an empty Geolocation header is a malformed
+    // header on the one call that must not be refused.
+    ' same => n,ExecIf($["${E911_GEO_ID}" != ""]?Set(PJSIP_HEADER(add,Geolocation)=<${E911_GEO_ID}>))',
+    ' same => n,ExecIf($["${E911_GEO_ID}" != ""]?Set(PJSIP_HEADER(add,Geolocation-Routing)=yes))',
     // A device we never registered has no ids to send. The call still goes --
     // never block 911 -- but it goes as an unregistered caller, which the
     // carrier treats as a location-unknown call rather than silently sending

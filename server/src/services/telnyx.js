@@ -194,7 +194,7 @@ class TelnyxEmergency {
     if (!created?.id) {
       throw new HttpError(424, 'Telnyx accepted the emergency address but returned no id for it, so it cannot be used. Try again; if it repeats, check the address in the Telnyx portal.');
     }
-    await this.#awaitActivation(created);
+    const activated = await this.#awaitActivation(created);
 
     const endpoint = await this.#call('POST', '/dynamic_emergency_endpoints', {
       dynamic_emergency_address_id: created.id,
@@ -209,7 +209,12 @@ class TelnyxEmergency {
       address_id: created.id,
       endpoint_id: endpoint.id,
       sip_from_id: endpoint.sip_from_id,
-      sip_geolocation_id: endpoint.sip_geolocation_id,
+      // The geolocation id belongs to the address, not the endpoint: it is
+      // what identifies the dispatchable location. Read from wherever Telnyx
+      // put it -- the first live registration returned it on neither the
+      // endpoint nor as a required field, and the save failed on a NOT NULL.
+      sip_geolocation_id:
+        endpoint.sip_geolocation_id ?? activated?.sip_geolocation_id ?? created.sip_geolocation_id ?? '',
     };
   }
 
@@ -218,7 +223,7 @@ class TelnyxEmergency {
     let current = created;
     for (;;) {
       const status = String(current?.status ?? '').toLowerCase();
-      if (status === 'activated') return;
+      if (status === 'activated') return current;
       if (status === 'rejected') {
         throw new HttpError(
           422,

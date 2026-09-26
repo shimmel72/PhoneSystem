@@ -317,6 +317,13 @@ router.post(
       : null;
     const provider = emergencyProvider();
 
+    // An endpoint from an earlier registration is replaced, not joined: the
+    // carrier would otherwise hold one per attempt for this device, and only
+    // the newest is the one a 911 call names.
+    if (loc.provider === provider.name && loc.provider_endpoint_id) {
+      await provider.deprovision({ endpointId: loc.provider_endpoint_id }).catch(() => {});
+    }
+
     let result;
     try {
       result = await provider.provision({
@@ -366,20 +373,35 @@ router.post(
       throw new HttpError(424, `Registering with the carrier failed: ${err.message}`);
     }
 
-    db.prepare(
-      `UPDATE e911_locations
-          SET provider=?, provider_address_id=?, provider_endpoint_id=?,
-              sip_from_id=?, sip_geolocation_id=?, provider_error='',
-              status='verified', verified_at=datetime('now'), provisioned_at=datetime('now')
-        WHERE device_id=?`,
-    ).run(
-      provider.name,
-      result.address_id,
-      result.endpoint_id,
-      result.sip_from_id,
-      result.sip_geolocation_id,
-      device.id,
-    );
+    // The carrier has it; now the portal has to. A save that fails here
+    // leaves an endpoint at the carrier nobody knows about, so it is taken
+    // back, and the failure is said as what it is rather than as a generic
+    // server error -- which is how three endpoints came to exist at Telnyx
+    // for one phone while the page said only that the server could not
+    // complete it.
+    try {
+      db.prepare(
+        `UPDATE e911_locations
+            SET provider=?, provider_address_id=?, provider_endpoint_id=?,
+                sip_from_id=?, sip_geolocation_id=?, provider_error='',
+                status='verified', verified_at=datetime('now'), provisioned_at=datetime('now')
+          WHERE device_id=?`,
+      ).run(
+        provider.name,
+        String(result.address_id ?? ''),
+        String(result.endpoint_id ?? ''),
+        String(result.sip_from_id ?? ''),
+        String(result.sip_geolocation_id ?? ''),
+        device.id,
+      );
+    } catch (err) {
+      await provider.deprovision({ endpointId: result.endpoint_id }).catch(() => {});
+      throw new HttpError(
+        424,
+        `The carrier registered the address, but the portal could not save the result (${err.message}). ` +
+          'The registration was taken back so it can be tried again.',
+      );
+    }
 
     audit(req, {
       action: 'e911.registered_with_carrier',

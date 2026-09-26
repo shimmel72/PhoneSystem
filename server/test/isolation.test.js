@@ -3173,7 +3173,7 @@ describe('E911 carrier provisioning', () => {
     // Geolocation. The address itself is a local variable for the on-site
     // alert, never a made-up SIP header.
     assert.match(plan, /P-Asserted-Identity\)=<sip:\$\{E911_FROM_ID\}@/);
-    assert.match(plan, /Geolocation\)=<\$\{E911_GEO_ID\}>/);
+    assert.match(plan, /ExecIf\(\$\["\$\{E911_GEO_ID\}" != ""\]\?Set\(PJSIP_HEADER\(add,Geolocation\)=<\$\{E911_GEO_ID\}>\)\)/);
     assert.doesNotMatch(plan, /X-Dispatchable-Location/, 'that header was invented and is gone');
     assert.match(plan, /Set\(E911_FROM_ID=sim-from-/);
     // 933 is the echo test; 911 must never be used for testing.

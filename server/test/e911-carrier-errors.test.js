@@ -218,6 +218,32 @@ describe('waiting for Telnyx to activate the address', () => {
     assert.equal(result.sip_from_id, 'from-1');
   });
 
+  test('the geolocation id is read from the address when the endpoint does not carry it', async () => {
+    // It identifies the dispatchable location, which is the address's. The
+    // first live registration returned it on the address alone, and the save
+    // failed on a NOT NULL for it.
+    let n = 0;
+    globalThis.fetch = async () => {
+      n += 1;
+      if (n === 1) return reply({ id: 'addr-1', status: 'pending' });
+      if (n === 2) return reply({ id: 'addr-1', status: 'activated', sip_geolocation_id: 'geo-from-address' });
+      return reply({ id: 'ep-1', sip_from_id: 'from-1' });
+    };
+    const p = await provider();
+    const result = await p.provision({ address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme' });
+    assert.equal(result.sip_geolocation_id, 'geo-from-address');
+    // And an empty string, never undefined, when neither has it: the row
+    // refuses NULL.
+    n = 0;
+    globalThis.fetch = async () => {
+      n += 1;
+      if (n === 1) return reply({ id: 'addr-1', status: 'activated' });
+      return reply({ id: 'ep-1', sip_from_id: 'from-1' });
+    };
+    const q = await provider();
+    assert.equal((await q.provision({ address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme' })).sip_geolocation_id, '');
+  });
+
   test("a rejection during validation is Telnyx's answer, said as one", async () => {
     let n = 0;
     globalThis.fetch = async () => reply({ id: 'addr-1', status: ++n === 1 ? 'pending' : 'rejected' });
