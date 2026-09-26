@@ -127,7 +127,9 @@ describe('what rings for a line', () => {
       `INSERT INTO paging_groups (id,tenant_id,name,number,members) VALUES (20,1,'All','600','["1001","1002","1003"]')`,
     ).run();
     const b = block(render(1), '600', 'Paging');
-    assert.match(b, /Page\(PJSIP\/acme-k3j9x2&PJSIP\/acme-p8q1zz&PJSIP\/acme-m2n4bb,/);
+    // One call per handset, every handset of every member.
+    const paged = [...b.matchAll(/page-call-1,s,1\(PJSIP\/([^,]+),/g)].map((m) => m[1]);
+    assert.deepEqual(paged, ['acme-k3j9x2', 'acme-p8q1zz', 'acme-m2n4bb']);
     assert.match(b, /NoOp\(member 1003 has no handset to page\)/);
     assert.doesNotMatch(b, /PJSIP\/acme-100\d/);
   });
@@ -137,7 +139,7 @@ describe('what rings for a line', () => {
       `INSERT INTO paging_groups (id,tenant_id,name,number,members) VALUES (21,1,'Ghosts','601','["1003"]')`,
     ).run();
     const b = block(render(1), '601', 'Paging');
-    assert.doesNotMatch(b, /Page\(/);
+    assert.doesNotMatch(b, /page-call-|Originate\(/);
     assert.match(b, /has no members with a handset/);
   });
 
@@ -274,9 +276,9 @@ describe('what rings for a line', () => {
       assert.match(plan, /PauseQueueMember\(700,PJSIP\/acme-m2n4bb\)/);
       assert.doesNotMatch(plan, /PauseQueueMember\(700,PJSIP\/acme-app-two\)/);
       // A page is not a call: every handset, still.
-      assert.match(
-        block(plan, '600', 'Paging'),
-        /Page\(PJSIP\/acme-k3j9x2&PJSIP\/acme-p8q1zz&PJSIP\/acme-m2n4bb&PJSIP\/acme-app-two,/,
+      assert.deepEqual(
+        [...block(plan, '600', 'Paging').matchAll(/page-call-1,s,1\(PJSIP\/([^,]+),/g)].map((m) => m[1]),
+        ['acme-k3j9x2', 'acme-p8q1zz', 'acme-m2n4bb', 'acme-app-two'],
       );
 
       // On: the app, and only the app, everywhere the line rings.
@@ -291,7 +293,7 @@ describe('what rings for a line', () => {
       assert.deepEqual(queueHas(), ['PJSIP/acme-app-two']);
       assert.match(plan, /PauseQueueMember\(700,PJSIP\/acme-app-two\)/);
       assert.doesNotMatch(plan, /PauseQueueMember\(700,PJSIP\/acme-m2n4bb\)/);
-      assert.match(block(plan, '600', 'Paging'), /PJSIP\/acme-m2n4bb&PJSIP\/acme-app-two,/, 'a page still reaches the desk');
+      assert.match(block(plan, '600', 'Paging'), /page-call-1,s,1\(PJSIP\/acme-m2n4bb,/, 'a page still reaches the desk');
       // Wrap-up rests the person whichever of the two answered.
       const done = ctx(plan, 'rg-done-10');
       assert.match(done, /"PJSIP\/acme-app-two-"\]\?Set\(DB\(wrapup\/1\/640\/1002\)/);
