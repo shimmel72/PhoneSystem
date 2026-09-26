@@ -337,7 +337,11 @@ router.post(
         tenantId: device.tenant_id,
         detail: { device: device.label, error: err.message },
       });
-      throw err;
+      // Whatever failed, the person registering sees what it was. An error
+      // without a status used to reach them as "The server could not
+      // complete that".
+      if (Number.isInteger(err.status)) throw err;
+      throw new HttpError(502, `Registering with the carrier failed: ${err.message}`);
     }
 
     db.prepare(

@@ -87,14 +87,24 @@ class TelnyxEmergency {
 
   async #call(method, path, body) {
     this.#assertConfigured();
-    const res = await fetch(`${API}${path}`, {
-      method,
-      headers: {
-        authorization: `Bearer ${this.apiKey}`,
-        ...(body ? { 'content-type': 'application/json' } : {}),
-      },
-      body: body ? JSON.stringify(body) : undefined,
-    });
+    // A failure to reach Telnyx at all -- DNS, a firewall, a proxy, a timeout
+    // -- is said as that. Thrown bare it reached the page as "The server
+    // could not complete that", which gave nobody anything to act on.
+    let res;
+    try {
+      res = await fetch(`${API}${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${this.apiKey}`,
+          ...(body ? { 'content-type': 'application/json' } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch (err) {
+      const why = err?.cause?.code || err?.cause?.message || err?.message || 'no response';
+      throw new HttpError(502, `Could not reach Telnyx to register the emergency address (${why}). Check that this server can reach api.telnyx.com, then try again.`);
+    }
 
     const payload = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -136,12 +146,20 @@ class TelnyxEmergency {
    */
   async provision({ address, callbackNumber, callerName }) {
     const created = await this.#call('POST', '/dynamic_emergency_addresses', toTelnyxAddress(address));
+    // A reply without the id is a reply we cannot use. Read blindly, it was a
+    // TypeError, and the page said only that the server could not complete it.
+    if (!created?.id) {
+      throw new HttpError(502, 'Telnyx accepted the emergency address but returned no id for it, so it cannot be used. Try again; if it repeats, check the address in the Telnyx portal.');
+    }
 
     const endpoint = await this.#call('POST', '/dynamic_emergency_endpoints', {
       dynamic_emergency_address_id: created.id,
       callback_number: callbackNumber,
       caller_name: callerName,
     });
+    if (!endpoint?.id || !endpoint?.sip_from_id) {
+      throw new HttpError(502, 'Telnyx created the emergency address but returned no endpoint for it, so a 911 call would carry no location. Try again; if it repeats, check the callback number.');
+    }
 
     return {
       address_id: created.id,
