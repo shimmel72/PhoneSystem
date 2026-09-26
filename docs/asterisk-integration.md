@@ -693,9 +693,15 @@ A call has more than one leg and each is answered separately:
 
 ## 4h. Paging
 
-A page group dials every member's handset at once and drops them into a muted
-conference — `Page()`, with `s` so a phone already on a call is left alone and
-without `d` so nobody's open microphone is broadcast to the building. An
+A page group gives each member's handset its own call, and every call listens
+to the person paging. There is no conference: a page is one-way, only the pager
+speaks, and nothing needs mixing. The pager's leg starts one asynchronous
+`Originate` per handset (`[page-call-<tenant>]`), skipping a handset that is
+not registered, a busy one when the group says so, and the pager's own phone.
+Each handset, once it answers, runs `ChanSpy` on the pager's channel
+(`[page-listen-<tenant>]`, options `quEo`: that one channel by unique id, end
+when it hangs up, only what the pager says, silently). Nothing a paged phone
+sends reaches anybody, so there is no two-way mode. An
 overhead paging adapter is not a group but an extension of kind `paging`, and
 it is `Dial()`ed; both want the same thing from the far end, which is for it to
 answer itself rather than ring.
@@ -709,7 +715,7 @@ separate ways, each of them silent:
 - **They belong on the paged handset's leg, not on the caller's.** chan_pjsip's
   `PJSIP_HEADER(add,…)` applies to the channel it is set on, so setting it
   before the page adds headers to the leg of the person *doing* the paging,
-  where no handset will ever see them. Both `Page()` and `Dial()` take a
+  where no handset will ever see them. Both `Originate` and `Dial()` take a
   `b(context^exten^priority)` pre-dial handler that runs on each outgoing
   channel before its INVITE — that is where they go, in a generated
   `[page-headers-<tenant>]` context, which is rendered for every account
@@ -725,31 +731,20 @@ separate ways, each of them silent:
   warns once about a missing parenthesis and carries on, so the only symptom is
   Polycom and Cisco phones ringing instead of answering.
 
-- **A page that answers and hangs up in the same second is a switch without
-  `confbridge.conf`.** `Page()` is a conference: `app_page` *requires*
-  `app_confbridge`, and `app_confbridge` declines to load when there is no
-  `confbridge.conf` — so at boot the loader refuses both, the dialplan's
-  `Page()` line fails with *No application 'Page'* in the log, and the
-  `Hangup()` after it drops the caller. Nothing on any handset. A switch
-  built from source without `make samples` has no such file — the same gap
-  that left this switch with no `indications.conf`.
-  `deploy/asterisk/confbridge.conf` ships the two profiles `Page()` uses; the
-  sync installs it where there is none and loads both modules, the dependency
-  first. Loading `app_page` by hand on such a switch fails on the dependency,
-  which reads like a build problem and is not one.
+- **A page has two ends.** When the pager hangs up, every phone's `ChanSpy`
+  ends with it (`E`), and a phone answering after that hangs up at once. When
+  the phones hang up, each answered phone has joined `GROUP(page)` for the page
+  and pushed a hangup handler (`[page-over-<tenant>]`), and the last one out
+  soft-hangs the pager. A phone joins on answering, not on being dialled, so a
+  phone that rings and never answers cannot hold a page open. The pager's side
+  (`[page-wait-<tenant>]`) waits up to fifteen seconds for the first phone, plays
+  the tone if the group has one, and plays the error tone if nobody answers.
 
-- **A page has two ends, and `Page()` only has one of them.** When the pager
-  hangs up, `app_page` hangs up every paged leg itself. When the paged phones
-  hang up, nothing happens to the pager: `Page()` puts them in a ConfBridge
-  with no end but their own, so a pager whose phones had all put the handset
-  down was left talking into an empty conference — and from the phones' side
-  the page was never hung up. ConfBridge's marked-user rule cannot be borrowed
-  for this (`app_page` spends it on the first direction and resets each leg's
-  profile on the way in), so the page has an end of its own: the pager's
-  channel name and a page id are inherited by every paged leg (`__PAGER`,
-  `__PAGEID`), each leg joins `GROUP(page)` for the page and pushes a hangup
-  handler (`[page-over-<tenant>]`), and the last leg out soft-hangs the pager,
-  which ends `Page()`. Both directions verified on a real switch.
+  Pages used to be `Page()`, which bridges every answered phone into one
+  ConfBridge with the pager. That needed `app_confbridge`, which declines to
+  load without `confbridge.conf`, and it had only one end of its own. The sync
+  still installs `deploy/asterisk/confbridge.conf` where there is none; paging
+  groups no longer use it.
 
 - **A phone that answers and sends nothing is a phone the switch cannot find.**
   Every endpoint is `rtp_symmetric=yes`, which learns the phone's real address
@@ -769,7 +764,7 @@ A phone still has to be configured to obey the header it reads — see *A page
 comes out of the speaker* and the Fanvil bullet after it in
 `docs/phone-provisioning.md`. `asterisk-doctor`
 reports **Paging**: every paging number checked against the dialplan the switch
-has actually loaded, whether the `Page` and `ConfBridge` applications are
+has actually loaded, whether the `Originate` and `ChanSpy` applications are
 registered, plus the faults above. A paging number that is missing
 from the loaded dialplan is refused with **484 Address Incomplete** rather than
 404, because a short number is also the beginning of a ten-digit one and the

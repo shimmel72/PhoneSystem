@@ -289,7 +289,11 @@ describe('pickup, park and paging groups', () => {
 
   // ------------------------------------------------------------- paging ---
 
-  test('a paging group auto-answers and stays one-way by default', async () => {
+  test('a page is one call per phone, and no conference', async () => {
+    // A page is one-way: the phones only listen. So each phone gets its own
+    // call, started from the pager's leg, and listens to the pager's channel
+    // directly. Page() bridged every answered phone into one ConfBridge with
+    // the pager -- machinery that mixed nothing, since only one side speaks.
     const made = await api('/routing/paging-groups?tenantId=1', {
       method: 'POST',
       body: { name: 'All phones', number: '600', members: ['1001', '1002'] },
@@ -297,18 +301,43 @@ describe('pickup, park and paging groups', () => {
     assert.equal(made.status, 201, JSON.stringify(made.body));
 
     const plan = await text('/system/config/dialplan?tenantId=1');
-    assert.match(plan.body, /exten => 600,1,NoOp\(Paging All phones\)/);
+    const at = plan.body.indexOf('exten => 600,1,NoOp(Paging All phones)');
+    assert.ok(at >= 0);
+    const page = plan.body.slice(at, plan.body.indexOf('\n\n', at));
+    assert.doesNotMatch(plan.body, /\bPage\(/, 'no Page(), which is a conference');
+    assert.doesNotMatch(plan.body, /ConfBridge\(/);
 
-    // Skip-busy on, duplex off: the paged phones are muted, so an open
-    // microphone in somebody's office is not broadcast to the building. And
-    // b(), which is what puts the auto-answer headers on the paged handsets'
-    // own legs rather than on the caller's.
-    const line = plan.body.split('\n').find((l) => l.includes('Page(')) ?? '';
-    assert.match(
-      line,
-      /Page\(PJSIP\/acme-1001&PJSIP\/acme-1002,sb\(page-headers-1\^s\^1\)\)/,
-      `unexpected Page options: ${line}`,
-    );
+    // One call per phone, skipping the pager's own: skip-busy is on by
+    // default, and the group id travels so each call's record finds its group.
+    const gid = made.body.data.id;
+    for (const d of ['acme-1001', 'acme-1002']) {
+      assert.match(
+        page,
+        new RegExp(`GosubIf\\(\\$\\["\\$\\{CHANNEL\\(endpoint\\)\\}" != "${d}"\\]\\?page-call-1,s,1\\(PJSIP/${d},${gid},1\\)\\)`),
+        `no call started for ${d}`,
+      );
+    }
+    // Then the pager holds the line while it speaks, with the tone by default.
+    assert.match(page, /Gosub\(page-wait-1,s,1\(1\)\)/);
+
+    const ctx = (name) => plan.body.slice(plan.body.indexOf(`[${name}]`), plan.body.indexOf('\n[', plan.body.indexOf(`[${name}]`) + 1));
+    // Each phone's call: asynchronous, so all ring at once; the auto-answer
+    // headers on the phone's own leg; the page it belongs to handed over.
+    const call = ctx('page-call-1');
+    assert.match(call, /Originate\(\$\{ARG1\},exten,page-listen-1,s,1,20,ab\(page-headers-1\^s\^1\)v\(PAGER=\$\{PAGER\}\^PAGEID=\$\{PAGEID\}\^PAGEGROUP=\$\{ARG2\}\)\)/);
+    // A phone that is not registered is not dialled; a busy one is skipped
+    // when the group says so -- anchored, because the idle state NOT_INUSE
+    // contains INUSE.
+    assert.match(call, /"UNAVAILABLE"\]\?Return\(\)/);
+    assert.match(call, /REGEX\("\^\(INUSE\|BUSY\|RINGING\|RINGINUSE\|ONHOLD\)\$"/);
+
+    // Answered, the phone listens to the pager's channel and to nothing
+    // else, one-way: u the pager by unique id, E end with it, o only what the
+    // pager says, q silently -- and no w, so nothing the phone sends goes
+    // anywhere.
+    const listen = ctx('page-listen-1');
+    assert.match(listen, /^ same => n,ChanSpy\(\$\{PAGEID\},quEo\)$/m);
+    assert.doesNotMatch(listen, /ChanSpy\([^)]*w/);
   });
 
   test('the auto-answer headers go on the paged handset, in a form the switch still has', async () => {
@@ -344,38 +373,39 @@ describe('pickup, park and paging groups', () => {
     assert.match(headers, /^ same => n,Set\(CALL_DIRECTION=page\)$/m, 'the leg is marked as a page');
     assert.doesNotMatch(headers, /Set\(__CALL_DIRECTION=page\)/, 'inherited, it would rewrite the pager');
     assert.match(headers, /^ same => n,Set\(CHANNEL\(hangup_handler_push\)=qos-1,s,1\)$/m, 'the quality handler is pushed');
-    // Pushed before the page-over handler, so the record is written before
-    // the leg's departure ends the page for the pager.
-    assert.ok(headers.indexOf('=qos-1,s,1') < headers.indexOf('=page-over-1,s,1'));
+    // Every leg is recorded, answered or not: the headers context runs
+    // before each phone's call goes out.
     // The record carries where the audio went and where the SIP came from.
     const qos = ctx('qos-1');
     assert.match(qos, /QGroup: \$\{PAGEGROUP\}/);
+    // Each phone is its own call now, so the page ties them together.
+    assert.match(qos, /QLinked: \$\{IF\(\$\["\$\{PAGEID\}" = ""\]\?\$\{LINKEDID\}:\$\{PAGEID\}\)\}/);
     assert.match(qos, /QDest: \$\{CHANNEL\(rtp,dest,audio\)\}/);
     assert.match(qos, /QRemote: \$\{CHANNEL\(pjsip,remote_addr\)\}/);
     assert.match(qos, /QSecure: \$\{CHANNEL\(rtp,secure,audio\)\}/);
   });
 
-  test('the page ends for the pager when the last phone hangs up', async () => {
-    // Page() has one end: the pager hanging up, at which point app_page hangs
-    // up every paged leg itself. It has nothing for the other direction --
-    // the phones putting the handset down left the pager in an empty
-    // conference until they noticed. ConfBridge's marked-user rule cannot be
-    // borrowed for it, because app_page spends that rule on the first
-    // direction and resets each leg's profile on the way in. So the page has
-    // an end of its own: the pager's channel and a page id travel to every
-    // paged leg, each leg joins a group for the page and pushes a hangup
-    // handler, and the last one out soft-hangs the pager.
+  test('either end hanging up ends the page', async () => {
+    // The pager hanging up: every phone's call is listening with E, so each
+    // ends when the pager's channel does. A phone answering after the pager
+    // has gone hangs up at once rather than listening for a channel that
+    // will never come back.
+    //
+    // The phones hanging up: each answered phone joins a group for the page
+    // and pushes a hangup handler, and the last one out soft-hangs the pager.
+    // Joined on answer, not on dialling, so a phone that rings and never
+    // answers cannot hold the page open after everybody who did has gone.
     const plan = await text('/system/config/dialplan?tenantId=1');
     const at = plan.body.indexOf('exten => 600,1,NoOp(Paging');
     const page = plan.body.slice(at, plan.body.indexOf('\n\n', at));
-    // Inherited -- double underscore -- because Page() creates the paged
-    // legs, and set before Page(), because that is when they are created.
-    assert.match(page, /^ same => n,Set\(__PAGER=\$\{CHANNEL\}\)\n same => n,Set\(__PAGEID=\$\{UNIQUEID\}\)\n same => n,Set\(__PAGEGROUP=\d+\)\n same => n,Page\(/m);
-    assert.doesNotMatch(page, /CONFBRIDGE\(/);
+    assert.match(page, /^ same => n,Set\(PAGER=\$\{CHANNEL\}\)\n same => n,Set\(PAGEID=\$\{UNIQUEID\}\)$/m);
 
     const ctx = (name) => plan.body.slice(plan.body.indexOf(`[${name}]`), plan.body.indexOf('\n[', plan.body.indexOf(`[${name}]`) + 1));
-    const headers = ctx('page-headers-1');
-    assert.match(headers, /^ same => n,Set\(GROUP\(page\)=\$\{PAGEID\}\)\n same => n,Set\(CHANNEL\(hangup_handler_push\)=page-over-1,s,1\)\n same => n,Return\(\)$/m);
+    const listen = ctx('page-listen-1');
+    assert.match(listen, /^exten => s,1,ExecIf\(\$\[!\$\{CHANNEL_EXISTS\(\$\{PAGEID\}\)\}\]\?Hangup\(\)\)$/m);
+    assert.match(listen, /Set\(GROUP\(page\)=\$\{PAGEID\}\)\n same => n,Set\(CHANNEL\(hangup_handler_push\)=page-over-1,s,1\)\n same => n,ChanSpy\(/);
+    // Not in the headers context any more, which every dialled leg runs.
+    assert.doesNotMatch(ctx('page-headers-1'), /GROUP\(page\)|page-over-1/);
 
     // The handler: the count still includes the leg it runs on, so one means
     // nobody else is left; and the pager may already be gone, which is the
@@ -384,7 +414,14 @@ describe('pickup, park and paging groups', () => {
     const over = ctx('page-over-1');
     assert.match(over, /^exten => s,1,NoOp\([^\n]*GROUP_COUNT\(\$\{PAGEID\}@page\)[^\n]*\)$/m);
     assert.match(over, /^ same => n,ExecIf\(\$\[\$\{GROUP_COUNT\(\$\{PAGEID\}@page\)\} <= 1 & \$\{CHANNEL_EXISTS\(\$\{PAGER\}\)\}\]\?SoftHangup\(\$\{PAGER\}\)\)$/m);
-    assert.match(over, /^ same => n,Return\(\)$/m);
+
+    // The pager's side: waits for the first phone to answer, tone, then
+    // holds the line; nobody within fifteen seconds is the error tone, not
+    // the pager talking to an empty building.
+    const wait = ctx('page-wait-1');
+    assert.match(wait, /GotoIf\(\$\[\$\{GROUP_COUNT\(\$\{PAGEID\}@page\)\} > 0\]\?open\)/);
+    assert.match(wait, /\(open\),ExecIf\(\$\[\$\{ARG1\}\]\?Playback\(beep\)\)/);
+    assert.match(wait, /\(nobody\)[\s\S]*Playback\(beeperr\)/);
 
     // Rendered whether or not the account has a paging group: an overhead
     // adapter is an extension, not a group, and Gosub into a context that
@@ -412,7 +449,7 @@ describe('pickup, park and paging groups', () => {
     const plan = await text('/system/config/dialplan?tenantId=1');
     const block = plan.body.split('exten => 601,1')[1]?.split('exten =>')[0] ?? '';
     assert.match(block, /has no members/);
-    assert.doesNotMatch(block, /Page\(/, 'an empty group must not render a Page with no targets');
+    assert.doesNotMatch(block, /page-call-|Originate\(/, 'an empty group must not start any calls');
   });
 
   // --------------------------------------------------------- validation ---

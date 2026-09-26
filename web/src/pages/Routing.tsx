@@ -241,12 +241,6 @@ export function Routing() {
         header: 'Phones',
         render: (r: any) => <span className="text-xs">{r.members.join(', ') || 'none'}</span>,
       },
-      {
-        key: 'mode',
-        header: 'Mode',
-        render: (r: any) =>
-          r.duplex ? <Badge tone="info">two-way</Badge> : <Badge>announce only</Badge>,
-      },
     ],
     ivrs: [
       { key: 'num', header: 'Dial', render: (r: any) => <span className="tnum font-medium">{r.number}</span> },
@@ -964,13 +958,9 @@ function RoutingForm({
 
         {tab === 'paging-groups' && (
           <div className="space-y-3">
-            <div className="grid gap-4 sm:grid-cols-3">
-              <Field label="Two-way" hint="Off is a page: the phones are muted and only you are heard.">
-                <Select value={form.duplex ? '1' : '0'} onChange={(e) => set({ duplex: e.target.value === '1' })}>
-                  <option value="0">Announce only</option>
-                  <option value="1">Two-way intercom</option>
-                </Select>
-              </Field>
+            {/* One-way only: each phone gets its own call that listens to you.
+                Nothing a paged phone sends reaches anybody. */}
+            <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Phones already on a call">
                 <Select
                   value={form.skip_busy ? '1' : '0'}

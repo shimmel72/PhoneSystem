@@ -2696,7 +2696,11 @@ function renderQos(tenant) {
     // and its audio went to the private address in its SDP -- which is what
     // a silent page looks like, and which nothing but these two lines can
     // show. PAGEGROUP is set on a paged leg and empty on every other.
-    ` same => n,UserEvent(CallQuality,QTenant: ${tenant.id},QId: \${UNIQUEID},QLinked: \${LINKEDID},` +
+    // QLinked: the page, on a paged phone's call. Each phone is its own call
+    // now, with its own linked id, and the paging group's list of recent
+    // pages groups the phones by this.
+    ` same => n,UserEvent(CallQuality,QTenant: ${tenant.id},QId: \${UNIQUEID},` +
+      'QLinked: ${IF($["${PAGEID}" = ""]?${LINKEDID}:${PAGEID})},' +
       'QChannel: ${CHANNEL(name)},QEndpoint: ${CHANNEL(endpoint)},' +
       'QDirection: ${CALL_DIRECTION},QGroup: ${PAGEGROUP},' +
       'QDest: ${CHANNEL(rtp,dest,audio)},QRemote: ${CHANNEL(pjsip,remote_addr)},' +
@@ -3549,20 +3553,68 @@ function renderPageHeaders(tenant) {
     // how many packets went each way and where they went.
     ' same => n,Set(CALL_DIRECTION=page)',
     ` same => n,Set(CHANNEL(hangup_handler_push)=qos-${tenant.id},s,1)`,
-    // The other end of the page -- see renderPaging. Every paged leg joins a
-    // group named for this page, and pushes the handler that, when the last
-    // of them hangs up, ends the page for the pager.
+    ' same => n,Return()',
+    '',
+    // One paged phone's own call, started by the pager's leg -- see
+    // renderPaging. ARG1 the device, ARG2 the group, ARG3 skip a busy phone.
+    // A phone already on a call is skipped when the group says
+    // so, and one that is not registered is never dialled: its Originate
+    // would only hold a channel for the ring time and fail.
+    `[${PAGE_CALL(tenant.id)}]  ; starts one paged phone's own call`,
+    'exten => s,1,Set(PAGEDEV=${DEVICE_STATE(${ARG1})})',
+    ' same => n,ExecIf($["${PAGEDEV}" = "UNAVAILABLE"]?Return())',
+    // Anchored: NOT_INUSE, the idle state, contains INUSE.
+    ' same => n,ExecIf($[${ARG3} & ${REGEX("^(INUSE|BUSY|RINGING|RINGINUSE|ONHOLD)$" ${PAGEDEV})}]?Return())',
+    // Asynchronous, so every phone is rung at once and the pager is not held
+    // while one of them answers. b() puts the auto-answer headers on the
+    // phone's own leg before its INVITE goes out; v() hands the new channel
+    // the page it belongs to, because an originated channel inherits nothing.
+    ` same => n,Originate(\${ARG1},exten,${PAGE_LISTEN(tenant.id)},s,1,20,` +
+      `ab(${PAGE_HEADERS(tenant.id)}^s^1)` +
+      'v(PAGER=${PAGER}^PAGEID=${PAGEID}^PAGEGROUP=${ARG2}))',
+    ' same => n,Return()',
+    '',
+    // Where a paged phone's call goes once it answers. It listens to the
+    // pager's own channel -- ChanSpy, not a conference: every phone is its
+    // own call, and nothing mixes them. u: the pager by unique id, one exact
+    // channel. E: end when the pager hangs up. o: only what the pager says,
+    // not what the pager hears. q: no beep, no channel name read out. No w:
+    // a page is one-way, and nothing this phone sends reaches anybody.
+    `[${PAGE_LISTEN(tenant.id)}]  ; a paged phone, answered, listening to the pager`,
+    // Answered after the pager had already gone: nothing to listen to.
+    'exten => s,1,ExecIf($[!${CHANNEL_EXISTS(${PAGEID})}]?Hangup())',
+    // Counted once answered, so a phone that rings and never answers cannot
+    // hold a page open after everybody who did answer has hung up.
     ' same => n,Set(GROUP(page)=${PAGEID})',
     ` same => n,Set(CHANNEL(hangup_handler_push)=${PAGE_OVER(tenant.id)},s,1)`,
+    ' same => n,ChanSpy(${PAGEID},quEo)',
+    ' same => n,Hangup()',
+    '',
+    // The pager's side, after every phone has been rung: wait for the first
+    // to answer, play the tone if the group has one, then hold the line open
+    // while the pager speaks. A page nobody answers ends with the error tone
+    // rather than leaving the pager talking to nobody.
+    `[${PAGE_WAIT(tenant.id)}]  ; the pager's leg while the page is on`,
+    'exten => s,1,Set(PAGETRIES=0)',
+    ' same => n(check),GotoIf($[${GROUP_COUNT(${PAGEID}@page)} > 0]?open)',
+    ' same => n,Set(PAGETRIES=$[${PAGETRIES} + 1])',
+    ' same => n,GotoIf($[${PAGETRIES} > 60]?nobody)',
+    ' same => n,Wait(0.25)',
+    ' same => n,Goto(check)',
+    ' same => n(open),ExecIf($[${ARG1}]?Playback(beep))',
+    ' same => n,Wait(3600)',
+    ' same => n,Return()',
+    ' same => n(nobody),NoOp(page ${PAGEID}: no phone answered within 15 seconds)',
+    ' same => n,Playback(beeperr)',
     ' same => n,Return()',
     '',
     `[${PAGE_OVER(tenant.id)}]  ; runs when a paged handset hangs up`,
     // GROUP_COUNT still counts this channel -- it is in its hangup handler,
-    // not gone -- so 1 means no other handset is left in the page. The pager
-    // may already be gone (they hung up first, and app_page hung up every
-    // leg, which is what brought us here), so it is checked for before it is
-    // hung up: SoftHangup on a channel that does not exist is a warning per
-    // page in the log for nothing.
+    // not gone -- so 1 means no other answered handset is left in the page.
+    // The pager may already be gone (they hung up first, and ChanSpy's E
+    // ended every listening phone, which is what brought us here), so it is
+    // checked for before it is hung up: SoftHangup on a channel that does not
+    // exist is a warning per page in the log for nothing.
     'exten => s,1,NoOp(paged handset hung up -- ${GROUP_COUNT(${PAGEID}@page)} left in page ${PAGEID})',
     ' same => n,ExecIf($[${GROUP_COUNT(${PAGEID}@page)} <= 1 & ${CHANNEL_EXISTS(${PAGER})}]?SoftHangup(${PAGER}))',
     ' same => n,Return()',
@@ -3572,20 +3624,26 @@ function renderPageHeaders(tenant) {
 
 /** The context each paged handset's hangup runs, per account. */
 const PAGE_OVER = (tenantId) => `page-over-${tenantId}`;
+/** Starts one paged phone's own call. */
+const PAGE_CALL = (tenantId) => `page-call-${tenantId}`;
+/** Where a paged phone's answered call listens to the pager. */
+const PAGE_LISTEN = (tenantId) => `page-listen-${tenantId}`;
+/** The pager's side while the page is on. */
+const PAGE_WAIT = (tenantId) => `page-wait-${tenantId}`;
 
 /**
  * One-way announcement to a set of desk phones.
  *
- * Page() rings them all and bridges whoever answers into one conference. What
- * makes it a page rather than a conference call is two things:
+ * Each phone gets its own call, which listens to the pager -- see the comment
+ * in the loop below. What makes it a page rather than a call is:
  *
  *   the auto-answer headers above, which tell the handset to answer itself
  *   rather than ring. A phone that has not been configured to obey them just
  *   rings, which is the other usual reason "paging does not work" -- the
  *   dialplan is fine and the phone was never told.
  *
- *   the `d` option's absence. Without duplex the paged phones are muted, so
- *   an open microphone in somebody's office is not broadcast to the building.
+ *   one-way audio. A phone's call only listens, so an open microphone in
+ *   somebody's office is never broadcast to the building.
  */
 function renderPaging(tenant) {
   const groups = db.prepare('SELECT * FROM paging_groups WHERE tenant_id = ?').all(tenant.id);
@@ -3613,14 +3671,11 @@ function renderPaging(tenant) {
     // app's call-controller switch decides who answers a call; a page is not
     // a call, and the desk phone in the room is the thing a page is for.
     const silent = members.filter((m) => !lineDevices(tenant.id, m).length);
-    const targets = members
-      .map((m) => lineDevices(tenant.id, m).map((s) => `PJSIP/${s}`).join('&'))
-      .filter(Boolean)
-      .join('&');
+    const devices = [...new Set(members.flatMap((m) => lineDevices(tenant.id, m)))];
 
     L.push(`exten => ${g.number},1,NoOp(Paging ${sanitize(g.name)})`);
     for (const m of silent) L.push(` same => n,NoOp(member ${m} has no handset to page)`);
-    if (!targets) {
+    if (!devices.length) {
       // An empty group is a number that answers and does nothing. Say so.
       L.push(
         ` same => n,NoOp(paging group ${sanitize(g.name)} has no members${silent.length ? ' with a handset' : ''})`,
@@ -3631,39 +3686,36 @@ function renderPaging(tenant) {
       continue;
     }
 
-    // Options: s skips a phone already on a call, d makes it two-way, q
-    // suppresses the tone Page plays to the pager.
-    const options = [
-      g.skip_busy ? 's' : '',
-      g.duplex ? 'd' : '',
-      g.announce ? '' : 'q',
-    ].join('');
-
+    /*
+     * One call per phone, and no conference.
+     *
+     * A page used to be Page(), which rings every phone and bridges whoever
+     * answers into one ConfBridge with the pager. A page is one-way: the
+     * phones only listen. So nothing needs mixing, and a conference was
+     * machinery -- decoding and re-encoding every leg, a bridge every phone
+     * had to join -- standing between the pager's voice and the rooms.
+     *
+     * Now the pager's own leg starts a separate call to each phone
+     * (page-call, Originate, asynchronous so all ring at once), and each
+     * phone, once it answers, listens to the pager's channel directly
+     * (page-listen, ChanSpy on the pager's unique id). Nothing a paged phone
+     * sends goes anywhere: it is one-way by construction, so the group's old
+     * two-way setting no longer applies. The pager's own phone is never
+     * paged, even when its line is a member.
+     *
+     * Both ends still end the page. The pager hanging up ends every phone's
+     * call (ChanSpy's E). The last answered phone hanging up ends the
+     * pager's (page-over, counting only phones that answered).
+     */
     L.push(
       ' same => n,Answer()',
-      // Two ends to a page, and Page() only has one of them. When the pager
-      // hangs up, app_page hangs up every paged leg itself. When the paged
-      // phones hang up -- the last one puts the handset down -- nothing
-      // happens to the pager: they stay in the conference, now empty, until
-      // they notice, and from the phones' side the page was never hung up.
-      //
-      // ConfBridge's marked-user rule cannot be borrowed for this: app_page
-      // already spends it on the first direction (the pager marked, every
-      // paged leg end_marked, each leg's profile reset on the way in), so a
-      // rule set here is wiped or contradicted. Instead the page has its own
-      // end: the pager's channel name and a page id travel to every paged
-      // leg (double underscore: inherited by the channels Page() creates),
-      // each leg joins a GROUP for the page and pushes a hangup handler, and
-      // the last leg out soft-hangs the pager -- which ends Page() and, with
-      // it, the call. See renderPageHeaders for the handler.
-      ' same => n,Set(__PAGER=${CHANNEL})',
-      ' same => n,Set(__PAGEID=${UNIQUEID})',
-      // Which group this was, so each paged leg's audio record can be read
-      // back from the group's own page. Inherited for the same reason.
-      ` same => n,Set(__PAGEGROUP=${g.id})`,
-      // b() puts the auto-answer headers on each paged handset's own leg --
-      // see renderPageHeaders for why they cannot go on the caller's.
-      ` same => n,Page(${targets},${options}b(${PAGE_HEADERS(tenant.id)}^s^1))`,
+      ' same => n,Set(PAGER=${CHANNEL})',
+      ' same => n,Set(PAGEID=${UNIQUEID})',
+      ...devices.map(
+        (d) =>
+          ` same => n,GosubIf($["\${CHANNEL(endpoint)}" != "${d}"]?${PAGE_CALL(tenant.id)},s,1(PJSIP/${d},${g.id},${g.skip_busy ? 1 : 0}))`,
+      ),
+      ` same => n,Gosub(${PAGE_WAIT(tenant.id)},s,1(${g.announce ? 1 : 0}))`,
       ' same => n,Hangup()',
       '',
     );

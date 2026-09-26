@@ -1823,24 +1823,23 @@ function spoolWritable(root) {
     // nothing about ConfBridge or the file. Both are named here, and the
     // file, because loading app_page by hand on such a switch fails on the
     // dependency and sends somebody looking for a build problem.
+    // A page is now one call per phone: the pager's leg starts each phone's
+    // call with Originate, and each phone listens to the pager with ChanSpy.
+    // Page() and ConfBridge are no longer used for paging groups. Both apps
+    // are in every standard build (app_originate, app_chanspy); a switch
+    // without one answers the pager and pages nobody, and the log says
+    // "No application" for the one that is missing.
     const registered = (app) => !/not registered/i.test(asteriskCli(`core show application ${app}`));
-    const hasPage = registered('Page');
-    const hasConf = registered('ConfBridge');
-    if (!hasPage || !hasConf) {
-      const conf = fs.existsSync(path.join(ETC, 'confbridge.conf'));
-      const missing = [!hasPage && 'Page', !hasConf && 'ConfBridge'].filter(Boolean).join(' and ');
+    const needed = ['Originate', 'ChanSpy'].filter((app) => !registered(app));
+    if (needed.length) {
       bad('Paging',
-        `the ${missing} application${hasPage || hasConf ? ' is' : 's are'} not on the switch, so a page answers the caller ` +
-          'and hangs up in the same second ("No application \'Page\'" in the log). Page() is a conference: app_page ' +
-          'needs app_confbridge, and app_confbridge declines to load without confbridge.conf' +
-          (conf ? '' : ' -- which /etc/asterisk does not have'),
-        conf
-          ? 'sudo asterisk -rx "module load app_confbridge.so" then "module load app_page.so"; if either fails the module ' +
-            'was not built -- enable app_confbridge and app_page in menuselect'
-          : 'sudo node scripts/sync-asterisk.mjs --reload installs deploy/asterisk/confbridge.conf where there is none ' +
-            'and loads both modules');
+        `the ${needed.join(' and ')} application${needed.length > 1 ? 's are' : ' is'} not on the switch, so a page ` +
+          'answers the pager and reaches no phone. Each paged phone is its own call (Originate), listening to the ' +
+          'pager (ChanSpy)',
+        needed.map((app) => `sudo asterisk -rx "module load app_${app.toLowerCase()}.so"`).join(' and ') +
+          '; if that fails the module was not built -- enable it in menuselect');
     } else {
-      ok('Paging', 'Page and ConfBridge are both on the switch');
+      ok('Paging', 'Originate and ChanSpy are both on the switch: each paged phone gets its own call');
     }
 
     // The handsets. A page reaches a phone as an INVITE carrying two headers
