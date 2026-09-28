@@ -1,10 +1,12 @@
 # Agreements
 
-Three agreements, one for each relationship the platform has:
+Four agreements: one for each relationship the platform has, and a master
+agreement for customers who need a signed contract above their orders.
 
 | Document | Who signs | Who is the customer's provider |
 |---|---|---|
-| [Customer Service Agreement](customer-service-agreement.md) | The provider and the end customer | Whoever is the provider under it: the Operator directly, or a wholesale reseller under its own name |
+| [Master Service Agreement](master-service-agreement.md) | The provider and a customer that wants a negotiated master contract: multi-site, professional services, or purchasing rules that need one | Whoever is the provider under it. Orders, Statements of Work and a Service Level Agreement sit under it; the Customer Service Agreement applies through it as the hosted phone system's Service Schedule |
+| [Customer Service Agreement](customer-service-agreement.md) | The provider and the end customer, on its own for a click-through or quote-accepted account, or as Schedule 1 of the MSA | Whoever is the provider under it: the Operator directly, or a wholesale reseller under its own name |
 | [Reseller Agreement, revenue share](reseller-agreement-revenue-share.md) | The Operator and a reseller | **The Operator.** The reseller sells; the Operator contracts with, bills, supports and is the regulated provider to every customer, and pays the reseller a share |
 | [Reseller Agreement, wholesale](reseller-agreement-wholesale.md) | The Operator and a reseller | **The reseller.** The reseller contracts with, bills, supports and is the regulated provider to its customers, buys the service from the Operator at wholesale, and carries the FCC and state compliance obligations that come with being the provider |
 
@@ -49,8 +51,17 @@ a carrier is the failure both documents exist to prevent.
   information is not to be carried without a business associate agreement,
   which is what `docs/hipaa.md` says the platform can and cannot support.
 - **Quotes.** Accepting a quote in the portal is accepting an order under the
-  Customer Service Agreement; the agreement says so, and the quote page's
-  wording already treats typing a name as signing.
+  Customer Service Agreement, or under the MSA where the customer has signed
+  one; both say so, and the quote page's wording already treats typing a name
+  as signing.
+- **The MSA and the Customer Service Agreement.** They are not two sets of
+  terms for the same thing. The MSA carries the commercial terms a negotiated
+  contract needs (order of precedence, SOWs and acceptance, intellectual
+  property, insurance, dispute escalation, an SLA with credits) and replaces
+  the Customer Service Agreement's general sections; the Customer Service
+  Agreement's service sections (fees, numbers, 911, acceptable use, recording,
+  data) apply under it unchanged. A change to how the service works goes in
+  the Customer Service Agreement once and reaches both.
 
 ## Before any of these is used
 
