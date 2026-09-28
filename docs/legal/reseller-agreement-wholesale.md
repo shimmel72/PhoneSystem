@@ -356,17 +356,14 @@ writing signed by both parties.
 
 ## Schedule 1: Wholesale pricing
 
-Choose one. The portal's reseller plan for this Reseller will be set to match.
+**Markup.** Reseller pays the wholesale price listed for each plan in
+Operator's wholesale price list, per subscription per month, and each
+number at the wholesale number price, and sets its own retail. In the
+portal the Reseller is placed on the wholesale plan (model `markup`); its
+retail prices are the ones on its own plans, and its earnings are retail
+less wholesale.
 
-**Option A, markup.** Reseller pays the wholesale price listed for each plan
-in Operator's wholesale price list, per subscription per month, and each
-number at the wholesale number price, and sets its own retail. Portal model:
-`markup`.
-
-**Option B, discount off list.** Reseller pays Operator's list price less
-[ ]% for each subscription and number. Portal model: `discount`.
-
-**In both:** [platform fee of $[ ] per active Customer account per month];
+**Also:** [platform fee of $[ ] per active Customer account per month];
 international and premium calling at Operator's wholesale rate deck; add-on
 features at the wholesale add-on prices; minimum monthly commitment of $[ ]
 [or none].

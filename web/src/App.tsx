@@ -36,6 +36,7 @@ import { Security } from './pages/Security';
 import { RateDecks } from './pages/RateDecks';
 import { TaxRates } from './pages/TaxRates';
 import { TaxTool } from './pages/TaxTool';
+import { Agreements } from './pages/Agreements';
 import { Users } from './pages/Users';
 import { Emergency } from './pages/Emergency';
 import { Porting } from './pages/Porting';
@@ -150,6 +151,10 @@ export function App() {
         {user.role === 'super_admin' && <Route path="resellers" element={<Resellers />} />}
         {user.role === 'super_admin' && <Route path="resellers/:id" element={<ResellerHome />} />}
         {user.role === 'super_admin' && <Route path="security" element={<Security />} />}
+        {/* The contracts the platform is sold on. The operator's alone: a
+            reseller reading the other reseller agreement learns the
+            operator's terms of trade. */}
+        {user.role === 'super_admin' && <Route path="agreements" element={<Agreements />} />}
 
         <Route path="*" element={<Navigate to="/" replace />} />
         </Route>

@@ -241,19 +241,15 @@ one; amendments in writing signed by both parties.
 
 ## Schedule 1: Compensation
 
-Choose one. The portal's reseller plan for this Reseller will be set to match.
+**Revenue share.** [ ]% of the subscription and number fees actually
+collected each month from Referred Customers, net of the exclusions in
+Article 6.2. In the portal the Reseller is placed on the revenue-share plan
+(model `revshare`) at this rate, and the portal's reseller earnings report
+is the statement.
 
-**Option A, revenue share.** [ ]% of the subscription and number fees
-actually collected each month from Referred Customers, net of the exclusions
-in Article 6.2. Portal model: `revshare`.
-
-**Option B, fixed amount per subscription.** $[ ] for each subscription held
-by a Referred Customer's user during a month for which the invoice was
-collected. Portal model: `fixed_margin`.
-
-**Excluded from both:** taxes and surcharges, regulatory charges,
-international and premium calling, equipment, one-time charges, and any
-account more than [60] days past due for as long as it remains so.
+**Excluded:** taxes and surcharges, regulatory charges, international and
+premium calling, equipment, one-time charges, and any account more than
+[60] days past due for as long as it remains so.
 
 | | Operator | Reseller |
 |---|---|---|

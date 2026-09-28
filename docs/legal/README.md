@@ -24,12 +24,14 @@ a carrier is the failure both documents exist to prevent.
 
 ## How the documents line up with the portal
 
-- **Reseller plans.** The portal's `revshare` and `fixed_margin` plan models are
-  the revenue-share agreement's Schedule 1: the Operator collects, and pays the
-  reseller a percentage of what was collected, or a flat amount per subscribed
-  user. The `markup` and `discount` models are the wholesale agreement's
-  Schedule 1: the reseller sets its own retail and pays the Operator wholesale,
-  or pays list less a percentage.
+- **Reseller plans.** The portal offers two reseller plan models, and each
+  agreement is one of them. `revshare` is the revenue-share agreement's
+  Schedule 1: the Operator collects, and pays the reseller a percentage of
+  what was collected, at the rate on the plan. `markup` is the wholesale
+  agreement's Schedule 1: the reseller sets its own retail and pays the
+  Operator the wholesale price on each plan. A reseller is put on the plan
+  that matches the agreement it signed, and the portal's earnings figures
+  follow from that.
 - **Invoices, tax and the 911 fee.** Invoices are per subscribed user per
   month, all-inclusive for domestic calling, plus each phone number and any
   extras, plus state tax and a per-line 911 fee at the rates in the portal's
@@ -62,6 +64,16 @@ a carrier is the failure both documents exist to prevent.
   Agreement's service sections (fees, numbers, 911, acceptable use, recording,
   data) apply under it unchanged. A change to how the service works goes in
   the Customer Service Agreement once and reaches both.
+
+## In the portal
+
+The platform operator reads these under **Platform → Agreements** in the
+portal, which serves them from the server's own checkout of this folder: an
+edit pulled by `scripts/update.sh` is what is shown. Each opens on screen,
+prints as a document, and downloads as the Markdown file. Nobody else sees
+that page or the API behind it: a reseller reading the other reseller
+agreement would learn the operator's terms of trade, and a customer reads
+the customer agreement through its order, not here.
 
 ## Before any of these is used
 

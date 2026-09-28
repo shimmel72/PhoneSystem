@@ -13,6 +13,7 @@ import { sweepVoiceBilling, channelBillingEnabled } from '../services/voice-bill
 import { recentHits } from '../services/ceiling-alerts.js';
 import { CSV_SECTIONS, taxReport, taxReportCsv, taxReportFiles } from '../services/tax-report.js';
 import { tar } from '../lib/tar.js';
+import { listAgreements, readAgreement } from '../services/agreements.js';
 
 export const router = Router();
 
@@ -798,5 +799,40 @@ router.get(
       .type('application/x-tar')
       .set('content-disposition', `attachment; filename="tax-${report.year}.tar"`)
       .send(tar(taxReportFiles(report)));
+  }),
+);
+
+/**
+ * The agreements, for the platform operator alone.
+ *
+ * The customer, reseller and master agreements in docs/legal, read from
+ * disk so the version on the server is the version shown. Nobody else sees
+ * them here: a reseller's copy is what the operator sends them to sign,
+ * and a customer accepts the customer agreement through its order.
+ */
+router.get(
+  '/agreements',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    res.json({ data: listAgreements() });
+  }),
+);
+
+router.get(
+  '/agreements/:slug',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const slug = String(req.params.slug).replace(/\.md$/, '');
+    const doc = readAgreement(slug);
+    if (!doc) throw new HttpError(404, 'No agreement by that name');
+    if (req.params.slug.endsWith('.md')) {
+      audit(req, { action: 'agreement.downloaded', entity: 'platform', entityId: slug, detail: {} });
+      res
+        .type('text/markdown; charset=utf-8')
+        .set('content-disposition', `attachment; filename="${slug}.md"`)
+        .send(doc.markdown);
+      return;
+    }
+    res.json({ data: doc });
   }),
 );
