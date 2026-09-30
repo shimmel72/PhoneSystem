@@ -472,6 +472,30 @@ export async function wakeInstalls({ extensionId, caller = {}, tenantId, deviceI
 }
 
 /**
+ * The switch woke this line's apps for a call and none of them registered
+ * before its wait ran out.
+ *
+ * Raised by the dialplan (wakeEntry's gaveup label) rather than inferred:
+ * the wait is the switch's, so only the switch knows it ended empty. Stamped
+ * on every active token on the line, because the wake went to every one of
+ * them. Read back by the app's Settings screen and by the doctor, which is
+ * how "the phone did not ring on Tuesday" stops being a mystery: the push
+ * was sent, and Android or the phone's maker did not let the app run.
+ */
+export function markWakeMissed({ extensionId }) {
+  if (!extensionId) return { marked: 0 };
+  const { changes } = db
+    .prepare(
+      `UPDATE push_tokens SET last_wake_missed_at = datetime('now')
+        WHERE status = 'active'
+          AND device_id IN (SELECT id FROM devices
+                             WHERE extension_id = ? AND kind = 'mobile' AND status = 'active')`,
+    )
+    .run(Number(extensionId));
+  return { marked: changes };
+}
+
+/**
  * Everything that is not a call.
  *
  * ---------------------------------------------------------------------------

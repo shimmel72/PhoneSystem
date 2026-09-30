@@ -691,6 +691,11 @@ CREATE TABLE IF NOT EXISTS push_tokens (
   -- portal, which a missing receipt on its own cannot say.
   last_receipt_attempt_at    TEXT,
   last_receipt_attempt_error TEXT    NOT NULL DEFAULT '',
+  -- When the switch last woke this install for a call and the app never
+  -- registered in the wait. The one fact about a phone that missed a call
+  -- that needs nothing from the phone: raised by the dialplan when its wait
+  -- runs out, see wakeEntry in services/asterisk.js.
+  last_wake_missed_at TEXT,
   -- active until the far end tells us otherwise. Apple and Google both report
   -- a token that has been uninstalled or rotated, and a platform that ignores
   -- that keeps paying to push at handsets that are gone.

@@ -323,7 +323,10 @@ export function appConfig(user, device) {
   const registrar = registrarHost();
   const server = registrar.host || tenant.sip_domain || '';
   const push = db
-    .prepare('SELECT platform, status, updated_at FROM push_tokens WHERE device_id = ?')
+    .prepare(
+      `SELECT platform, status, updated_at, last_wake_at, last_wake_reported_at, last_wake_missed_at
+         FROM push_tokens WHERE device_id = ?`,
+    )
     .get(device.id);
 
   return {
@@ -421,6 +424,14 @@ export function appConfig(user, device) {
       push_supported: pushConfigured(),
       push_registered: push?.status === 'active',
       push_platform: push?.platform ?? null,
+      // The switch's own record of its last wake-up to this install: when it
+      // was sent, when the app last reported back, and when the switch last
+      // waited its whole window and no app came. The last is the one a phone
+      // that Android put to sleep cannot know about itself, so it is the one
+      // the Settings screen shows a person whose phone did not ring.
+      push_last_wake_at: push?.last_wake_at ?? null,
+      push_last_wake_reported_at: push?.last_wake_reported_at ?? null,
+      push_last_wake_missed_at: push?.last_wake_missed_at ?? null,
     },
     // Said rather than left to be discovered. Both of these produce a phone
     // that behaves oddly in ways whose cause is nowhere on the screen.

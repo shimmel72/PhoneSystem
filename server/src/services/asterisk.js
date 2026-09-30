@@ -30,7 +30,7 @@ import {
   sdesTransport, srtpRequired, isWebSocket, dtmfMode, trunkCodecs, trunkT38,
   appQualifySeconds,
 } from '../lib/sip.js';
-import { pushStatus, wakeInstalls, notifyInstalls } from './push-provider.js';
+import { pushStatus, wakeInstalls, notifyInstalls, markWakeMissed } from './push-provider.js';
 import { AI_ENDPOINT, agentDialTarget, aiProvider, intentSlug } from './ai-receptionist.js';
 import { groupMailbox, recordGroupCall } from './ring-groups.js';
 import { ivrMailbox, recordIvrEvent } from './ivrs.js';
@@ -850,6 +850,8 @@ export class AmiDriver {
         // The dialplan is holding the caller for a moment while this happens;
         // see renderMobileWake().
         else if (e.UserEvent === 'PushWake') this.#pushWake(e);
+        // The same wait ran out with no app registered. See wakeEntry.
+        else if (e.UserEvent === 'PushWakeMissed') this.#pushWakeMissed(e);
         // An account's outbound ceiling refused a call. Recorded always,
         // emailed at most once per cooldown -- see services/ceiling-alerts.js
         // for why the second half is not "email every one".
@@ -1017,6 +1019,21 @@ export class AmiDriver {
       tenantId: Number(e.PTenant) || null,
       caller: { number: e.PCaller ?? '', name: e.PName ?? '', extension: e.PExten ?? '' },
     }).catch((err) => console.error(`[push] could not wake ${e.PExten}: ${err.message}`));
+  }
+
+  /**
+   * A wake nobody answered: the dialplan waited its full window for this
+   * line's app and no contact appeared. Recorded on the token, where the
+   * app's Settings screen and the doctor can read it. See markWakeMissed.
+   */
+  #pushWakeMissed(e) {
+    const extensionId = Number(e.PExtId) || null;
+    if (!extensionId) return;
+    try {
+      markWakeMissed({ extensionId });
+    } catch (err) {
+      console.warn(`[push] could not record a missed wake for ${e.PExten}: ${err.message}`);
+    }
   }
 
   /**
@@ -3166,9 +3183,31 @@ function wakeEntry(tenant, number, lines, what, { waiting }) {
     // Falling off the end of the list means every line checked out.
     ' same => n,Goto(ready)',
     ' same => n(again),Set(PWTRY=$[${PWTRY} + 1])',
-    ` same => n,GotoIf($[\${PWTRY} >= ${ticks}]?ready)`,
+    ` same => n,GotoIf($[\${PWTRY} >= ${ticks}]?gaveup)`,
     ` same => n,Wait(${WAKE_TICK})`,
     ' same => n,Goto(poll)',
+    /*
+     * The wait ran out. Say so, per line whose app never came.
+     *
+     * This is the one fact about a missed call that needs nothing from the
+     * phone: the push went out, the switch waited its whole window, and no
+     * contact appeared. A phone that Android or its maker has put to sleep
+     * produces no trace of its own -- the app never ran -- so without this
+     * the record of a missed call was a caller's word. The portal stamps it
+     * on the install; the app's Settings screen and the doctor read it.
+     */
+    ' same => n(gaveup),NoOp(the wait for the app ran out)',
+  );
+  lines.forEach((line, i) => {
+    for (const ep of line.endpoints) {
+      L.push(` same => n,GotoIf($["\${DEVICE_STATE(PJSIP/${ep})}"!="UNAVAILABLE"]?woke${i})`);
+    }
+    L.push(
+      ` same => n,UserEvent(PushWakeMissed,PTenant: ${tenant.id},PExtId: ${line.id},PExten: ${line.number})`,
+      ` same => n(woke${i}),NoOp(${line.number}: checked)`,
+    );
+  });
+  L.push(
     // Whatever the tone was, it stops here: the Dial that follows does its own
     // ringback, and a tone left running would play under it.
     ' same => n(ready),StopPlaytones()',

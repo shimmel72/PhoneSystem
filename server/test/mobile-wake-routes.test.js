@@ -149,7 +149,7 @@ describe('waking an app reached through a group or a queue', () => {
     }
     // And the wait is bounded: a phone that is switched off must not hold the
     // caller past the window.
-    assert.match(wake, /PWTRY} >= \d+\]\?ready/);
+    assert.match(wake, /PWTRY} >= \d+\]\?gaveup/);
     const ready = wake.slice(wake.indexOf('(ready),'));
     assert.match(ready.slice(0, ready.indexOf('\n', ready.indexOf('Return()'))), /Return\(\)/);
   });

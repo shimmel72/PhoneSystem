@@ -199,7 +199,8 @@ const appBuilds = new Map();
 let wakeSentAt = 0;
 
 const tokensOf = db.prepare(
-  `SELECT id, platform, voip, status, last_error, last_push_at, updated_at, app_version
+  `SELECT id, platform, voip, status, last_error, last_push_at, updated_at, app_version,
+          last_wake_missed_at, last_wake_reported_at
      FROM push_tokens WHERE device_id = ? ORDER BY id`,
 );
 
@@ -227,6 +228,24 @@ for (const line of lines) {
         `${install.label || install.sip_username}: ${t.platform}${t.voip ? ' voip' : ''}` +
         (t.app_version ? ` (${t.app_version})` : ' (build unknown -- an older app)');
       const when = t.last_push_at ? `last used ${t.last_push_at}` : 'never used';
+      // A wake the switch sent and waited out with nothing coming back, more
+      // recently than the app last reported on one. The phone's own trace
+      // cannot show this -- the app never ran -- so it is said here, before
+      // the token is called healthy.
+      if (
+        t.last_wake_missed_at &&
+        (!t.last_wake_reported_at || t.last_wake_missed_at > t.last_wake_reported_at)
+      ) {
+        warn(
+          `${what}: the switch woke this phone at ${t.last_wake_missed_at} UTC and no app registered`,
+          'Google took the push and the switch waited its whole window; a phone that has been idle ' +
+            'for a day or two is usually one Android, or the phone maker\'s own power manager, has put to sleep',
+          );
+        console.log(
+          '        fix: on the handset, Settings > Background calls says which switch to change; the ' +
+            'app\'s own Settings screen names the maker\'s step',
+        );
+      }
       if (t.status !== 'active') {
         bad(`${what} was retired`, `${t.last_error || 'no reason recorded'} (${when})`,
           'sign out and back in on the handset to register a fresh token');
@@ -291,7 +310,7 @@ for (const tenantId of [...new Set(lines.map((l) => l.tenant_id))]) {
     // running rather than from this process's environment. The two drift: the
     // environment is what the next sync renders, the file is what the last one
     // did. The wait is a loop of quarter-second ticks; see wakeEntry.
-    const ticks = /GotoIf\(\$\[\$\{PWTRY\} >= (\d+)\]\?ready\)/.exec(onDisk)?.[1];
+    const ticks = /GotoIf\(\$\[\$\{PWTRY\} >= (\d+)\]\?(?:ready|gaveup)\)/.exec(onDisk)?.[1];
     if (ticks) {
       const waits = Number(ticks) / 4;
       const env = Number(process.env.MOBILE_WAKE_SECONDS ?? 8);
@@ -641,7 +660,16 @@ async function awaitReceipts() {
         ].filter(Boolean)
         : [];
       const telecom = tel ? ` | telecom: available=${tel.available}, account=${tel.account}, presented=${tel.presented ? `NO (${tel.presented})` : 'yes'}${channel}${asked}${ringing.length ? `; ${ringing.join('; ')}` : ''}` : '';
-      const line = `build ${report.build ?? '?'}, ${((report.ms ?? 0) / 1000).toFixed(1)}s: ${steps || 'no steps'}${telecom}`;
+      // What Android was letting the app do, from builds that record it: a
+      // phone in the restricted bucket or with background use restricted is
+      // one whose next wake may not run at all.
+      const bucketName = { 10: 'active', 20: 'working set', 30: 'frequent', 40: 'rare', 45: 'restricted', 50: 'never' };
+      const power = report.power
+        ? ` | power: ${report.power.restricted ? 'background RESTRICTED' : 'background allowed'}` +
+          (report.power.bucket != null ? `, standby ${bucketName[report.power.bucket] ?? report.power.bucket}` : '') +
+          (report.power.exempt === false ? ', NOT exempt from battery optimisation' : '')
+        : '';
+      const line = `build ${report.build ?? '?'}, ${((report.ms ?? 0) / 1000).toFixed(1)}s: ${steps || 'no steps'}${telecom}${power}`;
       const recorded = report.outcome === 'arrived' && tel && 'shown' in tel;
       if (report.outcome === 'arrived' && tel?.presented) {
         bad(`${endpoint} got the call and the OS would not show it`, line, `Telecom refused: ${tel.presented}`);

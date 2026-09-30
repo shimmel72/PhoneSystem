@@ -674,6 +674,23 @@ describe('waking an app before the call is dialled at it', () => {
     assert.ok(!dp.includes('mobwake-1'));
   });
 
+  test('a wake nobody answered is reported back, per line, before the call goes on', () => {
+    // The wait ran out. The switch says so with a second event, one per line
+    // whose app never registered, so the portal can stamp the install and
+    // the Settings screen can tell the person their phone slept through a
+    // call -- the app itself never ran, so nothing on the phone could.
+    const dp = dialplan({ PUSH_PROVIDER: 'simulated' });
+    const ctx = dp.slice(dp.indexOf('[mobwake-1]'));
+    const entry = ctx.slice(ctx.indexOf('exten => 1001,1,'), ctx.indexOf('\nexten => ', ctx.indexOf('exten => 1001,1,') + 1));
+    assert.match(entry, /GotoIf\(\$\[\$\{PWTRY\} >= \d+\]\?gaveup\)/);
+    assert.match(entry, /n\(gaveup\),NoOp/);
+    // Only for an app that is still unavailable: a line that registered late
+    // is not a missed wake.
+    assert.match(entry, /DEVICE_STATE\(PJSIP\/acme-app-one\)\}"!="UNAVAILABLE"\]\?woke0\)\n same => n,UserEvent\(PushWakeMissed,PTenant: 1,PExtId: 1,PExten: 1001\)/);
+    // And the call goes on to the Dial either way.
+    assert.match(entry, /n\(ready\),StopPlaytones\(\)\n same => n,Return\(\)/);
+  });
+
   test('an app that leaves calls to the desk phone is neither dialled nor woken', () => {
     // The app's "Call controller" switch, off. The desk phone takes the
     // line's calls, so the app is not in the Dial -- and not in the wake
