@@ -696,6 +696,12 @@ CREATE TABLE IF NOT EXISTS push_tokens (
   -- that needs nothing from the phone: raised by the dialplan when its wait
   -- runs out, see wakeEntry in services/asterisk.js.
   last_wake_missed_at TEXT,
+  -- When the app itself last handed this token over -- at launch, when the
+  -- system rotates it, or once a day while it is used. updated_at moves on
+  -- every failure as well, so it cannot say whether the app is still there;
+  -- this can. A token the app has not confirmed for days belongs to a phone
+  -- that has not opened the app in days.
+  confirmed_at TEXT,
   -- active until the far end tells us otherwise. Apple and Google both report
   -- a token that has been uninstalled or rotated, and a platform that ignores
   -- that keeps paying to push at handsets that are gone.

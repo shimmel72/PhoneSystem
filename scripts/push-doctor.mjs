@@ -200,7 +200,7 @@ let wakeSentAt = 0;
 
 const tokensOf = db.prepare(
   `SELECT id, platform, voip, status, last_error, last_push_at, updated_at, app_version,
-          last_wake_missed_at, last_wake_reported_at
+          last_wake_missed_at, last_wake_reported_at, confirmed_at
      FROM push_tokens WHERE device_id = ? ORDER BY id`,
 );
 
@@ -248,7 +248,8 @@ for (const line of lines) {
       }
       if (t.status !== 'active') {
         bad(`${what} was retired`, `${t.last_error || 'no reason recorded'} (${when})`,
-          'sign out and back in on the handset to register a fresh token');
+          'open the app once on the handset -- it registers a fresh token on every launch, and ' +
+            'again whenever the system rotates it while it is running');
       } else {
         // Still a token the switch will push to, whatever the last attempt
         // did, so it is still an endpoint worth watching for after a wake.
@@ -257,8 +258,22 @@ for (const line of lines) {
         appEndpoints.add(install.sip_username);
         appTokenIds.set(install.sip_username, t.id);
         appBuilds.set(install.sip_username, t.app_version || '');
+        // How long since the app itself last handed the token over. The app
+        // does so at every launch, when the system rotates the token while it
+        // runs, and once a day while it is used -- so days of silence mean a
+        // phone that has not opened the app in days. Google retires a token
+        // the app no longer holds, and the first push after that is refused.
+        const confirmed = t.confirmed_at ? Date.parse(`${t.confirmed_at.replace(' ', 'T')}Z`) : NaN;
+        const idleDays = Number.isFinite(confirmed) ? (Date.now() - confirmed) / 86_400_000 : null;
+        if (idleDays != null && idleDays >= 3) {
+          warn(
+            `${what}: the app last confirmed this token ${Math.floor(idleDays)} day(s) ago`,
+            'it has not been opened since; if the phone was reinstalled, restored or had its data ' +
+              'cleared in between, Google has retired the token and the next push will say so here',
+          );
+        }
         if (t.last_error) warn(`${what}`, `last error: ${t.last_error} (${when})`);
-        else ok(what, when);
+        else ok(what, idleDays == null ? when : `${when}; confirmed by the app ${t.confirmed_at} UTC`);
       }
     }
   }

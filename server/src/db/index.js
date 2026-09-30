@@ -756,6 +756,8 @@ export const ADDED_COLUMNS = [
   ['push_tokens', 'last_receipt_attempt_error', "TEXT NOT NULL DEFAULT ''"],
   // A wake the app never answered, as the switch saw it.
   ['push_tokens', 'last_wake_missed_at', 'TEXT'],
+  // When the app last handed the token over itself; see savePushToken.
+  ['push_tokens', 'confirmed_at', 'TEXT'],
 ];
 
 /**

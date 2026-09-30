@@ -303,8 +303,10 @@ describe('the mobile softphone', () => {
     // the response and not in clear in the database.
     assert.ok(!JSON.stringify(res.body).includes('b'.repeat(64)), 'the token was echoed back');
     const stored = query(`return db.prepare(
-      "SELECT token FROM push_tokens ORDER BY id DESC LIMIT 1").get().token;`);
-    assert.ok(stored.startsWith('enc:v1:'), 'the push token is in clear in the database');
+      "SELECT token, confirmed_at FROM push_tokens ORDER BY id DESC LIMIT 1").get();`);
+    assert.ok(stored.token.startsWith('enc:v1:'), 'the push token is in clear in the database');
+    // The app said so itself, just now: the heartbeat the doctor reads.
+    assert.ok(stored.confirmed_at, 'the app handing its token over is not recorded as such');
   });
 
   test('a token that moves to another install leaves the first', async () => {

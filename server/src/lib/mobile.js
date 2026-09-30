@@ -512,15 +512,19 @@ export function savePushToken(device, { token, platform, bundle_id, voip, app_ve
     db.prepare('DELETE FROM push_tokens WHERE token_hash = ? AND device_id != ?').run(hash, device.id);
     db.prepare(
       `INSERT INTO push_tokens (tenant_id, user_id, device_id, platform, token, token_hash,
-                                bundle_id, voip, app_version, status, last_error, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,'active','',datetime('now'))
+                                bundle_id, voip, app_version, status, last_error, updated_at,
+                                confirmed_at)
+       VALUES (?,?,?,?,?,?,?,?,?,'active','',datetime('now'),datetime('now'))
        ON CONFLICT(device_id) DO UPDATE SET
          platform = excluded.platform, token = excluded.token, token_hash = excluded.token_hash,
          bundle_id = excluded.bundle_id, voip = excluded.voip, app_version = excluded.app_version,
          -- Back to active on a new token. A rejection belonged to the token
          -- that was replaced, and carrying it forward would leave an app that
          -- has just told us where to find it marked as unreachable.
-         status = 'active', last_error = '', updated_at = datetime('now')`,
+         status = 'active', last_error = '', updated_at = datetime('now'),
+         -- The app just said so, whether or not the token changed: this is
+         -- its heartbeat as much as its address.
+         confirmed_at = datetime('now')`,
     ).run(
       device.tenant_id,
       device.user_id,
