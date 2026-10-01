@@ -2565,18 +2565,22 @@ CREATE VIEW ast_queue_members AS
  WHERE q.status = 'active' AND e.status = 'active'
    AND (d.user_id IS NULL OR u.status = 'active')
    -- Only the devices that ring for the line, which is ringable() in
-   -- services/asterisk.js said in SQL: an app made the line's call
-   -- controller is the one member the queue gets for that line; with no
-   -- controller the handsets are its members and the apps are not; and a
-   -- line that is nothing but apps gives the queue all of them.
+   -- lib/ring-set.js said in SQL: an app made the line's call controller
+   -- is the one member the queue gets for that line; with no controller the
+   -- handsets are its members and the apps are not; and a line that is
+   -- nothing but apps gives the queue all of them. A controller whose push
+   -- token the platform has retired is no controller: the app is gone, or
+   -- cannot be woken until it registers again, and must not hold the line.
    AND (
-     (d.kind = 'mobile' AND d.call_controller = 1)
+     (d.kind = 'mobile' AND d.call_controller = 1
+        AND NOT EXISTS (SELECT 1 FROM push_tokens p WHERE p.device_id = d.id AND p.status = 'rejected'))
      OR (
        NOT EXISTS (
          SELECT 1 FROM devices c LEFT JOIN users cu ON cu.id = c.user_id
           WHERE c.extension_id = e.id AND c.status = 'active'
             AND (c.user_id IS NULL OR cu.status = 'active')
-            AND c.kind = 'mobile' AND c.call_controller = 1)
+            AND c.kind = 'mobile' AND c.call_controller = 1
+            AND NOT EXISTS (SELECT 1 FROM push_tokens p WHERE p.device_id = c.id AND p.status = 'rejected'))
        AND (
          d.kind <> 'mobile'
          OR NOT EXISTS (

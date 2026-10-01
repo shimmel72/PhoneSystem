@@ -95,6 +95,7 @@ const { pushStatus, wakeInstalls } = await import(
   path.join(serverDir, 'src', 'services', 'push-provider.js')
 );
 const { renderDialplan } = await import(path.join(serverDir, 'src', 'services', 'asterisk.js'));
+const { ringPlan, describeDevices } = await import(path.join(serverDir, 'src', 'lib', 'ring-set.js'));
 
 let broken = 0;
 const ok = (what, detail) => console.log(`  ok    ${what}${detail ? ` -- ${detail}` : ''}`);
@@ -206,8 +207,36 @@ const tokensOf = db.prepare(
 
 for (const line of lines) {
   console.log(`\n  ${line.tenant} / ${line.number} ${line.display_name || ''}`.trimEnd());
+  // What the line rings, before a word about tokens. An install the line
+  // does not dial is not woken either, and no push will ring it: the app's
+  // "Call controller" switch is off beside a desk phone, or an install that
+  // is the controller has had its token retired. See ringable() in
+  // lib/ring-set.js. Said here because it is the one answer a push doctor
+  // would otherwise never reach -- every link below it can be sound.
+  const plan = ringPlan(line.tenant_id, line.number);
+  const ringsApp = plan.rings.some((d) => d.kind === 'mobile');
+  (ringsApp ? ok : warn)(
+    `${line.number} rings ${describeDevices(plan.rings)}`,
+    plan.quiet.length
+      ? `${describeDevices(plan.quiet)} stay${plan.quiet.length === 1 ? 's' : ''} quiet`
+      : 'nothing else is on the line',
+  );
   for (const install of installsOf.all(line.id)) {
     const tokens = tokensOf.all(install.id);
+    const self = plan.all.find((d) => d.id === install.id);
+    if (self && !plan.rings.includes(self)) {
+      const retiredController = Number(self.call_controller) === 1 && self.push_status === 'rejected';
+      bad(
+        `${install.label || install.sip_username}: ${line.number} does not ring this install`,
+        retiredController
+          ? 'it is marked as the call controller, but its token was retired, so it no longer holds the line'
+          : `${describeDevices(plan.rings)} take${plan.rings.length === 1 ? 's' : ''} the line's calls instead`,
+        retiredController
+          ? 'open the app once on the handset: it registers a fresh token, and holds the line again'
+          : 'in the app on this handset: Settings > Call handling > Call controller, on. The switch reads it ' +
+            'within a minute. Off beside a desk phone means the desk phone takes the calls, by design',
+      );
+    }
     const seen = install.app_seen_at ? `last opened ${install.app_seen_at}` : 'never opened the app';
     if (!tokens.length) {
       bad(
@@ -365,6 +394,13 @@ for (const tenantId of [...new Set(lines.map((l) => l.tenant_id))]) {
   }
 
   for (const line of lines.filter((l) => l.tenant_id === tenantId)) {
+    // A line that does not ring its app has no wake, and should not have
+    // one: the switch would hold every caller for a phone that was never
+    // going to ring. Said as such rather than as a sync that failed.
+    if (!ringPlan(tenantId, line.number).rings.some((d) => d.kind === 'mobile')) {
+      warn(`${line.number}: no wake, and none is expected`, 'the line does not ring its app -- see section 2');
+      continue;
+    }
     const routes = [
       { kind: 'the line itself', number: line.number },
       ...groupsOf

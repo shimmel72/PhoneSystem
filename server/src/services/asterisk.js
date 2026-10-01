@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { decrypt } from '../lib/secrets.js';
-import { db, hasColumn } from '../db/index.js';
+import { db } from '../db/index.js';
 import { blockPatterns, describeBlock } from '../lib/call-blocks.js';
 import { FEATURE_CODES } from '../lib/feature-codes.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
@@ -12,6 +12,7 @@ import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spa
 import { recordQuality } from './call-quality.js';
 import { AmiClient } from './ami.js';
 import { switchTimeToUtc } from '../lib/switch-time.js';
+import { devicesOnLine, ringColumns, ringable } from '../lib/ring-set.js';
 import { GRACEFUL_RELOADS } from './apply-config.js';
 import { rateCall, defaultDeckFor, taxPctFor } from './rating.js';
 import { locationFor, isDispatchable, formatAddress, callerName } from './e911.js';
@@ -75,79 +76,13 @@ export function lineDevices(tenantId, number) {
   return devicesOnLine(tenantId, number).map((d) => d.sip_username);
 }
 
-/**
- * `d.call_controller`, or a zero standing in for it on a database that does
- * not have the column yet.
- *
- * The sync runs from the checkout, so a git pull hands it this generator the
- * next minute; the portal's own process, which is what migrates the database,
- * keeps running the old code until somebody restarts it. Between the two the
- * column does not exist, and a query that names it fails every minute -- and
- * silently, as far as anybody watching phones is concerned: the dialplan
- * simply stops being updated. Until the restart the switch behaves as though
- * no app had been made a controller, which is what every app is until
- * somebody switches it on.
- *
- * Asked once per process. The sync is a oneshot, and the portal migrates
- * before it renders anything.
+/*
+ * callController, devicesOnLine and ringable live in lib/ring-set.js, where
+ * the app's configuration and the push doctor read them without importing
+ * this whole generator. ringable is re-exported here because every path
+ * that rings a line reads it from this module.
  */
-let controllerColumn;
-function callController() {
-  if (controllerColumn === undefined) {
-    controllerColumn = hasColumn('devices', 'call_controller')
-      ? 'd.call_controller'
-      : '0 AS call_controller';
-  }
-  return controllerColumn;
-}
-
-/** The in-service devices on a line, with what ringable() needs to know about each. */
-function devicesOnLine(tenantId, number) {
-  return db
-    .prepare(
-      `SELECT d.sip_username, d.kind, ${callController()} FROM devices d
-         JOIN extensions e ON e.id = d.extension_id
-         LEFT JOIN users u ON u.id = d.user_id
-        WHERE e.tenant_id = ? AND e.number = ? AND e.status = 'active'
-          AND d.status = 'active' AND (d.user_id IS NULL OR u.status = 'active')
-        ORDER BY d.id`,
-    )
-    .all(tenantId, String(number));
-}
-
-/**
- * Which of a line's devices ring when the line is called.
- *
- * All of them, with one exception, and the exception is the whole reason
- * this exists. A person with a desk phone and the app on the same line got
- * both at once on every call: the desk rings, the pocket rings, and
- * whichever they answered, the other carried on until the switch noticed.
- * So the app carries a switch of its own, "Call controller", and a line
- * reads it like this:
- *
- *   - an app marked as the call controller takes the line's calls, and
- *     nothing else on the line rings;
- *   - with no controller, the handsets ring and the apps stay quiet;
- *   - a line that is nothing but apps rings them all, controller or not,
- *     because the alternative is a line nothing answers.
- *
- * Applied to what *rings* and nowhere else. A page is an announcement into
- * a room and goes to every handset; the wrap-up match, the hint and the
- * outbound leg of a click-to-call want the whole list too. Every path that
- * rings a line -- its own block, a ring group, a queue (the ast_queue_members
- * view says the same thing in SQL) and the wake that runs ahead of all three
- * -- reads this one function, because the failure this replaces was four
- * places answering "what rings" four ways.
- *
- * `rows` carry sip_username, kind and call_controller, already narrowed to
- * the devices that are in service at all.
- */
-export function ringable(rows) {
-  const controllers = rows.filter((d) => d.kind === 'mobile' && Number(d.call_controller) === 1);
-  if (controllers.length) return controllers;
-  const handsets = rows.filter((d) => d.kind !== 'mobile');
-  return handsets.length ? handsets : rows;
-}
+export { ringable };
 
 /** The devices that ring for a line: lineDevices, narrowed by ringable. */
 export function ringingDevices(tenantId, number) {
@@ -3053,7 +2988,7 @@ function appLines(tenantId) {
       // is not dialled by any of them, so waiting for it would hold every
       // caller for the full window on a handset nothing was ever going to
       // ring.
-      `SELECT e.id, e.number, d.sip_username, d.kind, ${callController()}
+      `SELECT e.id, e.number, ${ringColumns()}
          FROM extensions e
          JOIN devices d ON d.extension_id = e.id AND d.status = 'active'
          LEFT JOIN users u ON u.id = d.user_id
@@ -7001,7 +6936,7 @@ export function renderDialplan(tenantId) {
     // The holder filter matters on a *shared* line: the line itself has no
     // holder, but a handset on it assigned to a disabled login must not ring
     // -- that handset's person has no service, wherever the phone sits.
-    `SELECT d.sip_username, d.kind, ${callController()} FROM devices d
+    `SELECT ${ringColumns()} FROM devices d
        LEFT JOIN users u ON u.id = d.user_id
       WHERE d.extension_id = ? AND d.status = 'active'
         AND (d.user_id IS NULL OR u.status = 'active')

@@ -16,6 +16,7 @@ import { assertHoldsLine, membership } from './endpoint-users.js';
 // re-derived from environment variables here, so the app's settings screen and
 // the doctor cannot disagree about it.
 import { pushStatus } from '../services/push-provider.js';
+import { ringPlan, describeDevices } from './ring-set.js';
 
 /**
  * The mobile app, as the switch sees it.
@@ -191,19 +192,23 @@ export function deviceForInstall(user, { install_id, label, platform } = {}) {
   }
 
   const tenant = db.prepare('SELECT slug FROM tenants WHERE id = ?').get(tenantId);
+  const line = impliedExtensionFor(user.id, tenantId);
+  // Read before the eviction below, which may be about to delete the very
+  // install the answer comes from.
+  const callController = inheritedCallController(user, tenantId, line);
   evictOldestInstalls(user, tenantId);
 
   const info = db
     .prepare(
       `INSERT INTO devices (tenant_id, user_id, extension_id, label, kind, vendor, model,
                             sip_username, sip_password, transport, codecs, max_contacts,
-                            status, install_id, app_seen_at)
-       VALUES (?,?,?,?,'mobile',?,?,?,?,?,?,1,'active',?,datetime('now'))`,
+                            status, install_id, app_seen_at, call_controller)
+       VALUES (?,?,?,?,'mobile',?,?,?,?,?,?,1,'active',?,datetime('now'),?)`,
     )
     .run(
       tenantId,
       user.id,
-      impliedExtensionFor(user.id, tenantId),
+      line,
       String(label ?? '').trim().slice(0, 60) || `${user.name}'s mobile app`,
       // Free text describing the hardware, same as a desk phone's. Useful on
       // the Devices page when somebody is deciding which install to revoke.
@@ -220,9 +225,63 @@ export function deviceForInstall(user, { install_id, label, platform } = {}) {
       // switch that reads preference in order.
       mobileCodecs(),
       installId,
+      callController,
     );
 
   return { device: db.prepare('SELECT * FROM devices WHERE id = ?').get(info.lastInsertRowid), created: true };
+}
+
+/**
+ * The "Call controller" answer a new install starts with.
+ *
+ * The switch is the person's, not the handset's: whether their line's calls
+ * go to the app in their pocket or to the phone on their desk. A reinstall,
+ * a restore or a new phone gives the app a new install identifier and so a
+ * new device row, and a row that started at the column's default silenced
+ * the app -- off beside a desk phone is "the desk phone takes the calls",
+ * and somebody who had switched it on found their phone had stopped ringing
+ * for no reason they could see. So a new install takes the answer from the
+ * person's most recently used install on the same line, signed in or not.
+ * The first install they ever make starts off, as before.
+ */
+function inheritedCallController(user, tenantId, extensionId) {
+  if (!extensionId) return 0;
+  const last = db
+    .prepare(
+      `SELECT call_controller FROM devices
+        WHERE tenant_id = ? AND user_id = ? AND kind = 'mobile' AND extension_id = ?
+        ORDER BY coalesce(app_seen_at, last_seen_at, created_at) DESC, id DESC
+        LIMIT 1`,
+    )
+    .get(tenantId, user.id, extensionId);
+  return last && Number(last.call_controller) === 1 ? 1 : 0;
+}
+
+/**
+ * Said on the handset when its line does not ring it.
+ *
+ * Off beside a desk phone, the app's "Call controller" switch leaves the
+ * line's calls to the desk phone -- which is the point of the switch, and
+ * also exactly what a phone that has stopped ringing looks like. A new
+ * install inherits the person's last answer (inheritedCallController), but
+ * their first install beside a desk phone starts off, and an app whose
+ * token the platform retired stops holding the line until it registers
+ * again (see ringable in lib/ring-set.js). Whichever it is, the person
+ * reads it on the Settings screen under "Needs attention", with the switch
+ * to press named, rather than finding out from a caller.
+ */
+function quietNotice(device, ext) {
+  if (!ext) return null;
+  const plan = ringPlan(device.tenant_id, ext.number);
+  const self = plan.all.find((d) => d.id === device.id);
+  // Out of service altogether -- the other warnings say why -- or ringing.
+  if (!self || plan.rings.includes(self)) return null;
+  const takers = describeDevices(plan.rings);
+  return (
+    `${takers.charAt(0).toUpperCase()}${takers.slice(1)} take${plan.rings.length === 1 ? 's' : ''} ` +
+    `your line's calls, so this phone does not ring for them. To take them on this phone, turn on ` +
+    'Call controller under Call handling below.'
+  );
 }
 
 /**
@@ -437,6 +496,7 @@ export function appConfig(user, device) {
     // that behaves oddly in ways whose cause is nowhere on the screen.
     warnings: [
       registrar.problem,
+      quietNotice(device, ext),
       !registrar.host && server
         ? `SIP_REGISTRAR_HOST is not set, so this is ${tenant.name}'s own SIP domain -- a name the ` +
           'portal invented and nothing creates DNS for. The app cannot reach the switch with it.'

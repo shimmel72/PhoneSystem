@@ -243,6 +243,64 @@ describe('what rings for a line', () => {
     // The column is the app's: set on anything else it means nothing.
     const odd = { ...desk, call_controller: 1 };
     assert.deepEqual(asterisk.ringable([odd, app]), [odd]);
+    // A controller whose token the platform has retired is gone, or cannot
+    // be woken until it registers again: it does not hold the line.
+    const gone = { ...boss, push_status: 'rejected' };
+    const live = { ...boss, push_status: 'active' };
+    assert.deepEqual(asterisk.ringable([desk, gone]), [desk], 'a retired controller: the desk phone again');
+    assert.deepEqual(asterisk.ringable([desk, gone, live]), [live], 'the controller that is still there');
+    assert.deepEqual(asterisk.ringable([gone]), [gone], 'alone on the line, it is still what there is');
+    const untokened = { ...boss, push_status: null };
+    assert.deepEqual(asterisk.ringable([desk, untokened]), [untokened], 'no token at all: trusted');
+  });
+
+  test('a controller whose token the platform retired leaves the line to the desk phone until it registers again', () => {
+    // 1002 has one phone, acme-m2n4bb. An app made the controller takes the
+    // line from it -- and an uninstalled app that was never signed out kept
+    // taking it, with nothing left to ring: the desk phone silenced for a
+    // phone that no longer existed. The token's standing is the one fact
+    // that says the app is gone, and the line reads it.
+    db.prepare(
+      `INSERT INTO devices (id,tenant_id,user_id,extension_id,label,kind,sip_username,sip_password,install_id,call_controller)
+       VALUES (92,1,NULL,2,'old app','mobile','acme-app-gone','x','i-gone',1)`,
+    ).run();
+    db.prepare("INSERT INTO users (id,email,name,password_hash,role,tenant_id) VALUES (6,'two@x','Two','x','customer_user',1)").run();
+    db.prepare(
+      `INSERT INTO push_tokens (tenant_id,user_id,device_id,platform,token,token_hash,status)
+       VALUES (1,6,92,'android','t92','h92','active')`,
+    ).run();
+    db.prepare('INSERT INTO queue_members (queue_id,extension_id,position,penalty) VALUES (30,2,3,0)').run();
+    const queueHas = () =>
+      db
+        .prepare(
+          `SELECT interface FROM ast_queue_members
+            WHERE queue_name = 'acme-700' AND membername = 'Line 1002' ORDER BY interface`,
+        )
+        .all()
+        .map((r) => r.interface);
+    try {
+      assert.equal(asterisk.lineTargets(1, '1002'), 'PJSIP/acme-app-gone', 'a live controller takes the line');
+      assert.deepEqual(queueHas(), ['PJSIP/acme-app-gone']);
+
+      db.prepare("UPDATE push_tokens SET status = 'rejected' WHERE device_id = 92").run();
+      assert.equal(asterisk.lineTargets(1, '1002'), 'PJSIP/acme-m2n4bb', 'retired: the desk phone has the line');
+      assert.deepEqual(asterisk.ringingDevices(1, '1002'), ['acme-m2n4bb']);
+      assert.deepEqual(queueHas(), ['PJSIP/acme-m2n4bb'], 'the queue agrees');
+      // Whether an app the line does not ring is woken is the wake suite's
+      // question (mobile-softphone.test.js); this fixture renders no wake.
+      assert.match(block(render(1), '640'), /GRPTARGETS\}&PJSIP\/acme-m2n4bb\)\}\)/);
+
+      // The app opened again and registered a token: the person's answer
+      // stands, and the line is the app's once more.
+      db.prepare("UPDATE push_tokens SET status = 'active' WHERE device_id = 92").run();
+      assert.equal(asterisk.lineTargets(1, '1002'), 'PJSIP/acme-app-gone');
+      assert.deepEqual(queueHas(), ['PJSIP/acme-app-gone']);
+    } finally {
+      db.prepare('DELETE FROM push_tokens WHERE device_id = 92').run();
+      db.prepare('DELETE FROM devices WHERE id = 92').run();
+      db.prepare('DELETE FROM users WHERE id = 6').run();
+      db.prepare('DELETE FROM queue_members WHERE queue_id = 30 AND extension_id = 2').run();
+    }
   });
 
   test('an app beside a desk phone leaves the ringing to the desk phone until it is made the call controller', () => {

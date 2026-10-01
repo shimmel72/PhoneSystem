@@ -496,6 +496,46 @@ describe('the mobile softphone', () => {
     assert.ok(kept.includes('burner-7'), 'the newest install was retired');
     assert.ok(!kept.includes('burner-0'), 'the oldest install survived the cap');
   });
+
+  test('a new install starts with the person\'s own Call controller answer, and is told when the line does not ring it', async () => {
+    // Dana's line has a desk phone. Her first install starts off -- the
+    // desk phone takes the calls -- and the configuration says so, where
+    // the Settings screen shows it, rather than leaving her to miss calls.
+    const first = await login({ install_id: 'ctl-1', label: 'Dana phone', platform: 'android' });
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(first.body.config.settings.call_controller, false, 'the first install ever starts off');
+    const quiet = (warnings) => warnings.find((w) => /does not ring for them/.test(w));
+    assert.match(quiet(first.body.config.warnings) ?? '', /The desk phone "Dana desk" takes your line's calls/);
+
+    // She switches it on, as the app's Settings screen does. The notice goes.
+    const on = await api('/mobile/settings', {
+      method: 'PATCH',
+      token: first.body.token,
+      body: { install_id: 'ctl-1', call_controller: true },
+    });
+    assert.equal(on.status, 200, JSON.stringify(on.body));
+    const again = await api('/mobile/config?install_id=ctl-1', { token: first.body.token });
+    assert.equal(quiet(again.body.data.warnings), undefined, JSON.stringify(again.body.data.warnings));
+
+    // A reinstall: a new identifier, so a new device row -- which used to
+    // start at the column's default and silence the phone she had just set
+    // up to ring. It takes her answer instead.
+    const next = await login({ install_id: 'ctl-2', label: 'Dana phone again', platform: 'android' });
+    assert.equal(next.status, 200, JSON.stringify(next.body));
+    assert.equal(next.body.config.settings.call_controller, true, 'the new install inherits the answer');
+    assert.equal(quiet(next.body.config.warnings), undefined, JSON.stringify(next.body.config.warnings));
+
+    // And an old controller the platform has written off no longer silences
+    // the new one. Retire ctl-1's token, as Google would after an uninstall,
+    // switch ctl-2 off, and the line is the desk phone's -- not ctl-1's.
+    query(`
+      db.prepare(\`INSERT INTO push_tokens (tenant_id,user_id,device_id,platform,token,token_hash,status)
+                  SELECT 1, 10, id, 'android', 'tok-ctl-1', 'hash-ctl-1', 'rejected' FROM devices WHERE install_id = 'ctl-1'\`).run();
+      db.prepare("UPDATE devices SET call_controller = 0 WHERE install_id = 'ctl-2'").run();
+      return 1;`);
+    const left = await api('/mobile/config?install_id=ctl-2', { token: next.body.token });
+    assert.match(quiet(left.body.data.warnings) ?? '', /The desk phone "Dana desk" takes/, JSON.stringify(left.body.data.warnings));
+  });
 });
 
 describe('waking an app before the call is dialled at it', () => {

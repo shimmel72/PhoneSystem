@@ -143,6 +143,33 @@ describe('the push doctor', () => {
     assert.match(run.stdout, /no line numbered 1002 has a mobile app on it/);
     assert.equal(run.status, 1);
   });
+
+  test('an app its line does not ring is told so, not sent to re-run the sync', () => {
+    // A desk phone beside the app, and the app's "Call controller" switch
+    // off: the desk phone takes the calls and the app is neither dialled nor
+    // woken. The dialplan is right to carry no wake, and the person holding
+    // the handset needs the switch named -- not "sudo node sync-asterisk".
+    const inDb = (src) =>
+      execFileSync(process.execPath, ['--input-type=module', '-e', `const { db } = await import('./src/db/index.js'); ${src}`], {
+        cwd: SERVER,
+        env: { ...process.env, DB_PATH: dbPath },
+        stdio: 'pipe',
+      });
+    inDb(`db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,kind,sip_username,sip_password,transport,codecs)
+                     VALUES (3,1,1,'Dana desk','desk_phone','acme-1001','x','transport-udp','ulaw')\`).run();`);
+    try {
+      sync({ FCM_SERVICE_ACCOUNT: keyFile });
+      const run = doctor({ FCM_SERVICE_ACCOUNT: keyFile });
+      assert.match(run.stdout, /1001 rings the desk phone "Dana desk" -- the app "app" stays quiet/);
+      assert.match(run.stdout, /app: 1001 does not ring this install -- the desk phone "Dana desk" takes the line's calls instead/);
+      assert.match(run.stdout, /Call controller, on/);
+      assert.match(run.stdout, /1001: no wake, and none is expected/);
+      assert.doesNotMatch(run.stdout, /does not wake it/);
+      assert.equal(run.status, 1);
+    } finally {
+      inDb(`db.prepare('DELETE FROM devices WHERE id = 3').run();`);
+    }
+  });
 });
 
 
