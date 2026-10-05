@@ -182,7 +182,6 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
   const [form, setForm] = useState<any>(
     reseller ?? {
       name: '',
-      slug: '',
       brand_name: '',
       brand_color: '#4f46e5',
       support_email: '',
@@ -243,11 +242,6 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
           <Field label="Company name">
             <Input value={form.name} onChange={(e) => set({ name: e.target.value })} />
           </Field>
-          {!reseller && (
-            <Field label="Slug">
-              <Input value={form.slug} onChange={(e) => set({ slug: e.target.value })} placeholder="northwind" />
-            </Field>
-          )}
           <Field label="Brand name" hint="Shown to their customers in the portal">
             <Input value={form.brand_name} onChange={(e) => set({ brand_name: e.target.value })} />
           </Field>

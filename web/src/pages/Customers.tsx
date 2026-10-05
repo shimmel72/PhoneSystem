@@ -382,7 +382,6 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
   const [form, setForm] = useState<any>(
     tenant ?? {
       name: '',
-      slug: '',
       status: 'active',
       plan_id: '',
       billing_email: '',
@@ -492,11 +491,6 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
           <Field label="Company name">
             <Input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Acme Manufacturing" />
           </Field>
-          {!tenant && (
-            <Field label="Slug" hint="Used for the SIP domain and endpoint names">
-              <Input value={form.slug} onChange={(e) => set({ slug: e.target.value })} placeholder="acme" />
-            </Field>
-          )}
           {isSuper && !tenant && (
             <Field label="Reseller">
               <Select value={form.reseller_id ?? ''} onChange={(e) => set({ reseller_id: Number(e.target.value) })}>

@@ -10,6 +10,27 @@ export function slugify(value) {
     .slice(0, 48);
 }
 
+/**
+ * A slug nobody has to type.
+ *
+ * Made from the name, and made unique by counting: a second "Acme" becomes
+ * acme-2, not a 409 asking somebody to invent a spelling. The slug is an
+ * internal identifier -- it names the SIP domain and the endpoints on the
+ * switch -- and the only property anyone needs from it is that it is
+ * distinct, which is a thing to guarantee, not to ask for.
+ *
+ * `taken(slug)` says whether a candidate is already in use.
+ */
+export function uniqueSlug(name, taken, { fallback = 'account' } = {}) {
+  const base = slugify(name) || fallback;
+  if (!taken(base)) return base;
+  for (let n = 2; ; n += 1) {
+    // Trimmed so the suffix fits inside the same length the column allows.
+    const candidate = `${base.slice(0, 48 - String(n).length - 1)}-${n}`;
+    if (!taken(candidate)) return candidate;
+  }
+}
+
 // Ambiguous characters left out -- no 0/O, no 1/l/I -- because these get read
 // down a phone line and typed into a handset's web interface.
 const ALPHABET = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';

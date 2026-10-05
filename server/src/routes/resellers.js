@@ -5,7 +5,7 @@ import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
-import { slugify } from '../lib/slug.js';
+import { uniqueSlug } from '../lib/slug.js';
 import { sendWelcome } from '../services/user-welcome.js';
 import { resellerAgreement, resellerEarnings } from '../services/billing.js';
 
@@ -117,10 +117,11 @@ router.post(
   requireRole('super_admin'),
   wrap(async (req, res) => {
     const body = parse(resellerSchema, req.body);
-    const slug = slugify(body.slug || body.name);
-    if (db.prepare('SELECT 1 FROM resellers WHERE slug = ?').get(slug)) {
-      throw new HttpError(409, `The slug "${slug}" is already taken`);
-    }
+    // Generated from the name and made unique by counting; nobody is asked
+    // to invent one.
+    const slug = uniqueSlug(body.slug || body.name, (s) => db.prepare('SELECT 1 FROM resellers WHERE slug = ?').get(s), {
+      fallback: 'reseller',
+    });
 
     const create = db.transaction(() => {
       let staffId = null;

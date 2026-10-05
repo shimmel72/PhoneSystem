@@ -8,7 +8,7 @@ import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { subscriptionsHeld } from '../lib/service.js';
 import { numberProvider } from '../services/number-provider.js';
-import { slugify } from '../lib/slug.js';
+import { uniqueSlug } from '../lib/slug.js';
 import { assertPlanUsable } from '../lib/plans.js';
 import { ensureTenantTrunk } from '../services/trunk-provider.js';
 import { applyTenantTax } from '../services/tenant-tax.js';
@@ -288,10 +288,10 @@ router.post(
     if (!resellerId) throw new HttpError(400, 'Choose the reseller this account belongs to');
     req.scope.assertReseller(resellerId);
 
-    const slug = slugify(body.slug || body.name);
-    if (db.prepare('SELECT 1 FROM tenants WHERE slug = ?').get(slug)) {
-      throw new HttpError(409, `The slug "${slug}" is already in use`);
-    }
+    // Generated, never asked for. It names the SIP domain and the endpoints
+    // on the switch, and the only thing anyone needs from it is that it is
+    // distinct -- a second Acme becomes acme-2 rather than a question.
+    const slug = uniqueSlug(body.slug || body.name, (s) => db.prepare('SELECT 1 FROM tenants WHERE slug = ?').get(s));
     if (body.plan_id) assertPlanUsable(body.plan_id, resellerId);
 
     const create = db.transaction(() => {
