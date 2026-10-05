@@ -107,7 +107,15 @@ export function coverage(tenantId) {
               e.number, e.display_name,
               l.id AS location_id, l.caller_name, l.company_name, l.street, l.unit,
               l.city, l.state, l.postal_code, l.country, l.status AS location_status,
-              l.callback_number, l.provider_endpoint_id, l.sip_from_id, l.provider_error
+              l.callback_number, l.provider_endpoint_id, l.sip_from_id, l.provider_error,
+              -- What a dispatcher could ring back if nothing was typed: the
+              -- line's own direct number, else the account's first.
+              coalesce(
+                (SELECT n.e164 FROM dids n
+                  WHERE n.destination_type = 'extension' AND n.destination_id = e.id AND n.status = 'active'
+                  ORDER BY n.id LIMIT 1),
+                (SELECT n.e164 FROM dids n WHERE n.tenant_id = d.tenant_id AND n.status = 'active' ORDER BY n.id LIMIT 1)
+              ) AS direct_number
          FROM devices d
          LEFT JOIN users u          ON u.id = d.user_id
          LEFT JOIN extensions e     ON e.id = d.extension_id
@@ -128,6 +136,7 @@ export function coverage(tenantId) {
       display_name: r.display_name,
       user_id: r.user_id,
       user_name: r.user_name,
+      direct_number: r.direct_number ?? null,
       reason: !loc
         ? // A shared handset has no holder, so nobody owns keeping its address
           // current -- worth naming separately from a person who simply has

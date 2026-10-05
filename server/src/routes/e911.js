@@ -30,6 +30,22 @@ export const router = Router();
  * asked after an incident is what the system held at the time of the call.
  */
 
+/** The number a dispatcher could ring back: the line's own direct number, else the account's first. */
+function directNumberFor(device) {
+  const own = device.extension_id
+    ? db
+        .prepare(
+          `SELECT e164 FROM dids WHERE destination_type = 'extension' AND destination_id = ? AND status = 'active' ORDER BY id LIMIT 1`,
+        )
+        .get(device.extension_id)?.e164
+    : null;
+  return (
+    own ??
+    db.prepare(`SELECT e164 FROM dids WHERE tenant_id = ? AND status = 'active' ORDER BY id LIMIT 1`).get(device.tenant_id)?.e164 ??
+    null
+  );
+}
+
 /** Every device on the account and the location a 911 call from it would send. */
 router.get(
   '/coverage',
@@ -365,8 +381,17 @@ router.post(
       const missing = missingFields(loc).map((f) => FIELD_LABELS[f] ?? f);
       throw new HttpError(422, `The address is missing: ${missing.join(', ')}. Fill ${missing.length === 1 ? 'it' : 'them'} in and save before registering.`);
     }
+    // A blank callback is the line's own direct number, or the account's
+    // first: a dispatcher needs a number that rings back, and the one the
+    // phone already has is the right default. Kept on the row, so what was
+    // registered is what the form shows afterwards.
     if (!loc.callback_number) {
-      throw new HttpError(422, 'A callback number is required — a PSAP needs a number that rings back');
+      const fallback = directNumberFor(device);
+      if (!fallback) {
+        throw new HttpError(422, 'A callback number is required — a PSAP needs a number that rings back, and this account has no number to use');
+      }
+      db.prepare('UPDATE e911_locations SET callback_number = ? WHERE device_id = ?').run(fallback, device.id);
+      loc.callback_number = fallback;
     }
 
     const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(device.tenant_id);

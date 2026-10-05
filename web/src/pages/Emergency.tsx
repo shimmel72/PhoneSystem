@@ -32,6 +32,8 @@ type Location = {
   status: string | null;
   updated_at: string | null;
   callback_number: string | null;
+  /** The line's own direct number, or the account's first: what the callback defaults to. */
+  direct_number?: string | null;
   provider: string | null;
   provider_endpoint_id: string | null;
   provider_error: string | null;
@@ -307,7 +309,9 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
     postal_code: target.postal_code ?? '',
     country: target.country ?? 'US',
     caller_name: target.caller_name ?? '',
-    callback_number: target.callback_number ?? '',
+    // The line's own direct number unless something else was typed: a
+    // dispatcher needs a number that rings back, and the phone already has one.
+    callback_number: target.callback_number || target.direct_number || '',
     status: target.status ?? 'unverified',
   });
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
@@ -457,7 +461,11 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
           </Field>
           <Field
             label="Callback number"
-            hint="What a dispatcher rings if the call drops — must reach this person, not an internal extension"
+            hint={
+              target.direct_number && !target.callback_number
+                ? `What a dispatcher rings if the call drops. Filled in with this line's direct number, ${target.direct_number}`
+                : 'What a dispatcher rings if the call drops — must reach this person, not an internal extension'
+            }
             error={fieldError(save.error, 'callback_number')}
           >
             <Input
