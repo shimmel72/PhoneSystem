@@ -3102,7 +3102,11 @@ describe('E911 carrier provisioning', () => {
     assert.match(none.body.error, /not registered with the carrier/);
   });
 
-  test('registering without a callback number is refused', async () => {
+  test("registering without a callback number uses the line's direct number, and keeps it", async () => {
+    // A dispatcher needs a number that rings back, and the phone already has
+    // one. It used to be refused until somebody typed that number into the
+    // box; now the number the line has is the default, and it is written to
+    // the row so the form shows what was registered.
     const device = (await myDevices())[1];
     await api(`/e911/${device.id}`, {
       token: tokens.acmeUser,
@@ -3110,8 +3114,13 @@ describe('E911 carrier provisioning', () => {
       body: { ...GOOD, callback_number: '' },
     });
     const res = await api(`/e911/${device.id}/register`, { token: tokens.acme, method: 'POST' });
-    assert.equal(res.status, 422);
-    assert.match(res.body.error, /callback number/i);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const after = (await api(`/e911/${device.id}`, { token: tokens.acme })).body.data;
+    assert.match(String(after.callback_number), /^\+\d{8,15}$/);
+    // And the page offers the same number before anything is typed.
+    const rows = (await api('/e911/coverage?tenantId=1', { token: tokens.acme })).body.data;
+    const mine = (rows.devices ?? rows).find((r) => r.device_id === device.id);
+    assert.equal(mine.direct_number, after.callback_number);
   });
 
   test('a complete address the carrier rejected once can be registered again', async () => {
