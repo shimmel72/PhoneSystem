@@ -1112,14 +1112,26 @@ describe('portal logins and phone accounts are separate', () => {
 
   test('a portal login with no line cannot sign in to the app, and is told the fix', async () => {
     // Not refused for being an administrator: refused for having no phone.
-    // Given service -- which lists them on the phone system -- the same
-    // login signs in here like anyone else; see app-sip-credentials.test.js.
+    const made = await api('/users', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { name: 'No Line', email: 'noline@acme.demo.com', password: 'demo1234-long', role: 'customer_admin', tenant_id: 1 },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
     const res = await api('/auth/app/login', {
       method: 'POST',
-      body: { email: 'admin@acme.demo.com', password: 'demo1234' },
+      body: { email: 'noline@acme.demo.com', password: 'demo1234-long' },
     });
     assert.equal(res.status, 403);
     assert.match(res.body.error, /Endpoint users/);
+
+    // An administrator who holds a line -- the seeded one does -- signs in
+    // at the app door like anyone else: a desk phone and the apps.
+    const held = await api('/auth/app/login', {
+      method: 'POST',
+      body: { email: 'admin@acme.demo.com', password: 'demo1234' },
+    });
+    assert.equal(held.status, 200, JSON.stringify(held.body));
   });
 
   test('a wrong password is still just a wrong password, at either door', async () => {
