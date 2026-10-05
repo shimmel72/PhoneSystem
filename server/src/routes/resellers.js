@@ -178,7 +178,7 @@ router.post(
     // takes to answer. The row is committed by now, which is also why
     // sendWelcome can never fail the creation.
     const welcome = staffId
-      ? await sendWelcome(staffId, { kind: 'staff', invitedBy: req.user.name || req.user.email })
+      ? await sendWelcome(staffId, { kind: 'staff', invitedBy: req.user.name || req.user.email, password: body.admin_password })
       : null;
 
     audit(req, {

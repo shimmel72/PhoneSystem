@@ -212,6 +212,8 @@ router.post(
     const welcome = await sendWelcome(info.lastInsertRowid, {
       tenant: tenant_id ? db.prepare('SELECT id, name FROM tenants WHERE id = ?').get(tenant_id) : null,
       invitedBy: req.user.name || req.user.email,
+      // The temporary password they were given, so the email is enough to sign in with.
+      password: body.password,
     });
 
     audit(req, {

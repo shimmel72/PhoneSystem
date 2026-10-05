@@ -41,13 +41,13 @@ export const SAMPLE_TEMPLATES = [
     slug: 'welcome',
     title: 'Account created',
     audience: 'A new user or staff member',
-    when: 'An administrator creates a login. Carries a one-time link to set a password, never the password itself.',
+    when: 'An administrator creates a login. Carries the temporary password they typed and a one-time link to set a different one.',
   },
   {
     slug: 'welcome-no-link',
     title: 'Account created, no link',
     audience: 'A new user, on a portal without PUBLIC_BASE_URL',
-    when: 'The same message when the portal cannot mint a link because it does not know its own address.',
+    when: 'A welcome sent again later: no password to carry (only its hash is kept), and here no link either because the portal does not know its own address.',
   },
   {
     slug: 'phone-ready',
@@ -187,6 +187,7 @@ export function renderSample(slug, { brand = SKYWAY, reseller = null } = {}) {
         invitedBy: 'Sam Vance',
         link: `${base()}/setup/9c0f7b2e4a6d`,
         linkDays: 7,
+        password: 'Lakeshore-2026',
         brand: customerBrand,
       });
     case 'welcome-no-link':

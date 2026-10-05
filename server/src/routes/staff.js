@@ -131,6 +131,7 @@ router.post(
     const welcome = await sendWelcome(info.lastInsertRowid, {
       kind: 'staff',
       invitedBy: req.user.name || req.user.email,
+      password: body.password,
     });
 
     audit(req, {

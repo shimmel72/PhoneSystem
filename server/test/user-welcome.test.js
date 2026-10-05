@@ -42,18 +42,29 @@ describe('the welcome email', () => {
     assert.match(mail.text, /dana@acme\.example/);
   });
 
-  test('the password is never in it', () => {
-    // An administrator types one on the create form, so it *could* be, and it
-    // must not be: email is stored in plain text on however many servers it
-    // crosses, kept indefinitely, and readable by anything with access to the
-    // mailbox long after the account matters.
-    const mail = composeWelcomeEmail(
-      { ...user, password: 'hunter2-correct-horse' },
-      { tenant, invitedBy: 'Sam Vance' },
-    );
-    assert.doesNotMatch(mail.text, /hunter2/);
-    // And it says so, because a welcome email with no password reads as an
-    // omission unless something explains it.
+  test('the temporary password goes with it at creation, said to be temporary', () => {
+    // The operator's decision: a login nobody can use is no login. The
+    // password is the one the administrator typed and is passed in for the
+    // message -- never read off the account, which holds only a hash.
+    const mail = composeWelcomeEmail(user, {
+      tenant,
+      invitedBy: 'Sam Vance',
+      password: 'hunter2-correct-horse',
+      link: 'https://portal.example.com/setup/abc',
+    });
+    assert.match(mail.text, /Password: +hunter2-correct-horse/);
+    assert.match(mail.text, /temporary/i);
+    assert.match(mail.html, /hunter2-correct-horse/);
+    // The link to choose their own is still there, beside it.
+    assert.match(mail.text, /Or set a password of your own/);
+    assert.match(mail.text, /setup\/abc/);
+  });
+
+  test('a welcome sent again carries no password, and says where it comes from', () => {
+    // Only the hash is kept, so a resend has nothing to carry. With no link
+    // either, the message explains rather than reading as an omission.
+    const mail = composeWelcomeEmail({ ...user, password: 'hunter2-correct-horse' }, { tenant, invitedBy: 'Sam Vance' });
+    assert.doesNotMatch(mail.text, /hunter2/, 'a password on the row is a hash and must never be read into mail');
     assert.match(mail.text, /not in this email/i);
     assert.match(mail.text, /Ask Sam Vance/);
   });

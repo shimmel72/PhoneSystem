@@ -780,7 +780,7 @@ function UserModal({
         {!target && (
           <PasswordField
             label="Temporary password"
-            hint="At least 8 characters — they should change it after signing in"
+            hint="At least 8 characters. Emailed to them with their welcome; they should change it after signing in"
             required
             value={form.password}
             onChange={(v) => set({ password: v })}

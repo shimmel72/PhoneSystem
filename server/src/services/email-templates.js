@@ -47,12 +47,18 @@ const nl = (lines) => `${lines.join('\n')}\n`;
 // ---------------------------------------------------------------- welcome ---
 
 /**
- * An account has been made for somebody, with a link to set their password.
+ * An account has been made for somebody.
  *
- * No password in it, ever, and no voicemail PIN; see services/user-welcome.js
- * for why. `linkDays` is how long the link lasts, in days.
+ * Carries the temporary password the administrator typed, when the email
+ * is sent at creation -- the operator's choice: a login nobody can use is
+ * no login, and the person it is for has to be told somehow. Said to be
+ * temporary, and the link to set their own is beside it. A welcome sent
+ * again later has no password to carry (only its hash is kept), so it
+ * carries the link, or says where the password comes from. Never a
+ * voicemail PIN; see services/user-welcome.js. `linkDays` is how long the
+ * link lasts, in days.
  */
-export function welcomeEmail(user, { tenant = null, invitedBy = '', link = null, linkDays = 7, brand = SKYWAY } = {}) {
+export function welcomeEmail(user, { tenant = null, invitedBy = '', link = null, linkDays = 7, password = '', brand = SKYWAY } = {}) {
   const base = baseUrl();
   const where = tenant?.name ? `${tenant.name}'s phone system` : 'the Skyway portal';
   const whereHtml = tenant?.name
@@ -69,10 +75,19 @@ export function welcomeEmail(user, { tenant = null, invitedBy = '', link = null,
     `Sign in with:  ${user.email}`,
   ];
 
+  if (password) {
+    lines.push(
+      `Password:      ${password}`,
+      '',
+      'This password is temporary. Change it from your profile once you are in.',
+    );
+    if (base) lines.push(`Portal:        ${base}`);
+  }
+
   if (link) {
     lines.push(
       '',
-      'Set your password here:',
+      password ? 'Or set a password of your own here:' : 'Set your password here:',
       '',
       `  ${link}`,
       '',
@@ -81,7 +96,7 @@ export function welcomeEmail(user, { tenant = null, invitedBy = '', link = null,
       `The link works once and expires in ${linkDays} days. If it stops working, ask`,
       `${invitedBy || 'whoever set up your account'} to send another.`,
     );
-  } else {
+  } else if (!password) {
     // No link is possible when the platform does not know its own address.
     // Saying where the password comes from is better than leaving somebody to
     // work out that the email is missing something.
@@ -109,17 +124,26 @@ export function welcomeEmail(user, { tenant = null, invitedBy = '', link = null,
         ? `<strong>${escapeHtml(invitedBy)}</strong> has created an account for you on ${whereHtml}.`
         : `An account has been created for you on ${whereHtml}.`,
     ),
-    facts([['Sign in with', user.email], ...(!link && base ? [['Portal', base]] : [])]),
+    facts([
+      ['Sign in with', user.email],
+      ...(password ? [['Temporary password', password, { mono: true }]] : []),
+      ...((!link || password) && base ? [['Portal', base]] : []),
+    ]),
+    password
+      ? p('This password is temporary. Change it from your profile once you are in.', { size: 14 })
+      : '',
     link
       ? [
-          button(link, 'Set your password', { color: brand.color }),
+          button(link, password ? 'Set a password of your own' : 'Set your password', { color: brand.color }),
           linkLine(link),
           p(
             `The link works once and expires in <strong>${linkDays} days</strong>. If it stops working, ask ${asker} to send another.`,
             { muted: true, size: 14 },
           ),
         ].join('')
-      : callout(
+      : password
+        ? ''
+        : callout(
           'info',
           `Your password is not in this email &mdash; email is not a safe place to put one. Ask ${asker} for it, and change it once you are in.` +
             (base ? '' : ' They can also tell you the address to sign in at, which is not set on this system.'),
@@ -133,7 +157,7 @@ export function welcomeEmail(user, { tenant = null, invitedBy = '', link = null,
     html: renderEmail({
       brand,
       subject: `Your account on ${where}`,
-      preheader: link ? 'Set your password to get started.' : `Sign in as ${user.email}.`,
+      preheader: password ? `Sign in as ${user.email} with the temporary password inside.` : link ? 'Set your password to get started.' : `Sign in as ${user.email}.`,
       eyebrow: 'Your account',
       title: 'Welcome aboard',
       context: tenant?.name ?? '',

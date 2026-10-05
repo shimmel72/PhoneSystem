@@ -15,13 +15,14 @@ import { brandForTenant, brandForReseller } from './branding.js';
  * ones missed simply never signed in. From the portal it looked identical to
  * twenty people who had signed in and done nothing.
  *
- * The password is not in it, and that is the reason the link exists. An
- * administrator types one on the create form, so it *could* be, and it must
- * not be: email is stored in plain text on however many servers it crosses,
- * kept indefinitely, and read by anything with access to the mailbox long
- * after the account matters. Sending a working credential into that is the
- * problem; sending a link that can only ever be used to *set* a password, once,
- * and expires, is not.
+ * The temporary password the administrator typed goes with it when the
+ * email is sent at creation. The operator's decision: a login nobody can use
+ * is no login, and the person it is for has to be told the password somehow.
+ * Email is stored in plain text on however many servers it crosses and kept
+ * indefinitely, which is why the message says the password is temporary and
+ * carries the link to set one of their own beside it -- a link that can only
+ * ever be used to *set* a password, once, and expires. A welcome sent again
+ * later has no password to carry: only the hash is kept, and that is right.
  *
  * Two other things this deliberately does not do:
  *
@@ -48,8 +49,8 @@ const linkDays = () => Math.max(1, Math.round(SETUP_TTL_SECONDS / 86400));
  * The message itself, separated so what it says can be tested without a mail
  * server -- and looked at, which is the more common reason.
  */
-export function composeWelcomeEmail(user, { tenant = null, invitedBy = '', link = null, brand = SKYWAY } = {}) {
-  return welcomeEmail(user, { tenant, invitedBy, link, brand, linkDays: linkDays() });
+export function composeWelcomeEmail(user, { tenant = null, invitedBy = '', link = null, password = '', brand = SKYWAY } = {}) {
+  return welcomeEmail(user, { tenant, invitedBy, link, password, brand, linkDays: linkDays() });
 }
 
 /**
@@ -73,7 +74,7 @@ function brandForAccount(kind, account, tenant) {
  * because inferring it would mean guessing from an id that exists in both
  * tables -- and guessing wrong emails the wrong person entirely.
  */
-export async function sendWelcome(id, { kind = 'user', tenant = null, invitedBy = '' } = {}) {
+export async function sendWelcome(id, { kind = 'user', tenant = null, invitedBy = '', password = '' } = {}) {
   const table = TABLE[kind];
   if (!table) return { status: 'failed', error: `Unknown account kind: ${kind}` };
 
@@ -105,7 +106,7 @@ export async function sendWelcome(id, { kind = 'user', tenant = null, invitedBy 
   try {
     const link = setupLink(kind, account.id);
     await driver.send(
-      composeWelcomeEmail(account, { tenant, invitedBy, link, brand: brandForAccount(kind, account, tenant) }),
+      composeWelcomeEmail(account, { tenant, invitedBy, link, password, brand: brandForAccount(kind, account, tenant) }),
     );
     // `filed` is not `sent`: the file driver wrote a message to disk and
     // nothing carried it anywhere.
