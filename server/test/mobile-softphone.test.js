@@ -112,6 +112,16 @@ describe('the mobile softphone', () => {
          db.prepare("INSERT INTO staff (id,email,name,password_hash,role) VALUES (1,'super@x.com','Alex',?,'super_admin')")
            .run(h);
          db.prepare('INSERT INTO endpoint_users (tenant_id,user_id) VALUES (1,10)').run();
+         // The operator's own address, twice: the staff login above, and a
+         // customer admin with a line under their own company, on a
+         // password of its own.
+         db.prepare(\`INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id,
+                                        plan_id,account_kind)
+                     VALUES (13,'super@x.com','Alex at Acme',?,'customer_admin',1,1,1,'portal')\`)
+           .run(bcrypt.hashSync('line-password-1234', 4));
+         db.prepare('INSERT INTO endpoint_users (tenant_id,user_id) VALUES (1,13)').run();
+         db.prepare(\`INSERT INTO extensions (id,tenant_id,user_id,number,display_name)
+                     VALUES (2,1,13,'1002','Alex at Acme')\`).run();
          db.prepare(\`INSERT INTO extensions (id,tenant_id,user_id,number,display_name)
                      VALUES (1,1,10,'1001','Dana Reyes')\`).run();
          // The desk phone, so "rings with the desk phone" is a real claim
@@ -262,6 +272,17 @@ describe('the mobile softphone', () => {
     });
     assert.equal(res.status, 403);
     assert.match(res.body.error, /staff login/i);
+  });
+
+  test('an address that is both a staff login and a customer admin with a line signs in as the line', async () => {
+    // The app is for the line. The staff password still gets the staff
+    // refusal; the customer-account password gets the phone.
+    const res = await api('/auth/mobile/login', {
+      method: 'POST',
+      body: { email: 'super@x.com', password: 'line-password-1234', install_id: 'alex-phone' },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.data?.user?.id ?? res.body.user?.id, 13);
   });
 
   test('an administrator with no line is refused, and told the fix', async () => {

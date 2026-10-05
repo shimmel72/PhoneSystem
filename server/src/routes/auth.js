@@ -860,11 +860,17 @@ router.post(
     // Staff live in their own table and are refused below, but the lookup has
     // to find them: answering "no such address" for a reseller admin typing
     // their own password would send them looking for a broken account.
+    //
+    // The same address can also be a person on a customer account -- the
+    // operator who gave themselves a line under their own company. The app
+    // is for the line, so when that person's password is the one typed, it
+    // is the person who signs in; the staff login is what the portal is for.
+    const person = db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(body.email);
     const staff = asActor(
       db.prepare('SELECT * FROM staff WHERE lower(email) = lower(?)').get(body.email),
     );
     const user =
-      staff ?? db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(body.email);
+      person && bcrypt.compareSync(body.password, person.password_hash) ? person : (staff ?? person);
     if (!user || !bcrypt.compareSync(body.password, user.password_hash)) {
       throw new HttpError(401, 'Email or password is incorrect');
     }

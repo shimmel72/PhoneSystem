@@ -74,7 +74,8 @@ export function assertCanUseApp(user) {
     throw new HttpError(
       403,
       'That is a staff login, which has no phone line. The app signs in with a login from ' +
-        'the Users tab of a customer account.',
+        'the Users tab of a customer account: add one there with this same address, give it ' +
+        'service, and sign in here with that login\u2019s password.',
     );
   }
   if (!user.tenant_id) {

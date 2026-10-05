@@ -3115,7 +3115,7 @@ describe('E911 carrier provisioning', () => {
     });
     const res = await api(`/e911/${device.id}/register`, { token: tokens.acme, method: 'POST' });
     assert.equal(res.status, 200, JSON.stringify(res.body));
-    const after = (await api(`/e911/${device.id}`, { token: tokens.acme })).body.data;
+    const after = (await api(`/e911/${device.id}`, { token: tokens.acme })).body.data.location;
     assert.match(String(after.callback_number), /^\+\d{8,15}$/);
     // And the page offers the same number before anything is typed.
     const rows = (await api('/e911/coverage?tenantId=1', { token: tokens.acme })).body.data;
