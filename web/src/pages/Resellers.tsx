@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { del, patch, post, useAction } from '../lib/hooks';
+import { useReseller } from '../lib/reseller';
 import { money, number } from '../lib/format';
 import {
   Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
@@ -46,6 +47,15 @@ function rateSummary(model: string | null, rate: number | null) {
 export function Resellers() {
   const [editing, setEditing] = useState<Reseller | null>(null);
   const [creating, setCreating] = useState(false);
+  const viewing = useReseller();
+
+  // The list of every reseller is the platform's view, so arriving here is
+  // leaving whichever reseller the operator was inside. Otherwise the list
+  // would be narrowed to that one reseller by the scope they are still in.
+  useEffect(() => {
+    viewing.leave();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const { data: resellers = [], isLoading } = useQuery({
     queryKey: ['resellers'],

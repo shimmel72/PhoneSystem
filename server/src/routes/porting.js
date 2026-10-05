@@ -676,10 +676,10 @@ function loadOrder(req) {
 function visibleOrders(req) {
   const { sql, params } = req.scope.tenantFilter('p.tenant_id');
   if (req.scope.isCustomer) return { where: sql, params: [...params] };
-  const orphans = `(p.tenant_id IS NULL AND p.reseller_id ${req.scope.isSuper ? 'IS NOT NULL' : '= ?'})`;
+  const orphans = `(p.tenant_id IS NULL AND p.reseller_id ${req.scope.unbounded ? 'IS NOT NULL' : '= ?'})`;
   return {
     where: `(${sql} OR ${orphans})`,
-    params: req.scope.isSuper ? [...params] : [...params, req.scope.resellerId],
+    params: req.scope.unbounded ? [...params] : [...params, req.scope.resellerId],
   };
 }
 

@@ -38,9 +38,33 @@ export const setDeviceToken = (t: string | null) =>
  */
 export const WORKING_IN_KEY = 'phonesystem.workingin';
 
+/**
+ * Which reseller the platform operator is inside. Read and written by
+ * lib/reseller.tsx; read here to send it on every request, so the server
+ * narrows every list to that reseller's book rather than each screen
+ * remembering to filter. Per tab, like the customer selection, and keyed by
+ * who made it.
+ */
+export const VIEWING_RESELLER_KEY = 'phonesystem.reseller';
+
+/** The header the server reads it from; see server/src/middleware/scope.js. */
+const VIEWING_RESELLER_HEADER = 'x-reseller';
+
+function viewingResellerHeader(): Record<string, string> {
+  try {
+    const raw = sessionStorage.getItem(VIEWING_RESELLER_KEY);
+    if (!raw) return {};
+    const id = Number(JSON.parse(raw)?.id);
+    return Number.isInteger(id) && id > 0 ? { [VIEWING_RESELLER_HEADER]: String(id) } : {};
+  } catch {
+    return {};
+  }
+}
+
 export function forgetTenantSelection() {
   try {
     sessionStorage.removeItem(WORKING_IN_KEY);
+    sessionStorage.removeItem(VIEWING_RESELLER_KEY);
     // Where this used to live, and where a browser that has not been reloaded
     // since the change still has one sitting.
     localStorage.removeItem(WORKING_IN_KEY);
@@ -139,6 +163,7 @@ export async function api<T = any>(path: string, options: Options = {}): Promise
     headers: {
       ...(body ? { 'content-type': 'application/json' } : {}),
       ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...viewingResellerHeader(),
     },
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -200,7 +225,7 @@ export async function apiPage<T = any>(
  */
 export async function download(path: string, fallbackName: string) {
   const res = await fetch(`/api${path}`, {
-    headers: { ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+    headers: { ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}), ...viewingResellerHeader() },
   });
   if (!res.ok) {
     const payload = await res.json().catch(() => ({}));

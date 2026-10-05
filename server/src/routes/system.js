@@ -28,7 +28,7 @@ router.get(
   wrap(async (req, res) => {
     const pbx = asterisk();
     const status = await pbx.status();
-    const ids = req.scope.isSuper ? null : req.scope.tenantIds();
+    const ids = req.scope.unbounded ? null : req.scope.tenantIds();
     // A switch that cannot be asked has no channel list, and that must not
     // fail the whole request: this endpoint is how every screen finds out the
     // switch is unreachable, so throwing here left the dashboard showing an
@@ -40,7 +40,7 @@ router.get(
       data: {
         ...status,
         // Super admin sees the whole switch; others see their slice.
-        active_channels: req.scope.isSuper ? status.active_channels : channels.length,
+        active_channels: req.scope.unbounded ? status.active_channels : channels.length,
         scoped_channels: channels.length,
       },
     });
@@ -63,7 +63,7 @@ router.get(
 router.get(
   '/parked',
   wrap(async (req, res) => {
-    const ids = req.scope.isSuper && !req.query.tenantId ? null : req.scope.tenantIds();
+    const ids = req.scope.unbounded && !req.query.tenantId ? null : req.scope.tenantIds();
     if (req.query.tenantId) req.scope.assertTenant(req.query.tenantId);
     const scope = req.query.tenantId ? [Number(req.query.tenantId)] : ids;
 
@@ -81,7 +81,7 @@ router.get(
 router.get(
   '/channels',
   wrap(async (req, res) => {
-    const ids = req.scope.isSuper && !req.query.tenantId ? null : req.scope.tenantIds();
+    const ids = req.scope.unbounded && !req.query.tenantId ? null : req.scope.tenantIds();
     let channels = await asterisk().listChannels(ids);
     if (req.query.tenantId) {
       const tenant = req.scope.assertTenant(req.query.tenantId);
@@ -111,7 +111,7 @@ router.get(
 router.get(
   '/registrations',
   wrap(async (req, res) => {
-    const ids = req.scope.isSuper && !req.query.tenantId ? null : req.scope.tenantIds();
+    const ids = req.scope.unbounded && !req.query.tenantId ? null : req.scope.tenantIds();
     let regs = await asterisk().listRegistrations(ids);
     if (req.query.tenantId) {
       const tenant = req.scope.assertTenant(req.query.tenantId);
@@ -150,7 +150,7 @@ router.post(
 router.post(
   '/channels/:uniqueid/hangup',
   wrap(async (req, res) => {
-    const channels = await asterisk().listChannels(req.scope.isSuper ? null : req.scope.tenantIds());
+    const channels = await asterisk().listChannels(req.scope.unbounded ? null : req.scope.tenantIds());
     const target = channels.find((c) => c.uniqueid === req.params.uniqueid);
     if (!target) throw new HttpError(404, 'That call is not up, or is not on this account');
     const result = await asterisk().hangup(req.params.uniqueid);
@@ -259,7 +259,7 @@ router.post(
  * that checked less would let a passer-by end somebody else's.
  */
 async function recordable(req, { starting = true } = {}) {
-  const channels = await asterisk().listChannels(req.scope.isSuper ? null : req.scope.tenantIds());
+  const channels = await asterisk().listChannels(req.scope.unbounded ? null : req.scope.tenantIds());
   const target = channels.find((c) => c.uniqueid === req.params.uniqueid);
   // 404 rather than 403 across the boundary, as everywhere else -- the API
   // never confirms that somebody else's call is in progress.
@@ -414,7 +414,7 @@ router.get(
     const s = req.scope;
     let where = '1=1';
     const params = [];
-    if (s.isReseller) {
+    if (s.byReseller) {
       where = '(a.reseller_id = ? OR a.tenant_id IN (SELECT id FROM tenants WHERE reseller_id = ?))';
       params.push(s.resellerId, s.resellerId);
     } else if (s.isCustomer) {

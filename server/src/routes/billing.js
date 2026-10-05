@@ -45,18 +45,18 @@ router.get(
     const params = [];
     // Whose overrides hide a platform plan. A reseller's own; for a customer,
     // the reseller that sells to them, since that is whose price they pay.
-    const overrider = s.isReseller
+    const overrider = s.byReseller
       ? '?'
       : s.isCustomer
         ? '(SELECT reseller_id FROM tenants WHERE id = ?)'
         : null;
-    const overriderParams = s.isReseller ? [s.resellerId] : s.isCustomer ? [s.tenantId] : [];
+    const overriderParams = s.byReseller ? [s.resellerId] : s.isCustomer ? [s.tenantId] : [];
     // How many people are on the plan -- counted over the caller's own book,
     // never platform-wide. A customer learning how many seats every other
     // account runs is a cross-tenant read by another name.
     let subscribers = 'SELECT count(*) FROM users u WHERE u.plan_id = p.id';
     const countParams = [];
-    if (s.isReseller) {
+    if (s.byReseller) {
       where = '(p.reseller_id IS NULL OR p.reseller_id = ?)';
       params.push(s.resellerId);
       subscribers += ` AND u.tenant_id IN (SELECT id FROM tenants WHERE reseller_id = ?)`;

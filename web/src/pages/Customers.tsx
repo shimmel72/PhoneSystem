@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
+import { useReseller } from '../lib/reseller';
 import { del, patch, post, useAction } from '../lib/hooks';
 import { money, number, phone } from '../lib/format';
 import {
@@ -379,9 +380,13 @@ function CloseAccountModal({ tenant, onClose }: { tenant: Tenant; onClose: () =>
 
 function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: () => void }) {
   const { isSuper } = useAuth();
+  const viewing = useReseller();
   const [form, setForm] = useState<any>(
     tenant ?? {
       name: '',
+      // Created from inside a reseller, the account is theirs. The field
+      // stays on the form, already answered.
+      ...(viewing.current ? { reseller_id: viewing.current.id } : {}),
       status: 'active',
       plan_id: '',
       billing_email: '',

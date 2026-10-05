@@ -45,7 +45,7 @@ router.get(
                             WHEN 'reseller' THEN (SELECT name FROM resellers WHERE id = t.owner_id)
                           END AS owner_name
                      FROM trunks t`;
-    const rows = s.isSuper
+    const rows = s.unbounded
       ? db.prepare(`${owned} ORDER BY t.name`).all()
       : db
           .prepare(

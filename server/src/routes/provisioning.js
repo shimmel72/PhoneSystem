@@ -62,16 +62,16 @@ export const router = Router();
  * -- customer logins do not carry one.
  */
 function visibleModels(scope) {
-  const resellerId = scope.isSuper
+  const resellerId = scope.unbounded
     ? null
-    : scope.isReseller
+    : scope.byReseller
       ? scope.resellerId
       : (db.prepare('SELECT reseller_id FROM tenants WHERE id = ?').get(scope.tenantId)?.reseller_id ?? null);
 
   // The platform operator sees every reseller's as well: they support the
   // platform, and a template they cannot see is one they cannot be asked
   // about.
-  const where = scope.isSuper
+  const where = scope.unbounded
     ? { sql: '1=1', params: [] }
     : { sql: '(reseller_id IS NULL OR reseller_id = ?)', params: [resellerId] };
 

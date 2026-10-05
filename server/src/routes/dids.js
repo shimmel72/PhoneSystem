@@ -164,7 +164,7 @@ router.post(
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
     const resellerId = req.scope.isSuper
-      ? (req.body?.reseller_id ?? req.user.reseller_id)
+      ? (req.body?.reseller_id ?? req.scope.resellerId)
       : req.user.reseller_id;
     if (!resellerId) throw new HttpError(400, 'Which reseller owns these numbers?');
     req.scope.assertReseller(resellerId);
@@ -256,7 +256,7 @@ router.post(
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
     const body = parse(didSchema, req.body);
-    const resellerId = req.scope.isSuper ? (body.reseller_id ?? null) : req.scope.resellerId;
+    const resellerId = req.scope.isSuper ? (body.reseller_id ?? req.scope.resellerId ?? null) : req.scope.resellerId;
     if (!resellerId) throw new HttpError(400, 'Choose which reseller owns this number');
     req.scope.assertReseller(resellerId);
     if (body.tenant_id) assertTenantServed(req.scope.assertTenant(body.tenant_id), 'give it this number');
@@ -405,7 +405,7 @@ router.post(
   throttle({ name: 'number-order', limit: 10, windowMs: 60_000 }),
   wrap(async (req, res) => {
     const body = parse(orderSchema, req.body);
-    const resellerId = req.scope.isSuper ? (body.reseller_id ?? null) : req.scope.resellerId;
+    const resellerId = req.scope.isSuper ? (body.reseller_id ?? req.scope.resellerId ?? null) : req.scope.resellerId;
     if (!resellerId) throw new HttpError(400, 'Choose which reseller owns this number');
     req.scope.assertReseller(resellerId);
     if (body.tenant_id) req.scope.assertTenant(body.tenant_id);

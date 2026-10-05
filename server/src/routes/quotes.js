@@ -92,6 +92,9 @@ function sellersOnly(req) {
  */
 function sellingReseller(req, raw) {
   if (req.scope.isReseller) return req.scope.resellerId;
+  // The operator inside a reseller is quoting for that reseller unless they
+  // say otherwise.
+  if (req.scope.viewingReseller && (raw === undefined || raw === null || raw === '')) return req.scope.resellerId;
   if (raw === undefined || raw === null || raw === '') {
     throw new HttpError(400, 'Choose who is selling this quote');
   }
@@ -103,7 +106,7 @@ function loadQuote(req) {
   const quote = db.prepare('SELECT * FROM quotes WHERE id = ?').get(Number(req.params.id));
   const denied = new HttpError(404, 'Quote not found');
   if (!quote) throw denied;
-  if (req.scope.isReseller && quote.reseller_id !== req.scope.resellerId) throw denied;
+  if (req.scope.byReseller && quote.reseller_id !== req.scope.resellerId) throw denied;
   return quote;
 }
 
@@ -138,7 +141,7 @@ router.get(
     res.json(
       listQuotes({
         // Undefined means no restriction, which is only ever the platform.
-        resellerIds: req.scope.isReseller ? [req.scope.resellerId] : undefined,
+        resellerIds: req.scope.byReseller ? [req.scope.resellerId] : undefined,
         status: req.query.status,
         q: req.query.q,
         limit: Math.min(Number(req.query.limit) || 100, 500),
@@ -157,7 +160,7 @@ router.get(
   '/options',
   wrap(async (req, res) => {
     sellersOnly(req);
-    const resellerId = req.scope.isReseller ? req.scope.resellerId : Number(req.query.reseller_id) || null;
+    const resellerId = req.scope.byReseller ? req.scope.resellerId : Number(req.query.reseller_id) || null;
     if (resellerId) req.scope.assertReseller(resellerId);
 
     const plans = db
@@ -174,16 +177,18 @@ router.get(
         plans,
         // Only the platform picks who is selling; a reseller is always
         // themselves, so the form has nothing to choose from.
-        resellers: req.scope.isSuper
+        resellers: req.scope.unbounded
           ? db.prepare(`SELECT id, name, brand_name FROM resellers WHERE status = 'active' ORDER BY name`).all()
-          : [],
+          : req.scope.viewingReseller
+            ? db.prepare('SELECT id, name, brand_name FROM resellers WHERE id = ?').all(req.scope.resellerId)
+            : [],
         // Somewhere to point a quote at an existing customer, for an expansion
         // rather than a new logo.
         tenants: db
           .prepare(
-            `SELECT id, name, reseller_id FROM tenants ${req.scope.isReseller ? 'WHERE reseller_id = ?' : ''} ORDER BY name`,
+            `SELECT id, name, reseller_id FROM tenants ${req.scope.byReseller ? 'WHERE reseller_id = ?' : ''} ORDER BY name`,
           )
-          .all(...(req.scope.isReseller ? [req.scope.resellerId] : [])),
+          .all(...(req.scope.byReseller ? [req.scope.resellerId] : [])),
         statuses: STATUSES,
         item_kinds: ITEM_KINDS,
         // Where the service is billed decides the tax, so the form needs the

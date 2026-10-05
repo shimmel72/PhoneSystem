@@ -1,0 +1,178 @@
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { startServer } from './helpers/server.js';
+
+/**
+ * The platform operator inside one reseller's business.
+ *
+ * The operator has no customers; their resellers do. Opening a reseller in
+ * the console used to hand three links a `?reseller=` filter and nothing
+ * else knew about it: the sidebar, the staff home and every other list fell
+ * back to the whole platform, so a page headed with one reseller's name
+ * carried every reseller's figures. Now the portal sends the reseller on
+ * every request while the operator is inside, and the server narrows the
+ * scope itself -- to exactly what that reseller's own administrator sees.
+ *
+ * Two things this must not do: honour the header from anybody but the
+ * operator, and take the operator's own tools away while they are inside.
+ */
+
+const ROOT = path.join(import.meta.dirname, '..');
+let dir;
+let proc;
+let BASE;
+const tokens = {};
+
+const api = async (p, { token, reseller, method = 'GET', body } = {}) => {
+  const res = await fetch(`${BASE}${p}`, {
+    method,
+    headers: {
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(reseller ? { 'x-reseller': String(reseller) } : {}),
+      ...(body ? { 'content-type': 'application/json' } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let parsed = {};
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = {};
+  }
+  return { status: res.status, body: parsed, text };
+};
+
+describe('the operator inside a reseller', () => {
+  before(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inside-reseller-'));
+    const dbPath = path.join(dir, 'test.db');
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         const bcrypt = (await import('bcryptjs')).default;
+         const pw = bcrypt.hashSync('test-password-1234', 4);
+         db.prepare("INSERT INTO resellers (id,name,slug,support_email) VALUES (1,'Northwind','nw','ops@nw.example')").run();
+         db.prepare("INSERT INTO resellers (id,name,slug,support_email) VALUES (2,'Beacon','bc','ops@bc.example')").run();
+         const t = db.prepare("INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (?,?,?,?,?)");
+         t.run(1,1,'Acme','acme','acme.x'); t.run(2,1,'Vertex','vertex','vertex.x'); t.run(3,2,'Orion','orion','orion.x');
+         const mk = db.prepare('INSERT INTO users (email,name,password_hash,role,reseller_id,tenant_id) VALUES (?,?,?,?,?,?)');
+         mk.run('s@x.com','S',pw,'super_admin',null,null);
+         mk.run('r@x.com','R',pw,'reseller_admin',1,null);
+         const st = db.prepare('INSERT INTO staff (email,name,password_hash,role,reseller_id) VALUES (?,?,?,?,?)');
+         st.run('nw1@x.com','NW one',pw,'reseller_admin',1); st.run('bc1@x.com','BC one',pw,'reseller_admin',2);
+         db.prepare("INSERT INTO plans (reseller_id,name,monthly_price_cents,wholesale_price_cents) VALUES (NULL,'Shelf',1000,500)").run();
+         db.prepare("INSERT INTO plans (reseller_id,name,monthly_price_cents,wholesale_price_cents) VALUES (2,'Beacon only',1200,500)").run();
+         db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164,status) VALUES (1,1,'+12165550001','active')").run();
+         db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164,status) VALUES (2,3,'+12165550002','active')").run();`,
+      ],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
+    );
+    proc = await startServer({
+      cwd: ROOT,
+      env: { ...process.env, DB_PATH: dbPath, JWT_SECRET: 'a'.repeat(48), DEMO_MODE: 'false', SKIP_WEB_BUILD: '1', MFA_REQUIRED: 'false' },
+    });
+    BASE = proc.base;
+    for (const [who, email] of [['super', 's@x.com'], ['reseller', 'r@x.com']]) {
+      const res = await fetch(`${BASE}/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email, password: 'test-password-1234' }),
+      });
+      tokens[who] = (await res.json()).token;
+    }
+  });
+
+  after(() => {
+    proc?.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('outside any reseller, the operator sees the platform', async () => {
+    const r = await api('/tenants', { token: tokens.super });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(r.body.data.map((t) => t.name).sort(), ['Acme', 'Orion', 'Vertex']);
+    const d = await api('/dashboard', { token: tokens.super });
+    assert.equal(d.body.data.scope, 'platform');
+  });
+
+  test('inside one, every list is that reseller’s book', async () => {
+    const inside = { token: tokens.super, reseller: 1 };
+    const tenants = await api('/tenants', inside);
+    assert.deepEqual(tenants.body.data.map((t) => t.name).sort(), ['Acme', 'Vertex']);
+
+    const dashboard = await api('/dashboard', inside);
+    assert.equal(dashboard.body.data.scope, 'reseller');
+    assert.equal(dashboard.body.data.totals.tenants, 2);
+
+    // r@x.com is here too: a reseller admin written to users is moved to
+    // staff on start, which is where it belongs.
+    const staff = await api('/staff', inside);
+    assert.deepEqual(staff.body.data.map((s) => s.email).sort(), ['nw1@x.com', 'r@x.com']);
+
+    const dids = await api('/dids', inside);
+    assert.deepEqual(dids.body.data.map((d) => d.e164), ['+12165550001']);
+
+    const plans = await api('/billing/plans', inside);
+    assert.deepEqual(plans.body.data.map((p) => p.name).sort(), ['Shelf']);
+
+    const resellers = await api('/resellers', inside);
+    assert.deepEqual(resellers.body.data.map((r) => r.name), ['Northwind']);
+  });
+
+  test('and matches what that reseller’s own administrator sees', async () => {
+    for (const p of ['/tenants', '/staff', '/dids', '/billing/plans']) {
+      const theirs = await api(p, { token: tokens.reseller });
+      const operators = await api(p, { token: tokens.super, reseller: 1 });
+      assert.equal(operators.status, 200, `${p}: ${operators.text}`);
+      const ids = (r) => r.body.data.map((x) => x.id).sort();
+      assert.deepEqual(ids(operators), ids(theirs), p);
+    }
+  });
+
+  test('another reseller’s customer is out of reach from inside', async () => {
+    const r = await api('/tenants/3', { token: tokens.super, reseller: 1 });
+    assert.equal(r.status, 404, r.text);
+    // Still theirs to open from the platform.
+    assert.equal((await api('/tenants/3', { token: tokens.super })).status, 200);
+  });
+
+  test('a customer created from inside belongs to that reseller without being told', async () => {
+    const r = await api('/tenants', {
+      token: tokens.super,
+      reseller: 2,
+      method: 'POST',
+      body: { name: 'Made Inside', status: 'active' },
+    });
+    assert.equal(r.status, 201, r.text);
+    assert.equal(r.body.data.reseller_id, 2);
+  });
+
+  test('the operator keeps the platform’s own tools while inside', async () => {
+    const inside = { token: tokens.super, reseller: 1 };
+    assert.equal((await api('/platform/agreements', inside)).status, 200);
+    assert.equal((await api('/resellers/2', inside)).status, 200);
+  });
+
+  test('the header means nothing from anyone but the operator', async () => {
+    // A reseller admin naming another reseller gets their own book, as always.
+    const r = await api('/tenants', { token: tokens.reseller, reseller: 2 });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.data.map((t) => t.name).sort(), ['Acme', 'Vertex']);
+  });
+
+  test('a reseller that no longer exists is no selection at all', async () => {
+    const r = await api('/tenants', { token: tokens.super, reseller: 999 });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.data.length, 4);
+  });
+});

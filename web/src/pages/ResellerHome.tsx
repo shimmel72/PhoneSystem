@@ -1,7 +1,9 @@
+import { useEffect } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { money, number } from '../lib/format';
+import { useReseller } from '../lib/reseller';
 import { Button, Card, LoadingBlock, PageHeader } from '../components/ui';
 
 /**
@@ -21,11 +23,23 @@ import { Button, Card, LoadingBlock, PageHeader } from '../components/ui';
 export function ResellerHome() {
   const { id } = useParams();
   const resellerId = Number(id);
+  const viewing = useReseller();
 
-  const { data: resellers = [], isLoading } = useQuery({
-    queryKey: ['resellers'],
-    queryFn: () => api<any[]>('/resellers'),
+  // Asked for by id rather than found in the list: once inside a reseller
+  // the list is narrowed to that one, and opening a different reseller's
+  // page from a bookmark would otherwise say "not found".
+  const { data: reseller, isLoading } = useQuery({
+    queryKey: ['reseller', resellerId],
+    queryFn: () => api<any>(`/resellers/${resellerId}`),
+    enabled: Number.isInteger(resellerId) && resellerId > 0,
   });
+
+  // Opening this page is entering the reseller. From here on, every list in
+  // the console is theirs until Leave -- see lib/reseller.tsx.
+  useEffect(() => {
+    if (reseller?.id) viewing.enter({ id: reseller.id, name: reseller.name });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reseller?.id]);
   const { data: tenants = [] } = useQuery({
     queryKey: ['tenants'],
     queryFn: () => api<any[]>('/tenants'),
@@ -33,7 +47,6 @@ export function ResellerHome() {
   const { data: plans = [] } = useQuery({ queryKey: ['plans'], queryFn: () => api<any[]>('/plans') });
   const { data: quotes = [] } = useQuery({ queryKey: ['quotes'], queryFn: () => api<any[]>('/quotes') });
 
-  const reseller = resellers.find((r) => r.id === resellerId);
   const theirs = tenants.filter((t) => t.reseller_id === resellerId);
   const theirPlans = plans.filter((p) => p.reseller_id === resellerId);
   const mrr = theirs.reduce((s, t) => s + (t.mrr_cents ?? 0), 0);
@@ -82,7 +95,7 @@ export function ResellerHome() {
           theirs.length
         } ${theirs.length === 1 ? 'account' : 'accounts'}`}
         actions={
-          <Link to="/resellers">
+          <Link to="/resellers" onClick={() => viewing.leave()}>
             <Button>All resellers</Button>
           </Link>
         }

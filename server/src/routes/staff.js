@@ -65,7 +65,7 @@ router.get(
   wrap(async (req, res) => {
     requireStaff(req);
     const rows =
-      req.user.role === 'super_admin'
+      req.scope.unbounded
         ? db
             .prepare(
               `SELECT s.*, r.name AS reseller_name FROM staff s
@@ -78,7 +78,7 @@ router.get(
                  LEFT JOIN resellers r ON r.id = s.reseller_id
                 WHERE s.reseller_id = ? ORDER BY s.name`,
             )
-            .all(req.user.reseller_id);
+            .all(req.scope.resellerId);
     // Never the hash, not even to the platform operator.
     res.json({ data: rows.map(({ password_hash, ...s }) => s) });
   }),

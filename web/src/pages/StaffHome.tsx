@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { useReseller } from '../lib/reseller';
 import { moneyShort, number } from '../lib/format';
 import { LoadingBlock, PageHeader } from '../components/ui';
 import { TileGrid, type Tile } from '../components/Tiles';
@@ -19,7 +20,14 @@ import { TileGrid, type Tile } from '../components/Tiles';
  */
 
 export function StaffHome() {
-  const { user, canPrice, isSuper } = useAuth();
+  const { user, canPrice, isSuper: isOperator } = useAuth();
+  const viewing = useReseller();
+  // The operator inside a reseller is shown that reseller's home: their
+  // customers, their quotes, their pricing. The platform's own tools come
+  // back when they leave. Everything below that asks "is this the platform
+  // operator" is really asking "is this the platform-wide view", and inside
+  // a reseller it is not.
+  const isSuper = isOperator && !viewing.viewing;
 
   const { data: tenants = [], isLoading } = useQuery({
     queryKey: ['tenants'],
@@ -287,9 +295,11 @@ export function StaffHome() {
       <PageHeader
         title={`Welcome back, ${user?.name?.split(' ')[0] ?? ''}`.trim()}
         subtitle={
-          user?.reseller?.name
-            ? `${user.reseller.name} — your customers and your business`
-            : 'The platform, your customers and your business'
+          viewing.viewing
+            ? `${viewing.current?.name} — their customers and their business`
+            : user?.reseller?.name
+              ? `${user.reseller.name} — your customers and your business`
+              : 'The platform, your customers and your business'
         }
       />
 

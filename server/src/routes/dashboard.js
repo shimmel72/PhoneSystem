@@ -37,8 +37,8 @@ router.get(
       return res.json({ data: await customerDashboard(s.assertTenant(asked).id) });
     }
 
-    if (s.isSuper) return res.json({ data: await platformDashboard() });
-    if (s.isReseller) return res.json({ data: await resellerDashboard(s.resellerId) });
+    if (s.unbounded) return res.json({ data: await platformDashboard() });
+    if (s.byReseller) return res.json({ data: await resellerDashboard(s.resellerId) });
     return res.json({ data: await customerDashboard(s.tenantId) });
   }),
 );

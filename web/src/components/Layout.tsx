@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth, ROLE_LABEL } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
+import { useReseller } from '../lib/reseller';
 import { Badge, Button, cx, Select, StatusDot } from './ui';
 import { SkywayMark, SkywayWordmark } from './Brand';
 import { useTheme } from '../lib/theme';
@@ -17,6 +18,12 @@ type NavItem = {
   roles?: string[];
   /** A capability it needs beyond the role -- see auth.tsx. */
   needs?: 'pricing';
+  /**
+   * Only once the platform operator is inside a reseller. The operator has
+   * no customers of their own, so "Accounts" means nothing to them until
+   * they have said whose -- see lib/reseller.tsx.
+   */
+  insideReseller?: boolean;
 };
 
 export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
@@ -80,12 +87,14 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
     items: [
       // Not the operator's: they reach an account through the reseller that
       // sells to it, because that is how it is sold, supported and billed.
-      { to: '/customers', label: 'Accounts', icon: 'users', roles: ['reseller_admin', 'reseller_tech'] },
+      // The operator sees these too, but only inside a reseller, when they
+      // are that reseller's.
+      { to: '/customers', label: 'Accounts', icon: 'users', roles: ['super_admin', 'reseller_admin', 'reseller_tech'], insideReseller: true },
       // Above Plans and Invoices because quoting comes before either: it is
       // where a customer starts, and the only screen here about business
       // that does not exist yet.
-      { to: '/quotes', label: 'Quotes', icon: 'quote', needs: 'pricing', roles: ['reseller_admin', 'reseller_tech'] },
-      { to: '/plans', label: 'Plans', icon: 'layers', roles: ['reseller_admin', 'reseller_tech'] },
+      { to: '/quotes', label: 'Quotes', icon: 'quote', needs: 'pricing', roles: ['super_admin', 'reseller_admin', 'reseller_tech'], insideReseller: true },
+      { to: '/plans', label: 'Plans', icon: 'layers', roles: ['super_admin', 'reseller_admin', 'reseller_tech'], insideReseller: true },
       { to: '/invoices', label: 'Invoices', icon: 'receipt', needs: 'pricing' },
     ],
   },
@@ -183,6 +192,7 @@ const Icon = ({ name }: { name: string }) => (
 export function Layout() {
   const { user, logout, canPrice } = useAuth();
   const tenant = useTenant();
+  const reseller = useReseller();
   const navigate = useNavigate();
   const [dark, setDark] = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -210,7 +220,10 @@ export function Layout() {
       // technician with pricing granted sees the commercial screens without
       // being listed as a different role.
       items: s.items.filter(
-        (i) => (!i.roles || i.roles.includes(user.role)) && (i.needs !== 'pricing' || canPrice),
+        (i) =>
+          (!i.roles || i.roles.includes(user.role)) &&
+          (i.needs !== 'pricing' || canPrice) &&
+          (!i.insideReseller || user.role !== 'super_admin' || reseller.viewing),
       ),
     }))
     .filter((s) => s.items.length);
@@ -321,6 +334,28 @@ export function Layout() {
               <path d="M3 6h18M3 12h18M3 18h18" />
             </svg>
           </Button>
+
+          {/* The operator inside a reseller's business: say whose, and offer
+              the way out. Every list on screen is that reseller's while this
+              shows, which is the whole point of showing it. */}
+          {reseller.viewing && !inPbx && (
+            <div className="flex min-w-0 items-center gap-2">
+              <Badge tone="info">
+                <StatusDot tone="info" />
+                <span className="truncate">Inside {reseller.current?.name ?? 'a reseller'}</span>
+              </Badge>
+              <Button
+                size="sm"
+                title="Back to the platform"
+                onClick={() => {
+                  reseller.leave();
+                  navigate('/resellers');
+                }}
+              >
+                Leave
+              </Button>
+            </div>
+          )}
 
           {/* Inside a customer's phone system: say whose, and offer the way
               out. A console that looks the same from the inside as the

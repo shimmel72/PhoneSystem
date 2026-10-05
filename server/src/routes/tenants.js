@@ -284,7 +284,7 @@ router.post(
     const body = parse(tenantSchema, req.body);
 
     // Resellers always create inside their own book; only super admin picks.
-    const resellerId = req.scope.isSuper ? body.reseller_id : req.scope.resellerId;
+    const resellerId = req.scope.isSuper ? (body.reseller_id ?? req.scope.resellerId) : req.scope.resellerId;
     if (!resellerId) throw new HttpError(400, 'Choose the reseller this account belongs to');
     req.scope.assertReseller(resellerId);
 

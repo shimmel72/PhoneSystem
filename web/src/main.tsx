@@ -4,6 +4,7 @@ import { BrowserRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider } from './lib/auth';
 import { TenantProvider } from './lib/tenant';
+import { ResellerProvider } from './lib/reseller';
 import { isTransient } from './lib/api';
 import { ToastProvider } from './components/ui';
 import { ServerGate } from './components/ServerGate';
@@ -37,11 +38,15 @@ createRoot(document.getElementById('root')!).render(
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
           <AuthProvider>
-            <TenantProvider>
-              <ToastProvider>
-                <App />
-              </ToastProvider>
-            </TenantProvider>
+            {/* Outside the tenant provider: which reseller the operator is
+                inside decides which customers the tenant provider lists. */}
+            <ResellerProvider>
+              <TenantProvider>
+                <ToastProvider>
+                  <App />
+                </ToastProvider>
+              </TenantProvider>
+            </ResellerProvider>
           </AuthProvider>
         </BrowserRouter>
       </QueryClientProvider>
