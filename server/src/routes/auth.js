@@ -98,7 +98,9 @@ router.post(
     db.prepare(
       user.is_staff
         ? `UPDATE staff SET last_login_at = datetime('now') WHERE id = ?`
-        : `UPDATE users SET last_login_at = datetime('now') WHERE id = ?`,
+        // A temporary password is temporary until they have used it; a
+        // phone-ready email sent after this says to use the one they know.
+        : `UPDATE users SET last_login_at = datetime('now'), temp_password = '' WHERE id = ?`,
     ).run(user.id);
     req.user = user;
     audit(req, {
@@ -1079,7 +1081,7 @@ router.post(
     // does: every session issued before this instant stops working, and the
     // link itself stops verifying because its fingerprint has moved.
     db.prepare(
-      `UPDATE ${table} SET password_hash = ?, password_changed_at = datetime('now') WHERE id = ?`,
+      `UPDATE ${table} SET password_hash = ?, password_changed_at = datetime('now')${table === 'users' ? ", temp_password = ''" : ''} WHERE id = ?`,
     ).run(bcrypt.hashSync(body.password, 10), check.id);
 
     const fresh = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(check.id);
@@ -1198,7 +1200,7 @@ router.post(
     db.prepare(
       req.user.is_staff
         ? `UPDATE staff SET password_hash = ?, password_changed_at = datetime('now') WHERE id = ?`
-        : `UPDATE users SET password_hash = ?, password_changed_at = datetime('now') WHERE id = ?`,
+        : `UPDATE users SET password_hash = ?, password_changed_at = datetime('now'), temp_password = '' WHERE id = ?`,
     ).run(bcrypt.hashSync(new_password, 10), req.user.id);
     // And every remembered browser. Somebody changing their password because
     // they were phished expects the other machine to be shut out, and a

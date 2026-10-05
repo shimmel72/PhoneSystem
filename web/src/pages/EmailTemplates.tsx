@@ -40,7 +40,7 @@ export function EmailTemplates() {
   const samples = useQuery({
     queryKey: ['email-templates', resellerId],
     queryFn: () =>
-      api<{ templates: Sample[]; reseller: { id: number; name: string } | null }>(
+      api<{ templates: Sample[]; reseller: { id: number; name: string; wholesale: boolean } | null }>(
         `/platform/email-templates${resellerId ? `?reseller=${resellerId}` : ''}`,
       ),
   });
@@ -72,6 +72,14 @@ export function EmailTemplates() {
       />
 
       <ErrorNote error={samples.error || resellers.error} />
+
+      {samples.data?.reseller && !samples.data.reseller.wholesale && (
+        <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300">
+          {samples.data.reseller.name} is on revenue share, so the platform is its customers&rsquo; provider and
+          their email carries the Skyway template. Only a wholesale reseller&rsquo;s customers see the
+          reseller&rsquo;s own brand.
+        </p>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-[18rem_1fr]">
         <aside className="space-y-2">

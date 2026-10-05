@@ -612,6 +612,10 @@ export const ADDED_COLUMNS = [
   ['users', 'welcome_status', "TEXT NOT NULL DEFAULT ''"],
   ['users', 'welcome_error', "TEXT NOT NULL DEFAULT ''"],
   ['users', 'welcome_at', 'TEXT'],
+  // The temporary password an administrator gave them, sealed, until they
+  // first sign in or choose their own -- so the phone-ready email can carry
+  // the password the apps are signed in to with. See routes/profiles.js.
+  ['users', 'temp_password', "TEXT NOT NULL DEFAULT ''"],
   // The same three on staff, because a reseller's owner login is created in
   // that table rather than users -- and a reseller admin who was never told
   // their account exists is the one person on the platform most likely to

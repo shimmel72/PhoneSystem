@@ -5,6 +5,7 @@ import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { sendWelcome } from '../services/user-welcome.js';
+import { encrypt } from '../lib/secrets.js';
 import { can } from '../middleware/auth.js';
 import { ensureEndpointUser } from '../lib/endpoint-users.js';
 import { assertTenantServed } from '../lib/service.js';
@@ -209,6 +210,11 @@ router.post(
     //
     // It cannot fail the creation -- the account is the point and the email is
     // a courtesy -- so sendWelcome swallows its own errors and records them.
+    // Kept sealed until they first sign in or choose their own, so the
+    // phone-ready email -- sent later, when service is switched on -- can
+    // carry the password the mobile and desktop apps are signed in to with.
+    db.prepare('UPDATE users SET temp_password = ? WHERE id = ?').run(encrypt(body.password), info.lastInsertRowid);
+
     const welcome = await sendWelcome(info.lastInsertRowid, {
       tenant: tenant_id ? db.prepare('SELECT id, name FROM tenants WHERE id = ?').get(tenant_id) : null,
       invitedBy: req.user.name || req.user.email,
@@ -391,9 +397,11 @@ router.post(
       // Stamped so every session the person already had stops working --
       // an administrator resetting somebody's password is usually doing it
       // because that password is no longer theirs alone.
-      `UPDATE users SET password_hash = ?, password_changed_at = datetime('now') WHERE id = ?`,
+      // A reset is a new temporary password, kept the same way the first was.
+      `UPDATE users SET password_hash = ?, password_changed_at = datetime('now'), temp_password = ? WHERE id = ?`,
     ).run(
       bcrypt.hashSync(password, 10),
+      encrypt(password),
       target.id,
     );
     audit(req, { action: 'user.password_reset', entity: 'user', entityId: target.id });

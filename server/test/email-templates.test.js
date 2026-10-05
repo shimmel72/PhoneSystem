@@ -134,6 +134,14 @@ describe('the HTML email templates', () => {
     }
   });
 
+  test("a quote from a revenue-share reseller goes out as the platform, signed by the reseller", () => {
+    const s = samples.renderSample('quote');
+    assert.match(s.html, />SKY<\/span>/);
+    // The reseller is still who the prospect replies to and hears from.
+    assert.ok(s.html.includes('Northwind Voice'));
+    assert.equal(s.replyTo, 'support@northwindvoice.com');
+  });
+
   test('the quote carries the same figures in both bodies and the accept link once as a button', () => {
     const s = samples.renderSample('quote');
     for (const figure of ['$434.30', '$2,671.00', '$469.29', '$31.49', '$3.50']) {
@@ -195,7 +203,11 @@ describe('the samples route', () => {
          migrate();
          const bcrypt = (await import('bcryptjs')).default;
          const pw = bcrypt.hashSync('test-password-1234', 4);
-         db.prepare("INSERT INTO resellers (id,name,slug,brand_name,brand_color,support_email) VALUES (1,'Northwind Communications','nw','Northwind Voice','#0f766e','help@nw.example')").run();
+         // Northwind is wholesale: its customers' provider, so its brand goes
+         // out. Beacon is on revenue share, so its customers hear from the platform.
+         const plan = (model) => db.prepare('SELECT id FROM reseller_plans WHERE model = ?').get(model).id;
+         db.prepare("INSERT INTO resellers (id,name,slug,brand_name,brand_color,support_email,reseller_plan_id) VALUES (1,'Northwind Communications','nw','Northwind Voice','#0f766e','help@nw.example',?)").run(plan('markup'));
+         db.prepare("INSERT INTO resellers (id,name,slug,brand_name,brand_color,support_email,reseller_plan_id) VALUES (2,'Beacon Telecom','bc','Beacon Cloud PBX','#b45309','help@bc.example',?)").run(plan('revshare'));
          db.prepare("INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (1,1,'Acme','acme','a.x')").run();
          const mk = db.prepare('INSERT INTO users (email,name,password_hash,role,reseller_id,tenant_id) VALUES (?,?,?,?,?,?)');
          mk.run('s@x.com','S',pw,'super_admin',null,null);
@@ -247,6 +259,15 @@ describe('the samples route', () => {
     assert.ok(welcome.html.includes('Northwind Voice'));
     assert.doesNotMatch(welcome.html, />SKY<\/span>/);
     assert.ok(welcome.html.includes('help@nw.example'));
+
+    // A revenue-share reseller's brand never goes out, whatever they typed:
+    // the platform is their customers' provider.
+    const shared = await api('/platform/email-templates?reseller=2', { token: tokens.super });
+    assert.equal(shared.status, 200, shared.text);
+    assert.equal(shared.body.data.reseller.wholesale, false);
+    const theirs = shared.body.data.templates.find((t) => t.slug === 'welcome');
+    assert.match(theirs.html, />SKY<\/span>/);
+    assert.doesNotMatch(theirs.html, /Beacon Cloud PBX/);
   });
 
   test('a reseller or a customer is refused', async () => {

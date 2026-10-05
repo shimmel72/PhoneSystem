@@ -15,6 +15,7 @@ import { CSV_SECTIONS, taxReport, taxReportCsv, taxReportFiles } from '../servic
 import { tar } from '../lib/tar.js';
 import { listAgreements, readAgreement } from '../services/agreements.js';
 import { renderSamples } from '../services/email-samples.js';
+import { isWholesale } from '../services/branding.js';
 
 export const router = Router();
 
@@ -834,15 +835,15 @@ router.get(
   requireRole('super_admin'),
   wrap(async (req, res) => {
     const resellerId = optionalId().parse(req.query.reseller);
-    const reseller = resellerId
-      ? db
-          .prepare('SELECT name, brand_name, brand_color, support_email, support_phone FROM resellers WHERE id = ?')
-          .get(resellerId) ?? null
-      : null;
+    const row = resellerId ? db.prepare('SELECT * FROM resellers WHERE id = ?').get(resellerId) ?? null : null;
+    // Only a wholesale reseller's customers see the reseller's brand; a
+    // revenue-share reseller's customers get the platform's template, and
+    // the page says so rather than showing a brand that would never go out.
+    const wholesale = isWholesale(row);
     res.json({
       data: {
-        templates: renderSamples({ reseller }),
-        reseller: reseller ? { id: resellerId, name: reseller.brand_name || reseller.name } : null,
+        templates: renderSamples({ reseller: wholesale ? row : null }),
+        reseller: row ? { id: resellerId, name: row.brand_name || row.name, wholesale } : null,
       },
     });
   }),

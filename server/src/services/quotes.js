@@ -8,7 +8,7 @@ import { earningsOn, resellerAgreement } from './billing.js';
 import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
 import { taxOn } from './tax.js';
 import { quoteEmail, quoteReminderEmail, quoteDecisionEmail } from './email-templates.js';
-import { brandForReseller } from './branding.js';
+import { brandForReseller, isWholesale } from './branding.js';
 
 /**
  * Quoting: what a deal would cost, and what it would earn, before it exists.
@@ -173,6 +173,7 @@ export function detailFor(quoteId) {
   const quote = db
     .prepare(
       `SELECT q.*, r.name AS reseller_name, r.brand_name, r.brand_color, r.support_email, r.support_phone,
+              r.reseller_plan_id, r.wholesale_discount_pct, r.margin_cents,
               t.name AS tenant_name, c.name AS converted_tenant_name
          FROM quotes q
          JOIN resellers r      ON r.id = q.reseller_id
@@ -226,6 +227,16 @@ export function proposalFor(quoteId) {
       email: full.support_email,
       phone: full.support_phone,
       color: full.brand_color,
+      // Who the prospect's provider would be, which decides whose brand the
+      // email carries: a wholesale reseller is the provider; a revenue-share
+      // reseller is introducing them to the platform. See services/branding.js.
+      provider: isWholesale({
+        reseller_plan_id: full.reseller_plan_id,
+        wholesale_discount_pct: full.wholesale_discount_pct,
+        margin_cents: full.margin_cents,
+      })
+        ? 'reseller'
+        : 'platform',
     },
     valid_until: full.valid_until,
     term_months: full.term_months,

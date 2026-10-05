@@ -5,7 +5,7 @@ import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { randomPin, sipSecret } from '../lib/slug.js';
 import { PIN_DIGITS } from '../lib/pins.js';
-import { encrypt } from '../lib/secrets.js';
+import { encrypt, decrypt } from '../lib/secrets.js';
 import { mailer } from '../services/mailer.js';
 import { phoneReadyEmail } from '../services/email-templates.js';
 import { brandForTenant } from '../services/branding.js';
@@ -34,7 +34,11 @@ import { ensureBoxForExtension } from '../services/voicemail.js';
  */
 async function sendServiceWelcome(user, ext, pin, did) {
   try {
-    await mailer().send(phoneReadyEmail(user, ext, pin, did, brandForTenant(user.tenant_id)));
+    // The password the apps are signed in to with: the temporary one they
+    // were given, while it is still the one they have. Once they have signed
+    // in or chosen their own, nothing here knows it and the email says so.
+    const password = user.temp_password ? decrypt(user.temp_password) : '';
+    await mailer().send(phoneReadyEmail(user, ext, pin, did, { ...brandForTenant(user.tenant_id), password }));
   } catch (err) {
     console.error(`[voicemail] could not email service details to ${user.email}: ${err.message}`);
   }

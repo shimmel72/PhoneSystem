@@ -173,7 +173,7 @@ export function welcomeEmail(user, { tenant = null, invitedBy = '', link = null,
  * The phone is set up: what to sign in as, the extension, the number, the
  * voicemail PIN. Sent once, when service actually exists.
  */
-export function phoneReadyEmail(user, ext, pin, did, { tenant = null, brand = SKYWAY } = {}) {
+export function phoneReadyEmail(user, ext, pin, did, { tenant = null, brand = SKYWAY, password = '' } = {}) {
   const base = baseUrl();
   const text = [
     `Hello ${user.name},`,
@@ -181,13 +181,15 @@ export function phoneReadyEmail(user, ext, pin, did, { tenant = null, brand = SK
     'Your phone service is set up. Here is what you need:',
     '',
     `  Sign in with:   ${user.email}`,
+    `  Password:       ${password || 'the one from your welcome email, or the one you chose since'}`,
     `  Extension:      ${ext.number}`,
     ...(did ? [`  Direct number:  ${did}`] : []),
     `  Voicemail PIN:  ${pin}`,
     '',
-    'Colleagues reach you by dialling your extension. The PIN is what you',
-    'enter when checking messages from a handset -- it is not your portal',
-    'password, and you can change it from your profile at any time.',
+    'Your email address and password sign you in to the portal and to the',
+    'mobile and desktop apps. Colleagues reach you by dialling your extension.',
+    'The PIN is what you enter when checking messages from a handset -- it is',
+    'not your password, and you can change it from your profile at any time.',
     ...(did ? [] : ['', 'You have no direct number yet, so calls from outside cannot reach', 'you directly. Ask your administrator if you need one.']),
   ].join('\n');
 
@@ -200,10 +202,13 @@ export function phoneReadyEmail(user, ext, pin, did, { tenant = null, brand = SK
     </tr></table>`,
     facts([
       ['Sign in with', user.email],
+      password
+        ? ['Password', password, { mono: true }]
+        : ['Password', 'The one from your welcome email, or the one you chose since'],
       ['Direct number', did || ''],
     ]),
     p(
-      'Colleagues reach you by dialling your extension. The PIN is what you enter when checking messages from a handset. It is not your portal password, and you can change it from your profile at any time.',
+      'Your email address and password sign you in to the portal and to the mobile and desktop apps. Colleagues reach you by dialling your extension. The PIN is what you enter when checking messages from a handset. It is not your password, and you can change it from your profile at any time.',
       { size: 14 },
     ),
     did
@@ -219,12 +224,12 @@ export function phoneReadyEmail(user, ext, pin, did, { tenant = null, brand = SK
     html: renderEmail({
       brand,
       subject: `Your phone is ready -- extension ${ext.number}`,
-      preheader: `Extension ${ext.number}${did ? `, ${did}` : ''}. Your voicemail PIN is inside.`,
+      preheader: `Extension ${ext.number}${did ? `, ${did}` : ''}. Your sign-in details are inside.`,
       eyebrow: 'Phone service',
       title: 'Your phone is ready',
       context: tenant?.name ?? '',
       body,
-      footer: 'Keep this message somewhere private: it carries your voicemail PIN.',
+      footer: `Keep this message somewhere private: it carries your ${password ? 'password and ' : ''}voicemail PIN.`,
     }),
   };
 }
@@ -439,10 +444,12 @@ export const dollars = (cents) =>
 
 /** The reseller's brand as a proposal carries it: name, contact, and their colour. */
 const sellerBrand = (from) =>
-  brandFrom(
-    { brand_name: from?.name, brand_color: from?.color, support_email: from?.email, support_phone: from?.phone },
-    { fallback: from?.name || 'Your provider' },
-  );
+  from?.provider === 'reseller'
+    ? brandFrom(
+        { brand_name: from?.name, brand_color: from?.color, support_email: from?.email, support_phone: from?.phone },
+        { fallback: from?.name || 'Your provider' },
+      )
+    : SKYWAY;
 
 /**
  * The quote a prospect receives. Built from proposalFor(), so it cannot

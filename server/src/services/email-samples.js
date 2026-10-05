@@ -53,7 +53,7 @@ export const SAMPLE_TEMPLATES = [
     slug: 'phone-ready',
     title: 'Phone ready',
     audience: 'A customer’s user',
-    when: 'Service is switched on for a person: extension, direct number and voicemail PIN.',
+    when: 'Service is switched on for a person: their sign-in for the portal and the apps, extension, direct number and voicemail PIN.',
   },
   {
     slug: 'voicemail',
@@ -89,7 +89,7 @@ export const SAMPLE_TEMPLATES = [
     slug: 'quote',
     title: 'Quote',
     audience: 'A prospect, from the reseller',
-    when: 'A reseller sends a quote. Items, totals, estimated tax and the accept link.',
+    when: 'A reseller sends a quote. Items, totals, estimated tax and the accept link. A wholesale reseller\u2019s brand; otherwise the platform\u2019s, signed by the reseller.',
   },
   {
     slug: 'quote-reminder',
@@ -131,6 +131,9 @@ export function renderSample(slug, { brand = SKYWAY, reseller = null } = {}) {
     email: from.support_email,
     phone: from.support_phone,
     color: from.brand_color,
+    // The demo seller is on revenue share, so its quotes go out as the
+    // platform; a reseller picked on the page is a wholesale one.
+    provider: reseller !== null ? 'reseller' : 'platform',
   };
   const tenant = { id: 12, name: 'Acme Manufacturing' };
   const user = { name: 'Dana Reeves', email: 'dana@acme.example', tenant_id: 12 };
@@ -193,7 +196,7 @@ export function renderSample(slug, { brand = SKYWAY, reseller = null } = {}) {
     case 'welcome-no-link':
       return welcomeEmail(user, { tenant, invitedBy: 'Sam Vance', link: null, linkDays: 7, brand: customerBrand });
     case 'phone-ready':
-      return phoneReadyEmail(user, { number: '1001' }, '482917', '+1 216 555 0123', { tenant, brand: customerBrand });
+      return phoneReadyEmail(user, { number: '1001' }, '482917', '+1 216 555 0123', { tenant, brand: customerBrand, password: 'Lakeshore-2026' });
     case 'voicemail':
       return voicemailEmail(box, {
         who: 'Sam Vance (+12165550123)',
