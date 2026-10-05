@@ -37,6 +37,7 @@ import { RateDecks } from './pages/RateDecks';
 import { TaxRates } from './pages/TaxRates';
 import { TaxTool } from './pages/TaxTool';
 import { Agreements } from './pages/Agreements';
+import { EmailTemplates } from './pages/EmailTemplates';
 import { Users } from './pages/Users';
 import { Emergency } from './pages/Emergency';
 import { Porting } from './pages/Porting';
@@ -155,6 +156,8 @@ export function App() {
             reseller reading the other reseller agreement learns the
             operator's terms of trade. */}
         {user.role === 'super_admin' && <Route path="agreements" element={<Agreements />} />}
+        {/* Every email the portal sends, rendered with sample data. */}
+        {user.role === 'super_admin' && <Route path="email-templates" element={<EmailTemplates />} />}
 
         <Route path="*" element={<Navigate to="/" replace />} />
         </Route>

@@ -19,6 +19,7 @@
     "fanvil-fdps": "node scripts/fanvil-fdps.mjs",
     "voicemail-pin": "node scripts/voicemail-pin.mjs",
     "telnyx-email": "node scripts/telnyx-email.mjs",
+    "email-preview": "node scripts/email-preview.mjs",
     "opus-check": "node scripts/opus-check.mjs",
     "compliance": "node scripts/compliance-report.mjs",
     "trace-outbound": "node scripts/trace-outbound.mjs",

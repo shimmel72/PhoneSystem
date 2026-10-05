@@ -7,6 +7,8 @@ import { randomPin, sipSecret } from '../lib/slug.js';
 import { PIN_DIGITS } from '../lib/pins.js';
 import { encrypt } from '../lib/secrets.js';
 import { mailer } from '../services/mailer.js';
+import { phoneReadyEmail } from '../services/email-templates.js';
+import { brandForTenant } from '../services/branding.js';
 import { assertSubscriptionAvailable, assertTenantServed, subscriptionsHeld } from '../lib/service.js';
 import { assertPlanUsable } from '../lib/plans.js';
 import { deleteLinesHeldBy } from '../lib/line-teardown.js';
@@ -32,25 +34,7 @@ import { ensureBoxForExtension } from '../services/voicemail.js';
  */
 async function sendServiceWelcome(user, ext, pin, did) {
   try {
-    await mailer().send({
-      to: user.email,
-      subject: `Your phone is ready -- extension ${ext.number}`,
-      text: [
-        `Hello ${user.name},`,
-        '',
-        'Your phone service is set up. Here is what you need:',
-        '',
-        `  Sign in with:   ${user.email}`,
-        `  Extension:      ${ext.number}`,
-        ...(did ? [`  Direct number:  ${did}`] : []),
-        `  Voicemail PIN:  ${pin}`,
-        '',
-        'Colleagues reach you by dialling your extension. The PIN is what you',
-        'enter when checking messages from a handset -- it is not your portal',
-        'password, and you can change it from your profile at any time.',
-        ...(did ? [] : ['', 'You have no direct number yet, so calls from outside cannot reach', 'you directly. Ask your administrator if you need one.']),
-      ].join('\n'),
-    });
+    await mailer().send(phoneReadyEmail(user, ext, pin, did, brandForTenant(user.tenant_id)));
   } catch (err) {
     console.error(`[voicemail] could not email service details to ${user.email}: ${err.message}`);
   }

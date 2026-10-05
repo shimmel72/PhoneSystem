@@ -50,7 +50,7 @@ export function allMail(outbox) {
  */
 export function readMail(file) {
   const raw = fs.readFileSync(file, 'utf8');
-  return { raw, file, headers: headersOf(raw), subject: subjectOf(raw), text: textOf(raw) };
+  return { raw, file, headers: headersOf(raw), subject: subjectOf(raw), text: textOf(raw), html: htmlOf(raw) };
 }
 
 /**
@@ -83,22 +83,38 @@ export const subjectOf = (raw) => headersOf(raw).subject ?? '';
  * that produces noise that a regex can match by accident.
  */
 export function textOf(raw) {
-  const boundary = raw.match(/boundary="?([^"\r\n;]+)"?/i)?.[1];
-  const parts = boundary
-    ? raw.split(`--${boundary}`).slice(1, -1)
-    : [raw];
+  return partOf(raw, 'text/plain');
+}
 
-  for (const part of parts) {
-    const split = part.split(/\r?\n\r?\n/);
-    const head = split[0] ?? '';
-    const body = split.slice(1).join('\n\n');
-    if (boundary && !/content-type:\s*text\/plain/i.test(head)) continue;
-    const encoding = head.match(/content-transfer-encoding:\s*(\S+)/i)?.[1]?.toLowerCase();
-    if (encoding === 'base64') return Buffer.from(body.replace(/\s+/g, ''), 'base64').toString('utf8');
-    if (encoding === 'quoted-printable') return decodeQuotedPrintable(body);
-    return body;
+/** The HTML part, decoded the same way. */
+export function htmlOf(raw) {
+  return partOf(raw, 'text/html');
+}
+
+/**
+ * Recursive, because a message with both bodies and an attachment is a
+ * multipart/mixed whose first part is a multipart/alternative holding the
+ * two bodies -- the text part is two levels down, and reading one level
+ * finds only the attachment and an envelope it does not open.
+ */
+function partOf(raw, type) {
+  const split = raw.split(/\r?\n\r?\n/);
+  const head = split[0] ?? '';
+  const body = split.slice(1).join('\n\n');
+  const boundary = head.match(/boundary="?([^"\r\n;]+)"?/i)?.[1];
+
+  if (boundary) {
+    for (const part of body.split(`--${boundary}`).slice(1, -1)) {
+      const found = partOf(part.replace(/^\r?\n/, ''), type);
+      if (found) return found;
+    }
+    return '';
   }
-  return '';
+  if (!new RegExp(`content-type:\\s*${type.replace('/', '\\/')}`, 'i').test(head)) return '';
+  const encoding = head.match(/content-transfer-encoding:\s*(\S+)/i)?.[1]?.toLowerCase();
+  if (encoding === 'base64') return Buffer.from(body.replace(/\s+/g, ''), 'base64').toString('utf8');
+  if (encoding === 'quoted-printable') return decodeQuotedPrintable(body);
+  return body;
 }
 
 /**

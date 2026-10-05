@@ -14,6 +14,7 @@ import { recentHits } from '../services/ceiling-alerts.js';
 import { CSV_SECTIONS, taxReport, taxReportCsv, taxReportFiles } from '../services/tax-report.js';
 import { tar } from '../lib/tar.js';
 import { listAgreements, readAgreement } from '../services/agreements.js';
+import { renderSamples } from '../services/email-samples.js';
 
 export const router = Router();
 
@@ -815,6 +816,35 @@ router.get(
   requireRole('super_admin'),
   wrap(async (req, res) => {
     res.json({ data: listAgreements() });
+  }),
+);
+
+/**
+ * Every email the portal sends, rendered with sample data.
+ *
+ * For checking the look of them in the brand they go out in, which is the
+ * question nobody can answer from the code: `reseller` picks whose name is
+ * over the door, so a white-labelled reseller's welcome email can be seen
+ * as their customer will see it. Nothing is sent. The operator's alone,
+ * because the samples show every kind of message the platform produces,
+ * including the ones about resellers.
+ */
+router.get(
+  '/email-templates',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const resellerId = optionalId().parse(req.query.reseller);
+    const reseller = resellerId
+      ? db
+          .prepare('SELECT name, brand_name, brand_color, support_email, support_phone FROM resellers WHERE id = ?')
+          .get(resellerId) ?? null
+      : null;
+    res.json({
+      data: {
+        templates: renderSamples({ reseller }),
+        reseller: reseller ? { id: resellerId, name: reseller.brand_name || reseller.name } : null,
+      },
+    });
   }),
 );
 

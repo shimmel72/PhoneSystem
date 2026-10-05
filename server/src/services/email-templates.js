@@ -1,0 +1,791 @@
+import {
+  SKYWAY,
+  brandFrom,
+  renderEmail,
+  escapeHtml,
+  escapeMultiline,
+  p,
+  greeting,
+  facts,
+  keyFact,
+  button,
+  linkLine,
+  badge,
+  callout,
+  quote,
+  dataTable,
+  subheading,
+  signature,
+  COLORS,
+} from '../lib/email-layout.js';
+
+/**
+ * Every email the portal sends, one function per reason.
+ *
+ * Each returns the message as the mail drivers take it: `to`, `subject`, a
+ * plain-text `text` body and an HTML `html` body, plus attachments where
+ * there are any. The two bodies say the same things. Text is what a screen
+ * reader, a watch, a ticketing system and a spam filter read, and it is the
+ * body every test pins; HTML is what a person sees, laid out the way the
+ * portal is (lib/email-layout.js). Neither is derived from the other,
+ * because a layout that is a text body with tags around it is a layout
+ * tuned for nothing -- so each reason gets its own: credentials set large
+ * enough to copy from across a desk, a transcript set apart as something
+ * somebody said, a quote as a table with one button, an alert in the red
+ * the portal uses for things that need a person now.
+ *
+ * Nothing in here reads the database. The services that send gather the
+ * facts and hand them over as plain data, which is what lets the preview
+ * (scripts/email-preview.mjs and the Email templates page) render every
+ * one of these with sample data and no switch behind it.
+ */
+
+const baseUrl = () => (process.env.PUBLIC_BASE_URL || '').replace(/\/$/, '');
+
+const nl = (lines) => `${lines.join('\n')}\n`;
+
+// ---------------------------------------------------------------- welcome ---
+
+/**
+ * An account has been made for somebody, with a link to set their password.
+ *
+ * No password in it, ever, and no voicemail PIN; see services/user-welcome.js
+ * for why. `linkDays` is how long the link lasts, in days.
+ */
+export function welcomeEmail(user, { tenant = null, invitedBy = '', link = null, linkDays = 7, brand = SKYWAY } = {}) {
+  const base = baseUrl();
+  const where = tenant?.name ? `${tenant.name}'s phone system` : 'the Skyway portal';
+  const whereHtml = tenant?.name
+    ? `${escapeHtml(tenant.name)}'s phone system`
+    : brand.platform ? 'the Skyway portal' : `the ${escapeHtml(brand.name)} portal`;
+
+  const lines = [
+    `Hello ${user.name},`,
+    '',
+    invitedBy
+      ? `${invitedBy} has created an account for you on ${where}.`
+      : `An account has been created for you on ${where}.`,
+    '',
+    `Sign in with:  ${user.email}`,
+  ];
+
+  if (link) {
+    lines.push(
+      '',
+      'Set your password here:',
+      '',
+      `  ${link}`,
+      '',
+      // Both facts, because each answers a question somebody would otherwise
+      // have to ask: how long they have, and what happens if they sit on it.
+      `The link works once and expires in ${linkDays} days. If it stops working, ask`,
+      `${invitedBy || 'whoever set up your account'} to send another.`,
+    );
+  } else {
+    // No link is possible when the platform does not know its own address.
+    // Saying where the password comes from is better than leaving somebody to
+    // work out that the email is missing something.
+    if (base) lines.push(`Portal:        ${base}`);
+    lines.push(
+      '',
+      'Your password is not in this email — email is not a safe place to put one.',
+      invitedBy
+        ? `Ask ${invitedBy} for it, and change it once you are in.`
+        : 'Ask whoever set up your account for it, and change it once you are in.',
+    );
+    if (!base) {
+      lines.push(
+        '',
+        'They can also tell you the address to sign in at, which is not set on this system.',
+      );
+    }
+  }
+
+  const asker = invitedBy ? escapeHtml(invitedBy) : 'whoever set up your account';
+  const body = [
+    greeting(user.name),
+    p(
+      invitedBy
+        ? `<strong>${escapeHtml(invitedBy)}</strong> has created an account for you on ${whereHtml}.`
+        : `An account has been created for you on ${whereHtml}.`,
+    ),
+    facts([['Sign in with', user.email], ...(!link && base ? [['Portal', base]] : [])]),
+    link
+      ? [
+          button(link, 'Set your password', { color: brand.color }),
+          linkLine(link),
+          p(
+            `The link works once and expires in <strong>${linkDays} days</strong>. If it stops working, ask ${asker} to send another.`,
+            { muted: true, size: 14 },
+          ),
+        ].join('')
+      : callout(
+          'info',
+          `Your password is not in this email &mdash; email is not a safe place to put one. Ask ${asker} for it, and change it once you are in.` +
+            (base ? '' : ' They can also tell you the address to sign in at, which is not set on this system.'),
+        ),
+  ].join('');
+
+  return {
+    to: user.email,
+    subject: `Your account on ${where}`,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject: `Your account on ${where}`,
+      preheader: link ? 'Set your password to get started.' : `Sign in as ${user.email}.`,
+      eyebrow: 'Your account',
+      title: 'Welcome aboard',
+      context: tenant?.name ?? '',
+      body,
+      footer: `You are receiving this because an account was created for ${escapeHtml(user.email)}.`,
+    }),
+  };
+}
+
+// ------------------------------------------------------------ phone ready ---
+
+/**
+ * The phone is set up: what to sign in as, the extension, the number, the
+ * voicemail PIN. Sent once, when service actually exists.
+ */
+export function phoneReadyEmail(user, ext, pin, did, { tenant = null, brand = SKYWAY } = {}) {
+  const base = baseUrl();
+  const text = [
+    `Hello ${user.name},`,
+    '',
+    'Your phone service is set up. Here is what you need:',
+    '',
+    `  Sign in with:   ${user.email}`,
+    `  Extension:      ${ext.number}`,
+    ...(did ? [`  Direct number:  ${did}`] : []),
+    `  Voicemail PIN:  ${pin}`,
+    '',
+    'Colleagues reach you by dialling your extension. The PIN is what you',
+    'enter when checking messages from a handset -- it is not your portal',
+    'password, and you can change it from your profile at any time.',
+    ...(did ? [] : ['', 'You have no direct number yet, so calls from outside cannot reach', 'you directly. Ask your administrator if you need one.']),
+  ].join('\n');
+
+  const body = [
+    greeting(user.name),
+    p('Your phone service is set up. Here is what you need:'),
+    `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 6px"><tr>
+      <td style="width:50%;padding-right:6px;vertical-align:top">${keyFact('Extension', ext.number)}</td>
+      <td style="width:50%;padding-left:6px;vertical-align:top">${keyFact('Voicemail PIN', pin)}</td>
+    </tr></table>`,
+    facts([
+      ['Sign in with', user.email],
+      ['Direct number', did || ''],
+    ]),
+    p(
+      'Colleagues reach you by dialling your extension. The PIN is what you enter when checking messages from a handset. It is not your portal password, and you can change it from your profile at any time.',
+      { size: 14 },
+    ),
+    did
+      ? ''
+      : callout('warning', 'You have no direct number yet, so calls from outside cannot reach you directly. Ask your administrator if you need one.'),
+    base ? button(`${base}/profile`, 'Open your profile', { color: brand.color }) : '',
+  ].join('');
+
+  return {
+    to: user.email,
+    subject: `Your phone is ready -- extension ${ext.number}`,
+    text,
+    html: renderEmail({
+      brand,
+      subject: `Your phone is ready -- extension ${ext.number}`,
+      preheader: `Extension ${ext.number}${did ? `, ${did}` : ''}. Your voicemail PIN is inside.`,
+      eyebrow: 'Phone service',
+      title: 'Your phone is ready',
+      context: tenant?.name ?? '',
+      body,
+      footer: 'Keep this message somewhere private: it carries your voicemail PIN.',
+    }),
+  };
+}
+
+// -------------------------------------------------------------- voicemail ---
+
+/**
+ * A voicemail was left. `who`, `length` and `received` arrive already
+ * worded (services/voicemail-delivery.js knows the mailbox's timezone and
+ * how to name a caller); `phi` strips everything but the mailbox.
+ */
+export function voicemailEmail(
+  msg,
+  { who, length, received, attachable, attachment, reason, phi, tenant = null, brand = SKYWAY },
+) {
+  const base = baseUrl();
+  const boxName = msg.box_name || msg.mailbox;
+
+  if (phi) {
+    const lines = [
+      `There is a new voicemail for ${boxName}.`,
+      '',
+      'This account is set to carry protected health information, so nothing about the caller or',
+      'the message is sent by email. Sign in to hear it.',
+    ];
+    if (base) lines.push('', `${base}/voicemail`);
+    const body = [
+      p(`There is a new voicemail for <strong>${escapeHtml(boxName)}</strong>.`),
+      callout(
+        'info',
+        'This account is set to carry protected health information, so nothing about the caller or the message is sent by email. Sign in to hear it.',
+      ),
+      base ? button(`${base}/voicemail`, 'Open voicemail', { color: brand.color }) : '',
+    ].join('');
+    return {
+      to: msg.delivered_to,
+      subject: `New voicemail for ${boxName}`,
+      text: nl(lines),
+      html: renderEmail({
+        brand,
+        subject: `New voicemail for ${boxName}`,
+        preheader: 'Sign in to hear it.',
+        eyebrow: 'Voicemail',
+        title: 'New voicemail',
+        context: tenant?.name ?? '',
+        body,
+        footer: `Sent to the address on the ${escapeHtml(boxName)} mailbox.`,
+      }),
+      attachments: [],
+    };
+  }
+
+  const lines = [
+    `A voicemail was left for ${boxName}.`,
+    '',
+    `From:     ${who}`,
+    `Length:   ${length}`,
+    `Received: ${received}`,
+  ];
+  if (msg.called_number) lines.splice(4, 0, `Called:   ${msg.called_number}`);
+  if (msg.transcript) {
+    lines.push('', 'What they said, as best a machine could make out:', '', msg.transcript);
+  }
+  if (!attachable) {
+    lines.push('', reason, 'The message is in the portal, and on your phone.');
+  }
+  if (base) lines.push('', `Voicemail: ${base}/voicemail`);
+
+  const body = [
+    p(`A voicemail was left for <strong>${escapeHtml(boxName)}</strong>.`),
+    facts([
+      ['From', who],
+      ['Length', length],
+      ['Called', msg.called_number || ''],
+      ['Received', received],
+    ]),
+    msg.transcript ? quote(msg.transcript, { label: 'What they said, as best a machine could make out' }) : '',
+    attachable
+      ? p(`The recording is attached${attachment?.filename ? ` as <span style="font-family:ui-monospace,Menlo,monospace;font-size:13px">${escapeHtml(attachment.filename)}</span>` : ''}.`, { muted: true, size: 13 })
+      : callout('neutral', `${escapeHtml(reason)} The message is in the portal, and on your phone.`),
+    base ? button(`${base}/voicemail`, 'Open voicemail', { color: brand.color }) : '',
+  ].join('');
+
+  return {
+    to: msg.delivered_to,
+    subject: `Voicemail from ${who} — ${length}`,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject: `Voicemail from ${who} — ${length}`,
+      preheader: msg.transcript ? String(msg.transcript).slice(0, 140) : `${length} from ${who}.`,
+      eyebrow: 'Voicemail',
+      title: `Voicemail from ${who}`,
+      context: tenant?.name ?? '',
+      body,
+      footer: `Sent to the address on the ${escapeHtml(boxName)} mailbox.`,
+    }),
+    attachments: attachable ? [attachment] : [],
+  };
+}
+
+/** Somebody forwarded a voicemail on, by hand, to an address of their choosing. */
+export function voicemailForwardEmail(
+  msg,
+  { to, who, length, received, by, boxName, attachment, tenant = null, brand = SKYWAY },
+) {
+  const lines = [
+    `${by} has forwarded you a voicemail.`,
+    '',
+    `From:     ${who}`,
+    `Length:   ${length}`,
+    `Received: ${received}`,
+    `Mailbox:  ${boxName}`,
+  ];
+  if (msg.transcript) {
+    lines.push('', 'What they said, as best a machine could make out:', '', msg.transcript);
+  }
+
+  const body = [
+    p(`<strong>${escapeHtml(by)}</strong> has forwarded you a voicemail.`),
+    facts([
+      ['From', who],
+      ['Length', length],
+      ['Received', received],
+      ['Mailbox', boxName],
+    ]),
+    msg.transcript ? quote(msg.transcript, { label: 'What they said, as best a machine could make out' }) : '',
+    p(`The recording is attached${attachment?.filename ? ` as <span style="font-family:ui-monospace,Menlo,monospace;font-size:13px">${escapeHtml(attachment.filename)}</span>` : ''}.`, { muted: true, size: 13 }),
+  ].join('');
+
+  return {
+    to,
+    subject: `Fwd: voicemail from ${who} — ${length}`,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject: `Fwd: voicemail from ${who} — ${length}`,
+      preheader: `${by} forwarded a ${length} message from ${who}.`,
+      eyebrow: 'Forwarded voicemail',
+      title: `Voicemail from ${who}`,
+      context: tenant?.name ?? '',
+      body,
+      footer: `Forwarded by ${escapeHtml(by)}. Reply to them, not to this address.`,
+    }),
+    attachments: [attachment],
+  };
+}
+
+// -------------------------------------------------------------------- fax ---
+
+/** A fax arrived. `received` is already worded. */
+export function faxEmail(msg, { received, attachable, attachment, bytes, tenant = null, brand = SKYWAY }) {
+  const base = baseUrl();
+  const pages = msg.pages === 1 ? '1 page' : `${msg.pages || 0} pages`;
+  const line = msg.line_name || msg.to_number || 'your fax line';
+  const lines = [
+    `A fax arrived on ${line}.`,
+    '',
+    `From:   ${msg.from_number || 'unknown'}`,
+    `To:     ${msg.to_number || ''}`,
+    `Pages:  ${msg.pages || 0}`,
+    `Received: ${received}`,
+  ];
+  if (!attachable) {
+    lines.push(
+      '',
+      `The document is ${(bytes / 1024 / 1024).toFixed(1)} MB, too large to attach, so it is not on this message.`,
+      'It is in the fax log in the portal.',
+    );
+  }
+  if (base) lines.push('', `Fax log: ${base}/resources`);
+
+  const body = [
+    p(`A fax arrived on <strong>${escapeHtml(line)}</strong>.`),
+    facts([
+      ['From', msg.from_number || 'unknown'],
+      ['To', msg.to_number || ''],
+      ['Pages', String(msg.pages || 0)],
+      ['Received', received],
+    ]),
+    attachable
+      ? p(`The document is attached${attachment?.filename ? ` as <span style="font-family:ui-monospace,Menlo,monospace;font-size:13px">${escapeHtml(attachment.filename)}</span>` : ''}.`, { muted: true, size: 13 })
+      : callout(
+          'warning',
+          `The document is ${(bytes / 1024 / 1024).toFixed(1)} MB, too large to attach, so it is not on this message. It is in the fax log in the portal.`,
+        ),
+    base ? button(`${base}/resources`, 'Open the fax log', { color: brand.color }) : '',
+  ].join('');
+
+  return {
+    to: msg.delivered_to,
+    subject: `Fax from ${msg.from_number || 'unknown'} — ${pages}`,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject: `Fax from ${msg.from_number || 'unknown'} — ${pages}`,
+      preheader: `${pages} on ${line}.`,
+      eyebrow: 'Fax',
+      title: `Fax from ${msg.from_number || 'unknown'}`,
+      context: tenant?.name ?? '',
+      body,
+      footer: `Sent to the delivery address on ${escapeHtml(line)}.`,
+    }),
+    attachments: attachable ? [attachment] : [],
+  };
+}
+
+// ----------------------------------------------------------------- quotes ---
+
+export const dollars = (cents) =>
+  `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** The reseller's brand as a proposal carries it: name, contact, and their colour. */
+const sellerBrand = (from) =>
+  brandFrom(
+    { brand_name: from?.name, brand_color: from?.color, support_email: from?.email, support_phone: from?.phone },
+    { fallback: from?.name || 'Your provider' },
+  );
+
+/**
+ * The quote a prospect receives. Built from proposalFor(), so it cannot
+ * carry a wholesale price or a margin figure even by accident.
+ */
+export function quoteEmail(proposal) {
+  const brand = sellerBrand(proposal.from);
+  const t = proposal.totals;
+  const line = (i) =>
+    `${i.description} — ${i.quantity} × ${dollars(i.unit_cents)}${i.recurring ? '/mo' : ''} = ${dollars(i.amount_cents)}${i.recurring ? '/mo' : ''}`;
+
+  const text = [
+    `${proposal.prospect_contact ? `${proposal.prospect_contact},` : 'Hello,'}`,
+    '',
+    `Here is the quote for ${proposal.prospect_name}, reference ${proposal.reference}.`,
+    '',
+    ...proposal.items.map((i) => `  ${line(i)}`),
+    '',
+    `  Monthly:  ${dollars(t.monthly_cents)}`,
+    ...(t.tax?.known
+      ? [
+          `  ${t.tax.state} tax (${t.tax.tax_pct}%): ${dollars(t.tax.tax_cents)}`,
+          ...(t.tax.e911_cents ? [`  911 fees (${t.seats} lines): ${dollars(t.tax.e911_cents)}`] : []),
+          `  Monthly total: ${dollars(t.monthly_with_tax_cents)}`,
+        ]
+      : []),
+    `  One-time: ${dollars(t.onetime_cents)}`,
+    '',
+    `${proposal.term_months} month term. ${
+      t.tax?.known
+        ? 'Tax and 911 fees are estimated from state rates and may vary by locality.'
+        : 'Prices exclude taxes and regulatory fees.'
+    }`,
+    proposal.valid_until ? `This quote is valid until ${proposal.valid_until}.` : '',
+    proposal.notes ? `\n${proposal.notes}` : '',
+    '',
+    proposal.accept_url ? `To accept or decline, open:\n${proposal.accept_url}\n` : '',
+    'Reply to this email with any questions.',
+    '',
+    proposal.from.name,
+    [proposal.from.email, proposal.from.phone].filter(Boolean).join(' · '),
+    '',
+  ]
+    .filter((l) => l !== null)
+    .join('\n');
+
+  const mo = `<span style="color:${COLORS.faint};font-weight:400">/mo</span>`;
+  const rows = proposal.items.map((i) => [
+    escapeHtml(i.description),
+    String(i.quantity),
+    `${dollars(i.unit_cents)}${i.recurring ? mo : ''}`,
+    `<strong>${dollars(i.amount_cents)}</strong>${i.recurring ? mo : ''}`,
+  ]);
+
+  const totalRow = (label, value, { strong = false, muted = false } = {}) =>
+    `<tr>
+      <td style="padding:6px 0;font-size:14px;color:${muted ? COLORS.muted : COLORS.body}">${label}</td>
+      <td style="padding:6px 0;font-size:${strong ? 17 : 14}px;text-align:right;font-weight:${strong ? 700 : 600};color:${COLORS.text};white-space:nowrap">${value}</td>
+    </tr>`;
+  const totals = `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:6px 0 18px">
+    ${totalRow('Monthly', dollars(t.monthly_cents), { strong: !t.tax?.known })}
+    ${
+      t.tax?.known
+        ? totalRow(`${escapeHtml(t.tax.state)} tax (${escapeHtml(String(t.tax.tax_pct))}%)`, dollars(t.tax.tax_cents), { muted: true }) +
+          (t.tax.e911_cents ? totalRow(`911 fees (${t.seats} lines)`, dollars(t.tax.e911_cents), { muted: true }) : '') +
+          totalRow('Monthly total', dollars(t.monthly_with_tax_cents), { strong: true })
+        : ''
+    }
+    ${totalRow('One-time', dollars(t.onetime_cents))}
+  </table>`;
+
+  const body = [
+    greeting(proposal.prospect_contact),
+    p(`Here is the quote for <strong>${escapeHtml(proposal.prospect_name)}</strong>, reference <span style="font-family:ui-monospace,Menlo,monospace;white-space:nowrap">${escapeHtml(proposal.reference)}</span>.`),
+    dataTable(
+      [
+        { label: 'Item' },
+        { label: 'Qty', align: 'right', width: '8%' },
+        { label: 'Unit', align: 'right', width: '18%' },
+        { label: 'Amount', align: 'right', width: '20%' },
+      ],
+      rows,
+      { margin: '8px 0 4px' },
+    ),
+    totals,
+    p(
+      `${proposal.term_months} month term. ${
+        t.tax?.known
+          ? 'Tax and 911 fees are estimated from state rates and may vary by locality.'
+          : 'Prices exclude taxes and regulatory fees.'
+      }${proposal.valid_until ? ` This quote is valid until <strong>${escapeHtml(proposal.valid_until)}</strong>.` : ''}`,
+      { muted: true, size: 13 },
+    ),
+    proposal.notes ? p(escapeMultiline(proposal.notes), { size: 14 }) : '',
+    proposal.accept_url ? button(proposal.accept_url, 'Review and accept', { color: brand.color }) + linkLine(proposal.accept_url) : '',
+    p('Reply to this email with any questions.', { size: 14 }),
+    signature(proposal.from),
+  ].join('');
+
+  return {
+    to: proposal.prospect_email,
+    subject: `Quote ${proposal.reference} for ${proposal.prospect_name}`,
+    // The envelope stays whatever MAIL_FROM is -- sending as the reseller's
+    // own domain would fail their SPF and land the quote in a spam folder.
+    // The display name and Reply-To are theirs, so an answer reaches them.
+    replyTo: proposal.from.email || undefined,
+    text,
+    html: renderEmail({
+      brand,
+      subject: `Quote ${proposal.reference} for ${proposal.prospect_name}`,
+      preheader: `${dollars(t.monthly_cents)} a month${proposal.valid_until ? `, valid until ${proposal.valid_until}` : ''}.`,
+      eyebrow: 'Quote',
+      title: `Quote ${proposal.reference}`,
+      context: `Prepared for ${proposal.prospect_name}`,
+      body,
+      footer: `Sent by ${escapeHtml(proposal.from.name)} to ${escapeHtml(proposal.prospect_email || '')}.`,
+    }),
+  };
+}
+
+/** A nudge before the quote lapses. `when` is 'today', 'tomorrow' or 'in N days'. */
+export function quoteReminderEmail(quote, proposal, { when }) {
+  const brand = sellerBrand(proposal.from);
+  const t = proposal.totals;
+  const text = [
+    `${quote.prospect_contact ? `${quote.prospect_contact},` : 'Hello,'}`,
+    '',
+    `A quick reminder that quote ${quote.reference} for ${quote.prospect_name} expires ${when}, on ${quote.valid_until}.`,
+    '',
+    `Monthly:  ${dollars(t.monthly_cents)}`,
+    `One-time: ${dollars(t.onetime_cents)}`,
+    '',
+    proposal.accept_url ? `To accept or decline:\n${proposal.accept_url}\n` : '',
+    'If you need more time, reply and we will send an updated quote.',
+    '',
+    proposal.from.name,
+    [proposal.from.email, proposal.from.phone].filter(Boolean).join(' · '),
+    '',
+  ].join('\n');
+
+  const urgent = when === 'today' || when === 'tomorrow';
+  const body = [
+    greeting(quote.prospect_contact),
+    p(
+      `A quick reminder that quote <span style="font-family:ui-monospace,Menlo,monospace;white-space:nowrap">${escapeHtml(quote.reference)}</span> for <strong>${escapeHtml(quote.prospect_name)}</strong> expires <strong>${escapeHtml(when)}</strong>, on ${escapeHtml(quote.valid_until)}.`,
+    ),
+    callout(urgent ? 'warning' : 'info', `${badge(urgent ? 'warning' : 'info', `Expires ${when}`)}&nbsp; After ${escapeHtml(quote.valid_until)} the prices in it are no longer held.`),
+    facts([
+      ['Monthly', dollars(t.monthly_cents)],
+      ['One-time', dollars(t.onetime_cents)],
+    ]),
+    proposal.accept_url ? button(proposal.accept_url, 'Review and accept', { color: brand.color }) + linkLine(proposal.accept_url) : '',
+    p('If you need more time, reply and we will send an updated quote.', { size: 14 }),
+    signature(proposal.from),
+  ].join('');
+
+  return {
+    to: quote.prospect_email,
+    replyTo: proposal.from.email || undefined,
+    subject: `Reminder: quote ${quote.reference} expires ${when}`,
+    text,
+    html: renderEmail({
+      brand,
+      subject: `Reminder: quote ${quote.reference} expires ${when}`,
+      preheader: `${dollars(t.monthly_cents)} a month, held until ${quote.valid_until}.`,
+      eyebrow: 'Quote reminder',
+      title: `Quote ${quote.reference} expires ${when}`,
+      context: `Prepared for ${quote.prospect_name}`,
+      body,
+      footer: `Sent by ${escapeHtml(proposal.from.name)} to ${escapeHtml(quote.prospect_email || '')}.`,
+    }),
+  };
+}
+
+/** Tells the seller the prospect answered. `quote` is detailFor()'s shape. */
+export function quoteDecisionEmail(quote, { brand = SKYWAY } = {}) {
+  const base = baseUrl();
+  const accepted = quote.status === 'accepted';
+  const t = quote.totals;
+  const lines = [
+    `${quote.prospect_name} ${accepted ? 'accepted' : 'declined'} ${quote.reference}.`,
+    '',
+    `Answered by: ${quote.decided_by_name || 'unknown'}`,
+    `From:        ${quote.decided_ip || 'unknown'}`,
+    '',
+    `Monthly:  ${dollars(t.monthly_cents)}${t.tax?.known ? ` + ${dollars(t.tax.total_cents)} ${t.tax.state} tax` : ''}`,
+    `One-time: ${dollars(t.onetime_cents)}`,
+    `Seats:    ${t.seats}`,
+    '',
+    accepted
+      ? 'Open the quote in the portal to turn it into an account.'
+      : 'Nothing further happens automatically.',
+    '',
+  ];
+
+  const body = [
+    p(
+      `${badge(accepted ? 'good' : 'neutral', accepted ? 'Accepted' : 'Declined')}&nbsp;&nbsp;<strong>${escapeHtml(quote.prospect_name)}</strong> ${accepted ? 'accepted' : 'declined'} <span style="font-family:ui-monospace,Menlo,monospace;white-space:nowrap">${escapeHtml(quote.reference)}</span>.`,
+    ),
+    facts([
+      ['Answered by', quote.decided_by_name || 'unknown'],
+      ['From', quote.decided_ip || 'unknown'],
+      ['Monthly', `${dollars(t.monthly_cents)}${t.tax?.known ? ` + ${dollars(t.tax.total_cents)} ${t.tax.state} tax` : ''}`],
+      ['One-time', dollars(t.onetime_cents)],
+      ['Seats', String(t.seats)],
+    ]),
+    accepted
+      ? [
+          p('Open the quote in the portal to turn it into an account.', { size: 14 }),
+          base ? button(`${base}/quotes`, 'Open the quote') : '',
+        ].join('')
+      : callout('neutral', 'Nothing further happens automatically.'),
+  ].join('');
+
+  return {
+    to: quote.support_email,
+    subject: `${accepted ? 'Accepted' : 'Declined'}: ${quote.reference} — ${quote.prospect_name}`,
+    text: lines.join('\n'),
+    html: renderEmail({
+      brand,
+      subject: `${accepted ? 'Accepted' : 'Declined'}: ${quote.reference} — ${quote.prospect_name}`,
+      preheader: `${quote.decided_by_name || 'Somebody'} answered ${quote.reference}.`,
+      eyebrow: 'Quote answered',
+      title: `${quote.prospect_name} ${accepted ? 'accepted' : 'declined'} the quote`,
+      context: quote.reference,
+      body,
+      tone: accepted ? 'good' : null,
+      footer: 'Sent to the support address on your reseller account.',
+    }),
+  };
+}
+
+// ---------------------------------------------------------- ceiling alert ---
+
+/**
+ * An account hit its outbound ceiling. `window` is recentHits()'s shape,
+ * `cap` outboundCeiling()'s or null. To the people who run the switch, so
+ * it speaks as the platform.
+ */
+export function ceilingAlertEmail({ name, tenantId, window, cap, cooldownMinutes }) {
+  const base = baseUrl();
+  const ceiling = cap?.ceiling ?? window.ceiling;
+  const lines = [
+    `${name} has hit its outbound call ceiling.`,
+    '',
+    `Refused calls:  ${window.hits} in the last ${window.window_minutes} minutes`,
+    `Ceiling:        ${ceiling} simultaneous outbound calls`,
+    `First refusal:  ${window.first_at ?? 'unknown'}`,
+    `Most recent:    ${window.last_at ?? 'unknown'}`,
+  ];
+  if (cap) lines.push(`Why that many:  ${cap.reason}`);
+
+  if (window.numbers.length) {
+    lines.push('', 'Numbers dialled when calls were refused:');
+    for (const n of window.numbers) lines.push(`  ${n.n.toString().padStart(5)}  ${n.dialled}`);
+  }
+
+  lines.push(
+    '',
+    'This means one of two things, and they want opposite responses:',
+    '',
+    '  Fraud. A compromised extension dialling out. The giveaways are a high',
+    '  count in a short window, numbers nobody at this account would call, and',
+    '  refusals outside working hours. Suspend the account or the extension',
+    '  before raising anything.',
+    '',
+    '  A ceiling set too low. The account has genuinely grown into it. The',
+    '  giveaway is a modest count during business hours, dialling ordinary',
+    '  numbers. Raise max_channels on the account.',
+    '',
+    'Raising the ceiling while it is the first case is the expensive mistake,',
+    'so check the numbers above before touching it.',
+  );
+  if (base) lines.push('', `Account:  ${base}/customers/${tenantId}`);
+
+  lines.push(
+    '',
+    `No further email about this account for ${cooldownMinutes} minutes; refusals in the`,
+    'meantime are still recorded and will be counted in the next one.',
+  );
+
+  const body = [
+    p(`<strong>${escapeHtml(name)}</strong> has hit its outbound call ceiling.`),
+    `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 6px"><tr>
+      <td style="width:50%;padding-right:6px;vertical-align:top">${keyFact('Refused calls', `${window.hits}`)}</td>
+      <td style="width:50%;padding-left:6px;vertical-align:top">${keyFact('Ceiling', `${ceiling}`)}</td>
+    </tr></table>`,
+    facts([
+      ['Window', `last ${window.window_minutes} minutes`],
+      ['First refusal', window.first_at ?? 'unknown'],
+      ['Most recent', window.last_at ?? 'unknown'],
+      ['Why that many', cap?.reason ?? ''],
+    ]),
+    window.numbers.length
+      ? subheading('Numbers dialled when calls were refused') +
+        dataTable(
+          [{ label: 'Refused', align: 'right', width: '18%' }, { label: 'Number', pad: '16px' }],
+          window.numbers.map((n) => [`<strong>${n.n}</strong>`, `<span style="font-family:ui-monospace,Menlo,monospace;white-space:nowrap">${escapeHtml(n.dialled)}</span>`]),
+        )
+      : '',
+    subheading('This means one of two things, and they want opposite responses'),
+    callout(
+      'critical',
+      'A compromised extension dialling out. The giveaways are a high count in a short window, numbers nobody at this account would call, and refusals outside working hours. Suspend the account or the extension before raising anything.',
+      { title: 'Fraud' },
+    ),
+    callout(
+      'warning',
+      'The account has genuinely grown into it. The giveaway is a modest count during business hours, dialling ordinary numbers. Raise max_channels on the account.',
+      { title: 'A ceiling set too low' },
+    ),
+    p('Raising the ceiling while it is the first case is the expensive mistake, so check the numbers above before touching it.', { size: 14 }),
+    base ? button(`${base}/customers/${tenantId}`, 'Open the account', { color: '#b91c1c' }) : '',
+    p(
+      `No further email about this account for ${cooldownMinutes} minutes; refusals in the meantime are still recorded and will be counted in the next one.`,
+      { muted: true, size: 13 },
+    ),
+  ].join('');
+
+  return {
+    // "Refused" rather than "warning": a subject line that says what happened
+    // survives being read in a notification preview.
+    subject: `${name}: ${window.hits} outbound call(s) refused at the ceiling`,
+    text: nl(lines),
+    html: renderEmail({
+      brand: SKYWAY,
+      subject: `${name}: ${window.hits} outbound call(s) refused at the ceiling`,
+      preheader: `${window.hits} refused in ${window.window_minutes} minutes against a ceiling of ${ceiling}.`,
+      eyebrow: 'Outbound ceiling',
+      tone: 'critical',
+      title: `${window.hits} outbound call${window.hits === 1 ? '' : 's'} refused`,
+      context: name,
+      body,
+      footer: 'Sent to the reseller support address and the platform alert address.',
+    }),
+  };
+}
+
+// ------------------------------------------------------------------- test ---
+
+/** The message behind the "send a test" button. */
+export function testEmail({ describe, sentAt, driver = '' }) {
+  const text =
+    `This is a test from the Skyway portal.\n\n` +
+    `If you are reading it, mail is working: ${describe}.\n` +
+    `Sent ${sentAt}.\n`;
+  const body = [
+    p('This is a test from the Skyway portal.'),
+    callout('good', `If you are reading it, mail is working.`),
+    facts([
+      ['Sent through', describe],
+      ['Driver', driver],
+      ['Sent', sentAt],
+    ]),
+    p('A server accepting a message is not the same as an inbox receiving it. If the text version arrived but this one looks wrong, the layout is the thing to look at; if neither arrived, the transport is.', { muted: true, size: 13 }),
+  ].join('');
+  return {
+    subject: 'Skyway test message',
+    text,
+    html: renderEmail({
+      brand: SKYWAY,
+      subject: 'Skyway test message',
+      preheader: 'Mail from this portal is working.',
+      eyebrow: 'Mail test',
+      title: 'Mail is working',
+      body,
+      footer: 'Sent to yourself from the Settings page.',
+    }),
+  };
+}

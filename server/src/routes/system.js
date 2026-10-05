@@ -6,6 +6,7 @@ import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { fail2banStatus, unban } from '../services/fail2ban.js';
 import { mailer, mailAdvice } from '../services/mailer.js';
+import { testEmail } from '../services/email-templates.js';
 import { wrap, parse, HttpError } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { throttle } from '../middleware/throttle.js';
@@ -514,11 +515,7 @@ router.post(
     try {
       result = await driver.send({
         to,
-        subject: 'Skyway test message',
-        text:
-          `This is a test from the Skyway portal.\n\n` +
-          `If you are reading it, mail is working: ${driver.describe}.\n` +
-          `Sent ${sentAt}.\n`,
+        ...testEmail({ describe: driver.describe, sentAt, driver: driver.name }),
       });
     } catch (err) {
       audit(req, { action: 'mail.tested', entity: 'mail', detail: { to, ok: false, error: err.message } });

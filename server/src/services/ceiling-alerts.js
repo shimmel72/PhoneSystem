@@ -1,6 +1,7 @@
 import { db } from '../db/index.js';
 import { mailer } from './mailer.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
+import { ceilingAlertEmail } from './email-templates.js';
 
 /**
  * Telling somebody an account has hit its outbound ceiling.
@@ -136,53 +137,7 @@ export function composeCeilingAlert(tenantId) {
   const cap = row ? outboundCeiling(row) : null;
   const window = recentHits(tenantId);
   const name = tenant?.tenant_name ?? `account ${tenantId}`;
-  const base = (process.env.PUBLIC_BASE_URL || '').replace(/\/$/, '');
-
-  const lines = [
-    `${name} has hit its outbound call ceiling.`,
-    '',
-    `Refused calls:  ${window.hits} in the last ${window.window_minutes} minutes`,
-    `Ceiling:        ${cap?.ceiling ?? window.ceiling} simultaneous outbound calls`,
-    `First refusal:  ${window.first_at ?? 'unknown'}`,
-    `Most recent:    ${window.last_at ?? 'unknown'}`,
-  ];
-  if (cap) lines.push(`Why that many:  ${cap.reason}`);
-
-  if (window.numbers.length) {
-    lines.push('', 'Numbers dialled when calls were refused:');
-    for (const n of window.numbers) lines.push(`  ${n.n.toString().padStart(5)}  ${n.dialled}`);
-  }
-
-  lines.push(
-    '',
-    'This means one of two things, and they want opposite responses:',
-    '',
-    '  Fraud. A compromised extension dialling out. The giveaways are a high',
-    '  count in a short window, numbers nobody at this account would call, and',
-    '  refusals outside working hours. Suspend the account or the extension',
-    '  before raising anything.',
-    '',
-    '  A ceiling set too low. The account has genuinely grown into it. The',
-    '  giveaway is a modest count during business hours, dialling ordinary',
-    '  numbers. Raise max_channels on the account.',
-    '',
-    'Raising the ceiling while it is the first case is the expensive mistake,',
-    'so check the numbers above before touching it.',
-  );
-  if (base) lines.push('', `Account:  ${base}/customers/${tenantId}`);
-
-  lines.push(
-    '',
-    `No further email about this account for ${COOLDOWN_MINUTES} minutes; refusals in the`,
-    'meantime are still recorded and will be counted in the next one.',
-  );
-
-  return {
-    // "Refused" rather than "warning": a subject line that says what happened
-    // survives being read in a notification preview.
-    subject: `${name}: ${window.hits} outbound call(s) refused at the ceiling`,
-    text: `${lines.join('\n')}\n`,
-  };
+  return ceilingAlertEmail({ name, tenantId, window, cap, cooldownMinutes: COOLDOWN_MINUTES });
 }
 
 /** Sends it, if there is anywhere to send it and anything to send with. */

@@ -65,6 +65,9 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // The customer, reseller and master agreements, read from the
       // server's own checkout. The operator's alone.
       { to: '/agreements', label: 'Agreements', icon: 'list', roles: ['super_admin'] },
+      // Every email the portal sends, rendered with sample data, so the
+      // look of them can be checked before a customer sees one.
+      { to: '/email-templates', label: 'Email templates', icon: 'mail', roles: ['super_admin'] },
       // The operator's own people, and each reseller's. Here rather than
       // under Customers because a staff login is not a customer's -- a
       // reseller admin administers a book of them and belongs to none.
@@ -158,6 +161,7 @@ const ICONS: Record<string, ReactNode> = {
   link: <path d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71" />,
   tag: <path d="M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82zM7 7h.01" />,
   list: <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />,
+  mail: <path d="M4 4h16a2 2 0 012 2v12a2 2 0 01-2 2H4a2 2 0 01-2-2V6a2 2 0 012-2zM22 6l-10 7L2 6" />,
   quote: <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6M9 13h6M9 17h4" />,
   percent: <path d="M19 5L5 19M6.5 9a2.5 2.5 0 100-5 2.5 2.5 0 000 5zM17.5 20a2.5 2.5 0 100-5 2.5 2.5 0 000 5z" />,
   device: <path d="M7 2h10a1 1 0 011 1v18a1 1 0 01-1 1H7a1 1 0 01-1-1V3a1 1 0 011-1zM11 18h2" />,

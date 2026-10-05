@@ -1,0 +1,306 @@
+import { SKYWAY, brandFrom } from '../lib/email-layout.js';
+import {
+  welcomeEmail,
+  phoneReadyEmail,
+  voicemailEmail,
+  voicemailForwardEmail,
+  faxEmail,
+  quoteEmail,
+  quoteReminderEmail,
+  quoteDecisionEmail,
+  ceilingAlertEmail,
+  testEmail,
+} from './email-templates.js';
+
+/**
+ * Every email the portal sends, rendered with made-up data.
+ *
+ * For looking at. The templates are composed from plain data, so they can be
+ * rendered without a switch, a mailbox or a mail server behind them -- which
+ * is how the Email templates page in the portal and `npm run email-preview`
+ * show what a customer will actually receive, in the brand they will
+ * receive it in. Nothing here is sent anywhere.
+ *
+ * `brand` picks whose name is over the door: the platform's, or a reseller's
+ * row from the database when the page wants to show the white label.
+ */
+
+const base = () => (process.env.PUBLIC_BASE_URL || 'https://portal.example.com').replace(/\/$/, '');
+
+/** A reseller with a brand set, for the samples that go to a customer. */
+const DEMO_RESELLER = {
+  name: 'Northwind Communications',
+  brand_name: 'Northwind Voice',
+  brand_color: '#0f766e',
+  support_email: 'support@northwindvoice.com',
+  support_phone: '+1 800 555 0142',
+};
+
+export const SAMPLE_TEMPLATES = [
+  {
+    slug: 'welcome',
+    title: 'Account created',
+    audience: 'A new user or staff member',
+    when: 'An administrator creates a login. Carries a one-time link to set a password, never the password itself.',
+  },
+  {
+    slug: 'welcome-no-link',
+    title: 'Account created, no link',
+    audience: 'A new user, on a portal without PUBLIC_BASE_URL',
+    when: 'The same message when the portal cannot mint a link because it does not know its own address.',
+  },
+  {
+    slug: 'phone-ready',
+    title: 'Phone ready',
+    audience: 'A customer’s user',
+    when: 'Service is switched on for a person: extension, direct number and voicemail PIN.',
+  },
+  {
+    slug: 'voicemail',
+    title: 'Voicemail',
+    audience: 'The mailbox’s delivery address',
+    when: 'A message is left. Caller, length, transcript and the recording attached.',
+  },
+  {
+    slug: 'voicemail-no-audio',
+    title: 'Voicemail, recording not attached',
+    audience: 'The mailbox’s delivery address',
+    when: 'The mailbox is set not to email the recording, or it was too large to attach.',
+  },
+  {
+    slug: 'voicemail-phi',
+    title: 'Voicemail on a protected-health account',
+    audience: 'The mailbox’s delivery address',
+    when: 'An account marked as carrying PHI. Nothing about the caller or the message leaves the portal.',
+  },
+  {
+    slug: 'voicemail-forward',
+    title: 'Forwarded voicemail',
+    audience: 'Whoever a user forwards a message to',
+    when: 'A user forwards a recording from the portal to an address of their choosing.',
+  },
+  {
+    slug: 'fax',
+    title: 'Fax received',
+    audience: 'The fax line’s delivery address',
+    when: 'An inbound fax, converted to PDF and attached.',
+  },
+  {
+    slug: 'quote',
+    title: 'Quote',
+    audience: 'A prospect, from the reseller',
+    when: 'A reseller sends a quote. Items, totals, estimated tax and the accept link.',
+  },
+  {
+    slug: 'quote-reminder',
+    title: 'Quote reminder',
+    audience: 'A prospect, from the reseller',
+    when: 'The quote is about to lapse: seven days and one day before.',
+  },
+  {
+    slug: 'quote-accepted',
+    title: 'Quote accepted',
+    audience: 'The reseller’s support address',
+    when: 'The prospect answered the quote. The declined version is the same message in grey.',
+  },
+  {
+    slug: 'quote-declined',
+    title: 'Quote declined',
+    audience: 'The reseller’s support address',
+    when: 'The prospect declined.',
+  },
+  {
+    slug: 'ceiling-alert',
+    title: 'Outbound ceiling hit',
+    audience: 'The reseller’s support address and the platform alert address',
+    when: 'An account is refused outbound calls at its ceiling. Fraud or a ceiling set too low; the email helps tell which.',
+  },
+  {
+    slug: 'mail-test',
+    title: 'Mail test',
+    audience: 'Whoever presses the button',
+    when: 'The test message from the Settings page.',
+  },
+];
+
+export function renderSample(slug, { brand = SKYWAY, reseller = null } = {}) {
+  const customerBrand = reseller ? brandFrom(reseller, { fallback: reseller.name }) : brand;
+  const from = reseller ?? DEMO_RESELLER;
+  const seller = {
+    name: from.brand_name || from.name,
+    email: from.support_email,
+    phone: from.support_phone,
+    color: from.brand_color,
+  };
+  const tenant = { id: 12, name: 'Acme Manufacturing' };
+  const user = { name: 'Dana Reeves', email: 'dana@acme.example', tenant_id: 12 };
+  const box = {
+    mailbox: '1001',
+    box_name: 'Dana Reeves',
+    delivered_to: 'dana@acme.example',
+    caller_id_num: '+12165550123',
+    caller_id_name: 'Sam Vance',
+    called_number: '+12165550100',
+    duration: 47,
+    received_at: '2026-10-05 14:12:00',
+    transcript:
+      'Hi Dana, it’s Sam from Lakeshore. The revised order came through and the quantities look right, ' +
+      'but the delivery date still says the 14th and we need it by the 9th. Can you call me back this afternoon? Thanks.',
+  };
+  const proposal = {
+    reference: 'Q-2026-0142',
+    prospect_name: 'Meridian Dental Partners',
+    prospect_contact: 'Erin Vasquez',
+    prospect_email: 'erin@meridiandental.example',
+    from: seller,
+    valid_until: '2026-10-19',
+    term_months: 36,
+    notes: 'Installation is scheduled for the week after the port completes. Existing numbers are kept.',
+    items: [
+      { description: 'Business plan — per user', quantity: 14, unit_cents: 2995, amount_cents: 41930, recurring: true },
+      { description: 'Yealink T54W desk phone', quantity: 14, unit_cents: 18900, amount_cents: 264600, recurring: false },
+      { description: 'Fax line', quantity: 1, unit_cents: 1500, amount_cents: 1500, recurring: true },
+      { description: 'Number port (per batch)', quantity: 1, unit_cents: 2500, amount_cents: 2500, recurring: false },
+    ],
+    totals: {
+      monthly_cents: 43430,
+      onetime_cents: 267100,
+      seats: 14,
+      tax: { known: true, state: 'OH', tax_pct: 7.25, tax_cents: 3149, e911_cents: 350, total_cents: 3499 },
+      monthly_with_tax_cents: 46929,
+    },
+    accept_url: `${base()}/q/7f3c1a9e2b`,
+  };
+  const quoteRow = {
+    ...proposal,
+    reseller_id: 1,
+    support_email: seller.email,
+    decided_by_name: 'Erin Vasquez',
+    decided_ip: '198.51.100.24',
+  };
+  const attachment = (filename) => ({ filename, content: Buffer.alloc(0) });
+
+  switch (slug) {
+    case 'welcome':
+      return welcomeEmail(user, {
+        tenant,
+        invitedBy: 'Sam Vance',
+        link: `${base()}/setup/9c0f7b2e4a6d`,
+        linkDays: 7,
+        brand: customerBrand,
+      });
+    case 'welcome-no-link':
+      return welcomeEmail(user, { tenant, invitedBy: 'Sam Vance', link: null, linkDays: 7, brand: customerBrand });
+    case 'phone-ready':
+      return phoneReadyEmail(user, { number: '1001' }, '482917', '+1 216 555 0123', { tenant, brand: customerBrand });
+    case 'voicemail':
+      return voicemailEmail(box, {
+        who: 'Sam Vance (+12165550123)',
+        length: '0:47',
+        received: 'Oct 5, 2026, 10:12 AM EDT',
+        attachable: true,
+        attachment: attachment('voicemail-12165550123-202610051412.wav'),
+        reason: '',
+        phi: false,
+        tenant,
+        brand: customerBrand,
+      });
+    case 'voicemail-no-audio':
+      return voicemailEmail(box, {
+        who: 'Sam Vance (+12165550123)',
+        length: '0:47',
+        received: 'Oct 5, 2026, 10:12 AM EDT',
+        attachable: false,
+        attachment: null,
+        reason: 'This mailbox is set not to send the recording by email.',
+        phi: false,
+        tenant,
+        brand: customerBrand,
+      });
+    case 'voicemail-phi':
+      return voicemailEmail(
+        { ...box, box_name: 'Front desk' },
+        { who: '', length: '', received: '', attachable: false, attachment: null, reason: '', phi: true, tenant: { id: 7, name: 'Orion Health Partners' }, brand: customerBrand },
+      );
+    case 'voicemail-forward':
+      return voicemailForwardEmail(box, {
+        to: 'accounts@acme.example',
+        who: 'Sam Vance (+12165550123)',
+        length: '0:47',
+        received: 'Oct 5, 2026, 10:12 AM EDT',
+        by: 'Dana Reeves',
+        boxName: 'Dana Reeves',
+        attachment: attachment('voicemail-12165550123-202610051412.wav'),
+        tenant,
+        brand: customerBrand,
+      });
+    case 'fax':
+      return faxEmail(
+        {
+          line_name: 'Main office fax',
+          from_number: '+13125550177',
+          to_number: '+12165550199',
+          pages: 3,
+          delivered_to: 'office@acme.example',
+        },
+        {
+          received: 'Mon, 05 Oct 2026 14:20:11 GMT',
+          attachable: true,
+          attachment: attachment('fax-13125550177-202610051420.pdf'),
+          bytes: 184_000,
+          tenant,
+          brand: customerBrand,
+        },
+      );
+    case 'quote':
+      return quoteEmail(proposal);
+    case 'quote-reminder':
+      return quoteReminderEmail(quoteRow, proposal, { when: 'tomorrow' });
+    case 'quote-accepted':
+      return quoteDecisionEmail({ ...quoteRow, status: 'accepted' }, { brand: reseller ? brandFrom(reseller) : SKYWAY });
+    case 'quote-declined':
+      return quoteDecisionEmail({ ...quoteRow, status: 'declined' }, { brand: reseller ? brandFrom(reseller) : SKYWAY });
+    case 'ceiling-alert':
+      return {
+        to: `${seller.email}, alerts@skyway.example`,
+        ...ceilingAlertEmail({
+          name: 'Acme Manufacturing',
+          tenantId: 12,
+          window: {
+            hits: 412,
+            window_minutes: 60,
+            first_at: '2026-10-05 02:14:08',
+            last_at: '2026-10-05 03:11:52',
+            ceiling: 20,
+            numbers: [
+              { dialled: '+2347012345678', n: 188 },
+              { dialled: '+3706001234', n: 141 },
+              { dialled: '+88216123456', n: 63 },
+              { dialled: '+12125550999', n: 20 },
+            ],
+          },
+          cap: { ceiling: 20, reason: '24 users, so 20 simultaneous outbound calls' },
+          cooldownMinutes: 60,
+        }),
+      };
+    case 'mail-test':
+      return { to: 'you@example.com', ...testEmail({ describe: 'SES us-east-1', sentAt: '2026-10-05T14:30:00.000Z', driver: 'ses' }) };
+    default:
+      return null;
+  }
+}
+
+/** All of them, in the order the catalogue lists them. */
+export function renderSamples(opts) {
+  return SAMPLE_TEMPLATES.map((t) => {
+    const message = renderSample(t.slug, opts);
+    return {
+      ...t,
+      to: message?.to ?? '',
+      subject: message?.subject ?? '',
+      text: message?.text ?? '',
+      html: message?.html ?? '',
+      attachments: (message?.attachments ?? []).map((a) => a.filename),
+    };
+  });
+}

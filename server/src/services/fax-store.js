@@ -8,6 +8,8 @@ import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
 import { tiffToPdf } from './tiff-to-pdf.js';
 import { mediaToken } from '../lib/media-token.js';
 import { sealIfWanted, readMedia, mediaExists, mediaBytes, removeMedia } from '../lib/media-vault.js';
+import { faxEmail } from './email-templates.js';
+import { brandForTenant } from './branding.js';
 
 /**
  * The fax log: one row per fax in either direction, and the machinery that
@@ -396,39 +398,19 @@ export function settleDelivery(id, { status, error = '', attempts, nextAttemptAt
  * subject line is what somebody scanning an inbox needs to decide whether to
  * open it -- who it came from and how long it is.
  */
-function composeFaxEmail(msg, { attachable, attachment, bytes }) {
+export function composeFaxEmail(msg, { attachable, attachment, bytes }) {
   const when = new Date(`${String(msg.created_at).replace(' ', 'T')}Z`);
-  const pages = msg.pages === 1 ? '1 page' : `${msg.pages || 0} pages`;
-  const lines = [
-    `A fax arrived on ${msg.line_name || msg.to_number || 'your fax line'}.`,
-    '',
-    `From:   ${msg.from_number || 'unknown'}`,
-    `To:     ${msg.to_number || ''}`,
-    `Pages:  ${msg.pages || 0}`,
-    `Received: ${Number.isNaN(when.valueOf()) ? msg.created_at : when.toUTCString()}`,
-  ];
-
-  if (!attachable) {
-    // Mail servers refuse large attachments outright, and a bounce is a worse
-    // outcome than a notification -- the fax is in the portal either way.
-    lines.push(
-      '',
-      `The document is ${(bytes / 1024 / 1024).toFixed(1)} MB, too large to attach, so it is not on this message.`,
-      'It is in the fax log in the portal.',
-    );
-  }
-  // A link to the page, never to the document: a media token in an email
-  // outlives the email, and this one would sit in an inbox indefinitely.
-  if (process.env.PUBLIC_BASE_URL) {
-    lines.push('', `Fax log: ${process.env.PUBLIC_BASE_URL.replace(/\/$/, '')}/resources`);
-  }
-
-  return {
-    to: msg.delivered_to,
-    subject: `Fax from ${msg.from_number || 'unknown'} — ${pages}`,
-    text: `${lines.join('\n')}\n`,
-    attachments: attachable ? [attachment] : [],
-  };
+  // Mail servers refuse large attachments outright, and a bounce is a worse
+  // outcome than a notification -- the fax is in the portal either way, and
+  // the template says so when `attachable` is off. It links to the page,
+  // never to the document: a media token in an email outlives the email.
+  return faxEmail(msg, {
+    received: Number.isNaN(when.valueOf()) ? msg.created_at : when.toUTCString(),
+    attachable,
+    attachment,
+    bytes,
+    ...brandForTenant(msg.tenant_id),
+  });
 }
 
 /** A name a person can find later, rather than the switch's spool filename. */

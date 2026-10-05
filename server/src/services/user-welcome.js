@@ -1,6 +1,9 @@
 import { db } from '../db/index.js';
 import { mailer } from './mailer.js';
 import { setupLink, SETUP_TTL_SECONDS } from '../lib/setup-token.js';
+import { SKYWAY } from '../lib/email-layout.js';
+import { welcomeEmail } from './email-templates.js';
+import { brandForTenant, brandForReseller } from './branding.js';
 
 /**
  * Telling somebody an account has been made for them, and letting them set
@@ -45,57 +48,19 @@ const linkDays = () => Math.max(1, Math.round(SETUP_TTL_SECONDS / 86400));
  * The message itself, separated so what it says can be tested without a mail
  * server -- and looked at, which is the more common reason.
  */
-export function composeWelcomeEmail(user, { tenant = null, invitedBy = '', link = null } = {}) {
-  const base = (process.env.PUBLIC_BASE_URL || '').replace(/\/$/, '');
-  const where = tenant?.name ? `${tenant.name}'s phone system` : 'the Skyway portal';
+export function composeWelcomeEmail(user, { tenant = null, invitedBy = '', link = null, brand = SKYWAY } = {}) {
+  return welcomeEmail(user, { tenant, invitedBy, link, brand, linkDays: linkDays() });
+}
 
-  const lines = [
-    `Hello ${user.name},`,
-    '',
-    invitedBy
-      ? `${invitedBy} has created an account for you on ${where}.`
-      : `An account has been created for you on ${where}.`,
-    '',
-    `Sign in with:  ${user.email}`,
-  ];
-
-  if (link) {
-    lines.push(
-      '',
-      'Set your password here:',
-      '',
-      `  ${link}`,
-      '',
-      // Both facts, because each answers a question somebody would otherwise
-      // have to ask: how long they have, and what happens if they sit on it.
-      `The link works once and expires in ${linkDays()} days. If it stops working, ask`,
-      `${invitedBy || 'whoever set up your account'} to send another.`,
-    );
-  } else {
-    // No link is possible when the platform does not know its own address.
-    // Saying where the password comes from is better than leaving somebody to
-    // work out that the email is missing something.
-    if (base) lines.push(`Portal:        ${base}`);
-    lines.push(
-      '',
-      'Your password is not in this email — email is not a safe place to put one.',
-      invitedBy
-        ? `Ask ${invitedBy} for it, and change it once you are in.`
-        : 'Ask whoever set up your account for it, and change it once you are in.',
-    );
-    if (!base) {
-      lines.push(
-        '',
-        'They can also tell you the address to sign in at, which is not set on this system.',
-      );
-    }
-  }
-
-  return {
-    to: user.email,
-    subject: `Your account on ${where}`,
-    text: `${lines.join('\n')}\n`,
-  };
+/**
+ * Whose name is on the message. A customer's account carries their
+ * reseller's brand; a staff account carries the reseller it belongs to, or
+ * the platform's own when it belongs to none.
+ */
+function brandForAccount(kind, account, tenant) {
+  if (tenant?.id || account.tenant_id) return brandForTenant(tenant?.id ?? account.tenant_id).brand;
+  if (kind === 'staff') return brandForReseller(account.reseller_id);
+  return SKYWAY;
 }
 
 /**
@@ -112,7 +77,13 @@ export async function sendWelcome(id, { kind = 'user', tenant = null, invitedBy 
   const table = TABLE[kind];
   if (!table) return { status: 'failed', error: `Unknown account kind: ${kind}` };
 
-  const account = db.prepare(`SELECT id, email, name FROM ${table} WHERE id = ?`).get(Number(id));
+  const account = db
+    .prepare(
+      kind === 'staff'
+        ? `SELECT id, email, name, reseller_id FROM staff WHERE id = ?`
+        : `SELECT id, email, name, tenant_id FROM users WHERE id = ?`,
+    )
+    .get(Number(id));
   if (!account) return { status: 'failed', error: 'The account no longer exists.' };
   // Nobody to send to. Recorded rather than attempted, so a login created
   // without an address is distinguishable from one the mail server refused.
@@ -133,7 +104,9 @@ export async function sendWelcome(id, { kind = 'user', tenant = null, invitedBy 
 
   try {
     const link = setupLink(kind, account.id);
-    await driver.send(composeWelcomeEmail(account, { tenant, invitedBy, link }));
+    await driver.send(
+      composeWelcomeEmail(account, { tenant, invitedBy, link, brand: brandForAccount(kind, account, tenant) }),
+    );
     // `filed` is not `sent`: the file driver wrote a message to disk and
     // nothing carried it anywhere.
     return settle(table, account.id, {

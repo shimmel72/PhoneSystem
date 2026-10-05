@@ -6,6 +6,8 @@ import { createDefaultOrbit } from '../lib/parking.js';
 import { earningsOn, resellerAgreement } from './billing.js';
 import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
 import { taxOn } from './tax.js';
+import { quoteEmail, quoteReminderEmail, quoteDecisionEmail } from './email-templates.js';
+import { brandForReseller } from './branding.js';
 
 /**
  * Quoting: what a deal would cost, and what it would earn, before it exists.
@@ -169,7 +171,7 @@ const itemsOf = (quoteId) =>
 export function detailFor(quoteId) {
   const quote = db
     .prepare(
-      `SELECT q.*, r.name AS reseller_name, r.brand_name, r.support_email, r.support_phone,
+      `SELECT q.*, r.name AS reseller_name, r.brand_name, r.brand_color, r.support_email, r.support_phone,
               t.name AS tenant_name, c.name AS converted_tenant_name
          FROM quotes q
          JOIN resellers r      ON r.id = q.reseller_id
@@ -222,6 +224,7 @@ export function proposalFor(quoteId) {
       name: full.brand_name || full.reseller_name,
       email: full.support_email,
       phone: full.support_phone,
+      color: full.brand_color,
     },
     valid_until: full.valid_until,
     term_months: full.term_months,
@@ -621,124 +624,16 @@ export async function decideByToken(token, { decision, name = '', ip = '' }) {
 
 // ---------------------------------------------------------------- sending ---
 
-const dollars = (cents) =>
-  `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-const escapeHtml = (s) =>
-  String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-
 /**
  * The email a prospect receives.
  *
  * Built from proposalFor(), so it cannot carry a wholesale price or a margin
  * figure even by accident -- the safety is in which function produced the
- * data, not in this template remembering what to leave out.
- *
- * Text and HTML both, because a quote is a table and a table in plain text is
- * a mess, while HTML-only mail is what a spam filter is most suspicious of.
+ * data, not in the template remembering what to leave out. The message
+ * itself, text and HTML, is in services/email-templates.js with the rest.
  */
 export function composeQuoteEmail(proposal) {
-  const line = (i) =>
-    `${i.description} — ${i.quantity} × ${dollars(i.unit_cents)}${i.recurring ? '/mo' : ''} = ${dollars(i.amount_cents)}${i.recurring ? '/mo' : ''}`;
-
-  const text = [
-    `${proposal.prospect_contact ? `${proposal.prospect_contact},` : 'Hello,'}`,
-    '',
-    `Here is the quote for ${proposal.prospect_name}, reference ${proposal.reference}.`,
-    '',
-    ...proposal.items.map((i) => `  ${line(i)}`),
-    '',
-    `  Monthly:  ${dollars(proposal.totals.monthly_cents)}`,
-    ...(proposal.totals.tax?.known
-      ? [
-          `  ${proposal.totals.tax.state} tax (${proposal.totals.tax.tax_pct}%): ${dollars(proposal.totals.tax.tax_cents)}`,
-          ...(proposal.totals.tax.e911_cents
-            ? [`  911 fees (${proposal.totals.seats} lines): ${dollars(proposal.totals.tax.e911_cents)}`]
-            : []),
-          `  Monthly total: ${dollars(proposal.totals.monthly_with_tax_cents)}`,
-        ]
-      : []),
-    `  One-time: ${dollars(proposal.totals.onetime_cents)}`,
-    '',
-    `${proposal.term_months} month term. ${
-      proposal.totals.tax?.known
-        ? 'Tax and 911 fees are estimated from state rates and may vary by locality.'
-        : 'Prices exclude taxes and regulatory fees.'
-    }`,
-    proposal.valid_until ? `This quote is valid until ${proposal.valid_until}.` : '',
-    proposal.notes ? `\n${proposal.notes}` : '',
-    '',
-    proposal.accept_url
-      ? `To accept or decline, open:\n${proposal.accept_url}\n`
-      : '',
-    'Reply to this email with any questions.',
-    '',
-    proposal.from.name,
-    [proposal.from.email, proposal.from.phone].filter(Boolean).join(' · '),
-    '',
-  ]
-    .filter((l) => l !== null)
-    .join('\n');
-
-  const rows = proposal.items
-    .map(
-      (i) => `<tr>
-        <td style="padding:8px 0;border-bottom:1px solid #e2e8f0">${escapeHtml(i.description)}</td>
-        <td style="padding:8px 0;border-bottom:1px solid #e2e8f0;text-align:right">${i.quantity}</td>
-        <td style="padding:8px 0;border-bottom:1px solid #e2e8f0;text-align:right">${dollars(i.unit_cents)}${i.recurring ? '<span style="color:#94a3b8">/mo</span>' : ''}</td>
-        <td style="padding:8px 0;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:600">${dollars(i.amount_cents)}</td>
-      </tr>`,
-    )
-    .join('');
-
-  // Inline styles and a table layout on purpose: mail clients strip <style>
-  // blocks and most of them have never heard of flexbox.
-  const html = `<div style="font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#0f172a;max-width:640px">
-  <h2 style="margin:0 0 2px;font-size:18px">${escapeHtml(proposal.from.name)}</h2>
-  <p style="margin:0 0 20px;color:#64748b;font-size:13px">
-    ${escapeHtml(proposal.reference)}${proposal.valid_until ? ` · valid until ${escapeHtml(proposal.valid_until)}` : ''}
-  </p>
-  <p style="margin:0 0 4px;color:#64748b;font-size:12px;text-transform:uppercase;letter-spacing:.04em">Prepared for</p>
-  <p style="margin:0 0 20px;font-weight:600">${escapeHtml(proposal.prospect_name)}</p>
-  <table style="width:100%;border-collapse:collapse;font-size:14px">
-    <thead><tr style="color:#64748b;font-size:12px;text-transform:uppercase;letter-spacing:.04em">
-      <th style="text-align:left;padding-bottom:6px">Item</th>
-      <th style="text-align:right;padding-bottom:6px">Qty</th>
-      <th style="text-align:right;padding-bottom:6px">Unit</th>
-      <th style="text-align:right;padding-bottom:6px">Amount</th>
-    </tr></thead>
-    <tbody>${rows}</tbody>
-  </table>
-  <table style="width:100%;margin-top:14px;font-size:14px">
-    <tr><td style="color:#64748b">Monthly</td><td style="text-align:right;font-weight:700">${dollars(proposal.totals.monthly_cents)}</td></tr>
-    <tr><td style="color:#64748b">One-time</td><td style="text-align:right;font-weight:700">${dollars(proposal.totals.onetime_cents)}</td></tr>
-  </table>
-  ${proposal.notes ? `<p style="margin-top:20px;white-space:pre-wrap">${escapeHtml(proposal.notes)}</p>` : ''}
-  ${
-    proposal.accept_url
-      ? `<p style="margin-top:24px"><a href="${escapeHtml(proposal.accept_url)}"
-           style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600">Review and accept</a></p>`
-      : ''
-  }
-  <p style="margin-top:22px;color:#94a3b8;font-size:12px">
-    ${proposal.term_months} month term. Prices exclude taxes and regulatory fees.
-  </p>
-  <p style="margin-top:18px;font-size:13px;color:#475569">
-    ${escapeHtml(proposal.from.name)}<br>
-    ${[proposal.from.email, proposal.from.phone].filter(Boolean).map(escapeHtml).join(' · ')}
-  </p>
-</div>`;
-
-  return {
-    to: proposal.prospect_email,
-    subject: `Quote ${proposal.reference} for ${proposal.prospect_name}`,
-    // The envelope stays whatever MAIL_FROM is -- sending as the reseller's
-    // own domain would fail their SPF and land the quote in a spam folder.
-    // The display name and Reply-To are theirs, so an answer reaches them.
-    replyTo: proposal.from.email || undefined,
-    text,
-    html,
-  };
+  return quoteEmail(proposal);
 }
 
 function markDelivery(id, state, { to } = {}) {
@@ -838,30 +733,8 @@ export async function notifyDecision(quoteId) {
   const driver = mailer();
   if (!driver.configured) return { sent: false, reason: 'no mail transport is configured' };
 
-  const accepted = quote.status === 'accepted';
-  const t = quote.totals;
-  const lines = [
-    `${quote.prospect_name} ${accepted ? 'accepted' : 'declined'} ${quote.reference}.`,
-    '',
-    `Answered by: ${quote.decided_by_name || 'unknown'}`,
-    `From:        ${quote.decided_ip || 'unknown'}`,
-    '',
-    `Monthly:  ${dollars(t.monthly_cents)}${t.tax?.known ? ` + ${dollars(t.tax.total_cents)} ${t.tax.state} tax` : ''}`,
-    `One-time: ${dollars(t.onetime_cents)}`,
-    `Seats:    ${t.seats}`,
-    '',
-    accepted
-      ? 'Open the quote in the portal to turn it into an account.'
-      : 'Nothing further happens automatically.',
-    '',
-  ];
-
   try {
-    await driver.send({
-      to,
-      subject: `${accepted ? 'Accepted' : 'Declined'}: ${quote.reference} — ${quote.prospect_name}`,
-      text: lines.join('\n'),
-    });
+    await driver.send(quoteDecisionEmail(quote, { brand: brandForReseller(quote.reseller_id) }));
     return { sent: true, to };
   } catch (err) {
     // Not retried and not recorded on the row: this is a notification about
@@ -938,26 +811,7 @@ export async function sweepQuoteReminders({ limit = 50 } = {}) {
     const when = left === 0 ? 'today' : left === 1 ? 'tomorrow' : `in ${left} days`;
 
     try {
-      await driver.send({
-        to: quote.prospect_email,
-        replyTo: proposal.from.email || undefined,
-        subject: `Reminder: quote ${quote.reference} expires ${when}`,
-        text: [
-          `${quote.prospect_contact ? `${quote.prospect_contact},` : 'Hello,'}`,
-          '',
-          `A quick reminder that quote ${quote.reference} for ${quote.prospect_name} expires ${when}, on ${quote.valid_until}.`,
-          '',
-          `Monthly:  ${dollars(proposal.totals.monthly_cents)}`,
-          `One-time: ${dollars(proposal.totals.onetime_cents)}`,
-          '',
-          proposal.accept_url ? `To accept or decline:\n${proposal.accept_url}\n` : '',
-          'If you need more time, reply and we will send an updated quote.',
-          '',
-          proposal.from.name,
-          [proposal.from.email, proposal.from.phone].filter(Boolean).join(' · '),
-          '',
-        ].join('\n'),
-      });
+      await driver.send(quoteReminderEmail(quote, proposal, { when }));
       db.prepare(
         `UPDATE quotes SET reminders_sent = ?, last_reminded_at = datetime('now') WHERE id = ?`,
       ).run(passed, quote.id);

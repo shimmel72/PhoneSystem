@@ -30,3 +30,4 @@ obj/
 __pycache__/
 *.py[cod]
 server/data/secret.key
+email-previews/

@@ -6,6 +6,8 @@ import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
 import { asInstant, resolveFile, mimeFor } from './voicemail.js';
 import { carriesPhi } from '../lib/phi.js';
 import { mediaExists, mediaBytes, readMedia, removeMedia } from '../lib/media-vault.js';
+import { voicemailEmail, voicemailForwardEmail } from './email-templates.js';
+import { brandForTenant } from './branding.js';
 
 /**
  * Emailing a voicemail on to the person it was left for.
@@ -130,61 +132,24 @@ export function callerLabel(msg) {
  * and this one sits in an inbox indefinitely; the link goes to the page,
  * which asks who you are.
  */
-export function composeVoicemailEmail(msg, { attachable, attachment, bytes, reason, phi }) {
+export function composeVoicemailEmail(msg, { attachable, attachment, reason, phi }) {
   // For an account carrying protected health information, an email is a
   // channel this platform does not control the far end of -- it lands wherever
   // the address points, often a personal inbox, and sits there. So it carries
   // no content at all: not the recording, not the transcript, and not who
   // rang, because the fact that this particular person telephoned a medical
-  // practice is itself the disclosure.
-  //
-  // What is left is the one thing that is nobody's health information: which
-  // of your own mailboxes has something waiting.
-  if (phi) {
-    const lines = [
-      `There is a new voicemail for ${msg.box_name || msg.mailbox}.`,
-      '',
-      'This account is set to carry protected health information, so nothing about the caller or',
-      'the message is sent by email. Sign in to hear it.',
-    ];
-    if (process.env.PUBLIC_BASE_URL) {
-      lines.push('', `${process.env.PUBLIC_BASE_URL.replace(/\/$/, '')}/voicemail`);
-    }
-    return {
-      to: msg.delivered_to,
-      subject: `New voicemail for ${msg.box_name || msg.mailbox}`,
-      text: `${lines.join('\n')}\n`,
-      attachments: [],
-    };
-  }
-
-  const who = callerLabel(msg);
-  const lines = [
-    `A voicemail was left for ${msg.box_name || msg.mailbox}.`,
-    '',
-    `From:     ${who}`,
-    `Length:   ${duration(msg.duration)}`,
-    `Received: ${receivedIn(msg.received_at, msg.box_timezone)}`,
-  ];
-  if (msg.called_number) lines.splice(4, 0, `Called:   ${msg.called_number}`);
-
-  if (msg.transcript) {
-    lines.push('', 'What they said, as best a machine could make out:', '', msg.transcript);
-  }
-
-  if (!attachable) {
-    lines.push('', reason, 'The message is in the portal, and on your phone.');
-  }
-  if (process.env.PUBLIC_BASE_URL) {
-    lines.push('', `Voicemail: ${process.env.PUBLIC_BASE_URL.replace(/\/$/, '')}/voicemail`);
-  }
-
-  return {
-    to: msg.delivered_to,
-    subject: `Voicemail from ${who} — ${duration(msg.duration)}`,
-    text: `${lines.join('\n')}\n`,
-    attachments: attachable ? [attachment] : [],
-  };
+  // practice is itself the disclosure. The template leaves everything but
+  // the mailbox name out when `phi` is set.
+  return voicemailEmail(msg, {
+    who: callerLabel(msg),
+    length: duration(msg.duration),
+    received: receivedIn(msg.received_at, msg.box_timezone),
+    attachable,
+    attachment,
+    reason,
+    phi,
+    ...brandForTenant(msg.tenant_id),
+  });
 }
 
 /** A name that means something in a downloads folder six weeks later. */
@@ -352,27 +317,19 @@ export async function forwardByEmail(messageId, box, to, sender) {
     };
   }
 
-  const who = callerLabel(msg);
-  const by = sender?.name || sender?.email || 'somebody';
-  const lines = [
-    `${by} has forwarded you a voicemail.`,
-    '',
-    `From:     ${who}`,
-    `Length:   ${duration(msg.duration)}`,
-    `Received: ${receivedIn(msg.received_at, msg.box_timezone)}`,
-    `Mailbox:  ${box?.name || box?.mailbox || msg.mailbox}`,
-  ];
-  if (msg.transcript) {
-    lines.push('', 'What they said, as best a machine could make out:', '', msg.transcript);
-  }
-
   try {
-    await driver.send({
-      to,
-      subject: `Fwd: voicemail from ${who} — ${duration(msg.duration)}`,
-      text: `${lines.join('\n')}\n`,
-      attachments: [{ content: readMedia(full), filename: attachmentName(msg), contentType: mimeFor(msg.format) }],
-    });
+    await driver.send(
+      voicemailForwardEmail(msg, {
+        to,
+        who: callerLabel(msg),
+        length: duration(msg.duration),
+        received: receivedIn(msg.received_at, msg.box_timezone),
+        by: sender?.name || sender?.email || 'somebody',
+        boxName: box?.name || box?.mailbox || msg.mailbox,
+        attachment: { content: readMedia(full), filename: attachmentName(msg), contentType: mimeFor(msg.format) },
+        ...brandForTenant(msg.tenant_id),
+      }),
+    );
     return { ok: true, error: '' };
   } catch (err) {
     return { ok: false, error: err.message };
