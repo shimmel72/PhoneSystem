@@ -189,7 +189,7 @@ export async function ensureConnection(tenantId) {
 
 const tenantSchema = z.object({
   name: z.string().min(2, 'Company name is required'),
-  slug: z.string().optional(),
+  // No slug: it is made from the company name. See uniqueSlug.
   reseller_id: z.coerce.number().optional(),
   // The account's default plan for new users -- not a subscription itself.
   plan_id: optionalId(),
@@ -291,7 +291,7 @@ router.post(
     // Generated, never asked for. It names the SIP domain and the endpoints
     // on the switch, and the only thing anyone needs from it is that it is
     // distinct -- a second Acme becomes acme-2 rather than a question.
-    const slug = uniqueSlug(body.slug || body.name, (s) => db.prepare('SELECT 1 FROM tenants WHERE slug = ?').get(s));
+    const slug = uniqueSlug(body.name, (s) => db.prepare('SELECT 1 FROM tenants WHERE slug = ?').get(s));
     if (body.plan_id) assertPlanUsable(body.plan_id, resellerId);
 
     const create = db.transaction(() => {

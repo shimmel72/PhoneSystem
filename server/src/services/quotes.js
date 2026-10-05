@@ -3,6 +3,7 @@ import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { assertPlanUsable } from '../lib/plans.js';
 import { createDefaultOrbit } from '../lib/parking.js';
+import { uniqueSlug } from '../lib/slug.js';
 import { earningsOn, resellerAgreement } from './billing.js';
 import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
 import { taxOn } from './tax.js';
@@ -934,13 +935,9 @@ export function convertQuote(id, { by = '' } = {}) {
 }
 
 /** Unique, because the column is. */
-function slugFor(name) {
-  const base = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'account';
-  let slug = base;
-  let n = 2;
-  while (db.prepare('SELECT 1 FROM tenants WHERE slug = ?').get(slug)) slug = `${base}-${n++}`;
-  return slug;
-}
+// The same rule as creating a customer by hand, so an account opened from
+// a quote is named the way one opened from the form is.
+const slugFor = (name) => uniqueSlug(name, (s) => db.prepare('SELECT 1 FROM tenants WHERE slug = ?').get(s));
 
 export function deleteQuote(id) {
   const quote = db.prepare('SELECT * FROM quotes WHERE id = ?').get(Number(id));

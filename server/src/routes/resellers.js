@@ -83,7 +83,7 @@ router.get(
 
 const resellerBase = z.object({
   name: z.string().min(2, 'Name is required'),
-  slug: z.string().optional(),
+  // No slug: it is made from the company name. See uniqueSlug.
   brand_name: z.string().optional(),
   brand_color: z.string().optional(),
   support_email: z.string().email().or(z.literal('')).optional(),
@@ -119,7 +119,7 @@ router.post(
     const body = parse(resellerSchema, req.body);
     // Generated from the name and made unique by counting; nobody is asked
     // to invent one.
-    const slug = uniqueSlug(body.slug || body.name, (s) => db.prepare('SELECT 1 FROM resellers WHERE slug = ?').get(s), {
+    const slug = uniqueSlug(body.name, (s) => db.prepare('SELECT 1 FROM resellers WHERE slug = ?').get(s), {
       fallback: 'reseller',
     });
 
