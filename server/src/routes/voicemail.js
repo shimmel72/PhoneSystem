@@ -191,10 +191,14 @@ router.get(
   wrap(async (req, res) => {
     const box = loadBox(req, { write: true });
     // Setting a PIN is provisioning; reading one back is access to the
-    // mailbox, which is the account's. Same as any other password: a
-    // reseller can reset it and cannot learn it. The platform can.
-    if (!actsAsAccount(req)) {
-      throw new HttpError(403, 'Only the account can read its own voicemail PIN — you can reset it instead');
+    // mailbox. For a person's mailbox that is the account's: a reseller can
+    // reset it and cannot learn it, the same as any other password. A
+    // mailbox that is not a person's -- a ring group's, a menu's, a
+    // department box -- is programming, and its PIN is what lets whoever
+    // builds the menu re-record it from a handset. So it follows the same
+    // rule as recording the greeting: see mayVoice.
+    if (!mayVoice(req, box)) {
+      throw new HttpError(403, "Only the account can read a person's voicemail PIN — you can reset it instead");
     }
     audit(req, {
       action: 'voicemail.pin_read',

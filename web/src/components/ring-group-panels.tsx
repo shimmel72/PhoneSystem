@@ -240,11 +240,19 @@ export function RingGroupMailboxSettings({ groupId }: { groupId: number | null }
   const { data: box, isLoading } = useGroupMailbox(groupId);
   if (groupId === null) return <NeedsSaving what="Its mailbox is created with it." />;
   if (!box || isLoading) return <LoadingBlock />;
-  return <MailboxSettingsPanel box={box} />;
+  return <NumberedMailboxSettings box={box} owner="group" />;
 }
 
-/** Its own component so the settings hook is keyed to the box once it is known. */
-function MailboxSettingsPanel({ box }: { box: Box }) {
+/**
+ * The settings of a routing object's own mailbox: a ring group's, a menu's.
+ *
+ * Its own component so the settings hook is keyed to the box once it is
+ * known, and shared between the dialogs because the mailbox is the same
+ * thing in each: the PIN is what lets somebody re-record the greetings from
+ * a handset, and it has to be visible and changeable wherever the greetings
+ * are.
+ */
+export function NumberedMailboxSettings({ box, owner }: { box: Box; owner: string }) {
   const s = useMailboxSettings(box);
   return (
     <div className="space-y-4">
@@ -255,7 +263,7 @@ function MailboxSettingsPanel({ box }: { box: Box }) {
         </Button>
       </div>
       <p className="text-xs text-slate-500 dark:text-neutral-400">
-        The mailbox has its own Save: these settings belong to mailbox {box.mailbox}, not to the group's
+        The mailbox has its own Save: these settings belong to mailbox {box.mailbox}, not to the {owner}'s
         row, and changing the PIN here is what changes it on the handsets.
       </p>
     </div>

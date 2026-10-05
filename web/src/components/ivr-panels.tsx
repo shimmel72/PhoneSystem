@@ -7,6 +7,7 @@ import {
   Badge, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Select,
 } from './ui';
 import { Greetings, type Box } from './voicemail-parts';
+import { NumberedMailboxSettings } from './ring-group-panels';
 
 /**
  * The parts of an IVR menu that are not its keys: what it says, and what
@@ -52,6 +53,21 @@ export function useIvrMailbox(ivrId: number | null) {
     queryFn: () => api<Box>(`/routing/ivrs/${ivrId}/mailbox`),
     enabled: ivrId !== null,
   });
+}
+
+/**
+ * The menu's mailbox: its PIN, and where anything left in it goes.
+ *
+ * The greeting a caller hears is a recording in this mailbox, and the PIN
+ * is what lets somebody re-record it from a handset -- so the PIN has to be
+ * where the greeting is, not only on the Voicemail page under a number
+ * nobody connects with the menu.
+ */
+export function IvrMailboxSettings({ ivrId }: { ivrId: number | null }) {
+  const { data: box, isLoading } = useIvrMailbox(ivrId);
+  if (ivrId === null) return <NeedsSaving what="Its mailbox is created with it." />;
+  if (!box || isLoading) return <LoadingBlock />;
+  return <NumberedMailboxSettings box={box} owner="menu" />;
 }
 
 // ------------------------------------------------------------------ keypad ---

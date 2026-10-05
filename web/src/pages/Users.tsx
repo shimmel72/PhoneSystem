@@ -926,6 +926,16 @@ function MailboxFields({
 }) {
   const value = (key: string, fallback: any) => (values[key] !== undefined ? values[key] : fallback);
 
+  // The current PIN, once somebody has asked for it. Reading one is a
+  // deliberate, audited act -- it opens the mailbox from any phone -- so it
+  // is behind a button rather than in the field, and the account or the
+  // platform may press it; a reseller can reset it and cannot learn it.
+  const [revealed, setRevealed] = useState<string | null>(null);
+  const reveal = useAction({
+    request: () => api<any>(`/voicemail/boxes/${box.id}/pin`),
+    onDone: (d: any) => setRevealed(d?.pin ?? null),
+  });
+
   return (
     <div className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
       {showHeading && (
@@ -934,17 +944,36 @@ function MailboxFields({
           {box.extension_number && ` · extension ${box.extension_number}`}
         </p>
       )}
+      <ErrorNote error={reveal.error} />
       <div className="grid gap-4 sm:grid-cols-2">
         <Field
           label="Voicemail PIN"
-          hint={box.has_pin ? 'Leave blank to keep the current PIN' : 'Not set yet'}
+          hint={
+            revealed
+              ? `Current PIN: ${revealed}. Type a new one to change it.`
+              : box.has_pin
+                ? 'Leave blank to keep the current PIN'
+                : 'Not set yet'
+          }
         >
-          <Input
-            value={value('pin', '')}
-            onChange={(e) => onChange({ pin: e.target.value })}
-            placeholder={box.has_pin ? '••••' : '4-10 digits'}
-            inputMode="numeric"
-          />
+          <div className="flex gap-2">
+            <Input
+              value={value('pin', '')}
+              onChange={(e) => onChange({ pin: e.target.value })}
+              placeholder={revealed ?? (box.has_pin ? '••••' : '4-10 digits')}
+              inputMode="numeric"
+            />
+            {box.has_pin && (
+              <Button
+                type="button"
+                size="sm"
+                disabled={reveal.isPending || revealed !== null}
+                onClick={() => reveal.mutate(undefined)}
+              >
+                Show
+              </Button>
+            )}
+          </div>
         </Field>
         <Field label="Longest message">
           <Select

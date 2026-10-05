@@ -8,7 +8,7 @@ import { PhoneNumberField, applyNumberChange } from '../components/AssignNumber'
 import {
   RingGroupAgents, RingGroupGreetings, RingGroupMailboxSettings, RingGroupReports, RingGroupVoicemails,
 } from '../components/ring-group-panels';
-import { GreetingState, IvrGreeting, IvrReports, KEYPAD, Keypad } from '../components/ivr-panels';
+import { GreetingState, IvrGreeting, IvrMailboxSettings, IvrReports, KEYPAD, Keypad } from '../components/ivr-panels';
 import { PagingResults } from '../components/paging-panels';
 import { del, patch, post, useAction } from '../lib/hooks';
 import {
@@ -1487,10 +1487,13 @@ function AiReceptionistFields({
 }
 
 /** The "press N for ..." table, and where a caller goes when they press nothing. */
-type IvrSection = 'keys' | 'greeting' | 'behaviour' | 'reports';
+type IvrSection = 'keys' | 'greeting' | 'mailbox' | 'behaviour' | 'reports';
 const IVR_SECTIONS: { id: IvrSection; label: string }[] = [
   { id: 'keys', label: 'Keys' },
   { id: 'greeting', label: 'Greeting' },
+  // The menu's mailbox: its PIN is what lets the greeting be re-recorded
+  // from a handset, so it is set and shown beside the greeting.
+  { id: 'mailbox', label: 'Voicemail settings' },
   { id: 'behaviour', label: 'Behaviour' },
   { id: 'reports', label: 'Reports' },
 ];
@@ -1756,6 +1759,8 @@ function IvrOptions({
           </div>
         </div>
       )}
+
+      {section === 'mailbox' && <IvrMailboxSettings ivrId={row?.id ?? null} />}
 
       {section === 'reports' && <IvrReports ivrId={row?.id ?? null} />}
     </div>
