@@ -5,7 +5,7 @@ import { audit } from '../lib/audit.js';
 import { HttpError, wrap } from '../lib/http.js';
 import { decrypt } from '../lib/secrets.js';
 import { registrarHost, websocketUri, iceServers } from '../lib/sip.js';
-import { isPhoneAccount } from '../middleware/auth.js';
+import { assertCanUseApp } from '../lib/mobile.js';
 
 export const router = Router();
 
@@ -22,16 +22,20 @@ export const router = Router();
  */
 
 /**
- * A phone account, holding a token issued by the app door.
+ * Somebody with a line, holding a token issued by the app door.
  *
- * Both halves matter. The account kind stops a portal login from registering as
- * a handset; the audience stops a portal *token* from being replayed here,
- * which is the more interesting case -- an administrator's session is
- * legitimate and should still not be able to ask for somebody's SIP password.
+ * Both halves matter. The line rule -- a phone account, or an administrator
+ * listed on their company's phone system, the same test the mobile door
+ * makes -- stops a login with no phone from registering as one; the audience
+ * stops a portal *token* from being replayed here, which is the more
+ * interesting case -- an administrator's portal session is legitimate and
+ * should still not be able to ask for a SIP password.
  */
 function requireAppSession(req, _res, next) {
-  if (!isPhoneAccount(req.user)) {
-    return next(new HttpError(403, 'This is a portal login, not a phone account.'));
+  try {
+    assertCanUseApp(req.user);
+  } catch (err) {
+    return next(err);
   }
   if (req.tokenAudience !== 'app') {
     return next(new HttpError(403, 'This session was not issued to the app.'));

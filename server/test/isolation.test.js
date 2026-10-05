@@ -1110,12 +1110,16 @@ describe('portal logins and phone accounts are separate', () => {
     assert.doesNotMatch(res.body.error, /incorrect/i);
   });
 
-  test('a portal login cannot sign in to the app', async () => {
+  test('a portal login with no line cannot sign in to the app, and is told the fix', async () => {
+    // Not refused for being an administrator: refused for having no phone.
+    // Given service -- which lists them on the phone system -- the same
+    // login signs in here like anyone else; see app-sip-credentials.test.js.
     const res = await api('/auth/app/login', {
       method: 'POST',
       body: { email: 'admin@acme.demo.com', password: 'demo1234' },
     });
     assert.equal(res.status, 403);
+    assert.match(res.body.error, /Endpoint users/);
   });
 
   test('a wrong password is still just a wrong password, at either door', async () => {

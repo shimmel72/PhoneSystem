@@ -357,7 +357,9 @@ export function Users() {
       {/* Two populations, shown as two, because they are told apart at the
           login screen and running them together is what made the difference
           invisible. A portal login administers the service; a phone account
-          holds a line and signs in to the desktop app. */}
+          holds a line and signs in to the apps. An administrator can hold a
+          line too -- a desk phone and the apps -- by being given service,
+          which lists them on the phone system; their login stays a portal one. */}
       {isLoading ? (
         <LoadingBlock />
       ) : (

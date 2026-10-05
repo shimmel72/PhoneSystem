@@ -769,7 +769,10 @@ router.post(
 );
 
 /**
- * The desktop app's sign-in. Phone accounts only.
+ * The desktop app's sign-in. Anyone with a line: a phone account, or an
+ * administrator listed on their company's phone system -- the same rule as
+ * the mobile door, so a desk phone and the app go together whoever holds
+ * them.
  *
  * Separate from the portal's rather than one endpoint that sorts them out,
  * because "which door" is the distinction being drawn, and an endpoint that
@@ -787,9 +790,9 @@ router.post(
       throw new HttpError(401, 'Email or password is incorrect');
     }
     if (user.status !== 'active') throw new HttpError(403, 'This account is disabled');
-    if (!isPhoneAccount(user)) {
-      throw new HttpError(403, 'This is a portal login, not a phone account.');
-    }
+    // Not a credential failure, and said plainly: an administrator with no
+    // line is told the two clicks that give them one.
+    assertCanUseApp(user);
 
     db.prepare(`UPDATE users SET last_login_at = datetime('now'), temp_password = '' WHERE id = ?`).run(user.id);
     req.user = user;

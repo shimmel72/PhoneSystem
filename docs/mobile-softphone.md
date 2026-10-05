@@ -12,8 +12,11 @@ needs from this platform is below.
 > is the one to build against: it issues a credential per installation, wakes a
 > suspended app for a call, and can be revoked. `GET /api/app/sip-credentials`
 > is an earlier, narrower door — it signs in through `/auth/app/login`, serves
-> only phone accounts, only WebSocket transport, and requires an administrator
-> to have created the device by hand first. It still works and is not going
+> only WebSocket transport, and requires an administrator to have created the
+> device by hand first. Both doors admit the same people: a phone account, or an
+> administrator listed on their company's phone system (which giving them
+> service does), so an account administrator can hold a desk phone and use the
+> apps like anyone else. It still works and is not going
 > away without notice. Both read the same registrar, ICE and transport
 > settings, so they cannot disagree about where to register or relay.
 
