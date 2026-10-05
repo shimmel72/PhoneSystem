@@ -57,7 +57,10 @@ describe('a customer opens in a tab of its own', () => {
   });
 
   test('Leave clears the selection, raises the tab that opened this one, closes, then falls back', () => {
-    const leave = layout.slice(layout.indexOf('title="Leave this customer'), layout.indexOf('Leave\n'));
+    // The label after the button's own title, not the first "Leave" in the
+    // file: the operator's Leave for a reseller sits above this one.
+    const start = layout.indexOf('title="Leave this customer');
+    const leave = layout.slice(start, layout.indexOf('Leave\n', start));
     const order = ['tenant.leave();', 'back.focus();', 'window.close();', "window.setTimeout(() => navigate('/'), 250)"].map((s) => leave.indexOf(s));
     assert.ok(order.every((i) => i >= 0), 'all four steps are present');
     assert.deepEqual([...order].sort((a, b) => a - b), order, 'and in that order');
