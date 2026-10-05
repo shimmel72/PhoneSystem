@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { decrypt } from '../lib/secrets.js';
 import { db } from '../db/index.js';
@@ -5026,8 +5027,8 @@ function renderVoicemail(tenant) {
         ]),
     '',
     'exten => a,1,NoOp(caller pressed * at a greeting -- mailbox login)',
-    // No mailbox given, so it asks; no `s`, so it asks for the PIN too.
-    ` same => n,VoiceMailMain(@tenant-${tenant.id})`,
+    // No mailbox given, so it is asked for, and the PIN with it.
+    ...renderMailboxLogin(tenant),
     ' same => n,Hangup()',
     '',
   );
@@ -5221,7 +5222,7 @@ function renderRingGroupContexts(tenant, groups) {
         L.push(
           'exten => *,1,NoOp(caller pressed * -- mailbox login)',
           ` same => n,Set(RGOUTCOME_${g.id}=menu)`,
-          ` same => n,VoiceMailMain(@tenant-${tenant.id})`,
+          ...renderMailboxLogin(tenant),
           ' same => n,Hangup()',
           '',
         );
@@ -5400,7 +5401,7 @@ function renderIvrs(tenant, ivrs, exts) {
       L.push(
         'exten => *,1,NoOp(caller pressed * -- mailbox login)',
         event('login', '*'),
-        ` same => n,VoiceMailMain(@tenant-${tenant.id})`,
+        ...renderMailboxLogin(tenant),
         ' same => n,Hangup()',
         '',
       );
@@ -6093,6 +6094,58 @@ function assignedTarget(tenant, ext) {
  * Emitted inside the tenant context, so a mailbox number is only ever
  * resolved within the account that dialled.
  */
+/**
+ * Logging in to a mailbox when the caller has not said which.
+ *
+ * app_voicemail's own login prompt is "Comedian Mail. Mailbox?" -- the name
+ * of a 1990s product, spoken to every customer of this platform who dials
+ * *98 or presses * at a greeting. There is no setting to change it: the
+ * prompt is a sound file the application names itself. What there is, is
+ * VMAuthenticate, which does the same login without the prompt when told
+ * to be silent (`s`), and hands the mailbox and context it verified to the
+ * dialplan. So: play a prompt of this platform's choosing, let
+ * VMAuthenticate ask for the mailbox number and the PIN, and open the
+ * mailbox it verified with VoiceMailMain's `s` -- which skips the PIN here
+ * and only here, because it was asked for a moment ago. Everywhere else `s`
+ * stays forbidden: with a mailbox pre-filled and no authentication before
+ * it, `s` is a door into somebody's messages.
+ *
+ * The prompt is the operator's own recording when there is one --
+ * custom/vm-welcome under the switch's sounds directory, recorded however
+ * they like ("Welcome to Cloud Pathway voicemail") -- and otherwise three
+ * stock prompts that say the same thing plainly: "please enter your
+ * extension, then press pound". Looked for at render time, so recording
+ * one and re-applying the configuration is all it takes to use it.
+ */
+function renderMailboxLogin(tenant) {
+  return [
+    ` same => n,Playback(${mailboxLoginPrompt()})`,
+    ` same => n,VMAuthenticate(@tenant-${tenant.id},s)`,
+    ' same => n,VoiceMailMain(${AUTH_MAILBOX}@${AUTH_CONTEXT},s)',
+  ];
+}
+
+/** The operator's own welcome, or the stock words. */
+export const STOCK_LOGIN_PROMPT = 'please-enter-your&vm-extension&vm-then-pound';
+export const CUSTOM_LOGIN_PROMPT = 'custom/vm-welcome';
+
+export function mailboxLoginPrompt() {
+  const root = process.env.ASTERISK_SOUNDS_DIR || '/var/lib/asterisk/sounds';
+  // Where Playback looks: the language folder first, then the root. Any
+  // format Asterisk can play counts, since it picks the best one itself.
+  const dirs = [path.join(root, 'custom'), path.join(root, 'en', 'custom')];
+  for (const dir of dirs) {
+    try {
+      if (fs.readdirSync(dir).some((f) => /^vm-welcome\.(wav|gsm|ulaw|alaw|sln|sln16|g722|wav49)$/i.test(f))) {
+        return CUSTOM_LOGIN_PROMPT;
+      }
+    } catch {
+      // No such folder, or not readable from here: the stock prompt.
+    }
+  }
+  return STOCK_LOGIN_PROMPT;
+}
+
 function renderVoicemailAccess(tenant) {
   return [
     '; ---- voicemail retrieval',
@@ -6106,7 +6159,7 @@ function renderVoicemailAccess(tenant) {
     '',
     'exten => *98,1,NoOp(Voicemail -- any mailbox)',
     ' same => n,Answer()',
-    ` same => n,VoiceMailMain(@tenant-${tenant.id})`,
+    ...renderMailboxLogin(tenant),
     ' same => n,Hangup()',
     '',
     // *98 with the mailbox already on the end, for a key that watches a

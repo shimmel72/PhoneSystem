@@ -300,9 +300,11 @@ describe('the mailbox a ring group owns', () => {
     // for, in this account's context and no other.
     assert.match(
       m,
-      /^exten => \*,1,NoOp\([^\n]*login[^\n]*\)\n same => n,Set\(RGOUTCOME_12=menu\)\n same => n,VoiceMailMain\(@tenant-1\)\n same => n,Hangup\(\)$/m,
+      /^exten => \*,1,NoOp\([^\n]*login[^\n]*\)\n same => n,Set\(RGOUTCOME_12=menu\)\n same => n,Playback\(please-enter-your&vm-extension&vm-then-pound\)\n same => n,VMAuthenticate\(@tenant-1,s\)\n same => n,VoiceMailMain\(\$\{AUTH_MAILBOX\}@\$\{AUTH_CONTEXT\},s\)\n same => n,Hangup\(\)$/m,
     );
-    assert.doesNotMatch(m, /VoiceMailMain\([^)]*,s\)/);
+    // The PIN is skipped only on the mailbox VMAuthenticate just verified,
+    // never on one pre-filled by the dialplan.
+    assert.doesNotMatch(m, /VoiceMailMain\(@tenant-1,s\)/);
   });
 
   test('an option on * keeps it; the login is offered at the voicemail greeting instead', () => {
@@ -319,7 +321,7 @@ describe('the mailbox a ring group owns', () => {
     // account's `a` extension -- the fallback's included, so the group's
     // mailbox is still reachable from outside on the PIN.
     assert.match(ctx(plan, 'fallback-16'), /VoiceMail\(646@tenant-1,u\)/);
-    assert.match(ctx(plan, 'vm-operator-1'), /^exten => a,1,[\s\S]*VoiceMailMain\(@tenant-1\)/m);
+    assert.match(ctx(plan, 'vm-operator-1'), /^exten => a,1,[\s\S]*VMAuthenticate\(@tenant-1,s\)/m);
   });
 
   test('the hangup handler settles the outcome and is where wrap-up is written', () => {

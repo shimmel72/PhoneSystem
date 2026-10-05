@@ -224,9 +224,11 @@ describe('the mailbox a menu owns, and what it says', () => {
     let c = ivrCtx(31);
     assert.match(
       c,
-      /^exten => \*,1,NoOp\([^\n]*login[^\n]*\)\n same => n,UserEvent\(IvrKey,ITenant: 1,IIvr: 31,IId: \$\{UNIQUEID\},IKind: login,IKey: \*\)\n same => n,VoiceMailMain\(@tenant-1\)\n same => n,Hangup\(\)$/m,
+      /^exten => \*,1,NoOp\([^\n]*login[^\n]*\)\n same => n,UserEvent\(IvrKey,ITenant: 1,IIvr: 31,IId: \$\{UNIQUEID\},IKind: login,IKey: \*\)\n same => n,Playback\(please-enter-your&vm-extension&vm-then-pound\)\n same => n,VMAuthenticate\(@tenant-1,s\)\n same => n,VoiceMailMain\(\$\{AUTH_MAILBOX\}@\$\{AUTH_CONTEXT\},s\)\n same => n,Hangup\(\)$/m,
     );
-    assert.doesNotMatch(c, /VoiceMailMain\([^)]*,s\)/);
+    // The PIN is skipped only on the mailbox VMAuthenticate just verified,
+    // never on one pre-filled by the dialplan.
+    assert.doesNotMatch(c, /VoiceMailMain\(@tenant-1,s\)/);
 
     // An option on * was put there on purpose and wins; so does the replay key.
     menu(31, '560', { options: [{ digit: '*', dest_type: 'extension', dest_id: 1, label: 'Star' }] });
@@ -242,7 +244,7 @@ describe('the mailbox a menu owns, and what it says', () => {
     // asked for, so there is always something on the account to open.
     const bare = menu(32, '561', {});
     assert.equal(ivrs.ivrMailbox(bare), null);
-    assert.match(ivrCtx(32), /^exten => \*,1,[\s\S]*VoiceMailMain\(@tenant-1\)/m);
+    assert.match(ivrCtx(32), /^exten => \*,1,[\s\S]*VMAuthenticate\(@tenant-1,s\)/m);
   });
 
   test('a login is filed like any other key, and counted apart from callers', () => {

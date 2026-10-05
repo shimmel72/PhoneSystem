@@ -547,9 +547,9 @@ answered on it).
 | Code | What it does |
 |---|---|
 | `*97` | Your own mailbox, from your own handset. PIN still asked for. |
-| `*98` | Any mailbox — asks which, then the PIN. |
+| `*98` | Any mailbox — asks which, then the PIN. The prompt is yours, not app_voicemail's "Comedian Mail": record `custom/vm-welcome` under the switch's sounds directory (`/var/lib/asterisk/sounds/custom/vm-welcome.wav`, 8 kHz mono) and re-apply the configuration; without one, callers hear "please enter your extension, then press pound". The login itself is `VMAuthenticate(@tenant-<id>,s)` — the same check, prompt silenced — and the mailbox it verified opens with `VoiceMailMain(${AUTH_MAILBOX}@${AUTH_CONTEXT},s)`, the one place `s` is allowed because the PIN was just asked for. |
 | `*98<ext>` | That mailbox directly. **The PIN is still asked for**, and that is the whole of the access control. `VoiceMailMain`'s `s` option would skip it and turn every mailbox-watch key into a button that reads somebody else's messages. |
-| `*` at a greeting | Not a code, and the one way in **from any phone, including an outside line**: `*98` without the handset. While any mailbox's greeting plays — a line's, a ring group's fallback, a menu's leave-a-message — and while a menu's greeting or a ring group's announcement plays, `*` asks "mailbox?", then the PIN; an option or replay key on `*` wins. Only the boxes of the account the caller rang exist there — `VoiceMailMain(@tenant-<id>)` names the voicemail context app_voicemail searches, and another account's 1001 is not in it. Ring the main number from a mobile, press `*`, give the sales group's mailbox and PIN, `0` then `3`: its announcement is re-recorded. |
+| `*` at a greeting | Not a code, and the one way in **from any phone, including an outside line**: `*98` without the handset. While any mailbox's greeting plays — a line's, a ring group's fallback, a menu's leave-a-message — and while a menu's greeting or a ring group's announcement plays, `*` plays the login prompt (see `*98`), asks for the mailbox and then the PIN; an option or replay key on `*` wins. Only the boxes of the account the caller rang exist there — `VMAuthenticate(@tenant-<id>,s)` names the voicemail context app_voicemail searches, and another account's 1001 is not in it. Ring the main number from a mobile, press `*`, give the sales group's mailbox and PIN, `0` then `3`: its announcement is re-recorded. |
 | `**<ext>` | Answer the call ringing at that desk (`PickupChan`). |
 | `*8` | Answer a call ringing in any pickup group you are in. |
 | `*8<n>` | Answer a call ringing in pickup group *n*. |
@@ -880,7 +880,8 @@ receptionist's agent id is the user part of the dial.
   anybody in. No `a` was generated, on the belief that `*` reached the login
   by itself, so `*` was silently ignored at every greeting on the platform.
   `[vm-operator-<id>]` — already every mailbox's `exitcontext` — now has one:
-  `VoiceMailMain(@tenant-<id>)`, which asks for the mailbox and then the PIN.
+  the login prompt, `VMAuthenticate(@tenant-<id>,s)`, which asks for the
+  mailbox and then the PIN, and `VoiceMailMain` on the mailbox it verified.
   Asked rather than taken from the greeting that was playing, because the
   person ringing the main number to re-record the sales group's announcement
   is at the menu's greeting, not the group's. Verified on a real switch with
