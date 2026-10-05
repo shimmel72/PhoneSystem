@@ -791,7 +791,7 @@ router.post(
       throw new HttpError(403, 'This is a portal login, not a phone account.');
     }
 
-    db.prepare(`UPDATE users SET last_login_at = datetime('now') WHERE id = ?`).run(user.id);
+    db.prepare(`UPDATE users SET last_login_at = datetime('now'), temp_password = '' WHERE id = ?`).run(user.id);
     req.user = user;
     audit(req, { action: 'auth.app_login', entity: 'user', entityId: user.id });
 
@@ -890,7 +890,7 @@ router.post(
     // colleague's working handset without ever getting past the code box.
     const challenge = appChallengeFor(user);
     if (challenge) {
-      db.prepare(`UPDATE users SET last_login_at = datetime('now') WHERE id = ?`).run(user.id);
+      db.prepare(`UPDATE users SET last_login_at = datetime('now'), temp_password = '' WHERE id = ?`).run(user.id);
       req.user = user;
       audit(req, {
         action: 'auth.mobile_challenged',
@@ -913,7 +913,7 @@ router.post(
     }
 
     const { device, created } = deviceForInstall(user, body);
-    db.prepare(`UPDATE users SET last_login_at = datetime('now') WHERE id = ?`).run(user.id);
+    db.prepare(`UPDATE users SET last_login_at = datetime('now'), temp_password = '' WHERE id = ?`).run(user.id);
 
     req.user = user;
     audit(req, {

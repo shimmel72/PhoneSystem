@@ -120,13 +120,14 @@ describe('the phone-ready email and the password', () => {
     });
     assert.equal(made.status, 201, made.body.error);
 
-    // Signing in is what spends the temporary password.
-    const login = await fetch(`${BASE}/auth/login`, {
+    // Signing in is what spends the temporary password. A customer user is a
+    // phone account, so it is the desktop app's door they sign in through.
+    const login = await fetch(`${BASE}/auth/app/login`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ email: 'sam@acme.com', password: 'Welcome-to-Acme-2' }),
     });
-    assert.equal(login.status, 200);
+    assert.equal(login.status, 200, await login.text());
 
     const did = (await api('/dids?tenantId=1')).body.data.find((d) => d.e164 === '+12125550101');
     const res = await api(`/people/${made.body.data.id}/service`, {
