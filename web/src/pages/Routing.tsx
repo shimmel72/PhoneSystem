@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -10,6 +11,7 @@ import {
 } from '../components/ring-group-panels';
 import { GreetingState, IvrGreeting, IvrMailboxSettings, IvrReports, KEYPAD, Keypad } from '../components/ivr-panels';
 import { PagingResults } from '../components/paging-panels';
+import { QueuesPanel } from './Queues';
 import { del, patch, post, useAction } from '../lib/hooks';
 import {
   Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
@@ -17,18 +19,18 @@ import {
 } from '../components/ui';
 
 /**
- * Call queues are not here.
+ * Call queues are a tab here, after AI receptionists, and the one tab that
+ * is not this page's generic table.
  *
- * They had a tab, and it had been broken for as long as it had existed: queues
- * moved off /routing to their own router and this page kept asking
- * /routing/queues, which answers "Unknown routing resource". The table renders
- * a failed fetch as "Nothing configured yet", so the tab looked like an
- * account with no queues -- and the create form behind it posted to the same
- * dead path.
- *
- * Rather than rebuild a second queue editor beside the real one, the tab is
- * gone. Queues have their own page, their own nav entry, and now their own
- * phone-number column on it.
+ * A queue is a routing object like the rest -- something a number or a menu
+ * sends callers to -- so it belongs with them rather than on a page of its
+ * own in the sidebar. But it has more to it than the others: live staffing,
+ * agents pausing through a shift, a five-part editor. So the tab mounts the
+ * queue panel (pages/Queues.tsx) inside this page's card, and the generic
+ * list and form are not used for it. Queues live under their own API,
+ * /queues, not /routing/queues -- an earlier tab here asked the wrong one and
+ * showed every account as having no queues, which is why the generic path is
+ * kept well away from this tab.
  */
 type Tab =
   | 'ring-groups'
@@ -36,7 +38,8 @@ type Tab =
   | 'park-groups'
   | 'paging-groups'
   | 'ivrs'
-  | 'ai-receptionists';
+  | 'ai-receptionists'
+  | 'queues';
 
 /** Tabs whose resource has no dial number of its own. */
 const NUMBERLESS: Tab[] = ['pickup-groups', 'park-groups'];
@@ -72,13 +75,34 @@ const TABS: { id: Tab; label: string; one: string; blurb: string }[] = [
     one: 'AI receptionist',
     blurb: 'A caller says what they want instead of pressing their way through a menu',
   },
+  {
+    id: 'queues',
+    label: 'Call queues',
+    one: 'queue',
+    blurb: 'Hold callers in line with music and hand each to whichever agent is free',
+  },
 ];
+
+const isTab = (v: string | null): v is Tab => TABS.some((t) => t.id === v);
 
 export function Routing() {
   const { canEdit } = useAuth();
   const { current, switchable } = useTenant();
   const params = useTenantParam();
-  const [tab, setTab] = useState<Tab>('ring-groups');
+  // The tab is in the URL, so a link can open one -- /routing?tab=queues is
+  // where the old Call queues page sends anybody who bookmarked it.
+  const [search, setSearch] = useSearchParams();
+  const tab: Tab = isTab(search.get('tab')) ? (search.get('tab') as Tab) : 'ring-groups';
+  const setTab = (id: Tab) =>
+    setSearch(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (id === 'ring-groups') next.delete('tab');
+        else next.set('tab', id);
+        return next;
+      },
+      { replace: true },
+    );
   const [editing, setEditing] = useState<any | null>(null);
   const [creating, setCreating] = useState(false);
 
@@ -112,8 +136,12 @@ export function Routing() {
   // picker that offers it as a destination. Invalidating the longer key would
   // leave a deleted ring group on offer in every menu on the account.
   const key = [tab, params];
+  const isQueues = tab === 'queues';
   const { data: listed, isLoading } = useQuery({
     queryKey: [...key, 'envelope'],
+    // Not for queues: they are not a /routing resource, and asking would be
+    // the "Unknown routing resource" the old tab rendered as an empty list.
+    enabled: !isQueues,
     // The envelope: `did_type` travels beside `data` and says what an inbound
     // number calls this kind. Read from the server rather than kept as a
     // second copy here -- two lists of which tabs can own a number is two
@@ -346,7 +374,7 @@ export function Routing() {
         ),
       },
     ],
-  }[tab];
+  }[tab as Exclude<Tab, 'queues'>] ?? [];
 
   /**
    * The outside numbers that ring this row, and a way to give it one.
@@ -433,14 +461,16 @@ export function Routing() {
 
       <Card>
         <CardHeader title={TABS.find((t) => t.id === tab)!.label} subtitle={TABS.find((t) => t.id === tab)!.blurb} />
-        {isLoading ? (
+        {isQueues ? (
+          <QueuesPanel creating={creating} onCreatingChange={setCreating} />
+        ) : isLoading ? (
           <LoadingBlock />
         ) : (
           <DataTable columns={allColumns} rows={rows} rowKey={(r: any) => r.id} empty="Nothing configured yet" paginate="routing" />
         )}
       </Card>
 
-      {(creating || editing) && (
+      {!isQueues && (creating || editing) && (
         <RoutingForm
           tab={tab}
           didType={didType}

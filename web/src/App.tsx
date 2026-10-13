@@ -20,7 +20,6 @@ import { Numbers } from './pages/Numbers';
 import { Routing } from './pages/Routing';
 import { CallBlocking } from './pages/CallBlocking';
 import { Quality } from './pages/Quality';
-import { Queues } from './pages/Queues';
 import { Resources } from './pages/Resources';
 import { LiveCalls } from './pages/LiveCalls';
 import { CallHistory } from './pages/CallHistory';
@@ -106,7 +105,9 @@ export function App() {
         <Route path="routing" element={<Routing />} />
         <Route path="call-blocking" element={<CallBlocking />} />
         <Route path="quality" element={<Quality />} />
-        <Route path="queues" element={<Queues />} />
+        {/* Call queues are a tab of Call routing now. Kept as a redirect so
+            bookmarks and old links land on the tab rather than a blank page. */}
+        <Route path="queues" element={<Navigate to="/routing?tab=queues" replace />} />
         <Route path="resources" element={<Resources />} />
         <Route path="live" element={<LiveCalls />} />
         <Route path="calls" element={<CallHistory />} />

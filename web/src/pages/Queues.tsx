@@ -2,14 +2,14 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { useTenant, useTenantScope } from '../lib/tenant';
+import { useTenantScope } from '../lib/tenant';
 import { del, fieldErrors, patch, post, put, useAction } from '../lib/hooks';
 import { duration, number as fmtNumber, phone, relative } from '../lib/format';
 import { BarChart, StatTile } from '../components/charts';
 import { PhoneNumberField, applyNumberChange } from '../components/AssignNumber';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, EmptyState, ErrorNote, Field, Input,
-  LoadingBlock, Modal, PageHeader, Select, StatusDot, Toggle,
+  LoadingBlock, Modal, Select, StatusDot, Toggle,
 } from '../components/ui';
 
 type Member = {
@@ -64,12 +64,17 @@ type Options = {
  * hears, when the queue gives up — rather than by app_queue's own ordering,
  * which follows the C struct.
  */
-export function Queues() {
+export function QueuesPanel({
+  creating, onCreatingChange,
+}: {
+  /** Whether the new-queue dialog is open. Owned by Call routing, whose header button opens it. */
+  creating: boolean;
+  onCreatingChange: (open: boolean) => void;
+}) {
   const { canEdit } = useAuth();
-  const { current } = useTenant();
   const { params, ready } = useTenantScope();
   const [open, setOpen] = useState<number | null>(null);
-  const [creating, setCreating] = useState(false);
+  const setCreating = onCreatingChange;
 
   // isPending, not isLoading. `isLoading` is `isPending && isFetching`, so a
   // query held back by `enabled` reports false -- and with `data` defaulted to
@@ -177,22 +182,11 @@ export function Queues() {
     },
   ];
 
+  // A tab of Call routing: the page's header and card are Routing's, and
+  // this is what goes inside the card.
   return (
     <>
-      <PageHeader
-        title="Call queues"
-        subtitle={`Holding callers in line and distributing them to agents at ${current?.name ?? 'this account'}`}
-        actions={
-          canEdit && (
-            <Button variant="primary" onClick={() => setCreating(true)}>
-              New queue
-            </Button>
-          )
-        }
-      />
-
-      <Card>
-        {isLoading ? (
+      {isLoading ? (
           <LoadingBlock />
         ) : queues.length === 0 ? (
           <EmptyState
@@ -209,7 +203,6 @@ export function Queues() {
         ) : (
           <DataTable columns={columns} rows={queues} rowKey={(q) => q.id} paginate="queues" />
         )}
-      </Card>
 
       {open !== null && <QueueModal id={open} onClose={() => setOpen(null)} />}
       {creating && <NewQueueModal onClose={() => setCreating(false)} onCreated={(id) => setOpen(id)} />}
