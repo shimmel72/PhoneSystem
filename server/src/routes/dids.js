@@ -130,7 +130,10 @@ const didSchema = z.object({
   // reseller does not set their own cost.
   wholesale_price_cents: z.coerce.number().min(0).optional(),
   cnam_enabled: z.coerce.boolean().optional(),
-  e911_address: z.string().optional(),
+  // No emergency address on a number. A 911 call carries the registered
+  // address of the device that dialled, which belongs to the person who
+  // holds it (Emergency, E911) -- the address follows the person, not the
+  // number. The column stays in the table for old installs; nothing reads it.
   status: z.enum(['active', 'suspended']).optional(),
 });
 
@@ -269,8 +272,8 @@ router.post(
     const info = db
       .prepare(
         `INSERT INTO dids (reseller_id, tenant_id, e164, label, monthly_price_cents,
-                           wholesale_price_cents, cnam_enabled, e911_address, status)
-         VALUES (?,?,?,?,?,?,?,?,?)`,
+                           wholesale_price_cents, cnam_enabled, status)
+         VALUES (?,?,?,?,?,?,?,?)`,
       )
       .run(
         resellerId,
@@ -280,7 +283,6 @@ router.post(
         body.monthly_price_cents ?? 100,
         req.scope.isSuper && body.wholesale_price_cents !== undefined ? body.wholesale_price_cents : 100,
         body.cnam_enabled ? 1 : 0,
-        body.e911_address ?? '',
         body.status ?? 'active',
       );
     audit(req, { action: 'did.created', entity: 'did', entityId: info.lastInsertRowid, detail: { e164 } });
@@ -515,7 +517,6 @@ const routeSchema = z.object({
   ]),
   destination_id: optionalId(),
   label: z.string().optional(),
-  e911_address: z.string().optional(),
   tenant_id: optionalId(),
   monthly_price_cents: z.coerce.number().min(0).optional(),
   wholesale_price_cents: z.coerce.number().min(0).optional(),
@@ -570,7 +571,7 @@ router.patch(
     // owns it, and publishes.
     const fields = [
       'destination_type', 'destination_id', 'label',
-      'e911_address', 'tenant_id', 'monthly_price_cents', 'wholesale_price_cents', 'status',
+      'tenant_id', 'monthly_price_cents', 'wholesale_price_cents', 'status',
     ];
     const sets = [];
     const params = [];

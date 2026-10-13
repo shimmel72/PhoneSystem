@@ -21,7 +21,6 @@ type Did = {
   destination_label: string;
   monthly_price_cents: number;
   cnam_enabled: number;
-  e911_address: string;
   status: string;
   // What a called party sees. `cnam` is what the account asked for and
   // `live` is what the CNAM databases are actually serving -- they differ
@@ -140,15 +139,6 @@ export function Numbers() {
       // nothing about whether anything had been published, which is the only
       // part that decides what shows up on a handset.
       render: (d) => <CnamCell did={d} />,
-    },
-    {
-      key: 'features',
-      header: 'Options',
-      render: (d) => (
-        <div className="flex flex-wrap gap-1">
-          {d.e911_address ? <Badge>E911</Badge> : <Badge tone="warning">no E911</Badge>}
-        </div>
-      ),
     },
     {
       key: 'price',
@@ -805,8 +795,12 @@ function AssignSpareModal({
 }
 
 /**
- * What the portal records about a number: who owns it, what it is called, and
- * the address emergency services are given.
+ * What the portal records about a number: who owns it and what it is called.
+ *
+ * Not an emergency address. A 911 call carries the registered address of the
+ * device that dialled, which belongs to the person who holds it -- set under
+ * Emergency (E911). The address follows the person, not the number, and a
+ * field here was one nothing ever read.
  *
  * Not where it rings. That belongs to the thing that answers -- see the note
  * further down.
@@ -817,7 +811,6 @@ function RouteModal({ did, onClose, invalidate }: { did: Did; onClose: () => voi
   const [form, setForm] = useState({
     label: did.label,
     tenant_id: did.tenant_id,
-    e911_address: did.e911_address,
   });
 
   const save = useAction({
@@ -890,9 +883,10 @@ function RouteModal({ did, onClose, invalidate }: { did: Did; onClose: () => voi
             : `Rings ${DEST_LABELS[did.destination_type] ?? did.destination_type} — change that under Call routing.`}
         </p>
 
-        <Field label="E911 service address" hint="Required for emergency calling in the US">
-          <Input value={form.e911_address} onChange={(e) => setForm((f) => ({ ...f, e911_address: e.target.value }))} />
-        </Field>
+        <p className="text-xs text-slate-500 dark:text-neutral-400">
+          Emergency addresses are kept per person, not per number: a 911 call carries the registered address
+          of the phone that dialled. Set them under Emergency (E911).
+        </p>
       </div>
     </Modal>
   );
