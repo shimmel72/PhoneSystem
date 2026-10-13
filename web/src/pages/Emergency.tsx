@@ -42,6 +42,7 @@ type Location = {
 };
 
 type Coverage = {
+  tenant_id: number;
   emergency_notify: string;
   total: number;
   covered: number;

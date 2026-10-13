@@ -46,15 +46,35 @@ router.get(
                             WHEN 'reseller' THEN (SELECT name FROM resellers WHERE id = t.owner_id)
                           END AS owner_name
                      FROM trunks t`;
-    const rows = s.unbounded
-      ? db.prepare(`${owned} ORDER BY t.name`).all()
-      : db
+    // Inside one customer: its own trunks first, then the shared ones that
+    // carry its calls when it has none -- its reseller's and the platform's.
+    // A customer's trunk is part of that customer's phone system, and a
+    // screen inside one that showed "no trunks" with the account's own trunk
+    // in the table was the reason this filter exists.
+    const tenantId = req.query.tenantId ? s.assertTenant(req.query.tenantId).id : null;
+    const rows = tenantId
+      ? db
           .prepare(
             `${owned}
-              WHERE t.owner_type='platform' OR (t.owner_type='reseller' AND t.owner_id=?)
-              ORDER BY t.name`,
+              WHERE (t.owner_type='tenant' AND t.owner_id=?)
+                 OR t.owner_type='platform'
+                 OR (t.owner_type='reseller' AND t.owner_id=(SELECT reseller_id FROM tenants WHERE id=?))
+              ORDER BY CASE t.owner_type WHEN 'tenant' THEN 0 WHEN 'reseller' THEN 1 ELSE 2 END, t.name`,
           )
-          .all(s.resellerId);
+          .all(tenantId, tenantId)
+      : s.unbounded
+        ? db.prepare(`${owned} ORDER BY t.name`).all()
+        : // Inside a reseller: the platform's, theirs, and every one of their
+          // customers' -- the trunks that carry that book's calls.
+          db
+            .prepare(
+              `${owned}
+                WHERE t.owner_type='platform'
+                   OR (t.owner_type='reseller' AND t.owner_id=?)
+                   OR (t.owner_type='tenant' AND t.owner_id IN (SELECT id FROM tenants WHERE reseller_id=?))
+                ORDER BY t.name`,
+            )
+            .all(s.resellerId, s.resellerId);
     // What the switch says, not what the column says.
     //
     // trunks.status defaults to 'registered', so a trunk reads as up from the

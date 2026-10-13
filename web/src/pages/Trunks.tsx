@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { useTenant } from '../lib/tenant';
 import { del, patch, useAction } from '../lib/hooks';
 import {
   Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
@@ -42,9 +43,13 @@ export function Trunks() {
   const [editing, setEditing] = useState<Trunk | null>(null);
   const [creating, setCreating] = useState(false);
 
+  // Inside a customer's phone system, the trunks are that customer's: its
+  // own, and the shared ones that carry its calls when it has none.
+  const tenant = useTenant();
+  const scoped = tenant.entered && tenant.current ? tenant.current : null;
   const { data: trunks = [], isLoading } = useQuery({
-    queryKey: ['trunks'],
-    queryFn: () => api<Trunk[]>('/platform/trunks'),
+    queryKey: ['trunks', scoped?.id ?? null],
+    queryFn: () => api<Trunk[]>(`/platform/trunks${qs({ tenantId: scoped?.id })}`),
   });
 
   const remove = useAction({
@@ -171,7 +176,11 @@ export function Trunks() {
     <>
       <PageHeader
         title="SIP trunks"
-        subtitle="Carrier connections that carry calls to and from the PSTN"
+        subtitle={
+          scoped
+            ? `The trunks that carry ${scoped.name}'s calls: its own, and the shared ones that stand in when it has none`
+            : 'Carrier connections that carry calls to and from the PSTN'
+        }
         actions={<Button variant="primary" onClick={() => setCreating(true)}>Add trunk</Button>}
       />
 
@@ -200,19 +209,23 @@ export function Trunks() {
       </Card>
 
       {(creating || editing) && (
-        <TrunkModal trunk={editing} onClose={() => { setCreating(false); setEditing(null); }} />
+        <TrunkModal trunk={editing} forTenant={scoped} onClose={() => { setCreating(false); setEditing(null); }} />
       )}
     </>
   );
 }
 
-function TrunkModal({ trunk, onClose }: { trunk: Trunk | null; onClose: () => void }) {
+function TrunkModal({
+  trunk, forTenant, onClose,
+}: { trunk: Trunk | null; forTenant?: { id: number; name: string } | null; onClose: () => void }) {
   const { isSuper } = useAuth();
   const [form, setForm] = useState<any>(
     trunk ?? {
       name: '', provider: '', host: '', port: 5060, username: '', password: '',
       transport: 'transport-udp', max_channels: 100, registration: true, status: 'registered',
-      owner_type: isSuper ? 'platform' : 'reseller',
+      // Added from inside a customer, a trunk is that customer's unless told otherwise.
+      owner_type: forTenant ? 'tenant' : isSuper ? 'platform' : 'reseller',
+      ...(forTenant ? { owner_id: forTenant.id } : {}),
     },
   );
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));

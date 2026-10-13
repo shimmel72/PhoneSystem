@@ -73,7 +73,15 @@ describe('the operator inside a reseller', () => {
          db.prepare("INSERT INTO plans (reseller_id,name,monthly_price_cents,wholesale_price_cents) VALUES (NULL,'Shelf',1000,500)").run();
          db.prepare("INSERT INTO plans (reseller_id,name,monthly_price_cents,wholesale_price_cents) VALUES (2,'Beacon only',1200,500)").run();
          db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164,status) VALUES (1,1,'+12165550001','active')").run();
-         db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164,status) VALUES (2,3,'+12165550002','active')").run();`,
+         db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164,status) VALUES (2,3,'+12165550002','active')").run();
+         // Trunks: the platform's, one of Beacon's own, and one per customer
+         // -- Acme's (Northwind's book) and Orion's (Beacon's).
+         const trunk = db.prepare(\`INSERT INTO trunks (owner_type,owner_id,name,provider,host,port,username,password,max_channels,status)
+                                   VALUES (?,?,?,?,?,?,?,?,?,?)\`);
+         trunk.run('platform', null, 'Platform main', 'Telnyx', 'sip.telnyx.example', 5060, 'plat', 'x', 100, 'registered');
+         trunk.run('reseller', 2, 'Beacon BYO', 'Level3', 'sbc.beacon.example', 5060, 'bc', 'x', 50, 'registered');
+         trunk.run('tenant', 1, 'Acme (acme)', 'Telnyx', 'sip.telnyx.example', 5060, 'acme', 'x', 10, 'registered');
+         trunk.run('tenant', 3, 'Orion (orion)', 'Telnyx', 'sip.telnyx.example', 5060, 'orion', 'x', 10, 'registered');`,
       ],
       { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
     );
@@ -155,6 +163,32 @@ describe('the operator inside a reseller', () => {
     });
     assert.equal(r.status, 201, r.text);
     assert.equal(r.body.data.reseller_id, 2);
+  });
+
+  test("inside a reseller, the trunks are the platform's, theirs, and their customers'", async () => {
+    // A customer's trunk is part of that customer's phone system, and the
+    // book's trunks are what carry the book's calls. Before this, the list
+    // inside a reseller left every per-customer trunk out and read "no
+    // trunks configured" with the account's own trunk in the table.
+    const names = (r) => r.body.data.map((t) => t.name).sort();
+    const everything = await api('/platform/trunks', { token: tokens.super });
+    assert.deepEqual(names(everything), ['Acme (acme)', 'Beacon BYO', 'Orion (orion)', 'Platform main']);
+
+    const northwind = await api('/platform/trunks', { token: tokens.super, reseller: 1 });
+    assert.deepEqual(names(northwind), ['Acme (acme)', 'Platform main']);
+
+    const beacon = await api('/platform/trunks', { token: tokens.super, reseller: 2 });
+    assert.deepEqual(names(beacon), ['Beacon BYO', 'Orion (orion)', 'Platform main']);
+  });
+
+  test("inside a customer, the trunks are the ones that carry that customer's calls", async () => {
+    // Its own first, then the shared ones that stand in when it has none.
+    const orion = await api('/platform/trunks?tenantId=3', { token: tokens.super });
+    assert.equal(orion.status, 200, orion.text);
+    assert.deepEqual(orion.body.data.map((t) => t.name), ['Orion (orion)', 'Beacon BYO', 'Platform main']);
+    // Another reseller's customer is out of reach from inside the first.
+    const reach = await api('/platform/trunks?tenantId=3', { token: tokens.super, reseller: 1 });
+    assert.equal(reach.status, 404, reach.text);
   });
 
   test('the operator keeps the platform’s own tools while inside', async () => {
