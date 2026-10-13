@@ -67,7 +67,20 @@ router.get(
                 e.number AS extension_number,
                 l.id AS location_id, l.caller_name, l.company_name, l.street, l.unit,
                 l.city, l.state, l.postal_code, l.country, l.status, l.notes,
-                l.verified_at, l.updated_at
+                l.verified_at, l.updated_at,
+                -- What the carrier holds, and the number it would ring back.
+                -- These were left out, so the page could never show a
+                -- registration: every row read "not registered" with the
+                -- endpoint sitting in the table beside it.
+                l.callback_number, l.provider, l.provider_endpoint_id, l.provider_error, l.sip_from_id,
+                -- What the callback defaults to: the line's own direct number,
+                -- else the account's first.
+                coalesce(
+                  (SELECT n.e164 FROM dids n
+                    WHERE n.destination_type = 'extension' AND n.destination_id = e.id AND n.status = 'active'
+                    ORDER BY n.id LIMIT 1),
+                  (SELECT n.e164 FROM dids n WHERE n.tenant_id = d.tenant_id AND n.status = 'active' ORDER BY n.id LIMIT 1)
+                ) AS direct_number
            FROM devices d
            LEFT JOIN users u          ON u.id = d.user_id
            LEFT JOIN extensions e     ON e.id = d.extension_id
@@ -86,7 +99,7 @@ router.get(
           ...r,
           is_mine: r.user_id === req.user.id,
           ...(hidden
-            ? { street: null, unit: null, city: null, state: null, postal_code: null, caller_name: null }
+            ? { street: null, unit: null, city: null, state: null, postal_code: null, caller_name: null, callback_number: null }
             : {}),
           dispatchable: isDispatchable(r.location_id ? r : null),
           formatted: r.location_id && !hidden ? formatAddress(r) : '',

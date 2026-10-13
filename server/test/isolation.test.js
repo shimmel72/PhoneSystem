@@ -3079,6 +3079,21 @@ describe('E911 carrier provisioning', () => {
     assert.ok(reg.body.data.location.sip_from_id);
     assert.ok(reg.body.data.location.sip_geolocation_id);
     assert.ok(reg.body.data.location.provider_endpoint_id);
+
+    // And the page's list says so. The list left the carrier columns out,
+    // so every row read "not registered" with the endpoint sitting in the
+    // table beside it, and the dialog opened with the callback number blank.
+    const rows = (await api('/e911?tenantId=1', { token: tokens.acme })).body.data;
+    const row = rows.find((r) => r.device_id === device.id);
+    assert.equal(row.provider_endpoint_id, reg.body.data.location.provider_endpoint_id);
+    assert.equal(row.callback_number, reg.body.data.location.callback_number);
+    assert.equal(row.dispatchable, true);
+    assert.match(String(row.direct_number), /^\+\d{8,15}$/);
+    // A colleague's callback number is theirs, like their address.
+    const theirs = (await api('/e911?tenantId=1', { token: tokens.acmeUser })).body.data.find(
+      (r) => r.user_id && !r.is_mine && r.location_id,
+    );
+    if (theirs) assert.equal(theirs.callback_number, null);
   });
 
   test('what the carrier holds can be read back and compared with what the portal stored', async () => {
