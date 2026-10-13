@@ -148,7 +148,12 @@ router.get(
         account,
         line: ext ?? null,
         mailbox: mailbox ?? null,
-        devices,
+        // The mobile app's installs are devices on the line too, but they are
+        // included with service: they never count against the plan's limit,
+        // and the page must not read "2 of 2" because somebody signed in on
+        // their phone.
+        devices: devices.map((d) => ({ ...d, counts_against_plan: d.kind !== 'mobile' })),
+        devices_counted: devices.filter((d) => d.kind !== 'mobile').length,
         numbers,
         location,
         // What the account records by default, so the person's own setting can
@@ -158,7 +163,8 @@ router.get(
         // rather than making somebody go and look.
         account_recording_retention: recording?.retention_days ?? null,
         // How many lines their plan allows, which is what decides whether the
-        // Devices tab may offer another.
+        // Devices tab may offer another. Measured against devices_counted,
+        // never against the mobile app's installs.
         device_allowance: plan?.max_extensions ?? null,
       },
     });

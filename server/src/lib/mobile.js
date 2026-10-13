@@ -83,9 +83,15 @@ export function assertCanUseApp(user) {
   }
   const listed = membership(user.id, user.tenant_id);
   // A phone account is inherently an endpoint user of its own company -- see
-  // isInherent() -- so only a portal account has to actually be listed.
+  // isInherent() -- so only a portal account has to actually be listed. And
+  // a line is service, and service includes the app: an administrator who
+  // holds an extension on the account is in, listed or not, which covers
+  // accounts given service before the listing existed.
   const inherent = (user.account_kind ?? 'portal') === 'phone';
-  if (!inherent && (!listed || listed.status !== 'active')) {
+  const holdsLine = Boolean(
+    db.prepare('SELECT 1 FROM extensions WHERE user_id = ? AND tenant_id = ?').get(user.id, user.tenant_id),
+  );
+  if (!inherent && !holdsLine && (!listed || listed.status !== 'active')) {
     throw new HttpError(
       403,
       'That login is not on this account’s phone system, so it has no line to ring. ' +

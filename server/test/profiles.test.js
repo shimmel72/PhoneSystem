@@ -146,6 +146,25 @@ describe('a person and their service', () => {
     assert.equal(profile.devices[0].sip_username, 'acme-1001');
   });
 
+  test('a mobile app install is a device on the line, and never counts against the plan', async () => {
+    // The app is included with service. Signing in on a phone adds the
+    // install to the line -- it has to, to ring -- but a person on a plan
+    // that allows one device must not read as over the limit for it.
+    const signin = await api('/auth/mobile/login', {
+      method: 'POST',
+      body: { email: 'dana@acme.com', password: 'test-password-1234', install_id: 'dana-phone-1' },
+    });
+    assert.equal(signin.status, 200, JSON.stringify(signin.body));
+
+    const profile = (await api(`/people/${dana}`)).body.data;
+    const install = profile.devices.find((d) => d.kind === 'mobile');
+    assert.ok(install, 'the install is a device on the line');
+    assert.equal(install.counts_against_plan, false);
+    assert.equal(profile.devices.filter((d) => d.kind !== 'mobile').length, 1, 'the desk phone');
+    assert.equal(profile.devices_counted, 1);
+    assert.ok(profile.devices.length > profile.devices_counted);
+  });
+
   test('an extension already in use is refused, not duplicated', async () => {
     const other = await api('/users', {
       method: 'POST',

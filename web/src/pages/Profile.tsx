@@ -740,17 +740,24 @@ function Devices({ person, canEdit }: { person: any; canEdit: boolean }) {
   // What their plan allows against what they hold. A plan that permits two
   // lines and a person holding two is not a fault, and it is the reason the
   // Add button is not offered -- said rather than left to a failed save.
+  //
+  // The mobile app's installs are included with service and never count:
+  // a person with a desk phone on a one-line plan who signs in on their
+  // phone is not over any limit.
   const allowance = person.device_allowance;
-  const room = allowance === null || person.devices.length < allowance;
+  const counted = person.devices_counted ?? person.devices.filter((d: any) => d.counts_against_plan !== false).length;
+  const installs = person.devices.length - counted;
+  const room = allowance === null || counted < allowance;
 
   return (
     <Card>
       <CardHeader
         title="Devices"
         subtitle={
-          allowance === null
-            ? `${person.devices.length} registered to this person`
-            : `${person.devices.length} of ${allowance} allowed by ${person.plan?.name ?? 'their plan'}`
+          (allowance === null
+            ? `${counted} registered to this person`
+            : `${counted} of ${allowance} allowed by ${person.plan?.name ?? 'their plan'}`) +
+          (installs ? ` · ${installs} mobile app install${installs === 1 ? '' : 's'}, included with service` : '')
         }
         action={
           canEdit && (
@@ -767,7 +774,12 @@ function Devices({ person, canEdit }: { person: any; canEdit: boolean }) {
           {person.devices.map((d: any) => (
             <div key={d.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
               <div>
-                <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">{d.label}</p>
+                <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">
+                  {d.label}
+                  {d.counts_against_plan === false && (
+                    <Badge tone="info" className="ml-2">mobile app · included</Badge>
+                  )}
+                </p>
                 <p className="text-xs text-slate-500 dark:text-neutral-400">
                   <code>{d.sip_username}</code>
                   {d.vendor || d.model ? ` · ${[d.vendor, d.model].filter(Boolean).join(' ')}` : ''}

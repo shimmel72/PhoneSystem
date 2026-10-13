@@ -122,6 +122,13 @@ describe('the mobile softphone', () => {
          db.prepare('INSERT INTO endpoint_users (tenant_id,user_id) VALUES (1,13)').run();
          db.prepare(\`INSERT INTO extensions (id,tenant_id,user_id,number,display_name)
                      VALUES (2,1,13,'1002','Alex at Acme')\`).run();
+         // Given service before the listing existed: a line, and no row in
+         // endpoint_users. Service includes the app, so this one is in too.
+         db.prepare(\`INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id,
+                                        plan_id,account_kind)
+                     VALUES (14,'line-only@acme.com','Lee Line',?,'customer_admin',1,1,1,'portal')\`).run(h);
+         db.prepare(\`INSERT INTO extensions (id,tenant_id,user_id,number,display_name)
+                     VALUES (3,1,14,'1003','Lee Line')\`).run();
          db.prepare(\`INSERT INTO extensions (id,tenant_id,user_id,number,display_name)
                      VALUES (1,1,10,'1001','Dana Reyes')\`).run();
          // The desk phone, so "rings with the desk phone" is a real claim
@@ -283,6 +290,14 @@ describe('the mobile softphone', () => {
     });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.equal(res.body.data?.user?.id ?? res.body.user?.id, 13);
+  });
+
+  test('a line is service, and service includes the app: a holder who was never listed is in', async () => {
+    const res = await api('/auth/mobile/login', {
+      method: 'POST',
+      body: { email: 'line-only@acme.com', password: PASSWORD, install_id: 'lee-phone' },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
   });
 
   test('an administrator with no line is refused, and told the fix', async () => {
