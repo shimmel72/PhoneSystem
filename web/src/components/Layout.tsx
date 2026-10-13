@@ -373,8 +373,7 @@ export function Layout() {
                   // This tab *is* the customer's phone system, opened for it
                   // from the console, so leaving closes it (lib/tenant.tsx,
                   // rule 3) -- and goes back to the tab that opened it, which
-                  // is the console (or the customer tab whose "Also open"
-                  // made this one). The tab was opened without noopener for
+                  // is the console. The tab was opened without noopener for
                   // this: the opener is the way back. Focus is handed over
                   // before closing, inside the click, because a browser
                   // allows one window to raise another only on a user's

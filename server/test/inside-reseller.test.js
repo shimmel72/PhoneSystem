@@ -170,15 +170,22 @@ describe('the operator inside a reseller', () => {
     // book's trunks are what carry the book's calls. Before this, the list
     // inside a reseller left every per-customer trunk out and read "no
     // trunks configured" with the account's own trunk in the table.
-    const names = (r) => r.body.data.map((t) => t.name).sort();
+    // Includes and excludes rather than the exact list: a customer created
+    // earlier in this file brought a trunk of its own with it.
+    const names = (r) => r.body.data.map((t) => t.name);
+    const has = (r, ...want) => want.forEach((n) => assert.ok(names(r).includes(n), `${n} missing from ${names(r)}`));
+    const lacks = (r, ...want) => want.forEach((n) => assert.ok(!names(r).includes(n), `${n} should not be in ${names(r)}`));
+
     const everything = await api('/platform/trunks', { token: tokens.super });
-    assert.deepEqual(names(everything), ['Acme (acme)', 'Beacon BYO', 'Orion (orion)', 'Platform main']);
+    has(everything, 'Acme (acme)', 'Beacon BYO', 'Orion (orion)', 'Platform main');
 
     const northwind = await api('/platform/trunks', { token: tokens.super, reseller: 1 });
-    assert.deepEqual(names(northwind), ['Acme (acme)', 'Platform main']);
+    has(northwind, 'Acme (acme)', 'Platform main');
+    lacks(northwind, 'Beacon BYO', 'Orion (orion)');
 
     const beacon = await api('/platform/trunks', { token: tokens.super, reseller: 2 });
-    assert.deepEqual(names(beacon), ['Beacon BYO', 'Orion (orion)', 'Platform main']);
+    has(beacon, 'Beacon BYO', 'Orion (orion)', 'Platform main');
+    lacks(beacon, 'Acme (acme)');
   });
 
   test("inside a customer, the trunks are the ones that carry that customer's calls", async () => {
