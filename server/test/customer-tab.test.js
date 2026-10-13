@@ -72,8 +72,11 @@ describe('a customer opens in a tab of its own', () => {
     assert.match(leave, /if \(!back\) \{\s*navigate\('\/'\);\s*return;/);
   });
 
-  test('the switcher inside a customer opens another tab; it does not switch this one', () => {
-    assert.match(layout, /tenant\.open\(Number\(e\.target\.value\)\)/);
+  test('there is no switcher inside a customer: one tab is one customer, and the console opens the rest', () => {
+    // The "Also open" dropdown was taken out. A tab inside a customer is
+    // that customer; another is opened from the console, not from here.
+    assert.doesNotMatch(layout, /Also open/);
+    assert.doesNotMatch(layout, /Another customer/);
     assert.doesNotMatch(layout, /tenant\.setTenantId\(/, 'switching in place would make one tab two customers');
   });
 

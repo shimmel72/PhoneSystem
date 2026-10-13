@@ -3,7 +3,7 @@ import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth, ROLE_LABEL } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
 import { useReseller } from '../lib/reseller';
-import { Badge, Button, cx, Select, StatusDot } from './ui';
+import { Badge, Button, cx, StatusDot } from './ui';
 import { SkywayMark, SkywayWordmark } from './Brand';
 import { useTheme } from '../lib/theme';
 
@@ -404,31 +404,6 @@ export function Layout() {
                 Leave
               </Button>
             </div>
-          )}
-
-          {/* Another customer opens in another tab: one tab is one customer,
-              and this one stays whose it is. */}
-          {tenant.switchable && inPbx && tenant.tenants.length > 1 && (
-            <label className="flex min-w-0 items-center gap-2">
-              <span className="hidden text-xs text-slate-500 sm:inline dark:text-neutral-400">Also open</span>
-              <Select
-                value=""
-                aria-label="Open another customer in a new tab"
-                onChange={(e) => {
-                  if (e.target.value) tenant.open(Number(e.target.value));
-                }}
-                className="max-w-56 py-1.5 text-xs"
-              >
-                <option value="">Another customer…</option>
-                {tenant.tenants
-                  .filter((t) => t.id !== tenant.tenantId)
-                  .map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                    </option>
-                  ))}
-              </Select>
-            </label>
           )}
 
           {!tenant.switchable && user.tenant && (
