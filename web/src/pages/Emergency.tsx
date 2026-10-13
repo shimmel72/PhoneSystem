@@ -4,7 +4,7 @@ import { api, qs } from '../lib/api';
 import { fieldError } from '../lib/errors';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
-import { post, put, useAction } from '../lib/hooks';
+import { patch, post, put, useAction } from '../lib/hooks';
 import { relative } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
@@ -201,6 +201,18 @@ export function Emergency() {
   const rows = isPlainUser ? locations.filter((l) => l.is_mine) : locations;
   const missing = coverage ? coverage.total - coverage.covered : 0;
 
+  // Who on site is told when 911 is dialled. Set here, where the gap is
+  // reported, rather than only under Settings: the person reading "not set"
+  // on this page is the person who should be able to fix it on this page.
+  const [notify, setNotify] = useState<string | null>(null);
+  const notifyValue = notify ?? coverage?.emergency_notify ?? '';
+  const saveNotify = useAction({
+    request: () => patch(`/tenants/${coverage?.tenant_id}`, { emergency_notify: notifyValue.trim() }),
+    invalidate: [['e911-coverage'], ['tenant'], ['tenants']],
+    success: (d: any) => (d?.emergency_notify ? `911 alerts will go to ${d.emergency_notify}` : 'On-site alert switched off'),
+    onDone: () => setNotify(null),
+  });
+
   return (
     <>
       <PageHeader
@@ -239,6 +251,42 @@ export function Emergency() {
             />
           </div>
 
+          <Card className="mb-6">
+            <CardHeader
+              title="On-site notification"
+              subtitle="Who is told the moment 911 is dialled from this account, so somebody can meet the responders. Required by Kari's Law."
+            />
+            <div className="space-y-3 px-5 py-4">
+              <ErrorNote error={saveNotify.error} />
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                <Field
+                  label="Send the alert to"
+                  className="flex-1"
+                  hint="An email address, or an extension to ring with a spoken alert. Leave blank to switch it off."
+                  error={fieldError(saveNotify.error, 'emergency_notify')}
+                >
+                  <Input
+                    value={notifyValue}
+                    onChange={(e) => setNotify(e.target.value)}
+                    placeholder="frontdesk@yourcompany.com or 100"
+                  />
+                </Field>
+                <Button
+                  variant="primary"
+                  disabled={saveNotify.isPending || notify === null || notify.trim() === (coverage.emergency_notify ?? '')}
+                  onClick={() => saveNotify.mutate(undefined)}
+                >
+                  {saveNotify.isPending ? 'Saving…' : 'Save'}
+                </Button>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-neutral-400">
+                The alert carries the extension that dialled, the caller's name and the registered address. It goes
+                out as the call is placed, before it connects, and every alert is logged on the switch whether or
+                not it could be delivered.
+              </p>
+            </div>
+          </Card>
+
           {(missing > 0 || !coverage.emergency_notify) && (
             <Card className="mb-6 border-amber-300 dark:border-amber-800">
               <CardHeader
@@ -248,7 +296,7 @@ export function Emergency() {
               <div className="px-5 py-4">
                 {!coverage.emergency_notify && (
                   <p className="mb-3 text-sm text-amber-800 dark:text-amber-300">
-                    No on-site notification address is set. Add one in Settings so somebody at the site is
+                    No on-site notification is set. Fill in who to alert above, so somebody at the site is
                     told when 911 is dialled.
                   </p>
                 )}

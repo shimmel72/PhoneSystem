@@ -205,7 +205,15 @@ const tenantSchema = z.object({
   status: z.enum(['active', 'suspended', 'trial']).optional(),
   // Kari's Law: who on site is alerted when 911 is dialled. An account
   // administrator owns this, not the reseller -- they are the ones on site.
-  emergency_notify: z.string().optional(),
+  // One place: an email address, or an extension to ring with the spoken
+  // alert -- what notify-911.sh on the switch can deliver to. Checked here
+  // so a typo is a message now rather than a 911 call nobody was told about.
+  emergency_notify: z
+    .string()
+    .trim()
+    .max(120)
+    .regex(/^$|^[^\s@]+@[^\s@]+\.[^\s@]+$|^\d{2,10}$/, 'Enter an email address, or an extension number to ring')
+    .optional(),
   // Whether this account's calls may carry protected health information.
   //
   // Not a customer-settable field, and that is the point: it changes what the
