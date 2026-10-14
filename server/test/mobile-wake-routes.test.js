@@ -87,20 +87,27 @@ describe('waking an app reached through a group or a queue', () => {
          for (const [id, num, name] of [[1,'1001','Dana'],[2,'1002','Sam'],[3,'1003','Lobby']]) {
            db.prepare(\`INSERT INTO extensions (id,tenant_id,number,display_name)
                        VALUES (?,1,?,?)\`).run(id, num, name);
+           // Desk phones that have registered, so they are ones a line rings.
            db.prepare(\`INSERT INTO devices (tenant_id,extension_id,label,kind,
-                                            sip_username,sip_password,transport,codecs)
-                       VALUES (1,?,'desk','desk_phone',?,'x','transport-udp','ulaw')\`)
+                                            sip_username,sip_password,transport,codecs,last_seen_at)
+                       VALUES (1,?,'desk','desk_phone',?,'x','transport-udp','ulaw',datetime('now'))\`)
              .run(id, 'acme-' + num);
          }
+         db.prepare(\`INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id)
+                     VALUES (50,'apps@acme.com','Apps',' ','customer_user',1,1)\`).run();
          // Both apps are their lines' call controllers: beside a desk phone
          // an app that is not one is left to the desk phone, and an app
          // that does not ring is not woken. The last test flips one back.
+         // Each with the push token a controller needs to hold its line.
          for (const [ext, user] of [[1,'acme-app-dana'],[2,'acme-app-sam']]) {
-           db.prepare(\`INSERT INTO devices (tenant_id,extension_id,label,kind,
+           const { lastInsertRowid } = db.prepare(\`INSERT INTO devices (tenant_id,user_id,extension_id,label,kind,
                                             sip_username,sip_password,transport,codecs,install_id,
                                             call_controller)
-                       VALUES (1,?,'app','mobile',?,'x','transport-udp','opus',?,1)\`)
+                       VALUES (1,50,?,'app','mobile',?,'x','transport-udp','opus',?,1)\`)
              .run(ext, user, 'i-' + ext);
+           db.prepare(\`INSERT INTO push_tokens (tenant_id,user_id,device_id,platform,token,token_hash,status)
+                       VALUES (1,50,?,'android',?,?,'active')\`)
+             .run(lastInsertRowid, 'tok-' + user, 'hash-' + user);
          }
          db.prepare(\`INSERT INTO ring_groups (id,tenant_id,name,number,members)
                      VALUES (1,1,'Sales','2000','["1001","1002","1003"]')\`).run();

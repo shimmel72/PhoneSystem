@@ -55,11 +55,13 @@ describe('what rings for a line', () => {
     for (const [id, n] of [[1, '1001'], [2, '1002'], [3, '1003'], [4, '1004']]) {
       db.prepare('INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (?,1,?,?)').run(id, n, `Line ${n}`);
     }
+    // Registered, every one: a handset that has never registered does not
+    // keep an app quiet (see ringable), and these stand for real phones.
     const dev = (ext, sip, extra = {}) =>
       db
         .prepare(
-          `INSERT INTO devices (tenant_id,extension_id,label,sip_username,sip_password,status,user_id)
-           VALUES (1,?,?,?,'x',?,?)`,
+          `INSERT INTO devices (tenant_id,extension_id,label,sip_username,sip_password,status,user_id,last_seen_at)
+           VALUES (1,?,?,?,'x',?,?,datetime('now'))`,
         )
         .run(ext, sip, sip, extra.status ?? 'active', extra.user ?? null);
     // 1001: a desk phone and a softphone, named the way a real account names
@@ -228,10 +230,11 @@ describe('what rings for a line', () => {
   // with none the handsets do and the apps stay quiet. See ringable().
 
   test('ringable: the controller, else the handsets, else everything', () => {
-    const desk = { sip_username: 'd', kind: 'desk_phone', call_controller: 0 };
-    const soft = { sip_username: 's', kind: 'softphone', call_controller: 0 };
-    const app = { sip_username: 'a', kind: 'mobile', call_controller: 0 };
-    const boss = { sip_username: 'b', kind: 'mobile', call_controller: 1 };
+    const seen = '2026-10-01 09:00:00';
+    const desk = { sip_username: 'd', kind: 'desk_phone', call_controller: 0, last_seen_at: seen };
+    const soft = { sip_username: 's', kind: 'softphone', call_controller: 0, last_seen_at: seen };
+    const app = { sip_username: 'a', kind: 'mobile', call_controller: 0, push_status: 'active' };
+    const boss = { sip_username: 'b', kind: 'mobile', call_controller: 1, push_status: 'active' };
     assert.deepEqual(asterisk.ringable([desk, soft, app]), [desk, soft], 'no controller: the handsets, not the app');
     assert.deepEqual(asterisk.ringable([desk, soft, boss]), [boss], 'a controller: it alone');
     assert.deepEqual(asterisk.ringable([desk, app, boss]), [boss], 'the other app is quiet too');
@@ -250,8 +253,15 @@ describe('what rings for a line', () => {
     assert.deepEqual(asterisk.ringable([desk, gone]), [desk], 'a retired controller: the desk phone again');
     assert.deepEqual(asterisk.ringable([desk, gone, live]), [live], 'the controller that is still there');
     assert.deepEqual(asterisk.ringable([gone]), [gone], 'alone on the line, it is still what there is');
+    // No token at all cannot be woken either: its login was deleted, or the
+    // app never handed one over. It does not silence the desk phone.
     const untokened = { ...boss, push_status: null };
-    assert.deepEqual(asterisk.ringable([desk, untokened]), [untokened], 'no token at all: trusted');
+    assert.deepEqual(asterisk.ringable([desk, untokened]), [desk], 'no token: the desk phone keeps the line');
+    // A desk phone row nobody ever plugged in -- every line is created with
+    // one -- does not keep the app quiet: the line rings what it has.
+    const placeholder = { ...desk, last_seen_at: null };
+    assert.deepEqual(asterisk.ringable([placeholder, app]), [placeholder, app], 'an unregistered desk row: both');
+    assert.deepEqual(asterisk.ringable([placeholder, desk, app]), [desk], 'a registered handset still takes it');
   });
 
   test('a controller whose token the platform retired leaves the line to the desk phone until it registers again', () => {
@@ -304,11 +314,17 @@ describe('what rings for a line', () => {
   });
 
   test('an app beside a desk phone leaves the ringing to the desk phone until it is made the call controller', () => {
-    // 1002 has one phone, acme-m2n4bb. Give it the app as well, and a seat
-    // in the queue so the members view is exercised too.
+    // 1002 has one phone, acme-m2n4bb. Give it the app as well, with the
+    // push token a controller needs, and a seat in the queue so the members
+    // view is exercised too.
     db.prepare(
       `INSERT INTO devices (id,tenant_id,extension_id,label,kind,sip_username,sip_password,install_id)
        VALUES (90,1,2,'app','mobile','acme-app-two','x','i-two')`,
+    ).run();
+    db.prepare("INSERT INTO users (id,email,name,password_hash,role,tenant_id) VALUES (7,'app@x','App','x','customer_user',1)").run();
+    db.prepare(
+      `INSERT INTO push_tokens (tenant_id,user_id,device_id,platform,token,token_hash,status)
+       VALUES (1,7,90,'android','t90','h90','active')`,
     ).run();
     db.prepare('INSERT INTO queue_members (queue_id,extension_id,position,penalty) VALUES (30,2,3,0)').run();
     const queueHas = () =>
@@ -357,7 +373,9 @@ describe('what rings for a line', () => {
       assert.match(done, /"PJSIP\/acme-app-two-"\]\?Set\(DB\(wrapup\/1\/640\/1002\)/);
       assert.match(done, /"PJSIP\/acme-m2n4bb-"\]\?Set\(DB\(wrapup\/1\/640\/1002\)/);
     } finally {
+      db.prepare('DELETE FROM push_tokens WHERE device_id = 90').run();
       db.prepare('DELETE FROM devices WHERE id = 90').run();
+      db.prepare('DELETE FROM users WHERE id = 7').run();
       db.prepare('DELETE FROM queue_members WHERE queue_id = 30 AND extension_id = 2').run();
     }
   });

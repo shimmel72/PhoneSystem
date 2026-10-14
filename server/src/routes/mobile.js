@@ -64,6 +64,17 @@ function installFor(req, installId) {
       `SELECT * FROM devices WHERE tenant_id = ? AND install_id = ? AND kind = 'mobile'`,
     )
     .get(req.user.tenant_id, String(installId));
+  // An install nobody holds is bound to the session that names it, the same
+  // rule sign-in applies (deviceForInstall). Its login was deleted, or moved
+  // to the staff table at an upgrade, and the app signed in again as the
+  // same person under a new row. Before sign-in bound it, every request from
+  // such an app was refused here, so its push token was never saved and
+  // nothing could wake the phone; this lets the apps already in that state
+  // recover on their next request rather than at their next sign-in.
+  if (device && device.user_id == null) {
+    db.prepare('UPDATE devices SET user_id = ? WHERE id = ? AND user_id IS NULL').run(req.user.id, device.id);
+    device.user_id = req.user.id;
+  }
   if (!device || device.user_id !== req.user.id) {
     throw new HttpError(410, 'This installation is no longer registered on the account.');
   }

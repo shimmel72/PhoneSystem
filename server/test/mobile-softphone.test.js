@@ -537,19 +537,37 @@ describe('the mobile softphone', () => {
     // Dana's line has a desk phone. Her first install starts off -- the
     // desk phone takes the calls -- and the configuration says so, where
     // the Settings screen shows it, rather than leaving her to miss calls.
+    query(`db.prepare("UPDATE devices SET last_seen_at = datetime('now') WHERE id = 1").run(); return 1;`);
+    const token = (install, t) =>
+      api('/mobile/push-token', {
+        method: 'POST',
+        token: install.body.token,
+        body: { token: t, platform: 'android', install_id: install.id, voip: false },
+      });
     const first = await login({ install_id: 'ctl-1', label: 'Dana phone', platform: 'android' });
+    first.id = 'ctl-1';
     assert.equal(first.status, 200, JSON.stringify(first.body));
     assert.equal(first.body.config.settings.call_controller, false, 'the first install ever starts off');
     const quiet = (warnings) => warnings.find((w) => /does not ring for them/.test(w));
     assert.match(quiet(first.body.config.warnings) ?? '', /The desk phone "Dana desk" takes your line's calls/);
 
-    // She switches it on, as the app's Settings screen does. The notice goes.
+    // She switches it on, as the app's Settings screen does. With no push
+    // token yet the switch could not wake this phone, so the line stays with
+    // the desk phone and the notice says why; the token arrives, as it does
+    // at every launch, and the notice goes.
     const on = await api('/mobile/settings', {
       method: 'PATCH',
       token: first.body.token,
       body: { install_id: 'ctl-1', call_controller: true },
     });
     assert.equal(on.status, 200, JSON.stringify(on.body));
+    const tokenless = await api('/mobile/config?install_id=ctl-1', { token: first.body.token });
+    assert.match(
+      tokenless.body.data.warnings.find((w) => /no working push token/.test(w)) ?? '',
+      /This phone is your Call controller, but the phone system has no working push token for it/,
+      JSON.stringify(tokenless.body.data.warnings),
+    );
+    assert.equal((await token(first, 'fcm-token-ctl-1-aaaaaaaa')).status, 200);
     const again = await api('/mobile/config?install_id=ctl-1', { token: first.body.token });
     assert.equal(quiet(again.body.data.warnings), undefined, JSON.stringify(again.body.data.warnings));
 
@@ -557,20 +575,65 @@ describe('the mobile softphone', () => {
     // start at the column's default and silence the phone she had just set
     // up to ring. It takes her answer instead.
     const next = await login({ install_id: 'ctl-2', label: 'Dana phone again', platform: 'android' });
+    next.id = 'ctl-2';
     assert.equal(next.status, 200, JSON.stringify(next.body));
     assert.equal(next.body.config.settings.call_controller, true, 'the new install inherits the answer');
-    assert.equal(quiet(next.body.config.warnings), undefined, JSON.stringify(next.body.config.warnings));
+    assert.equal((await token(next, 'fcm-token-ctl-2-bbbbbbbb')).status, 200);
+    const settled = await api('/mobile/config?install_id=ctl-2', { token: next.body.token });
+    assert.equal(quiet(settled.body.data.warnings), undefined, JSON.stringify(settled.body.data.warnings));
 
     // And an old controller the platform has written off no longer silences
     // the new one. Retire ctl-1's token, as Google would after an uninstall,
     // switch ctl-2 off, and the line is the desk phone's -- not ctl-1's.
     query(`
-      db.prepare(\`INSERT INTO push_tokens (tenant_id,user_id,device_id,platform,token,token_hash,status)
-                  SELECT 1, 10, id, 'android', 'tok-ctl-1', 'hash-ctl-1', 'rejected' FROM devices WHERE install_id = 'ctl-1'\`).run();
+      db.prepare(\`UPDATE push_tokens SET status = 'rejected'
+                   WHERE device_id = (SELECT id FROM devices WHERE install_id = 'ctl-1')\`).run();
       db.prepare("UPDATE devices SET call_controller = 0 WHERE install_id = 'ctl-2'").run();
       return 1;`);
     const left = await api('/mobile/config?install_id=ctl-2', { token: next.body.token });
     assert.match(quiet(left.body.data.warnings) ?? '', /The desk phone "Dana desk" takes/, JSON.stringify(left.body.data.warnings));
+  });
+
+  test('an install whose login was removed is taken up by the login that signs in on it, and can hand its token over', async () => {
+    // The login an install signed in as is deleted, or moved to the staff
+    // table at an upgrade: devices.user_id goes empty and the token goes with
+    // the login. Signing in again on that handset used to adopt the install
+    // without binding it, and every request after that was refused as "no
+    // longer registered" -- the token was never saved, and nothing could wake
+    // the phone.
+    const before = await login({ install_id: 'orphan-1', label: 'Dana phone', platform: 'android' });
+    assert.equal(before.status, 200, JSON.stringify(before.body));
+    query(`db.prepare("UPDATE devices SET user_id = NULL WHERE install_id = 'orphan-1'").run(); return 1;`);
+
+    const back = await login({ install_id: 'orphan-1', platform: 'android' });
+    assert.equal(back.status, 200, JSON.stringify(back.body));
+    const held = query(`return db.prepare("SELECT user_id FROM devices WHERE install_id = 'orphan-1'").get();`);
+    assert.equal(held.user_id, 10, 'the install is bound to the login that signed in on it');
+    const config = await api('/mobile/config?install_id=orphan-1', { token: back.body.token });
+    assert.equal(config.status, 200, JSON.stringify(config.body));
+    const saved = await api('/mobile/push-token', {
+      method: 'POST',
+      token: back.body.token,
+      body: { token: 'fcm-token-orphan-1-cccccccc', platform: 'android', install_id: 'orphan-1', voip: false },
+    });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+
+    // And an app already in that state -- signed in, unbound -- recovers on
+    // its next request rather than waiting to be signed in again.
+    query(`db.prepare("UPDATE devices SET user_id = NULL WHERE install_id = 'orphan-1'").run(); return 1;`);
+    const healed = await api('/mobile/config?install_id=orphan-1', { token: back.body.token });
+    assert.equal(healed.status, 200, JSON.stringify(healed.body));
+    const rebound = query(`return db.prepare("SELECT user_id FROM devices WHERE install_id = 'orphan-1'").get();`);
+    assert.equal(rebound.user_id, 10);
+
+    // Another person's install is still not theirs to take.
+    query(`
+      db.prepare(\`INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id,account_kind)
+                  VALUES (93,'lee@acme.com','Lee',' ','customer_user',1,1,'phone')\`).run();
+      db.prepare("UPDATE devices SET user_id = 93 WHERE install_id = 'orphan-1'").run();
+      return 1;`);
+    const theirs = await api('/mobile/config?install_id=orphan-1', { token: back.body.token });
+    assert.equal(theirs.status, 410);
   });
 });
 
@@ -629,16 +692,21 @@ describe('waking an app before the call is dialled at it', () => {
                      VALUES (1,1,10,'1001','Dana')\`).run();
          db.prepare(\`INSERT INTO extensions (id,tenant_id,number,display_name)
                      VALUES (2,1,'1002','Reception')\`).run();
+         // A desk phone that has registered, so it is one the line can ring.
          db.prepare(\`INSERT INTO devices (id,tenant_id,user_id,extension_id,label,kind,
-                                          sip_username,sip_password,transport,codecs)
-                     VALUES (1,1,10,1,'desk','desk_phone','acme-1001','x','transport-udp','ulaw')\`).run();
-         // The line's call controller. Beside a desk phone an app that is not
-         // one is left to the desk phone, and an app that does not ring is
-         // not woken -- see the last test in this block.
+                                          sip_username,sip_password,transport,codecs,last_seen_at)
+                     VALUES (1,1,10,1,'desk','desk_phone','acme-1001','x','transport-udp','ulaw',
+                             datetime('now'))\`).run();
+         // The line's call controller, with the push token that lets it hold
+         // the line. Beside a desk phone an app that is not one is left to the
+         // desk phone, and an app that does not ring is not woken -- see the
+         // last test in this block.
          db.prepare(\`INSERT INTO devices (id,tenant_id,user_id,extension_id,label,kind,
                                           sip_username,sip_password,transport,codecs,install_id,
                                           call_controller)
                      VALUES (2,1,10,1,'app','mobile','acme-app-one','x','transport-udp','opus','i-1',1)\`).run();
+         db.prepare(\`INSERT INTO push_tokens (tenant_id,user_id,device_id,platform,token,token_hash,status)
+                     VALUES (1,10,2,'android','tok-one','hash-one','active')\`).run();
          // A line with no app on it at all, to check it is left alone.
          db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,kind,
                                           sip_username,sip_password,transport,codecs)

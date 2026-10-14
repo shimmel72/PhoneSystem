@@ -563,9 +563,16 @@ describe('warning when a dialplan cannot wake the apps on it', () => {
       // Its call controller: beside the desk phone the account already has,
       // an app that is not one does not ring, and one that does not ring is
       // not woken -- see the last test in this block.
-      db.prepare(\`INSERT INTO devices (tenant_id,extension_id,label,kind,sip_username,sip_password,status,
+      const app = db.prepare(\`INSERT INTO devices (tenant_id,extension_id,label,kind,sip_username,sip_password,status,
                                        call_controller)
                   VALUES (1,?,'Phone','mobile','alpha-app-1','s3cret','active',1)\`).run(ext.id);
+      // The push token a controller needs to hold the line, and a desk phone
+      // that has registered, so "beside the desk phone" is a real claim.
+      db.prepare(\`INSERT INTO users (id,email,name,password_hash,role,tenant_id)
+                  VALUES (70,'phone@alpha.example','Phone',' ','customer_user',1)\`).run();
+      db.prepare(\`INSERT INTO push_tokens (tenant_id,user_id,device_id,platform,token,token_hash,status)
+                  VALUES (1,70,?,'android','tok-alpha','hash-alpha','active')\`).run(app.lastInsertRowid);
+      db.prepare("UPDATE devices SET last_seen_at = datetime('now') WHERE sip_username = 'alpha-1001'").run();
     `);
     keyFile = path.join(dir, 'fcm.json');
     fs.writeFileSync(keyFile, JSON.stringify({

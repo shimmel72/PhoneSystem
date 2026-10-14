@@ -16,17 +16,27 @@ import { db, hasColumn } from '../db/index.js';
  *   - a line that is nothing but apps rings them all, controller or not,
  *     because the alternative is a line nothing answers.
  *
- * One more thing a controller has to be: there. An app uninstalled without
- * signing out keeps its device row, and the row kept the line -- the desk
- * phone stayed quiet for a controller that no longer existed, and nothing on
- * the line rang at all. The one fact that says an install is gone comes from
- * Google or Apple: a push to a token they have retired is refused, and the
- * portal marks the token rejected (see markToken in services/push-provider.js).
- * A controller in that state holds nothing. The line reads as though the
- * switch were off until the app registers a token again, which it does at
- * every launch -- so a token that merely rotated costs the app the line for
- * as long as it takes to open it once, and an app that is really gone stops
- * silencing the desk phone beside it.
+ * One more thing a controller has to be: reachable. An app uninstalled
+ * without signing out keeps its device row, and the row kept the line -- the
+ * desk phone stayed quiet for a controller that no longer existed, and
+ * nothing on the line rang at all. So a controller holds the line only while
+ * it has a push token the platform still accepts: one Google or Apple has
+ * retired is marked rejected (markToken in services/push-provider.js), and
+ * one that is simply missing -- deleted with the login that held the
+ * install, never uploaded because notifications were refused -- cannot be
+ * woken either. The line reads as though the switch were off until the app
+ * hands a token over again, which it does at every launch, so an app that is
+ * really there loses the line for as long as it takes to open it once, and an
+ * app that is gone stops silencing the desk phone beside it.
+ *
+ * And a handset has to be real to silence the app. Every line is created
+ * with a desk phone row (routes/extensions.js), whether or not a desk phone
+ * was ever plugged in, and that row alone kept an app that was not the
+ * controller from ringing -- on a line where nothing else could ring. A
+ * handset counts once it has registered at least once (devices.last_seen_at,
+ * stamped from the switch's contact events); until then the line rings the
+ * app and the handset row together, and the next sync after the desk phone
+ * first registers hands the calls to it.
  *
  * Applied to what *rings* and nowhere else. A page is an announcement into
  * a room and goes to every handset; the wrap-up match, the hint and the
@@ -82,12 +92,20 @@ const PUSH_STANDING = `(SELECT p.status FROM push_tokens p WHERE p.device_id = d
  * `d`. One list, so a query that feeds ringable cannot leave one out.
  */
 export function ringColumns() {
-  return `d.label, d.sip_username, d.kind, ${callController()}, ${PUSH_STANDING}`;
+  return `d.label, d.sip_username, d.kind, d.last_seen_at, ${callController()}, ${PUSH_STANDING}`;
 }
 
-/** Whether this device holds the line: an app made the controller, and not one the platform has written off. */
+/**
+ * Whether this device holds the line: an app made the controller, with a
+ * push token the platform still accepts -- one that can be woken for the call.
+ */
 export function controls(d) {
-  return d.kind === 'mobile' && Number(d.call_controller) === 1 && d.push_status !== 'rejected';
+  return d.kind === 'mobile' && Number(d.call_controller) === 1 && d.push_status === 'active';
+}
+
+/** A handset that has registered at least once, rather than a row nobody plugged in. */
+export function realHandset(d) {
+  return d.kind !== 'mobile' && Boolean(d.last_seen_at);
 }
 
 /**
@@ -101,7 +119,7 @@ export function controls(d) {
 export function ringable(rows) {
   const controllers = rows.filter(controls);
   if (controllers.length) return controllers;
-  const handsets = rows.filter((d) => d.kind !== 'mobile');
+  const handsets = rows.filter(realHandset);
   return handsets.length ? handsets : rows;
 }
 

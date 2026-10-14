@@ -155,8 +155,9 @@ describe('the push doctor', () => {
         env: { ...process.env, DB_PATH: dbPath },
         stdio: 'pipe',
       });
-    inDb(`db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,kind,sip_username,sip_password,transport,codecs)
-                     VALUES (3,1,1,'Dana desk','desk_phone','acme-1001','x','transport-udp','ulaw')\`).run();`);
+    inDb(`db.prepare(\`INSERT INTO devices (id,tenant_id,extension_id,label,kind,sip_username,sip_password,transport,codecs,
+                                          last_seen_at)
+                     VALUES (3,1,1,'Dana desk','desk_phone','acme-1001','x','transport-udp','ulaw',datetime('now'))\`).run();`);
     try {
       sync({ FCM_SERVICE_ACCOUNT: keyFile });
       const run = doctor({ FCM_SERVICE_ACCOUNT: keyFile });
@@ -168,6 +169,30 @@ describe('the push doctor', () => {
       assert.equal(run.status, 1);
     } finally {
       inDb(`db.prepare('DELETE FROM devices WHERE id = 3').run();`);
+    }
+  });
+
+  test('names a line on do not disturb, and an install no login holds', () => {
+    // Both silence the app with every link of the push sound: do not
+    // disturb sends the call to the mailbox before the wake or the Dial, and
+    // an install whose login was deleted could not hand its token over.
+    const inDb = (src) =>
+      execFileSync(process.execPath, ['--input-type=module', '-e', `const { db } = await import('./src/db/index.js'); ${src}`], {
+        cwd: SERVER,
+        env: { ...process.env, DB_PATH: dbPath },
+        stdio: 'pipe',
+      });
+    inDb(`db.prepare('UPDATE extensions SET dnd = 1 WHERE id = 1').run();`);
+    try {
+      sync({ FCM_SERVICE_ACCOUNT: keyFile });
+      const run = doctor({ FCM_SERVICE_ACCOUNT: keyFile });
+      assert.match(run.stdout, /BAD {3}1001 is on do not disturb/);
+      // The fixture's install was never bound to a login, which is exactly
+      // the state an upgrade or a deleted login leaves behind.
+      assert.match(run.stdout, /BAD {3}app: held by no login/);
+      assert.equal(run.status, 1);
+    } finally {
+      inDb(`db.prepare('UPDATE extensions SET dnd = 0 WHERE id = 1').run();`);
     }
   });
 });

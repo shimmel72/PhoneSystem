@@ -178,11 +178,14 @@ if (!lines.length) {
 }
 
 const installsOf = db.prepare(
-  `SELECT d.id, d.label, d.sip_username, d.install_id, d.app_seen_at
+  `SELECT d.id, d.label, d.sip_username, d.install_id, d.app_seen_at, d.user_id,
+          u.status AS holder_status
      FROM devices d
+     LEFT JOIN users u ON u.id = d.user_id
     WHERE d.extension_id = ? AND d.kind = 'mobile' AND d.status = 'active'
     ORDER BY d.id`,
 );
+const lineHandling = db.prepare('SELECT dnd, call_forward FROM extensions WHERE id = ?');
 /**
  * The endpoint name each woken app should come back on.
  *
@@ -215,6 +218,18 @@ for (const line of lines) {
   // would otherwise never reach -- every link below it can be sound.
   const plan = ringPlan(line.tenant_id, line.number);
   const ringsApp = plan.rings.some((d) => d.kind === 'mobile');
+  // Ahead of the ring plan, because both send a call past it: do-not-disturb
+  // goes straight to the mailbox and a forward dials out, and neither the
+  // wake nor the Dial is ever reached.
+  const handling = lineHandling.get(line.id);
+  if (handling?.dnd) {
+    bad(`${line.number} is on do not disturb`, 'every call goes straight to voicemail, so nothing on the line rings',
+      'turn it off in the app (Settings > Call handling) or on the Extensions page');
+  }
+  if (handling?.call_forward) {
+    bad(`${line.number} forwards every call to ${handling.call_forward}`, 'nothing on the line rings',
+      'clear the forward in the app (Settings > Call forwarding) or on the Extensions page');
+  }
   (ringsApp ? ok : warn)(
     `${line.number} rings ${describeDevices(plan.rings)}`,
     plan.quiet.length
@@ -224,17 +239,34 @@ for (const line of lines) {
   for (const install of installsOf.all(line.id)) {
     const tokens = tokensOf.all(install.id);
     const self = plan.all.find((d) => d.id === install.id);
+    // Held by nobody: the login it was signed in as was deleted, or moved to
+    // the staff table at an upgrade. The app's requests were refused until
+    // this portal learned to bind such an install to whoever signs in on it.
+    if (install.user_id == null) {
+      bad(
+        `${install.label || install.sip_username}: held by no login`,
+        'the login it signed in as was deleted or moved to the staff table, so the app cannot hand over its push token',
+        'open the app on the handset: its next request binds the install to the login it is signed in as. ' +
+          'If it shows a sign-in screen, sign in with the customer account login',
+      );
+    } else if (!self && install.holder_status && install.holder_status !== 'active') {
+      bad(
+        `${install.label || install.sip_username}: held by a login that is ${install.holder_status}`,
+        'a device held by a login without service never rings',
+        'switch the login back on under Users, or sign the app in as the person who has the line',
+      );
+    }
     if (self && !plan.rings.includes(self)) {
-      const retiredController = Number(self.call_controller) === 1 && self.push_status === 'rejected';
+      const unreachableController = Number(self.call_controller) === 1 && self.push_status !== 'active';
       bad(
         `${install.label || install.sip_username}: ${line.number} does not ring this install`,
-        retiredController
-          ? 'it is marked as the call controller, but its token was retired, so it no longer holds the line'
+        unreachableController
+          ? `it is marked as the call controller, but its push token is ${self.push_status ?? 'missing'}, so it cannot be woken and does not hold the line`
           : `${describeDevices(plan.rings)} take${plan.rings.length === 1 ? 's' : ''} the line's calls instead`,
-        retiredController
-          ? 'open the app once on the handset: it registers a fresh token, and holds the line again'
+        unreachableController
+          ? 'open the app once on the handset with notifications allowed: it hands a fresh token over, and holds the line again'
           : 'in the app on this handset: Settings > Call handling > Call controller, on. The switch reads it ' +
-            'within a minute. Off beside a desk phone means the desk phone takes the calls, by design',
+            'within a minute. Off beside a desk phone that has registered means the desk phone takes the calls, by design',
       );
     }
     const seen = install.app_seen_at ? `last opened ${install.app_seen_at}` : 'never opened the app';

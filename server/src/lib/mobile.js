@@ -180,6 +180,12 @@ export function deviceForInstall(user, { install_id, label, platform } = {}) {
     if (existing.user_id && existing.user_id !== user.id) {
       throw new HttpError(409, 'That installation is already signed in as somebody else.');
     }
+    // An install nobody holds -- its login was deleted, or moved to the
+    // staff table at an upgrade, which leaves devices.user_id empty -- is
+    // adopted by the person who just proved they hold the handset. It used to
+    // be adopted without being bound: sign-in succeeded, and every request
+    // after it was refused as "no longer registered", so the push token was
+    // never saved and nothing could wake the phone.
     // The line follows the person, and their line may have changed since the
     // last sign-in -- they were given an extension, or handed a different one.
     const line = impliedExtensionFor(user.id, tenantId);
@@ -192,9 +198,9 @@ export function deviceForInstall(user, { install_id, label, platform } = {}) {
     // with nothing on any screen saying so.
     db.prepare(
       `UPDATE devices SET extension_id = ?, transport = ?, status = 'active',
-              app_seen_at = datetime('now')
+              user_id = coalesce(user_id, ?), app_seen_at = datetime('now')
         WHERE id = ?`,
-    ).run(line, appTransport(), existing.id);
+    ).run(line, appTransport(), user.id, existing.id);
     return { device: db.prepare('SELECT * FROM devices WHERE id = ?').get(existing.id), created: false };
   }
 
@@ -248,7 +254,9 @@ export function deviceForInstall(user, { install_id, label, platform } = {}) {
  * the app -- off beside a desk phone is "the desk phone takes the calls",
  * and somebody who had switched it on found their phone had stopped ringing
  * for no reason they could see. So a new install takes the answer from the
- * person's most recently used install on the same line, signed in or not.
+ * most recently used app install on the same line that is this person's or
+ * nobody's -- the second covers an install whose login was deleted or moved
+ * to the staff table, which is the same person signing in under a new row.
  * The first install they ever make starts off, as before.
  */
 function inheritedCallController(user, tenantId, extensionId) {
@@ -256,7 +264,8 @@ function inheritedCallController(user, tenantId, extensionId) {
   const last = db
     .prepare(
       `SELECT call_controller FROM devices
-        WHERE tenant_id = ? AND user_id = ? AND kind = 'mobile' AND extension_id = ?
+        WHERE tenant_id = ? AND (user_id = ? OR user_id IS NULL) AND kind = 'mobile'
+          AND extension_id = ?
         ORDER BY coalesce(app_seen_at, last_seen_at, created_at) DESC, id DESC
         LIMIT 1`,
     )
@@ -284,6 +293,15 @@ function quietNotice(device, ext) {
   // Out of service altogether -- the other warnings say why -- or ringing.
   if (!self || plan.rings.includes(self)) return null;
   const takers = describeDevices(plan.rings);
+  // Switched on, and still not holding the line: the switch has no push
+  // token it can use for this install, so it could not wake the phone.
+  if (Number(self.call_controller) === 1 && self.push_status !== 'active') {
+    return (
+      `This phone is your Call controller, but the phone system has no working push token for it, so ` +
+      `${takers} take${plan.rings.length === 1 ? 's' : ''} your line's calls instead. Allow notifications ` +
+      'for this app and open it again: it hands its token over on the way, and takes the calls back.'
+    );
+  }
   return (
     `${takers.charAt(0).toUpperCase()}${takers.slice(1)} take${plan.rings.length === 1 ? 's' : ''} ` +
     `your line's calls, so this phone does not ring for them. To take them on this phone, turn on ` +

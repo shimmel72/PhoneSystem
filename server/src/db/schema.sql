@@ -2568,26 +2568,28 @@ CREATE VIEW ast_queue_members AS
    -- lib/ring-set.js said in SQL: an app made the line's call controller
    -- is the one member the queue gets for that line; with no controller the
    -- handsets are its members and the apps are not; and a line that is
-   -- nothing but apps gives the queue all of them. A controller whose push
-   -- token the platform has retired is no controller: the app is gone, or
-   -- cannot be woken until it registers again, and must not hold the line.
+   -- nothing but apps gives the queue all of them. A controller needs a
+   -- push token the platform still accepts: without one the app is gone, or
+   -- cannot be woken, and must not hold the line. And a handset counts only
+   -- once it has registered (last_seen_at): a desk phone row nobody plugged
+   -- in does not keep the app quiet.
    AND (
      (d.kind = 'mobile' AND d.call_controller = 1
-        AND NOT EXISTS (SELECT 1 FROM push_tokens p WHERE p.device_id = d.id AND p.status = 'rejected'))
+        AND EXISTS (SELECT 1 FROM push_tokens p WHERE p.device_id = d.id AND p.status = 'active'))
      OR (
        NOT EXISTS (
          SELECT 1 FROM devices c LEFT JOIN users cu ON cu.id = c.user_id
           WHERE c.extension_id = e.id AND c.status = 'active'
             AND (c.user_id IS NULL OR cu.status = 'active')
             AND c.kind = 'mobile' AND c.call_controller = 1
-            AND NOT EXISTS (SELECT 1 FROM push_tokens p WHERE p.device_id = c.id AND p.status = 'rejected'))
+            AND EXISTS (SELECT 1 FROM push_tokens p WHERE p.device_id = c.id AND p.status = 'active'))
        AND (
-         d.kind <> 'mobile'
+         (d.kind <> 'mobile' AND d.last_seen_at IS NOT NULL)
          OR NOT EXISTS (
            SELECT 1 FROM devices h LEFT JOIN users hu ON hu.id = h.user_id
             WHERE h.extension_id = e.id AND h.status = 'active'
               AND (h.user_id IS NULL OR hu.status = 'active')
-              AND h.kind <> 'mobile')
+              AND h.kind <> 'mobile' AND h.last_seen_at IS NOT NULL)
        )
      )
    );
