@@ -90,8 +90,8 @@ const wanted = argv.filter((a) => !a.startsWith('--'))[0] ?? null;
 
 const ETC = process.env.ASTERISK_ETC || '/etc/asterisk';
 
-const { db } = await import(path.join(serverDir, 'src', 'db', 'index.js'));
-const { pushStatus, wakeInstalls } = await import(
+const { db, hasColumn } = await import(path.join(serverDir, 'src', 'db', 'index.js'));
+const { pushStatus, wakeInstalls, explainPushError } = await import(
   path.join(serverDir, 'src', 'services', 'push-provider.js')
 );
 const { renderDialplan } = await import(path.join(serverDir, 'src', 'services', 'asterisk.js'));
@@ -202,11 +202,18 @@ const appBuilds = new Map();
 /** When the wake went out, so a contact's arrival can be timed against it. */
 let wakeSentAt = 0;
 
+// Columns the portal adds when it starts. Run straight after a git pull and
+// before the restart, the doctor met a database without them and stopped at
+// "no such column" -- at exactly the moment somebody was trying to find out
+// why a phone does not ring.
+const col = (name) => (hasColumn('push_tokens', name) ? name : `NULL AS ${name}`);
 const tokensOf = db.prepare(
   `SELECT id, platform, voip, status, last_error, last_push_at, updated_at, app_version,
-          last_wake_missed_at, last_wake_reported_at, confirmed_at
+          ${col('last_wake_missed_at')}, last_wake_reported_at, ${col('confirmed_at')}
      FROM push_tokens WHERE device_id = ? ORDER BY id`,
 );
+/** The far end's words, then what they mean, for a fix line. */
+const meaning = (message) => explainPushError(message);
 
 for (const line of lines) {
   console.log(`\n  ${line.tenant} / ${line.number} ${line.display_name || ''}`.trimEnd());
@@ -309,8 +316,9 @@ for (const line of lines) {
       }
       if (t.status !== 'active') {
         bad(`${what} was retired`, `${t.last_error || 'no reason recorded'} (${when})`,
-          'open the app once on the handset -- it registers a fresh token on every launch, and ' +
-            'again whenever the system rotates it while it is running');
+          meaning(t.last_error) ??
+            'open the app once on the handset -- it registers a fresh token on every launch, and ' +
+              'again whenever the system rotates it while it is running');
       } else {
         // Still a token the switch will push to, whatever the last attempt
         // did, so it is still an endpoint worth watching for after a wake.
@@ -333,9 +341,65 @@ for (const line of lines) {
               'cleared in between, Google has retired the token and the next push will say so here',
           );
         }
-        if (t.last_error) warn(`${what}`, `last error: ${t.last_error} (${when})`);
-        else ok(what, idleDays == null ? when : `${when}; confirmed by the app ${t.confirmed_at} UTC`);
+        if (t.last_error) {
+          // A failing push is not a warning: every wake-up to this phone is
+          // going nowhere until it is fixed.
+          bad(`${what}: pushes to it are failing`, `last error: ${t.last_error} (${when})`, meaning(t.last_error) ?? undefined);
+        } else ok(what, idleDays == null ? when : `${when}; confirmed by the app ${t.confirmed_at} UTC`);
       }
+    }
+  }
+}
+
+/*
+ * What the portal itself did, from its own journal.
+ *
+ * The portal logs one line for every push that got through and one for
+ * every push that failed. Nothing else answers the question somebody asks
+ * when a phone has not been woken in weeks: did the phone system try, and
+ * what did Google say? No line at all means nothing asked -- the switch
+ * never raised a wake, the portal never heard it, or the line does not ring
+ * the app (above) -- which is a different fix from a refusal.
+ */
+{
+  let journal = null;
+  try {
+    journal = execFileSync(
+      'journalctl',
+      ['-u', PORTAL_UNIT, '--since', '-14d', '--no-pager', '-o', 'short-iso'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000, maxBuffer: 64 * 1024 * 1024 },
+    );
+  } catch {
+    journal = null;
+  }
+  console.log(`\n  the portal's own record of pushes, last 14 days (journalctl -u ${PORTAL_UNIT})`);
+  if (journal == null) {
+    warn('the journal could not be read here', `run as root on the portal host: sudo journalctl -u ${PORTAL_UNIT} | grep '\\[push\\]'`);
+  } else if (!journal.split('\n').some((l) => l.trim() && !l.startsWith('-- '))) {
+    warn(
+      `the ${PORTAL_UNIT} unit has nothing in its journal for 14 days`,
+      'either it has not run, or the portal runs under another unit name: set PHONESYSTEM_PORTAL_UNIT',
+    );
+  } else {
+    const pushes = journal.split('\n').filter((l) => /\[push\]/.test(l));
+    const sent = pushes.filter((l) => /\[push\] (woke|notified) /.test(l));
+    const failed = pushes.filter((l) => /\[push\] (token \d+ (failed|retired)|could not wake)/.test(l));
+    if (!pushes.length) {
+      warn(
+        'no push was attempted in 14 days',
+        'if the phone was called or tested in that time, the portal never tried -- so this is not Google ' +
+          'or the phone: the switch did not ask, the portal did not hear it, or the line does not ring the ' +
+          'app. Section 2 above has the line; sections 3 and 4 the switch and the portal',
+      );
+    } else {
+      (failed.length && !sent.length ? bad : ok)(
+        `${sent.length} push(es) got through, ${failed.length} failed`,
+        sent.length ? `last success: ${sent[sent.length - 1].split(' ')[0]}` : 'none got through',
+      );
+      for (const l of failed.slice(-3)) console.log(`        ${l.replace(/^(\S+)\s+\S+\s+\S+:\s*/, '$1  ')}`);
+      const last = failed[failed.length - 1];
+      const why = last ? meaning(last.replace(/^.*\[push\][^:]*:\s*/, '')) : null;
+      if (why && (!sent.length || failed.length)) console.log(`        means: ${why}`);
     }
   }
 }

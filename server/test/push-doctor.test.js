@@ -172,6 +172,30 @@ describe('the push doctor', () => {
     }
   });
 
+  test('a push that is failing is BAD, with what it means, and the journal is read or said to be unreadable', () => {
+    const inDb = (src) =>
+      execFileSync(process.execPath, ['--input-type=module', '-e', `const { db } = await import('./src/db/index.js'); ${src}`], {
+        cwd: SERVER,
+        env: { ...process.env, DB_PATH: dbPath },
+        stdio: 'pipe',
+      });
+    inDb(`db.prepare("INSERT INTO users (id,email,name,password_hash,role,tenant_id) VALUES (80,'dana@x','Dana',' ','customer_user',1)").run();
+          db.prepare(\`INSERT INTO push_tokens (tenant_id,user_id,device_id,platform,token,token_hash,status,last_error)
+                      VALUES (1,80,1,'android','t','h-doctor','active','Google refused the push: SenderId mismatch')\`).run();`);
+    try {
+      sync({ FCM_SERVICE_ACCOUNT: keyFile });
+      const run = doctor({ FCM_SERVICE_ACCOUNT: keyFile });
+      assert.match(run.stdout, /BAD {3}app: android[^\n]*: pushes to it are failing -- last error: Google refused the push: SenderId mismatch/);
+      assert.match(run.stdout, /fix: The app was built with a different Firebase project/);
+      // Read where there is a journal, and said where there is not -- never
+      // silently skipped.
+      assert.match(run.stdout, /the portal's own record of pushes, last 14 days/);
+      assert.match(run.stdout, /(could not be read here|nothing in its journal|push\(es\) got through|no push was attempted)/);
+    } finally {
+      inDb(`db.prepare('DELETE FROM push_tokens WHERE device_id = 1').run(); db.prepare('DELETE FROM users WHERE id = 80').run();`);
+    }
+  });
+
   test('names a line on do not disturb, and an install no login holds', () => {
     // Both silence the app with every link of the push sound: do not
     // disturb sends the call to the mailbox before the wake or the Dial, and

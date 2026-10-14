@@ -15,7 +15,7 @@ import { assertHoldsLine, membership } from './endpoint-users.js';
 // The one place that knows whether a push can be sent. Asked rather than
 // re-derived from environment variables here, so the app's settings screen and
 // the doctor cannot disagree about it.
-import { pushStatus } from '../services/push-provider.js';
+import { pushStatus, explainPushError } from '../services/push-provider.js';
 import { ringPlan, describeDevices } from './ring-set.js';
 
 /**
@@ -274,6 +274,32 @@ function inheritedCallController(user, tenantId, extensionId) {
 }
 
 /**
+ * Said on the handset when the phone system's pushes to it are failing.
+ *
+ * A push that Google refused was recorded on the token and nowhere a person
+ * would look: the doctor printed it, on the server, to somebody who knew to
+ * run it. So a phone could go weeks without a single wake-up reaching it
+ * while every screen it had looked healthy. Now the last failure, and what
+ * it means, is under "Needs attention" on the phone's own Settings screen,
+ * until a push gets through again.
+ */
+function pushNotice(push) {
+  if (!push || !pushConfigured()) return null;
+  const since = push.last_push_at ? ` The last one that got through was on ${push.last_push_at} UTC.` : '';
+  if (push.status === 'rejected') {
+    const why = explainPushError(push.last_error);
+    return (
+      `Google retired this phone's push token, so the phone system stopped sending to it (${push.last_error || 'no reason given'}).` +
+      since +
+      (why ? ` ${why}` : ' Open the app again: it hands a new token over on the way.')
+    );
+  }
+  if (!push.last_error) return null;
+  const why = explainPushError(push.last_error);
+  return `The phone system's pushes to this phone are failing: ${push.last_error}.${since}${why ? ` ${why}` : ''}`;
+}
+
+/**
  * Said on the handset when its line does not ring it.
  *
  * Off beside a desk phone, the app's "Call controller" switch leaves the
@@ -408,7 +434,8 @@ export function appConfig(user, device) {
   const server = registrar.host || tenant.sip_domain || '';
   const push = db
     .prepare(
-      `SELECT platform, status, updated_at, last_wake_at, last_wake_reported_at, last_wake_missed_at
+      `SELECT platform, status, updated_at, last_error, last_push_at, last_wake_at,
+              last_wake_reported_at, last_wake_missed_at
          FROM push_tokens WHERE device_id = ?`,
     )
     .get(device.id);
@@ -522,6 +549,7 @@ export function appConfig(user, device) {
     warnings: [
       registrar.problem,
       quietNotice(device, ext),
+      pushNotice(push),
       !registrar.host && server
         ? `SIP_REGISTRAR_HOST is not set, so this is ${tenant.name}'s own SIP domain -- a name the ` +
           'portal invented and nothing creates DNS for. The app cannot reach the switch with it.'

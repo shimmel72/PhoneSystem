@@ -384,6 +384,39 @@ describe('the mobile softphone', () => {
     assert.equal(res.body.data.failed, 0);
   });
 
+  test('a push that is failing is said on the phone, with what it means, until one gets through', async () => {
+    // Pushes to a phone could fail for weeks with the reason recorded only
+    // where the doctor reads it. The configuration carries it now, and the
+    // Settings screen shows it under "Needs attention".
+    const { body } = await login({ install_id: 'iphone-1' });
+    await api('/mobile/push-token', {
+      method: 'POST',
+      token: body.token,
+      body: { token: 'f'.repeat(64), platform: 'ios', install_id: 'iphone-1' },
+    });
+    const failing = (warnings) => warnings.find((w) => /pushes to this phone are failing|retired this phone's push token/.test(w));
+    const config = async () => (await api('/mobile/config?install_id=iphone-1', { token: body.token })).body.data;
+    assert.equal(failing((await config()).warnings), undefined, 'a healthy token says nothing');
+
+    query(`db.prepare(\`UPDATE push_tokens SET last_error = 'Google refused the push: SenderId mismatch'
+                 WHERE device_id = (SELECT id FROM devices WHERE install_id = 'iphone-1')\`).run(); return 1;`);
+    assert.match(failing((await config()).warnings) ?? '', /failing: Google refused the push: SenderId mismatch\..*different Firebase project/s);
+
+    query(`db.prepare(\`UPDATE push_tokens SET status = 'rejected', last_error = 'Google refused the push: Requested entity was not found.'
+                 WHERE device_id = (SELECT id FROM devices WHERE install_id = 'iphone-1')\`).run(); return 1;`);
+    assert.match(failing((await config()).warnings) ?? '', /retired this phone's push token.*Open the app/s);
+
+    // A push that gets through clears it: the test button sends one.
+    await api('/mobile/push-token', {
+      method: 'POST',
+      token: body.token,
+      body: { token: 'f'.repeat(64), platform: 'ios', install_id: 'iphone-1' },
+    });
+    const sent = await api('/mobile/push-test', { method: 'POST', token: body.token, body: { install_id: 'iphone-1' } });
+    assert.equal(sent.body.data.woken, 1, JSON.stringify(sent.body));
+    assert.equal(failing((await config()).warnings), undefined);
+  });
+
   test('signing out silences the install, and its push token with it', async () => {
     const { body } = await login({ install_id: 'iphone-1' });
     await api('/mobile/push-token', {

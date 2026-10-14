@@ -6,7 +6,7 @@ import { audit } from '../lib/audit.js';
 import {
   assertCanUseApp, deviceForInstall, appConfig, savePushToken, signOutInstall,
 } from '../lib/mobile.js';
-import { pushStatus, notifyInstalls } from '../services/push-provider.js';
+import { pushStatus, notifyInstalls, explainPushError } from '../services/push-provider.js';
 import { endSession } from '../lib/sessions.js';
 
 export const router = Router();
@@ -411,10 +411,14 @@ router.post(
       data: {
         ...result,
         status: row?.status ?? 'none',
-        // The far end's own words. "Push failed" sends somebody to the wrong
-        // place; "BadDeviceToken" tells them the app registered a token from
-        // a different build.
-        error: row?.last_error || null,
+        // The far end's own words, and then what they mean. "Push failed"
+        // sends somebody to the wrong place; "BadDeviceToken" tells them the
+        // app registered a token from a different build -- and the sentence
+        // after it says what to do, which the words alone did not, and which
+        // every app already shows because it shows this field whole.
+        error: row?.last_error
+          ? [row.last_error, explainPushError(row.last_error)].filter(Boolean).join('\n\n')
+          : null,
       },
     });
   }),

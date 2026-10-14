@@ -369,6 +369,73 @@ class FcmPush {
   }
 }
 
+/**
+ * What a push failure means, and what fixes it, in words for the person
+ * holding the phone -- or null when the far end's own words are all there is.
+ *
+ * The raw message is what Google or Apple said, and it is kept: it is the
+ * thing to search for. But "SenderId mismatch" does not say that the app and
+ * the phone system were set up with two different Firebase projects, and
+ * "no push driver configured" does not say the portal cannot read its key.
+ * A push that has failed for weeks is one nobody could act on from the
+ * message alone, so the common ones are explained here, once, and read by
+ * the app's Settings screen, its test button and the push doctor alike.
+ */
+export function explainPushError(message) {
+  const m = String(message ?? '');
+  if (!m) return null;
+  if (/no push driver configured/i.test(m)) {
+    return (
+      'The phone system has no working Firebase key in its own process, so it cannot send anything. ' +
+      'Set FCM_SERVICE_ACCOUNT in server/.env to the service-account file, make sure the phonesystem ' +
+      'service can read that file, and restart the portal: sudo systemctl restart phonesystem.'
+    );
+  }
+  if (/would not issue an access token/i.test(m)) {
+    return (
+      "Google refused the phone system's Firebase key. Usually the key was deleted or disabled in the " +
+      "Google Cloud console, or the server's clock is wrong. Make a new key for the Firebase project the " +
+      'app was built with, point FCM_SERVICE_ACCOUNT at it, and restart the portal.'
+    );
+  }
+  if (/sender\s*id mismatch|SENDER_ID_MISMATCH/i.test(m)) {
+    return (
+      'The app was built with a different Firebase project from the one the phone system sends with. ' +
+      "The app's google-services.json (the GOOGLE_SERVICES_JSON secret for builds from GitHub) and the " +
+      "phone system's FCM_SERVICE_ACCOUNT key must come from the same Firebase project."
+    );
+  }
+  if (/PERMISSION_DENIED|permission/i.test(m)) {
+    return (
+      'Google refused the phone system permission to send with its key. In the Google Cloud console for ' +
+      'the Firebase project, enable the Firebase Cloud Messaging API and give the service account the ' +
+      'Firebase Admin SDK role.'
+    );
+  }
+  if (/UNREGISTERED|NOT_FOUND|entity was not found/i.test(m)) {
+    return (
+      "Google says this phone's push token no longer exists: the app was reinstalled, its data was " +
+      'cleared, or it went unused for a long time. Open the app: it hands a new token over.'
+    );
+  }
+  if (/INVALID_ARGUMENT|not a valid FCM registration token/i.test(m)) {
+    return (
+      'Google does not recognise the token this app gave as one of its own for this project. Usually the ' +
+      'app was built with a different Firebase project from the phone system key; the two must match.'
+    );
+  }
+  if (/fetch failed|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|ECONNRESET|network|socket/i.test(m)) {
+    return (
+      "The phone system could not reach Google's servers. The server needs outbound HTTPS to " +
+      'oauth2.googleapis.com and fcm.googleapis.com; check its firewall, DNS and any proxy.'
+    );
+  }
+  if (/UNAVAILABLE|INTERNAL|QUOTA_EXCEEDED|HTTP 5\d\d/i.test(m)) {
+    return "Google's push service had a temporary problem. It clears on its own; try again in a minute.";
+  }
+  return null;
+}
+
 /** A push that failed, and whether it is worth trying that token again. */
 export class PushError extends Error {
   constructor(message, { permanent = false } = {}) {
