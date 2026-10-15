@@ -560,14 +560,12 @@ describe('warning when a dialplan cannot wake the apps on it', () => {
     // A mobile install on account 1, which is what makes the wake matter.
     inDb(`
       const ext = db.prepare('SELECT id FROM extensions WHERE tenant_id=1').get();
-      // Its call controller: beside the desk phone the account already has,
-      // an app that is not one does not ring, and one that does not ring is
-      // not woken -- see the last test in this block.
-      const app = db.prepare(\`INSERT INTO devices (tenant_id,extension_id,label,kind,sip_username,sip_password,status,
-                                       call_controller)
-                  VALUES (1,?,'Phone','mobile','alpha-app-1','s3cret','active',1)\`).run(ext.id);
-      // The push token a controller needs to hold the line, and a desk phone
-      // that has registered, so "beside the desk phone" is a real claim.
+      // Beside the desk phone the account already has, it rings with it --
+      // unless its own Do Not Disturb is on, see the last test in this block.
+      const app = db.prepare(\`INSERT INTO devices (tenant_id,extension_id,label,kind,sip_username,sip_password,status)
+                  VALUES (1,?,'Phone','mobile','alpha-app-1','s3cret','active')\`).run(ext.id);
+      // A push token, as an app that has signed in has, and a desk phone
+      // that has registered.
       db.prepare(\`INSERT INTO users (id,email,name,password_hash,role,tenant_id)
                   VALUES (70,'phone@alpha.example','Phone',' ','customer_user',1)\`).run();
       db.prepare(\`INSERT INTO push_tokens (tenant_id,user_id,device_id,platform,token,token_hash,status)
@@ -617,18 +615,18 @@ describe('warning when a dialplan cannot wake the apps on it', () => {
     assert.doesNotMatch(run.stderr, /T2:/);
   });
 
-  test('an app that leaves calls to the desk phone is not an install to warn about', () => {
-    // Not dialled, so not woken -- that is the "Call controller" switch
-    // working rather than a wake step missing, and a warning would send
-    // somebody looking for a push problem the account does not have.
-    inDb(`db.prepare("UPDATE devices SET call_controller = 0 WHERE sip_username = 'alpha-app-1'").run();`);
+  test('an app on Do Not Disturb is not an install to warn about', () => {
+    // Not dialled, so not woken -- that is the app's Do Not Disturb working
+    // rather than a wake step missing, and a warning would send somebody
+    // looking for a push problem the account does not have.
+    inDb(`db.prepare("UPDATE devices SET dnd = 1 WHERE sip_username = 'alpha-app-1'").run();`);
     try {
       const run = syncBoth({ FCM_SERVICE_ACCOUNT: '', APNS_KEY: '', APNS_KEY_ID: '', APNS_TEAM_ID: '' });
       assert.equal(run.status, 0, run.stderr);
       assert.doesNotMatch(run.stderr, /WARNING\s+T1:/);
       assert.doesNotMatch(run.stderr, /cannot wake/);
     } finally {
-      inDb(`db.prepare("UPDATE devices SET call_controller = 1 WHERE sip_username = 'alpha-app-1'").run();`);
+      inDb(`db.prepare("UPDATE devices SET dnd = 0 WHERE sip_username = 'alpha-app-1'").run();`);
     }
   });
 });
@@ -639,14 +637,14 @@ describe('warning when a dialplan cannot wake the apps on it', () => {
  * git pull hands the timer this generator the next minute; the portal's own
  * process, which is what migrates the database, keeps running the old code
  * until somebody restarts it. In between, every minute, new code meets a
- * database without the call-controller column.
+ * database without the newest column the ring rule reads -- devices.dnd.
  */
 describe('a database the portal has not migrated yet', () => {
   before(() => {
     freshScratch();
     inDb(`
       db.exec('DROP VIEW ast_queue_members');
-      db.exec('ALTER TABLE devices DROP COLUMN call_controller');
+      db.exec('ALTER TABLE devices DROP COLUMN dnd');
       db.exec(\`CREATE VIEW ast_queue_members AS
         SELECT m.id AS uniqueid, 'PJSIP/' || d.sip_username AS interface
           FROM queue_members m JOIN devices d ON d.extension_id = m.extension_id\`);
@@ -666,8 +664,8 @@ describe('a database the portal has not migrated yet', () => {
   test('and the restart adds the column, with the rule behind it', () => {
     const out = inDb(`
       migrate();
-      console.log('COLUMN=' + db.prepare('PRAGMA table_info(devices)').all().some((c) => c.name === 'call_controller'));
-      console.log('VIEW=' + db.prepare("SELECT sql FROM sqlite_master WHERE name = 'ast_queue_members'").get().sql.includes('call_controller'));
+      console.log('COLUMN=' + db.prepare('PRAGMA table_info(devices)').all().some((c) => c.name === 'dnd'));
+      console.log('VIEW=' + db.prepare("SELECT sql FROM sqlite_master WHERE name = 'ast_queue_members'").get().sql.includes('d.dnd'));
     `).toString();
     assert.match(out, /COLUMN=true/);
     assert.match(out, /VIEW=true/);

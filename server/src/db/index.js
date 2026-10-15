@@ -720,6 +720,9 @@ export const ADDED_COLUMNS = [
   // The app's "Call controller" switch: an app that takes the line's calls
   // in place of the handsets on it. See ringable() in services/asterisk.js.
   ['devices', 'call_controller', 'INTEGER NOT NULL DEFAULT 0'],
+  // Do Not Disturb for one device: an app that does not ring while the rest
+  // of the line does. See ringable() in lib/ring-set.js.
+  ['devices', 'dnd', 'INTEGER NOT NULL DEFAULT 0'],
   // When the app last asked for its configuration. Distinct from
   // last_seen_at, which is the SIP registration: an app can be signed in and
   // not registered, and that difference is the whole of "why is my phone not

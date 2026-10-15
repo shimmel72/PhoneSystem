@@ -245,7 +245,7 @@ describe('call handling changed from the handset', () => {
    * corrects itself a moment later is one somebody has already pressed.
    */
   test('the current state arrives with the configuration', async () => {
-    assert.deepEqual((await config()).settings, { dnd: false, call_forward: '', call_controller: false });
+    assert.deepEqual((await config()).settings, { dnd: false, call_forward: '' });
   });
 
   test('turning Do Not Disturb on sticks', async () => {
@@ -256,15 +256,17 @@ describe('call handling changed from the handset', () => {
   });
 
   /**
-   * The column the dialplan generator reads. If this is not the same one the
-   * portal's Extensions page writes, the two screens disagree about whether
-   * somebody is taking calls.
+   * This phone's, not the line's. The line's Do Not Disturb -- the
+   * Extensions page's -- sends every call to the mailbox and silences the
+   * desk phone too; the app's silences the app and nothing else.
    */
-  test('writes the extension column the dialplan is generated from', () => {
+  test('writes this install\'s own device row, and leaves the line alone', () => {
     const row = server.query(
-      "return db.prepare('SELECT dnd FROM extensions WHERE id = 1').get();",
+      "return db.prepare(\"SELECT dnd FROM devices WHERE install_id = 'iphone-1'\").get();",
     );
     assert.equal(row.dnd, 1);
+    const line = server.query("return db.prepare('SELECT dnd FROM extensions WHERE id = 1').get();");
+    assert.equal(line.dnd, 0, 'the line, and the desk phone with it, still rings');
   });
 
   test('turning it off again sticks', async () => {
@@ -280,34 +282,15 @@ describe('call handling changed from the handset', () => {
   });
 
   /**
-   * The install's own switch. A person with the app in their pocket and a
-   * phone on their desk gets one or the other, never both ringing at once,
-   * and this is where they say which.
+   * The "Call controller" switch an older app still sends. Accepted, so the
+   * rest of its request is not refused with it, and ignored: every phone on
+   * the line rings, and Do Not Disturb is how one is left out.
    */
-  test('the app can make itself the line’s call controller, and stand down again', async () => {
-    const on = await patch({ call_controller: true });
-    assert.equal(on.status, 200, JSON.stringify(on.body));
-    assert.equal(on.body.data.call_controller, true);
-    assert.equal((await config()).settings.call_controller, true);
-    // On the device row, which is what the dialplan generator reads -- and
-    // this install's row, not the line's.
-    const row = server.query(
-      "return db.prepare(\"SELECT call_controller FROM devices WHERE install_id = 'iphone-1'\").get();",
-    );
-    assert.equal(row.call_controller, 1);
-    const off = await patch({ call_controller: false });
-    assert.equal(off.status, 200, JSON.stringify(off.body));
-    assert.equal(off.body.data.call_controller, false);
-    assert.equal((await config()).settings.call_controller, false);
-  });
-
-  test('the switch on its own is a complete request', async () => {
-    // Nothing on the extension changes, and that must be neither a refusal
-    // nor an UPDATE with nothing after SET.
+  test('an older app\'s Call controller switch is accepted and changes nothing', async () => {
     const res = await patch({ call_controller: true });
     assert.equal(res.status, 200, JSON.stringify(res.body));
-    assert.deepEqual(res.body.data, { dnd: false, call_forward: '', call_controller: true });
-    await patch({ call_controller: false });
+    assert.deepEqual(res.body.data, { dnd: false, call_forward: '' });
+    assert.deepEqual((await config()).settings, { dnd: false, call_forward: '' });
   });
 
   /**

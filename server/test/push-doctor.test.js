@@ -144,11 +144,11 @@ describe('the push doctor', () => {
     assert.equal(run.status, 1);
   });
 
-  test('an app its line does not ring is told so, not sent to re-run the sync', () => {
-    // A desk phone beside the app, and the app's "Call controller" switch
-    // off: the desk phone takes the calls and the app is neither dialled nor
-    // woken. The dialplan is right to carry no wake, and the person holding
-    // the handset needs the switch named -- not "sudo node sync-asterisk".
+  test('an app on Do Not Disturb is named as the reason it is quiet, not sent to re-run the sync', () => {
+    // A desk phone beside the app. Both ring; then the app's Do Not Disturb
+    // goes on, the app is neither dialled nor woken, and the dialplan is
+    // right to carry no wake. The person holding the handset needs the moon
+    // named -- not "sudo node sync-asterisk".
     const inDb = (src) =>
       execFileSync(process.execPath, ['--input-type=module', '-e', `const { db } = await import('./src/db/index.js'); ${src}`], {
         cwd: SERVER,
@@ -160,15 +160,24 @@ describe('the push doctor', () => {
                      VALUES (3,1,1,'Dana desk','desk_phone','acme-1001','x','transport-udp','ulaw',datetime('now'))\`).run();`);
     try {
       sync({ FCM_SERVICE_ACCOUNT: keyFile });
-      const run = doctor({ FCM_SERVICE_ACCOUNT: keyFile });
+      let run = doctor({ FCM_SERVICE_ACCOUNT: keyFile });
+      assert.match(run.stdout, /ok {4}1001 rings the app "app" and the desk phone "Dana desk" -- nothing else is on the line/);
+
+      inDb(`db.prepare('UPDATE devices SET dnd = 1 WHERE id = 1').run();`);
+      sync({ FCM_SERVICE_ACCOUNT: keyFile });
+      run = doctor({ FCM_SERVICE_ACCOUNT: keyFile });
       assert.match(run.stdout, /1001 rings the desk phone "Dana desk" -- the app "app" stays quiet/);
-      assert.match(run.stdout, /app: 1001 does not ring this install -- the desk phone "Dana desk" takes the line's calls instead/);
-      assert.match(run.stdout, /Call controller, on/);
+      assert.match(run.stdout, /app: Do Not Disturb is on for this phone, so 1001 does not ring it -- the desk phone "Dana desk" still rings/);
+      assert.match(run.stdout, /tap the moon at the top of any screen in the app/);
       assert.match(run.stdout, /1001: no wake, and none is expected/);
       assert.doesNotMatch(run.stdout, /does not wake it/);
-      assert.equal(run.status, 1);
+      // No line rings an app, so a dialplan with no wake in it is right, not
+      // two more broken links pointing at the sync.
+      assert.match(run.stdout, /no line on this account rings an app, so there is no wake to generate/);
+      assert.doesNotMatch(run.stdout, /would generate no wake at all/);
+      assert.doesNotMatch(run.stdout, /has no \[mobwake-1\] context/);
     } finally {
-      inDb(`db.prepare('DELETE FROM devices WHERE id = 3').run();`);
+      inDb(`db.prepare('DELETE FROM devices WHERE id = 3').run(); db.prepare('UPDATE devices SET dnd = 0 WHERE id = 1').run();`);
     }
   });
 

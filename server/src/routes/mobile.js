@@ -100,11 +100,15 @@ router.get(
 /**
  * The line's own call handling, changed from the handset.
  *
- * Do Not Disturb and call forwarding are columns on the extension, the same
- * ones the portal's Extensions page writes and the same ones the dialplan
- * generator reads -- `dnd` becomes a Goto straight to the mailbox on the next
- * sync. So this is not a second implementation of the feature; it is the app
- * reaching the one that already exists.
+ * Call forwarding is a column on the extension, the same one the portal's
+ * Extensions page writes and the dialplan generator reads, so this is not a
+ * second implementation of it; it is the app reaching the one that exists.
+ *
+ * Do Not Disturb is this install's own, on its device row: on, the line does
+ * not ring or wake this phone, and every other device on the line -- the
+ * desk phone above all -- goes on ringing. It used to write the line's
+ * extensions.dnd, which sent every call to the mailbox and silenced the desk
+ * phone with it; that one is still the Extensions page's to set.
  *
  * It is here rather than sending the app to PATCH /api/extensions/:id, which a
  * customer_user is already allowed to do, for the reason every route in this
@@ -114,14 +118,9 @@ router.get(
  * The change lands on the switch at the next sync rather than immediately,
  * which is how every other extension edit behaves.
  *
- * The third setting is the install's rather than the line's. "Call
- * controller" says whether this app takes the line's calls in place of the
- * desk phone beside it, or leaves them to the desk phone -- one or the other,
- * never both ringing at once, which is what a person with the app in their
- * pocket and a phone on their desk had before. It is a column on the device
- * row, so two installs on one line each hold their own answer, and the
- * dialplan generator reads it (see ringable() in services/asterisk.js). Same
- * delivery as the other two: the next sync.
+ * "Call controller", which an older app still sends, is accepted and
+ * ignored: every device on a line rings now, and Do Not Disturb is how this
+ * phone is left out. See ringable() in lib/ring-set.js.
  */
 router.patch(
   '/settings',
@@ -130,18 +129,23 @@ router.patch(
       z
         .object({
           install_id: z.string().max(64).optional(),
+          // This install's own Do Not Disturb. See ringable() in
+          // lib/ring-set.js.
           dnd: z.boolean().optional(),
           // Empty string clears it. A separate "forwarding on/off" flag would
           // be a second source of truth for a question the target already
           // answers.
           call_forward: z.string().max(64).optional(),
+          // Accepted and ignored: an older app still sends it, and refusing
+          // the request would take Do Not Disturb down with it. See the note
+          // on the column in schema.sql.
           call_controller: z.boolean().optional(),
         })
         // Otherwise a body with nothing in it reports success and changes
         // nothing, which reads on the handset as a switch that will not stay.
         .refine(
           (v) => v.dnd !== undefined || v.call_forward !== undefined || v.call_controller !== undefined,
-          { message: 'Send dnd, call_forward, call_controller, or any of them together.' },
+          { message: 'Send dnd, call_forward, or both.' },
         ),
       req.body,
     );
@@ -151,31 +155,22 @@ router.patch(
       throw new HttpError(422, 'This install holds no line, so there is nothing to set.');
     }
 
-    const sets = [];
-    const params = [];
+    // Do Not Disturb is this phone's: the desk phone and every other device
+    // on the line go on ringing. It used to be the line's, which silenced the
+    // desk phone too and could only be told apart from a broken phone by
+    // somebody who knew.
     if (body.dnd !== undefined) {
-      sets.push('dnd = ?');
-      params.push(body.dnd ? 1 : 0);
+      db.prepare('UPDATE devices SET dnd = ? WHERE id = ?').run(body.dnd ? 1 : 0, device.id);
     }
     if (body.call_forward !== undefined) {
-      sets.push('call_forward = ?');
-      params.push(body.call_forward.trim());
-    }
-    if (sets.length) {
-      params.push(device.extension_id);
-      db.prepare(`UPDATE extensions SET ${sets.join(', ')} WHERE id = ?`).run(...params);
-    }
-    if (body.call_controller !== undefined) {
-      db.prepare('UPDATE devices SET call_controller = ? WHERE id = ?').run(
-        body.call_controller ? 1 : 0,
-        device.id,
+      db.prepare('UPDATE extensions SET call_forward = ? WHERE id = ?').run(
+        body.call_forward.trim(),
+        device.extension_id,
       );
     }
 
-    const ext = db
-      .prepare('SELECT dnd, call_forward FROM extensions WHERE id = ?')
-      .get(device.extension_id);
-    const own = db.prepare('SELECT call_controller FROM devices WHERE id = ?').get(device.id);
+    const ext = db.prepare('SELECT call_forward FROM extensions WHERE id = ?').get(device.extension_id);
+    const own = db.prepare('SELECT dnd FROM devices WHERE id = ?').get(device.id);
 
     audit(req, {
       action: 'mobile.settings_updated',
@@ -187,9 +182,8 @@ router.patch(
 
     res.json({
       data: {
-        dnd: Boolean(ext.dnd),
+        dnd: Boolean(own.dnd),
         call_forward: ext.call_forward || '',
-        call_controller: Boolean(own.call_controller),
       },
     });
   }),

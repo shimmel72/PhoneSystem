@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import jwt from 'jsonwebtoken';
-import { db } from '../db/index.js';
+import { db, hasColumn } from '../db/index.js';
 import { ENV_FILE } from '../lib/env.js';
 import { decrypt } from '../lib/secrets.js';
 
@@ -532,7 +532,10 @@ export async function wakeInstalls({ extensionId, caller = {}, tenantId, deviceI
   // to be dialled. `deviceId` narrows it to one, which is what the settings
   // screen's test button wants: pressing "does my phone ring" on a handset
   // should not also buzz the tablet in somebody's bag.
-  const rows = installRows({ extensionId, deviceId });
+  // Not an install on Do Not Disturb: the line does not ring it, so waking it
+  // would light up a phone that was asked to stay quiet, for a call it will
+  // never be offered. The test button names its install and is not a call.
+  const rows = installRows({ extensionId, deviceId }).filter((r) => deviceId || !Number(r.dnd));
   if (!rows.length) return { woken: 0, failed: 0, tokens: 0 };
 
   return deliver(rows, { build: (row) => payloadFor({ row, caller, tenantId }), voip: true });
@@ -553,10 +556,13 @@ export function markWakeMissed({ extensionId }) {
   if (!extensionId) return { marked: 0 };
   const { changes } = db
     .prepare(
+      // Not an install on Do Not Disturb: it was never woken, so it did not
+      // miss anything.
       `UPDATE push_tokens SET last_wake_missed_at = datetime('now')
         WHERE status = 'active'
           AND device_id IN (SELECT id FROM devices
-                             WHERE extension_id = ? AND kind = 'mobile' AND status = 'active')`,
+                             WHERE extension_id = ? AND kind = 'mobile' AND status = 'active'
+                               ${hasDnd() ? 'AND dnd = 0' : ''})`,
     )
     .run(Number(extensionId));
   return { marked: changes };
@@ -614,11 +620,18 @@ export async function notifyInstalls({ extensionId, tenantId, deviceId, notifica
 const NOTICE_TTL_SECONDS = 3600;
 
 /** The installs a push is going to. Shared by both entry points above. */
+/** Whether devices.dnd exists yet -- see deviceDnd() in lib/ring-set.js for why it may not. */
+let dndKnown;
+function hasDnd() {
+  if (dndKnown === undefined) dndKnown = hasColumn('devices', 'dnd');
+  return dndKnown;
+}
+
 function installRows({ extensionId, deviceId }) {
   return deviceId
     ? db
         .prepare(
-          `SELECT p.*, d.sip_username, d.label
+          `SELECT p.*, d.sip_username, d.label, ${hasDnd() ? 'd.dnd' : '0 AS dnd'}
              FROM push_tokens p
              JOIN devices d ON d.id = p.device_id
             WHERE d.id = ? AND d.status = 'active' AND p.status = 'active'`,
@@ -626,7 +639,7 @@ function installRows({ extensionId, deviceId }) {
         .all(deviceId)
     : db
         .prepare(
-          `SELECT p.*, d.sip_username, d.label
+          `SELECT p.*, d.sip_username, d.label, ${hasDnd() ? 'd.dnd' : '0 AS dnd'}
              FROM push_tokens p
              JOIN devices d ON d.id = p.device_id
             WHERE d.extension_id = ? AND d.status = 'active' AND p.status = 'active'`,

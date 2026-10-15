@@ -78,7 +78,7 @@ export function lineDevices(tenantId, number) {
 }
 
 /*
- * callController, devicesOnLine and ringable live in lib/ring-set.js, where
+ * devicesOnLine and ringable live in lib/ring-set.js, where
  * the app's configuration and the push doctor read them without importing
  * this whole generator. ringable is re-exported here because every path
  * that rings a line reads it from this module.
@@ -2975,11 +2975,10 @@ const wakingApps = () => wakeSeconds() > 0 && pushStatus().configured;
  * separately in each place, the four answers drift, and the way they drift is
  * a Gosub into an extension nobody generated.
  *
- * Rings, not merely sits: an app that its line does not dial -- one that is
- * not the call controller on a line with a desk phone, see ringable -- is
- * left out. Waking it would hold every caller for the full window on a
- * handset that was never going to ring, and light up a phone in somebody's
- * pocket for a call their desk is taking.
+ * Rings, not merely sits: an app that its line does not dial -- one whose
+ * own Do Not Disturb is on, see ringable -- is left out. Waking it would hold
+ * every caller for the full window on a handset that was never going to
+ * ring, and light up a phone somebody asked to stay quiet.
  */
 function appLines(tenantId) {
   const rows = db
@@ -3403,10 +3402,9 @@ function renderQueueSignIn(tenant, queues) {
       // used to name an endpoint after the extension, which the queue had
       // never been given, so the key answered "logged off" and paused nobody.
       //
-      // The devices the queue *has*: the view narrows a line with a call
-      // controller on it to that controller (see ringable), and pausing a
-      // handset the queue was never given answers NOTFOUND rather than
-      // pausing anything.
+      // The devices the queue *has*: the view leaves out an app on Do Not
+      // Disturb (see ringable), and pausing a handset the queue was never
+      // given answers NOTFOUND rather than pausing anything.
       const ifaces = ringingDevices(tenant.id, m).map((s) => `PJSIP/${s}`);
       if (!ifaces.length) {
         L.push(
@@ -3642,9 +3640,9 @@ function renderPaging(tenant) {
     // in somebody's pocket wakes up is not a page. An app that happens to be
     // registered is paged like any other handset; one that is asleep is not.
     //
-    // Every handset, and not only the ones that ring -- see ringable. The
-    // app's call-controller switch decides who answers a call; a page is not
-    // a call, and the desk phone in the room is the thing a page is for.
+    // Every handset, and not only the ones that ring -- see ringable. An
+    // app's Do Not Disturb decides whether a call rings it; a page is not a
+    // call, and the desk phone in the room is the thing a page is for.
     const silent = members.filter((m) => !lineDevices(tenant.id, m).length);
     const devices = [...new Set(members.flatMap((m) => lineDevices(tenant.id, m)))];
 
@@ -6981,10 +6979,10 @@ export function renderDialplan(tenantId) {
   // First in the context, so nothing that follows can shadow it.
   L.push(...renderEmergency(tenant));
 
-  // Every active device on the extension rings at once, so a desk phone and a
-  // softphone behave as one person rather than two places to try -- unless an
-  // app on the line has been made its call controller, in which case the app
-  // is the one place. See ringable, which every row below goes through.
+  // Every active device on the extension rings at once, so a desk phone, a
+  // softphone and the app behave as one person rather than places to try in
+  // turn -- all but an app whose own Do Not Disturb is on. See ringable,
+  // which every row below goes through.
   const devicesFor = db.prepare(
     // The holder filter matters on a *shared* line: the line itself has no
     // holder, but a handset on it assigned to a disabled login must not ring

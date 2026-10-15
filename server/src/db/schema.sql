@@ -583,12 +583,17 @@ CREATE TABLE IF NOT EXISTS devices (
   codecs         TEXT    NOT NULL DEFAULT 'opus,ulaw,alaw',
   max_contacts   INTEGER NOT NULL DEFAULT 1,
   status         TEXT    NOT NULL DEFAULT 'active', -- active | disabled
-  -- Whether this device, when it is the mobile app, takes the line's calls
-  -- in place of the handsets on it. Set from the app's own Settings screen
-  -- ("Call controller"), never for any other kind of device, and off until
-  -- the person switches it on. What the switch does with it is ringable()
-  -- in services/asterisk.js, and the ast_queue_members view below.
+  -- No longer read. It made an app ring instead of the desk phone beside it,
+  -- or not at all; every device on a line now rings, and an app's own Do Not
+  -- Disturb (dnd, below) is what silences it. Kept so an older app that still
+  -- sets it does no harm.
   call_controller INTEGER NOT NULL DEFAULT 0,
+  -- Do Not Disturb for this device alone, set from the mobile app: on, the
+  -- line does not ring or wake this app and every other phone on the line
+  -- still rings. Not the line's own extensions.dnd, which sends every call to
+  -- the mailbox. Read by ringable() in lib/ring-set.js and the
+  -- ast_queue_members view below.
+  dnd INTEGER NOT NULL DEFAULT 0,
   last_seen_at   TEXT,
   created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
 );
@@ -2565,31 +2570,6 @@ CREATE VIEW ast_queue_members AS
  WHERE q.status = 'active' AND e.status = 'active'
    AND (d.user_id IS NULL OR u.status = 'active')
    -- Only the devices that ring for the line, which is ringable() in
-   -- lib/ring-set.js said in SQL: an app made the line's call controller
-   -- is the one member the queue gets for that line; with no controller the
-   -- handsets are its members and the apps are not; and a line that is
-   -- nothing but apps gives the queue all of them. A controller needs a
-   -- push token the platform still accepts: without one the app is gone, or
-   -- cannot be woken, and must not hold the line. And a handset counts only
-   -- once it has registered (last_seen_at): a desk phone row nobody plugged
-   -- in does not keep the app quiet.
-   AND (
-     (d.kind = 'mobile' AND d.call_controller = 1
-        AND EXISTS (SELECT 1 FROM push_tokens p WHERE p.device_id = d.id AND p.status = 'active'))
-     OR (
-       NOT EXISTS (
-         SELECT 1 FROM devices c LEFT JOIN users cu ON cu.id = c.user_id
-          WHERE c.extension_id = e.id AND c.status = 'active'
-            AND (c.user_id IS NULL OR cu.status = 'active')
-            AND c.kind = 'mobile' AND c.call_controller = 1
-            AND EXISTS (SELECT 1 FROM push_tokens p WHERE p.device_id = c.id AND p.status = 'active'))
-       AND (
-         (d.kind <> 'mobile' AND d.last_seen_at IS NOT NULL)
-         OR NOT EXISTS (
-           SELECT 1 FROM devices h LEFT JOIN users hu ON hu.id = h.user_id
-            WHERE h.extension_id = e.id AND h.status = 'active'
-              AND (h.user_id IS NULL OR hu.status = 'active')
-              AND h.kind <> 'mobile' AND h.last_seen_at IS NOT NULL)
-       )
-     )
-   );
+   -- lib/ring-set.js said in SQL: every device but an app whose own Do Not
+   -- Disturb is on.
+   AND NOT (d.kind = 'mobile' AND d.dnd = 1);

@@ -286,9 +286,9 @@ log(`  ${ETC}, ${tenants.length} account(s)\n`);
  */
 //
 // Counted the way the dialplan counts them -- the apps their lines ring, see
-// wakeableInstalls -- rather than every app row on the account. An app that
-// is not the call controller on a line with a desk phone is not dialled and
-// so not woken, and that is the setting working, not a wake step missing.
+// wakeableInstalls -- rather than every app row on the account. An app on
+// Do Not Disturb is not dialled and so not woken, and that is the setting
+// working, not a wake step missing.
 let unwoken = 0;
 
 for (const t of tenants) {

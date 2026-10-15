@@ -95,15 +95,13 @@ describe('waking an app reached through a group or a queue', () => {
          }
          db.prepare(\`INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id)
                      VALUES (50,'apps@acme.com','Apps',' ','customer_user',1,1)\`).run();
-         // Both apps are their lines' call controllers: beside a desk phone
-         // an app that is not one is left to the desk phone, and an app
-         // that does not ring is not woken. The last test flips one back.
-         // Each with the push token a controller needs to hold its line.
+         // Both apps ring with their lines' desk phones. The last test puts
+         // one on Do Not Disturb.
+         // Each with a push token, as an app that has signed in has.
          for (const [ext, user] of [[1,'acme-app-dana'],[2,'acme-app-sam']]) {
            const { lastInsertRowid } = db.prepare(\`INSERT INTO devices (tenant_id,user_id,extension_id,label,kind,
-                                            sip_username,sip_password,transport,codecs,install_id,
-                                            call_controller)
-                       VALUES (1,50,?,'app','mobile',?,'x','transport-udp','opus',?,1)\`)
+                                            sip_username,sip_password,transport,codecs,install_id)
+                       VALUES (1,50,?,'app','mobile',?,'x','transport-udp','opus',?)\`)
              .run(ext, user, 'i-' + ext);
            db.prepare(\`INSERT INTO push_tokens (tenant_id,user_id,device_id,platform,token,token_hash,status)
                        VALUES (1,50,?,'android',?,?,'active')\`)
@@ -205,25 +203,26 @@ describe('waking an app reached through a group or a queue', () => {
     assert.doesNotMatch(dp, /Gosub\(mobwake-1/);
   });
 
-  test('a member whose app leaves calls to the desk phone is not waited for', () => {
-    // Sam switches "Call controller" off: the desk phone on 1002 takes the
-    // calls and the app is not dialled, so a group that waited for it would
+  test('a member whose app is on Do Not Disturb is not waited for, and their desk phone still rings', () => {
+    // Sam turns Do Not Disturb on in the app: the desk phone on 1002 goes on
+    // ringing and the app is not dialled, so a group that waited for it would
     // hold every caller for the full window on a handset nothing rings.
-    sql('UPDATE devices SET call_controller = 0 WHERE sip_username = ?', 'acme-app-sam');
+    sql('UPDATE devices SET dnd = 1 WHERE sip_username = ?', 'acme-app-sam');
     try {
       const dp = dialplan({ PUSH_PROVIDER: 'simulated' });
       const wake = entry(dp, 'mobwake-1', '2000');
-      assert.match(wake, /acme-app-dana/, 'Dana still carries the calls on 1001');
+      assert.match(wake, /acme-app-dana/, 'Dana is still woken for her calls');
       assert.doesNotMatch(wake, /acme-app-sam/);
       assert.doesNotMatch(wake, /PExten: 1002/);
-      // And the group dials what rings: the desk phone on 1002, the app on 1001.
+      // And the group dials what rings: both phones on 1001, the desk phone
+      // alone on 1002.
       const group = entry(dp, 'tenant-1', '2000');
       assert.match(group, /PJSIP\/acme-1002/);
       assert.doesNotMatch(group, /acme-app-sam/);
       assert.match(group, /PJSIP\/acme-app-dana/);
-      assert.doesNotMatch(group, /PJSIP\/acme-1001(?!\d)/, "Dana's desk phone rings beside her app");
+      assert.match(group, /PJSIP\/acme-1001(?!\d)/, "Dana's desk phone rings beside her app");
     } finally {
-      sql('UPDATE devices SET call_controller = 1 WHERE sip_username = ?', 'acme-app-sam');
+      sql('UPDATE devices SET dnd = 0 WHERE sip_username = ?', 'acme-app-sam');
     }
   });
 });

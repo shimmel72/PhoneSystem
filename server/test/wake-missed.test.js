@@ -58,6 +58,41 @@ describe('a wake the app never answered', () => {
     assert.equal(markWakeMissed({ extensionId: 999 }).marked, 0);
   });
 
+  test('an app on Do Not Disturb is neither woken nor said to have missed a wake', async () => {
+    // A second app on Dana's line, with its own Do Not Disturb on. The line
+    // does not ring it, so a wake for the line must not light it up, and a
+    // wake nobody answered was not its to answer.
+    db.prepare(`INSERT INTO devices (id,tenant_id,user_id,extension_id,label,kind,sip_username,sip_password,transport,codecs,install_id,dnd)
+                VALUES (3,1,10,1,'tablet','mobile','acme-app-tab','x','transport-udp','opus','i-tab',1)`).run();
+    db.prepare(`INSERT INTO push_tokens (id,tenant_id,user_id,device_id,platform,token,token_hash,status)
+                VALUES (3,1,10,3,'android','t3','h3','active')`).run();
+    const { wakeInstalls, notifyInstalls } = await import('../src/services/push-provider.js');
+    const prior = process.env.PUSH_PROVIDER;
+    process.env.PUSH_PROVIDER = 'simulated';
+    try {
+      db.prepare('UPDATE push_tokens SET last_wake_missed_at = NULL').run();
+      assert.equal(markWakeMissed({ extensionId: 1 }).marked, 1, 'Dana\'s phone, not the tablet');
+      assert.equal(db.prepare('SELECT last_wake_missed_at FROM push_tokens WHERE id = 3').get().last_wake_missed_at, null);
+      // The token is decrypted on the way out, so give it one that is.
+      const { encrypt } = await import('../src/lib/secrets.js');
+      db.prepare('UPDATE push_tokens SET token = ? WHERE id IN (1, 3)').run(encrypt('fcm-token-xxxxxxxx'));
+      const woken = await wakeInstalls({ extensionId: 1, tenantId: 1 });
+      assert.equal(woken.tokens, 1, 'only the app the line rings is woken');
+      // A voicemail is still worth knowing about on a phone that is not ringing.
+      const told = await notifyInstalls({ extensionId: 1, tenantId: 1, notification: { type: 'voicemail', title: 'x', body: 'y' } });
+      assert.equal(told.tokens, 2);
+      // And the test button names its install, whatever its Do Not Disturb.
+      assert.equal((await wakeInstalls({ deviceId: 3, tenantId: 1 })).tokens, 1);
+    } finally {
+      if (prior === undefined) delete process.env.PUSH_PROVIDER;
+      else process.env.PUSH_PROVIDER = prior;
+      db.prepare('DELETE FROM push_tokens WHERE id = 3').run();
+      db.prepare('DELETE FROM devices WHERE id = 3').run();
+      // The wake above stamped Dana's token; the next test reads it fresh.
+      db.prepare("UPDATE push_tokens SET last_wake_at = NULL, last_push_at = NULL, last_wake_id = '' WHERE id = 1").run();
+    }
+  });
+
   test('the app is told, with the switch\'s own timestamps', () => {
     const user = db.prepare('SELECT * FROM users WHERE id = 10').get();
     const device = db.prepare('SELECT * FROM devices WHERE id = 1').get();

@@ -566,65 +566,47 @@ describe('the mobile softphone', () => {
     assert.ok(!kept.includes('burner-0'), 'the oldest install survived the cap');
   });
 
-  test('a new install starts with the person\'s own Call controller answer, and is told when the line does not ring it', async () => {
-    // Dana's line has a desk phone. Her first install starts off -- the
-    // desk phone takes the calls -- and the configuration says so, where
-    // the Settings screen shows it, rather than leaving her to miss calls.
-    query(`db.prepare("UPDATE devices SET last_seen_at = datetime('now') WHERE id = 1").run(); return 1;`);
-    const token = (install, t) =>
-      api('/mobile/push-token', {
-        method: 'POST',
-        token: install.body.token,
-        body: { token: t, platform: 'android', install_id: install.id, voip: false },
-      });
-    const first = await login({ install_id: 'ctl-1', label: 'Dana phone', platform: 'android' });
-    first.id = 'ctl-1';
+  test('the app\'s Do Not Disturb silences that phone alone, and the line\'s own is said on the phone', async () => {
+    // Dana's line has a desk phone. Her app rings with it, and its Do Not
+    // Disturb is the phone's own: it does not touch the line, so the desk
+    // phone goes on ringing.
+    const first = await login({ install_id: 'dnd-1', label: 'Dana phone', platform: 'android' });
     assert.equal(first.status, 200, JSON.stringify(first.body));
-    assert.equal(first.body.config.settings.call_controller, false, 'the first install ever starts off');
-    const quiet = (warnings) => warnings.find((w) => /does not ring for them/.test(w));
-    assert.match(quiet(first.body.config.warnings) ?? '', /The desk phone "Dana desk" takes your line's calls/);
+    assert.equal(first.body.config.settings.dnd, false, 'a new install rings');
+    assert.equal('call_controller' in first.body.config.settings, false, 'the controller switch is gone');
 
-    // She switches it on, as the app's Settings screen does. With no push
-    // token yet the switch could not wake this phone, so the line stays with
-    // the desk phone and the notice says why; the token arrives, as it does
-    // at every launch, and the notice goes.
     const on = await api('/mobile/settings', {
       method: 'PATCH',
       token: first.body.token,
-      body: { install_id: 'ctl-1', call_controller: true },
+      body: { install_id: 'dnd-1', dnd: true },
     });
     assert.equal(on.status, 200, JSON.stringify(on.body));
-    const tokenless = await api('/mobile/config?install_id=ctl-1', { token: first.body.token });
-    assert.match(
-      tokenless.body.data.warnings.find((w) => /no working push token/.test(w)) ?? '',
-      /This phone is your Call controller, but the phone system has no working push token for it/,
-      JSON.stringify(tokenless.body.data.warnings),
-    );
-    assert.equal((await token(first, 'fcm-token-ctl-1-aaaaaaaa')).status, 200);
-    const again = await api('/mobile/config?install_id=ctl-1', { token: first.body.token });
-    assert.equal(quiet(again.body.data.warnings), undefined, JSON.stringify(again.body.data.warnings));
+    assert.equal(on.body.data.dnd, true);
+    const rows = query(`return {
+      app: db.prepare("SELECT dnd FROM devices WHERE install_id = 'dnd-1'").get().dnd,
+      line: db.prepare('SELECT dnd FROM extensions WHERE id = 1').get().dnd,
+    };`);
+    assert.deepEqual(rows, { app: 1, line: 0 }, 'the phone, not the line');
 
-    // A reinstall: a new identifier, so a new device row -- which used to
-    // start at the column's default and silence the phone she had just set
-    // up to ring. It takes her answer instead.
-    const next = await login({ install_id: 'ctl-2', label: 'Dana phone again', platform: 'android' });
-    next.id = 'ctl-2';
-    assert.equal(next.status, 200, JSON.stringify(next.body));
-    assert.equal(next.body.config.settings.call_controller, true, 'the new install inherits the answer');
-    assert.equal((await token(next, 'fcm-token-ctl-2-bbbbbbbb')).status, 200);
-    const settled = await api('/mobile/config?install_id=ctl-2', { token: next.body.token });
-    assert.equal(quiet(settled.body.data.warnings), undefined, JSON.stringify(settled.body.data.warnings));
+    // A second install is its own phone, with its own switch.
+    const other = await login({ install_id: 'dnd-2', label: 'Dana tablet', platform: 'android' });
+    assert.equal(other.body.config.settings.dnd, false);
 
-    // And an old controller the platform has written off no longer silences
-    // the new one. Retire ctl-1's token, as Google would after an uninstall,
-    // switch ctl-2 off, and the line is the desk phone's -- not ctl-1's.
-    query(`
-      db.prepare(\`UPDATE push_tokens SET status = 'rejected'
-                   WHERE device_id = (SELECT id FROM devices WHERE install_id = 'ctl-1')\`).run();
-      db.prepare("UPDATE devices SET call_controller = 0 WHERE install_id = 'ctl-2'").run();
-      return 1;`);
-    const left = await api('/mobile/config?install_id=ctl-2', { token: next.body.token });
-    assert.match(quiet(left.body.data.warnings) ?? '', /The desk phone "Dana desk" takes/, JSON.stringify(left.body.data.warnings));
+    // The line's own Do Not Disturb -- the Extensions page's -- sends every
+    // call to voicemail, desk phone included, and the app's switch cannot
+    // reach it. Said on the phone, so it does not look like a broken app.
+    query(`db.prepare('UPDATE extensions SET dnd = 1 WHERE id = 1').run(); return 1;`);
+    try {
+      const config = await api('/mobile/config?install_id=dnd-2', { token: other.body.token });
+      assert.match(
+        config.body.data.warnings.find((w) => /Do not disturb is on for line/.test(w)) ?? '',
+        /line 1001 on the phone system, so every call goes straight to voicemail/,
+        JSON.stringify(config.body.data.warnings),
+      );
+    } finally {
+      query(`db.prepare('UPDATE extensions SET dnd = 0 WHERE id = 1').run(); return 1;`);
+    }
+    await api('/mobile/settings', { method: 'PATCH', token: first.body.token, body: { install_id: 'dnd-1', dnd: false } });
   });
 
   test('an install whose login was removed is taken up by the login that signs in on it, and can hand its token over', async () => {
@@ -730,14 +712,12 @@ describe('waking an app before the call is dialled at it', () => {
                                           sip_username,sip_password,transport,codecs,last_seen_at)
                      VALUES (1,1,10,1,'desk','desk_phone','acme-1001','x','transport-udp','ulaw',
                              datetime('now'))\`).run();
-         // The line's call controller, with the push token that lets it hold
-         // the line. Beside a desk phone an app that is not one is left to the
-         // desk phone, and an app that does not ring is not woken -- see the
-         // last test in this block.
+         // The app on the same line, with its push token. It rings with the
+         // desk phone unless its own Do Not Disturb is on -- see the last test
+         // in this block.
          db.prepare(\`INSERT INTO devices (id,tenant_id,user_id,extension_id,label,kind,
-                                          sip_username,sip_password,transport,codecs,install_id,
-                                          call_controller)
-                     VALUES (2,1,10,1,'app','mobile','acme-app-one','x','transport-udp','opus','i-1',1)\`).run();
+                                          sip_username,sip_password,transport,codecs,install_id)
+                     VALUES (2,1,10,1,'app','mobile','acme-app-one','x','transport-udp','opus','i-1')\`).run();
          db.prepare(\`INSERT INTO push_tokens (tenant_id,user_id,device_id,platform,token,token_hash,status)
                      VALUES (1,10,2,'android','tok-one','hash-one','active')\`).run();
          // A line with no app on it at all, to check it is left alone.
@@ -870,21 +850,27 @@ describe('waking an app before the call is dialled at it', () => {
     assert.match(entry, /n\(ready\),StopPlaytones\(\)\n same => n,Return\(\)/);
   });
 
-  test('an app that leaves calls to the desk phone is neither dialled nor woken', () => {
-    // The app's "Call controller" switch, off. The desk phone takes the
-    // line's calls, so the app is not in the Dial -- and not in the wake
-    // either: holding the caller for a handset that was never going to ring
-    // is the full window spent on nothing, and a phone lit up in a pocket
-    // for a call the desk is already taking.
-    sql('UPDATE devices SET call_controller = 0 WHERE id = 2');
+  test('the app rings with the desk phone, and on Do Not Disturb it is neither dialled nor woken', () => {
+    // Both at once, by default: the desk phone and the app are one person.
+    let dp = dialplan({ PUSH_PROVIDER: 'simulated' });
+    let dial = dp.split('\n').find((l) => l.includes('Dial(PJSIP/acme-1001'));
+    assert.ok(dial, 'the desk phone is dialled');
+    assert.match(dial, /PJSIP\/acme-1001&PJSIP\/acme-app-one/, 'and the app with it');
+    assert.ok(dp.includes('mobwake'), 'the app is woken first');
+
+    // The app's Do Not Disturb: not in the Dial, and not in the wake either --
+    // holding the caller for a handset that was asked to stay quiet is the
+    // full window spent on nothing, and a phone lit up in a pocket for a call
+    // the desk is already taking.
+    sql('UPDATE devices SET dnd = 1 WHERE id = 2');
     try {
-      const dp = dialplan({ PUSH_PROVIDER: 'simulated' });
-      const dial = dp.split('\n').find((l) => l.includes('Dial(PJSIP/acme-1001'));
-      assert.ok(dial, 'the desk phone is dialled');
-      assert.doesNotMatch(dial, /acme-app-one/, 'the app rings beside it');
+      dp = dialplan({ PUSH_PROVIDER: 'simulated' });
+      dial = dp.split('\n').find((l) => l.includes('Dial(PJSIP/acme-1001'));
+      assert.ok(dial, 'the desk phone still rings');
+      assert.doesNotMatch(dial, /acme-app-one/, 'the app is quiet');
       assert.ok(!dp.includes('mobwake'), 'a wake for an app the line does not ring');
     } finally {
-      sql('UPDATE devices SET call_controller = 1 WHERE id = 2');
+      sql('UPDATE devices SET dnd = 0 WHERE id = 2');
     }
   });
 });

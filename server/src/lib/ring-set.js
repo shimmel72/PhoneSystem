@@ -3,50 +3,33 @@ import { db, hasColumn } from '../db/index.js';
 /**
  * Which of a line's devices ring when the line is called.
  *
- * All of them, with one exception, and the exception is the whole reason
- * this exists. A person with a desk phone and the app on the same line got
- * both at once on every call: the desk rings, the pocket rings, and
- * whichever they answered, the other carried on until the switch noticed.
- * So the app carries a switch of its own, "Call controller", and a line
- * reads it like this:
+ * All of them -- the desk phone, a softphone, the mobile app -- with one
+ * exception: an app whose own Do Not Disturb is on. A person with a desk
+ * phone and the app on one line gets both at once, which is what they asked
+ * for; and when they do not want the phone in their pocket ringing, the
+ * app's Do Not Disturb (the moon on every screen of it) silences that phone
+ * and nothing else. The desk phone goes on ringing.
  *
- *   - an app marked as the call controller takes the line's calls, and
- *     nothing else on the line rings;
- *   - with no controller, the handsets ring and the apps stay quiet;
- *   - a line that is nothing but apps rings them all, controller or not,
- *     because the alternative is a line nothing answers.
+ * Do Not Disturb on the line itself -- extensions.dnd, set on the portal's
+ * Extensions page -- is a different thing and is untouched: it sends every
+ * call to the mailbox before anything rings. The app used to write that one,
+ * which silenced the desk phone too; it now writes its own device row.
  *
- * One more thing a controller has to be: reachable. An app uninstalled
- * without signing out keeps its device row, and the row kept the line -- the
- * desk phone stayed quiet for a controller that no longer existed, and
- * nothing on the line rang at all. So a controller holds the line only while
- * it has a push token the platform still accepts: one Google or Apple has
- * retired is marked rejected (markToken in services/push-provider.js), and
- * one that is simply missing -- deleted with the login that held the
- * install, never uploaded because notifications were refused -- cannot be
- * woken either. The line reads as though the switch were off until the app
- * hands a token over again, which it does at every launch, so an app that is
- * really there loses the line for as long as it takes to open it once, and an
- * app that is gone stops silencing the desk phone beside it.
- *
- * And a handset has to be real to silence the app. Every line is created
- * with a desk phone row (routes/extensions.js), whether or not a desk phone
- * was ever plugged in, and that row alone kept an app that was not the
- * controller from ringing -- on a line where nothing else could ring. A
- * handset counts once it has registered at least once (devices.last_seen_at,
- * stamped from the switch's contact events); until then the line rings the
- * app and the handset row together, and the next sync after the desk phone
- * first registers hands the calls to it.
+ * This replaces a "Call controller" switch that rang the app *instead of*
+ * the desk phone, or the desk phone instead of the app. It left the app
+ * silent whenever the switch was off beside a desk phone -- which, after a
+ * reinstall or a new sign-in, it always was -- and a phone that does not
+ * ring for a reason nobody can see is the failure this platform keeps having
+ * to explain. The column is kept so an older app setting it does no harm,
+ * and nothing reads it.
  *
  * Applied to what *rings* and nowhere else. A page is an announcement into
  * a room and goes to every handset; the wrap-up match, the hint and the
  * outbound leg of a click-to-call want the whole list too. Every path that
  * rings a line -- its own block, a ring group, a queue (the ast_queue_members
  * view says the same thing in SQL) and the wake that runs ahead of all three
- * -- reads ringable(), because the failure this replaces was four places
- * answering "what rings" four ways. The app's own configuration and the push
- * doctor read ringPlan(), so that a phone its line does not ring is told so
- * rather than left to find out from a caller.
+ * -- reads ringable(), so that "what rings" has one answer. The app's own
+ * configuration and the push doctor read ringPlan().
  *
  * In its own module, away from the dialplan generator, because the two
  * readers that are not the generator -- lib/mobile.js and the doctor -- must
@@ -54,29 +37,24 @@ import { db, hasColumn } from '../db/index.js';
  */
 
 /**
- * `d.call_controller`, or a zero standing in for it on a database that does
- * not have the column yet.
+ * `d.dnd`, or a zero standing in for it on a database that does not have the
+ * column yet.
  *
  * The sync runs from the checkout, so a git pull hands it this generator the
  * next minute; the portal's own process, which is what migrates the database,
  * keeps running the old code until somebody restarts it. Between the two the
- * column does not exist, and a query that names it fails every minute -- and
+ * column does not exist, and a query that names it would fail every minute --
  * silently, as far as anybody watching phones is concerned: the dialplan
- * simply stops being updated. Until the restart the switch behaves as though
- * no app had been made a controller, which is what every app is until
- * somebody switches it on.
+ * simply stops being updated. Until the restart every app rings, which is
+ * what every app does until somebody turns Do Not Disturb on.
  *
  * Asked once per process. The sync is a oneshot, and the portal migrates
  * before it renders anything.
  */
-let controllerColumn;
-export function callController() {
-  if (controllerColumn === undefined) {
-    controllerColumn = hasColumn('devices', 'call_controller')
-      ? 'd.call_controller'
-      : '0 AS call_controller';
-  }
-  return controllerColumn;
+let dndColumn;
+export function deviceDnd() {
+  if (dndColumn === undefined) dndColumn = hasColumn('devices', 'dnd') ? 'd.dnd' : '0 AS dnd';
+  return dndColumn;
 }
 
 /**
@@ -92,35 +70,24 @@ const PUSH_STANDING = `(SELECT p.status FROM push_tokens p WHERE p.device_id = d
  * `d`. One list, so a query that feeds ringable cannot leave one out.
  */
 export function ringColumns() {
-  return `d.label, d.sip_username, d.kind, d.last_seen_at, ${callController()}, ${PUSH_STANDING}`;
+  return `d.label, d.sip_username, d.kind, d.last_seen_at, ${deviceDnd()}, ${PUSH_STANDING}`;
+}
+
+/** An app whose own Do Not Disturb is on: it does not ring, and is not woken. */
+export function silenced(d) {
+  return d.kind === 'mobile' && Number(d.dnd) === 1;
 }
 
 /**
- * Whether this device holds the line: an app made the controller, with a
- * push token the platform still accepts -- one that can be woken for the call.
- */
-export function controls(d) {
-  return d.kind === 'mobile' && Number(d.call_controller) === 1 && d.push_status === 'active';
-}
-
-/** A handset that has registered at least once, rather than a row nobody plugged in. */
-export function realHandset(d) {
-  return d.kind !== 'mobile' && Boolean(d.last_seen_at);
-}
-
-/**
- * The devices that ring, out of a line's in-service devices.
+ * The devices that ring, out of a line's in-service devices: every one but
+ * an app on Do Not Disturb.
  *
- * `rows` carry kind, call_controller and push_status (see ringColumns),
- * already narrowed to the devices that are in service at all. The rows
- * returned are the same objects, so a caller can ask which of its rows made
- * the cut.
+ * `rows` carry kind and dnd (see ringColumns), already narrowed to the
+ * devices that are in service at all. The rows returned are the same
+ * objects, so a caller can ask which of its rows made the cut.
  */
 export function ringable(rows) {
-  const controllers = rows.filter(controls);
-  if (controllers.length) return controllers;
-  const handsets = rows.filter(realHandset);
-  return handsets.length ? handsets : rows;
+  return rows.filter((d) => !silenced(d));
 }
 
 /**

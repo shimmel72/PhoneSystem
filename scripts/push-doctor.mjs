@@ -94,7 +94,7 @@ const { db, hasColumn } = await import(path.join(serverDir, 'src', 'db', 'index.
 const { pushStatus, wakeInstalls, explainPushError } = await import(
   path.join(serverDir, 'src', 'services', 'push-provider.js')
 );
-const { renderDialplan } = await import(path.join(serverDir, 'src', 'services', 'asterisk.js'));
+const { renderDialplan, wakeableInstalls } = await import(path.join(serverDir, 'src', 'services', 'asterisk.js'));
 const { ringPlan, describeDevices } = await import(path.join(serverDir, 'src', 'lib', 'ring-set.js'));
 
 let broken = 0;
@@ -217,12 +217,11 @@ const meaning = (message) => explainPushError(message);
 
 for (const line of lines) {
   console.log(`\n  ${line.tenant} / ${line.number} ${line.display_name || ''}`.trimEnd());
-  // What the line rings, before a word about tokens. An install the line
-  // does not dial is not woken either, and no push will ring it: the app's
-  // "Call controller" switch is off beside a desk phone, or an install that
-  // is the controller has had its token retired. See ringable() in
-  // lib/ring-set.js. Said here because it is the one answer a push doctor
-  // would otherwise never reach -- every link below it can be sound.
+  // What the line rings, before a word about tokens. Every phone on it, but
+  // an app whose own Do Not Disturb is on: the line neither dials nor wakes
+  // that one. See ringable() in lib/ring-set.js. Said here because it is the
+  // one answer a push doctor would otherwise never reach -- every link below
+  // it can be sound.
   const plan = ringPlan(line.tenant_id, line.number);
   const ringsApp = plan.rings.some((d) => d.kind === 'mobile');
   // Ahead of the ring plan, because both send a call past it: do-not-disturb
@@ -231,7 +230,7 @@ for (const line of lines) {
   const handling = lineHandling.get(line.id);
   if (handling?.dnd) {
     bad(`${line.number} is on do not disturb`, 'every call goes straight to voicemail, so nothing on the line rings',
-      'turn it off in the app (Settings > Call handling) or on the Extensions page');
+      "turn it off on the portal's Extensions page -- the app's own Do Not Disturb silences only that phone");
   }
   if (handling?.call_forward) {
     bad(`${line.number} forwards every call to ${handling.call_forward}`, 'nothing on the line rings',
@@ -263,18 +262,15 @@ for (const line of lines) {
         'switch the login back on under Users, or sign the app in as the person who has the line',
       );
     }
+    // Quiet on purpose, and said so: the person turned it on, and may have
+    // forgotten. Not a broken link, so not BAD -- but the first thing to
+    // read when this phone does not ring.
     if (self && !plan.rings.includes(self)) {
-      const unreachableController = Number(self.call_controller) === 1 && self.push_status !== 'active';
-      bad(
-        `${install.label || install.sip_username}: ${line.number} does not ring this install`,
-        unreachableController
-          ? `it is marked as the call controller, but its push token is ${self.push_status ?? 'missing'}, so it cannot be woken and does not hold the line`
-          : `${describeDevices(plan.rings)} take${plan.rings.length === 1 ? 's' : ''} the line's calls instead`,
-        unreachableController
-          ? 'open the app once on the handset with notifications allowed: it hands a fresh token over, and holds the line again'
-          : 'in the app on this handset: Settings > Call handling > Call controller, on. The switch reads it ' +
-            'within a minute. Off beside a desk phone that has registered means the desk phone takes the calls, by design',
+      warn(
+        `${install.label || install.sip_username}: Do Not Disturb is on for this phone, so ${line.number} does not ring it`,
+        plan.rings.length ? `${describeDevices(plan.rings)} still ring${plan.rings.length === 1 ? 's' : ''}` : 'nothing else on the line rings, so callers go to voicemail',
       );
+      console.log('        fix: tap the moon at the top of any screen in the app to turn it off; the switch reads it within a minute');
     }
     const seen = install.app_seen_at ? `last opened ${install.app_seen_at}` : 'never opened the app';
     if (!tokens.length) {
@@ -467,14 +463,29 @@ for (const tenantId of [...new Set(lines.map((l) => l.tenant_id))]) {
   // is the whole of the first failure mode: the sync ran with no credential in
   // its environment, so it wrote a file with no wake in it.
   const fresh = renderDialplan(tenantId);
-  if (!fresh.includes(`[mobwake-${tenantId}]`)) {
+  // An account where no line rings its app has no wake to generate, and the
+  // file is right to carry none. It used to be reported as two broken links
+  // -- "would generate no wake at all", "nothing on this account can wake an
+  // app" -- with a fix that sent somebody to section 1 and the sync, when
+  // the cause was the ring plan in section 2.
+  if (wakeableInstalls(tenantId) === 0) {
+    warn(
+      'no line on this account rings an app, so there is no wake to generate',
+      'not a fault in the sync or the provider -- section 2 says why each app is quiet',
+    );
+    if (withoutStamp(onDisk) !== withoutStamp(fresh)) {
+      warn('the file on the switch is not what this code would write', 'it is from an older sync, or from a different environment');
+    }
+  } else if (!fresh.includes(`[mobwake-${tenantId}]`)) {
     bad(
       'this environment would generate no wake at all',
       'so would the sync, if it runs with this environment',
       'fix section 1 above, then: sudo node scripts/sync-asterisk.mjs',
     );
   }
-  if (!onDisk.includes(`[mobwake-${tenantId}]`)) {
+  if (wakeableInstalls(tenantId) === 0) {
+    // Said above.
+  } else if (!onDisk.includes(`[mobwake-${tenantId}]`)) {
     bad(
       `the file on the switch has no [mobwake-${tenantId}] context`,
       'nothing on this account can wake an app',
