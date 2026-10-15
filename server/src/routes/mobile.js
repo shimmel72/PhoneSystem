@@ -159,8 +159,30 @@ router.patch(
     // on the line go on ringing. It used to be the line's, which silenced the
     // desk phone too and could only be told apart from a broken phone by
     // somebody who knew.
+    //
+    // Off clears the line's as well. An older app set the line's, and the
+    // person it belongs to may have no way into the portal to clear it --
+    // a phone account cannot sign in there -- so the switch that reads as on
+    // while it is on (see appConfig) is the one that turns it off.
+    //
+    // An older app names no install. With more than one install on the line
+    // under this login, the "most recent" one is a guess that could silence
+    // the tablet while the phone in hand keeps ringing, so the request then
+    // applies to all of them: the nearest thing to what it used to mean.
     if (body.dnd !== undefined) {
-      db.prepare('UPDATE devices SET dnd = ? WHERE id = ?').run(body.dnd ? 1 : 0, device.id);
+      const targets = body.install_id
+        ? [device.id]
+        : db
+            .prepare(
+              `SELECT id FROM devices
+                WHERE tenant_id = ? AND user_id = ? AND kind = 'mobile' AND status = 'active'
+                  AND extension_id = ?`,
+            )
+            .all(device.tenant_id, req.user.id, device.extension_id)
+            .map((r) => r.id);
+      const set = db.prepare('UPDATE devices SET dnd = ? WHERE id = ?');
+      for (const id of targets.length ? targets : [device.id]) set.run(body.dnd ? 1 : 0, id);
+      if (!body.dnd) db.prepare('UPDATE extensions SET dnd = 0 WHERE id = ?').run(device.extension_id);
     }
     if (body.call_forward !== undefined) {
       db.prepare('UPDATE extensions SET call_forward = ? WHERE id = ?').run(
@@ -169,7 +191,7 @@ router.patch(
       );
     }
 
-    const ext = db.prepare('SELECT call_forward FROM extensions WHERE id = ?').get(device.extension_id);
+    const ext = db.prepare('SELECT dnd, call_forward FROM extensions WHERE id = ?').get(device.extension_id);
     const own = db.prepare('SELECT dnd FROM devices WHERE id = ?').get(device.id);
 
     audit(req, {
@@ -182,7 +204,8 @@ router.patch(
 
     res.json({
       data: {
-        dnd: Boolean(own.dnd),
+        // As appConfig reads it: on while either is on.
+        dnd: Boolean(own.dnd || ext.dnd),
         call_forward: ext.call_forward || '',
       },
     });

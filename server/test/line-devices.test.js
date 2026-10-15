@@ -268,6 +268,16 @@ describe('what rings for a line', () => {
       assert.ok(dials(plan, 'acme-m2n4bb'), 'the desk phone rings');
       assert.ok(dials(plan, 'acme-app-two'), 'and the app with it');
       assert.deepEqual(queueHas(), ['PJSIP/acme-app-two', 'PJSIP/acme-m2n4bb']);
+      // Each its own member. Asterisk keys a realtime member by uniqueid, and
+      // two rows sharing one collapse into a single member that rang only the
+      // device that sorted first -- usually the app, never the desk phone.
+      const ids = db
+        .prepare(`SELECT uniqueid FROM ast_queue_members WHERE queue_name = 'acme-700' AND membername = 'Line 1002'`)
+        .all()
+        .map((r) => r.uniqueid);
+      assert.equal(new Set(ids).size, ids.length, `duplicate member ids: ${ids.join(', ')}`);
+      const all = db.prepare('SELECT uniqueid FROM ast_queue_members').all().map((r) => r.uniqueid);
+      assert.equal(new Set(all).size, all.length, 'every member row of every queue has its own id');
 
       // Do Not Disturb on the app: the app is left out, and only the app.
       db.prepare('UPDATE devices SET dnd = 1 WHERE id = 90').run();
@@ -281,8 +291,10 @@ describe('what rings for a line', () => {
       assert.deepEqual(queueHas(), ['PJSIP/acme-m2n4bb'], 'the queue agrees');
       assert.match(plan, /PauseQueueMember\(700,PJSIP\/acme-m2n4bb\)/);
       assert.doesNotMatch(plan, /PauseQueueMember\(700,PJSIP\/acme-app-two\)/);
-      // A page is not a call: every handset, still.
-      assert.match(block(plan, '600', 'Paging'), /page-call-1,s,1\(PJSIP\/acme-app-two,/);
+      // A page arrives on the app as a call, so Do Not Disturb keeps it off
+      // the app too -- and the desk phone is paged as ever.
+      assert.doesNotMatch(block(plan, '600', 'Paging'), /acme-app-two/);
+      assert.match(block(plan, '600', 'Paging'), /page-call-1,s,1\(PJSIP\/acme-m2n4bb,/);
       // Wrap-up rests the person whichever of the two answered.
       const done = ctx(plan, 'rg-done-10');
       assert.match(done, /"PJSIP\/acme-app-two-"\]\?Set\(DB\(wrapup\/1\/640\/1002\)/);

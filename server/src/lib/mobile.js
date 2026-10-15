@@ -278,9 +278,9 @@ function pushNotice(push) {
 function lineDndNotice(ext) {
   if (!ext?.dnd) return null;
   return (
-    `Do not disturb is on for line ${ext.number} on the phone system, so every call goes straight to ` +
-    "voicemail and none of your phones ring. Turn it off on the portal's Extensions page; the moon " +
-    'button in this app silences only this phone.'
+    `Do not disturb is on for your whole line (${ext.number}), so every call goes straight to voicemail ` +
+    'and your desk phone does not ring either. Turn off the moon in this app to clear it; turning it on ' +
+    'again silences only this phone.'
   );
 }
 /**
@@ -465,10 +465,12 @@ export function appConfig(user, device) {
     //
     // Both are settable at PATCH /api/mobile/settings. Do Not Disturb is
     // this install's own: on, this phone does not ring and every other phone
-    // on the line still does (see ringable() in lib/ring-set.js). Forwarding
-    // is the line's, the same column the portal's Extensions page writes.
+    // on the line still does (see ringable() in lib/ring-set.js). It reads as
+    // on while the line's own is on too -- the phone is not ringing either
+    // way -- so that turning it off in the app clears both; see the route.
+    // Forwarding is the line's, the column the Extensions page writes.
     settings: {
-      dnd: Boolean(device.dnd),
+      dnd: Boolean(device.dnd || ext?.dnd),
       call_forward: ext?.call_forward || '',
     },
     features: {

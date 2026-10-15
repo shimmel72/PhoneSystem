@@ -320,9 +320,13 @@ for (const line of lines) {
         // did, so it is still an endpoint worth watching for after a wake.
         // Keyed off the error and this skipped exactly the handset whose
         // previous push failed -- the one most worth watching.
-        appEndpoints.add(install.sip_username);
-        appTokenIds.set(install.sip_username, t.id);
-        appBuilds.set(install.sip_username, t.app_version || '');
+        // Not an app on Do Not Disturb: the wake leaves it alone on purpose,
+        // so watching for it to register would call a quiet phone a failure.
+        if (!self || plan.rings.includes(self)) {
+          appEndpoints.add(install.sip_username);
+          appTokenIds.set(install.sip_username, t.id);
+          appBuilds.set(install.sip_username, t.app_version || '');
+        }
         // How long since the app itself last handed the token over. The app
         // does so at every launch, when the system rotates the token while it
         // runs, and once a day while it is used -- so days of silence mean a
@@ -749,7 +753,9 @@ if (sendWake) {
     }).catch((err) => ({ error: err.message }));
     if (res.error) bad(`${line.number}`, res.error);
     else if (res.woken) ok(`${line.number}`, `${res.woken} install(s) woken, ${res.failed} failed`);
-    else bad(`${line.number}`, `nothing was woken (${res.failed} failed of ${res.tokens ?? 0} token(s))`);
+    else if (!res.tokens && !ringPlan(line.tenant_id, line.number).rings.some((d) => d.kind === 'mobile')) {
+      warn(`${line.number}`, 'nothing to wake: every app on this line is on Do Not Disturb (section 2)');
+    } else bad(`${line.number}`, `nothing was woken (${res.failed} failed of ${res.tokens ?? 0} token(s))`);
   }
   await confirmRegistered();
   await awaitReceipts();

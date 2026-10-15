@@ -599,14 +599,36 @@ describe('the mobile softphone', () => {
     try {
       const config = await api('/mobile/config?install_id=dnd-2', { token: other.body.token });
       assert.match(
-        config.body.data.warnings.find((w) => /Do not disturb is on for line/.test(w)) ?? '',
-        /line 1001 on the phone system, so every call goes straight to voicemail/,
+        config.body.data.warnings.find((w) => /Do not disturb is on for your whole line/.test(w)) ?? '',
+        /whole line \(1001\), so every call goes straight to voicemail.*Turn off the moon in this app to clear it/s,
         JSON.stringify(config.body.data.warnings),
       );
+      // The moon reads as on while the line's is -- this phone is not ringing
+      // either way -- and turning it off clears the line's too: a phone
+      // account has no way into the portal to clear it there.
+      assert.equal(config.body.data.settings.dnd, true);
+      const off = await api('/mobile/settings', {
+        method: 'PATCH',
+        token: other.body.token,
+        body: { install_id: 'dnd-2', dnd: false },
+      });
+      assert.equal(off.status, 200, JSON.stringify(off.body));
+      assert.equal(off.body.data.dnd, false);
+      assert.equal(query(`return db.prepare('SELECT dnd FROM extensions WHERE id = 1').get().dnd;`), 0);
+      // Turning it on again is this phone's alone.
+      await api('/mobile/settings', { method: 'PATCH', token: other.body.token, body: { install_id: 'dnd-2', dnd: true } });
+      assert.equal(query(`return db.prepare('SELECT dnd FROM extensions WHERE id = 1').get().dnd;`), 0);
     } finally {
       query(`db.prepare('UPDATE extensions SET dnd = 0 WHERE id = 1').run(); return 1;`);
     }
-    await api('/mobile/settings', { method: 'PATCH', token: first.body.token, body: { install_id: 'dnd-1', dnd: false } });
+    // An older app names no install: its switch reaches every install this
+    // login has on the line, rather than whichever was opened last.
+    const older = await api('/mobile/settings', { method: 'PATCH', token: first.body.token, body: { dnd: false } });
+    assert.equal(older.status, 200, JSON.stringify(older.body));
+    assert.deepEqual(
+      query(`return db.prepare("SELECT install_id, dnd FROM devices WHERE install_id IN ('dnd-1','dnd-2') ORDER BY install_id").all();`),
+      [{ install_id: 'dnd-1', dnd: 0 }, { install_id: 'dnd-2', dnd: 0 }],
+    );
   });
 
   test('an install whose login was removed is taken up by the login that signs in on it, and can hand its token over', async () => {
@@ -771,12 +793,40 @@ describe('waking an app before the call is dialled at it', () => {
    * seconds hangs up before the phone has finished waking.
    */
   test('the caller hears ringback while the app is woken, not silence', () => {
+    // A line that is nothing but the app waits for it -- there is nothing
+    // else to ring -- so the wait is what the caller hears. The desk phone is
+    // taken out of service here to make it one.
+    sql("UPDATE devices SET status = 'disabled' WHERE id = 1");
+    try {
+      const dp = dialplan({ PUSH_PROVIDER: 'simulated' });
+      const ctx = dp.slice(dp.indexOf('[mobwake-1]'));
+      const ring = ctx.indexOf('Ringing()');
+      const poll = ctx.indexOf('(poll)');
+      assert.ok(ring !== -1, 'nothing tells the caller the phone is being woken');
+      assert.ok(ring < poll, 'ringback starts after the wait it is meant to cover');
+    } finally {
+      sql("UPDATE devices SET status = 'active' WHERE id = 1");
+    }
+  });
+
+  test('beside a desk phone the call does not wait for the app: the desk phone rings at once, the app joins when it wakes', () => {
     const dp = dialplan({ PUSH_PROVIDER: 'simulated' });
+    // The line's wake raises the push and returns without waiting.
     const ctx = dp.slice(dp.indexOf('[mobwake-1]'));
-    const ring = ctx.indexOf('Ringing()');
-    const poll = ctx.indexOf('(poll)');
-    assert.ok(ring !== -1, 'nothing tells the caller the phone is being woken');
-    assert.ok(ring < poll, 'ringback starts after the wait it is meant to cover');
+    const entry = ctx.slice(ctx.indexOf('exten => 1001,1,'), ctx.indexOf('\nexten => ', ctx.indexOf('exten => 1001,1,') + 1));
+    assert.match(entry, /UserEvent\(PushWake,PTenant: 1,PExtId: 1,PExten: 1001/);
+    assert.doesNotMatch(entry, /\(poll\)|Ringing\(\)/, 'the caller is not held for the app');
+    // One Dial: the desk phone directly, the app through its own leg.
+    const dial = dp.split('\n').find((l) => l.includes('Dial(PJSIP/acme-1001'));
+    assert.match(dial, /Dial\(PJSIP\/acme-1001&Local\/2@mobleg-1,/);
+    // The leg waits for the app to register, then rings it; a wait that runs
+    // out says so and ends the leg, and the desk phone is still ringing.
+    const leg = dp.slice(dp.indexOf('[mobleg-1]'));
+    assert.ok(dp.includes('[mobleg-1]'), 'the app has a leg of its own');
+    assert.match(leg, /exten => 2,1,NoOp\(1001: ringing acme-app-one once it has registered\)/);
+    assert.match(leg, /n\(poll\),GotoIf\(\$\["\$\{DEVICE_STATE\(PJSIP\/acme-app-one\)\}"!="UNAVAILABLE"\]\?up\)/);
+    assert.match(leg, /n\(gaveup\),UserEvent\(PushWakeMissed,PTenant: 1,PExtId: 1,PExten: 1001\)\n same => n,Hangup\(\)/);
+    assert.match(leg, /n\(up\),Dial\(PJSIP\/acme-app-one,,b\(qospre-1\^s\^1\)\)/);
   });
 
   test('the event carries what the handset needs to show a caller', () => {
@@ -837,8 +887,16 @@ describe('waking an app before the call is dialled at it', () => {
     // The wait ran out. The switch says so with a second event, one per line
     // whose app never registered, so the portal can stamp the install and
     // the Settings screen can tell the person their phone slept through a
-    // call -- the app itself never ran, so nothing on the phone could.
-    const dp = dialplan({ PUSH_PROVIDER: 'simulated' });
+    // call -- the app itself never ran, so nothing on the phone could. On a
+    // line that is nothing but the app; beside a desk phone the app's own leg
+    // says it (see the test above).
+    sql("UPDATE devices SET status = 'disabled' WHERE id = 1");
+    let dp;
+    try {
+      dp = dialplan({ PUSH_PROVIDER: 'simulated' });
+    } finally {
+      sql("UPDATE devices SET status = 'active' WHERE id = 1");
+    }
     const ctx = dp.slice(dp.indexOf('[mobwake-1]'));
     const entry = ctx.slice(ctx.indexOf('exten => 1001,1,'), ctx.indexOf('\nexten => ', ctx.indexOf('exten => 1001,1,') + 1));
     assert.match(entry, /GotoIf\(\$\[\$\{PWTRY\} >= \d+\]\?gaveup\)/);
@@ -855,7 +913,7 @@ describe('waking an app before the call is dialled at it', () => {
     let dp = dialplan({ PUSH_PROVIDER: 'simulated' });
     let dial = dp.split('\n').find((l) => l.includes('Dial(PJSIP/acme-1001'));
     assert.ok(dial, 'the desk phone is dialled');
-    assert.match(dial, /PJSIP\/acme-1001&PJSIP\/acme-app-one/, 'and the app with it');
+    assert.match(dial, /PJSIP\/acme-1001&Local\/2@mobleg-1/, 'and the app with it, through its own leg');
     assert.ok(dp.includes('mobwake'), 'the app is woken first');
 
     // The app's Do Not Disturb: not in the Dial, and not in the wake either --
@@ -867,7 +925,7 @@ describe('waking an app before the call is dialled at it', () => {
       dp = dialplan({ PUSH_PROVIDER: 'simulated' });
       dial = dp.split('\n').find((l) => l.includes('Dial(PJSIP/acme-1001'));
       assert.ok(dial, 'the desk phone still rings');
-      assert.doesNotMatch(dial, /acme-app-one/, 'the app is quiet');
+      assert.doesNotMatch(dial, /acme-app-one|mobleg/, 'the app is quiet');
       assert.ok(!dp.includes('mobwake'), 'a wake for an app the line does not ring');
     } finally {
       sql('UPDATE devices SET dnd = 0 WHERE id = 2');

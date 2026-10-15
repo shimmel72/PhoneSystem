@@ -13,7 +13,7 @@ import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spa
 import { recordQuality } from './call-quality.js';
 import { AmiClient } from './ami.js';
 import { switchTimeToUtc } from '../lib/switch-time.js';
-import { devicesOnLine, ringColumns, ringable } from '../lib/ring-set.js';
+import { devicesOnLine, ringColumns, ringable, silenced } from '../lib/ring-set.js';
 import { GRACEFUL_RELOADS } from './apply-config.js';
 import { rateCall, defaultDeckFor, taxPctFor } from './rating.js';
 import { locationFor, isDispatchable, formatAddress, callerName } from './e911.js';
@@ -2988,7 +2988,7 @@ function appLines(tenantId) {
       // is not dialled by any of them, so waiting for it would hold every
       // caller for the full window on a handset nothing was ever going to
       // ring.
-      `SELECT e.id, e.number, ${ringColumns()}
+      `SELECT e.id, e.number, d.id AS device_id, ${ringColumns()}
          FROM extensions e
          JOIN devices d ON d.extension_id = e.id AND d.status = 'active'
          LEFT JOIN users u ON u.id = d.user_id
@@ -3009,10 +3009,18 @@ function appLines(tenantId) {
   }
   const byNumber = new Map();
   for (const line of perLine.values()) {
-    const endpoints = ringable(line.devices)
-      .filter((d) => d.kind === 'mobile')
-      .map((d) => d.sip_username);
-    if (endpoints.length) byNumber.set(line.number, { id: line.id, number: line.number, endpoints });
+    const rings = ringable(line.devices);
+    const apps = rings.filter((d) => d.kind === 'mobile');
+    if (!apps.length) continue;
+    byNumber.set(line.number, {
+      id: line.id,
+      number: line.number,
+      endpoints: apps.map((d) => d.sip_username),
+      apps: apps.map((d) => ({ id: d.device_id, sip: d.sip_username })),
+      // A desk phone (or any handset) rings beside the app on this line. The
+      // line's own call then does not wait for the app -- see renderAppLegs.
+      hasHandset: rings.some((d) => d.kind !== 'mobile'),
+    });
   }
   return byNumber;
 }
@@ -3187,7 +3195,11 @@ function renderMobileWake(tenant, { lines, groups, queues, queueMembers }) {
   const L = ['; ---- waking mobile apps ----', `[mobwake-${tenant.id}]`];
 
   for (const line of lines.values()) {
-    L.push(...wakeEntry(tenant, line.number, [line], `on ${line.number}`, { waiting: true }));
+    // A line with a desk phone on it does not hold the caller for the app:
+    // the desk phone rings at once and the app joins the call through its own
+    // leg as soon as it registers (renderAppLegs). A line that is nothing but
+    // the app has nothing else to ring, so it waits, with ringback, as before.
+    L.push(...wakeEntry(tenant, line.number, [line], `on ${line.number}`, { waiting: !line.hasHandset }));
   }
 
   /*
@@ -3228,6 +3240,58 @@ function renderMobileWake(tenant, { lines, groups, queues, queueMembers }) {
     ' same => n,Return()',
     '',
   );
+  L.push(...renderAppLegs(tenant, [...lines.values()].filter((l) => l.hasHandset)));
+  return L;
+}
+
+/** The context an app beside a desk phone is dialled through. See renderAppLegs. */
+const APP_LEG = (tenantId) => `mobleg-${tenantId}`;
+
+/**
+ * An app beside a desk phone: its own leg of the call, which waits for it.
+ *
+ * Both ring on every call, which is the point of the line. But the wake used
+ * to hold the whole call while the app woke -- the desk phone included -- so
+ * somebody at their desk heard nothing for up to MOBILE_WAKE_SECONDS on every
+ * call, and for the whole of it whenever the phone in their pocket was off.
+ * So a line with a handset dials the handset at once, and dials the app
+ * through a Local channel into this context: the leg waits here for the app
+ * to register and then rings it, while the desk phone is already ringing.
+ * Whichever answers first takes the call and the Dial ends the other leg --
+ * the wait included -- so a call answered at the desk never waits for the
+ * phone at all.
+ *
+ * The wake itself is raised by the line's own entry in the wake context,
+ * without waiting (see renderMobileWake). A wait that runs out says so, as
+ * the line's would have (PushWakeMissed), and the leg ends; the desk phone is
+ * still ringing.
+ *
+ * Keyed by the device id rather than the endpoint name: Asterisk ignores
+ * dashes in an extension, and every endpoint name has them.
+ */
+function renderAppLegs(tenant, lines) {
+  if (!lines.length) return [];
+  const ticks = Math.max(1, Math.round(wakeSeconds() / WAKE_TICK));
+  const L = [`[${APP_LEG(tenant.id)}]  ; an app that rings beside a desk phone`];
+  for (const line of lines) {
+    for (const app of line.apps) {
+      L.push(
+        `exten => ${app.id},1,NoOp(${line.number}: ringing ${app.sip} once it has registered)`,
+        ' same => n,Set(PWTRY=0)',
+        ` same => n(poll),GotoIf($["\${DEVICE_STATE(PJSIP/${app.sip})}"!="UNAVAILABLE"]?up)`,
+        ' same => n,Set(PWTRY=$[${PWTRY} + 1])',
+        ` same => n,GotoIf($[\${PWTRY} >= ${ticks}]?gaveup)`,
+        ` same => n,Wait(${WAKE_TICK})`,
+        ' same => n,Goto(poll)',
+        ` same => n(gaveup),UserEvent(PushWakeMissed,PTenant: ${tenant.id},PExtId: ${line.id},PExten: ${line.number})`,
+        ' same => n,Hangup()',
+        // b() as on every other leg: the QoS record is the handset's own.
+        ` same => n(up),Dial(PJSIP/${app.sip},,b(qospre-${tenant.id}^s^1))`,
+        ' same => n,Hangup()',
+        '',
+      );
+    }
+  }
   return L;
 }
 
@@ -3640,11 +3704,12 @@ function renderPaging(tenant) {
     // in somebody's pocket wakes up is not a page. An app that happens to be
     // registered is paged like any other handset; one that is asleep is not.
     //
-    // Every handset, and not only the ones that ring -- see ringable. An
-    // app's Do Not Disturb decides whether a call rings it; a page is not a
-    // call, and the desk phone in the room is the thing a page is for.
-    const silent = members.filter((m) => !lineDevices(tenant.id, m).length);
-    const devices = [...new Set(members.flatMap((m) => lineDevices(tenant.id, m)))];
+    // Every handset on the line, and every app but one whose own Do Not
+    // Disturb is on: a page arrives on the phone as a call, and Do Not
+    // Disturb is how somebody said that phone is not to ring.
+    const pageable = (m) => devicesOnLine(tenant.id, m).filter((d) => !silenced(d)).map((d) => d.sip_username);
+    const silent = members.filter((m) => !pageable(m).length);
+    const devices = [...new Set(members.flatMap(pageable))];
 
     L.push(`exten => ${g.number},1,NoOp(Paging ${sanitize(g.name)})`);
     for (const m of silent) L.push(` same => n,NoOp(member ${m} has no handset to page)`);
@@ -6987,7 +7052,7 @@ export function renderDialplan(tenantId) {
     // The holder filter matters on a *shared* line: the line itself has no
     // holder, but a handset on it assigned to a disabled login must not ring
     // -- that handset's person has no service, wherever the phone sits.
-    `SELECT ${ringColumns()} FROM devices d
+    `SELECT d.id, ${ringColumns()} FROM devices d
        LEFT JOIN users u ON u.id = d.user_id
       WHERE d.extension_id = ? AND d.status = 'active'
         AND (d.user_id IS NULL OR u.status = 'active')
@@ -7031,6 +7096,14 @@ export function renderDialplan(tenantId) {
     // renderMobileWake: a suspended app has no registration to send an INVITE
     // to, so it has to be woken before the call is dialled at it.
     const hasApp = onLine.some((d) => d.kind === 'mobile');
+    // Beside a desk phone the app is dialled through its own leg, which waits
+    // for it, so the desk phone rings at once rather than after the wake --
+    // see renderAppLegs. Only while the switch can wake an app at all;
+    // without push, an app rings when it happens to be registered.
+    const besideHandset = hasApp && onLine.some((d) => d.kind !== 'mobile') && wakingApps();
+    const ringTargets = besideHandset
+      ? onLine.map((d) => (d.kind === 'mobile' ? `Local/${d.id}@${APP_LEG(tenant.id)}` : `PJSIP/${d.sip_username}`))
+      : targets;
     L.push(`exten => ${e.number},1,NoOp(${sanitize(e.display_name)})`);
 
     // A line out of service -- disabled itself, or held by a disabled login.
@@ -7184,14 +7257,14 @@ export function renderDialplan(tenantId) {
         // dead line. On an unanswered channel it changes nothing audible.
         L.push(
           ` same => n,Set(DIALOPTS=r${xfer}\${REC_TOUCH_OPT}b(qospre-${tenant.id}^s^1)\${IF($["\${REC_ANNOUNCE}"!=""]?A(\${REC_ANNOUNCE}))})`,
-          ` same => n,Dial(${targets.join('&')},${ringTime(e)},\${DIALOPTS})`,
+          ` same => n,Dial(${ringTargets.join('&')},${ringTime(e)},\${DIALOPTS})`,
         );
       } else {
         // b() runs on the *called* channel before it is answered, which is
         // the only hook that reaches the handset's own leg -- and that leg is
         // the one that answers "which phone is bad".
         L.push(
-          ` same => n,Dial(${targets.join('&')},${ringTime(e)},r${xfer}b(qospre-${tenant.id}^s^1))`,
+          ` same => n,Dial(${ringTargets.join('&')},${ringTime(e)},r${xfer}b(qospre-${tenant.id}^s^1))`,
         );
       }
     } else {

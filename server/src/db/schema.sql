@@ -2550,7 +2550,12 @@ CREATE VIEW ast_queues AS
 DROP VIEW IF EXISTS ast_queue_members;
 CREATE VIEW ast_queue_members AS
   SELECT
-    m.id                             AS uniqueid,
+    -- One member per device, so the key has to be per device too. Asterisk
+    -- matches a realtime member by uniqueid: two rows sharing one (the desk
+    -- phone and the app of one agent) collapse into a single member, which
+    -- rang only whichever sorted first -- usually the app -- and read its
+    -- state from the other.
+    m.id || '-' || d.id              AS uniqueid,
     t.slug || '-' || q.number        AS queue_name,
     -- The device is what rings. An agent with a desk phone and a softphone
     -- appears once per device, so the queue reaches whichever they are at.
