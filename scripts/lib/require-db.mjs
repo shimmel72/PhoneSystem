@@ -103,16 +103,36 @@ export function requireMigrated({ db, needs, what = 'This' }) {
   });
   if (!missing.length) return;
 
+  // Named, because "restart the portal" is the wrong fix when the portal is
+  // already running current code against a *different* file: a second
+  // checkout with its own server/.env, or a unit whose Environment= names
+  // another path. The portal migrates the database it opens, and this read
+  // one it has never opened -- which the reader can only tell by comparing
+  // the path here with what the service has open.
   console.error(
     [
       '',
       `  ${what} needs schema this database does not have yet:`,
       ...missing.map(([table, column]) => `    ${table}.${column}`),
       '',
-      '  The columns are added when the portal boots, so this is a copy of the',
-      '  code that is newer than the last restart. Restart it and run this again:',
+      `  Database: ${db.name}`,
+      '',
+      '  The columns are added when the portal boots, so either this is a copy of',
+      '  the code that is newer than the last restart -- restart it and run this',
+      '  again:',
       '',
       '    sudo systemctl restart phonesystem',
+      '',
+      '  -- or the portal is running current code against a different file. The',
+      '  portal migrates the database it opens, so compare the path above with',
+      '  the one the service has open:',
+      '',
+      '    sudo ls -l /proc/$(systemctl show phonesystem -p MainPID --value)/fd | grep -oE "/[^ ]*\\.db"',
+      '    systemctl cat phonesystem | grep -E "^(WorkingDirectory|Environment|EnvironmentFile)="',
+      '',
+      '  If they differ, run this from the checkout the service runs, with its',
+      '  server/.env -- and check the sync unit (systemctl cat phonesystem-sync)',
+      '  runs from that checkout too, or the switch is rendered from the wrong data.',
       '',
       '  Nothing was changed.',
       '',
