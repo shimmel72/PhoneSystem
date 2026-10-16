@@ -31,6 +31,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import dns from 'node:dns/promises';
+// First, and before anything that reaches the database module. ESM evaluates
+// imports before statements, in order: call-quality.js below imports
+// db/index.js, which reads DB_PATH the moment it loads -- so without this
+// line ahead of it, the doctor opened server/data/phonesystem.db (creating
+// an empty one) whenever it was started without DB_PATH in the environment,
+// which under sudo is always. The later `await import` of env.js then read
+// the real path, requireDatabase found the real file, and every answer came
+// from the empty one: "needs schema this database does not have yet", on a
+// deployment whose database had it all along.
+import '../server/src/lib/env.js';
 import { srtpRequired } from '../server/src/lib/sip.js';
 import { repeatMinutes } from '../server/src/lib/auto-provision.js';
 import { pageVerdict } from '../server/src/services/call-quality.js';
@@ -89,7 +99,7 @@ const { requireDatabase, requireMigrated } = await import('./lib/require-db.mjs'
  * guarded there and not here, so the doctor died before reaching its own
  * guard.
  */
-requireDatabase({
+const DB_FILE = requireDatabase({
   serverDir: path.join(import.meta.dirname, '..', 'server'),
   envFile: ENV_FILE,
   what: 'The doctor',
@@ -100,8 +110,14 @@ const { db } = await import('../server/src/db/index.js');
 // A doctor that dies in better-sqlite3 is the one tool that must not: it is
 // what somebody runs *because* something is wrong, and "no such column" with a
 // stack trace reads like a broken install rather than a pending restart.
+//
+// `expected` is the file the configuration names; the guard refuses if the
+// module opened another, which is what an import ahead of env.js does (see
+// the note on the imports above) -- and which otherwise reads as the
+// restart-me message, about a database the portal never opens.
 requireMigrated({
   db,
+  expected: DB_FILE,
   needs: [
     ['tenants', 'tax_state'],
     ['ivrs', 'timeout_dest'],

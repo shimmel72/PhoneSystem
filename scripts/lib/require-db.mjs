@@ -95,8 +95,35 @@ export function requireDatabase({ serverDir, envFile, what = 'This' }) {
  * @param {object}   db     the opened database
  * @param {string[][]} needs [table, column] pairs the caller is about to read
  * @param {string}   what   what the caller was trying to do
+ * @param {string}   [expected] the file the configuration names (what
+ *                   requireDatabase returned), when the caller has it
  */
-export function requireMigrated({ db, needs, what = 'This' }) {
+export function requireMigrated({ db, needs, what = 'This', expected }) {
+  // Opened the wrong file altogether? That is what a static import of any
+  // module that reaches db/index.js does when it sits ahead of env.js in an
+  // entry point: DB_PATH is read before .env is, the fallback under the
+  // checkout is opened -- and created, empty -- and every column is then
+  // "missing". Said as what it is, because the schema message below would
+  // send the reader to restart a portal that never opens this file.
+  if (expected && path.resolve(db.name) !== path.resolve(expected)) {
+    console.error(
+      [
+        '',
+        `  ${what} opened a different database from the one the configuration names:`,
+        `    opened:     ${db.name}`,
+        `    configured: ${expected}`,
+        '',
+        '  A module that opens the database was loaded before server/.env was read,',
+        '  so DB_PATH was still unset. That is a bug in this script: env.js has to',
+        '  be the first import in an entry point. Nothing was changed, but the file',
+        '  it opened may be a stray, empty database this created; it is safe to',
+        '  remove once nothing else is using it.',
+        '',
+      ].join('\n'),
+    );
+    process.exit(1);
+  }
+
   const missing = needs.filter(([table, column]) => {
     const cols = db.prepare(`SELECT count(*) AS n FROM pragma_table_info(?) WHERE name = ?`);
     return cols.get(table, column).n === 0;
