@@ -133,23 +133,35 @@ async function applyViaSync({ spool, timeoutMs, pollMs }) {
     }
     const reloads = Array.isArray(parsed.reloads) ? parsed.reloads : [];
     const failed = reloads.filter((r) => !r.ok);
+    // Files the sync would not write because they could run a program on
+    // the switch (lib/config-tripwire.js). A value in the portal put that
+    // there, so the answer names the files and where to look.
+    const refused = Array.isArray(parsed.refused) ? parsed.refused : [];
     const written = Number(parsed.wrote ?? 0);
     const removed = Number(parsed.removed ?? 0);
-    const ok = parsed.ok !== false && failed.length === 0;
+    const ok = parsed.ok !== false && failed.length === 0 && refused.length === 0;
     const what = [
       `${written} file(s) written`,
       removed ? `${removed} removed` : '',
       `${reloads.length} module reload(s)`,
     ].filter(Boolean).join(', ');
+    const problems = [
+      failed.length ? `the switch refused ${failed.length}: ${failed.map((f) => `${f.command} -- ${f.detail}`).join('; ')}` : '',
+      refused.length
+        ? `${refused.length} file(s) were not written because they would run a program on the switch ` +
+          `(${refused.map((f) => path.basename(f)).join(', ')}) -- see journalctl -u phonesystem-sync for the line`
+        : '',
+    ].filter(Boolean);
     return {
       via: 'sync',
       ok,
       written,
       removed,
       reloads,
+      ...(refused.length ? { refused } : {}),
       message: ok
         ? `Applied: ${what}. Calls in progress were not touched.`
-        : `${what}; the switch refused ${failed.length}: ${failed.map((f) => `${f.command} -- ${f.detail}`).join('; ')}`,
+        : `${what}; ${problems.join('; ') || 'the sync reported a failure -- see journalctl -u phonesystem-sync'}`,
     };
   }
 

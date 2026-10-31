@@ -190,6 +190,19 @@ export class AmiClient extends EventEmitter {
       return Promise.reject(new Error(`AMI is not connected, so ${fields.Action} was not sent`));
     }
 
+    // AMI is lines of `Key: value` ending at a blank line, so a value with a
+    // line break in it is not a value: it is more headers, or a second action,
+    // written into a connection that is logged in with the portal's rights.
+    // Click-to-call put the number typed into the page here as Exten, and
+    // `100\r\nApplication: System\r\nData: <anything>` turned "call 100" into
+    // a shell command on the switch. Refused here, for every action, whoever
+    // calls it -- the routes validate their own input as well, and this is
+    // the line that holds when one of them forgets.
+    const unsafe = Object.entries(fields).find(([k, v]) => /[\r\n]/.test(`${k}${v ?? ''}`));
+    if (unsafe) {
+      return Promise.reject(new Error(`AMI action ${fields.Action} refused: ${unsafe[0]} contains a line break`));
+    }
+
     const id = String(++this.actionId);
     const lines = Object.entries({ ...fields, ActionID: id })
       .map(([k, v]) => `${k}: ${v}`)

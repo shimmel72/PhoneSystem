@@ -273,15 +273,54 @@ export function hasFfmpeg() {
 /** Test seam: the check is cached, and a test that installs nothing needs to clear it. */
 export const forgetFfmpeg = () => { ffmpegSeen = undefined; };
 
-function viaFfmpeg(buffer, extension) {
+/**
+ * Which ffmpeg demuxer may read these bytes, from what they start with -- or
+ * null, and the upload is refused.
+ *
+ * ffmpeg left to itself picks a demuxer from the file name and a probe of the
+ * contents, and several of the ones it can pick are not audio at all: an HLS
+ * playlist (`.m3u8`), a concat list or a subtitle file names *other* files and
+ * URLs, which ffmpeg then opens. An upload called greeting.m3u8 could have it
+ * read anything the portal's account can -- the database, the encryption key
+ * beside it -- and send it to an address of the uploader's choosing in a URL.
+ * So the demuxer is chosen here from the magic bytes and forced with -f, the
+ * upload's own name is never used, and anything that is not one of these
+ * containers is not handed to ffmpeg at all.
+ */
+export function audioContainer(buffer) {
+  if (!buffer || buffer.length < 12) return null;
+  const ascii = (start, end) => buffer.subarray(start, end).toString('latin1');
+  if ((ascii(0, 4) === 'RIFF' || ascii(0, 4) === 'RF64') && ascii(8, 12) === 'WAVE') return 'wav';
+  if (ascii(0, 4) === 'OggS') return 'ogg';
+  if (ascii(0, 4) === 'fLaC') return 'flac';
+  if (ascii(4, 8) === 'ftyp') return 'mov'; // mp4, m4a, 3gp, mov -- one demuxer
+  if (buffer.readUInt32BE(0) === 0x1a45dfa3) return 'matroska'; // webm and mkv
+  if (ascii(0, 4) === 'FORM' && /^AIF[FC]$/.test(ascii(8, 12))) return 'aiff';
+  if (ascii(0, 5) === '#!AMR') return 'amr';
+  if (ascii(0, 4) === 'caff') return 'caf';
+  if (ascii(0, 3) === 'ID3') return 'mp3';
+  if (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0) {
+    // A frame sync: AAC in ADTS when the layer bits are 00, MPEG audio otherwise.
+    return (buffer[1] & 0x06) === 0 ? 'aac' : 'mp3';
+  }
+  return null;
+}
+
+function viaFfmpeg(buffer, format) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-audio-'));
-  const from = path.join(dir, `in${extension || '.bin'}`);
+  // A fixed name: the upload's own extension is one of the things ffmpeg
+  // reads to decide what a file is, and that decision is made above.
+  const from = path.join(dir, 'in.bin');
   const to = path.join(dir, 'out.wav');
   try {
     fs.writeFileSync(from, buffer);
     execFileSync(
       'ffmpeg',
       ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
+        // Local files only, should a container try to name another: no
+        // http, no tcp, nothing that reaches off the host.
+        '-protocol_whitelist', 'file',
+        '-f', format,
         '-i', from,
         '-ac', String(CHANNELS), '-ar', String(RATE), '-acodec', 'pcm_s16le',
         to],
@@ -331,8 +370,15 @@ export function toAsteriskWav(buffer, filename = '') {
         'administrator to install ffmpeg (dnf install ffmpeg-free).',
     );
   }
+  const format = audioContainer(buffer);
+  if (!format) {
+    throw new AudioError(
+      'That file could not be read as audio. A WAV, MP3 or M4A recording works; a video file or a ' +
+        'renamed document does not.',
+    );
+  }
   try {
-    const out = viaFfmpeg(buffer, ext);
+    const out = viaFfmpeg(buffer, format);
     if (!out?.length || out.length <= 44) throw new AudioError('That recording has no audio in it');
     return out;
   } catch (err) {

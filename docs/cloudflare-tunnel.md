@@ -524,12 +524,20 @@ server {
 
     root /var/www/cloudpathway.org;
     index index.html;
+    # A static site, and a document root on disk: refuse server-side scripts
+    # outright, so a .php file that ever lands here is never run, even after
+    # php-fpm is installed for something else.
+    location ~* \.(php[0-9]?|phtml|phar|pht|phps|cgi|pl|asp|aspx|jsp|cfm)(/|$) { return 404; }
     location / { try_files $uri $uri/ =404; }
 }
 
 server {
     listen 80;
     server_name portal.cloudpathway.org;
+
+    # Nothing in the portal is a server-side script; the portal refuses these
+    # too, and this stops them before they reach it.
+    location ~* \.(php[0-9]?|phtml|phar|pht|phps|cgi|pl|asp|aspx|jsp|cfm)(/|$) { return 404; }
 
     location / {
         proxy_pass http://127.0.0.1:4000;

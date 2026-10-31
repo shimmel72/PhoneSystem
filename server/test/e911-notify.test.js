@@ -103,7 +103,9 @@ describe('the on-site 911 notification', () => {
   });
 
   test('anything else is refused by name, now rather than on the day', async () => {
-    for (const bad of ['front desk', 'frontdesk@acme', '+12165550123', 'a@b.c, d@e.f']) {
+    // The last three have an @ in them and used to pass. The value is put on
+    // a command line on the switch, so a backtick or $( ) in it was a command.
+    for (const bad of ['front desk', 'frontdesk@acme', '+12165550123', 'a@b.c, d@e.f', 'x`id`@acme.example', 'a$(id)@acme.example', 'a@acme.example;id']) {
       const r = await api('/tenants/1', { token: tokens.admin, method: 'PATCH', body: { emergency_notify: bad } });
       assert.equal(r.status, 422, `${bad}: ${r.text}`);
       assert.match(JSON.stringify(r.body), /emergency_notify/);

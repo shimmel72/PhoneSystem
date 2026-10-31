@@ -4,6 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { randomText } from '../lib/slug.js';
+import { documentKind } from '../lib/file-kind.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
@@ -384,6 +385,13 @@ router.post(
     const ext = (path.extname(body.filename ?? '') || '.pdf').toLowerCase();
     if (!['.pdf', '.tif', '.tiff'].includes(ext)) {
       throw new HttpError(422, 'A fax has to be a PDF or a TIFF');
+    }
+    // And the bytes have to agree with the name. The name alone let anything
+    // be stored and then served back to the carrier as a "PDF" -- a script, a
+    // web shell renamed .pdf -- from a directory on the portal's host, which
+    // is one misconfigured web server away from being run.
+    if (documentKind(raw) !== (ext === '.pdf' ? 'pdf' : 'tiff')) {
+      throw new HttpError(422, `That file is not a ${ext === '.pdf' ? 'PDF' : 'TIFF'}, whatever its name says`);
     }
 
     const relative = path.posix.join(

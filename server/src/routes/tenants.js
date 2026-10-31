@@ -14,7 +14,7 @@ import { ensureTenantTrunk } from '../services/trunk-provider.js';
 import { applyTenantTax } from '../services/tenant-tax.js';
 import { checkDestination, describeDestination } from '../lib/destinations.js';
 import { createDefaultOrbit } from '../lib/parking.js';
-import { asterisk } from '../services/asterisk.js';
+import { asterisk, NOTIFY_TARGET } from '../services/asterisk.js';
 
 export const router = Router();
 
@@ -208,11 +208,15 @@ const tenantSchema = z.object({
   // One place: an email address, or an extension to ring with the spoken
   // alert -- what notify-911.sh on the switch can deliver to. Checked here
   // so a typo is a message now rather than a 911 call nobody was told about.
+  //
+  // Held to the plain characters an address is made of rather than "anything
+  // with an @ in it": this is put on a command line on the switch (see
+  // notifyTarget in services/asterisk.js), and `a$(id)@x.co` has an @ in it.
   emergency_notify: z
     .string()
     .trim()
     .max(120)
-    .regex(/^$|^[^\s@]+@[^\s@]+\.[^\s@]+$|^\d{2,10}$/, 'Enter an email address, or an extension number to ring')
+    .refine((v) => v === '' || NOTIFY_TARGET.test(v), 'Enter an email address, or an extension number to ring')
     .optional(),
   // Whether this account's calls may carry protected health information.
   //

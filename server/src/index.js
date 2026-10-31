@@ -17,6 +17,7 @@ import { preflight, reportPreflight } from './lib/preflight.js';
 import { applyServerTimeouts } from './lib/server-timeouts.js';
 import { securityHeaders, throttle } from './middleware/throttle.js';
 import { forwardedScheme } from './middleware/forwarded-scheme.js';
+import { scriptProbes } from './middleware/script-probes.js';
 import { asterisk, driverKind } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
 import { markOverdueInvoices, runMonthlyBilling } from './services/billing.js';
@@ -109,6 +110,9 @@ app.disable('x-powered-by');
 // provision a phone -- two failures that look nothing alike.
 app.use(forwardedScheme);
 app.use(securityHeaders);
+// Requests for .php and the like, refused before anything can answer them --
+// see middleware/script-probes.js.
+app.use(scriptProbes);
 app.use(cors({ origin: process.env.CORS_ORIGIN || true }));
 
 // Webhooks are mounted *before* express.json, and with express.raw, because

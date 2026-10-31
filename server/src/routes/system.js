@@ -126,8 +126,16 @@ router.post(
   '/originate',
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
+    // `to` becomes the Exten of an AMI Originate, so it is held to what a
+    // keypad can dial. It used to be any string, and a line break in it was a
+    // header of the attacker's choosing on the switch's manager connection --
+    // see AmiClient.action, which refuses those as well.
     const body = parse(
-      z.object({ from: z.string().min(2), to: z.string().min(2), tenant_id: z.coerce.number().optional() }),
+      z.object({
+        from: z.string().regex(/^[0-9]{2,10}$/, 'Pick one of your extensions'),
+        to: z.string().trim().regex(/^\+?[0-9*#]{2,32}$/, 'Enter a number to call'),
+        tenant_id: z.coerce.number().optional(),
+      }),
       req.body,
     );
     const ext = db

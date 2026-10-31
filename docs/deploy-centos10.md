@@ -328,6 +328,14 @@ server {
     # Faxes and recordings are the large bodies here.
     client_max_body_size 25m;
 
+    # Nothing here is PHP or any other server-side script. Refused at the
+    # edge so that php-fpm installed on this host later -- which drops a
+    # `location ~ \.php$` into nginx's config -- can never run a file that
+    # reached the disk through the portal. The portal refuses these too.
+    location ~* \.(php[0-9]?|phtml|phar|pht|phps|cgi|pl|asp|aspx|jsp|cfm)(/|$) {
+        return 404;
+    }
+
     location / {
         proxy_pass         http://127.0.0.1:4000;
         proxy_http_version 1.1;

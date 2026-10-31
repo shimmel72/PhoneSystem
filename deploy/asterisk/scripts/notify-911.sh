@@ -55,6 +55,17 @@ $( [ "$ADDRESS" = "UNREGISTERED" ] && printf '%s\n' \
 EOF
 )
 
+# The portal only ever generates an email address or an extension number here
+# (notifyTarget in services/asterisk.js). Anything else is refused rather than
+# delivered: the extension branch below builds an Asterisk CLI command from
+# it, and the email branch a mail header.
+case "$TO" in
+  *[!A-Za-z0-9._%+@-]*)
+    logger -t e911-notify "refusing an alert target with unexpected characters"
+    exit 0
+    ;;
+esac
+
 case "$TO" in
   *@*)
     # Email. sendmail is used rather than mail(1) because it is what is
@@ -65,6 +76,9 @@ case "$TO" in
     else
       logger -t e911-notify "no sendmail; could not email $TO"
     fi
+    ;;
+  *[!0-9]*)
+    logger -t e911-notify "alert target is neither an email address nor an extension; not sent"
     ;;
   *)
     # An internal extension: ring it and read the alert out. Originate is

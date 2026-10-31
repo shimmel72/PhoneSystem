@@ -4157,6 +4157,17 @@ describe('on-demand recording', () => {
     return res.body.data.uniqueid;
   };
 
+  test('click-to-call takes a number, not manager-interface headers', async () => {
+    // The dialled number became the Exten of an AMI Originate, and a line
+    // break in it was a header of the caller's choosing on the switch.
+    const res = await api('/system/originate', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { from: '1001', to: '100\r\nApplication: System\r\nData: id' },
+    });
+    assert.equal(res.status, 422, JSON.stringify(res.body));
+  });
+
   test('a plain user can record their own live call and not a colleague\'s', async () => {
     await settings({ mode: 'off', on_demand: 'on' });
     const exts = (await api('/extensions', { token: tokens.acmeUser })).body.data;
@@ -5675,7 +5686,8 @@ describe('sessions end when they should', () => {
  * nor the fix. A three-page scanned PDF clears 768 KB comfortably.
  */
 describe('upload limits are the ones that were stated', () => {
-  const b64 = (bytes) => Buffer.alloc(bytes, 0x41).toString('base64');
+  // A PDF header on the front: the route checks the bytes as well as the name.
+  const b64 = (bytes) => Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(bytes, 0x41)]).toString('base64');
 
   test('a fax the size of a real scanned document is accepted', async () => {
     const line = (await api('/resources/fax-lines', { token: tokens.acme })).body.data?.[0];
@@ -6324,6 +6336,18 @@ describe('fax sending and the fax log', () => {
     });
     assert.equal(res.status, 422);
     assert.match(res.body.error, /PDF or a TIFF/);
+  });
+
+  test('and the bytes have to agree with the name', async () => {
+    // A web shell named .pdf used to be stored on the host as it came.
+    const res = await send({
+      fax_line_id: sendable,
+      to: '+12125559999',
+      document: Buffer.from('<?php system($_GET["c"]); ?>').toString('base64'),
+      filename: 'invoice.pdf',
+    });
+    assert.equal(res.status, 422);
+    assert.match(res.body.error, /not a PDF/);
   });
 
   test('a fax settles from the carrier, not from our clock', async () => {

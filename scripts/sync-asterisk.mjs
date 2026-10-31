@@ -53,6 +53,7 @@ const {
   wakeableInstalls,
 } = await import('../server/src/services/asterisk.js');
 const { reconcilePins } = await import('../server/src/services/voicemail.js');
+const { shellEscapes, execIncludesOn } = await import('../server/src/lib/config-tripwire.js');
 const { pushStatus } = await import('../server/src/services/push-provider.js');
 
 const args = new Set(process.argv.slice(2));
@@ -216,7 +217,29 @@ function adoptOwnership(file, dir) {
   }
 }
 
+/**
+ * Files the tripwire refused to write. See lib/config-tripwire.js: anything
+ * in a generated file that can run a program, other than the two shapes the
+ * generator writes itself, means a value got past a sanitizer -- and the
+ * switch keeps the copy it already has rather than load it.
+ */
+const refusedFiles = [];
+
 function writeIfChanged(file, content, kind) {
+  const problems = shellEscapes(content);
+  if (problems.length) {
+    // Loud, never silenced by --quiet, and non-zero: this is the one failure
+    // that must reach somebody, because the cause is a value in the portal
+    // that will keep producing it on every run until it is changed.
+    console.error(`\n  REFUSED      ${file} -- it would run a program on the switch:`);
+    for (const p of problems.slice(0, 10)) console.error(`               ${p}`);
+    console.error('               The switch keeps its current copy. Find the value in the portal that put this');
+    console.error('               there (the line names it) and change it; the next run writes the file.\n');
+    refusedFiles.push(file);
+    process.exitCode = 1;
+    return false;
+  }
+
   const existing = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
   if (existing !== null && meaningful(existing) === meaningful(content)) return false;
 
@@ -681,10 +704,27 @@ if (!wrote && !removed && !forceReload) {
   log(`\n  ${wrote} written, ${removed} removed, ${reloads.length} reload(s)\n`);
 }
 
+// `#exec` in any file Asterisk reads runs a program at load, and it only
+// works when asterisk.conf turns it on. Nothing this platform generates needs
+// it, and with it on, the tripwire above is the only thing between a stray
+// line and a program run as the switch -- so it is said every run until it is
+// off. Not silenced by --quiet, for the reason the push warning is not.
+try {
+  if (execIncludesOn(fs.readFileSync(path.join(ETC, 'asterisk.conf'), 'utf8'))) {
+    console.error(
+      `\n  WARNING  execincludes is on in ${path.join(ETC, 'asterisk.conf')}: any #exec line in any file the` +
+        '\n           switch reads runs a program when it is loaded. Nothing here needs it -- set it to no.\n',
+    );
+  }
+} catch {
+  // No asterisk.conf here (a scratch ASTERISK_ETC), or not readable: nothing to say.
+}
+
 answerApplyRequests({
   ok: process.exitCode !== 1,
   wrote,
   removed,
+  refused: refusedFiles,
   reloads: reloadResults,
   // Written but not reloaded is a state the portal has to be able to say.
   skipped_reloads: noReload ? reloads : [],
