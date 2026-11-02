@@ -635,6 +635,9 @@ export const ADDED_COLUMNS = [
   // assistant an address of its own (Telnyx: ai@<subdomain>.sip.telnyx.com).
   // Arranged by the sync and recorded here so the dialplan is a plain string.
   ['ai_receptionists', 'agent_sip_uri', "TEXT NOT NULL DEFAULT ''"],
+  // The rest of what the agent at Telnyx can be told -- model, voice,
+  // transcription, tools and the rest -- as JSON in Telnyx's shape.
+  ['ai_receptionists', 'agent_settings', "TEXT NOT NULL DEFAULT ''"],
   // How many times one call may be handed on before it is cut off somewhere
   // definite.
   //

@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
 import { db } from '../db/index.js';
+import { HttpError } from '../lib/http.js';
 import { telnyxRequest } from './telnyx.js';
 
 /**
@@ -207,8 +209,177 @@ function hydrate(row) {
     options: safeJson(row.options, []),
     fallback_dest: safeJson(row.fallback_dest, null),
     unresolved_dest: safeJson(row.unresolved_dest, null),
+    agent_settings: safeJson(row.agent_settings, null),
   };
 }
+
+// ------------------------------------------------------- agent settings ---
+//
+// Everything Telnyx's own assistant editor can set that a receptionist may
+// set too, in Telnyx's shape so it is pushed as it is stored.
+//
+// "May" is the operative word, and the list is an allowlist for a reason:
+// the platform owns the Telnyx account, so every field here is spent on the
+// platform's account by whoever edits a receptionist. Left out on purpose:
+//
+//   - `transfer` and `invite` tools, and telephony_settings.fallback_destination.
+//     Each has Telnyx place a call of its own to any number -- out of the
+//     receptionist's context, which is the whole of its safety (see the
+//     comment on renderAiReceptionists), and onto the platform's bill. The
+//     receptionist hands calls back with `refer`, built from its options.
+//   - API key references (llm_api_key_ref, voice and transcription
+//     api_key_ref), external_llm, MCP servers, integrations, shared tool ids,
+//     knowledge-base retrieval: each names something that belongs to the
+//     platform's Telnyx account, so an account could borrow another's key,
+//     bucket or server by guessing its name.
+//   - telephony_settings.default_texml_app_id, the application the switch
+//     dials, which the sync owns (sipAddressFor).
+//
+// Anything else unknown is refused rather than ignored (.strict()), so a
+// client sending a field it believes does something is told it does not.
+
+/** The speech-to-text models Telnyx assistants accept, as Telnyx's API lists them. */
+export const TRANSCRIPTION_MODELS = [
+  'deepgram/flux', 'deepgram/nova-3', 'deepgram/nova-2', 'speechmatics/standard', 'speechmatics/linden-1',
+  'azure/fast', 'assemblyai/universal-3-6-pro', 'assemblyai/universal-3-5-pro', 'assemblyai/universal-streaming',
+  'xai/grok-stt', 'soniox/stt-rt-v4', 'soniox/stt-rt-v5', 'nvidia/parakeet-v3', 'omi-health/omi-med-stt-v1',
+  'humain/realtime', 'reson8/turns', 'cohere/ar-stt', 'telnyx/basira', 'distil-whisper/distil-large-v2',
+  'openai/whisper-large-v3-turbo',
+];
+
+/** Telnyx's word for "the assistant writes its own opening line". */
+export const GENERATED_GREETING = '<assistant-speaks-first-with-model-generated-message>';
+
+const httpsUrl = z.string().trim().max(1000).regex(/^https:\/\/\S+$/i, 'Use an https:// address');
+
+/** A JSON Schema object describing a webhook's parameters, kept to a sane size. */
+const parameterSchema = z
+  .object({ type: z.literal('object') })
+  .passthrough()
+  .refine((v) => JSON.stringify(v).length <= 8000, 'That parameter schema is too large');
+
+const webhookTool = z
+  .object({
+    type: z.literal('webhook'),
+    timeout_ms: z.number().int().min(500).max(30000).optional(),
+    webhook: z
+      .object({
+        name: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, 'A tool name is letters, digits, _ and -, up to 64'),
+        description: z.string().trim().min(1, 'Say what the tool does -- the agent decides when to use it from this').max(1000),
+        url: httpsUrl,
+        method: z.enum(['GET', 'POST', 'PUT', 'DELETE', 'PATCH']).optional(),
+        async: z.boolean().optional(),
+        headers: z
+          .array(z.object({ name: z.string().regex(/^[A-Za-z0-9-]{1,64}$/, 'A header name is letters, digits and -'), value: z.string().max(1000) }).strict())
+          .max(20)
+          .optional(),
+        body_parameters: parameterSchema.optional(),
+        path_parameters: parameterSchema.optional(),
+        query_parameters: parameterSchema.optional(),
+      })
+      .strict(),
+  })
+  .strict();
+
+export const AGENT_SETTINGS = z
+  .object({
+    model: z.string().trim().max(120).regex(/^[A-Za-z0-9._:/-]*$/, 'Not a model name').optional(),
+    description: z.string().max(1000).optional(),
+    // speaks: says the greeting; waits: says nothing until the caller does;
+    // generated: writes its own opening line from the instructions.
+    greeting_mode: z.enum(['speaks', 'waits', 'generated']).optional(),
+    dynamic_variables: z
+      .record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/, 'A variable name is letters, digits and _'), z.string().max(500))
+      .refine((o) => Object.keys(o).length <= 30, 'Up to 30 variables')
+      .optional(),
+    dynamic_variables_webhook_url: httpsUrl.or(z.literal('')).optional(),
+    dynamic_variables_webhook_timeout_ms: z.number().int().min(1).max(10000).optional(),
+    voice_settings: z
+      .object({
+        voice_speed: z.number().min(0.6).max(1.5).optional(),
+        expressive_mode: z.boolean().optional(),
+        background_audio: z
+          .discriminatedUnion('type', [
+            z.object({ type: z.literal('predefined_media'), value: z.enum(['silence', 'office']), volume: z.number().min(0.1).max(1).optional() }).strict(),
+            z.object({ type: z.literal('media_url'), value: httpsUrl }).strict(),
+          ])
+          .nullable()
+          .optional(),
+        tool_call_audio: z
+          .object({ type: z.literal('predefined_media'), value: z.literal('typing'), volume: z.number().min(0).max(1).optional() })
+          .strict()
+          .nullable()
+          .optional(),
+      })
+      .strict()
+      .optional(),
+    transcription: z
+      .object({
+        model: z.enum(TRANSCRIPTION_MODELS).optional(),
+        settings: z
+          .object({
+            eot_threshold: z.number().min(0).max(1).optional(),
+            eot_timeout_ms: z.number().int().min(100).max(10000).optional(),
+            eager_eot_threshold: z.number().min(0).max(1).optional(),
+            smart_format: z.boolean().optional(),
+            numerals: z.boolean().optional(),
+            keyterm: z.string().max(500).optional(),
+          })
+          .strict()
+          .optional(),
+      })
+      .strict()
+      .optional(),
+    interruption_settings: z
+      .object({ enable: z.boolean().optional(), disable_greeting_interruption: z.boolean().optional() })
+      .strict()
+      .optional(),
+    telephony_settings: z
+      .object({
+        noise_suppression: z.enum(['aicoustics', 'krisp', 'deepfilternet', 'disabled']).optional(),
+        user_idle_reply_secs: z.number().int().min(1).max(600).optional(),
+        user_idle_timeout_secs: z.number().int().min(10).max(3600).optional(),
+      })
+      .strict()
+      .optional(),
+    insight_settings: z
+      .object({ insight_group_id: z.string().max(64).regex(/^[A-Za-z0-9-]*$/, 'Not an insight group id').optional() })
+      .strict()
+      .optional(),
+    privacy_settings: z.object({ data_retention: z.boolean().optional() }).strict().optional(),
+    tools: z
+      .array(
+        z.discriminatedUnion('type', [
+          webhookTool,
+          z.object({ type: z.literal('send_dtmf'), send_dtmf: z.object({}).strict().optional() }).strict(),
+          z.object({ type: z.literal('skip_turn'), skip_turn: z.object({ description: z.string().max(500).optional() }).strict().optional() }).strict(),
+        ]),
+      )
+      .max(20)
+      .optional(),
+  })
+  .strict();
+
+/**
+ * A row's settings, checked again at the point of use. A row saved before a
+ * rule existed contributes the sections that still pass and nothing else --
+ * never a field that would not be accepted today.
+ */
+export function agentSettings(row) {
+  const raw = typeof row?.agent_settings === 'string' ? safeJson(row.agent_settings, {}) : row?.agent_settings;
+  if (!raw || typeof raw !== 'object') return {};
+  const whole = AGENT_SETTINGS.safeParse(raw);
+  if (whole.success) return whole.data;
+  const out = {};
+  for (const [key, shape] of Object.entries(AGENT_SETTINGS.shape)) {
+    if (raw[key] === undefined) continue;
+    const one = shape.safeParse(raw[key]);
+    if (one.success && one.data !== undefined) out[key] = one.data;
+  }
+  return out;
+}
+
+const filled = (o) => o && typeof o === 'object' && Object.keys(o).length > 0;
 
 const safeJson = (text, fallback) => {
   try {
@@ -342,17 +513,43 @@ export function assistantPayload(row, tenant) {
     })
     .filter(Boolean);
 
+  // The rest of what Telnyx's editor can set, from the row's own settings --
+  // each section only when it has something in it, so a receptionist that
+  // sets none of them pushes exactly what it always did. The fields that
+  // keep the receptionist safe and in sync with the dialplan -- the name,
+  // the briefing with its options list, the refer targets, hangup and the
+  // time limit -- are written after them and always win.
+  const s = agentSettings(r);
+  const greeting =
+    s.greeting_mode === 'waits' ? '' : s.greeting_mode === 'generated' ? GENERATED_GREETING : r.greeting || '';
+  const transcription = {
+    ...(s.transcription ?? {}),
+    ...(r.language && r.language !== 'en' ? { language: r.language } : {}),
+  };
+
   return {
     name: `${tenant?.name ?? 'Skyway'} — ${r.name}`,
-    model: aiModel(),
+    model: s.model || aiModel(),
     instructions: agentBriefing(r),
-    greeting: r.greeting || '',
-    ...(r.voice ? { voice_settings: { voice: r.voice } } : {}),
+    greeting,
+    ...(s.description ? { description: s.description } : {}),
+    // Telnyx needs a voice to apply any of the other voice settings to.
+    ...(r.voice ? { voice_settings: { ...(s.voice_settings ?? {}), voice: r.voice } } : {}),
+    ...(filled(transcription) ? { transcription } : {}),
+    ...(filled(s.interruption_settings) ? { interruption_settings: s.interruption_settings } : {}),
+    ...(filled(s.dynamic_variables) ? { dynamic_variables: s.dynamic_variables } : {}),
+    ...(s.dynamic_variables_webhook_url ? { dynamic_variables_webhook_url: s.dynamic_variables_webhook_url } : {}),
+    ...(s.dynamic_variables_webhook_url && s.dynamic_variables_webhook_timeout_ms
+      ? { dynamic_variables_webhook_timeout_ms: s.dynamic_variables_webhook_timeout_ms }
+      : {}),
+    ...(s.insight_settings?.insight_group_id ? { insight_settings: s.insight_settings } : {}),
+    ...(filled(s.privacy_settings) ? { privacy_settings: s.privacy_settings } : {}),
     // The same ceiling the dialplan puts on the leg, told to the agent as
     // well: an assistant that stops on its own ends cleanly, where one cut
     // off by Dial's timeout is a conversation that just goes dead.
-    telephony_settings: { time_limit_secs: Math.max(30, Number(r.max_seconds) || 300) },
+    telephony_settings: { ...(s.telephony_settings ?? {}), time_limit_secs: Math.max(30, Number(r.max_seconds) || 300) },
     tools: [
+      ...(s.tools ?? []),
       ...(targets.length ? [{ type: 'refer', refer: { targets } }] : []),
       // Ending the call is a tool too, or the agent talks until the dialplan's
       // ceiling cuts it off. A hangup lands back in the context as a normal
@@ -602,6 +799,275 @@ export async function retireAssistant(row) {
   } catch {
     // Gone already, or unreachable. Either way the row is going.
   }
+}
+
+// ------------------------------------------------ templates from Telnyx ---
+//
+// Telnyx's API has no endpoint for the starter templates its own portal
+// offers -- those exist only in its UI. What the API does have is every
+// assistant on the account, and an assistant made in Telnyx's portal from one
+// of its templates is exactly a template with the account's own edits. So
+// "start from Telnyx" means: pick an assistant on the platform's Telnyx
+// account and copy its configuration into this receptionist.
+//
+// Which ones may be picked matters, because the account is the platform's
+// and holds every customer's agent:
+//
+//   - never an assistant that already answers for a receptionist -- the
+//     managed ones the portal wrote, and any a customer named as their own.
+//     Their instructions are another account's business.
+//   - the platform operator sees every other assistant on the account;
+//   - everybody else sees only those tagged `template` in Telnyx, which is
+//     how the operator decides what customers and resellers may start from.
+
+const TEMPLATE_TAG = 'template';
+
+function telnyxReady() {
+  const apiKey = process.env.TELNYX_API_KEY;
+  if (aiProviderName() !== 'telnyx') {
+    return { apiKey: null, problem: 'This platform is not set up with Telnyx as its AI provider (AI_PROVIDER=telnyx).' };
+  }
+  if (!apiKey) return { apiKey: null, problem: 'This platform has no Telnyx API key configured (TELNYX_API_KEY).' };
+  return { apiKey, problem: null };
+}
+
+/** Assistant ids that answer for a receptionist somewhere on the platform. */
+function attachedAssistants() {
+  const ids = new Set();
+  for (const r of db.prepare('SELECT managed_assistant_id, assistant_id FROM ai_receptionists').all()) {
+    if (r.managed_assistant_id) ids.add(String(r.managed_assistant_id));
+    if (r.assistant_id) ids.add(String(r.assistant_id).trim());
+  }
+  return ids;
+}
+
+const isTemplateTagged = (a) => (a?.tags ?? []).some((t) => String(t).toLowerCase() === TEMPLATE_TAG);
+
+function mayStartFrom(a, { operator }) {
+  if (!a?.id || attachedAssistants().has(String(a.id))) return false;
+  return operator || isTemplateTagged(a);
+}
+
+/** The assistants this caller may start a receptionist from. */
+export async function listTemplates({ operator }) {
+  const { apiKey, problem } = telnyxReady();
+  if (!apiKey) return { available: false, problem, templates: [] };
+  const list = await telnyxRequest({ apiKey, method: 'GET', path: '/ai/assistants', what: 'the assistant list' });
+  const all = Array.isArray(list) ? list : list?.data ?? [];
+  const templates = all
+    .filter((a) => mayStartFrom(a, { operator }))
+    .map((a) => ({
+      id: String(a.id),
+      name: a.name || 'Untitled assistant',
+      description: a.description || '',
+      model: a.model || '',
+      voice: a.voice_settings?.voice || '',
+      tags: a.tags ?? [],
+      shared: isTemplateTagged(a),
+    }))
+    .sort((x, y) => x.name.localeCompare(y.name));
+  return {
+    available: true,
+    problem: null,
+    templates,
+    // Said to the operator only: how to put Telnyx's own templates here.
+    ...(operator
+      ? {
+          note:
+            `Every assistant on the platform's Telnyx account that is not already a receptionist. Tag one "${TEMPLATE_TAG}" ` +
+            'in Telnyx to offer it to resellers and customers too. To use one of Telnyx\'s own starter templates, ' +
+            'create an assistant from it in the Telnyx portal; it appears here.',
+        }
+      : {}),
+  };
+}
+
+/**
+ * One assistant, as the receptionist form's fields -- and a list of what in
+ * it does not carry over, so nobody believes a transfer tool came across.
+ */
+export async function templateAsForm(assistantId, { operator }) {
+  const { apiKey, problem } = telnyxReady();
+  if (!apiKey) throw new HttpError(503, problem);
+  const a = await telnyxRequest({
+    apiKey,
+    method: 'GET',
+    path: `/ai/assistants/${encodeURIComponent(assistantId)}`,
+    what: 'the assistant',
+  });
+  // Checked on the assistant itself, not on what the list said: the id came
+  // from the browser.
+  if (!mayStartFrom(a, { operator })) throw new HttpError(404, 'That assistant is not one you can start from');
+  return assistantToForm(a);
+}
+
+/** Pure, for its tests: Telnyx's assistant object to this form's fields. */
+export function assistantToForm(a) {
+  const skipped = [];
+  const pick = (obj, keys) =>
+    Object.fromEntries(keys.filter((k) => obj?.[k] !== undefined && obj[k] !== null).map((k) => [k, obj[k]]));
+  const greetingMode = a.greeting === GENERATED_GREETING ? 'generated' : a.greeting ? 'speaks' : 'waits';
+
+  const candidate = {
+    model: a.model,
+    description: a.description,
+    greeting_mode: greetingMode,
+    dynamic_variables: a.dynamic_variables
+      ? Object.fromEntries(
+          Object.entries(a.dynamic_variables)
+            .filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k))
+            .slice(0, 30)
+            .map(([k, v]) => [k, typeof v === 'string' ? v.slice(0, 500) : JSON.stringify(v).slice(0, 500)]),
+        )
+      : undefined,
+    dynamic_variables_webhook_url: a.dynamic_variables_webhook_url,
+    dynamic_variables_webhook_timeout_ms: a.dynamic_variables_webhook_timeout_ms,
+    voice_settings: pick(a.voice_settings, ['voice_speed', 'expressive_mode', 'background_audio', 'tool_call_audio']),
+    transcription: {
+      ...pick(a.transcription, ['model']),
+      ...(a.transcription?.settings
+        ? { settings: pick(a.transcription.settings, ['eot_threshold', 'eot_timeout_ms', 'eager_eot_threshold', 'smart_format', 'numerals', 'keyterm']) }
+        : {}),
+    },
+    interruption_settings: pick(a.interruption_settings, ['enable', 'disable_greeting_interruption']),
+    telephony_settings: pick(a.telephony_settings, ['noise_suppression', 'user_idle_reply_secs', 'user_idle_timeout_secs']),
+    insight_settings: pick(a.insight_settings, ['insight_group_id']),
+    privacy_settings: pick(a.privacy_settings, ['data_retention']),
+    tools: [],
+  };
+
+  // Tools one at a time, so one that will not pass costs only itself.
+  const toolShape = AGENT_SETTINGS.shape.tools.unwrap().element;
+  const notCarried = {};
+  for (const t of a.tools ?? []) {
+    if (t?.shared) continue; // from the Tools Library: attached by id, which a receptionist does not do
+    const bare =
+      t?.type === 'webhook'
+        ? { type: 'webhook', ...(t.timeout_ms ? { timeout_ms: t.timeout_ms } : {}), webhook: pick(t.webhook, ['name', 'description', 'url', 'method', 'async', 'headers', 'body_parameters', 'path_parameters', 'query_parameters']) }
+        : t?.type === 'send_dtmf'
+          ? { type: 'send_dtmf', send_dtmf: {} }
+          : t?.type === 'skip_turn'
+            ? { type: 'skip_turn', skip_turn: pick(t.skip_turn, ['description']) }
+            : null;
+    const ok = bare && toolShape.safeParse(bare);
+    if (ok?.success) candidate.tools.push(ok.data);
+    else if (t?.type !== 'hangup') notCarried[t?.type || 'unknown'] = (notCarried[t?.type || 'unknown'] ?? 0) + 1;
+  }
+  for (const [type, n] of Object.entries(notCarried)) {
+    skipped.push(
+      ['transfer', 'refer', 'invite', 'handoff'].includes(type)
+        ? `${n} ${type} tool(s): a receptionist hands calls on with its own options under Tools`
+        : `${n} ${type} tool(s): not something a receptionist can carry`,
+    );
+  }
+  if (a.mcp_servers?.length) skipped.push('MCP servers: these belong to the platform\'s Telnyx account');
+  if (a.integrations?.length) skipped.push('Integrations: these belong to the platform\'s Telnyx account');
+  if (a.llm_api_key_ref || a.external_llm) skipped.push('Its own LLM key or endpoint: the receptionist uses a model Telnyx runs');
+  if (a.voice_settings?.api_key_ref) skipped.push('Its voice API key: pick a voice Telnyx hosts');
+
+  // Section by section, through the same rules a save goes through.
+  const agent_settings = {};
+  for (const [key, shape] of Object.entries(AGENT_SETTINGS.shape)) {
+    const value = candidate[key];
+    if (value === undefined || value === '' || (typeof value === 'object' && !Array.isArray(value) && !filled(value))) continue;
+    if (Array.isArray(value) && !value.length) continue;
+    const one = shape.safeParse(value);
+    if (one.success) agent_settings[key] = one.data;
+    else skipped.push(`${key.replace(/_/g, ' ')}: not in a form a receptionist accepts`);
+  }
+
+  const limit = Number(a.telephony_settings?.time_limit_secs);
+  return {
+    form: {
+      greeting: greetingMode === 'speaks' ? String(a.greeting).slice(0, 500) : '',
+      instructions: String(a.instructions ?? '').slice(0, 8000),
+      voice: String(a.voice_settings?.voice ?? '').slice(0, 60),
+      language: a.transcription?.language ? String(a.transcription.language).slice(0, 12) : 'en',
+      ...(Number.isFinite(limit) && limit > 0 ? { max_seconds: Math.min(1800, Math.max(30, Math.round(limit))) } : {}),
+      agent_settings,
+    },
+    source: { id: String(a.id), name: a.name || '' },
+    skipped,
+  };
+}
+
+// ------------------------------------------------------------- catalog ---
+
+let catalogCache = null;
+const CATALOG_TTL_MS = 10 * 60_000;
+
+/**
+ * The choices Telnyx's editor offers, from Telnyx: the models its assistants
+ * run, the voices it hosts, the insight groups on the account. Cached for ten
+ * minutes -- the lists change rarely and every form open would otherwise be
+ * three calls to the carrier. Each list fails on its own, so a voices outage
+ * still leaves the model picker working.
+ */
+export async function telnyxCatalog() {
+  if (catalogCache && catalogCache.at > Date.now() - CATALOG_TTL_MS) return catalogCache.value;
+  const { apiKey, problem } = telnyxReady();
+  const base = {
+    transcription_models: TRANSCRIPTION_MODELS,
+    noise_suppression: ['aicoustics', 'krisp', 'deepfilternet', 'disabled'],
+    default_model: aiModel(),
+  };
+  if (!apiKey) return { ...base, available: false, problem, models: [aiModel()], voices: [], insight_groups: [] };
+
+  const get = (path) => telnyxRequest({ apiKey, method: 'GET', path, what: 'the Telnyx catalog' });
+  const [models, voices, groups] = await Promise.allSettled([
+    get('/ai/openai/models'),
+    get('/text-to-speech/voices?provider=telnyx'),
+    get('/ai/conversations/insight-groups'),
+  ]);
+  const list = (r) => (r.status === 'fulfilled' ? (Array.isArray(r.value) ? r.value : r.value?.data ?? []) : []);
+  const value = {
+    ...base,
+    available: true,
+    problem: null,
+    models: [...new Set([aiModel(), ...list(models).map((m) => m?.id).filter(Boolean)])].sort(),
+    voices: (voices.status === 'fulfilled' ? voices.value?.voices ?? [] : [])
+      .filter((v) => v?.voice_id)
+      .map((v) => ({ id: String(v.voice_id), name: v.name || v.voice_id, language: v.language || '', gender: v.gender || '', provider: v.provider || '' })),
+    insight_groups: list(groups).filter((g) => g?.id).map((g) => ({ id: String(g.id), name: g.name || g.id })),
+    failed: [
+      models.status === 'rejected' ? 'models' : '',
+      voices.status === 'rejected' ? 'voices' : '',
+      groups.status === 'rejected' ? 'insight groups' : '',
+    ].filter(Boolean),
+  };
+  catalogCache = { at: Date.now(), value };
+  return value;
+}
+
+/** Test seam: the catalog is cached per process. */
+export const forgetCatalog = () => {
+  catalogCache = null;
+};
+
+// ---------------------------------------------------------------- test ---
+
+/**
+ * One message to the receptionist's agent, through Telnyx's chat endpoint --
+ * Telnyx's "test your assistant", typed rather than spoken. It talks to the
+ * agent as it was last pushed, which is the saved receptionist; unsaved edits
+ * are not in it, and the page says so.
+ */
+export async function chatWithReceptionist(row, { content, conversationId }) {
+  const { apiKey, problem } = telnyxReady();
+  if (!apiKey) throw new HttpError(503, problem);
+  const own = String(row.assistant_id || '').trim();
+  const id = row.managed_assistant_id || (own && !SIP_ADDRESS.test(own) ? own : '');
+  if (!id) {
+    throw new HttpError(409, 'This receptionist has no assistant at Telnyx yet -- save it, and check the Agent column says synced.');
+  }
+  const res = await telnyxRequest({
+    apiKey,
+    method: 'POST',
+    path: `/ai/assistants/${encodeURIComponent(id)}/chat`,
+    body: { content, conversation_id: conversationId },
+    what: 'the test conversation',
+  });
+  return { content: String(res?.content ?? '') };
 }
 
 function settleSync(id, { status, error }) {

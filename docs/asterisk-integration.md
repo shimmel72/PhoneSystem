@@ -814,6 +814,36 @@ the Telnyx console:
   `X-Caller-Number`, `X-Caller-Name` and `X-Account-Name` on the INVITE; Telnyx
   maps `X-Foo-Bar` to the dynamic variable `{{foo_bar}}`, so a greeting may
   say "thanks for calling, {{caller_name}}".
+- **The editor covers what Telnyx's own assistant editor does.** Sections in
+  the same order: *Agent* (model from Telnyx's model list, instructions,
+  greeting — spoken, written by the model itself, or wait for the caller —
+  dynamic variables and a variables webhook), *Voice* (voice from Telnyx's
+  voice list, speed, expressive mode, background sound, a sound while a tool
+  runs), *Transcription* (speech-to-text model, language, smart formatting,
+  key terms, end-of-turn tuning for Deepgram Flux, interruptions), *Tools*
+  (the transfer options, hang up, send keypresses, skip turn, webhooks with
+  headers and a JSON Schema for their body), *Call settings* (time limit,
+  status, idle check-in and give-up, noise suppression), *Insights & privacy*
+  (an insight group from Telnyx, whether Telnyx keeps the history), *When it
+  can't help*, and *Test* — a typed conversation with the saved agent through
+  `POST /ai/assistants/{id}/chat`. The settings are stored in Telnyx's own
+  field names (`ai_receptionists.agent_settings`) and pushed on save.
+- **Some of Telnyx's settings are left out on purpose.** `transfer` and
+  `invite` tools and `telephony_settings.fallback_destination` would have
+  Telnyx place calls of its own — outside the receptionist's context, on the
+  platform's bill. API key references, an external LLM, MCP servers,
+  integrations, shared tools and knowledge-base retrieval name things that
+  belong to the platform's Telnyx account. The API refuses all of them
+  (`AGENT_SETTINGS` in `server/src/services/ai-receptionist.js`), and a value
+  stored before a rule existed is dropped at push time rather than sent.
+- **Starting from Telnyx.** Telnyx's API has no endpoint for its portal's
+  starter templates, so *Start from Telnyx* lists the assistants on the
+  platform's Telnyx account and copies one's settings in — it says which of
+  its tools did not come across. Never an assistant that already answers for
+  a receptionist. The platform operator sees every other assistant; resellers
+  and customers see only those tagged `template` in Telnyx. To offer one of
+  Telnyx's own templates, create an assistant from it in the Telnyx portal and
+  tag it `template`.
 - **What can go wrong is on the row.** The *Agent* column shows synced, yours,
   push failed or not pushed, with Telnyx's words on hover; *Push agent*
   retries. A receptionist with no address sends callers to its fallback and

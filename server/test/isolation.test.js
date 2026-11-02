@@ -1571,6 +1571,80 @@ describe('business rules', () => {
     assert.match(missing.body.error, /not on this account/);
   });
 
+  test('the Telnyx-style settings save, come back, and refuse what could reach past the receptionist', async () => {
+    const settings = {
+      model: 'meta-llama/Llama-3.3-70B-Instruct',
+      greeting_mode: 'generated',
+      dynamic_variables: { business_hours: '8 to 5' },
+      voice_settings: { voice_speed: 1.1, background_audio: { type: 'predefined_media', value: 'office', volume: 0.4 } },
+      transcription: { model: 'deepgram/flux', settings: { smart_format: true } },
+      telephony_settings: { noise_suppression: 'krisp', user_idle_timeout_secs: 30 },
+      tools: [
+        { type: 'send_dtmf', send_dtmf: {} },
+        { type: 'webhook', webhook: { name: 'lookup', description: 'Look up an order', url: 'https://example.com/o' } },
+      ],
+    };
+    const made = await api('/routing/ai-receptionists', {
+      token: tokens.acme,
+      method: 'POST',
+      body: { name: 'Settings desk', number: '7396', options: [], agent_settings: settings },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    assert.deepEqual(made.body.data.agent_settings, settings);
+    const listed = async () =>
+      (await api('/routing/ai-receptionists', { token: tokens.acme })).body.data.find((r) => r.id === made.body.data.id);
+    assert.deepEqual((await listed()).agent_settings, settings);
+
+    // Each of these would have Telnyx place a call of its own, borrow
+    // something on the platform's account, or take the dialled address over.
+    for (const bad of [
+      { tools: [{ type: 'transfer', transfer: { targets: [{ name: 'x', to: '+15551234567' }] } }] },
+      { tools: [{ type: 'refer', refer: { targets: [{ name: 'x', sip_address: 'sip:x@evil.example' }] } }] },
+      { telephony_settings: { fallback_destination: '+15551234567' } },
+      { telephony_settings: { default_texml_app_id: '123' } },
+      { llm_api_key_ref: 'someone-elses-key' },
+      { mcp_servers: [{ id: 'x' }] },
+      { voice_settings: { api_key_ref: 'someone-elses-key' } },
+      { tools: [{ type: 'webhook', webhook: { name: 'x', description: 'y', url: 'http://plain.example' } }] },
+    ]) {
+      const r = await api(`/routing/ai-receptionists/${made.body.data.id}`, {
+        token: tokens.acme,
+        method: 'PATCH',
+        body: { agent_settings: bad },
+      });
+      assert.equal(r.status, 422, `${JSON.stringify(bad)} was accepted: ${r.text}`);
+    }
+    assert.deepEqual((await listed()).agent_settings, settings, 'a refused change leaves the settings as they were');
+  });
+
+  test('the Telnyx template, catalog and test-chat endpoints are for administrators', async () => {
+    for (const p of ['/routing/ai-receptionists/telnyx/templates', '/routing/ai-receptionists/telnyx/catalog']) {
+      const plain = await api(p, { token: tokens.acmeUser });
+      assert.equal(plain.status, 403, `${p}: ${plain.text}`);
+      // No provider in this suite: an administrator is told why, not shown an error.
+      const admin = await api(p, { token: tokens.acme });
+      assert.equal(admin.status, 200, `${p}: ${admin.text}`);
+      assert.equal(admin.body.data.available, false);
+      assert.match(admin.body.data.problem, /AI_PROVIDER|TELNYX_API_KEY/);
+    }
+    const tpl = await api('/routing/ai-receptionists/telnyx/templates/assistant-123', { token: tokens.acme });
+    assert.equal(tpl.status, 503, tpl.text);
+
+    const bot = (await api('/routing/ai-receptionists', { token: tokens.acme })).body.data[0];
+    const chat = await api(`/routing/ai-receptionists/${bot.id}/chat`, {
+      token: tokens.acmeUser,
+      method: 'POST',
+      body: { content: 'hello', conversation_id: 'conversation-1' },
+    });
+    assert.equal(chat.status, 403, chat.text);
+    const adminChat = await api(`/routing/ai-receptionists/${bot.id}/chat`, {
+      token: tokens.acme,
+      method: 'POST',
+      body: { content: 'hello', conversation_id: 'conversation-1' },
+    });
+    assert.equal(adminChat.status, 503, adminChat.text);
+  });
+
   test('an option name that cannot be a transfer target is refused on save', async () => {
     // Refused rather than saved and skipped at render time. Saved, it would be
     // an option that exists on screen, is read out to callers by the agent,

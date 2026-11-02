@@ -7,7 +7,11 @@ import { requireCustomerAdmin } from './extensions.js';
 import { assertNumberFree, assertParkRangeFree, releaseNumbers } from '../lib/numbering.js';
 import { checkDestination, destinationEnum, describeDestination } from '../lib/destinations.js';
 import { numbersPointingAt } from '../lib/did-destination.js';
-import { aiProviderName, intentSlug, retireAssistant, syncAssistant } from '../services/ai-receptionist.js';
+import {
+  AGENT_SETTINGS, aiProviderName, chatWithReceptionist, intentSlug, listTemplates, retireAssistant,
+  syncAssistant, telnyxCatalog, templateAsForm,
+} from '../services/ai-receptionist.js';
+import { throttle } from '../middleware/throttle.js';
 import { assertTenantServed } from '../lib/service.js';
 import { speechAllowed, PHI_REFUSALS } from '../lib/phi.js';
 import { asterisk } from '../services/asterisk.js';
@@ -163,7 +167,7 @@ const RESOURCES = {
     label: 'AI receptionist',
     didType: 'ai_receptionist',
     jsonFields: ['options'],
-    objectFields: ['fallback_dest', 'unresolved_dest'],
+    objectFields: ['fallback_dest', 'unresolved_dest', 'agent_settings'],
     // The agent at the provider is written from the row on every save, so
     // what it offers cannot drift from what the dialplan routes. It records
     // its outcome on the row and never throws -- Telnyx being down is no
@@ -198,6 +202,10 @@ const RESOURCES = {
       fallback_dest: destinationShape.nullable().optional(),
       unresolved_dest: destinationShape.nullable().optional(),
       status: z.enum(['active', 'disabled']).optional(),
+      // Everything else Telnyx's assistant editor sets -- model, voice,
+      // transcription, turn-taking, tools, insights -- held to the allowlist
+      // in services/ai-receptionist.js. Null clears it back to the defaults.
+      agent_settings: AGENT_SETTINGS.nullable().optional(),
     }),
   },
 
@@ -722,6 +730,64 @@ router.post(
         row: hydrate(def)(db.prepare('SELECT * FROM ai_receptionists WHERE id=?').get(row.id)),
       },
     });
+  }),
+);
+
+/**
+ * Starting a receptionist from an assistant on the Telnyx account.
+ *
+ * Telnyx's API has no endpoint for its portal's starter templates, so these
+ * are the account's own assistants -- see listTemplates for which ones a
+ * login may see, and why everything already answering for a receptionist is
+ * left out. Administrators only: it is the first step of editing one.
+ */
+router.get(
+  '/ai-receptionists/telnyx/templates',
+  wrap(async (req, res) => {
+    requireCustomerAdmin(req);
+    res.json({ data: await listTemplates({ operator: req.user.role === 'super_admin' }) });
+  }),
+);
+
+/** One of those assistants, as the receptionist form's fields, with what did not carry over. */
+router.get(
+  '/ai-receptionists/telnyx/templates/:assistantId',
+  wrap(async (req, res) => {
+    requireCustomerAdmin(req);
+    const id = String(req.params.assistantId);
+    if (!/^[A-Za-z0-9_-]{1,120}$/.test(id)) throw new HttpError(404, 'That assistant is not one you can start from');
+    res.json({ data: await templateAsForm(id, { operator: req.user.role === 'super_admin' }) });
+  }),
+);
+
+/** The models, voices and insight groups Telnyx offers, for the editor's pickers. */
+router.get(
+  '/ai-receptionists/telnyx/catalog',
+  wrap(async (req, res) => {
+    requireCustomerAdmin(req);
+    res.json({ data: await telnyxCatalog() });
+  }),
+);
+
+/**
+ * A typed test conversation with the receptionist's agent, as it was last
+ * saved. Throttled: each message is a model call on the platform's account,
+ * and a page left sending in a loop should cost a minute, not a bill.
+ */
+router.post(
+  '/ai-receptionists/:id/chat',
+  throttle({ name: 'ai-chat', limit: 20, windowMs: 60_000, keyBy: (req) => `user-${req.user?.id}` }),
+  wrap(async (req, res) => {
+    const row = load(req, RESOURCES['ai-receptionists']);
+    requireCustomerAdmin(req);
+    const body = parse(
+      z.object({
+        content: z.string().trim().min(1, 'Type something to say').max(2000),
+        conversation_id: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/, 'Start a new conversation'),
+      }),
+      req.body,
+    );
+    res.json({ data: await chatWithReceptionist(row, { content: body.content, conversationId: body.conversation_id }) });
   }),
 );
 

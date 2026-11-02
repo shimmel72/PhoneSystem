@@ -11,6 +11,10 @@ import {
 } from '../components/ring-group-panels';
 import { GreetingState, IvrGreeting, IvrMailboxSettings, IvrReports, KEYPAD, Keypad } from '../components/ivr-panels';
 import { PagingResults } from '../components/paging-panels';
+import {
+  AgentPanel, CallSettingsPanel, ExtraToolsPanel, InsightsPanel, StartFromTelnyx, TestPanel, TranscriptionPanel,
+  VoicePanel, useAiCatalog,
+} from '../components/ai-receptionist-panels';
 import { QueuesPanel } from './Queues';
 import { del, patch, post, useAction } from '../lib/hooks';
 import {
@@ -643,7 +647,7 @@ function RoutingForm({
       wide
       // A ring group's dialog holds tables -- its people, its messages, its
       // report -- and a two-column form's width clips all three.
-      size={tab === 'ring-groups' || tab === 'ivrs' ? 'wider' : undefined}
+      size={tab === 'ring-groups' || tab === 'ivrs' || tab === 'ai-receptionists' ? 'wider' : undefined}
       title={row ? `Edit ${row.name}` : `New ${TABS.find((t) => t.id === tab)!.one}`}
       footer={
         <>
@@ -1019,7 +1023,7 @@ function RoutingForm({
         {tab === 'ivrs' && <IvrOptions form={form} set={set} extensions={extensions} params={params} row={row} />}
 
         {tab === 'ai-receptionists' && (
-          <AiReceptionistFields form={form} set={set} extensions={extensions} params={params} />
+          <AiReceptionistFields form={form} set={set} extensions={extensions} params={params} row={row} />
         )}
 
         {/* A ring group and a queue ring a list of people. A menu and a
@@ -1301,19 +1305,42 @@ function useTargets(params: any, extensions: any[]) {
 }
 
 /**
- * What the receptionist says, what it knows, and what a caller can ask for.
+ * The sections of a receptionist's dialog, in the order Telnyx's own
+ * assistant editor puts the same settings: who the agent is, how it sounds,
+ * how it listens, what it can do, how a call is handled, what is kept and
+ * analysed afterwards -- then where a caller goes when it cannot help, and a
+ * conversation to test it with.
+ */
+type AiSection = 'agent' | 'voice' | 'transcription' | 'tools' | 'call' | 'insights' | 'fallbacks' | 'test';
+const AI_SECTIONS: { id: AiSection; label: string }[] = [
+  { id: 'agent', label: 'Agent' },
+  { id: 'voice', label: 'Voice' },
+  { id: 'transcription', label: 'Transcription' },
+  { id: 'tools', label: 'Tools' },
+  { id: 'call', label: 'Call settings' },
+  { id: 'insights', label: 'Insights & privacy' },
+  { id: 'fallbacks', label: 'When it can’t help' },
+  { id: 'test', label: 'Test' },
+];
+
+/**
+ * What the receptionist says, what it knows, and what a caller can ask for --
+ * and, around those, everything else Telnyx's assistant editor sets, from
+ * components/ai-receptionist-panels.tsx.
  *
- * The last of those is the same question a menu asks -- "and then what?" -- so
- * it uses the same destination picker and the same vocabulary. What differs is
- * how the caller says which one they want, and that changes two things on this
- * form: an option is named by a word rather than a digit, and there is a
- * keypad shortcut beside it because a caller who has given up on talking will
- * press something.
+ * What a caller can ask for is the same question a menu asks -- "and then
+ * what?" -- so it uses the same destination picker and the same vocabulary.
+ * What differs is how the caller says which one they want, and that changes
+ * two things on this form: an option is named by a word rather than a digit,
+ * and there is a keypad shortcut beside it because a caller who has given up
+ * on talking will press something.
  */
 function AiReceptionistFields({
-  form, set, extensions, params,
-}: { form: any; set: (p: any) => void; extensions: any[]; params: any }) {
+  form, set, extensions, params, row,
+}: { form: any; set: (p: any) => void; extensions: any[]; params: any; row: any | null }) {
   const targets = useTargets(params, extensions);
+  const [section, setSection] = useState<AiSection>('agent');
+  const { data: catalog } = useAiCatalog();
 
   const update = (i: number, patchObj: any) =>
     set({ options: form.options.map((o: any, idx: number) => (idx === i ? { ...o, ...patchObj } : o)) });
@@ -1327,79 +1354,41 @@ function AiReceptionistFields({
 
   return (
     <>
-      <Field
-        label="What it says first"
-        hint="Spoken, not a recording — so it can name the company and the time of day"
-      >
-        <Input
-          value={form.greeting ?? ''}
-          onChange={(e) => set({ greeting: e.target.value })}
-          placeholder="Thanks for calling Acme Manufacturing — how can I help?"
-        />
-      </Field>
-
-      <Field
-        label="What it knows"
-        hint="Opening hours, how to describe the business, and anything it must never say. This is what makes it sound like the company rather than a robot."
-      >
-        <textarea
-          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-brand-500 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
-          rows={5}
-          value={form.instructions ?? ''}
-          onChange={(e) => set({ instructions: e.target.value })}
-          placeholder={
-            'You are the receptionist for Acme Manufacturing in Cleveland.\n' +
-            'We are open 8am to 5pm Eastern, Monday to Friday.\n' +
-            'Be brief. Never quote prices or promise a delivery date.'
-          }
-        />
-      </Field>
-
-      <div className="grid gap-4 sm:grid-cols-3">
-        <Field label="Voice" hint="Whatever your provider calls it">
-          <Input value={form.voice ?? ''} onChange={(e) => set({ voice: e.target.value })} placeholder="Telnyx.KokoroTTS.af_heart" />
-        </Field>
-        <Field label="Language">
-          <Input value={form.language ?? 'en'} onChange={(e) => set({ language: e.target.value })} />
-        </Field>
-        <Field
-          label="Hang up after"
-          hint="Seconds. A stuck agent must not hold the call open."
-        >
-          <Input
-            type="number"
-            value={form.max_seconds ?? 300}
-            onChange={(e) => set({ max_seconds: Number(e.target.value) })}
-          />
-        </Field>
+      <div className="-mx-1 flex flex-wrap gap-1 border-b border-slate-200 pb-3 dark:border-neutral-800" role="tablist">
+        {AI_SECTIONS.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            role="tab"
+            aria-selected={section === s.id}
+            onClick={() => setSection(s.id)}
+            className={cx(
+              'rounded-md px-3 py-1.5 text-sm transition',
+              section === s.id
+                ? 'bg-brand-600 text-white'
+                : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-300 dark:hover:bg-neutral-800',
+            )}
+          >
+            {s.label}
+          </button>
+        ))}
       </div>
 
-      <Field
-        label="Status"
-        hint={
-          form.status === 'active'
-            ? 'Disabling stops it answering, and it stops being offered as a destination'
-            : 'Disabled: callers sent here reach nothing until this is set back'
-        }
-      >
-        <Select value={form.status ?? 'active'} onChange={(e) => set({ status: e.target.value })}>
-          <option value="active">Active</option>
-          <option value="disabled">Disabled</option>
-        </Select>
-      </Field>
+      {section === 'agent' && (
+        <div className="space-y-4">
+          <StartFromTelnyx form={form} set={set} compact={Boolean(row)} />
+          <AgentPanel form={form} set={set} catalog={catalog} />
+        </div>
+      )}
+      {section === 'voice' && <VoicePanel form={form} set={set} catalog={catalog} />}
+      {section === 'transcription' && <TranscriptionPanel form={form} set={set} catalog={catalog} />}
+      {section === 'call' && <CallSettingsPanel form={form} set={set} catalog={catalog} />}
+      {section === 'insights' && <InsightsPanel form={form} set={set} catalog={catalog} />}
+      {section === 'test' && <TestPanel row={row} />}
 
-      <Field
-        label="Agent id"
-        hint="Only if this account has its own agent at the provider. Blank: the portal creates and maintains one from this form. On Telnyx, the assistant id or its SIP address."
-      >
-        <Input
-          value={form.assistant_id ?? ''}
-          onChange={(e) => set({ assistant_id: e.target.value })}
-          placeholder="assistant-4f2c…  or  ai@front-desk.sip.telnyx.com"
-        />
-      </Field>
-
-      <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">
+      {section === 'tools' && (
+      <div className="space-y-5">
+      <div>
         <div className="mb-2 flex items-center justify-between">
           <div>
             <span className="text-xs font-medium text-slate-700 dark:text-neutral-300">
@@ -1470,13 +1459,22 @@ function AiReceptionistFields({
           )}
         </div>
       </div>
+      <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">
+        <ExtraToolsPanel form={form} set={set} />
+      </div>
+      </div>
+      )}
 
       {/* The two ways this ends badly, and they are genuinely different. One
           is a conversation that did not land anywhere; the other is a provider
           outage, where leaving the default means every caller to the business
           gets silence and nobody is told. */}
-      <div className="mt-5 space-y-3 border-t border-slate-200 pt-4 dark:border-neutral-800">
-        <p className="text-xs font-medium text-slate-700 dark:text-neutral-300">When it cannot help</p>
+      {section === 'fallbacks' && (
+      <div className="space-y-3">
+        <p className="text-xs text-slate-500 dark:text-neutral-400">
+          Where a caller goes when the agent does not hand them on. Leaving “It could not answer” on hang up means an
+          outage at Telnyx is silence for every caller.
+        </p>
         {[
           {
             field: 'unresolved_dest',
@@ -1512,6 +1510,7 @@ function AiReceptionistFields({
           </div>
         ))}
       </div>
+      )}
     </>
   );
 }

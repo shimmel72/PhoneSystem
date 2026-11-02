@@ -1817,6 +1817,13 @@ CREATE TABLE IF NOT EXISTS ai_receptionists (
   -- recorded here, so the dialplan carries a plain string and a receptionist
   -- with no address fails at save time, in words, not as a dead call.
   agent_sip_uri     TEXT NOT NULL DEFAULT '',
+  -- Everything else the agent can be told, in Telnyx's own shape: the model,
+  -- how it greets, dynamic variables, voice, transcription and turn-taking,
+  -- idle and noise handling, insights, retention, and its extra tools
+  -- (webhooks, DTMF, skip turn). JSON, validated on the way in against a
+  -- list of what a receptionist may set -- see AGENT_SETTINGS in
+  -- services/ai-receptionist.js for what is allowed and why the rest is not.
+  agent_settings    TEXT NOT NULL DEFAULT '',
   created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
   UNIQUE (tenant_id, number)
 );
