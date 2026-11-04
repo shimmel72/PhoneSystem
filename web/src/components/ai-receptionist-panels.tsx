@@ -5,6 +5,7 @@ import { patch, post } from '../lib/hooks';
 import { Button, ErrorNote, Field, Input, Select, Toggle, cx } from './ui';
 import { TemplateDialog, type AgentMode, type TemplateChoice } from './ai-template-dialog';
 import { STARTER_FLOW, WorkflowEditor, type Flow } from './ai-workflow-editor';
+import { VoicePicker } from './ai-voice-picker';
 
 /**
  * The parts of an AI receptionist's editor that mirror Telnyx's own assistant
@@ -59,7 +60,6 @@ export type Catalog = {
   problem: string | null;
   models: string[];
   default_model: string;
-  voices: { id: string; name: string; language: string; gender: string; provider: string }[];
   transcription_models: string[];
   noise_suppression: string[];
   insight_groups: { id: string; name: string }[];
@@ -389,8 +389,8 @@ export function AgentPanel(
 
 // -------------------------------------------------------------- voice ---
 
-export function VoicePanel(props: Props & { catalog?: Catalog }) {
-  const { form, set, catalog } = props;
+export function VoicePanel(props: Props) {
+  const { form, set } = props;
   const { settings, putIn } = useSettings(props);
   const voice = settings.voice_settings ?? {};
   const bg = voice.background_audio ?? null;
@@ -398,22 +398,12 @@ export function VoicePanel(props: Props & { catalog?: Catalog }) {
 
   return (
     <div className="space-y-4">
-      <CatalogNote catalog={catalog} />
-      <Field label="Voice" hint="Telnyx voices are Telnyx.<model>.<voice>, e.g. Telnyx.KokoroTTS.af_heart. Pick one or type it.">
-        <Input
-          list="telnyx-voices"
-          value={form.voice ?? ''}
-          onChange={(e) => set({ voice: e.target.value })}
-          placeholder="Telnyx.KokoroTTS.af_heart"
-        />
-        <datalist id="telnyx-voices">
-          {(catalog?.voices ?? []).map((v) => (
-            <option key={v.id} value={v.id}>
-              {[v.name, v.language, v.gender].filter(Boolean).join(' · ')}
-            </option>
-          ))}
-        </datalist>
-      </Field>
+      <VoicePicker
+        value={form.voice ?? ''}
+        onChange={(voice) => set({ voice })}
+        language={form.language}
+        emptyLabel="Telnyx's default voice"
+      />
       {!form.voice && (
         <p className="text-xs text-slate-500 dark:text-neutral-400">
           With no voice chosen Telnyx uses its default, and the settings below are not sent.

@@ -329,10 +329,21 @@ const flowExpression = z.lazy(() =>
   ]),
 );
 
+/**
+ * What a voice may be: what Telnyx's voices are written with, and no more --
+ * `Provider.Model.Voice`, with accented names (Inworld.Mini.Étienne), Azure's
+ * `:` variants (Azure.hu-HU-Réka:MAI-Voice-2), and spaces and brackets
+ * (Minimax.speech-2.8-turbo.Chinese (Mandarin)_News_Anchor, Resemble.Turbo.Carl
+ * Bishop (Angry)_en-US, and a full-width bracket in one of MiniMax's). The
+ * longest Telnyx lists is 66 characters. It only ever travels as a JSON string
+ * to Telnyx.
+ */
+export const VOICE_NAME = /^[\p{L}\p{M}\p{N}._:()（） -]{3,120}$/u;
+
 /** A step's own voice: Telnyx's multilingual workflow speaks each language in its own. */
 const stepVoice = z
   .object({
-    voice: z.string().trim().max(80).regex(/^[A-Za-z0-9._:-]+$/, 'Not a voice name'),
+    voice: z.string().trim().regex(VOICE_NAME, 'Not one of Telnyx’s voices'),
     voice_speed: z.number().min(0.6).max(1.5).optional(),
     expressive_mode: z.boolean().optional(),
   })
@@ -1358,7 +1369,7 @@ export function assistantToForm(a) {
     form: {
       greeting: greetingMode === 'speaks' ? String(a.greeting).slice(0, 500) : '',
       instructions: String(a.instructions ?? '').slice(0, 32000),
-      voice: String(a.voice_settings?.voice ?? '').slice(0, 60),
+      voice: String(a.voice_settings?.voice ?? '').slice(0, 120),
       language: a.transcription?.language ? String(a.transcription.language).slice(0, 12) : 'en',
       ...(Number.isFinite(limit) && limit > 0 ? { max_seconds: Math.min(1800, Math.max(30, Math.round(limit))) } : {}),
       agent_settings,
@@ -1375,10 +1386,11 @@ const CATALOG_TTL_MS = 10 * 60_000;
 
 /**
  * The choices Telnyx's editor offers, from Telnyx: the models its assistants
- * run, the voices it hosts, the insight groups on the account. Cached for ten
- * minutes -- the lists change rarely and every form open would otherwise be
- * three calls to the carrier. Each list fails on its own, so a voices outage
- * still leaves the model picker working.
+ * run and the insight groups on the account. Cached for ten minutes -- the
+ * lists change rarely and every form open would otherwise be calls to the
+ * carrier. Each list fails on its own, so one outage leaves the other picker
+ * working. The voices are a list of their own (telnyxVoices): thousands of
+ * them, wanted only by the voice pickers.
  */
 export async function telnyxCatalog() {
   if (catalogCache && catalogCache.at > Date.now() - CATALOG_TTL_MS) return catalogCache.value;
@@ -1388,37 +1400,148 @@ export async function telnyxCatalog() {
     noise_suppression: ['aicoustics', 'krisp', 'deepfilternet', 'disabled'],
     default_model: aiModel(),
   };
-  if (!apiKey) return { ...base, available: false, problem, models: [aiModel()], voices: [], insight_groups: [] };
+  if (!apiKey) return { ...base, available: false, problem, models: [aiModel()], insight_groups: [] };
 
   const get = (path) => telnyxRequest({ apiKey, method: 'GET', path, what: 'the Telnyx catalog' });
-  const [models, voices, groups] = await Promise.allSettled([
-    get('/ai/openai/models'),
-    get('/text-to-speech/voices?provider=telnyx'),
-    get('/ai/conversations/insight-groups'),
-  ]);
+  const [models, groups] = await Promise.allSettled([get('/ai/openai/models'), get('/ai/conversations/insight-groups')]);
   const list = (r) => (r.status === 'fulfilled' ? (Array.isArray(r.value) ? r.value : r.value?.data ?? []) : []);
   const value = {
     ...base,
     available: true,
     problem: null,
     models: [...new Set([aiModel(), ...list(models).map((m) => m?.id).filter(Boolean)])].sort(),
-    voices: (voices.status === 'fulfilled' ? voices.value?.voices ?? [] : [])
-      .filter((v) => v?.voice_id)
-      .map((v) => ({ id: String(v.voice_id), name: v.name || v.voice_id, language: v.language || '', gender: v.gender || '', provider: v.provider || '' })),
     insight_groups: list(groups).filter((g) => g?.id).map((g) => ({ id: String(g.id), name: g.name || g.id })),
-    failed: [
-      models.status === 'rejected' ? 'models' : '',
-      voices.status === 'rejected' ? 'voices' : '',
-      groups.status === 'rejected' ? 'insight groups' : '',
-    ].filter(Boolean),
+    failed: [models.status === 'rejected' ? 'models' : '', groups.status === 'rejected' ? 'insight groups' : ''].filter(Boolean),
   };
   catalogCache = { at: Date.now(), value };
   return value;
 }
 
-/** Test seam: the catalog is cached per process. */
+// -------------------------------------------------------------- voices ---
+
+/**
+ * Providers whose voices are not offered. ElevenLabs needs the customer's own
+ * ElevenLabs key referenced on the assistant, which the allowlist keeps off
+ * (and Telnyx lists none without one). The others are speech-to-speech
+ * models' own voices: they speak only with that model as the "LLM", never
+ * with the model a receptionist runs. Telnyx's docs leave PersonaPlex out too.
+ */
+const VOICES_NOT_OFFERED = new Set(['elevenlabs', 'openailive', 'personaplex', 'nemotronvoicechat']);
+
+/**
+ * How each provider is written at the front of a voice -- for a voice Telnyx
+ * lists by its bare id. Telnyx's list gives the whole `Provider.Model.Voice`
+ * today; this is only the fallback, and a provider not here is skipped rather
+ * than guessed at.
+ */
+const VOICE_PREFIX = {
+  telnyx: 'Telnyx', aws: 'AWS', azure: 'Azure', minimax: 'Minimax', resemble: 'Resemble', inworld: 'Inworld',
+  fishaudio: 'FishAudio', soniox: 'Soniox', assemblyai: 'AssemblyAI', xai: 'xAI', humain: 'Humain', google: 'Google',
+};
+
+/**
+ * Which model a provider opens on, as in Telnyx's own editor (its defaults:
+ * Telnyx Ultra, MiniMax's newest, Inworld Mini...); the rest follow by name.
+ */
+const MODEL_ORDER = {
+  telnyx: ['Ultra', 'KokoroTTS'],
+  minimax: ['speech-2.8-turbo', 'speech-2.6-turbo', 'speech-02-turbo'],
+  inworld: ['Mini', 'Max'],
+  fishaudio: ['s2.1-pro', 's2-pro', 's1'],
+  resemble: ['Turbo', 'Pro'],
+  google: ['gemini-2.5-flash-tts', 'gemini-2.5-pro-tts'],
+};
+
+/** Providers whose voices are `Provider.Voice`, with no model between. */
+const MODELLESS_PROVIDERS = new Set(['azure', 'humain', 'xai']);
+
+/** How each provider is named in the picker. */
+const PROVIDER_NAME = {
+  telnyx: 'Telnyx', aws: 'Amazon Polly', azure: 'Microsoft Azure', minimax: 'MiniMax', resemble: 'Resemble AI',
+  inworld: 'Inworld', fishaudio: 'Fish Audio', soniox: 'Soniox', assemblyai: 'AssemblyAI', xai: 'xAI', humain: 'Humain',
+  google: 'Google',
+};
+
+/**
+ * Telnyx's voice list, as the picker offers it: provider, then model, then
+ * each voice as [voice, name, language] -- `voice` exactly what goes in the
+ * assistant's voice_settings.voice. Grouped so the page can show names alone:
+ * the same name recurs across models and languages (MiniMax has its "Calm
+ * Woman" in six languages and three models), and it is the provider, model
+ * and language pickers above the name that tell them apart.
+ */
+export function voiceGroups(list) {
+  const providers = new Map();
+  const seen = new Set();
+  for (const v of Array.isArray(list) ? list : []) {
+    const provider = String(v?.provider ?? '').trim().toLowerCase();
+    if (!/^[a-z0-9]{1,30}$/.test(provider) || VOICES_NOT_OFFERED.has(provider)) continue;
+    const listedModel = String(v.model_id ?? v.model ?? '').trim();
+    let voice = [v.id, v.voice_id].map((s) => (typeof s === 'string' ? s.trim() : '')).find((s) => s.includes('.'));
+    if (!voice) {
+      const bare = String(v.voice_id ?? v.id ?? '').trim();
+      const model = listedModel || (provider === 'aws' ? 'Polly' : '');
+      // A Telnyx voice is nothing without its model (KokoroTTS, Ultra...).
+      if (!bare || !VOICE_PREFIX[provider] || (provider === 'telnyx' && !model)) continue;
+      voice = [VOICE_PREFIX[provider], model, bare].filter(Boolean).join('.');
+    }
+    if (!VOICE_NAME.test(voice) || seen.has(voice)) continue;
+    seen.add(voice);
+    // The model: as listed; else none for the providers that have none
+    // (whose voices have dots of their own: Azure.en-US-Grant:MAI-Voice-2.1-Flash);
+    // else what sits between the provider and the voice (AWS.Polly.<voice>).
+    const model = (
+      listedModel || (MODELLESS_PROVIDERS.has(provider) ? '' : voice.split('.').slice(1, -1).join('.'))
+    ).slice(0, 60);
+    const name = String(v.name || voice.split('.').pop()).trim().slice(0, 80);
+    const language = /^[A-Za-z0-9_-]{1,16}$/.test(String(v.language ?? '')) ? String(v.language) : '';
+
+    if (!providers.has(provider)) providers.set(provider, new Map());
+    const models = providers.get(provider);
+    if (!models.has(model)) models.set(model, []);
+    models.get(model).push([voice, name, language]);
+  }
+  const byName = (a, b) => a.localeCompare(b, 'en', { sensitivity: 'base', numeric: true });
+  const rank = (provider, model) => {
+    const i = (MODEL_ORDER[provider] ?? []).indexOf(model);
+    return i === -1 ? Infinity : i;
+  };
+  return [...providers]
+    .map(([id, models]) => ({
+      id,
+      name: PROVIDER_NAME[id] ?? id,
+      models: [...models]
+        .map(([model, voices]) => ({ id: model, voices: voices.sort((a, b) => byName(a[1], b[1]) || byName(a[0], b[0])) }))
+        .sort((a, b) => rank(id, a.id) - rank(id, b.id) || byName(a.id, b.id)),
+    }))
+    .sort((a, b) => (a.id === 'telnyx' ? -1 : b.id === 'telnyx' ? 1 : byName(a.name, b.name)));
+}
+
+let voicesCache = null;
+
+/**
+ * Every voice Telnyx offers an assistant, from Telnyx's own list
+ * (GET /text-to-speech/voices, all providers). Cached like the catalog; a
+ * failure is said, not cached, so the next open asks again.
+ */
+export async function telnyxVoices() {
+  if (voicesCache && voicesCache.at > Date.now() - CATALOG_TTL_MS) return voicesCache.value;
+  const { apiKey, problem } = telnyxReady();
+  if (!apiKey) return { available: false, problem, providers: [] };
+  try {
+    const out = await telnyxRequest({ apiKey, method: 'GET', path: '/text-to-speech/voices', what: "Telnyx's voices" });
+    const value = { available: true, problem: null, providers: voiceGroups(Array.isArray(out) ? out : out?.voices ?? []) };
+    voicesCache = { at: Date.now(), value };
+    return value;
+  } catch (err) {
+    return { available: false, problem: `Telnyx did not return its voices just now (${err.message}).`, providers: [] };
+  }
+}
+
+/** Test seam: the catalog and voices are cached per process. */
 export const forgetCatalog = () => {
   catalogCache = null;
+  voicesCache = null;
 };
 
 // ---------------------------------------------------------------- test ---

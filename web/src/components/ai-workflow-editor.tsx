@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { Badge, Button, Field, Input, Select, cx } from './ui';
+import { VoicePicker } from './ai-voice-picker';
 
 /**
  * A conversation workflow, as Telnyx defines one: steps (nodes) and the
@@ -244,18 +245,16 @@ export function WorkflowEditor({
                     </Select>
                   </Field>
                 </div>
+                <VoicePicker
+                  label="Voice for this step"
+                  emptyLabel="The agent's voice"
+                  value={n.voice_settings?.voice ?? ''}
+                  language={n.transcription?.language || undefined}
+                  onChange={(voice) =>
+                    setNode(n.id, { voice_settings: voice ? { ...(n.voice_settings ?? {}), voice } : undefined })
+                  }
+                />
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <Field label="Voice for this step" hint="Blank uses the agent's voice">
-                    <Input
-                      value={n.voice_settings?.voice ?? ''}
-                      placeholder="Telnyx.Ultra.…"
-                      onChange={(e) =>
-                        setNode(n.id, {
-                          voice_settings: e.target.value ? { ...(n.voice_settings ?? {}), voice: e.target.value } : undefined,
-                        })
-                      }
-                    />
-                  </Field>
                   <Field label="Language for this step" hint="es, de… blank uses the agent's">
                     <Input
                       value={n.transcription?.language ?? ''}

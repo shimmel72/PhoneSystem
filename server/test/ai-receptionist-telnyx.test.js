@@ -460,14 +460,14 @@ describe('the AI receptionist and Telnyx', () => {
   test('the catalog comes from Telnyx, and one list failing leaves the others', async () => {
     const calls = stubTelnyx((c) => {
       if (c.url.endsWith('/ai/openai/models')) return [200, { object: 'list', data: [{ id: 'b-model' }, { id: 'a-model' }] }];
-      if (c.url.includes('/text-to-speech/voices')) return [200, { voices: [{ voice_id: 'Telnyx.KokoroTTS.af_heart', name: 'Heart', language: 'en-US', gender: 'female', provider: 'telnyx' }, { name: 'no id' }] }];
       return [500, {}];
     });
     const cat = await m.telnyxCatalog();
     assert.equal(cat.available, true);
     assert.ok(cat.models.includes('a-model') && cat.models.includes('b-model'));
     assert.ok(cat.models.includes(cat.default_model), 'the platform default is always offered');
-    assert.deepEqual(cat.voices, [{ id: 'Telnyx.KokoroTTS.af_heart', name: 'Heart', language: 'en-US', gender: 'female', provider: 'telnyx' }]);
+    assert.equal(cat.voices, undefined, 'the voices are a list of their own');
+    assert.ok(!calls.some((c) => c.url.includes('/voices')));
     assert.deepEqual(cat.insight_groups, []);
     assert.deepEqual(cat.failed, ['insight groups']);
     assert.ok(cat.transcription_models.includes('deepgram/flux'));
@@ -475,6 +475,135 @@ describe('the AI receptionist and Telnyx', () => {
     const before = calls.length;
     await m.telnyxCatalog();
     assert.equal(calls.length, before);
+  });
+
+  // ------------------------------------------------------------- voices ---
+
+  /** Voices as Telnyx's list gives them (shapes from its docs' voice explorer). */
+  const LISTED = [
+    { id: 'Telnyx.Ultra.143de963-600b-4ad4-9b62-e458929ccb36', name: 'Carlos', language: 'es-MX', provider: 'telnyx', model_id: 'Ultra' },
+    { id: 'Telnyx.KokoroTTS.af_heart', name: 'af_heart', language: 'en-US', provider: 'telnyx', model_id: 'KokoroTTS' },
+    { id: 'Minimax.speech-2.8-turbo.English_CalmWoman', name: 'Calm Woman', language: 'en-US', provider: 'minimax', model_id: 'speech-2.8-turbo' },
+    { id: 'Minimax.speech-2.8-turbo.Arabic_CalmWoman', name: 'Calm Woman', language: 'ar-SA', provider: 'minimax', model_id: 'speech-2.8-turbo' },
+    { id: 'Azure.hu-HU-Réka:MAI-Voice-2', name: 'Réka MAI-Voice-2', language: 'hu-HU', provider: 'azure' },
+    // Dots, spaces and brackets of the voice's own.
+    { id: 'Azure.en-US-Grant:MAI-Voice-2.1-Flash', name: 'Grant MAI-Voice-2.1-Flash', language: 'en-US', provider: 'azure' },
+    { id: 'Minimax.speech-2.8-turbo.Chinese (Mandarin)_News_Anchor', name: 'News Anchor', language: 'zh-CN', provider: 'minimax', model_id: 'speech-2.8-turbo' },
+    { id: 'Resemble.Turbo.Carl Bishop (Angry)_en-US', name: 'Carl Bishop (Angry)', language: 'en-US', provider: 'resemble', model_id: 'Turbo' },
+    { id: 'AWS.Polly.Danielle-Neural', name: 'Danielle (Neural)', language: 'en-US', provider: 'aws' },
+    // The SDK's shape: a bare voice_id, composed with the provider and model.
+    { voice_id: 'Ruth-Neural', name: 'Ruth', language: 'en-US', provider: 'aws' },
+    { voice_id: 'Abigail_en-US', name: 'Abigail', language: 'en-US', provider: 'resemble', model_id: 'Turbo' },
+    // Not offered: a customer's own ElevenLabs key; speech-to-speech voices.
+    { id: 'elevenlabs.eleven_flash_v2_5.abc', name: 'Rachel', provider: 'elevenlabs' },
+    { id: 'OpenAILive.marin', name: 'Marin', provider: 'openailive' },
+    // Not usable: a Telnyx voice with no model, a provider nobody can spell
+    // for, an id with what no voice has, a duplicate.
+    { voice_id: 'af_bella', name: 'Bella', provider: 'telnyx' },
+    { voice_id: 'x', name: 'X', provider: 'newco' },
+    { id: 'Telnyx.Ultra.a b<script>', name: 'Bad', provider: 'telnyx' },
+    { id: 'Telnyx.KokoroTTS.af_heart', name: 'again', provider: 'telnyx', model_id: 'KokoroTTS' },
+  ];
+
+  test("every voice Telnyx offers, by provider and model, as the voice to send", () => {
+    const groups = m.voiceGroups(LISTED);
+    assert.deepEqual(groups.map((p) => p.id), ['telnyx', 'aws', 'azure', 'minimax', 'resemble'], 'Telnyx first, then by name');
+    const telnyx = groups[0];
+    assert.equal(telnyx.name, 'Telnyx');
+    assert.deepEqual(telnyx.models.map((x) => x.id), ['Ultra', 'KokoroTTS'], "Telnyx's default model first");
+    assert.deepEqual(telnyx.models[1].voices, [['Telnyx.KokoroTTS.af_heart', 'af_heart', 'en-US']]);
+    assert.deepEqual(
+      m.voiceGroups([
+        { id: 'Minimax.speech-02-turbo.a', name: 'A', provider: 'minimax', model_id: 'speech-02-turbo' },
+        { id: 'Minimax.speech-2.8-turbo.a', name: 'A', provider: 'minimax', model_id: 'speech-2.8-turbo' },
+        { id: 'Resemble.Pro.a', name: 'A', provider: 'resemble', model_id: 'Pro' },
+        { id: 'Resemble.Urdu.a', name: 'A', provider: 'resemble', model_id: 'Urdu' },
+        { id: 'Resemble.Turbo.a', name: 'A', provider: 'resemble', model_id: 'Turbo' },
+      ]).map((p) => p.models.map((x) => x.id)),
+      [['speech-2.8-turbo', 'speech-02-turbo'], ['Turbo', 'Pro', 'Urdu']],
+    );
+    const minimax = groups.find((p) => p.id === 'minimax');
+    assert.deepEqual(minimax.models, [
+      {
+        id: 'speech-2.8-turbo',
+        voices: [
+          ['Minimax.speech-2.8-turbo.Arabic_CalmWoman', 'Calm Woman', 'ar-SA'],
+          ['Minimax.speech-2.8-turbo.English_CalmWoman', 'Calm Woman', 'en-US'],
+          ['Minimax.speech-2.8-turbo.Chinese (Mandarin)_News_Anchor', 'News Anchor', 'zh-CN'],
+        ],
+      },
+    ]);
+    // No model at all, though the voice has dots of its own.
+    const azure = groups.find((p) => p.id === 'azure');
+    assert.deepEqual(azure.models, [
+      {
+        id: '',
+        voices: [
+          ['Azure.en-US-Grant:MAI-Voice-2.1-Flash', 'Grant MAI-Voice-2.1-Flash', 'en-US'],
+          ['Azure.hu-HU-Réka:MAI-Voice-2', 'Réka MAI-Voice-2', 'hu-HU'],
+        ],
+      },
+    ]);
+    const aws = groups.find((p) => p.id === 'aws');
+    assert.deepEqual(aws.models.map((x) => x.id), ['Polly']);
+    assert.deepEqual(aws.models[0].voices.map((v) => v[0]), ['AWS.Polly.Danielle-Neural', 'AWS.Polly.Ruth-Neural']);
+    assert.deepEqual(
+      groups.find((p) => p.id === 'resemble').models[0].voices.map((v) => v[0]),
+      ['Resemble.Turbo.Abigail_en-US', 'Resemble.Turbo.Carl Bishop (Angry)_en-US'],
+    );
+
+    const all = groups.flatMap((p) => p.models.flatMap((x) => x.voices.map((v) => v[0])));
+    assert.equal(new Set(all).size, all.length, 'each voice once');
+    assert.ok(!all.some((v) => /eleven|OpenAILive|newco|af_bella|script/i.test(v)), all.join(' '));
+    assert.deepEqual(m.voiceGroups(null), []);
+  });
+
+  test('the voice list is fetched once, from every provider, and a failure is said', async () => {
+    let calls = stubTelnyx((c) => (c.url.includes('/text-to-speech/voices') ? [200, { voices: LISTED }] : [500, {}]));
+    const out = await m.telnyxVoices();
+    assert.equal(out.available, true);
+    assert.match(calls[0].url, /\/text-to-speech\/voices$/, 'all providers, not just Telnyx');
+    assert.equal(out.providers[0].id, 'telnyx');
+    await m.telnyxVoices();
+    assert.equal(calls.length, 1, 'cached');
+
+    restore();
+    m.forgetCatalog();
+    calls = stubTelnyx(() => [503, { errors: [{ detail: 'busy' }] }]);
+    const down = await m.telnyxVoices();
+    assert.equal(down.available, false);
+    assert.match(down.problem, /busy/);
+    assert.deepEqual(down.providers, []);
+    await m.telnyxVoices();
+    assert.equal(calls.length, 2, 'a failure is not cached');
+
+    delete process.env.TELNYX_API_KEY;
+    m.forgetCatalog();
+    const none = await m.telnyxVoices();
+    assert.equal(none.available, false);
+    assert.ok(none.problem);
+  });
+
+  test("a workflow step's voice may be any of Telnyx's", () => {
+    const flow = (voice) => ({
+      mode: 'workflow',
+      conversation_flow: {
+        start_node_id: 'a',
+        nodes: [{ id: 'a', type: 'prompt', name: 'A', instructions: 'x', voice_settings: { voice } }],
+        edges: [],
+      },
+    });
+    for (const voice of [
+      'Inworld.Mini.Étienne',
+      'Azure.hu-HU-Réka:MAI-Voice-2',
+      'FishAudio.s2.1-pro.933563129e564b19a115bedd57b7406a',
+      'Minimax.speech-2.8-turbo.Chinese (Mandarin)_News_Anchor',
+    ]) {
+      assert.ok(m.AGENT_SETTINGS.safeParse(flow(voice)).success, voice);
+    }
+    for (const voice of ['Telnyx.Ultra.a<b>', 'x"}', 'Telnyx.Ultra.{{voice}}', 'a\nb', 'a'.repeat(121)]) {
+      assert.ok(!m.AGENT_SETTINGS.safeParse(flow(voice)).success, voice);
+    }
   });
 
   // --------------------------------------------------------------- chat ---

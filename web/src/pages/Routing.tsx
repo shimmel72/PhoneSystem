@@ -1425,7 +1425,7 @@ function AiReceptionistFields({
           <AgentPanel form={form} set={set} catalog={catalog} row={row} applied={applied} onApplied={onApplied} />
         </div>
       )}
-      {section === 'voice' && <VoicePanel form={form} set={set} catalog={catalog} />}
+      {section === 'voice' && <VoicePanel form={form} set={set} />}
       {section === 'transcription' && <TranscriptionPanel form={form} set={set} catalog={catalog} />}
       {section === 'call' && <CallSettingsPanel form={form} set={set} catalog={catalog} />}
       {section === 'insights' && <InsightsPanel form={form} set={set} catalog={catalog} />}

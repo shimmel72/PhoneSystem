@@ -817,9 +817,10 @@ the Telnyx console:
 - **The editor covers what Telnyx's own assistant editor does.** Sections in
   the same order: *Agent* (model from Telnyx's model list, instructions,
   greeting — spoken, written by the model itself, or wait for the caller —
-  dynamic variables and a variables webhook), *Voice* (voice from Telnyx's
-  voice list, speed, expressive mode, background sound, a sound while a tool
-  runs), *Transcription* (speech-to-text model, language, smart formatting,
+  dynamic variables and a variables webhook), *Voice* (any of Telnyx's
+  voices, chosen as in Telnyx's editor — provider, model, voice language, then
+  the voice by name — speed, expressive mode, background sound, a sound while
+  a tool runs), *Transcription* (speech-to-text model, language, smart formatting,
   key terms, end-of-turn tuning for Deepgram Flux, interruptions), *Tools*
   (the transfer options, hang up, send keypresses, skip turn, webhooks with
   headers and a JSON Schema for their body), *Call settings* (time limit,
@@ -828,6 +829,16 @@ the Telnyx console:
   can't help*, and *Test* — a typed conversation with the saved agent through
   `POST /ai/assistants/{id}/chat`. The settings are stored in Telnyx's own
   field names (`ai_receptionists.agent_settings`) and pushed on save.
+- **The voices are Telnyx's whole list** (`GET /text-to-speech/voices`, every
+  provider — some 4,800 voices), cached ten minutes and served grouped by
+  provider and model from `GET /api/routing/ai-receptionists/telnyx/voices`.
+  The pickers show names only; what is saved is the voice exactly as Telnyx
+  writes it (`Minimax.speech-2.8-turbo.English_CalmWoman`). Left out:
+  ElevenLabs (it needs the customer's own ElevenLabs key referenced on the
+  assistant, which the allowlist refuses) and the speech-to-speech models'
+  voices (OpenAI Live, PersonaPlex, Nemotron), which speak only with their own
+  model. A voice not in the list — a clone, say — is kept and shown as such;
+  with no carrier key the voice is typed, as before.
 - **Some of Telnyx's settings are left out on purpose.** `transfer` and
   `invite` tools and `telephony_settings.fallback_destination` would have
   Telnyx place calls of its own — outside the receptionist's context, on the

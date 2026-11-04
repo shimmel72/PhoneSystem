@@ -9,7 +9,7 @@ import { checkDestination, destinationEnum, describeDestination } from '../lib/d
 import { numbersPointingAt } from '../lib/did-destination.js';
 import {
   AGENT_SETTINGS, aiProviderName, chatWithReceptionist, intentSlug, listTemplates, retireAssistant,
-  syncAssistant, telnyxCatalog, templateAsForm,
+  syncAssistant, telnyxCatalog, telnyxVoices, templateAsForm,
 } from '../services/ai-receptionist.js';
 import { throttle } from '../middleware/throttle.js';
 import { assertTenantServed } from '../lib/service.js';
@@ -188,7 +188,8 @@ const RESOURCES = {
       // handling, how to read out numbers -- and a limit below that would
       // cut a template off mid-sentence.
       instructions: z.string().max(32000).optional(),
-      voice: z.string().max(60).optional(),
+      // Telnyx's longest voice is 66 characters (Azure's named variants).
+      voice: z.string().trim().max(120).optional(),
       language: z.string().max(12).optional(),
       assistant_id: z.string().max(120).optional(),
       // Five minutes by default. An agent that stops responding must not hold
@@ -763,12 +764,21 @@ router.get(
   }),
 );
 
-/** The models, voices and insight groups Telnyx offers, for the editor's pickers. */
+/** The models and insight groups Telnyx offers, for the editor's pickers. */
 router.get(
   '/ai-receptionists/telnyx/catalog',
   wrap(async (req, res) => {
     requireCustomerAdmin(req);
     res.json({ data: await telnyxCatalog() });
+  }),
+);
+
+/** Every voice Telnyx offers an assistant, by provider and model, for the voice pickers. */
+router.get(
+  '/ai-receptionists/telnyx/voices',
+  wrap(async (req, res) => {
+    requireCustomerAdmin(req);
+    res.json({ data: await telnyxVoices() });
   }),
 );
 

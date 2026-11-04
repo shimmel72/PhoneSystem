@@ -1618,7 +1618,11 @@ describe('business rules', () => {
   });
 
   test('the Telnyx template, catalog and test-chat endpoints are for administrators', async () => {
-    for (const p of ['/routing/ai-receptionists/telnyx/templates', '/routing/ai-receptionists/telnyx/catalog']) {
+    for (const p of [
+      '/routing/ai-receptionists/telnyx/templates',
+      '/routing/ai-receptionists/telnyx/catalog',
+      '/routing/ai-receptionists/telnyx/voices',
+    ]) {
       const plain = await api(p, { token: tokens.acmeUser });
       assert.equal(plain.status, 403, `${p}: ${plain.text}`);
       // No provider in this suite: an administrator is told why, not shown an error.
@@ -1629,6 +1633,7 @@ describe('business rules', () => {
     // The catalog needs Telnyx; Telnyx's template library does not, and is
     // listed regardless -- only the account's own assistants are missing.
     assert.equal((await api('/routing/ai-receptionists/telnyx/catalog', { token: tokens.acme })).body.data.available, false);
+    assert.deepEqual((await api('/routing/ai-receptionists/telnyx/voices', { token: tokens.acme })).body.data.providers, []);
     const templates = (await api('/routing/ai-receptionists/telnyx/templates', { token: tokens.acme })).body.data.templates;
     assert.ok(templates.length > 0 && templates.every((t) => t.source === 'library'));
     const blank = await api('/routing/ai-receptionists/telnyx/templates/library-blank', { token: tokens.acme });
