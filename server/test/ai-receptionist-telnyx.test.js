@@ -143,15 +143,19 @@ describe('the AI receptionist and Telnyx', () => {
     db.prepare("INSERT INTO ai_receptionists (tenant_id,name,number,assistant_id) VALUES (1,'B','701','a-theirs')").run();
     stubTelnyx((c) => (c.url.endsWith('/ai/assistants') ? [200, { data: assistants }] : [404, {}]));
 
+    const account = (out) => out.templates.filter((t) => t.source === 'account');
     const op = await m.listTemplates({ operator: true });
-    assert.deepEqual(op.templates.map((t) => t.id), ['a-tpl', 'a-op']);
+    assert.deepEqual(account(op).map((t) => t.id), ['a-tpl', 'a-op']);
     assert.match(op.note, /tag one "template"/i);
     const customer = await m.listTemplates({ operator: false });
-    assert.deepEqual(customer.templates.map((t) => t.id), ['a-tpl']);
+    assert.deepEqual(account(customer).map((t) => t.id), ['a-tpl']);
     assert.equal(customer.note, undefined);
     assert.deepEqual(
-      { ...customer.templates[0], tags: undefined },
-      { id: 'a-tpl', name: 'Appointment booking', description: 'Books appointments', model: 'm', voice: 'v', tags: undefined, shared: true, mode: 'single', source: 'account' },
+      { ...account(customer)[0], tags: undefined },
+      {
+        id: 'a-tpl', name: 'Appointment booking', description: 'Books appointments', model: 'm', voice: 'v', tags: undefined,
+        shared: true, mode: 'single', source: 'account', category: 'account', categories: ['account'], tools: [],
+      },
     );
   });
 
@@ -216,13 +220,13 @@ describe('the AI receptionist and Telnyx', () => {
     assert.equal(m.assistantToForm({ id: 'x', greeting: '' }).form.agent_settings.greeting_mode, 'waits');
   });
 
-  test('templates: with no Telnyx, the list says why and nothing is asked', async () => {
+  test('templates: with no Telnyx key, Telnyx\'s library is still listed, the account is not asked, and it says why', async () => {
     delete process.env.TELNYX_API_KEY;
     const calls = stubTelnyx(() => [500, {}]);
     const out = await m.listTemplates({ operator: true });
-    assert.equal(out.available, false);
     assert.match(out.problem, /TELNYX_API_KEY/);
     assert.equal(calls.length, 0);
+    assert.ok(out.templates.length > 0 && out.templates.every((t) => t.source === 'library'));
   });
 
   // ---------------------------------------------------------- workflows ---
@@ -318,7 +322,10 @@ describe('the AI receptionist and Telnyx', () => {
         : [404, {}],
     );
     const out = await m.listTemplates({ operator: false });
-    assert.deepEqual(Object.fromEntries(out.templates.map((t) => [t.id, t.mode])), { w: 'workflow', s: 'single' });
+    assert.deepEqual(
+      Object.fromEntries(out.templates.filter((t) => t.source === 'account').map((t) => [t.id, t.mode])),
+      { w: 'workflow', s: 'single' },
+    );
   });
 
   test('switching back to a single prompt clears the workflow Telnyx still holds', async () => {
@@ -349,6 +356,103 @@ describe('the AI receptionist and Telnyx', () => {
     const refused = await m.syncAssistant(50);
     assert.equal(refused.status, 'failed');
     assert.match(refused.error, /Telnyx kept the workflow/);
+  });
+
+  // ---------------------------------------------------- Telnyx's library ---
+
+  test('Telnyx\'s own templates are listed for both ways of writing an agent, blank first', async () => {
+    delete process.env.TELNYX_API_KEY;
+    const lib = (await m.listTemplates({ operator: false })).templates;
+    const single = lib.filter((t) => t.mode === 'single');
+    const workflow = lib.filter((t) => t.mode === 'workflow');
+    assert.ok(single.length >= 20, `${single.length} single-prompt templates`);
+    assert.ok(workflow.length >= 2, `${workflow.length} workflow templates`);
+    for (const t of lib) assert.ok(t.id.startsWith('library-') && t.name && t.source === 'library');
+    assert.ok(single.some((t) => t.name === 'Medical Receptionist' && t.category === 'healthcare'));
+    assert.ok(workflow.some((t) => t.name === 'Front Desk Receptionist Workflow'));
+  });
+
+  test('every one of Telnyx\'s templates applies through the save rules, as the way it is written', async () => {
+    const { libraryTemplates } = await import('../src/services/telnyx-library.js');
+    for (const t of libraryTemplates()) {
+      const out = await m.templateAsForm(t.id, { operator: false });
+      const s = out.form.agent_settings;
+      assert.ok(m.AGENT_SETTINGS.safeParse(s).success, `${t.name}: ${JSON.stringify(m.AGENT_SETTINGS.safeParse(s).error?.issues?.[0])}`);
+      assert.equal(s.mode, t.mode, t.name);
+      assert.ok(out.form.instructions.length <= 32000, t.name);
+      assert.ok(!(s.tools ?? []).some((x) => ['transfer', 'invite', 'send_message'].includes(x.type)), `${t.name} carried a tool it may not`);
+      if (t.mode === 'workflow') assert.ok(s.conversation_flow?.nodes?.length, `${t.name} lost its steps`);
+    }
+  });
+
+  test('a library template comes across with its voice, variables and steps', async () => {
+    const med = await m.templateAsForm('library-medical-receptionist', { operator: false });
+    assert.match(med.form.voice, /^Telnyx\.Ultra\.[0-9a-f-]{36}$/);
+    assert.ok(med.form.instructions.length > 8000, 'the whole prompt, not the first 8000 characters');
+    assert.ok(Object.keys(med.form.agent_settings.dynamic_variables).includes('company_name'));
+    assert.ok(med.variables.some((v) => v.name === 'company_name' && v.description), 'what each variable is for');
+    assert.match(med.skipped.join(' | '), /text-message tool/);
+    assert.match(med.skipped.join(' | '), /transfer tool/);
+
+    const multi = await m.templateAsForm('library-multilingual-router-workflow', { operator: false });
+    const spanish = multi.form.agent_settings.conversation_flow.nodes.find((n) => n.id === 'spanish');
+    assert.match(spanish.voice_settings.voice, /^Telnyx\.Ultra\./);
+    assert.equal(spanish.transcription.language, 'es');
+
+    const desk = await m.templateAsForm('library-front-desk-receptionist-workflow', { operator: false });
+    const flow = desk.form.agent_settings.conversation_flow;
+    assert.equal(flow.start_node_id, 'greeting');
+    assert.ok(flow.nodes.every((n) => n.shared_tool_ids === undefined && n.tools_mode === undefined), 'no step loses the receptionist\'s tools');
+    assert.match(desk.skipped.join(' | '), /shared Tools Library/);
+  });
+
+  test('a workflow agent is told that moving between steps is allowed', () => {
+    const p = m.assistantPayload({ name: 'x', options: [], agent_settings: { mode: 'workflow', conversation_flow: flow() } }, {});
+    assert.match(p.instructions, /not a transfer: when a step's condition is met, call its transition tool/);
+    assert.match(p.conversation_flow.nodes[0].instructions, /call its transition tool/);
+    const single = m.assistantPayload({ name: 'x', options: [] }, {});
+    assert.doesNotMatch(single.instructions, /transition tool/);
+  });
+
+  test('a template card says which of its tools come across', () => {
+    assert.deepEqual(
+      m.toolSummary([
+        { type: 'hangup', shared: true },
+        { type: 'webhook', shared: false },
+        { type: 'webhook', shared: false },
+        { type: 'webhook', shared: true },
+        { type: 'transfer' },
+        { type: 'send_message' },
+        { type: 'skip_turn' },
+      ]),
+      [
+        { type: 'hangup', carried: true },
+        { type: 'webhook', carried: true },
+        { type: 'webhook', carried: false },
+        { type: 'transfer', carried: false },
+        { type: 'send_message', carried: false },
+        { type: 'skip_turn', carried: true },
+      ],
+    );
+  });
+
+  test('the library reads Telnyx\'s front-end shape', async () => {
+    const { toEntry } = await import('../src/services/telnyx-library.js');
+    const e = toEntry({
+      template: { name: 'Clinic', description: 'A clinic' },
+      category: 'healthcare',
+      __voice__: { provider: 'Telnyx', model: 'Ultra', voice: 'abc', voice_speed: 1, expressive_mode: true, language_boost: 'English' },
+      dynamic_variables: [{ name: 'company_name', default: 'Acme', description: 'The name' }],
+      instructions: 'Be kind.',
+      tools: [{ type: 'hangup', shared: true, hangup: {} }],
+    });
+    assert.equal(e.id, 'library-clinic');
+    assert.equal(e.mode, 'single');
+    assert.deepEqual(e.assistant.voice_settings, { voice: 'Telnyx.Ultra.abc', voice_speed: 1, expressive_mode: true });
+    assert.deepEqual(e.assistant.dynamic_variables, { company_name: 'Acme' });
+    assert.deepEqual(e.variables, [{ name: 'company_name', description: 'The name' }]);
+    assert.equal(toEntry({ template_type: 'conversation_workflow', name: 'W', conversation_flow: { start_node_id: 'a', nodes: [{ id: 'a' }] } }).mode, 'workflow');
+    assert.equal(toEntry({ name: '' }), null);
   });
 
   // ------------------------------------------------------------ catalog ---

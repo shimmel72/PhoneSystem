@@ -1624,9 +1624,16 @@ describe('business rules', () => {
       // No provider in this suite: an administrator is told why, not shown an error.
       const admin = await api(p, { token: tokens.acme });
       assert.equal(admin.status, 200, `${p}: ${admin.text}`);
-      assert.equal(admin.body.data.available, false);
       assert.match(admin.body.data.problem, /AI_PROVIDER|TELNYX_API_KEY/);
     }
+    // The catalog needs Telnyx; Telnyx's template library does not, and is
+    // listed regardless -- only the account's own assistants are missing.
+    assert.equal((await api('/routing/ai-receptionists/telnyx/catalog', { token: tokens.acme })).body.data.available, false);
+    const templates = (await api('/routing/ai-receptionists/telnyx/templates', { token: tokens.acme })).body.data.templates;
+    assert.ok(templates.length > 0 && templates.every((t) => t.source === 'library'));
+    const blank = await api('/routing/ai-receptionists/telnyx/templates/library-blank', { token: tokens.acme });
+    assert.equal(blank.status, 200, blank.text);
+    assert.equal(blank.body.data.form.agent_settings.mode, 'single');
     const tpl = await api('/routing/ai-receptionists/telnyx/templates/assistant-123', { token: tokens.acme });
     assert.equal(tpl.status, 503, tpl.text);
 

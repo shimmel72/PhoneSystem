@@ -20,6 +20,7 @@
     "voicemail-pin": "node scripts/voicemail-pin.mjs",
     "telnyx-email": "node scripts/telnyx-email.mjs",
     "email-preview": "node scripts/email-preview.mjs",
+    "telnyx-templates": "node scripts/telnyx-templates.mjs",
     "opus-check": "node scripts/opus-check.mjs",
     "compliance": "node scripts/compliance-report.mjs",
     "trace-outbound": "node scripts/trace-outbound.mjs",

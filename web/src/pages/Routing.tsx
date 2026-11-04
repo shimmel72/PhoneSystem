@@ -12,9 +12,10 @@ import {
 import { GreetingState, IvrGreeting, IvrMailboxSettings, IvrReports, KEYPAD, Keypad } from '../components/ivr-panels';
 import { PagingResults } from '../components/paging-panels';
 import {
-  AgentPanel, CallSettingsPanel, ExtraToolsPanel, InsightsPanel, StartFromTelnyx, TestPanel, TranscriptionPanel,
-  VoicePanel, useAiCatalog,
+  AgentPanel, CallSettingsPanel, ExtraToolsPanel, InsightsPanel, TestPanel, TranscriptionPanel,
+  VoicePanel, useAiCatalog, type Applied,
 } from '../components/ai-receptionist-panels';
+import { TemplateDialog, type TemplateChoice } from '../components/ai-template-dialog';
 import { QueuesPanel } from './Queues';
 import { del, patch, post, useAction } from '../lib/hooks';
 import {
@@ -109,6 +110,11 @@ export function Routing() {
     );
   const [editing, setEditing] = useState<any | null>(null);
   const [creating, setCreating] = useState(false);
+  // A new AI receptionist starts the way a Telnyx assistant does: how it is
+  // written, then a template. The dialog comes first; the form opens filled
+  // from what was chosen.
+  const [choosingTemplate, setChoosingTemplate] = useState(false);
+  const [aiStart, setAiStart] = useState<{ form: any; applied: Applied } | null>(null);
 
   /*
    * 'envelope' is part of the key, and leaving it out took every one of these
@@ -439,7 +445,10 @@ export function Routing() {
         subtitle={switchable ? `Inbound call flow for ${current?.name}` : 'How inbound calls find the right person'}
         actions={
           canEdit && (
-            <Button variant="primary" onClick={() => setCreating(true)}>
+            <Button
+              variant="primary"
+              onClick={() => (tab === 'ai-receptionists' ? setChoosingTemplate(true) : setCreating(true))}
+            >
               New {TABS.find((t) => t.id === tab)!.one}
             </Button>
           )
@@ -482,18 +491,35 @@ export function Routing() {
           extensions={extensions}
           params={params}
           invalidate={key}
+          initial={!editing && tab === 'ai-receptionists' ? aiStart?.form : undefined}
+          initialApplied={!editing && tab === 'ai-receptionists' ? aiStart?.applied : undefined}
           onClose={() => {
             setCreating(false);
             setEditing(null);
+            setAiStart(null);
           }}
         />
       )}
+
+      <TemplateDialog
+        open={choosingTemplate}
+        onClose={() => setChoosingTemplate(false)}
+        onChosen={(choice: TemplateChoice) => {
+          const fields = { ...choice.form, agent_settings: { ...(choice.form.agent_settings ?? {}), mode: choice.mode } };
+          setAiStart({
+            form: { ...fields, ...(/^blank/i.test(choice.source.name) ? {} : { name: choice.source.name }) },
+            applied: { name: choice.source.name, skipped: choice.skipped, variables: choice.variables },
+          });
+          setChoosingTemplate(false);
+          setCreating(true);
+        }}
+      />
     </>
   );
 }
 
 function RoutingForm({
-  tab, didType, row, extensions, params, invalidate, onClose,
+  tab, didType, row, extensions, params, invalidate, onClose, initial, initialApplied,
 }: {
   tab: Tab;
   didType: string | null;
@@ -502,6 +528,9 @@ function RoutingForm({
   params: any;
   invalidate: any[];
   onClose: () => void;
+  /** Fields to start a new row from -- a receptionist's chosen template. */
+  initial?: any;
+  initialApplied?: Applied | null;
 }) {
   const defaults =
     tab === 'ring-groups'
@@ -546,7 +575,8 @@ function RoutingForm({
               fallback_dest: null, unresolved_dest: null, status: 'active',
             };
 
-  const [form, setForm] = useState<any>(row ?? defaults);
+  const [form, setForm] = useState<any>(row ?? { ...defaults, ...(initial ?? {}) });
+  const [applied, setApplied] = useState<Applied | null>(initialApplied ?? null);
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
 
   /**
@@ -1023,7 +1053,15 @@ function RoutingForm({
         {tab === 'ivrs' && <IvrOptions form={form} set={set} extensions={extensions} params={params} row={row} />}
 
         {tab === 'ai-receptionists' && (
-          <AiReceptionistFields form={form} set={set} extensions={extensions} params={params} row={row} />
+          <AiReceptionistFields
+            form={form}
+            set={set}
+            extensions={extensions}
+            params={params}
+            row={row}
+            applied={applied}
+            onApplied={setApplied}
+          />
         )}
 
         {/* A ring group and a queue ring a list of people. A menu and a
@@ -1336,8 +1374,16 @@ const AI_SECTIONS: { id: AiSection; label: string }[] = [
  * on talking will press something.
  */
 function AiReceptionistFields({
-  form, set, extensions, params, row,
-}: { form: any; set: (p: any) => void; extensions: any[]; params: any; row: any | null }) {
+  form, set, extensions, params, row, applied, onApplied,
+}: {
+  form: any;
+  set: (p: any) => void;
+  extensions: any[];
+  params: any;
+  row: any | null;
+  applied: Applied | null;
+  onApplied: (a: Applied) => void;
+}) {
   const targets = useTargets(params, extensions);
   const [section, setSection] = useState<AiSection>('agent');
   const { data: catalog } = useAiCatalog();
@@ -1376,8 +1422,7 @@ function AiReceptionistFields({
 
       {section === 'agent' && (
         <div className="space-y-4">
-          <StartFromTelnyx form={form} set={set} compact={Boolean(row)} />
-          <AgentPanel form={form} set={set} catalog={catalog} />
+          <AgentPanel form={form} set={set} catalog={catalog} row={row} applied={applied} onApplied={onApplied} />
         </div>
       )}
       {section === 'voice' && <VoicePanel form={form} set={set} catalog={catalog} />}

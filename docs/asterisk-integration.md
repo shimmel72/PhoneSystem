@@ -836,14 +836,41 @@ the Telnyx console:
   belong to the platform's Telnyx account. The API refuses all of them
   (`AGENT_SETTINGS` in `server/src/services/ai-receptionist.js`), and a value
   stored before a rule existed is dropped at push time rather than sent.
-- **Starting from Telnyx.** Telnyx's API has no endpoint for its portal's
-  starter templates, so *Start from Telnyx* lists the assistants on the
-  platform's Telnyx account and copies one's settings in — it says which of
-  its tools did not come across. Never an assistant that already answers for
-  a receptionist. The platform operator sees every other assistant; resellers
-  and customers see only those tagged `template` in Telnyx. To offer one of
-  Telnyx's own templates, create an assistant from it in the Telnyx portal and
-  tag it `template`.
+- **Creating one works like Telnyx's own dialog.** *New AI receptionist*
+  asks first how it is written — **Single prompt** (Telnyx's "Classic") or
+  **Conversation workflow** — then shows the templates of that kind, browsed
+  by use case (Healthcare, Sales & Lead Gen, Scheduling & Booking, Payments &
+  Collections, Customer Service & Routing, Multilingual), each card with the
+  tools it ships with; tools that do not come across are struck through.
+  Continue fills the form from the template, and the first save creates the
+  agent at Telnyx. On an existing receptionist, *Start again from a
+  template…* saves and pushes the chosen template at once, after saying what
+  it replaces (name, numbers, transfer options and fallbacks stay).
+- **The templates are Telnyx's.** Telnyx's API has no endpoint for them —
+  they are data inside Mission Control's front-end code — so
+  `npm run telnyx-templates` reads them from there into
+  `server/src/services/telnyx-library.json`: it parses the code with acorn
+  (`npm install --no-save acorn` first) and never runs it, writes nothing if
+  it cannot find them, and reports anything it could not read. Run it when
+  Telnyx changes its templates. After Telnyx's come any assistants on the
+  platform's Telnyx account a login may start from, under *Your Telnyx
+  account*: never one that already answers for a receptionist; the operator
+  sees the rest, resellers and customers only those tagged `template`.
+- **Conversation workflows.** Stored as Telnyx's `conversation_flow` and
+  pushed only in workflow mode; the editor lists the steps — prompt steps
+  (instructions added to or replacing the main ones, optionally their own
+  model, voice and language) and scripted messages spoken word for word — and
+  under each, where the conversation goes next: when the caller's intent
+  matches, when a variable comparison holds, or, after a scripted message,
+  otherwise (exactly one, as Telnyx requires). Telnyx's tool steps, per-step
+  tool lists and LLM keys, and hand-offs to other assistants are refused —
+  they reach shared tools and assistants on the platform's account, another
+  customer's included. Every prompt step keeps the transfer options (a step
+  that replaces the main instructions gets the options briefing added), the
+  agent is told that moving between steps is not a transfer — Telnyx warns
+  that wording which discourages tool calls stops transitions — and
+  switching back to a single prompt clears the workflow at Telnyx
+  (`conversation_flow: null`), or the row says it could not.
 - **What can go wrong is on the row.** The *Agent* column shows synced, yours,
   push failed or not pushed, with Telnyx's words on hover; *Push agent*
   retries. A receptionist with no address sends callers to its fallback and

@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
-import { post } from '../lib/hooks';
-import { Badge, Button, ErrorNote, Field, Input, LoadingBlock, Select, Toggle, cx } from './ui';
+import { patch, post } from '../lib/hooks';
+import { Button, ErrorNote, Field, Input, Select, Toggle, cx } from './ui';
+import { TemplateDialog, type AgentMode, type TemplateChoice } from './ai-template-dialog';
+import { STARTER_FLOW, WorkflowEditor, type Flow } from './ai-workflow-editor';
 
 /**
  * The parts of an AI receptionist's editor that mirror Telnyx's own assistant
@@ -91,74 +93,119 @@ function CatalogNote({ catalog }: { catalog?: Catalog }) {
   return null;
 }
 
-// --------------------------------------------------------- start from ---
+// ----------------------------------------------------- template header ---
+
+/** What the last template applied brought, and what it left behind. */
+export type Applied = {
+  name: string;
+  skipped: string[];
+  variables?: { name: string; description: string }[];
+  /** For an existing receptionist, saved and pushed at once: how that went. */
+  sync?: string;
+  syncError?: string;
+};
 
 /**
- * Starting from an assistant on the Telnyx account.
+ * How the agent is written, and the way to start it again from a template.
  *
- * Telnyx's API offers no list of its portal's starter templates, so this
- * lists the account's assistants instead -- an assistant made in Telnyx from
- * one of its templates shows up here. Applying one replaces what it says and
- * how it sounds and listens; the name, numbers, transfers and fallbacks are
- * left as they are, because those are this account's, not the template's.
+ * On a receptionist that exists, choosing a template saves it and pushes it
+ * to Telnyx at once -- that is the point of choosing one -- after saying what
+ * it replaces. On a new one there is nothing at Telnyx yet: the template
+ * fills the form, and the first save creates the agent.
  */
-export function StartFromTelnyx({ form, set, compact }: Props & { compact?: boolean }) {
-  const [open, setOpen] = useState(!compact);
-  const [applying, setApplying] = useState<string | null>(null);
-  const [applied, setApplied] = useState<{ name: string; skipped: string[] } | null>(null);
+function TemplateHeader({
+  form, set, row, applied, onApplied,
+}: Props & { row?: any | null; applied?: Applied | null; onApplied: (a: Applied) => void }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const list = useQuery({
-    queryKey: ['ai-receptionists', 'telnyx-templates'],
-    queryFn: () =>
-      api<{ available: boolean; problem: string | null; note?: string; templates: any[] }>(
-        '/routing/ai-receptionists/telnyx/templates',
-      ),
-    enabled: open,
-  });
+  const mode: AgentMode = form.agent_settings?.mode === 'workflow' ? 'workflow' : 'single';
 
-  const apply = async (id: string) => {
-    setApplying(id);
+  const chosen = async (choice: TemplateChoice) => {
+    const fields = { ...choice.form, agent_settings: { ...(choice.form.agent_settings ?? {}), mode: choice.mode } };
+    if (!row) {
+      set({ ...fields, ...(form.name || /^blank/i.test(choice.source.name) ? {} : { name: choice.source.name }) });
+      onApplied({ name: choice.source.name, skipped: choice.skipped, variables: choice.variables });
+      setOpen(false);
+      return;
+    }
+    const ok = window.confirm(
+      `Start “${row.name}” again from “${choice.source.name}”? Its instructions, greeting, voice and agent settings are ` +
+        'replaced and pushed to Telnyx now. Its name, numbers, transfer options and fallbacks stay as they are.',
+    );
+    if (!ok) return;
+    setSaving(true);
     setError(null);
     try {
-      const res = await api<{ form: any; source: { name: string }; skipped: string[] }>(
-        `/routing/ai-receptionists/telnyx/templates/${encodeURIComponent(id)}`,
-      );
-      set({ ...res.form, ...(form.name ? {} : { name: res.source.name }) });
-      setApplied({ name: res.source.name, skipped: res.skipped });
+      const saved: any = await patch(`/routing/ai-receptionists/${row.id}`, fields);
+      set(fields);
+      onApplied({
+        name: choice.source.name,
+        skipped: choice.skipped,
+        variables: choice.variables,
+        sync: saved?.agent_sync,
+        syncError: saved?.agent_sync_error,
+      });
+      qc.invalidateQueries({ queryKey: ['ai-receptionists'] });
+      setOpen(false);
     } catch (err) {
       setError(err);
     } finally {
-      setApplying(null);
+      setSaving(false);
     }
   };
 
-  if (!open) {
-    return (
-      <div className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 dark:border-neutral-800">
-        <span className="text-xs text-slate-600 dark:text-neutral-400">
-          Load another assistant's settings from Telnyx
-        </span>
-        <Button size="sm" onClick={() => setOpen(true)}>
-          Start from Telnyx…
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 px-3 py-2 dark:border-neutral-800">
+        <div className="flex items-center gap-2 text-sm">
+          <span className="text-slate-500 dark:text-neutral-400">Written as</span>
+          <div className="inline-flex rounded-lg border border-slate-200 p-0.5 dark:border-neutral-700" role="radiogroup" aria-label="How it is written">
+            {(['single', 'workflow'] as AgentMode[]).map((m) => (
+              <button
+                key={m}
+                type="button"
+                role="radio"
+                aria-checked={mode === m}
+                onClick={() =>
+                  set({
+                    agent_settings: prune({
+                      ...(form.agent_settings ?? {}),
+                      mode: m,
+                      ...(m === 'workflow' && !form.agent_settings?.conversation_flow ? { conversation_flow: STARTER_FLOW } : {}),
+                    }),
+                  })
+                }
+                className={cx(
+                  'rounded-md px-2.5 py-1 text-xs font-medium',
+                  mode === m ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-300 dark:hover:bg-neutral-800',
+                )}
+              >
+                {m === 'single' ? 'Single prompt' : 'Conversation workflow'}
+              </button>
+            ))}
+          </div>
+        </div>
+        <Button size="sm" disabled={saving} onClick={() => setOpen(true)}>
+          {saving ? 'Saving…' : row ? 'Start again from a template…' : 'Choose a template…'}
         </Button>
       </div>
-    );
-  }
-
-  return (
-    <div className="rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
-      <div className="mb-2 flex items-center justify-between">
-        <span className="text-xs font-medium text-slate-700 dark:text-neutral-300">Start from an assistant on Telnyx</span>
-        {compact && (
-          <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
-            Close
-          </Button>
-        )}
-      </div>
-      <ErrorNote error={error ?? list.error} />
+      <ErrorNote error={error} />
       {applied && (
-        <div className="mb-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
-          Loaded “{applied.name}”. Review it, then save to push it.
+        <div
+          className={cx(
+            'rounded-lg border px-3 py-2 text-xs',
+            applied.sync === 'failed'
+              ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300',
+          )}
+        >
+          {applied.sync === 'failed'
+            ? `Saved from “${applied.name}”, but Telnyx refused the push: ${applied.syncError}`
+            : applied.sync
+              ? `Started again from “${applied.name}”, saved and pushed to Telnyx (${applied.sync}). Customise it below.`
+              : `From the template “${applied.name}”. Customise it, then save to create the agent at Telnyx.`}
           {applied.skipped.length > 0 && (
             <ul className="mt-1 list-disc pl-4">
               {applied.skipped.map((s) => (
@@ -168,50 +215,20 @@ export function StartFromTelnyx({ form, set, compact }: Props & { compact?: bool
           )}
         </div>
       )}
-      {list.isLoading ? (
-        <LoadingBlock label="Asking Telnyx" />
-      ) : list.data && !list.data.available ? (
-        <p className="text-xs text-slate-500 dark:text-neutral-400">{list.data.problem}</p>
-      ) : (
-        <>
-          {list.data?.note && <p className="mb-2 text-xs text-slate-500 dark:text-neutral-400">{list.data.note}</p>}
-          <div className="max-h-56 space-y-1 overflow-y-auto">
-            {(list.data?.templates ?? []).map((t) => (
-              <div
-                key={t.id}
-                className="flex items-center justify-between gap-3 rounded-md px-2 py-1.5 hover:bg-slate-50 dark:hover:bg-neutral-800"
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-sm text-slate-900 dark:text-neutral-100">
-                    {t.name} {t.shared && <Badge tone="info">template</Badge>}
-                  </p>
-                  <p className="truncate text-xs text-slate-500 dark:text-neutral-400">
-                    {[t.description, t.model, t.voice].filter(Boolean).join(' · ') || t.id}
-                  </p>
-                </div>
-                <Button size="sm" disabled={applying !== null} onClick={() => apply(t.id)}>
-                  {applying === t.id ? 'Loading…' : 'Use'}
-                </Button>
-              </div>
-            ))}
-            {list.data && !list.data.templates.length && (
-              <p className="px-2 py-4 text-center text-xs text-slate-500 dark:text-neutral-400">
-                Nothing on the Telnyx account to start from yet. Create an assistant in the Telnyx portal — from one of
-                its templates, if you like — and tag it “template” so it shows here.
-              </p>
-            )}
-          </div>
-        </>
-      )}
+      <TemplateDialog open={open} initialMode={mode} onClose={() => setOpen(false)} onChosen={chosen} applying={saving} />
     </div>
   );
 }
 
 // -------------------------------------------------------------- agent ---
 
-export function AgentPanel(props: Props & { catalog?: Catalog }) {
-  const { form, set, catalog } = props;
+export function AgentPanel(
+  props: Props & { catalog?: Catalog; row?: any | null; applied?: Applied | null; onApplied: (a: Applied) => void },
+) {
+  const { form, set, catalog, row, applied, onApplied } = props;
   const { settings, put } = useSettings(props);
+  const workflow = settings.mode === 'workflow';
+  const help = Object.fromEntries((applied?.variables ?? []).map((v) => [v.name, v.description]));
   const mode = settings.greeting_mode ?? 'speaks';
   const vars: Record<string, string> = settings.dynamic_variables ?? {};
   const entries = Object.entries(vars);
@@ -219,6 +236,7 @@ export function AgentPanel(props: Props & { catalog?: Catalog }) {
 
   return (
     <div className="space-y-4">
+      <TemplateHeader form={form} set={set} row={row} applied={applied} onApplied={onApplied} />
       <CatalogNote catalog={catalog} />
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Model" hint="The language model the agent thinks with. Telnyx runs these itself.">
@@ -251,8 +269,12 @@ export function AgentPanel(props: Props & { catalog?: Catalog }) {
       )}
 
       <Field
-        label="Instructions"
-        hint="Who it is, what it knows and what it must never say. The list of transfers is added for it automatically."
+        label={workflow ? 'Main instructions' : 'Instructions'}
+        hint={
+          workflow
+            ? 'Who it is and the rules for every step. Steps that add to the main instructions build on these; the list of transfers is added for it automatically.'
+            : 'Who it is, what it knows and what it must never say. The list of transfers is added for it automatically.'
+        }
       >
         <textarea
           className={TEXTAREA}
@@ -267,6 +289,20 @@ export function AgentPanel(props: Props & { catalog?: Catalog }) {
         />
       </Field>
 
+      {workflow && (
+        <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">
+          <p className="text-xs font-medium text-slate-700 dark:text-neutral-300">Workflow</p>
+          <p className="mb-3 text-xs text-slate-500 dark:text-neutral-400">
+            The steps of the conversation and when it moves between them — Telnyx’s conversation workflow.
+          </p>
+          <WorkflowEditor
+            flow={(settings.conversation_flow as Flow) ?? STARTER_FLOW}
+            onChange={(f) => put('conversation_flow', f)}
+            models={catalog?.models ?? []}
+          />
+        </div>
+      )}
+
       <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">
         <p className="text-xs font-medium text-slate-700 dark:text-neutral-300">Dynamic variables</p>
         <p className="mb-2 text-xs text-slate-500 dark:text-neutral-400">
@@ -277,7 +313,10 @@ export function AgentPanel(props: Props & { catalog?: Catalog }) {
         <div className="space-y-1">
           {entries.map(([k, v]) => (
             <div key={k} className="grid items-center gap-2 sm:grid-cols-[200px_1fr_auto]">
-              <code className="truncate text-xs text-slate-700 dark:text-neutral-300">{`{{${k}}}`}</code>
+              <code className="truncate text-xs text-slate-700 dark:text-neutral-300" title={help[k] || undefined}>
+                {`{{${k}}}`}
+                {help[k] && <span className="block truncate font-sans text-[11px] text-slate-500 dark:text-neutral-400">{help[k]}</span>}
+              </code>
               <Input value={v} onChange={(e) => put('dynamic_variables', { ...vars, [k]: e.target.value })} />
               <Button
                 size="sm"
@@ -533,6 +572,33 @@ export function TranscriptionPanel(props: Props & { catalog?: Catalog }) {
           onChange={(v) => put('interruption_settings', { ...interrupt, disable_greeting_interruption: v || undefined })}
           label="But not during the greeting"
         />
+        <div className="grid gap-4 pt-2 sm:grid-cols-2">
+          <Field label="Interruption prediction" hint="0–1: how readily it stops when the caller is about to speak. Blank or 0 is off.">
+            <Input
+              type="number"
+              step="0.05"
+              min={0}
+              max={1}
+              value={interrupt.interrupt_prediction_threshold ?? ''}
+              onChange={(e) => put('interruption_settings', { ...interrupt, interrupt_prediction_threshold: num(e.target.value) })}
+            />
+          </Field>
+          <Field label="Wait before answering (seconds)" hint="After the caller stops, before it starts to speak">
+            <Input
+              type="number"
+              step="0.05"
+              min={0}
+              max={5}
+              value={interrupt.start_speaking_plan?.wait_seconds ?? ''}
+              onChange={(e) =>
+                put('interruption_settings', {
+                  ...interrupt,
+                  start_speaking_plan: { ...(interrupt.start_speaking_plan ?? {}), wait_seconds: num(e.target.value) },
+                })
+              }
+            />
+          </Field>
+        </div>
       </div>
     </div>
   );

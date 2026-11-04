@@ -184,7 +184,10 @@ const RESOURCES = {
       // The persona and the house rules. Long, because this is where "we are
       // closed on Fridays" and "never quote a price" live, and a field too
       // short to hold those makes the agent worse than a menu.
-      instructions: z.string().max(8000).optional(),
+      // Telnyx's own templates run to 17,000 characters -- FAQs, hold
+      // handling, how to read out numbers -- and a limit below that would
+      // cut a template off mid-sentence.
+      instructions: z.string().max(32000).optional(),
       voice: z.string().max(60).optional(),
       language: z.string().max(12).optional(),
       assistant_id: z.string().max(120).optional(),

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { telnyxRequest } from './telnyx.js';
-import { TELNYX_LIBRARY, libraryTemplate } from './telnyx-library.js';
+import { libraryTemplate, libraryTemplates, librarySource } from './telnyx-library.js';
 
 /**
  * The receptionist a caller talks to instead of pressing their way through a
@@ -329,16 +329,45 @@ const flowExpression = z.lazy(() =>
   ]),
 );
 
+/** A step's own voice: Telnyx's multilingual workflow speaks each language in its own. */
+const stepVoice = z
+  .object({
+    voice: z.string().trim().max(80).regex(/^[A-Za-z0-9._:-]+$/, 'Not a voice name'),
+    voice_speed: z.number().min(0.6).max(1.5).optional(),
+    expressive_mode: z.boolean().optional(),
+  })
+  .strict();
+
+/** And its own language to listen in. */
+const stepTranscription = z
+  .object({
+    model: z.enum(TRANSCRIPTION_MODELS).optional(),
+    language: z.string().trim().max(24).regex(/^[A-Za-z0-9_-]*$/, 'Not a language code').optional(),
+    settings: z
+      .object({
+        eot_threshold: z.number().min(0).max(1).optional(),
+        eot_timeout_ms: z.number().int().min(100).max(10000).optional(),
+        eager_eot_threshold: z.number().min(0).max(1).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
 const promptStep = z
   .object({
     id: stepId,
     type: z.literal('prompt'),
     name: z.string().max(80).optional(),
-    instructions: z.string().trim().min(1, 'Every prompt step needs instructions').max(8000),
+    // May be empty: a step that appends nothing runs on the main
+    // instructions alone, which is how Telnyx's own templates start.
+    instructions: z.string().max(32000),
     // replace (Telnyx's default): the step's instructions are used alone.
     // append: they follow the main instructions.
     instructions_mode: z.enum(['replace', 'append']).optional(),
     model: modelName.optional(),
+    voice_settings: stepVoice.optional(),
+    transcription: stepTranscription.optional(),
     position: canvasPosition.optional(),
   })
   .strict();
@@ -465,7 +494,27 @@ export const AGENT_SETTINGS = z
       .strict()
       .optional(),
     interruption_settings: z
-      .object({ enable: z.boolean().optional(), disable_greeting_interruption: z.boolean().optional() })
+      .object({
+        enable: z.boolean().optional(),
+        disable_greeting_interruption: z.boolean().optional(),
+        // How readily it predicts the caller is about to interrupt; null or 0 off.
+        interrupt_prediction_threshold: z.number().min(0).max(1).nullable().optional(),
+        // How soon it starts speaking once the caller stops.
+        start_speaking_plan: z
+          .object({
+            wait_seconds: z.number().min(0).max(5).optional(),
+            transcription_endpointing_plan: z
+              .object({
+                on_punctuation_seconds: z.number().min(0).max(5).optional(),
+                on_no_punctuation_seconds: z.number().min(0).max(5).optional(),
+                on_number_seconds: z.number().min(0).max(5).optional(),
+              })
+              .strict()
+              .optional(),
+          })
+          .strict()
+          .optional(),
+      })
       .strict()
       .optional(),
     telephony_settings: z
@@ -564,6 +613,16 @@ export function agentBriefing(row) {
 }
 
 /**
+ * Said to a workflow agent, because the rule about transfers could otherwise
+ * stop it moving between steps. On calls Telnyx offers each transition to the
+ * model as a tool, and instructions that discourage tool calls -- "transfer
+ * to nothing else" reads as one -- can keep it on a step for good. Telnyx's
+ * workflow guide warns about exactly this wording.
+ */
+const WORKFLOW_NOTE =
+  'Moving between the steps of this conversation is not a transfer: when a step\'s condition is met, call its transition tool.';
+
+/**
  * The part of the briefing the portal writes: the transfer options and the
  * rule that nothing else exists. Separate because a workflow step that
  * replaces the main instructions still needs it -- see flowForPush.
@@ -584,6 +643,7 @@ export function optionsBriefing(row) {
     r.unresolved_dest
       ? 'If you cannot help and none of these fit, say so and end the call -- the caller will be passed on.'
       : 'If you cannot help and none of these fit, say so plainly rather than guessing.',
+    ...(agentSettings(r).mode === 'workflow' ? ['', WORKFLOW_NOTE] : []),
   ]
     .join('\n')
     .trim();
@@ -1040,7 +1100,7 @@ function mayStartFrom(a, { operator }) {
 export async function listTemplates({ operator }) {
   // Telnyx's own library first: published templates, for everybody, and
   // there whether or not the account can be asked.
-  const library = TELNYX_LIBRARY.map((t) => ({
+  const library = libraryTemplates().map((t) => ({
     id: t.id,
     name: t.name,
     description: t.description || '',
@@ -1050,7 +1110,9 @@ export async function listTemplates({ operator }) {
     tags: [],
     shared: true,
     source: 'library',
-    mode: assistantMode(t.assistant),
+    mode: t.mode,
+    categories: t.categories,
+    tools: toolSummary(t.assistant?.tools),
   }));
   const { apiKey, problem } = telnyxReady();
   if (!apiKey) return { available: library.length > 0, problem, templates: library };
@@ -1070,6 +1132,9 @@ export async function listTemplates({ operator }) {
       // choice made before it: one prompt, or a conversation workflow.
       mode: assistantMode(a),
       source: 'account',
+      category: 'account',
+      categories: ['account'],
+      tools: toolSummary(a.tools),
     }))
     .sort((x, y) => x.name.localeCompare(y.name));
   return {
@@ -1094,7 +1159,12 @@ export async function listTemplates({ operator }) {
  */
 export async function templateAsForm(assistantId, { operator }) {
   const fromLibrary = libraryTemplate(assistantId);
-  if (fromLibrary) return assistantToForm({ ...fromLibrary.assistant, id: fromLibrary.id, name: fromLibrary.name });
+  if (fromLibrary) {
+    return {
+      ...assistantToForm({ ...fromLibrary.assistant, id: fromLibrary.id, name: fromLibrary.name }),
+      variables: fromLibrary.variables,
+    };
+  }
   const { apiKey, problem } = telnyxReady();
   if (!apiKey) throw new HttpError(503, problem);
   const a = await telnyxRequest({
@@ -1108,6 +1178,22 @@ export async function templateAsForm(assistantId, { operator }) {
   if (!mayStartFrom(a, { operator })) throw new HttpError(404, 'That assistant is not one you can start from');
   return assistantToForm(a);
 }
+
+/**
+ * The tools a template ships with, for its card -- each with whether it comes
+ * across, so the list can say which ones the receptionist replaces with its
+ * own (transfers) or leaves behind, before anybody picks it.
+ */
+export function toolSummary(tools) {
+  const out = [];
+  for (const t of tools ?? []) {
+    const type = String(t?.type ?? '');
+    if (!type || out.some((x) => x.type === type && x.carried === carries(t))) continue;
+    out.push({ type, carried: carries(t) });
+  }
+  return out;
+}
+const carries = (t) => t?.type === 'hangup' || (!t?.shared && ['webhook', 'send_dtmf', 'skip_turn'].includes(t?.type));
 
 /** A Telnyx assistant is a workflow when it has steps; otherwise one prompt. */
 export const assistantMode = (a) => (a?.conversation_flow?.nodes?.length ? 'workflow' : 'single');
@@ -1130,7 +1216,20 @@ function flowFromTelnyx(flow, skipped) {
     const type = n?.type || 'prompt';
     if (type === 'prompt') {
       if (n.shared_tool_ids?.length || n.llm_api_key_ref || n.external_llm) trimmed += 1;
-      kept.push({ type: 'prompt', ...pick(n, ['id', 'name', 'instructions', 'instructions_mode', 'model', 'position']) });
+      const voice = n.voice_settings?.voice ? pick(n.voice_settings, ['voice', 'voice_speed', 'expressive_mode']) : null;
+      const heard = n.transcription
+        ? {
+            ...pick(n.transcription, ['model', 'language']),
+            ...(n.transcription.settings ? { settings: pick(n.transcription.settings, ['eot_threshold', 'eot_timeout_ms', 'eager_eot_threshold']) } : {}),
+          }
+        : null;
+      kept.push({
+        type: 'prompt',
+        ...pick(n, ['id', 'name', 'instructions_mode', 'model', 'position']),
+        instructions: String(n.instructions ?? ''),
+        ...(voice ? { voice_settings: voice } : {}),
+        ...(heard && Object.keys(heard).length ? { transcription: heard } : {}),
+      });
     } else if (type === 'speak') {
       kept.push({ type: 'speak', ...pick(n, ['id', 'name', 'message', 'position']) });
     } else {
@@ -1191,7 +1290,7 @@ export function assistantToForm(a) {
         ? { settings: pick(a.transcription.settings, ['eot_threshold', 'eot_timeout_ms', 'eager_eot_threshold', 'smart_format', 'numerals', 'keyterm']) }
         : {}),
     },
-    interruption_settings: pick(a.interruption_settings, ['enable', 'disable_greeting_interruption']),
+    interruption_settings: pick(a.interruption_settings, ['enable', 'disable_greeting_interruption', 'interrupt_prediction_threshold', 'start_speaking_plan']),
     telephony_settings: pick(a.telephony_settings, ['noise_suppression', 'user_idle_reply_secs', 'user_idle_timeout_secs']),
     insight_settings: pick(a.insight_settings, ['insight_group_id']),
     privacy_settings: pick(a.privacy_settings, ['data_retention']),
@@ -1208,8 +1307,14 @@ export function assistantToForm(a) {
   // Tools one at a time, so one that will not pass costs only itself.
   const toolShape = AGENT_SETTINGS.shape.tools.unwrap().element;
   const notCarried = {};
+  let shared = 0;
   for (const t of a.tools ?? []) {
-    if (t?.shared) continue; // from the Tools Library: attached by id, which a receptionist does not do
+    // From Telnyx's shared Tools Library: attached by id, on the account
+    // that made them -- not something a receptionist carries.
+    if (t?.shared) {
+      if (t.type !== 'hangup') shared += 1;
+      continue;
+    }
     const bare =
       t?.type === 'webhook'
         ? { type: 'webhook', ...(t.timeout_ms ? { timeout_ms: t.timeout_ms } : {}), webhook: pick(t.webhook, ['name', 'description', 'url', 'method', 'async', 'headers', 'body_parameters', 'path_parameters', 'query_parameters']) }
@@ -1226,9 +1331,12 @@ export function assistantToForm(a) {
     skipped.push(
       ['transfer', 'refer', 'invite', 'handoff'].includes(type)
         ? `${n} ${type} tool(s): a receptionist hands calls on with its own options under Tools`
-        : `${n} ${type} tool(s): not something a receptionist can carry`,
+        : type === 'send_message'
+          ? `${n} text-message tool(s): it would text callers from the platform's numbers`
+          : `${n} ${type} tool(s): not something a receptionist can carry`,
     );
   }
+  if (shared) skipped.push(`${shared} tool(s) from Telnyx's shared Tools Library: these belong to the account that made them`);
   if (a.mcp_servers?.length) skipped.push('MCP servers: these belong to the platform\'s Telnyx account');
   if (a.integrations?.length) skipped.push('Integrations: these belong to the platform\'s Telnyx account');
   if (a.llm_api_key_ref || a.external_llm) skipped.push('Its own LLM key or endpoint: the receptionist uses a model Telnyx runs');
@@ -1249,7 +1357,7 @@ export function assistantToForm(a) {
   return {
     form: {
       greeting: greetingMode === 'speaks' ? String(a.greeting).slice(0, 500) : '',
-      instructions: String(a.instructions ?? '').slice(0, 8000),
+      instructions: String(a.instructions ?? '').slice(0, 32000),
       voice: String(a.voice_settings?.voice ?? '').slice(0, 60),
       language: a.transcription?.language ? String(a.transcription.language).slice(0, 12) : 'en',
       ...(Number.isFinite(limit) && limit > 0 ? { max_seconds: Math.min(1800, Math.max(30, Math.round(limit))) } : {}),
