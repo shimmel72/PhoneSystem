@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { telnyxRequest } from './telnyx.js';
+import { TELNYX_LIBRARY, libraryTemplate } from './telnyx-library.js';
 
 /**
  * The receptionist a caller talks to instead of pressing their way through a
@@ -281,8 +282,141 @@ const webhookTool = z
   })
   .strict();
 
+// --------------------------------------------------- conversation workflows ---
+//
+// Telnyx's other way to write an agent: instead of one prompt, a graph of
+// steps (nodes) joined by transitions (edges), each step with instructions
+// of its own, each transition taken when the model decides the caller's
+// intent matches, when a variable comparison holds, or -- after a scripted
+// step -- otherwise. Stored in Telnyx's own shape (conversation_flow) and
+// pushed as it is.
+//
+// Allowed, as with the rest of the settings, is what cannot reach past the
+// receptionist: prompt steps and scripted steps, and transitions between
+// them. Left out: tool steps and per-step tool lists (they run shared tools
+// on the platform's Telnyx account, by id), per-step LLM keys and external
+// LLMs, and transitions that hand the call to another assistant -- any
+// assistant id on the platform's account, including another customer's.
+// Calls are still handed on by the receptionist's own options, whose refer
+// tool and briefing every prompt step keeps (flowForPush).
+
+const stepId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, 'A step id is letters, digits, _ and -, up to 64');
+const modelName = z.string().trim().max(120).regex(/^[A-Za-z0-9._:/-]*$/, 'Not a model name');
+const canvasPosition = z.object({ x: z.number().finite(), y: z.number().finite() }).strict();
+const variableName = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
+// z.union rather than discriminatedUnion: "and"/"or"/"not" carry a refinement,
+// and a refined object cannot be a discriminated member.
+const flowExpression = z.lazy(() =>
+  z.union([
+    z.object({ type: z.literal('variable'), name: z.string().regex(variableName, 'A variable name is letters, digits and _') }).strict(),
+    z.object({ type: z.literal('string_literal'), value: z.string().max(500) }).strict(),
+    z.object({ type: z.literal('number_literal'), value: z.number().finite() }).strict(),
+    z.object({ type: z.literal('bool_literal'), value: z.boolean() }).strict(),
+    z
+      .object({
+        type: z.literal('comparison'),
+        op: z.enum(['==', '!=', '<', '<=', '>', '>=', 'contains', 'not_contains']),
+        left: flowExpression,
+        right: flowExpression,
+      })
+      .strict(),
+    z
+      .object({ type: z.literal('bool_op'), op: z.enum(['and', 'or', 'not']), operands: z.array(flowExpression).min(1).max(10) })
+      .strict()
+      .refine((e) => (e.op === 'not' ? e.operands.length === 1 : e.operands.length >= 2), '"not" takes one condition; "and" and "or" take two or more'),
+    z.object({ type: z.literal('arithmetic'), op: z.enum(['+', '-', '*', '/', '%']), left: flowExpression, right: flowExpression }).strict(),
+  ]),
+);
+
+const promptStep = z
+  .object({
+    id: stepId,
+    type: z.literal('prompt'),
+    name: z.string().max(80).optional(),
+    instructions: z.string().trim().min(1, 'Every prompt step needs instructions').max(8000),
+    // replace (Telnyx's default): the step's instructions are used alone.
+    // append: they follow the main instructions.
+    instructions_mode: z.enum(['replace', 'append']).optional(),
+    model: modelName.optional(),
+    position: canvasPosition.optional(),
+  })
+  .strict();
+
+const speakStep = z
+  .object({
+    id: stepId,
+    type: z.literal('speak'),
+    name: z.string().max(80).optional(),
+    message: z.string().trim().min(1, 'A scripted step needs its message').max(2000),
+    position: canvasPosition.optional(),
+  })
+  .strict();
+
+const flowEdge = z
+  .object({
+    id: stepId,
+    start_node_id: stepId,
+    condition: z.discriminatedUnion('type', [
+      z.object({ type: z.literal('llm'), prompt: z.string().trim().min(1, 'Say when this transition is taken').max(1000) }).strict(),
+      z.object({ type: z.literal('expression'), expression: flowExpression }).strict(),
+      z.object({ type: z.literal('default') }).strict(),
+    ]),
+    target: z.object({ type: z.literal('node'), node_id: stepId }).strict(),
+  })
+  .strict();
+
+export const CONVERSATION_FLOW = z
+  .object({
+    start_node_id: stepId,
+    nodes: z
+      .array(z.preprocess((n) => (n && typeof n === 'object' && !n.type ? { ...n, type: 'prompt' } : n), z.discriminatedUnion('type', [promptStep, speakStep])))
+      .min(1, 'A workflow needs at least one step')
+      .max(30, 'Up to 30 steps'),
+    edges: z.array(flowEdge).max(100, 'Up to 100 transitions').optional(),
+  })
+  .strict()
+  .superRefine((flow, ctx) => {
+    const fail = (message, path = []) => ctx.addIssue({ code: z.ZodIssueCode.custom, message, path });
+    const byId = new Map();
+    flow.nodes.forEach((n, i) => {
+      if (byId.has(n.id)) fail(`Two steps are both called "${n.id}"`, ['nodes', i, 'id']);
+      byId.set(n.id, n);
+    });
+    if (!byId.has(flow.start_node_id)) fail('The workflow starts at a step that does not exist', ['start_node_id']);
+    const edges = flow.edges ?? [];
+    const edgeIds = new Set();
+    edges.forEach((e, i) => {
+      if (edgeIds.has(e.id)) fail(`Two transitions are both called "${e.id}"`, ['edges', i, 'id']);
+      edgeIds.add(e.id);
+      const from = byId.get(e.start_node_id);
+      if (!from) fail('A transition leaves a step that does not exist', ['edges', i, 'start_node_id']);
+      if (!byId.has(e.target.node_id)) fail('A transition goes to a step that does not exist', ['edges', i, 'target']);
+      if (e.condition.type === 'expression' && JSON.stringify(e.condition.expression).length > 4000) {
+        fail('That condition is too large', ['edges', i, 'condition']);
+      }
+      if (e.condition.type === 'default' && from && from.type !== 'speak') {
+        fail('"Otherwise" only follows a scripted step; a prompt step moves on when its condition is met', ['edges', i, 'condition']);
+      }
+    });
+    // Telnyx's rule: a scripted step moves on by itself, so if it goes
+    // anywhere it needs exactly one "otherwise" to always have somewhere to go.
+    for (const n of flow.nodes.filter((x) => x.type === 'speak')) {
+      const out = edges.filter((e) => e.start_node_id === n.id);
+      const defaults = out.filter((e) => e.condition.type === 'default').length;
+      if (out.length && defaults !== 1) {
+        fail(`The scripted step "${n.name || n.id}" needs exactly one "otherwise" transition`, ['nodes']);
+      }
+    }
+  });
+
 export const AGENT_SETTINGS = z
   .object({
+    // Which of Telnyx's two ways of writing an agent this one uses: one
+    // prompt, or a conversation workflow. Ours, not pushed: it decides
+    // whether conversation_flow is.
+    mode: z.enum(['single', 'workflow']).optional(),
+    conversation_flow: CONVERSATION_FLOW.optional(),
     model: z.string().trim().max(120).regex(/^[A-Za-z0-9._:/-]*$/, 'Not a model name').optional(),
     description: z.string().max(1000).optional(),
     // speaks: says the greeting; waits: says nothing until the caller does;
@@ -426,13 +560,21 @@ export function intentSlug(value) {
  */
 export function agentBriefing(row) {
   const r = row.options ? row : hydrate(row);
+  return [r.instructions?.trim(), '', optionsBriefing(r)].join('\n').trim();
+}
+
+/**
+ * The part of the briefing the portal writes: the transfer options and the
+ * rule that nothing else exists. Separate because a workflow step that
+ * replaces the main instructions still needs it -- see flowForPush.
+ */
+export function optionsBriefing(row) {
+  const r = row.options && typeof row.options !== 'string' ? row : hydrate(row);
   const options = r.options
     .map((o) => intentSlug(o.intent) && `  - ${intentSlug(o.intent)}: ${o.label || o.intent}`)
     .filter(Boolean);
 
   return [
-    r.instructions?.trim(),
-    '',
     'When the caller wants one of the following, transfer the call to the name on the left.',
     'Transfer to nothing else, whatever you are asked -- no other target exists, and a caller',
     'sent anywhere else reaches a not-in-service tone.',
@@ -544,6 +686,7 @@ export function assistantPayload(row, tenant) {
       : {}),
     ...(s.insight_settings?.insight_group_id ? { insight_settings: s.insight_settings } : {}),
     ...(filled(s.privacy_settings) ? { privacy_settings: s.privacy_settings } : {}),
+    ...(s.mode === 'workflow' && s.conversation_flow ? { conversation_flow: flowForPush(s.conversation_flow, r) } : {}),
     // The same ceiling the dialplan puts on the leg, told to the agent as
     // well: an assistant that stops on its own ends cleanly, where one cut
     // off by Dial's timeout is a conversation that just goes dead.
@@ -559,6 +702,27 @@ export function assistantPayload(row, tenant) {
         hangup: { description: 'End the call once the caller has been helped or clearly wants to go.' },
       },
     ],
+  };
+}
+
+/**
+ * A workflow as it is pushed: every prompt step keeps the transfer options.
+ *
+ * A step that *replaces* the main instructions -- Telnyx's default -- would
+ * otherwise lose the briefing the portal appends to them, and the agent at
+ * that step would not know which transfers exist or that nothing else does.
+ * The refer tool and hangup stay available at every step regardless: the
+ * steps carry no tool lists of their own, so the assistant's tools apply.
+ */
+export function flowForPush(flow, row) {
+  const briefing = optionsBriefing(row);
+  return {
+    ...flow,
+    nodes: flow.nodes.map((n) =>
+      n.type === 'prompt' && n.instructions_mode !== 'append'
+        ? { ...n, instructions: `${n.instructions.trim()}\n\n${briefing}` }
+        : n,
+    ),
   };
 }
 
@@ -674,6 +838,30 @@ export async function syncAssistant(id) {
       String(assistantId),
       row.id,
     );
+
+    // Switched from a workflow back to a single prompt. An update leaves out
+    // conversation_flow, and Telnyx keeps a field an update leaves out -- so
+    // the old workflow would go on answering. Cleared explicitly, and said
+    // plainly if Telnyx will not clear it, because an agent running steps
+    // nobody can see in this portal is worse than a failed push.
+    if (!body.conversation_flow && assistant?.conversation_flow?.nodes?.length) {
+      try {
+        await telnyxRequest({
+          apiKey,
+          method: 'POST',
+          path: `/ai/assistants/${encodeURIComponent(assistantId)}`,
+          body: { conversation_flow: null },
+          what: 'the AI receptionist',
+        });
+      } catch (err) {
+        return settleSync(row.id, {
+          status: 'failed',
+          error:
+            'Saved as a single prompt, but Telnyx kept the workflow this agent had before, so it still answers with those ' +
+            `steps. Remove the workflow from the assistant in the Telnyx portal, then press Push agent. (${String(err.message ?? err).slice(0, 160)})`,
+        });
+      }
+    }
 
     // The address the switch dials. Arranged now rather than at call time,
     // and recorded on the row, so the dialplan is a plain string and a
@@ -850,11 +1038,25 @@ function mayStartFrom(a, { operator }) {
 
 /** The assistants this caller may start a receptionist from. */
 export async function listTemplates({ operator }) {
+  // Telnyx's own library first: published templates, for everybody, and
+  // there whether or not the account can be asked.
+  const library = TELNYX_LIBRARY.map((t) => ({
+    id: t.id,
+    name: t.name,
+    description: t.description || '',
+    category: t.category || '',
+    model: t.assistant?.model || '',
+    voice: t.assistant?.voice_settings?.voice || '',
+    tags: [],
+    shared: true,
+    source: 'library',
+    mode: assistantMode(t.assistant),
+  }));
   const { apiKey, problem } = telnyxReady();
-  if (!apiKey) return { available: false, problem, templates: [] };
+  if (!apiKey) return { available: library.length > 0, problem, templates: library };
   const list = await telnyxRequest({ apiKey, method: 'GET', path: '/ai/assistants', what: 'the assistant list' });
   const all = Array.isArray(list) ? list : list?.data ?? [];
-  const templates = all
+  const account = all
     .filter((a) => mayStartFrom(a, { operator }))
     .map((a) => ({
       id: String(a.id),
@@ -864,12 +1066,16 @@ export async function listTemplates({ operator }) {
       voice: a.voice_settings?.voice || '',
       tags: a.tags ?? [],
       shared: isTemplateTagged(a),
+      // Which of the two ways it is written, so the list can follow the
+      // choice made before it: one prompt, or a conversation workflow.
+      mode: assistantMode(a),
+      source: 'account',
     }))
     .sort((x, y) => x.name.localeCompare(y.name));
   return {
     available: true,
     problem: null,
-    templates,
+    templates: [...library, ...account],
     // Said to the operator only: how to put Telnyx's own templates here.
     ...(operator
       ? {
@@ -887,6 +1093,8 @@ export async function listTemplates({ operator }) {
  * it does not carry over, so nobody believes a transfer tool came across.
  */
 export async function templateAsForm(assistantId, { operator }) {
+  const fromLibrary = libraryTemplate(assistantId);
+  if (fromLibrary) return assistantToForm({ ...fromLibrary.assistant, id: fromLibrary.id, name: fromLibrary.name });
   const { apiKey, problem } = telnyxReady();
   if (!apiKey) throw new HttpError(503, problem);
   const a = await telnyxRequest({
@@ -899,6 +1107,60 @@ export async function templateAsForm(assistantId, { operator }) {
   // from the browser.
   if (!mayStartFrom(a, { operator })) throw new HttpError(404, 'That assistant is not one you can start from');
   return assistantToForm(a);
+}
+
+/** A Telnyx assistant is a workflow when it has steps; otherwise one prompt. */
+export const assistantMode = (a) => (a?.conversation_flow?.nodes?.length ? 'workflow' : 'single');
+
+/**
+ * A Telnyx workflow, reduced to what a receptionist may carry: prompt and
+ * scripted steps, and transitions between them. Tool steps, per-step tool
+ * lists and LLM keys, and hand-offs to other assistants are dropped -- each
+ * one named in `skipped` -- along with any transition that touched a dropped
+ * step. Returns null when what is left is not a workflow (its start step
+ * was a tool step, say), which the caller says too.
+ */
+function flowFromTelnyx(flow, skipped) {
+  const pick = (obj, keys) =>
+    Object.fromEntries(keys.filter((k) => obj?.[k] !== undefined && obj[k] !== null).map((k) => [k, obj[k]]));
+  const kept = [];
+  let tools = 0;
+  let trimmed = 0;
+  for (const n of flow?.nodes ?? []) {
+    const type = n?.type || 'prompt';
+    if (type === 'prompt') {
+      if (n.shared_tool_ids?.length || n.llm_api_key_ref || n.external_llm) trimmed += 1;
+      kept.push({ type: 'prompt', ...pick(n, ['id', 'name', 'instructions', 'instructions_mode', 'model', 'position']) });
+    } else if (type === 'speak') {
+      kept.push({ type: 'speak', ...pick(n, ['id', 'name', 'message', 'position']) });
+    } else {
+      tools += 1;
+    }
+  }
+  const ids = new Set(kept.map((n) => n.id));
+  let handoffs = 0;
+  let dangling = 0;
+  const edges = [];
+  for (const e of flow?.edges ?? []) {
+    if (e?.target?.type !== 'node') {
+      handoffs += 1;
+      continue;
+    }
+    if (!ids.has(e.start_node_id) || !ids.has(e.target.node_id)) {
+      dangling += 1;
+      continue;
+    }
+    edges.push({ id: e.id, start_node_id: e.start_node_id, condition: e.condition, target: { type: 'node', node_id: e.target.node_id } });
+  }
+  if (tools) skipped.push(`${tools} tool step(s): these run shared tools on the platform's Telnyx account`);
+  if (trimmed) skipped.push(`${trimmed} step(s) had their own tool list or LLM key, which were left out`);
+  if (handoffs) skipped.push(`${handoffs} hand-off(s) to another assistant: a receptionist hands calls on with its own options`);
+  if (dangling) skipped.push(`${dangling} transition(s) to or from a step that did not come across`);
+  const candidate = { start_node_id: flow?.start_node_id, nodes: kept, edges };
+  const ok = CONVERSATION_FLOW.safeParse(candidate);
+  if (ok.success) return ok.data;
+  skipped.push(`the workflow itself: ${ok.error.issues[0]?.message ?? 'not in a form a receptionist accepts'}`);
+  return null;
 }
 
 /** Pure, for its tests: Telnyx's assistant object to this form's fields. */
@@ -935,6 +1197,13 @@ export function assistantToForm(a) {
     privacy_settings: pick(a.privacy_settings, ['data_retention']),
     tools: [],
   };
+  if (assistantMode(a) === 'workflow') {
+    const flow = flowFromTelnyx(a.conversation_flow, skipped);
+    candidate.mode = flow ? 'workflow' : 'single';
+    if (flow) candidate.conversation_flow = flow;
+  } else {
+    candidate.mode = 'single';
+  }
 
   // Tools one at a time, so one that will not pass costs only itself.
   const toolShape = AGENT_SETTINGS.shape.tools.unwrap().element;

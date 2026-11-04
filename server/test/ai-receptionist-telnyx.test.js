@@ -151,7 +151,7 @@ describe('the AI receptionist and Telnyx', () => {
     assert.equal(customer.note, undefined);
     assert.deepEqual(
       { ...customer.templates[0], tags: undefined },
-      { id: 'a-tpl', name: 'Appointment booking', description: 'Books appointments', model: 'm', voice: 'v', tags: undefined, shared: true },
+      { id: 'a-tpl', name: 'Appointment booking', description: 'Books appointments', model: 'm', voice: 'v', tags: undefined, shared: true, mode: 'single', source: 'account' },
     );
   });
 
@@ -223,6 +223,132 @@ describe('the AI receptionist and Telnyx', () => {
     assert.equal(out.available, false);
     assert.match(out.problem, /TELNYX_API_KEY/);
     assert.equal(calls.length, 0);
+  });
+
+  // ---------------------------------------------------------- workflows ---
+
+  const flow = () => ({
+    start_node_id: 'greet',
+    nodes: [
+      { id: 'greet', type: 'prompt', name: 'Greet', instructions: 'Find out what they need.' },
+      { id: 'hours', type: 'speak', name: 'Hours', message: 'We are open 8 to 5.' },
+      { id: 'book', type: 'prompt', name: 'Book', instructions: 'Book a time.', instructions_mode: 'append' },
+    ],
+    edges: [
+      { id: 'e1', start_node_id: 'greet', condition: { type: 'llm', prompt: 'The caller asks about hours' }, target: { type: 'node', node_id: 'hours' } },
+      { id: 'e2', start_node_id: 'hours', condition: { type: 'default' }, target: { type: 'node', node_id: 'greet' } },
+      {
+        id: 'e3',
+        start_node_id: 'greet',
+        condition: { type: 'expression', expression: { type: 'comparison', op: '==', left: { type: 'variable', name: 'vip' }, right: { type: 'bool_literal', value: true } } },
+        target: { type: 'node', node_id: 'book' },
+      },
+    ],
+  });
+
+  test('a workflow is pushed only in workflow mode, and every step keeps the transfer options', () => {
+    const row = { name: 'Front', options: [{ intent: 'sales', dest_type: 'hangup' }], agent_settings: { mode: 'workflow', conversation_flow: flow() } };
+    const payload = m.assistantPayload(row, { name: 'Acme', sip_domain: 'a.x' });
+    const [greet, hours, book] = payload.conversation_flow.nodes;
+    // Replacing the main instructions (Telnyx's default) would lose the
+    // options list; it is added to the step instead.
+    assert.match(greet.instructions, /^Find out what they need\.\n\n.*- sales: sales/s);
+    assert.match(greet.instructions, /Transfer to nothing else/);
+    assert.equal(book.instructions, 'Book a time.', 'a step that appends already has the main instructions');
+    assert.deepEqual(hours, flow().nodes[1]);
+    assert.deepEqual(payload.conversation_flow.edges, flow().edges);
+    assert.ok(payload.tools.some((t) => t.type === 'refer'), 'the refer tool stays, at the assistant, for every step');
+
+    const single = m.assistantPayload({ ...row, agent_settings: { mode: 'single', conversation_flow: flow() } }, {});
+    assert.equal(single.conversation_flow, undefined, 'a single prompt pushes no workflow, even with one stored');
+  });
+
+  test('a workflow is refused when it could reach past the receptionist or would not run', () => {
+    const ok = m.CONVERSATION_FLOW.safeParse(flow());
+    assert.ok(ok.success, JSON.stringify(ok.error?.issues));
+    const broken = (change) => {
+      const f = flow();
+      change(f);
+      return m.CONVERSATION_FLOW.safeParse(f);
+    };
+    // Things Telnyx can do that a receptionist must not.
+    assert.ok(!broken((f) => f.nodes.push({ id: 't', type: 'tool', shared_tool_id: 'x' })).success, 'tool step');
+    assert.ok(!broken((f) => (f.nodes[0].shared_tool_ids = ['x'])).success, 'per-step tools');
+    assert.ok(!broken((f) => (f.nodes[0].llm_api_key_ref = 'k')).success, 'per-step LLM key');
+    assert.ok(!broken((f) => (f.edges[0].target = { type: 'assistant', assistant_id: 'someone-else' })).success, 'hand-off');
+    // Workflows Telnyx would not run.
+    assert.match(broken((f) => (f.start_node_id = 'nope')).error.issues[0].message, /starts at a step that does not exist/);
+    assert.match(broken((f) => (f.edges[0].target.node_id = 'nope')).error.issues[0].message, /goes to a step that does not exist/);
+    assert.match(broken((f) => (f.edges[1].condition = { type: 'llm', prompt: 'x' })).error.issues[0].message, /exactly one "otherwise"/);
+    assert.match(broken((f) => (f.edges[0].condition = { type: 'default' })).error.issues[0].message, /only follows a scripted step/);
+    assert.match(broken((f) => f.nodes.push({ id: 'greet', type: 'prompt', instructions: 'x' })).error.issues[0].message, /both called "greet"/);
+    assert.ok(!broken((f) => (f.edges[2].condition.expression = { type: 'bool_op', op: 'and', operands: [{ type: 'bool_literal', value: true }] })).success);
+  });
+
+  test('a Telnyx workflow becomes a workflow form, without what a receptionist cannot carry', () => {
+    const f = flow();
+    f.nodes.push({ id: 'lookup', type: 'tool', shared_tool_id: 'tool-1' });
+    f.nodes[0].shared_tool_ids = ['tool-2'];
+    f.edges.push({ id: 'e4', start_node_id: 'greet', condition: { type: 'llm', prompt: 'look it up' }, target: { type: 'node', node_id: 'lookup' } });
+    f.edges.push({ id: 'e5', start_node_id: 'greet', condition: { type: 'llm', prompt: 'billing' }, target: { type: 'assistant', assistant_id: 'billing-bot' } });
+    const out = m.assistantToForm({ id: 'wf', name: 'Clinic', instructions: 'Main.', conversation_flow: f });
+    assert.equal(out.form.agent_settings.mode, 'workflow');
+    assert.deepEqual(out.form.agent_settings.conversation_flow.nodes.map((n) => n.id), ['greet', 'hours', 'book']);
+    assert.deepEqual(out.form.agent_settings.conversation_flow.edges.map((e) => e.id), ['e1', 'e2', 'e3']);
+    assert.equal(out.form.agent_settings.conversation_flow.nodes[0].shared_tool_ids, undefined);
+    const said = out.skipped.join(' | ');
+    assert.match(said, /1 tool step/);
+    assert.match(said, /own tool list or LLM key/);
+    assert.match(said, /1 hand-off/);
+    assert.match(said, /1 transition\(s\) to or from a step/);
+
+    // A workflow that starts on a tool step cannot survive the trim: it
+    // comes across as a single prompt, and says so.
+    const startsOnTool = { start_node_id: 'lookup', nodes: [{ id: 'lookup', type: 'tool', shared_tool_id: 't' }, { id: 'a', type: 'prompt', instructions: 'x' }], edges: [] };
+    const out2 = m.assistantToForm({ id: 'wf2', conversation_flow: startsOnTool });
+    assert.equal(out2.form.agent_settings.mode, 'single');
+    assert.equal(out2.form.agent_settings.conversation_flow, undefined);
+    assert.match(out2.skipped.join(' | '), /the workflow itself/);
+  });
+
+  test('templates say which way they are written', async () => {
+    stubTelnyx((c) =>
+      c.url.endsWith('/ai/assistants')
+        ? [200, { data: [{ id: 'w', name: 'Workflow one', tags: ['template'], conversation_flow: flow() }, { id: 's', name: 'Single one', tags: ['template'] }] }]
+        : [404, {}],
+    );
+    const out = await m.listTemplates({ operator: false });
+    assert.deepEqual(Object.fromEntries(out.templates.map((t) => [t.id, t.mode])), { w: 'workflow', s: 'single' });
+  });
+
+  test('switching back to a single prompt clears the workflow Telnyx still holds', async () => {
+    db.prepare(
+      `INSERT INTO ai_receptionists (id, tenant_id, name, number, managed_assistant_id, agent_settings)
+       VALUES (50, 1, 'Was a workflow', '750', 'asst-wf', ?)`,
+    ).run(JSON.stringify({ mode: 'single' }));
+    const calls = stubTelnyx((c) => {
+      if (c.method === 'POST' && c.url.endsWith('/ai/assistants/asst-wf') && c.body?.conversation_flow === null) return [200, { id: 'asst-wf' }];
+      if (c.method === 'POST' && c.url.endsWith('/ai/assistants/asst-wf')) {
+        return [200, { id: 'asst-wf', conversation_flow: flow(), telephony_settings: { default_texml_app_id: 'app' } }];
+      }
+      if (c.url.includes('/texml_applications/')) return [200, { data: { inbound: { sip_subdomain: 'acme-ai-50', sip_subdomain_receive_settings: 'only_my_connections' } } }];
+      return [404, {}];
+    });
+    const result = await m.syncAssistant(50);
+    assert.equal(result.status, 'synced', result.error);
+    const clears = calls.filter((c) => c.body && c.body.conversation_flow === null);
+    assert.equal(clears.length, 1, 'one update clears the old workflow');
+
+    // And when Telnyx will not clear it, the row says so instead of "synced".
+    restore();
+    stubTelnyx((c) => {
+      if (c.method === 'POST' && c.body?.conversation_flow === null) return [422, { errors: [{ detail: 'conversation_flow cannot be null' }] }];
+      if (c.method === 'POST') return [200, { id: 'asst-wf', conversation_flow: flow() }];
+      return [404, {}];
+    });
+    const refused = await m.syncAssistant(50);
+    assert.equal(refused.status, 'failed');
+    assert.match(refused.error, /Telnyx kept the workflow/);
   });
 
   // ------------------------------------------------------------ catalog ---
