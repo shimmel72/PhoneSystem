@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { useTenant, useTenantScope } from '../lib/tenant';
+import { useAccountHref, useTenant, useTenantScope } from '../lib/tenant';
 import { post, useAction } from '../lib/hooks';
 import { date, phone, relative } from '../lib/format';
 import { StatTile } from '../components/charts';
@@ -85,17 +85,17 @@ const daysUntil = (iso: string | null) => {
  * to and how old that answer is.
  */
 export function PortStatus() {
-  const { isCustomer, isSuper } = useAuth();
-  const { current, switchable } = useTenant();
+  const { isCustomer } = useAuth();
+  const { current } = useTenant();
   const { params, ready } = useTenantScope();
+  const accountHref = useAccountHref();
   const [search, setSearch] = useState('');
-  const [scopeAll, setScopeAll] = useState(false);
   const number = useDebounced(search, 300);
 
-  // The selected company narrows the board, the same way it narrows every
-  // other screen -- looking at Acme and being shown everyone else's ports is
-  // not what picking a customer means. The escape hatch is explicit.
-  const scope = scopeAll ? {} : params;
+  // One customer's ports: the account this tab is in. Porting is tied to the
+  // account like the rest of its phone system, so the whole-book toggle that
+  // was here is gone.
+  const scope = params;
   const query = { ...scope, number };
 
   // isPending, not isLoading. `isLoading` is `isPending && isFetching`, so a
@@ -161,23 +161,14 @@ export function PortStatus() {
         subtitle={
           isCustomer
             ? 'Where each number you are moving has got to'
-            : scopeAll || !current
-              ? 'Every port in flight across the accounts you can see'
-              : `Ports for ${current.name}`
+            : current
+              ? `Ports for ${current.name}`
+              : 'Every port in flight across the accounts you can see'
         }
         actions={
           <>
-            {switchable && (
-              <Button onClick={() => setScopeAll((s) => !s)}>
-                {scopeAll
-                  ? `Show ${current?.name ?? 'selected customer'} only`
-                  : isSuper
-                    ? 'Show all accounts'
-                    : 'Show all my customers'}
-              </Button>
-            )}
             {!isCustomer && (
-              <Button as="a" href="/porting" target="_blank" rel="noopener noreferrer">
+              <Button as="a" href={accountHref('/porting')} target="_blank" rel="noopener noreferrer">
                 Manage orders
               </Button>
             )}
@@ -280,14 +271,14 @@ export function PortStatus() {
               number ? (
                 <Button onClick={() => setSearch('')}>Clear search</Button>
               ) : (
-                <Button as="a" variant="primary" href="/porting" target="_blank" rel="noopener noreferrer">
+                <Button as="a" variant="primary" href={accountHref('/porting')} target="_blank" rel="noopener noreferrer">
                   Port a number in
                 </Button>
               )
             }
           />
         </Card>
-      ) : isCustomer || (!scopeAll && current) ? (
+      ) : isCustomer || current ? (
         // One company's board needs no company headings.
         <div className="space-y-4">
           {orders.map((o) => (

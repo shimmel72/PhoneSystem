@@ -72,19 +72,18 @@ const STATUS: Record<string, { tone: 'neutral' | 'info' | 'good' | 'warning' | '
 };
 
 export function Porting() {
-  const { isCustomer, canEdit, isSuper } = useAuth();
-  const { current, switchable } = useTenant();
+  const { isCustomer, canEdit } = useAuth();
+  const { current } = useTenant();
   const { params, ready } = useTenantScope();
   const [creating, setCreating] = useState(false);
   const [open, setOpen] = useState<number | null>(null);
-  const [scopeAll, setScopeAll] = useState(false);
 
-  // Filtered by the account picker, like every other screen. It used to show
-  // the whole book on the grounds that "which of my ports are stuck" is a
-  // back-office question -- but selecting Acme and being shown everyone
-  // else's orders is not what picking a customer means. The whole-book view
-  // is still there, behind an explicit toggle.
-  const scope = scopeAll ? {} : params;
+  // One customer's porting, always: the account this tab is in. There was a
+  // whole-book toggle here, and porting is about one company's numbers --
+  // their carrier account, their authorisation, their cutover -- so it is
+  // tied to the account like the rest of the phone system's pages. Opened
+  // from Phone numbers, the tab opens that account (useAccountHref).
+  const scope = params;
 
   // isPending, not isLoading. `isLoading` is `isPending && isFetching`, so a
   // query held back by `enabled` reports false -- and with `data` defaulted to
@@ -187,21 +186,12 @@ export function Porting() {
         subtitle={
           isCustomer
             ? `Bringing numbers to ${current?.name ?? 'your account'} from another provider`
-            : scopeAll || !current
-              ? 'Numbers moving in from other carriers, and where each order has got to'
-              : `Numbers moving in to ${current.name}`
+            : current
+              ? `Numbers moving in to ${current.name}`
+              : 'Numbers moving in from other carriers, and where each order has got to'
         }
         actions={
           <>
-            {switchable && (
-              <Button onClick={() => setScopeAll((s) => !s)}>
-                {scopeAll
-                  ? `Show ${current?.name ?? 'selected customer'} only`
-                  : isSuper
-                    ? 'Show all accounts'
-                    : 'Show all my customers'}
-              </Button>
-            )}
             {/* Only the provider raises an order -- the API refuses it from a
                 customer either way. */}
             {!isCustomer && (
@@ -509,7 +499,7 @@ function PortDetailModal({ id, onClose }: { id: number; onClose: () => void }) {
 
 function NewPortModal({ onClose, onCreated }: { onClose: () => void; onCreated: (id: number) => void }) {
   const { isCustomer } = useAuth();
-  const { tenants, tenantId } = useTenant();
+  const { tenants, tenantId, current } = useTenant();
   const [form, setForm] = useState<any>({
     // Pre-filled with the company being worked in. Raising a port while
     // looking at Acme means it is Acme's port, and making somebody say so a
@@ -566,7 +556,15 @@ function NewPortModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
         <ErrorNote error={save.error} />
 
         <div className="grid gap-4 sm:grid-cols-2">
-          {!isCustomer && (
+          {/* The account this tab is in, and no other: a port is that
+              customer's. The picker is only for the rare page opened with
+              no account, which the app no longer links to. */}
+          {!isCustomer && current && (
+            <Field label="Customer account" className="sm:col-span-2" hint="Porting is raised for the account you are in">
+              <Input value={current.name} readOnly disabled />
+            </Field>
+          )}
+          {!isCustomer && !current && (
             <Field label="Customer account" className="sm:col-span-2">
               <Select value={form.tenant_id} onChange={(e) => set({ tenant_id: e.target.value })}>
                 <option value="">Choose account…</option>

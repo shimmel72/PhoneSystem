@@ -55,6 +55,19 @@ export function landingPath(raw: string | null | undefined): string {
 export const openUrl = (id: number, to = '/') =>
   `/open/${id}${landingPath(to) !== '/' ? `?to=${encodeURIComponent(landingPath(to))}` : ''}`;
 
+/**
+ * A link to one of this account's pages that opens in a new tab *in this
+ * account*. A plain `href="/porting"` with `rel="noopener"` starts the new
+ * tab with no account open -- the account is per tab -- so a staff login
+ * landed in its own console, and a page that needs an account (porting)
+ * sent them to the dashboard. Through /open/<id> the new tab opens the same
+ * account first; a customer login, always in its own, goes straight there.
+ */
+export function useAccountHref() {
+  const { entered, tenantId } = useTenant();
+  return (to: string) => (entered && tenantId ? openUrl(tenantId, to) : to);
+}
+
 const TenantContext = createContext<TenantValue>(null!);
 const STORE_KEY = WORKING_IN_KEY;
 

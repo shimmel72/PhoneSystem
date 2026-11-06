@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { useTenant, useTenantParam } from '../lib/tenant';
+import { useAccountHref, useTenant, useTenantParam } from '../lib/tenant';
 import { del, patch, post, put, useAction } from '../lib/hooks';
 import { money, phone } from '../lib/format';
 import {
@@ -50,6 +50,7 @@ const DEST_LABELS: Record<string, string> = {
 export function Numbers() {
   const { isCustomer, canEdit, isSuper } = useAuth();
   const { current, switchable, entered } = useTenant();
+  const accountHref = useAccountHref();
   const params = useTenantParam();
   const [routing, setRouting] = useState<Did | null>(null);
   const [naming, setNaming] = useState<Did | null>(null);
@@ -213,19 +214,22 @@ export function Numbers() {
                 number in is something you want while looking at the numbers
                 you already have. Both open in their own tab because a port
                 is followed over days, not read once -- and the status board
-                is a thing people leave open while they wait.
+                is a thing people leave open while they wait. Each tab opens
+                this same account (useAccountHref): porting is one
+                customer's numbers, and a tab with no account in it has
+                nothing to show.
                 Raising an order and waiting on one are different jobs, so
                 they are two buttons rather than one screen doing both.
                 A plain user gets neither: porting is not self-service. */}
             {canEdit && (
-              <Button as="a" href="/porting/status" target="_blank" rel="noopener noreferrer">
+              <Button as="a" href={accountHref('/porting/status')} target="_blank" rel="noopener noreferrer">
                 Port status
               </Button>
             )}
             {/* Only the provider raises an order -- they are the account
                 holder with the carrier. */}
             {!isCustomer && (
-              <Button as="a" href="/porting" target="_blank" rel="noopener noreferrer">
+              <Button as="a" href={accountHref('/porting')} target="_blank" rel="noopener noreferrer">
                 Port a number in
               </Button>
             )}
