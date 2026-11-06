@@ -812,8 +812,8 @@ export function InsightsPanel(props: Props & { catalog?: Catalog }) {
         label="Keep conversation history and insights at Telnyx"
       />
       <p className="text-xs text-slate-500 dark:text-neutral-400">
-        Off, Telnyx stores neither. It does not change call recording on this phone system, which follows the account's own
-        recording settings.
+        Off, Telnyx stores neither, and does not record the conversation either — Telnyx allows no recording without the
+        history. It does not change call recording on this phone system, which follows the account's own recording settings.
       </p>
     </div>
   );

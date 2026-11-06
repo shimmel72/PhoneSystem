@@ -643,6 +643,18 @@ export function optionsBriefing(row) {
   const options = r.options
     .map((o) => intentSlug(o.intent) && `  - ${intentSlug(o.intent)}: ${o.label || o.intent}`)
     .filter(Boolean);
+  // The keys the phone system answers itself (a call feature on the switch:
+  // the caller is moved the moment they press one, and the digit never reaches
+  // the agent). Told so the agent can offer them, and does not wait for one.
+  const seen = new Set();
+  const keys = r.options
+    .filter((o) => {
+      const d = String(o.digit ?? '');
+      if (!/^[0-9*#]$/.test(d) || !intentSlug(o.intent) || seen.has(d)) return false;
+      seen.add(d);
+      return true;
+    })
+    .map((o) => `${o.digit} for ${o.label || o.intent}`);
 
   return [
     'When the caller wants one of the following, transfer the call to the name on the left.',
@@ -651,6 +663,13 @@ export function optionsBriefing(row) {
     '',
     ...(options.length ? options : ['  (no options are configured yet)']),
     '',
+    ...(keys.length
+      ? [
+          `Callers may also press a key instead of asking: ${keys.join(', ')}. The phone system connects`,
+          'them the moment they press it, so you may offer these keys, but you never act on one yourself.',
+          '',
+        ]
+      : []),
     r.unresolved_dest
       ? 'If you cannot help and none of these fit, say so and end the call -- the caller will be passed on.'
       : 'If you cannot help and none of these fit, say so plainly rather than guessing.',
@@ -761,7 +780,15 @@ export function assistantPayload(row, tenant) {
     // The same ceiling the dialplan puts on the leg, told to the agent as
     // well: an assistant that stops on its own ends cleanly, where one cut
     // off by Dial's timeout is a conversation that just goes dead.
-    telephony_settings: { ...(s.telephony_settings ?? {}), time_limit_secs: Math.max(30, Number(r.max_seconds) || 300) },
+    telephony_settings: {
+      ...(s.telephony_settings ?? {}),
+      time_limit_secs: Math.max(30, Number(r.max_seconds) || 300),
+      // Telnyx records its assistants' calls unless told not to, and refuses
+      // to keep no history while it keeps a recording ("Cannot enable
+      // recording when data retention is disabled"). "Keep nothing at Telnyx"
+      // means the recording too. The switch's own recording is untouched.
+      ...(s.privacy_settings?.data_retention === false ? { recording_settings: { enabled: false } } : {}),
+    },
     tools: [
       ...(s.tools ?? []),
       ...(targets.length ? [{ type: 'refer', refer: { targets } }] : []),

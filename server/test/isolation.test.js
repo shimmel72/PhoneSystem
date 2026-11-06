@@ -1769,7 +1769,11 @@ describe('business rules', () => {
     assert.match(conf, new RegExp(`exten => ${e164},1[\\s\\S]*?Goto\\(tenant-1,7314,1\\)`));
     // And the option is a transfer target rather than a dialable extension.
     assert.match(conf, /exten => billing,1,NoOp/);
-    assert.match(conf, /exten => 2,1,Goto\(billing,1\)/);
+    // Its key is a call feature (features.conf), not an extension. This suite
+    // has no AI provider, so the agent is never dialled and the feature is
+    // not switched on -- see ai-receptionist.test.js for the live half.
+    assert.match(conf, new RegExp(`; key 2 -> billing: call feature ai${bot.id}key2`));
+    assert.doesNotMatch(conf, /exten => 2,1,Goto\(billing,1\)/);
   });
 
   test('deleting a receptionist releases the number that pointed at it', async () => {

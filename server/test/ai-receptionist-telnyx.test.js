@@ -98,7 +98,13 @@ describe('the AI receptionist and Telnyx', () => {
     assert.deepEqual(payload.voice_settings, { voice_speed: 1.2, voice: 'Telnyx.KokoroTTS.af_heart' });
     assert.deepEqual(payload.transcription, { model: 'deepgram/flux', language: 'es' });
     assert.deepEqual(payload.interruption_settings, { disable_greeting_interruption: true });
-    assert.deepEqual(payload.telephony_settings, { noise_suppression: 'krisp', time_limit_secs: 120 });
+    // Keeping no history at Telnyx means no recording there either: Telnyx
+    // refuses the one without the other.
+    assert.deepEqual(payload.telephony_settings, {
+      noise_suppression: 'krisp',
+      time_limit_secs: 120,
+      recording_settings: { enabled: false },
+    });
     assert.deepEqual(payload.insight_settings, { insight_group_id: 'grp-1' });
     assert.deepEqual(payload.privacy_settings, { data_retention: false });
     assert.deepEqual(payload.tools.map((t) => t.type), ['send_dtmf', 'refer', 'hangup']);

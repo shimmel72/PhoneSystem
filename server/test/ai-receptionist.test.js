@@ -177,15 +177,55 @@ describe('the AI receptionist', () => {
     assert.match(ctx, /is not a usable transfer target and was skipped/);
   });
 
-  test('a keypad shortcut reaches the same place as the words', () => {
+  test('a keypad shortcut reaches the same place as the words, during the conversation', async () => {
     // The thing everybody hates about these is being trapped talking to a
-    // robot. A caller who has given up presses a key.
+    // robot. A caller who has given up presses a key -- while the agent is
+    // talking, which is while the caller is in Dial's bridge. An extension
+    // (`exten => 2,1,Goto(billing,1)`, which this used to be) is never dialled
+    // from there; only a call feature hears the key.
     configured();
+    const { renderFeatures } = await import('../src/services/asterisk.js');
     const id = add({
-      options: [{ intent: 'billing', digit: '2', dest_type: 'extension', dest_id: 10 }],
+      options: [
+        { intent: 'billing', label: 'Billing', digit: '2', dest_type: 'extension', dest_id: 10 },
+        { intent: 'operator', label: 'a person', digit: '0', dest_type: 'extension', dest_id: 10 },
+        { intent: 'front desk', digit: '*', dest_type: 'extension', dest_id: 10 },
+        // A key already taken goes to the first option holding it, as on a menu.
+        { intent: 'sales', digit: '2', dest_type: 'extension', dest_id: 10 },
+        { intent: 'no key', dest_type: 'extension', dest_id: 10 },
+      ],
     });
+
+    const features = renderFeatures();
+    assert.match(features, /^\[applicationmap\]$/m);
+    assert.match(features, new RegExp(`^ai${id}key2 => 2,self,ChannelRedirect\\(\\$\\{CHANNEL\\},ai-${id},billing,1\\)$`, 'm'));
+    assert.match(features, new RegExp(`^ai${id}key0 => 0,self,ChannelRedirect\\(\\$\\{CHANNEL\\},ai-${id},operator,1\\)$`, 'm'));
+    assert.match(features, new RegExp(`^ai${id}keystar => \\*,self,ChannelRedirect\\(\\$\\{CHANNEL\\},ai-${id},front-desk,1\\)$`, 'm'));
+    assert.doesNotMatch(features, /,sales,1\)/, 'the second option with a key does not get it');
+
     const ctx = contextFor(id);
-    assert.match(ctx, /exten => 2,1,Goto\(billing,1\)/);
+    // On the caller, single underscore (never the agent's leg), before the dial.
+    const set = ctx.indexOf(`Set(DYNAMIC_FEATURES=ai${id}key2#ai${id}key0#ai${id}keystar)`);
+    assert.ok(set > -1, ctx);
+    assert.ok(set < ctx.indexOf('Dial('));
+    assert.doesNotMatch(ctx, /__DYNAMIC_FEATURES/);
+    // The targets the features redirect to are there.
+    assert.match(ctx, /exten => billing,1,NoOp/);
+    assert.match(ctx, /exten => front-desk,1,NoOp/);
+    assert.doesNotMatch(ctx, /exten => 2,1,Goto/, 'a key is not an extension here');
+
+    // And the agent is told the keys exist, so it can offer them.
+    const briefing = agentBriefing(db.prepare('SELECT * FROM ai_receptionists WHERE id=?').get(id));
+    assert.match(briefing, /press a key instead of asking: 2 for Billing, 0 for a person, \* for front desk\./);
+  });
+
+  test('a receptionist without keys sets no call features', async () => {
+    configured();
+    const { renderFeatures } = await import('../src/services/asterisk.js');
+    const id = add({ options: [{ intent: 'billing', dest_type: 'extension', dest_id: 10 }] });
+    assert.doesNotMatch(contextFor(id), /DYNAMIC_FEATURES/);
+    assert.doesNotMatch(renderFeatures(), /applicationmap/);
+    assert.doesNotMatch(agentBriefing(db.prepare('SELECT * FROM ai_receptionists WHERE id=?').get(id)), /press a key/);
   });
 
   // ---------------------------------------------------- when it goes wrong ---

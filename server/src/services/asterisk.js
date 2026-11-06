@@ -4793,6 +4793,32 @@ export function renderFeatures() {
     for (const o of overrides) L.push(`;   ${o.on_demand_code}  ${o.name} (${o.slug})`);
     L.push('');
   }
+
+  // AI receptionists' keypad options. A caller talking to the agent is in
+  // Dial's bridge, where only a call feature hears a key; see aiKeyFeatures.
+  // Each is enabled only on a caller of that receptionist (DYNAMIC_FEATURES,
+  // set in its context), so a 2 pressed anywhere else is just a 2.
+  const bots = db
+    .prepare(
+      `SELECT a.id, a.name, a.options FROM ai_receptionists a JOIN tenants t ON t.id = a.tenant_id
+        WHERE a.status = 'active' AND t.status != 'cancelled' ORDER BY a.id`,
+    )
+    .all();
+  const keyed = bots.map((b) => [b, aiKeyFeatures(b)]).filter(([, keys]) => keys.length);
+  if (keyed.length) {
+    L.push(
+      '[applicationmap]',
+      '; AI receptionist keys: the caller presses one while talking to the agent and is',
+      '; moved to that option at once; leaving the bridge ends the agent leg.',
+    );
+    for (const [b, keys] of keyed) {
+      L.push(`; ${sanitize(b.name)}`);
+      for (const k of keys) {
+        L.push(`${k.name} => ${k.digit},self,ChannelRedirect(\${CHANNEL},ai-${Number(b.id)},${k.slug},1)`);
+      }
+    }
+    L.push('');
+  }
   return L.join('\n') + '\n';
 }
 
@@ -5623,6 +5649,30 @@ function renderIvrs(tenant, ivrs, exts) {
  *   - the caller pressed a key instead of speaking, which is what a person
  *     does the moment they decide the robot is not helping.
  */
+/**
+ * A receptionist's keypad options, as the call features that carry them.
+ *
+ * One feature per key: `ai<id>key<digit>`, with * and # spelled out because a
+ * feature name is a word. The first option holding a key has it, as on a
+ * menu. Each runs on the caller's own channel and redirects it to its option
+ * in the receptionist's context -- leaving the bridge, which ends the agent's
+ * leg -- and the dialplan turns them on for the caller alone with
+ * DYNAMIC_FEATURES just before the agent is dialled.
+ */
+export function aiKeyFeatures(bot) {
+  const seen = new Set();
+  const keys = [];
+  for (const opt of safeJson(bot.options)) {
+    const digit = String(opt?.digit ?? '');
+    const slug = intentSlug(opt?.intent);
+    if (!/^[0-9*#]$/.test(digit) || !slug || seen.has(digit)) continue;
+    seen.add(digit);
+    const word = digit === '*' ? 'star' : digit === '#' ? 'hash' : digit;
+    keys.push({ digit, slug, name: `ai${Number(bot.id)}key${word}` });
+  }
+  return keys;
+}
+
 function renderAiReceptionists(tenant, bots) {
   if (!bots.length) return [];
   const ai = aiProvider();
@@ -5685,6 +5735,16 @@ function renderAiReceptionists(tenant, bots) {
         // underscore, so `sales` is found here and nowhere else. Without this
         // line the whole confinement was a context nothing consulted.
         ` same => n,Set(__TRANSFER_CONTEXT=ai-${bot.id})`,
+        // The options' keys, live while the caller talks to the agent. A key
+        // pressed in a call is not something the dialplan can read -- the
+        // channel is in Dial's bridge, not waiting for an extension -- so each
+        // key is a call feature (features.conf [applicationmap], see
+        // aiKeyFeatures) that moves the caller to its option and ends the
+        // agent's leg. Single underscore: the caller's keys alone, never a
+        // digit the agent sends.
+        ...(aiKeyFeatures(bot).length
+          ? [` same => n,Set(DYNAMIC_FEATURES=${aiKeyFeatures(bot).map((k) => k.name).join('#')})`]
+          : []),
         // No t and no T. Those are the DTMF transfer features, and neither
         // party gets them: the agent transfers by SIP REFER, which is
         // allow_transfer on its endpoint and nothing to do with Dial options,
@@ -5729,9 +5789,14 @@ function renderAiReceptionists(tenant, bots) {
       // destination, reached by pressing a key -- which is what a person does
       // the moment they decide it is not helping, and a receptionist with no
       // keypad answer at all is the thing everybody hates about these.
-      if (/^[0-9*#]$/.test(String(opt.digit ?? ''))) {
-        L.push(`exten => ${opt.digit},1,Goto(${slug},1)`, '');
-      }
+      //
+      // Not `exten => 2,1,Goto(...)`, which is what this was: an extension is
+      // only dialled while the dialplan waits for one, and during the
+      // conversation the caller is in Dial's bridge, so the key went to the
+      // agent instead -- which had not been told what it meant. The key is a
+      // call feature now (aiKeyFeatures), named here for whoever reads this.
+      const key = aiKeyFeatures(bot).find((k) => k.slug === slug);
+      if (key) L.push(`; key ${key.digit} -> ${slug}: call feature ${key.name} (features.conf)`, '');
     }
 
     for (const [ext, what, dest] of [

@@ -462,6 +462,18 @@ was never once used.
   `Incorrect password 'XXXX' for user 'YYYY' (context = tenant-N)` — the
   quickest way to tell "no digits arrived" from "the wrong digits arrived"
   from "the mailbox was never found".
+- **Where a key stopped: `sudo node scripts/call-trace.mjs`.** It adds a log
+  channel of its own (`logger add channel`, Asterisk 16+), turns on the SIP
+  logger and RTP debugging, waits while you make the call, turns all three off
+  again (on Ctrl-C too), and reads the call back: each leg's SIP exchange with
+  the codecs and `telephone-event` both sides offered, the keys each RTP stream
+  or SIP INFO carried, the keys the switch read on each channel, what the
+  dialplan did, and what is wrong with each leg (refused, answered but never
+  ACKed, BYE never answered, no `telephone-event`). Strangers' registrations
+  and INVITEs are counted, not shown. The raw log holds digest
+  authentication, so it is deleted once read; the printed report has those
+  headers removed and can be pasted, and the full exchange is kept in
+  `/var/log/asterisk/call-trace-<time>.txt`, root-only.
 
 ## 4c. BLF keys
 
@@ -810,6 +822,23 @@ the Telnyx console:
   REFER is resolved in the agent endpoint's own context, which contains
   nothing. No `t` or `T` on the Dial: those are DTMF transfers, and neither
   party gets one.
+- **An option's key works while the agent is talking.** The caller is in
+  Dial's bridge then, where the dialplan cannot read a key — the key used to
+  be `exten => 2,1,Goto(billing,1)`, which nothing ever dialled, and went to
+  the agent instead. Each key is now a call feature in the generated
+  `features.conf`: `ai<id>key2 => 2,self,ChannelRedirect(${CHANNEL},ai-<id>,billing,1)`
+  under `[applicationmap]`, enabled for the caller alone with
+  `Set(DYNAMIC_FEATURES=ai<id>key2#...)` before the Dial (one underscore, so
+  a digit the agent sends never triggers it). Pressing it moves the caller to
+  the option at once and ends the agent's leg; a key no option has goes on to
+  the agent. The agent's instructions list the keys so it can offer them.
+  Checked on Asterisk 20.6 with a stand-in agent: the caller's 2 and # each
+  reached their option, the agent's own 2 moved nobody, and an unassigned 5
+  reached the agent.
+- **"Keep conversation history at Telnyx" off also turns off Telnyx's
+  recording** (`telephony_settings.recording_settings.enabled: false`).
+  Telnyx records assistants' calls by default and refuses to keep no history
+  while it keeps a recording; the switch's own recording is unaffected.
 - **The agent is told who is calling.** The pre-dial handler puts
   `X-Caller-Number`, `X-Caller-Name` and `X-Account-Name` on the INVITE; Telnyx
   maps `X-Foo-Bar` to the dynamic variable `{{foo_bar}}`, so a greeting may
