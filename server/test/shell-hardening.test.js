@@ -75,6 +75,29 @@ describe('the 911 alert is not a shell command anybody can write', () => {
     assert.deepEqual(shellEscapes(renderDialplan(1)), []);
   });
 
+  test("an AI receptionist's keys pass the tripwire as the sync runs it, hostile name and all", async () => {
+    // The sync refused features.conf the first time these were deployed: the
+    // tripwire refused any applicationmap, and nothing rendered one through
+    // it with keys in. This is that render.
+    const { renderFeatures } = await import('../src/services/asterisk.js');
+    db.prepare(
+      `INSERT INTO ai_receptionists (id,tenant_id,name,number,options,status) VALUES (7,1,?,'7300',?,'active')`,
+    ).run(
+      'Front\ndesk => 1,self,System(id)',
+      JSON.stringify([
+        { intent: 'billing', label: 'Billing', digit: '2', dest_type: 'extension', dest_id: 10 },
+        { intent: 'Operator; System(id)', digit: '#', dest_type: 'extension', dest_id: 10 },
+        { intent: 'front desk', digit: '*', dest_type: 'extension', dest_id: 10 },
+      ]),
+    );
+    const features = renderFeatures();
+    assert.match(features, /^ai7key2 => 2,self,ChannelRedirect\(\$\{CHANNEL\},ai-7,billing,1\)$/m);
+    assert.match(features, /^ai7keyhash => #,self,ChannelRedirect\(\$\{CHANNEL\},ai-7,operator-system-id,1\)$/m);
+    assert.deepEqual(shellEscapes(features), []);
+    assert.deepEqual(shellEscapes(renderDialplan(1)), []);
+    db.prepare('DELETE FROM ai_receptionists WHERE id = 7').run();
+  });
+
   test('an alert target saved before the rule existed is left out, not run', () => {
     for (const bad of ['x`id`@acme.example', 'a$(id)@acme.example', '100;id', 'a@b.co" ; id ; "']) {
       db.prepare('UPDATE tenants SET emergency_notify = ? WHERE id = 1').run(bad);
@@ -110,7 +133,6 @@ describe('the config tripwire', () => {
       '#exec /bin/sh -c id',
       'mailcmd=/bin/sh -c id',
       'externnotify=/tmp/x',
-      '[applicationmap]',
       'application=/bin/sh -c id',
       // The 911 shape with a raw value in it is not the allowed shape.
       ' same => n,System(${ASTDATADIR}/scripts/notify-911.sh "a@b.co" "${CALLERID(num)}" "${E911_NAME}" "${E911_ADDRESS}")',
@@ -131,6 +153,29 @@ describe('the config tripwire', () => {
     assert.deepEqual(shellEscapes(ok.join('\n')), []);
     // And a mkdir whose path is not a path is not the mkdir shape.
     assert.ok(shellEscapes(' same => n,ExecIf($["${STAT(d,/x)}" = "0"]?System(mkdir -p /x;id))').length);
+  });
+
+  test('an applicationmap may hold the receptionist keys and nothing else', () => {
+    const key = 'ai5key2 => 2,self,ChannelRedirect(${CHANNEL},ai-5,billing,1)';
+    const map = (...lines) => ['[general]', '', '[applicationmap]', '; AI receptionist keys', ...lines, ''].join('\n');
+    assert.deepEqual(
+      shellEscapes(map(key, 'ai5keystar => *,self,ChannelRedirect(${CHANNEL},ai-5,front-desk,1)', 'ai12keyhash => #,self,ChannelRedirect(${CHANNEL},ai-12,operator,1)')),
+      [],
+    );
+    for (const bad of [
+      'x => 1,self,Playback(tt-monkeys)', // any application at all
+      'x => 1,self,System,id', // the old comma syntax
+      'ai5key2 => 3,self,ChannelRedirect(${CHANNEL},ai-5,billing,1)', // the name says 2, the key is 3
+      'ai5key2 => 2,self,ChannelRedirect(${CHANNEL},ai-6,billing,1)', // another receptionist's context
+      'ai5key2 => 2,peer,ChannelRedirect(${CHANNEL},ai-5,billing,1)', // run on the other party
+      'ai5key2 => 2,self,ChannelRedirect(${CHANNEL},ai-5,billing,1),default', // and a music class
+      'ai5key2 => 2,self,ChannelRedirect(${CHANNEL},tenant-1,_X.,1)', // out of the receptionist
+      'ai5key2 => 2,self,ChannelRedirect(PJSIP/1001-00000001,ai-5,billing,1)', // somebody else's channel
+    ]) {
+      assert.ok(shellEscapes(map(key, bad)).some((p) => /applicationmap feature can run any application/.test(p)), `not caught: ${bad}`);
+    }
+    // The section ends at the next header; what follows is judged as usual.
+    assert.deepEqual(shellEscapes(map(key) + '[featuremap]\nautomixmon => *3\n'), []);
   });
 
   test('knows when asterisk.conf would run #exec at all', () => {

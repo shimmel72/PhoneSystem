@@ -49,6 +49,25 @@ const ALLOWED_SYSTEM_LINES = [
 const ALLOWED_MIXMONITOR = /^MixMonitor\(\$\{[A-Z_]+\},[A-Za-z]*(?:\(\d+\))?[A-Za-z]*\)/;
 
 /**
+ * The one applicationmap feature the generator writes: an AI receptionist's
+ * keypad option (aiKeyFeatures in services/asterisk.js). It moves the caller
+ * who pressed the key to that option in that receptionist's own context and
+ * runs nothing else. Matched in full, and the parts must agree -- the key in
+ * the name is the key pressed, and the receptionist in the name is the
+ * context it redirects to -- so a line that merely looks like one is still
+ * refused.
+ */
+const KEY_FEATURE = /^ai(\d{1,9})key([0-9]|star|hash) => ([0-9*#]),self,ChannelRedirect\(\$\{CHANNEL\},ai-(\d{1,9}),([a-z][a-z0-9-]{0,31}),1\)$/;
+const KEY_WORD = { star: '*', hash: '#' };
+
+function allowedKeyFeature(line) {
+  const m = KEY_FEATURE.exec(line.trim());
+  if (!m) return false;
+  const [, id, word, key, context] = m;
+  return (KEY_WORD[word] ?? word) === key && id === context;
+}
+
+/**
  * What can run a program, and is refused wherever it is not one of the shapes
  * above. Application and function names are case-insensitive in Asterisk, so
  * these are too.
@@ -64,9 +83,10 @@ const REFUSED = [
   [/MONITOR_EXEC/i, 'MONITOR_EXEC runs a program after a recording'],
   [/^\s*mailcmd\s*=(?!\s*\/bin\/true\s*$)/im, 'mailcmd is the program voicemail mails through'],
   [/^\s*extern(?:notify|pass|passnotify|passcheck)\s*=/im, 'voicemail runs this program'],
-  [/^\s*\[applicationmap\]/im, 'an applicationmap feature can run any application'],
   [/^\s*application\s*=/im, 'music on hold runs this program'],
 ];
+
+const APPLICATIONMAP = 'an applicationmap feature can run any application';
 
 /**
  * Problems with one generated file, as sentences naming the line. Empty means
@@ -75,8 +95,17 @@ const REFUSED = [
 export function shellEscapes(text) {
   const problems = [];
   const lines = String(text ?? '').split('\n');
+  let section = '';
   lines.forEach((line, i) => {
     if (line.trimStart().startsWith(';')) return; // a comment runs nothing
+    const header = /^\s*\[([^\]]*)\]/.exec(line);
+    if (header) section = header[1].trim().toLowerCase();
+    // An applicationmap feature runs whatever application it names, so its
+    // section may hold the receptionist keys the generator writes and
+    // nothing else. A feature-group section can only rebind those.
+    else if (section === 'applicationmap' && line.trim() && !allowedKeyFeature(line)) {
+      problems.push(`line ${i + 1}: ${APPLICATIONMAP}: ${line.trim().slice(0, 160)}`);
+    }
     const allowedSystem = ALLOWED_SYSTEM_LINES.some((re) => re.test(line));
     for (const [re, why] of REFUSED) {
       if (allowedSystem && /System/.test(re.source)) continue;
