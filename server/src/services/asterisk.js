@@ -2662,12 +2662,74 @@ function renderQos(tenant) {
     '',
     `[qospre-${tenant.id}]`,
     // Runs on the called channel before it is answered, and does nothing but
-    // arrange for the handler to run later on that same channel.
+    // arrange for the handlers to run later on that same channel: the call
+    // quality report, and the decline watch (see renderDeclined).
     `exten => s,1,Set(CHANNEL(hangup_handler_push)=qos-${tenant.id},s,1)`,
+    ` same => n,Gosub(declpre-${tenant.id},s,1)`,
     ' same => n,Return()',
+    '',
+    ...renderDeclined(tenant),
+  ];
+}
+
+/**
+ * A call declined on any phone goes where that destination sends an
+ * unanswered call -- at once, on every phone.
+ *
+ * Dial rings a line's handsets, or a group's members, together, and treats a
+ * refusal from one of them as that one leg finished: the others ring on
+ * until they are answered or the ring time runs out. So somebody pressing
+ * Decline on their desk phone left the caller ringing on the app beside it,
+ * and pressing Decline in a group of five left four phones ringing -- the
+ * call "stayed connected" after it was refused.
+ *
+ * Every leg a decline-aware Dial places gets a hangup handler (declpre, run
+ * by Dial's b() on the called channel). When that leg ends with a refusal --
+ * 486 Busy Here, cause 17, or 603 Decline, cause 21 -- the handler redirects
+ * the caller to DECLINE_GOTO, the label just after that Dial: a line's
+ * mailbox (or the hang-up a line without one has), a group's fallback.
+ * Leaving the Dial hangs up every phone still ringing. Anything else that
+ * ends a leg -- answered elsewhere, no answer, a phone that is offline, an
+ * app that never woke -- is not a decline and changes nothing.
+ *
+ * DECLINE_CALLER and DECLINE_GOTO are set by the Dial's own extension just
+ * before it, with two underscores so they reach a leg dialled through a
+ * Local channel too (an app beside a desk phone; see renderAppLegs). The
+ * SHARED marker on the caller makes the first decline the only one: two
+ * phones declining together, and the legs Dial hangs up after the redirect
+ * carrying the caller's 17 with them, do not redirect a second time. It is
+ * cleared before every such Dial, so a caller moved on to another
+ * destination can be declined there too.
+ */
+function renderDeclined(tenant) {
+  return [
+    `[declpre-${tenant.id}]`,
+    '; On a called leg, before it rings: watch for it declining, if the Dial asked.',
+    'exten => s,1,GotoIf($["${DECLINE_CALLER}" = ""]?done)',
+    ` same => n,Set(CHANNEL(hangup_handler_push)=declined-${tenant.id},s,1)`,
+    ' same => n(done),Return()',
+    '',
+    `[declined-${tenant.id}]`,
+    '; A called leg has ended. Declined (486 = cause 17, 603 = cause 21): move the caller on.',
+    'exten => s,1,GotoIf($["${HANGUPCAUSE}" != "17" & "${HANGUPCAUSE}" != "21"]?done)',
+    ' same => n,GotoIf($["${SHARED(DECLINED,${DECLINE_CALLER})}" != ""]?done)',
+    ' same => n,Set(SHARED(DECLINED,${DECLINE_CALLER})=${CHANNEL})',
+    ' same => n,Verbose(2,${CHANNEL} declined the call (cause ${HANGUPCAUSE}) -- ${DECLINE_CALLER} goes to ${DECLINE_GOTO})',
+    ' same => n,ChannelRedirect(${DECLINE_CALLER},${DECLINE_GOTO})',
+    ' same => n(done),Return()',
     '',
   ];
 }
+
+/**
+ * The lines before a decline-aware Dial: who is calling, and where a decline
+ * sends them -- the `declined` label of this same extension.
+ */
+const declineAware = (tenant, number) => [
+  ' same => n,Set(SHARED(DECLINED)=)',
+  ' same => n,Set(__DECLINE_CALLER=${CHANNEL})',
+  ` same => n,Set(__DECLINE_GOTO=tenant-${tenant.id},${number},declined)`,
+];
 
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -7347,6 +7409,9 @@ export function renderDialplan(tenantId) {
       // call and `inbound` on anything that arrived from a DID, a queue or a
       // menu.
       const xfer = '${IF($["${CALL_DIRECTION}"="inbound"]?t:tT)}';
+      // A decline on any of these phones ends the ringing on all of them and
+      // goes where an unanswered call goes -- the `declined` label below.
+      L.push(...declineAware(tenant, e.number));
       if (anyRecording) {
         // A() announces to the party being called, who has not heard the
         // notice played to the caller. Read from the variable rather than
@@ -7390,10 +7455,17 @@ export function renderDialplan(tenantId) {
     // up, which is what "unavailable" means. A line with voicemail enabled
     // but no mailbox row would have sent the caller to a mailbox that does
     // not exist, so the mailbox is what is checked, not the flag.
+    //
+    // `declined` is where a decline on any of the line's phones lands (see
+    // renderDeclined): the same mailbox an unanswered call reaches, or, on a
+    // line without one, the hang-up. Labelled only when there was a Dial to
+    // decline.
+    const declined = targets.length ? '(declined)' : '';
     if (mailboxes.has(e.id)) {
-      L.push(` same => n,VoiceMail(${mailboxes.get(e.id).mailbox}@tenant-${tenant.id},u)`);
+      L.push(` same => n${declined},VoiceMail(${mailboxes.get(e.id).mailbox}@tenant-${tenant.id},u)`, ' same => n,Hangup()', '');
+    } else {
+      L.push(` same => n${declined},Hangup()`, '');
     }
-    L.push(' same => n,Hangup()', '');
   }
 
   for (const g of groups) {
@@ -7439,7 +7511,10 @@ export function renderDialplan(tenantId) {
       // silence until somebody picked up, and silence on a phone line reads
       // as a dead call. On a channel not yet answered it costs nothing: the
       // 180 goes out as it would have anyway.
-      ' same => n,Set(RGOPTS=r)',
+      //
+      // b(declpre): each member's leg watches for a decline, which sends the
+      // caller to this group's fallback -- see renderDeclined.
+      ` same => n,Set(RGOPTS=rb(declpre-${tenant.id}^s^1))`,
     );
 
     if (announced) {
@@ -7606,13 +7681,14 @@ export function renderDialplan(tenantId) {
       L.push(
         ' same => n,Set(RGLEFT=$[${RGEND} - ${EPOCH}])',
         ` same => n,GotoIf($[\${RGLEFT} < 1]?giveup)`,
+        ...declineAware(tenant, g.number),
         ' same => n,Dial(${GRPTARGETS},${RGLEFT},${RGOPTS})',
       );
     } else {
       // No second argument at all. Dial with no timeout rings until somebody
       // answers or the caller hangs up, which is the whole point of the
       // switch -- a call that must not be allowed to reach a mailbox.
-      L.push(' same => n,Dial(${GRPTARGETS},,${RGOPTS})');
+      L.push(...declineAware(tenant, g.number), ' same => n,Dial(${GRPTARGETS},,${RGOPTS})');
     }
 
     // Everything from here runs only when nobody answered. An answered call
@@ -7711,6 +7787,18 @@ export function renderDialplan(tenantId) {
         '',
       );
     }
+
+    // A member declined (see renderDeclined): the group's fallback, at once,
+    // and the other members stop ringing. Reached only by that redirect --
+    // every block above ends in a Goto -- and not a hold-and-retry even with
+    // holding on, because a refusal is an answer, not a busy line.
+    L.push(
+      ` same => n(declined),NoOp(a member of ${sanitize(g.name)} declined the call)`,
+      ` same => n,Set(RGOUTCOME_${g.id}=declined)`,
+      ' same => n,Set(GROUP(ringgroup)=)',
+      ` same => n,Goto(fallback-${g.id},s,1)`,
+      '',
+    );
 
     // Signing in and out, per person.
     //

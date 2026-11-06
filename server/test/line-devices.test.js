@@ -105,7 +105,7 @@ describe('what rings for a line', () => {
 
   test('and the phones ring with a tone whether or not the caller was answered first', () => {
     const b = block(render(1), '640');
-    assert.match(b, /^ same => n,Set\(RGOPTS=r\)$/m);
+    assert.match(b, /^ same => n,Set\(RGOPTS=rb\(declpre-1\^s\^1\)\)$/m);
     assert.doesNotMatch(b, /Set\(RGOPTS=\)/, 'the silent default is gone');
   });
 

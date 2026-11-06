@@ -243,7 +243,9 @@ describe('a ring group that holds callers and rests members', () => {
       const b = group(opts);
       const defined = new Set([...b.matchAll(/ same => n\((\w+)\),/g)].map((m) => m[1]));
       const jumped = [...b.matchAll(/\?(\w+)\)$/gm)].map((m) => m[1])
-        .concat([...b.matchAll(/Goto\((\w+)\)$/gm)].map((m) => m[1]));
+        .concat([...b.matchAll(/Goto\((\w+)\)$/gm)].map((m) => m[1]))
+        // A decline redirects the caller to the label DECLINE_GOTO names.
+        .concat([...b.matchAll(/Set\(__DECLINE_GOTO=tenant-\d+,\d+,(\w+)\)$/gm)].map((m) => m[1]));
       for (const label of jumped) {
         assert.ok(defined.has(label), `${JSON.stringify(opts)}: jumps to "${label}", which is not defined`);
       }

@@ -171,7 +171,9 @@ export async function agentsOf(group, { driver = null } = {}) {
 
 // ------------------------------------------------------------ call records ---
 
-const OUTCOMES = new Set(['answered', 'abandoned', 'unanswered', 'busy', 'full', 'nobody', 'menu']);
+// `declined`: a member refused the call, which sends it to the fallback at
+// once (renderDeclined in services/asterisk.js).
+const OUTCOMES = new Set(['answered', 'abandoned', 'unanswered', 'busy', 'full', 'nobody', 'menu', 'declined']);
 
 /**
  * One call that reached a group, from the UserEvent raised at its hangup.
@@ -260,7 +262,7 @@ export function stats(groupId, { days = 7 } = {}) {
               coalesce(sum(CASE WHEN outcome='answered'  THEN 1 ELSE 0 END),0) AS answered,
               coalesce(sum(CASE WHEN outcome='abandoned' THEN 1 ELSE 0 END),0) AS abandoned,
               coalesce(sum(CASE WHEN outcome='menu'      THEN 1 ELSE 0 END),0) AS menu,
-              coalesce(sum(CASE WHEN outcome IN ('unanswered','busy','full','nobody') THEN 1 ELSE 0 END),0) AS overflowed,
+              coalesce(sum(CASE WHEN outcome IN ('unanswered','busy','full','nobody','declined') THEN 1 ELSE 0 END),0) AS overflowed,
               coalesce(sum(CASE WHEN outcome='full' THEN 1 ELSE 0 END),0) AS full,
               coalesce(round(avg(CASE WHEN outcome='answered' THEN wait_seconds END),0),0) AS avg_wait,
               coalesce(max(wait_seconds),0) AS longest_wait,

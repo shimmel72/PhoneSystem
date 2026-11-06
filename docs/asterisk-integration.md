@@ -334,6 +334,39 @@ tones*. The generated plan was verified on a stock Asterisk:
 an answered caller pressing a menu key into a ring group, an extension, or
 straight into a group hears the 440/480 Hz cadence until the phone answers.
 
+**A decline on any phone goes to the failover at once.** Dial treats a
+refusal from one of several ringing phones as that one leg finished, and
+rings the rest on; so Decline on a desk phone left the app beside it ringing,
+and one member declining a group left the others ringing until the ring time
+ran out. Now every leg a line or a group rings carries a hangup handler
+(`declpre-<tenant>`, pushed by Dial's `b()` — through `qospre` on a line, in
+`RGOPTS` on a group). When a leg ends with a refusal — **486 Busy Here or 600
+(cause 17), 603 Decline (cause 21)** — the handler (`declined-<tenant>`)
+redirects the caller with `ChannelRedirect` to the `declined` label after
+that Dial, which hangs up every phone still ringing:
+
+- a **line** with voicemail: its mailbox (`n(declined),VoiceMail(...,u)`),
+  the same one an unanswered call reaches; without voicemail, the hang-up;
+- a **ring group**: its fallback (`fallback-<id>,s`), whatever it is set to —
+  a mailbox, an extension, or hang up — filed as outcome `declined`. With
+  holding on, a decline is not held and retried: a refusal is an answer, not
+  a busy line.
+
+Anything else that ends a leg is not a decline and changes nothing: answered
+elsewhere, no answer, 480 (a phone whose Do Not Disturb answers 480), a phone
+offline, an app that never woke. The caller and the target travel as
+`__DECLINE_CALLER` / `__DECLINE_GOTO`, set just before the Dial (two
+underscores, so a leg dialled through a Local channel — an app beside a desk
+phone — carries them too), and `SHARED(DECLINED)` on the caller makes the
+first decline the only one; it is cleared before each such Dial, so a caller
+moved on to another line can be declined there too. Queues are left alone: a
+queue member declining puts the caller back in the queue for the next agent,
+which is what a queue is for. Verified on Asterisk 20.6 with the generated
+handlers: a 486 and a 603-cause decline each reached the failover in 2 s
+while the other phone was still ringing (20 s ring time), an app declining
+through its own leg likewise, two phones declining together redirected once,
+and a call nobody declined rang out its full time as before.
+
 ---
 
 ## 4d. Opus

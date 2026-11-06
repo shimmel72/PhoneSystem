@@ -247,7 +247,7 @@ describe('the mailbox a ring group owns', () => {
     // Answered to play it, and the phones ring with a tone: an answered
     // channel otherwise hears silence while they ring. The tone is set once,
     // before anything, because every route rings with one now.
-    assert.match(b, /Set\(RGOPTS=r\)[\s\S]*Answer\(\)[\s\S]*Playback\(\$\{RGANNOUNCE_10\}\)[\s\S]*n\(ring\)/);
+    assert.match(b, /Set\(RGOPTS=rb\(declpre-1\^s\^1\)\)[\s\S]*Answer\(\)[\s\S]*Playback\(\$\{RGANNOUNCE_10\}\)[\s\S]*n\(ring\)/);
     assert.match(b, /Dial\(\$\{GRPTARGETS\},\$\{RGLEFT\},\$\{RGOPTS\}\)/);
   });
 
@@ -273,7 +273,7 @@ describe('the mailbox a ring group owns', () => {
     const b = block(plan, '642');
     // A menu answers and goes to its context rather than playing the file
     // inline: the keys are matched there and nowhere else.
-    assert.match(b, /Set\(RGOPTS=r\)[\s\S]*Answer\(\)[\s\S]*Goto\(rg-menu-12,s,1\)/);
+    assert.match(b, /Set\(RGOPTS=rb\(declpre-1\^s\^1\)\)[\s\S]*Answer\(\)[\s\S]*Goto\(rg-menu-12,s,1\)/);
     assert.doesNotMatch(b, /Playback\(/);
     // But not before the announcement exists. A menu nobody has recorded yet
     // is keys nobody has been told, and answering into it was five seconds
