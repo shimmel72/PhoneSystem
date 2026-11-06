@@ -55,7 +55,7 @@ export function signToken(user, audience = 'portal', { req = null, mfaOk = true 
       actor: user.is_staff ? 'staff' : 'user',
     },
     JWT_SECRET,
-    { expiresIn: ttlFor(audience) },
+    { expiresIn: ttlFor(audience), algorithm: 'HS256' },
   );
 }
 
@@ -77,7 +77,10 @@ export function authenticate(req, _res, next) {
 
   let claims;
   try {
-    claims = jwt.verify(token, JWT_SECRET);
+    // The algorithm is pinned. jsonwebtoken already refuses `none` with a
+    // secret, but naming the one algorithm these tokens are signed with means
+    // no future default -- and no token claiming another -- is ever accepted.
+    claims = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
   } catch {
     return next(new HttpError(401, 'Your session has expired. Sign in again to continue.'));
   }

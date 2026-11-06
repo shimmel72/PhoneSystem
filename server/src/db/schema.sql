@@ -2386,6 +2386,14 @@ CREATE TABLE IF NOT EXISTS audit_log (
   created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at);
+-- Append-only. An entry is never changed once written -- a log whose rows can
+-- be rewritten records what somebody wants it to say. The oldest entries are
+-- removed when the log reaches its size limit (lib/audit.js), and that removal
+-- is itself an entry.
+CREATE TRIGGER IF NOT EXISTS audit_log_append_only BEFORE UPDATE ON audit_log
+BEGIN
+  SELECT RAISE(ABORT, 'the audit log is append-only');
+END;
 
 -- =====================================================================
 -- Asterisk realtime (res_config_odbc) compatibility views.

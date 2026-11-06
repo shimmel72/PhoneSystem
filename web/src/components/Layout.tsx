@@ -140,7 +140,9 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
     mode: 'both',
     items: [
       { to: '/billing', label: 'Billing', icon: 'card', roles: ['customer_admin', 'customer_user'] },
-      { to: '/audit', label: 'Activity log', icon: 'list' },
+      // Administrators: it is every colleague's changes and the address each
+      // came from. The API refuses a plain user too.
+      { to: '/audit', label: 'Activity log', icon: 'list', roles: ['super_admin', 'reseller_admin', 'customer_admin'] },
       // Beside the activity log, because it is the same question asked from
       // the other end: the log is every event, this is what they add up to.
       { to: '/compliance', label: 'Data protection', icon: 'shield' },

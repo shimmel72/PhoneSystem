@@ -133,7 +133,7 @@ export function App() {
         )}
         <Route path="devices" element={<Devices />} />
         <Route path="provisioning" element={<Provisioning />} />
-        <Route path="audit" element={<AuditLog />} />
+        {canEdit && <Route path="audit" element={<AuditLog />} />}
         <Route path="settings" element={<Settings />} />
 
         {/* Customer-only billing self-service */}

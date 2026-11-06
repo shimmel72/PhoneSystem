@@ -1,3 +1,5 @@
+import { fromTrustedProxy } from '../lib/trust-proxy.js';
+
 /**
  * Establishing the scheme the visitor actually used, once, for everything.
  *
@@ -41,7 +43,9 @@ export function forwardedScheme(req, _res, next) {
     'cf-visitor': req.get('cf-visitor') || null,
   };
 
-  if (!req.app.get('trust proxy')) return next();
+  // From a hop the app trusts, and no other: a visitor connecting directly
+  // must not be able to claim a scheme any more than an address.
+  if (!fromTrustedProxy(req)) return next();
   if (req.get('x-forwarded-proto') === 'https') return next();
 
   try {

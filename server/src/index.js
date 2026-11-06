@@ -70,6 +70,9 @@ import { router as systemRoutes } from './routes/system.js';
 import { router as appRoutes } from './routes/app.js';
 import { startLeadership, clusterState, leaderOnly, isLeader, release } from './lib/cluster.js';
 import { pruneRateLimits } from './middleware/throttle.js';
+import { auditEveryChange } from './middleware/audit-all.js';
+import { applyTrustProxy } from './lib/trust-proxy.js';
+import { trimAuditLog } from './lib/audit.js';
 import { webBuildState, warnIfWebIsStale } from './lib/web-build.js';
 import { pruneSmsMessages } from './services/sms.js';
 import { pruneMfaCodes } from './lib/mfa-sms.js';
@@ -101,7 +104,9 @@ reportPreflight();
 }
 
 const app = express();
-app.set('trust proxy', true);
+// Only the proxies in front of the portal are believed about the visitor's
+// address -- see lib/trust-proxy.js. TRUST_PROXY overrides.
+applyTrustProxy(app);
 // Express advertises itself by default, which tells a scanner what to try.
 app.disable('x-powered-by');
 // Before securityHeaders, and before everything else that reads the scheme: a
@@ -151,6 +156,11 @@ app.use('/api/voicemail/boxes/:id/greetings/:kind', express.json({ limit: '14mb'
 // one that still works.
 app.use(express.json({ limit: '1mb' }));
 
+// Every successful change a signed-in person makes goes in the audit log,
+// whether or not its route recorded it -- see middleware/audit-all.js. Ahead
+// of every router so it sees them all; it writes once the response is sent.
+app.use('/api', auditEveryChange());
+
 /**
  * Which carrier integrations are live, and whether they are configured.
  *
@@ -192,6 +202,34 @@ const providerHealth = () => {
   };
 };
 
+/**
+ * Whether a request comes from the server itself or a private network -- a
+ * shell on the box, a load balancer, a container beside it -- rather than the
+ * internet. By the client's address (req.ip), which with the proxy trust in
+ * lib/trust-proxy.js is the visitor's own, not the proxy's.
+ */
+const PRIVATE_ADDRESS = /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|::1$|fc|fd|fe80:)/i;
+const fromInside = (req) => PRIVATE_ADDRESS.test(String(req.ip ?? '').replace(/^::ffff:/i, ''));
+
+app.get('/api/health', (req, res, next) => {
+  // From the internet, only that the portal is up. The rest -- which carrier
+  // integrations are configured, how many unsafe settings preflight found,
+  // whether this is a demo, the database's file name -- is a map for an
+  // attacker as much as for an operator, so it answers from the server
+  // itself or a private network (a load balancer's probe), where the
+  // operator and their tooling are.
+  if (!fromInside(req)) {
+    return res.json({
+      ok: true,
+      service: 'phonesystem-api',
+      node: clusterState().node,
+      uptime_seconds: Math.round(process.uptime()),
+      detail: 'Ask from the server itself (curl localhost:4000/api/health) for configuration and provider state.',
+    });
+  }
+  next();
+});
+
 app.get('/api/health', (_req, res) =>
   res.json({
     ok: true,
@@ -227,6 +265,20 @@ app.get('/api/health', (_req, res) =>
     uptime_seconds: Math.round(process.uptime()),
   }),
 );
+
+// A ceiling on API requests per address, for everything below. Sign-in, the
+// public quote links and phone provisioning have their own, much tighter
+// limits; this one is for the rest -- a script left looping, or somebody
+// walking the API -- and is set well above what a busy office behind one
+// address does (pages poll, dashboards refresh). API_RATE_LIMIT per minute.
+// Not applied from the server itself or a private network: on-box tooling,
+// a load balancer, and the test suite.
+const apiThrottle = throttle({
+  name: 'api',
+  limit: Math.max(60, Number(process.env.API_RATE_LIMIT || 1200)),
+  windowMs: 60_000,
+});
+app.use('/api', (req, res, next) => (fromInside(req) ? next() : apiThrottle(req, res, next)));
 
 // Sign-in is the one authenticated route a stranger can reach, and the only
 // one where guessing is the whole attack. Counted per address rather than per
@@ -683,6 +735,19 @@ const server = app.listen(PORT, () => {
 
 const retentionTimer = setInterval(leaderOnly('runRetentionSweep', runRetentionSweep), RETENTION_INTERVAL_MS);
 retentionTimer.unref?.();
+
+// The audit log's size cap (AUDIT_LOG_MAX_MB), on every node rather than the
+// leader: each node keeps its own audit.log beside the database. Also checked
+// every few hundred entries as they are written; this catches a quiet node
+// and a limit lowered while the service was down.
+const trimAudit = () => {
+  const r = trimAuditLog();
+  if (r.tableRows || r.fileBytes) {
+    console.log(`[audit] trimmed to the ${Math.round(Number(process.env.AUDIT_LOG_MAX_MB) || 100)} MB limit: ${r.tableRows} entries, ${r.fileBytes} bytes of file`);
+  }
+};
+setTimeout(trimAudit, 5_000).unref?.();
+setInterval(trimAudit, 60 * 60_000).unref?.();
 
 // Faster than retention on purpose: a listing going live is a state somebody
 // is actively waiting on, and an hour of the screen saying otherwise is an

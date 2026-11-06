@@ -197,6 +197,12 @@ export function securityHeaders(req, res, next) {
     ].join('; '),
   );
 
+  // API answers are about one account and one person -- call history, users,
+  // SIP details -- and nothing between here and the browser, nor the
+  // browser's own cache on a shared machine, should keep a copy. A route
+  // that wants otherwise sets its own header after this one.
+  if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
+
   // Only over HTTPS: sending HSTS on a plain-HTTP dev server would pin a
   // developer's browser to a scheme their laptop is not serving.
   if (req.secure || req.get('x-forwarded-proto') === 'https') {

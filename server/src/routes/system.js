@@ -8,7 +8,7 @@ import { fail2banStatus, unban } from '../services/fail2ban.js';
 import { mailer, mailAdvice } from '../services/mailer.js';
 import { testEmail } from '../services/email-templates.js';
 import { wrap, parse, HttpError } from '../lib/http.js';
-import { audit } from '../lib/audit.js';
+import { audit, auditLogState } from '../lib/audit.js';
 import { throttle } from '../middleware/throttle.js';
 import {
   asterisk, renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderOutbound,
@@ -415,27 +415,98 @@ router.get(
   }),
 );
 
-/** Audit trail, scoped: platform-wide, reseller book, or one tenant. */
+/**
+ * The audit log, scoped: platform-wide, reseller book, or one account.
+ *
+ * Administrators only. A plain user reading it would see every colleague's
+ * changes and the address each was made from -- the log is the account's
+ * record of its own administration, not a feed for everyone in it.
+ *
+ * Filters: `q` (any text in the action, who, object or detail), `action`
+ * (a prefix: "routing." is everything in call routing), `actor`, `from` and
+ * `to` (dates, inclusive). `format=csv` downloads what the filters match.
+ */
+function auditQuery(req) {
+  const s = req.scope;
+  if (req.user.role === 'customer_user') throw new HttpError(403, 'The activity log is for administrators');
+  const where = [];
+  const params = [];
+  if (s.byReseller) {
+    where.push('(a.reseller_id = ? OR a.tenant_id IN (SELECT id FROM tenants WHERE reseller_id = ?))');
+    params.push(s.resellerId, s.resellerId);
+  } else if (s.isCustomer) {
+    where.push('a.tenant_id = ?');
+    params.push(s.tenantId);
+  }
+  if (req.query.tenantId) {
+    s.assertTenant(req.query.tenantId);
+    where.push('a.tenant_id = ?');
+    params.push(Number(req.query.tenantId));
+  }
+  const text = (v) => String(v ?? '').trim().slice(0, 200);
+  const like = (v) => `%${v.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  const q = text(req.query.q);
+  if (q) {
+    where.push(`(a.action LIKE ? ESCAPE '\\' OR a.actor_email LIKE ? ESCAPE '\\' OR a.entity LIKE ? ESCAPE '\\'
+                 OR a.entity_id LIKE ? ESCAPE '\\' OR a.detail LIKE ? ESCAPE '\\' OR a.ip LIKE ? ESCAPE '\\')`);
+    params.push(...Array(6).fill(like(q)));
+  }
+  const action = text(req.query.action);
+  if (action) {
+    where.push(`a.action LIKE ? ESCAPE '\\'`);
+    params.push(`${action.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
+  }
+  const actor = text(req.query.actor);
+  if (actor) {
+    where.push(`a.actor_email LIKE ? ESCAPE '\\'`);
+    params.push(like(actor));
+  }
+  const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(text(v)) ? text(v) : null);
+  if (day(req.query.from)) {
+    where.push('a.created_at >= ?');
+    params.push(`${day(req.query.from)} 00:00:00`);
+  }
+  if (day(req.query.to)) {
+    where.push('a.created_at <= ?');
+    params.push(`${day(req.query.to)} 23:59:59`);
+  }
+  return { where: where.length ? where.join(' AND ') : '1=1', params };
+}
+
+const csvCell = (v) => {
+  const t = String(v ?? '');
+  // A cell a spreadsheet would run as a formula is written as text.
+  const safe = /^[=+\-@\t\r]/.test(t) ? `'${t}` : t;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+};
+
 router.get(
   '/audit',
   wrap(async (req, res) => {
-    const s = req.scope;
-    let where = '1=1';
-    const params = [];
-    if (s.byReseller) {
-      where = '(a.reseller_id = ? OR a.tenant_id IN (SELECT id FROM tenants WHERE reseller_id = ?))';
-      params.push(s.resellerId, s.resellerId);
-    } else if (s.isCustomer) {
-      where = 'a.tenant_id = ?';
-      params.push(s.tenantId);
+    const { where, params } = auditQuery(req);
+    if (req.query.format === 'csv') {
+      const rows = db
+        .prepare(
+          `SELECT a.*, t.name AS tenant_name FROM audit_log a
+             LEFT JOIN tenants t ON t.id = a.tenant_id
+            WHERE ${where} ORDER BY a.id DESC LIMIT 50000`,
+        )
+        .all(...params);
+      const head = ['when (UTC)', 'who', 'role', 'action', 'object', 'object id', 'account', 'ip', 'detail'];
+      const lines = [head.join(',')].concat(
+        rows.map((r) =>
+          [r.created_at, r.actor_email, r.actor_role, r.action, r.entity, r.entity_id, r.tenant_name ?? '', r.ip, r.detail]
+            .map(csvCell)
+            .join(','),
+        ),
+      );
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="activity-log-${new Date().toISOString().slice(0, 10)}.csv"`);
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(`${lines.join('\r\n')}\r\n`);
     }
-    if (req.query.tenantId) {
-      s.assertTenant(req.query.tenantId);
-      where += ' AND a.tenant_id = ?';
-      params.push(Number(req.query.tenantId));
-    }
-    const limit = Math.min(Number(req.query.limit) || 100, 500);
-    const offset = Number(req.query.offset) || 0;
+    const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
     const rows = db
       .prepare(
         `SELECT a.*, t.name AS tenant_name FROM audit_log a
@@ -448,6 +519,19 @@ router.get(
     // truncated query is a smaller number than the truth.
     const total = db.prepare(`SELECT count(*) AS n FROM audit_log a WHERE ${where}`).get(...params).n;
     res.json({ data: rows, total, limit, offset });
+  }),
+);
+
+/**
+ * How big the log is against its limit (AUDIT_LOG_MAX_MB) and when it was
+ * last trimmed. The size is the whole platform's log, so it is shown to the
+ * operator; the file's path on the server only to them as well.
+ */
+router.get(
+  '/audit/state',
+  wrap(async (req, res) => {
+    if (req.user.role !== 'super_admin') throw new HttpError(403, 'Only the platform operator sees the log as a whole');
+    res.json({ data: auditLogState() });
   }),
 );
 

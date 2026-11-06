@@ -232,10 +232,12 @@ TLS terminates at Cloudflare, which is the only job nginx was doing in §5 of
 the deploy guide. Keep nginx if you want it for other reasons — point the
 tunnel at `http://127.0.0.1:80` instead — but it is no longer load-bearing.
 
-The portal already runs with `trust proxy` on, so `X-Forwarded-For` from
-Cloudflare becomes the client address. That matters: the sign-in rate limiter
-is per address, and without it every attempt would look like it came from the
-tunnel.
+The portal believes `X-Forwarded-For` from a proxy on the same machine
+(`TRUST_PROXY`, unset by default: loopback and private networks), so the
+address cloudflared passes on becomes the client address. That matters: the
+sign-in rate limiter and the API's per-address ceiling are per address, and
+the audit log records it. A visitor reaching port 4000 directly is not
+believed about anything, whatever header it sends.
 
 ## 6. Route the hostname
 

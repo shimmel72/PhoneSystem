@@ -1161,7 +1161,8 @@ call out at all.
 
 ## 9. Before you take real calls
 
-- [ ] `curl https://portal.example.com/api/health` → `config.unsafe: 0`
+- [ ] `curl -s localhost:4000/api/health` on the server → `config.unsafe: 0`
+      (from the internet, health answers only that the portal is up)
 - [ ] `npm run doctor` green **on this host**, under the Node systemd runs
 - [ ] `phonesystem-sync.timer` is enabled, and a change made in the portal
       appears in `/etc/asterisk` within a minute — without this the portal is

@@ -178,6 +178,12 @@ if (URL_BASE) {
   try {
     const res = await fetch(`${URL_BASE.replace(/\/$/, '')}/api/health`, { signal: AbortSignal.timeout(5000) });
     const h = await res.json();
+    if (!h.providers) {
+      // Asked from outside: health says only that the portal is up, and the
+      // rest answers from the server itself or a private network.
+      say(ok(`up ${Math.round((h.uptime_seconds ?? 0) / 60)} min`), 'run this on the server (URL http://localhost:4000) for the configuration checks');
+      throw Object.assign(new Error('limited'), { quiet: true });
+    }
     say(
       ok(`up ${Math.round(h.uptime_seconds / 60)} min, driver ${h.asterisk_driver}, demo ${h.demo_mode}`),
       h.config?.unsafe ? bad(`${h.config.unsafe} unsafe configuration problem(s)`) : ok('no unsafe configuration'),
@@ -228,7 +234,7 @@ if (URL_BASE) {
     } else if (h.uptime_seconds < 120) say(ok('recently restarted'));
     else say(ok(`running for ${Math.round(h.uptime_seconds / 3600)}h, and current with the code on disk`));
   } catch (err) {
-    say(warn(`no answer from ${URL_BASE}: ${err.message}`));
+    if (!err.quiet) say(warn(`no answer from ${URL_BASE}: ${err.message}`));
   }
 } else {
   say('', 'Running service', '  (pass --url http://localhost:4000 to check it too)');
