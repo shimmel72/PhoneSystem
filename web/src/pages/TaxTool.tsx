@@ -91,6 +91,21 @@ type PaymentRow = {
   state: string;
   invoice_number: string | null;
 };
+type SurchargeRow = {
+  quarter: string;
+  code: string;
+  level: 'federal' | 'state' | 'county' | 'city';
+  state: string;
+  jurisdiction: string;
+  name: string;
+  kind: 'percent' | 'per_line';
+  rates: string;
+  invoices: number;
+  base_cents: number;
+  lines: number;
+  amount_cents: number;
+  paid_cents: number;
+};
 type CallRow = { month: string; calls: number; billsec: number; cost_cents: number; tax_cents: number };
 type Report = {
   year: number;
@@ -101,6 +116,7 @@ type Report = {
   months: MonthRow[];
   quarters: QuarterRow[];
   by_state: StateRow[];
+  by_surcharge: SurchargeRow[];
   by_reseller: ResellerRow[];
   by_customer: CustomerRow[];
   invoices: InvoiceRow[];
@@ -113,6 +129,7 @@ const SECTIONS: { id: string; label: string }[] = [
   { id: 'months', label: 'By month' },
   { id: 'quarters', label: 'By quarter' },
   { id: 'states', label: 'By state' },
+  { id: 'surcharges', label: 'By surcharge' },
   { id: 'resellers', label: 'Resellers' },
   { id: 'customers', label: 'Customers' },
   { id: 'invoices', label: 'Invoices' },
@@ -133,7 +150,7 @@ function periodColumns<T extends Bucket>(first: Column<T>): Column<T>[] {
     first,
     { key: 'inv', header: 'Invoices', align: 'right', render: (r) => number(r.invoices) },
     { key: 'service', header: 'Service revenue', align: 'right', render: (r) => strong(r.subtotal_cents) },
-    { key: 'stax', header: 'State tax', align: 'right', render: (r) => amount(r.state_tax_cents) },
+    { key: 'stax', header: 'Tax and surcharges', align: 'right', render: (r) => amount(r.state_tax_cents) },
     { key: 'e911', header: '911 fees', align: 'right', render: (r) => amount(r.e911_cents) },
     { key: 'total', header: 'Invoiced', align: 'right', render: (r) => amount(r.total_cents) },
     { key: 'coll', header: 'Collected', align: 'right', render: (r) => amount(r.collected_cents) },
@@ -202,6 +219,7 @@ export function TaxTool() {
           <Summary report={data} />
           <Federal report={data} onSave={save} />
           <States report={data} onSave={save} />
+          <Surcharges report={data} onSave={save} />
           <Periods report={data} onSave={save} />
           <Resellers report={data} onSave={save} />
           <Customers report={data} onSave={save} />
@@ -241,7 +259,7 @@ function Summary({ report }: { report: Report }) {
       <StatTile
         label="Held for the states"
         value={money(s.tax_cents)}
-        sub={`${money(s.state_tax_cents)} state tax · ${money(s.e911_cents)} 911 fees`}
+        sub={`${money(s.state_tax_cents)} tax and surcharges · ${money(s.e911_cents)} 911 fees`}
       />
       <StatTile
         label="Net"
@@ -261,7 +279,7 @@ function Federal({ report, onSave }: { report: Report; onSave: (s: string) => vo
   const s = report.summary;
   const rows: { label: string; cents: number; strong?: boolean; indent?: boolean; note?: string }[] = [
     { label: 'Gross receipts invoiced', cents: s.total_cents, strong: true, note: `${number(s.invoices)} invoices issued in ${report.year}` },
-    { label: 'less state tax collected', cents: -s.state_tax_cents, indent: true, note: 'held for remittance, not income' },
+    { label: 'less tax and surcharges collected', cents: -s.state_tax_cents, indent: true, note: 'held for remittance, not income' },
     { label: 'less 911 fees collected', cents: -s.e911_cents, indent: true, note: 'per line per month, held for remittance' },
     { label: 'Service revenue', cents: s.subtotal_cents, strong: true, note: s.discount_cents ? `after ${money(s.discount_cents)} of agreed discounts` : undefined },
     { label: 'less carrier cost of calls carried', cents: -s.carrier_cost_cents, indent: true, note: `${number(s.calls)} calls, ${minutes(s.billsec)}` },
@@ -330,7 +348,7 @@ function States({ report, onSave }: { report: Report; onSave: (s: string) => voi
     { key: 'inv', header: 'Invoices', align: 'right', render: (r) => number(r.invoices) },
     { key: 'seats', header: 'Lines billed', align: 'right', render: (r) => number(r.seats) },
     { key: 'service', header: 'Service revenue', align: 'right', render: (r) => amount(r.subtotal_cents) },
-    { key: 'stax', header: 'State tax collected', align: 'right', render: (r) => strong(r.state_tax_cents) },
+    { key: 'stax', header: 'Tax and surcharges collected', align: 'right', render: (r) => strong(r.state_tax_cents) },
     { key: 'e911', header: '911 fees collected', align: 'right', render: (r) => strong(r.e911_cents) },
     { key: 'tax', header: 'Held in total', align: 'right', render: (r) => strong(r.tax_cents) },
     { key: 'coll', header: 'Collected', align: 'right', render: (r) => amount(r.collected_cents) },
@@ -359,6 +377,50 @@ function States({ report, onSave }: { report: Report; onSave: (s: string) => voi
         action={<SaveButton section="states" onSave={onSave} />}
       />
       <DataTable columns={columns} rows={report.by_state} rowKey={(r) => r.state || 'none'} dense empty="Nothing was invoiced this year" />
+    </Card>
+  );
+}
+
+const OWED_TO: Record<SurchargeRow['level'], string> = { federal: 'Federal', state: 'State', county: 'County', city: 'City' };
+
+/**
+ * The states billed line by line, by who each line is owed to. Nothing to
+ * show for a year in which no such invoice was made, so the card stays away.
+ */
+function Surcharges({ report, onSave }: { report: Report; onSave: (s: string) => void }) {
+  if (!report.by_surcharge.length) return null;
+  const columns: Column<SurchargeRow>[] = [
+    { key: 'q', header: 'Quarter', render: (r) => <span className="font-medium">{r.quarter}</span> },
+    {
+      key: 'name', header: 'Surcharge',
+      render: (r) => (
+        <div>
+          <p className="font-medium text-slate-900 dark:text-neutral-100">{r.name}</p>
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            {OWED_TO[r.level]}
+            {r.state !== 'US' ? ` · ${r.state}` : ''}
+            {r.jurisdiction ? ` · ${r.jurisdiction}` : ''}
+          </p>
+        </div>
+      ),
+    },
+    { key: 'rate', header: 'Rate charged', render: (r) => <span className="text-xs">{r.rates}</span> },
+    { key: 'inv', header: 'Invoices', align: 'right', render: (r) => number(r.invoices) },
+    {
+      key: 'base', header: 'Charged on', align: 'right',
+      render: (r) => (r.kind === 'per_line' ? <span className="tnum">{number(r.lines)} lines</span> : amount(r.base_cents)),
+    },
+    { key: 'amt', header: 'Charged', align: 'right', render: (r) => strong(r.amount_cents) },
+    { key: 'paid', header: 'On paid invoices', align: 'right', render: (r) => amount(r.paid_cents) },
+  ];
+  return (
+    <Card>
+      <CardHeader
+        title="By surcharge"
+        subtitle="For the states billed line by line: what each line came to in each quarter, at the rate it was charged, and who it is owed to"
+        action={<SaveButton section="surcharges" onSave={onSave} />}
+      />
+      <DataTable columns={columns} rows={report.by_surcharge} rowKey={(r) => `${r.quarter}|${r.code}`} dense />
     </Card>
   );
 }
@@ -514,7 +576,7 @@ function Invoices({ report, onSave }: { report: Report; onSave: (s: string) => v
     },
     { key: 'seats', header: 'Lines', align: 'right', render: (r) => number(r.seats) },
     { key: 'service', header: 'Service', align: 'right', render: (r) => amount(r.subtotal_cents) },
-    { key: 'stax', header: 'State tax', align: 'right', render: (r) => amount(r.state_tax_cents) },
+    { key: 'stax', header: 'Tax and surcharges', align: 'right', render: (r) => amount(r.state_tax_cents) },
     { key: 'e911', header: '911', align: 'right', render: (r) => amount(r.e911_cents) },
     { key: 'total', header: 'Total', align: 'right', render: (r) => strong(r.total_cents) },
     { key: 'paid', header: 'Paid', align: 'right', render: (r) => amount(r.paid_cents) },

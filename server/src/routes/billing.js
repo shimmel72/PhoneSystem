@@ -11,6 +11,7 @@ import {
   resellerEarnings,
   monthStart,
   addMonths,
+  invoiceSurcharges,
 } from '../services/billing.js';
 import { requireCustomerAdmin } from './extensions.js';
 
@@ -475,7 +476,10 @@ router.get(
     const payments = db.prepare('SELECT * FROM payments WHERE invoice_id = ?').all(invoice.id);
     const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(invoice.tenant_id);
     const reseller = db.prepare('SELECT * FROM resellers WHERE id = ?').get(invoice.reseller_id);
-    res.json({ data: { ...invoice, items, payments, tenant, reseller } });
+    // The taxes and surcharges as they were charged, line by line. Empty on
+    // an invoice from before they were itemised, which shows its one figure.
+    const surcharges = invoiceSurcharges(invoice.id);
+    res.json({ data: { ...invoice, items, surcharges, payments, tenant, reseller } });
   }),
 );
 

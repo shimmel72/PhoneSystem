@@ -2,6 +2,7 @@ import { db } from '../db/index.js';
 import { archiveInvoiceLine } from './recording-archive.js';
 import { HttpError } from '../lib/http.js';
 import { taxOn } from './tax.js';
+import { resolveBillingPlace } from './tax-surcharges.js';
 
 /**
  * Fallback rate, for an account whose billing state is unset or unknown.
@@ -147,7 +148,10 @@ export function usageSummary(tenantId, periodStart, periodEnd) {
   // customer reads one number all month and is billed another.
   const discount = Math.round((listTotal * (tenant.discount_pct || 0)) / 100);
   const subtotal = listTotal - discount;
-  const rated = taxOn({ state: tenant.billing_state, subtotalCents: subtotal, seats });
+  // The county and city as the invoice will work them out, so the estimate
+  // carries the same surcharge lines the bill will.
+  const place = resolveBillingPlace(tenant);
+  const rated = taxOn({ state: tenant.billing_state, county: place.county, city: place.city, subtotalCents: subtotal, seats });
   const taxCents = rated.known ? rated.total_cents : Math.round(subtotal * TAX_RATE);
 
   return {
@@ -187,6 +191,9 @@ export function usageSummary(tenantId, periodStart, periodEnd) {
     carrier_tax_cents: Math.round(calls.call_tax_cents),
     carrier_total_cents: Math.round(calls.cost_cents + calls.call_tax_cents),
     tax: rated,
+    // Which county the surcharges are for and how that was worked out -- or
+    // that it could not be, and which counties the ZIP code could mean.
+    tax_place: place,
     tax_cents: taxCents,
     estimated_total_cents: subtotal + taxCents,
   };
@@ -293,7 +300,14 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
   // The 911 fee belongs inside tax rather than beside it as a line item: the
   // items have to add up to the subtotal, and a line whose amount lives in
   // tax_cents would make them add up to something else.
-  const rated = taxOn({ state: tenant.billing_state, subtotalCents: subtotal, seats });
+  //
+  // Where the state is billed line by line (services/tax-surcharges.js) the
+  // tax is the federal and state universal service funds and the state,
+  // county and city surcharges, each kept beside the invoice as its own line
+  // in invoice_surcharges -- what was charged for which jurisdiction, as it
+  // was charged, whatever the rates are changed to afterwards.
+  const place = resolveBillingPlace(tenant);
+  const rated = taxOn({ state: tenant.billing_state, county: place.county, city: place.city, subtotalCents: subtotal, seats });
   const tax = rated.known ? rated.total_cents : Math.round(subtotal * TAX_RATE);
   // Numbered for the period and the account. A period that has had an invoice
   // voided gets the next number in its sequence -- INV-202609-0001-2 -- so the
@@ -309,8 +323,8 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
       .prepare(
         `INSERT INTO invoices (tenant_id, reseller_id, number, period_start, period_end,
                                status, subtotal_cents, tax_cents, total_cents, due_date,
-                               tax_state, e911_cents, seats)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                               tax_state, e911_cents, seats, tax_county, tax_city)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         tenantId,
@@ -329,7 +343,18 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
         rated.known ? rated.state : '',
         rated.known ? rated.e911_cents : 0,
         seats,
+        rated.known && rated.itemised ? place.county : '',
+        rated.known && rated.itemised ? place.city : '',
       );
+    const surcharge = db.prepare(
+      `INSERT INTO invoice_surcharges (invoice_id, code, level, state, jurisdiction, name, kind, rate,
+                                       applies_to_pct, base_cents, quantity, amount_cents)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    );
+    for (const l of rated.known ? rated.lines : []) {
+      surcharge.run(info.lastInsertRowid, l.code, l.level, l.state, l.jurisdiction, l.name, l.kind, l.rate,
+        l.applies_to_pct, l.base_cents, l.quantity, l.amount_cents);
+    }
     const line = db.prepare(
       `INSERT INTO invoice_items (invoice_id, kind, description, quantity, unit_cents, amount_cents,
                                   wholesale_cents)
@@ -649,4 +674,9 @@ export function payInvoice(invoiceId, { amountCents, method = 'card', reference 
   });
   run();
   return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
+}
+
+/** The surcharge lines an invoice was charged, in the order they print. */
+export function invoiceSurcharges(invoiceId) {
+  return db.prepare('SELECT * FROM invoice_surcharges WHERE invoice_id = ? ORDER BY id').all(invoiceId);
 }

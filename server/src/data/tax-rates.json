@@ -283,7 +283,7 @@
     "state": "OH",
     "name": "Ohio",
     "tax_pct": 7.2,
-    "e911_cents": 40,
+    "e911_cents": 60,
     "basis": "sales-tax proxy",
     "note": "Approximated from the combined state-level sales tax rate, which is not how telecom is taxed everywhere."
   },

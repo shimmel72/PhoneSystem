@@ -11,10 +11,25 @@ import { numberProvider } from '../services/number-provider.js';
 import { uniqueSlug } from '../lib/slug.js';
 import { assertPlanUsable } from '../lib/plans.js';
 import { ensureTenantTrunk } from '../services/trunk-provider.js';
+import { countiesOf } from '../services/tax-surcharges.js';
 import { applyTenantTax } from '../services/tenant-tax.js';
 import { checkDestination, describeDestination } from '../lib/destinations.js';
 import { createDefaultOrbit } from '../lib/parking.js';
 import { asterisk, NOTIFY_TARGET } from '../services/asterisk.js';
+
+/**
+ * A county as an account may carry it: one the state has a surcharge row
+ * for, or none. Anything else is a typo that would silently bill no county
+ * line at all.
+ */
+function checkedCounty(state, county) {
+  const name = String(county ?? '').trim();
+  if (!name) return '';
+  if (!countiesOf(state).some((c) => c.name === name)) {
+    throw new HttpError(422, `${name} is not a county ${state || 'this state'} has surcharges for`);
+  }
+  return name;
+}
 
 export const router = Router();
 
@@ -201,6 +216,12 @@ const tenantSchema = z.object({
   // the account's calls are costed at. Empty means nobody has said, which is
   // costed as no tax and reported rather than guessed at.
   billing_state: z.string().length(2).or(z.literal('')).optional(),
+  // Where in the state: the county and the city, which decide the county and
+  // city surcharges in a state billed line by line. Empty county means "work
+  // it out from the address", which is done only when the ZIP code lies in
+  // one county.
+  billing_county: z.string().trim().max(60).optional(),
+  billing_city: z.string().trim().max(60).optional(),
   timezone: z.string().optional(),
   status: z.enum(['active', 'suspended', 'trial']).optional(),
   // Kari's Law: who on site is alerted when 911 is dialled. An account
@@ -330,6 +351,13 @@ router.post(
           body.max_subscriptions ?? null,
         );
       const id = info.lastInsertRowid;
+      if (body.billing_county || body.billing_city) {
+        db.prepare('UPDATE tenants SET billing_county = ?, billing_city = ? WHERE id = ?').run(
+          checkedCounty((body.billing_state ?? '').toUpperCase(), body.billing_county ?? ''),
+          body.billing_city ?? '',
+          id,
+        );
+      }
       if (body.admin_email) {
         // The first login starts on the account's default plan -- otherwise a
         // brand new account has nobody subscribed and nothing to invoice.
@@ -464,7 +492,7 @@ router.patch(
       // max_subscriptions is upstream-only for the same reason as the rest of
       // the commercial fields: it is what the account bought, and the party
       // that bought it does not get to raise it.
-      : ['name', 'billing_email', 'phone', 'address', 'billing_state', 'timezone', 'status',
+      : ['name', 'billing_email', 'phone', 'address', 'billing_state', 'billing_county', 'billing_city', 'timezone', 'status',
          'max_channels', 'max_subscriptions', 'plan_id', 'emergency_notify', 'phi_mode',
          'telnyx_connection_id',
          'international_enabled', 'premium_enabled',
@@ -503,6 +531,16 @@ router.patch(
       if (!type || type === 'hangup') continue;
       const why = checkDestination(tenant.id, { type, id });
       if (why) throw new HttpError(422, `${what}: ${why}`);
+    }
+
+    // A county belongs to a state. One that is not in the state the account
+    // is (now) billed in is refused, and moving the account to another state
+    // drops the county it had rather than carrying Jefferson County into
+    // Pennsylvania.
+    if (!req.scope.isCustomer) {
+      const state = String(body.billing_state ?? tenant.billing_state ?? '').toUpperCase();
+      if (body.billing_county !== undefined) body.billing_county = checkedCounty(state, body.billing_county);
+      else if (body.billing_state !== undefined && state !== String(tenant.billing_state ?? '').toUpperCase()) body.billing_county = '';
     }
 
     const sets = [];

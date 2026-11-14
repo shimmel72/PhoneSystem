@@ -130,6 +130,9 @@ const quoteSchema = z.object({
   term_months: z.coerce.number().int().min(1).max(120).optional(),
   discount_pct: z.coerce.number().min(0).max(100).optional(),
   billing_state: z.string().length(2).or(z.literal('')).optional(),
+  // Where in the state, for a state whose surcharges are itemised.
+  billing_county: z.string().trim().max(60).optional(),
+  billing_city: z.string().trim().max(60).optional(),
   notes: z.string().max(4000).optional(),
   items: z.array(itemSchema).max(100).optional(),
 });
@@ -194,7 +197,7 @@ router.get(
         // Where the service is billed decides the tax, so the form needs the
         // list -- and it comes from the same table the arithmetic uses,
         // rather than a copy in the page that could drift from it.
-        states: listRates().map((r) => ({ state: r.state, name: r.name, tax_pct: r.tax_pct, e911_cents: r.e911_cents })),
+        states: listRates().map((r) => ({ state: r.state, name: r.name, tax_pct: r.tax_pct, e911_cents: r.e911_cents, itemised: Boolean(r.itemised) })),
         // A typical local number, so a quote does not start with a blank
         // price for the one line every deal has.
         default_number_cents:
@@ -264,6 +267,8 @@ router.post(
       termMonths: body.term_months ?? 12,
       discountPct: body.discount_pct ?? 0,
       billingState: body.billing_state ?? '',
+      billingCounty: body.billing_county ?? '',
+      billingCity: body.billing_city ?? '',
       notes: body.notes ?? '',
       createdBy: req.user.email,
       items: body.items ?? [],

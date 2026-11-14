@@ -7,6 +7,7 @@ import { useTenant } from '../lib/tenant';
 import { useReseller } from '../lib/reseller';
 import { del, patch, post, useAction } from '../lib/hooks';
 import { money, number, phone } from '../lib/format';
+import { TaxPlaceFields } from '../components/tax-surcharges';
 import {
   Badge, Button, Card, Column, cx, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, StatusDot, statusTone, useToast,
@@ -36,6 +37,8 @@ type Tenant = {
   address: string;
   /** Two-letter state. Decides the tax on the invoice and on the account's calls. */
   billing_state?: string;
+  billing_county?: string;
+  billing_city?: string;
   max_channels: number;
   telnyx_connection_id?: string;
   /** Whether this account's calls may carry protected health information. */
@@ -393,6 +396,8 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
       phone: '',
       address: '',
       billing_state: '',
+      billing_county: '',
+      billing_city: '',
       max_channels: 20,
       max_subscriptions: '',
       phi_mode: false,
@@ -645,17 +650,31 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
           <Field label="Billed in" hint="Decides the tax on the invoice and on calls">
             <Select
               value={form.billing_state ?? ''}
-              onChange={(e) => set({ billing_state: e.target.value })}
+              // A county belongs to a state: moving the account to another
+              // state drops the county it had.
+              onChange={(e) => set({ billing_state: e.target.value, billing_county: '' })}
             >
               <option value="">Not set — no tax applied</option>
               {states.map((st: any) => (
                 <option key={st.state} value={st.state}>
-                  {st.name} — {st.tax_pct}%
+                  {st.name} — {st.itemised ? 'itemised surcharges' : `${st.tax_pct}%`}
                 </option>
               ))}
             </Select>
           </Field>
         </div>
+
+        {/* Where in the state, for a state billed line by line: the county
+            and city surcharges need a county and a city. Shows nothing for
+            any other state. */}
+        <TaxPlaceFields
+          state={form.billing_state ?? ''}
+          address={form.address ?? ''}
+          tenantId={tenant?.id}
+          county={form.billing_county ?? ''}
+          city={form.billing_city ?? ''}
+          onChange={(p) => set(p)}
+        />
 
         {!tenant && (
           <div className="space-y-4 border-t border-slate-200 pt-4 dark:border-neutral-800">

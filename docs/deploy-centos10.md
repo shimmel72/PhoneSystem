@@ -1180,6 +1180,10 @@ call out at all.
 - [ ] Send a quote to yourself and accept it from the link
 - [ ] **Review the tax table** — it ships as 51 unverified estimates and the
       screen says so
+- [ ] **Review the Ohio surcharges** on the same screen — federal USF, state
+      and county sales tax and the 911 fee go on every Ohio bill as their own
+      lines, at shipped rates nobody at your company has checked. See
+      [pricing.md](pricing.md#surcharges-a-state-billed-line-by-line)
 - [ ] Review the wholesale rates; the seeded ones are illustrative. One deck
       costs every account, and an empty one records every call at $0.00
 - [ ] Set the billing state on each account — it is the tax added on top of

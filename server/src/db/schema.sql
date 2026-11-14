@@ -2263,6 +2263,70 @@ CREATE TABLE IF NOT EXISTS tax_rates (
   updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
+-- -------------------------------------------------------------- surcharges
+--
+-- The itemised version of the tax above, for a state that has been set up
+-- properly (tax_rates.itemised = 1; Ohio is the first). One row per charge
+-- that goes on a bill as its own line:
+--
+--   federal  state 'US'. The Federal Universal Service Fund: the FCC's
+--            contribution factor, on the share of the bill the FCC treats as
+--            interstate (applies_to_pct -- 64.9 for interconnected VoIP).
+--   state    a state universal service fund, the state's sales tax, any
+--            state fee.
+--   county   what the customer's county adds; `jurisdiction` is the county.
+--   city     what their city adds, where one does; `jurisdiction` is the city.
+--
+-- `kind` is percent (of the bill's subtotal) or per_line (cents per seat per
+-- month). The per-line 911 fee stays on tax_rates, where it has always been.
+--
+-- `seed_rate` is what the platform shipped for the row. A row whose rate
+-- still equals it has not been edited, and moves when the shipped figure does
+-- (a county changes its rate, the FCC sets a new quarter's factor); a row
+-- somebody set by hand is theirs and is left alone. Null on a row somebody
+-- added.
+CREATE TABLE IF NOT EXISTS tax_surcharges (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  code           TEXT    NOT NULL UNIQUE,   -- 'US:fusf', 'OH:sales', 'OH:county:Jefferson'
+  state          TEXT    NOT NULL,          -- 'US' for federal, else the state
+  level          TEXT    NOT NULL,          -- federal | state | county | city
+  jurisdiction   TEXT    NOT NULL DEFAULT '',
+  name           TEXT    NOT NULL,          -- as it reads on the invoice
+  kind           TEXT    NOT NULL DEFAULT 'percent',  -- percent | per_line
+  rate           REAL    NOT NULL DEFAULT 0,          -- percent, or cents per line
+  applies_to_pct REAL    NOT NULL DEFAULT 100,
+  enabled        INTEGER NOT NULL DEFAULT 1,
+  -- 'quarterly' for a rate that is reset every quarter, so the page can say
+  -- when a new quarter has begun and nobody has looked.
+  review         TEXT    NOT NULL DEFAULT '',
+  note           TEXT    NOT NULL DEFAULT '',
+  seed_rate      REAL,
+  verified_at    TEXT,
+  verified_by    TEXT    NOT NULL DEFAULT '',
+  updated_at     TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_surcharge_place ON tax_surcharges(state, level, jurisdiction);
+
+-- What each invoice was charged, line by line, as it was charged. Kept with
+-- the invoice because the rates move: this is what is owed to each
+-- jurisdiction for that bill, whatever the table says today.
+CREATE TABLE IF NOT EXISTS invoice_surcharges (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  invoice_id     INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  code           TEXT    NOT NULL,
+  level          TEXT    NOT NULL,
+  state          TEXT    NOT NULL DEFAULT '',
+  jurisdiction   TEXT    NOT NULL DEFAULT '',
+  name           TEXT    NOT NULL,
+  kind           TEXT    NOT NULL DEFAULT 'percent',
+  rate           REAL    NOT NULL DEFAULT 0,
+  applies_to_pct REAL    NOT NULL DEFAULT 100,
+  base_cents     INTEGER NOT NULL DEFAULT 0,
+  quantity       REAL    NOT NULL DEFAULT 0,
+  amount_cents   INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_invoice_surcharges ON invoice_surcharges(invoice_id);
+
 -- ------------------------------------------------------------------ quotes
 --
 -- What a deal would cost before it exists. Sits alongside billing rather than

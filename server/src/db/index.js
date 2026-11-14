@@ -6,6 +6,7 @@ import { webSecret } from '../lib/slug.js';
 import { STARTER_PHONE_MODELS } from '../data/phone-models.js';
 import { starterFor, templateStanding } from '../lib/template-standing.js';
 import { deviceCodecs, SHIPPED_DEVICE_CODECS } from '../lib/sip.js';
+import { syncShippedSurcharges } from '../lib/surcharge-seed.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -683,6 +684,16 @@ export const ADDED_COLUMNS = [
   ['invoices', 'e911_cents', 'INTEGER NOT NULL DEFAULT 0'],
   ['invoices', 'seats', 'INTEGER NOT NULL DEFAULT 0'],
   ['invoice_items', 'wholesale_cents', 'REAL NOT NULL DEFAULT 0'],
+  // Itemised surcharges (tax_surcharges): which states use them in place of
+  // the single percentage, and the county and city an account, a quote and an
+  // invoice are taxed in -- a county surcharge needs a county.
+  ['tax_rates', 'itemised', 'INTEGER NOT NULL DEFAULT 0'],
+  ['tenants', 'billing_county', "TEXT NOT NULL DEFAULT ''"],
+  ['tenants', 'billing_city', "TEXT NOT NULL DEFAULT ''"],
+  ['quotes', 'billing_county', "TEXT NOT NULL DEFAULT ''"],
+  ['quotes', 'billing_city', "TEXT NOT NULL DEFAULT ''"],
+  ['invoices', 'tax_county', "TEXT NOT NULL DEFAULT ''"],
+  ['invoices', 'tax_city', "TEXT NOT NULL DEFAULT ''"],
   // What a paged leg leaves behind: which group paged it, where its audio
   // was being sent, where its SIP came from, and whether the audio was
   // encrypted. The first three are the diagnosis of a silent page.
@@ -1948,6 +1959,7 @@ export function migrate() {
   seedEndpointUsers();
 
   taxSeed();
+  surchargeSeed();
   agreementSeed();
   offerStarterPhoneModels();
   refreshStarterPhoneModels();
@@ -1991,6 +2003,25 @@ function taxSeed() {
     `[db] loaded ${rows.length} starting tax rate(s) -- estimates, none verified. ` +
       'Review them under Settings > Tax rates before billing.',
   );
+}
+
+/**
+ * The itemised surcharges the platform ships (federal USF, and Ohio's state,
+ * county and city lines), brought up to date on every start -- see
+ * lib/surcharge-seed.js for what moves and what is left alone.
+ */
+function surchargeSeed() {
+  const r = syncShippedSurcharges(db);
+  if (r.added) {
+    console.log(
+      `[db] loaded ${r.added} tax surcharge(s) -- from their sources, none verified by you. ` +
+        'Review them under Tax rates before the next invoice run.',
+    );
+  }
+  for (const state of r.itemised) console.log(`[db] ${state} invoices now carry itemised surcharges in place of its single tax percentage`);
+  for (const line of r.e911) console.log(`[db] 911 fee brought up to date -- ${line}`);
+  for (const line of r.moved) console.log(`[db] surcharge rate updated -- ${line}`);
+  for (const line of r.kept) console.log(`[db] surcharge left as you set it -- ${line}`);
 }
 
 /**

@@ -53,7 +53,7 @@ export const effectiveStatus = (quote) => (isExpired(quote) ? 'expired' : quote.
  * month, and it is not recoverable afterwards -- by then the customer has the
  * number.
  */
-export function totalsFor(items, { discountPct = 0, billingState = '' } = {}) {
+export function totalsFor(items, { discountPct = 0, billingState = '', billingCounty = '', billingCity = '' } = {}) {
   // Extends a line: quantity times unit price. Not for counting quantities --
   // that is `count` below, and using this one for seats squares the seat
   // count, which a flat-margin agreement then pays out on.
@@ -76,7 +76,10 @@ export function totalsFor(items, { discountPct = 0, billingState = '' } = {}) {
   // Tax is on the recurring service. A one-time install is taxed differently
   // (often not at all as a communications service), and guessing at it would
   // be inventing a number rather than estimating one.
-  const tax = taxOn({ state: billingState, subtotalCents: monthly, seats });
+  // In a state billed line by line the county decides one of the lines, so a
+  // quote carries the county it is for; without one the county line is left
+  // off and the totals say so.
+  const tax = taxOn({ state: billingState, county: billingCounty, city: billingCity, subtotalCents: monthly, seats });
 
   return {
     monthly_list_cents: round(monthlyList),
@@ -185,7 +188,7 @@ export function detailFor(quoteId) {
   if (!quote) throw new HttpError(404, 'Quote not found');
 
   const items = itemsOf(quote.id);
-  const totals = totalsFor(items, { discountPct: quote.discount_pct, billingState: quote.billing_state });
+  const totals = totalsFor(items, { discountPct: quote.discount_pct, billingState: quote.billing_state, billingCounty: quote.billing_county, billingCity: quote.billing_city });
   // The seller needs the link, to copy or re-send. They do not need the raw
   // token, and a token in a response is a token in a browser history, a proxy
   // log and whatever else sees the wire -- so what leaves here is the URL,
@@ -304,7 +307,7 @@ export function listQuotes({ resellerIds, status, q, limit = 100, offset = 0 } =
   // quote as still open.
   const withStatus = rows.map((row) => {
     const items = itemsOf(row.id);
-    const totals = totalsFor(items, { discountPct: row.discount_pct, billingState: row.billing_state });
+    const totals = totalsFor(items, { discountPct: row.discount_pct, billingState: row.billing_state, billingCounty: row.billing_county, billingCity: row.billing_city });
     // A list of quotes is not a place to hand out links to all of them.
     const { accept_token, ...rest } = row;
     return {
@@ -345,7 +348,7 @@ function nextReference() {
   return `QUO-${year}-${String(n).padStart(4, '0')}`;
 }
 
-export function createQuote({ resellerId, prospectName, prospectContact = '', prospectEmail = '', tenantId = null, validUntil = null, termMonths = 12, discountPct = 0, billingState = '', notes = '', createdBy = '', items = [] }) {
+export function createQuote({ resellerId, prospectName, prospectContact = '', prospectEmail = '', tenantId = null, validUntil = null, termMonths = 12, discountPct = 0, billingState = '', billingCounty = '', billingCity = '', notes = '', createdBy = '', items = [] }) {
   const reseller = db.prepare('SELECT id FROM resellers WHERE id = ?').get(Number(resellerId));
   if (!reseller) throw new HttpError(422, 'That reseller does not exist');
 
@@ -355,8 +358,8 @@ export function createQuote({ resellerId, prospectName, prospectContact = '', pr
         .prepare(
           `INSERT INTO quotes (reference, reseller_id, prospect_name, prospect_contact, prospect_email,
                                tenant_id, valid_until, term_months, discount_pct, billing_state,
-                               notes, created_by)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+                               billing_county, billing_city, notes, created_by)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         )
         .run(
           nextReference(),
@@ -369,6 +372,8 @@ export function createQuote({ resellerId, prospectName, prospectContact = '', pr
           termMonths,
           discountPct,
           String(billingState || '').toUpperCase().slice(0, 2),
+          String(billingCounty || '').trim().slice(0, 60),
+          String(billingCity || '').trim().slice(0, 60),
           notes,
           createdBy,
         ).lastInsertRowid,
@@ -444,7 +449,7 @@ export function updateQuote(id, fields, items) {
     throw new HttpError(409, `This quote has been ${quote.status} and can no longer be changed`);
   }
 
-  const allowed = ['prospect_name', 'prospect_contact', 'prospect_email', 'tenant_id', 'valid_until', 'term_months', 'discount_pct', 'billing_state', 'notes'];
+  const allowed = ['prospect_name', 'prospect_contact', 'prospect_email', 'tenant_id', 'valid_until', 'term_months', 'discount_pct', 'billing_state', 'billing_county', 'billing_city', 'notes'];
   const sets = [];
   const params = [];
   for (const key of allowed) {
@@ -903,8 +908,8 @@ export function convertQuote(id, { by = '' } = {}) {
       db
         .prepare(
           `INSERT INTO tenants (reseller_id, plan_id, name, slug, sip_domain, billing_email,
-                                billing_state, discount_pct, sold_seats, status)
-           VALUES (?,?,?,?,?,?,?,?,?, 'active')`,
+                                billing_state, billing_county, billing_city, discount_pct, sold_seats, status)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?, 'active')`,
         )
         .run(
           quote.reseller_id,
@@ -914,6 +919,10 @@ export function convertQuote(id, { by = '' } = {}) {
           `${slug}.${process.env.SIP_ROOT_DOMAIN || 'sip.example.com'}`,
           quote.prospect_email,
           quote.billing_state,
+          // The county and city the quote's surcharges were worked out for,
+          // so the first invoice carries the lines the quote showed.
+          quote.billing_county || '',
+          quote.billing_city || '',
           // The terms somebody signed, carried onto the account that has to
           // honour them. Without this the discount lived only on the quote:
           // every user added afterwards billed at plan list price, and the

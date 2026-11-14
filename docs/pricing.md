@@ -290,6 +290,62 @@ this — see the tax rates screen.
 
 ---
 
+## Surcharges: a state billed line by line
+
+Most states carry one percentage and a 911 fee per line, and a bill shows
+"State tax". A state can instead be **billed line by line**: each charge is
+its own line on the invoice and the quote, at its own rate, owed to its own
+body. Ohio ships this way; any other state is one switch on **Tax rates →
+(state) → Bill this state line by line**, after which its lines are added by
+hand.
+
+What an Ohio bill carries, as shipped:
+
+| Line | Rate | Owed to | Source |
+|---|---|---|---|
+| Federal Universal Service Fund | the FCC's quarterly factor, on 64.9% of the bill | USAC | FCC contribution-factor notice; 64.9% is the interconnected-VoIP safe harbor |
+| Ohio Universal Service Fund | 0% — puts no line on a bill | — | none found for VoIP; the row is there to hold a rate if one arrives |
+| Ohio state sales tax | 5.75% | Ohio | ORC 5739.02 |
+| *County* sales tax | 0.75%–2.5%, by county, transit authority included | Ohio, for the county | the Department of Taxation's rate file |
+| Ohio Next Generation 9-1-1 Access Fee | 60¢ a line a month | Ohio | ORC 128.41 |
+| *City* surcharge | none shipped | — | Ohio's cities levy no sales tax; a line can be added for one |
+
+Every rate is on **Tax rates**, can be changed there by the platform
+operator, and stays marked *not checked by you* until somebody ticks it.
+**They are shipped figures, not advice** — confirm them with whoever files
+your returns before the first invoice goes out.
+
+**Which county.** The county chosen on the account wins. With none chosen
+the portal uses the ZIP code of the account's verified 911 address, then of
+its typed address — but only when that ZIP lies in one county. About a third
+of Ohio's ZIPs cross a county line; for those the account form lists the
+candidates, and until one is picked the bill carries no county line and says
+so. The form shows the county an invoice would use.
+
+**Keeping the rates current.**
+
+- *Federal USF* changes every quarter. The page warns when a new quarter has
+  started and the row has not been looked at since. Set the new factor on the
+  row, or take it with the next update: an update moves a row that still
+  holds the shipped figure, and leaves alone one you have changed (the page
+  then shows the two disagree).
+- *County rates* change a few times a year. `npm run ohio-tax-rates` reads
+  the Department of Taxation's current file and rewrites
+  `server/src/data/ohio-sales-tax.json` (`-- --dry-run` to look first); the
+  next restart applies it by the same rule.
+
+**What the charge is taken on.** Percentage lines are taken on the invoice's
+whole subtotal after discount, and the 911 fee on its seats. The statute
+counts the 911 fee per voice channel — the outbound calls a customer can
+have at once, at most 100 — which is the same number only where every seat
+has one line. If part of what you bill is not taxable service, lower the
+line's "Charged on % of the bill" rather than its rate.
+
+An invoice keeps the lines it was charged, with the rate and the amount each
+was taken on, so a rate changed later does not rewrite a bill already sent.
+
+---
+
 ## The Tax Tool: the year's money, laid out for a return
 
 For the platform operator only, under Invoices: **Tax Tool** opens the year in
@@ -302,6 +358,11 @@ the way a federal and a state return want it.
 - **Held for the states.** The tax those invoices charged, split into the
   state percentage and the per-line 911 fee, by state. That money is the
   state's, not income, and the table is the remittance schedule.
+- **By surcharge.** For a state billed line by line, each line by quarter —
+  federal universal service, the state, each county, each city — with the
+  rate it was charged at and the amount it was taken on. This is what a
+  quarterly filing is filled in from, since those lines are owed to
+  different bodies.
 - **Out.** What the platform paid or owes on the business: the carrier cost
   of every call it carried at the wholesale rate deck, the state tax on that
   cost, and what each reseller earned under their agreement.

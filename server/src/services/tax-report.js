@@ -53,6 +53,51 @@ export function reportYears() {
 }
 
 /**
+ * What was charged for each surcharge in the year, quarter by quarter.
+ *
+ * From the lines kept beside each invoice (invoice_surcharges), so it is what
+ * was charged at the rate of the day, not today's rate applied backwards. One
+ * row per quarter and surcharge: the federal universal service fund, each
+ * state line, each county, each city -- which is who the money is owed to
+ * and what a return for that quarter is filled in from. Voided invoices are
+ * left out. `paid_cents` is the part on invoices that have been paid in
+ * full, for anybody remitting on a cash basis.
+ */
+function surchargesIn(year) {
+  const quarter = (date) => `${date.slice(0, 4)}-Q${Math.floor((Number(date.slice(5, 7)) - 1) / 3) + 1}`;
+  const rows = db
+    .prepare(
+      `SELECT s.*, i.issued_at, i.status
+         FROM invoice_surcharges s
+         JOIN invoices i ON i.id = s.invoice_id
+        WHERE substr(i.issued_at, 1, 4) = ? AND i.status != 'void'
+        ORDER BY i.issued_at, s.id`,
+    )
+    .all(String(year));
+  const order = { federal: 0, state: 1, county: 2, city: 3 };
+  const groups = new Map();
+  for (const r of rows) {
+    const key = `${quarter(r.issued_at)}|${r.code}`;
+    if (!groups.has(key)) {
+      groups.set(key, {
+        quarter: quarter(r.issued_at), code: r.code, level: r.level, state: r.state, jurisdiction: r.jurisdiction,
+        name: r.name, kind: r.kind, rates: new Set(), invoices: 0, base_cents: 0, lines: 0, amount_cents: 0, paid_cents: 0,
+      });
+    }
+    const g = groups.get(key);
+    g.rates.add(r.kind === 'per_line' ? `$${dollars(r.rate)}/line` : `${r.rate}%${r.applies_to_pct !== 100 ? ` of ${r.applies_to_pct}%` : ''}`);
+    g.invoices += 1;
+    g.base_cents += r.base_cents;
+    g.lines += r.quantity;
+    g.amount_cents += r.amount_cents;
+    if (r.status === 'paid') g.paid_cents += r.amount_cents;
+  }
+  return [...groups.values()]
+    .map((g) => ({ ...g, rates: [...g.rates].join(', ') }))
+    .sort((a, b) => a.quarter.localeCompare(b.quarter) || order[a.level] - order[b.level] || a.state.localeCompare(b.state) || a.jurisdiction.localeCompare(b.jurisdiction) || a.name.localeCompare(b.name));
+}
+
+/**
  * Every invoice issued in the year, with its tax split, its wholesale value
  * and what has been paid on it.
  */
@@ -370,7 +415,8 @@ export function taxReport(year) {
 
   const notes = [
     'An invoice counts in the year it was issued; a payment in the year it was received; a call on the day it was made.',
-    'Tax collected -- the state percentage and the per-line 911 fee -- is money held for the state, not income. Service revenue is what was invoiced with that tax taken out.',
+    'Tax collected -- the state percentage or, in a state billed line by line, its surcharges, and the per-line 911 fee -- is money held for whoever it is owed to, not income. Service revenue is what was invoiced with that tax taken out.',
+    'In a state billed line by line the "tax and surcharges" figure holds lines owed to different bodies: the federal universal service fund, the state, a county, a city. surcharges.csv splits it by line and quarter, at the rate each invoice was charged.',
     'Reseller payouts are what each reseller earned under the agreement they are on today, applied to every invoice in the year. Terms that changed during the year are not reconstructed.',
     'Carrier cost is the wholesale rate deck applied to every call carried, plus the state tax on that cost. What the carrier actually charged for number rental is not recorded in the portal and is not here.',
     'A voided invoice is listed and counted in nothing.',
@@ -391,6 +437,9 @@ export function taxReport(year) {
     months: monthRows,
     quarters,
     by_state: [...states.values()].map(settle).sort((a, b) => b.total_cents - a.total_cents),
+    // The itemised surcharges, by who they are owed to: the remittance
+    // schedule for the states billed line by line.
+    by_surcharge: surchargesIn(y),
     by_reseller: [...resellers.values()].map(settle).sort((a, b) => b.total_cents - a.total_cents),
     by_customer: [...customers.values()].map(settle).sort((a, b) => b.total_cents - a.total_cents),
     invoices,
@@ -418,7 +467,7 @@ const bucketColumns = (first) => [
   { header: 'Invoices', value: (r) => r.invoices },
   { header: 'Service revenue (USD)', value: (r) => dollars(r.subtotal_cents) },
   { header: 'Discounts given (USD)', value: (r) => dollars(r.discount_cents) },
-  { header: 'State tax collected (USD)', value: (r) => dollars(r.state_tax_cents) },
+  { header: 'Tax and surcharges collected (USD)', value: (r) => dollars(r.state_tax_cents) },
   { header: '911 fees collected (USD)', value: (r) => dollars(r.e911_cents) },
   { header: 'Tax collected total (USD)', value: (r) => dollars(r.tax_cents) },
   { header: 'Invoiced total (USD)', value: (r) => dollars(r.total_cents) },
@@ -436,7 +485,7 @@ const bucketColumns = (first) => [
   { header: 'Estimated invoices', value: (r) => r.estimated },
 ];
 
-export const CSV_SECTIONS = ['summary', 'months', 'quarters', 'states', 'resellers', 'customers', 'invoices', 'payments', 'calls'];
+export const CSV_SECTIONS = ['summary', 'months', 'quarters', 'states', 'surcharges', 'resellers', 'customers', 'invoices', 'payments', 'calls'];
 
 /** One section of the report as CSV. */
 export function taxReportCsv(report, section) {
@@ -456,6 +505,20 @@ export function taxReportCsv(report, section) {
         { header: '911 fee now (USD per line)', value: (r) => (r.e911_cents_now == null ? '' : dollars(r.e911_cents_now)) },
         { header: 'Rate verified', value: (r) => (r.verified ? 'yes' : 'no') },
         ...bucketColumns({ header: 'Period', value: () => `Tax year ${report.year}` }).slice(1),
+      ]);
+    case 'surcharges':
+      return csv(report.by_surcharge, [
+        { header: 'Quarter', value: (r) => r.quarter },
+        { header: 'Owed to', value: (r) => ({ federal: 'Federal', state: 'State', county: 'County', city: 'City' })[r.level] },
+        { header: 'State', value: (r) => (r.state === 'US' ? '' : r.state) },
+        { header: 'County or city', value: (r) => r.jurisdiction },
+        { header: 'Surcharge', value: (r) => r.name },
+        { header: 'Rate charged', value: (r) => r.rates },
+        { header: 'Invoices', value: (r) => r.invoices },
+        { header: 'Charged on (USD)', value: (r) => (r.kind === 'per_line' ? '' : dollars(r.base_cents)) },
+        { header: 'Lines', value: (r) => (r.kind === 'per_line' ? r.lines : '') },
+        { header: 'Charged (USD)', value: (r) => dollars(r.amount_cents) },
+        { header: 'On paid invoices (USD)', value: (r) => dollars(r.paid_cents) },
       ]);
     case 'resellers':
       return csv(report.by_reseller, [
@@ -488,7 +551,7 @@ export function taxReportCsv(report, section) {
         { header: 'Seats', value: (r) => r.seats },
         { header: 'Service (USD)', value: (r) => dollars(r.subtotal_cents) },
         { header: 'Discount (USD)', value: (r) => dollars(r.discount_cents) },
-        { header: 'State tax (USD)', value: (r) => dollars(r.state_tax_cents) },
+        { header: 'Tax and surcharges (USD)', value: (r) => dollars(r.state_tax_cents) },
         { header: '911 fees (USD)', value: (r) => dollars(r.e911_cents) },
         { header: 'Tax total (USD)', value: (r) => dollars(r.tax_cents) },
         { header: 'Total (USD)', value: (r) => dollars(r.total_cents) },

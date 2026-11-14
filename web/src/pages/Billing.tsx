@@ -9,6 +9,7 @@ import {
   Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, StatusDot, statusTone,
 } from '../components/ui';
+import { taxLineLabel, type TaxLine } from '../components/tax-surcharges';
 
 /** Customer-facing billing: what you owe, what you used, how you pay. */
 export function Billing() {
@@ -101,10 +102,24 @@ export function Billing() {
                   <dd className="tnum">− {money(usage.discount_cents)}</dd>
                 </div>
               )}
-              <div className="flex justify-between gap-2 border-t border-slate-200 pt-2 dark:border-neutral-800">
-                <dt className="text-slate-500 dark:text-neutral-400">Tax</dt>
-                <dd className="tnum">{money(usage.tax_cents)}</dd>
-              </div>
+              {/* Each tax and surcharge as the invoice will carry it, where
+                  the account's state is billed line by line; one figure
+                  otherwise. */}
+              {usage.tax?.itemised && usage.tax.lines?.length ? (
+                <div className="space-y-1 border-t border-slate-200 pt-2 dark:border-neutral-800">
+                  {usage.tax.lines.map((l: TaxLine) => (
+                    <div key={l.code} className="flex justify-between gap-2">
+                      <dt className="text-slate-500 dark:text-neutral-400">{taxLineLabel(l)}</dt>
+                      <dd className="tnum">{money(l.amount_cents)}</dd>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex justify-between gap-2 border-t border-slate-200 pt-2 dark:border-neutral-800">
+                  <dt className="text-slate-500 dark:text-neutral-400">Tax</dt>
+                  <dd className="tnum">{money(usage.tax_cents)}</dd>
+                </div>
+              )}
               <div className="flex justify-between border-t border-slate-200 pt-2 dark:border-neutral-800">
                 <dt className="font-medium">Estimated total</dt>
                 <dd className="tnum font-semibold">{money(usage.estimated_total_cents)}</dd>
@@ -311,7 +326,11 @@ export function InvoiceDetail({
               <tfoot className="border-t border-slate-200 dark:border-neutral-800">
                 {[
                   ['Subtotal', invoice.subtotal_cents],
-                  ['Tax & surcharges', invoice.tax_cents],
+                  // Line by line where the invoice kept them; an invoice from
+                  // before that, or with nothing kept, shows its one figure.
+                  ...(invoice.surcharges?.length
+                    ? invoice.surcharges.map((l: TaxLine) => [taxLineLabel(l), l.amount_cents])
+                    : [['Tax & surcharges', invoice.tax_cents]]),
                 ].map(([label, value]: any) => (
                   <tr key={label}>
                     <td colSpan={3} className="px-4 py-1.5 text-right text-slate-500 dark:text-neutral-400">{label}</td>

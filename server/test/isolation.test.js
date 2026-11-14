@@ -7475,11 +7475,59 @@ describe('tax rates', () => {
     assert.equal(checked.body.data.verified_by, 'super@platform.demo.com');
   });
 
+  test('surcharges: read by those who sell, written by the platform, and a county must be one the state has', async () => {
+    const list = await api('/platform/tax-surcharges', { token: tokens.northwind });
+    assert.equal(list.status, 200);
+    assert.ok(list.body.data.some((r) => r.code === 'US:fusf'));
+    assert.deepEqual(list.body.states, [{ state: 'OH', name: 'Ohio' }]);
+    assert.equal((await api('/platform/tax-surcharges', { token: tokens.acme })).status, 403);
+    assert.equal((await api('/platform/tax-places?state=OH', { token: tokens.acme })).status, 403);
+
+    const places = await api('/platform/tax-places?state=OH&zip=43952', { token: tokens.northwind });
+    assert.equal(places.body.data.itemised, true);
+    assert.deepEqual(places.body.data.zip_counties, ['Jefferson']);
+    assert.equal((await api('/platform/tax-places?state=PA', { token: tokens.northwind })).body.data.itemised, false);
+    // For an account, what its invoice would work out -- and only for an
+    // account the asker can see.
+    const mine = (await api('/tenants', { token: tokens.northwind })).body.data[0];
+    const forAccount = await api(`/platform/tax-places?state=OH&zip=43952&tenantId=${mine.id}`, { token: tokens.northwind });
+    assert.equal(forAccount.status, 200);
+    assert.ok(forAccount.body.data.resolved && typeof forAccount.body.data.resolved.source === 'string');
+    const theirs = (await api('/tenants', { token: tokens.beacon })).body.data[0];
+    assert.equal((await api(`/platform/tax-places?state=OH&tenantId=${theirs.id}`, { token: tokens.northwind })).status, 404);
+
+    const sales = list.body.data.find((r) => r.code === 'OH:sales');
+    const body = { rate: 5.75, verified: true };
+    assert.equal((await api(`/platform/tax-surcharges/${sales.id}`, { token: tokens.northwind, method: 'PUT', body })).status, 403);
+    const saved = await api(`/platform/tax-surcharges/${sales.id}`, { token: tokens.super, method: 'PUT', body });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    assert.equal(saved.body.data.verified_by, 'super@platform.demo.com');
+    assert.equal((await api(`/platform/tax-surcharges/${sales.id}`, { token: tokens.super, method: 'PUT', body: { rate: 250 } })).status, 422);
+    assert.equal((await api(`/platform/tax-surcharges/${sales.id}`, { token: tokens.super, method: 'DELETE' })).status, 409);
+    assert.equal((await api('/platform/tax-surcharges', { token: tokens.northwind, method: 'POST', body: { state: 'OH', level: 'city', jurisdiction: 'Steubenville', name: 'City fee', rate: 1 } })).status, 403);
+    const added = await api('/platform/tax-surcharges', { token: tokens.super, method: 'POST', body: { state: 'OH', level: 'city', jurisdiction: 'Steubenville', name: 'City fee', rate: 1 } });
+    assert.equal(added.status, 201, JSON.stringify(added.body));
+    assert.equal((await api(`/platform/tax-surcharges/${added.body.data.id}`, { token: tokens.super, method: 'DELETE' })).status, 200);
+
+    // On an account: a real Ohio county is kept, a made-up one refused, and
+    // moving the account out of Ohio drops the county.
+    const acme = (await api('/tenants', { token: tokens.super })).body.data.find((t) => /Acme/.test(t.name));
+    const was = { billing_state: acme.billing_state ?? '', billing_county: acme.billing_county ?? '' };
+    const set = (fields) => api(`/tenants/${acme.id}`, { token: tokens.super, method: 'PATCH', body: fields });
+    assert.equal((await set({ billing_state: 'OH', billing_county: 'Jefferson', billing_city: 'Steubenville' })).body.data.billing_county, 'Jefferson');
+    assert.equal((await set({ billing_county: 'Atlantis' })).status, 422);
+    assert.equal((await set({ billing_state: 'PA' })).body.data.billing_county, '');
+    await set(was);
+  });
+
   test('a changed rate reaches the next quote', async () => {
-    await api('/platform/tax-rates/OH', {
+    // Pennsylvania: a state still on its one estimated percentage. Ohio is
+    // billed line by line now, where that percentage is not used at all --
+    // see surcharges.test.js.
+    await api('/platform/tax-rates/PA', {
       token: tokens.super,
       method: 'PUT',
-      body: { name: 'Ohio', tax_pct: 10, e911_cents: 100 },
+      body: { name: 'Pennsylvania', tax_pct: 10, e911_cents: 100 },
     });
     const plan = (await api('/quotes/options', { token: tokens.northwind })).body.data.plans[0];
     const made = await api('/quotes', {
@@ -7487,7 +7535,7 @@ describe('tax rates', () => {
       method: 'POST',
       body: {
         prospect_name: 'After The Change Co',
-        billing_state: 'OH',
+        billing_state: 'PA',
         items: [{ kind: 'seat', plan_id: plan.id, quantity: 10 }],
       },
     });

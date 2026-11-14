@@ -9,6 +9,7 @@ import {
   Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, Field, Input,
   LoadingBlock, Modal, PageHeader, Select, Toggle, cx,
 } from '../components/ui';
+import { SurchargesCard, useSurcharges } from '../components/tax-surcharges';
 
 /**
  * The tax table, and how much of it anybody has actually checked.
@@ -30,6 +31,8 @@ type Rate = {
   verified_at: string | null;
   verified_by: string;
   updated_at: string;
+  /** Billed line by line (federal and state USF, state, county and city) rather than at tax_pct. */
+  itemised: number;
 };
 
 type Review = { total: number; verified: number; proxied: number };
@@ -44,6 +47,7 @@ export function TaxRates() {
     queryFn: () => api<any>('/platform/tax-rates', { envelope: true }),
   });
 
+  const { data: surcharges } = useSurcharges();
   const rates: Rate[] = data?.data ?? [];
   const review: Review = data?.review ?? { total: 0, verified: 0, proxied: 0 };
   const rows = onlyUnverified ? rates.filter((r) => !r.verified_at) : rates;
@@ -58,7 +62,11 @@ export function TaxRates() {
             <span className="tnum">{r.state}</span> — {r.name}
           </p>
           <p className="text-xs text-slate-500 dark:text-neutral-400">
-            {r.basis === 'communications' ? 'Communications tax' : 'Approximated from sales tax'}
+            {r.itemised
+              ? 'Billed line by line — only the 911 fee here is used'
+              : r.basis === 'communications'
+                ? 'Communications tax'
+                : 'Approximated from sales tax'}
           </p>
         </div>
       ),
@@ -67,7 +75,14 @@ export function TaxRates() {
       key: 'pct',
       header: 'Tax',
       align: 'right',
-      render: (r) => <span className="tnum">{r.tax_pct}%</span>,
+      render: (r) =>
+        r.itemised ? (
+          // The percentage is not what an itemised state is billed at; saying
+          // so here stops it being read as the rate.
+          <Badge tone="info">itemised above</Badge>
+        ) : (
+          <span className="tnum">{r.tax_pct}%</span>
+        ),
     },
     {
       key: 'fee',
@@ -126,13 +141,13 @@ export function TaxRates() {
           the table. Everything below is an estimate until a person says
           otherwise. */}
       <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
-        <p className="font-medium">These are estimates, not tax advice.</p>
+        <p className="font-medium">These are not tax advice — check each figure before it goes on an invoice.</p>
         <p className="mt-1">
-          Real communications tax is federal USF plus state USF plus state, county and city surcharges. It
-          varies well below state level and depends on how the service is classified — Chicago's 911 fee alone
-          is several times the Illinois figure. Most rows below approximate telecom tax with the general{' '}
-          <em>sales</em> tax, which is the wrong basis in several states. Check each one against a current
-          source before billing, and mark it verified so the difference is visible.
+          Real communications tax is federal USF plus state USF plus state, county and city surcharges. Ohio is
+          billed that way: its lines are listed first, each from its published source. Every other state is still
+          one estimated percentage, most of them approximating telecom tax with the general <em>sales</em> tax,
+          which is the wrong basis in several states. Check each figure against a current source and mark it
+          verified, so the difference between checked and unchecked is visible.
         </p>
       </div>
 
@@ -156,6 +171,8 @@ export function TaxRates() {
           sub="Where telecom tax differs from sales tax"
         />
       </div>
+
+      <SurchargesCard canEdit={isSuper} />
 
       <Card>
         <CardHeader
@@ -182,12 +199,19 @@ export function TaxRates() {
         )}
       </Card>
 
-      {editing && <RateEditor rate={editing} onClose={() => setEditing(null)} />}
+      {editing && (
+        <RateEditor
+          rate={editing}
+          // Only a state that has lines of its own can be billed by them.
+          canItemise={(surcharges?.data ?? []).some((s) => s.state === editing.state)}
+          onClose={() => setEditing(null)}
+        />
+      )}
     </>
   );
 }
 
-function RateEditor({ rate, onClose }: { rate: Rate; onClose: () => void }) {
+function RateEditor({ rate, canItemise, onClose }: { rate: Rate; canItemise: boolean; onClose: () => void }) {
   const [form, setForm] = useState({
     name: rate.name,
     tax_pct: rate.tax_pct,
@@ -195,6 +219,7 @@ function RateEditor({ rate, onClose }: { rate: Rate; onClose: () => void }) {
     basis: rate.basis,
     note: rate.note,
     verified: false,
+    itemised: Boolean(rate.itemised),
   });
   const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }));
 
@@ -207,8 +232,9 @@ function RateEditor({ rate, onClose }: { rate: Rate; onClose: () => void }) {
         basis: form.basis,
         note: form.note,
         verified: form.verified,
+        ...(canItemise ? { itemised: form.itemised } : {}),
       }),
-    invalidate: [['tax-rates'], ['quote-options']],
+    invalidate: [['tax-rates'], ['tax-surcharges'], ['tax-places'], ['quote-options']],
     success: form.verified ? `${rate.state} saved and marked verified` : `${rate.state} saved`,
     onDone: onClose,
   });
@@ -266,6 +292,17 @@ function RateEditor({ rate, onClose }: { rate: Rate; onClose: () => void }) {
           className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-brand-500 focus:ring-1 focus:ring-brand-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
         />
       </Field>
+
+      {canItemise && (
+        <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-neutral-800 dark:bg-neutral-950">
+          <Toggle checked={form.itemised} onChange={(v) => set({ itemised: v })} label="Bill this state line by line" />
+          <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">
+            On: invoices and quotes carry the federal universal service fund and this state's own state, county and
+            city surcharges, each as its own line, and the Tax % above is not used. Off: the one percentage above.
+            The 911 fee is charged either way.
+          </p>
+        </div>
+      )}
 
       {/* Separate from saving on purpose. Correcting a typo is not the same
           act as checking a rate against a source, and a table that treated

@@ -244,7 +244,7 @@ describe('the tax tool', () => {
     const lines = csv.buffer.toString('utf8').trim().split('\n');
     assert.equal(lines.length, 1 + 5, 'a header and one line per invoice, voided included');
     assert.match(lines[0], /^Invoice,Issued,/);
-    assert.match(lines[0], /State tax \(USD\),911 fees \(USD\)/);
+    assert.match(lines[0], /Tax and surcharges \(USD\),911 fees \(USD\)/);
     assert.ok(lines.some((l) => l.includes('124.94')), 'amounts are in dollars');
 
     const bad = await call(superToken, `/platform/tax-report.csv?year=${YEAR}&section=secrets`);

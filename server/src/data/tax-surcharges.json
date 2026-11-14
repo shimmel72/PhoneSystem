@@ -1,0 +1,44 @@
+{
+  "itemised_states": ["OH"],
+  "e911": {
+    "OH": {
+      "cents": 60,
+      "was": [25, 40],
+      "name": "Ohio Next Generation 9-1-1 Access Fee",
+      "note": "Sixty cents a month per communications service since 30 September 2025 (ORC 128.41, H.B. 96). For VoIP the statute counts voice channels -- the outbound calls a customer can have at once, at most 100 -- where this portal counts seats."
+    }
+  },
+  "surcharges": [
+    {
+      "code": "US:fusf",
+      "state": "US",
+      "level": "federal",
+      "name": "Federal Universal Service Fund",
+      "kind": "percent",
+      "rate": 42.0,
+      "applies_to_pct": 64.9,
+      "review": "quarterly",
+      "note": "The FCC's contribution factor for the fourth quarter of 2026 (42.0%, public notice DA 26-946), charged on the 64.9% of an interconnected VoIP bill the FCC's safe harbor treats as interstate. The FCC sets a new factor every quarter, and a carrier may not recover more than the factor on a customer's interstate charges."
+    },
+    {
+      "code": "OH:state-usf",
+      "state": "OH",
+      "level": "state",
+      "name": "Ohio Universal Service Fund",
+      "kind": "percent",
+      "rate": 0,
+      "applies_to_pct": 100,
+      "note": "Ohio has no state universal service surcharge on VoIP that we could find, so this is zero and puts no line on a bill. Set a rate here if the PUCO introduces one."
+    },
+    {
+      "code": "OH:sales",
+      "state": "OH",
+      "level": "state",
+      "name": "Ohio state sales tax",
+      "kind": "percent",
+      "rate": 5.75,
+      "applies_to_pct": 100,
+      "note": "Ohio's state sales tax, which covers telecommunications service including VoIP (ORC 5739.01, 5739.02). The county's share is its own line."
+    }
+  ]
+}

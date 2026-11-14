@@ -5,6 +5,10 @@ import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { listRates, rateFor, rateReview, upsertRate } from '../services/tax.js';
+import {
+  addSurcharge, citiesOf, countiesForZip, countiesOf, isItemised, itemisedStates, listSurcharges, removeSurcharge,
+  resolveBillingPlace, surchargeReview, updateSurcharge,
+} from '../services/tax-surcharges.js';
 import { wholesaleDeck, rerateTenant, tenantsPricedBy } from '../services/rating.js';
 import { asterisk } from '../services/asterisk.js';
 import { loadTrunkProvider, adoptConnectionForTenant, outboundProfileId } from '../services/trunk-provider.js';
@@ -622,10 +626,15 @@ router.put(
         // Ticking this is a person saying they checked it against a source.
         // Never inferred from the fact that somebody edited the row.
         verified: z.boolean().optional(),
+        // Bill this state line by line -- federal and state universal
+        // service, state, county and city surcharges -- in place of the one
+        // percentage. See services/tax-surcharges.js.
+        itemised: z.boolean().optional(),
       }),
       req.body,
     );
     const rate = upsertRate({
+      itemised: body.itemised,
       state: req.params.state,
       name: body.name,
       taxPct: body.tax_pct,
@@ -643,9 +652,159 @@ router.put(
         tax_pct: rate.tax_pct,
         e911_cents: rate.e911_cents,
         verified: Boolean(body.verified),
+        ...(body.itemised !== undefined ? { itemised: body.itemised } : {}),
       },
     });
     res.json({ data: rate });
+  }),
+);
+
+// ------------------------------------------------------------ surcharges ---
+
+/**
+ * The itemised surcharges: federal and state universal service, and the
+ * state, county and city lines of the states billed that way.
+ *
+ * Read by anybody who sells, like the rates above -- a reseller quoting into
+ * Jefferson County needs to see what the quote will carry. Written by the
+ * platform alone: what tax to collect is not a reseller's to decide.
+ */
+const sells = (req) => {
+  if (!req.scope.isSuper && !req.scope.isReseller) {
+    throw new HttpError(403, 'Tax rates are for the platform and its resellers');
+  }
+};
+
+router.get(
+  '/tax-surcharges',
+  wrap(async (req, res) => {
+    sells(req);
+    res.json({ data: listSurcharges(), states: itemisedStates(), review: surchargeReview() });
+  }),
+);
+
+/**
+ * The counties and cities an account or a quote in this state is chosen
+ * from, and -- given a ZIP code -- which county that ZIP is in, so the form
+ * can fill the county in when there is only one it could be.
+ */
+router.get(
+  '/tax-places',
+  wrap(async (req, res) => {
+    sells(req);
+    const state = String(req.query.state ?? '').toUpperCase().slice(0, 2);
+    const zip = /^\d{5}/.exec(String(req.query.zip ?? ''))?.[0] ?? '';
+    // For an account that exists, what the invoice would work out with no
+    // county chosen -- its verified 911 address first, then the ZIP being
+    // typed -- so the form says what will be charged, not a guess of its own.
+    let resolved = null;
+    if (req.query.tenantId) {
+      req.scope.assertTenant(req.query.tenantId);
+      resolved = resolveBillingPlace({
+        id: Number(req.query.tenantId),
+        billing_state: state,
+        billing_county: '',
+        address: zip ? `x ${zip}` : '',
+      });
+    }
+    res.json({
+      data: {
+        state,
+        itemised: isItemised(state),
+        counties: countiesOf(state),
+        cities: citiesOf(state),
+        zip_counties: resolved ? resolved.candidates : zip ? countiesForZip(state, zip) : [],
+        resolved: resolved ? { county: resolved.county, source: resolved.source } : null,
+      },
+    });
+  }),
+);
+
+const surchargeFields = {
+  name: z.string().trim().min(1).max(80),
+  // A percentage of the bill, or cents per line -- which, the row says.
+  rate: z.coerce.number().min(0).max(10000),
+  applies_to_pct: z.coerce.number().min(0).max(100),
+  enabled: z.boolean(),
+  note: z.string().max(600),
+  // A person saying they checked the figure against its source.
+  verified: z.boolean(),
+};
+
+router.put(
+  '/tax-surcharges/:id',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const body = parse(z.object(surchargeFields).partial().strict(), req.body);
+    if (body.rate !== undefined && body.rate > 100) {
+      const row = listSurcharges().find((r) => r.id === Number(req.params.id));
+      if (row?.kind !== 'per_line') throw new HttpError(422, 'A percentage cannot be more than 100');
+    }
+    const row = updateSurcharge(Number(req.params.id), {
+      name: body.name,
+      rate: body.rate,
+      appliesToPct: body.applies_to_pct,
+      enabled: body.enabled,
+      note: body.note,
+      verifiedBy: body.verified ? req.user.email : undefined,
+    });
+    audit(req, {
+      action: 'tax_surcharge.updated',
+      entity: 'tax_surcharge',
+      entityId: row.id,
+      detail: { code: row.code, name: row.name, rate: row.rate, applies_to_pct: row.applies_to_pct, enabled: Boolean(row.enabled), verified: Boolean(body.verified) },
+    });
+    res.json({ data: row });
+  }),
+);
+
+router.post(
+  '/tax-surcharges',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const body = parse(
+      z
+        .object({
+          state: z.string().trim().length(2),
+          level: z.enum(['state', 'county', 'city']),
+          jurisdiction: z.string().trim().max(60).optional(),
+          name: surchargeFields.name,
+          kind: z.enum(['percent', 'per_line']).optional(),
+          rate: surchargeFields.rate,
+          applies_to_pct: surchargeFields.applies_to_pct.optional(),
+          note: surchargeFields.note.optional(),
+        })
+        .strict(),
+      req.body,
+    );
+    if ((body.kind ?? 'percent') === 'percent' && body.rate > 100) throw new HttpError(422, 'A percentage cannot be more than 100');
+    const row = addSurcharge({
+      state: body.state,
+      level: body.level,
+      jurisdiction: body.jurisdiction ?? '',
+      name: body.name,
+      kind: body.kind ?? 'percent',
+      rate: body.rate,
+      appliesToPct: body.applies_to_pct ?? 100,
+      note: body.note ?? '',
+    });
+    audit(req, {
+      action: 'tax_surcharge.created',
+      entity: 'tax_surcharge',
+      entityId: row.id,
+      detail: { code: row.code, name: row.name, kind: row.kind, rate: row.rate },
+    });
+    res.status(201).json({ data: row });
+  }),
+);
+
+router.delete(
+  '/tax-surcharges/:id',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const row = removeSurcharge(Number(req.params.id));
+    audit(req, { action: 'tax_surcharge.deleted', entity: 'tax_surcharge', entityId: row.id, detail: { code: row.code, name: row.name, rate: row.rate } });
+    res.json({ data: { id: row.id } });
   }),
 );
 

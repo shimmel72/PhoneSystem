@@ -10,6 +10,7 @@ import {
   Badge, Button, Card, CardHeader, Column, DataTable, EmptyState, ErrorNote, Field, Input,
   LoadingBlock, Modal, PageHeader, Select, cx, useToast,
 } from '../components/ui';
+import { TaxPlaceFields, taxLineLabel, type TaxLine } from '../components/tax-surcharges';
 
 /**
  * Quoting: what a deal would cost, and what it would earn, before it exists.
@@ -30,6 +31,10 @@ type Tax = {
   e911_cents_per_line: number;
   e911_cents: number;
   total_cents: number;
+  /** Each tax and surcharge as its own line; an itemised state has several. */
+  lines?: TaxLine[];
+  itemised?: boolean;
+  warnings?: string[];
 };
 
 type Totals = {
@@ -70,6 +75,8 @@ type Quote = {
   term_months: number;
   discount_pct: number;
   billing_state: string;
+  billing_county?: string;
+  billing_city?: string;
   notes: string;
   created_by: string;
   created_at: string;
@@ -105,7 +112,7 @@ type Options = {
   plans: { id: number; reseller_id: number | null; name: string; monthly_price_cents: number; wholesale_price_cents: number }[];
   resellers: { id: number; name: string; brand_name: string }[];
   tenants: { id: number; name: string; reseller_id: number }[];
-  states: { state: string; name: string; tax_pct: number; e911_cents: number }[];
+  states: { state: string; name: string; tax_pct: number; e911_cents: number; itemised?: boolean }[];
   default_number_cents: number;
 };
 
@@ -626,6 +633,23 @@ function TaxRows({ tax, seats }: { tax: Tax; seats: number }) {
       </div>
     );
   }
+  // A state billed line by line: the federal and state universal service
+  // funds and the state, county and city surcharges, each as it will read on
+  // the invoice -- and a plain statement when the county line is missing.
+  if (tax.itemised && tax.lines) {
+    return (
+      <>
+        {tax.lines.map((l) => (
+          <Row key={l.code} label={taxLineLabel(l)} value={money(l.amount_cents)} />
+        ))}
+        {(tax.warnings ?? []).map((w) => (
+          <p key={w} className="text-xs text-amber-600 dark:text-amber-400">
+            {w}
+          </p>
+        ))}
+      </>
+    );
+  }
   return (
     <>
       <Row label={`${tax.state} tax (${tax.tax_pct}%)`} value={money(tax.tax_cents)} />
@@ -866,6 +890,8 @@ function QuoteEditor({
     term_months: quote?.term_months ?? 12,
     discount_pct: quote?.discount_pct ?? 0,
     billing_state: quote?.billing_state ?? '',
+    billing_county: quote?.billing_county ?? '',
+    billing_city: quote?.billing_city ?? '',
     notes: quote?.notes ?? '',
   });
   const [items, setItems] = useState<Item[]>(
@@ -978,11 +1004,11 @@ function QuoteEditor({
           label="Billed in"
           hint="Decides the tax, and travels to the account when this is won"
         >
-          <Select value={form.billing_state} onChange={(e) => set({ billing_state: e.target.value })}>
+          <Select value={form.billing_state} onChange={(e) => set({ billing_state: e.target.value, billing_county: '' })}>
             <option value="">Not set — no tax shown</option>
             {options.states.map((st) => (
               <option key={st.state} value={st.state}>
-                {st.name} — {st.tax_pct}% + {money(st.e911_cents)}/line
+                {st.name} — {st.itemised ? 'itemised surcharges' : `${st.tax_pct}%`} + {money(st.e911_cents)}/line
               </option>
             ))}
           </Select>
@@ -994,6 +1020,18 @@ function QuoteEditor({
             onChange={(e) => set({ discount_pct: Number(e.target.value) })}
           />
         </Field>
+      </div>
+
+      {/* The county and city, where the state's surcharges depend on them. A
+          prospect has no address on file, so there is no ZIP to work it out
+          from: it is chosen. */}
+      <div className="mt-3">
+        <TaxPlaceFields
+          state={form.billing_state}
+          county={form.billing_county}
+          city={form.billing_city}
+          onChange={(p) => set(p)}
+        />
       </div>
 
       <p className="mt-5 mb-2 text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-neutral-400">

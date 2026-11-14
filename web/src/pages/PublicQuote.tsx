@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { money } from '../lib/format';
 import { Button, Input, LoadingBlock, cx } from '../components/ui';
+import { taxLineLabel, type TaxLine } from '../components/tax-surcharges';
 
 /**
  * A quote, as the person being sold to sees it.
@@ -42,6 +43,8 @@ type PublicQuote = {
       e911_cents_per_line: number;
       e911_cents: number;
       total_cents: number;
+      itemised?: boolean;
+      lines?: TaxLine[];
     };
   };
   can_answer: boolean;
@@ -162,7 +165,11 @@ export function PublicQuote() {
         {/* Never one number over both: a one-time fee that reads as monthly is
             the misunderstanding this page exists to avoid. */}
         <Line label="Monthly" value={money(data.totals.monthly_cents)} />
-        {data.totals.tax?.known && (
+        {/* A state billed line by line: each tax and surcharge as it will
+            read on the invoice. */}
+        {data.totals.tax?.known && data.totals.tax.itemised && data.totals.tax.lines &&
+          data.totals.tax.lines.map((l) => <Line key={l.code} label={taxLineLabel(l)} value={money(l.amount_cents)} />)}
+        {data.totals.tax?.known && !(data.totals.tax.itemised && data.totals.tax.lines) && (
           <>
             <Line
               label={`${data.totals.tax.state} tax (${data.totals.tax.tax_pct}%)`}
