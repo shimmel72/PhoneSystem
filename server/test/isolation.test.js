@@ -1899,7 +1899,99 @@ describe('business rules', () => {
       method: 'POST',
       body: { tenant_id: tenant.id, period_start: '2026-01-01' },
     });
-    assert.equal(first.body.data.created[0].id, second.body.data.created[0].id);
+    // The second press makes nothing, and says the period was already
+    // billed rather than counting the same invoice as generated again.
+    const made = [...first.body.data.created, ...first.body.data.existing][0];
+    assert.deepEqual(second.body.data.created, []);
+    assert.equal(second.body.data.existing[0].id, made.id);
+  });
+
+  test('billing by hand, issuing a draft, and deleting an accidental run', async () => {
+    const tenant = (await api('/tenants', { token: tokens.northwind })).body.data[0];
+    const run = (period, status) =>
+      api('/billing/invoices/generate', {
+        token: tokens.northwind,
+        method: 'POST',
+        body: { tenant_id: tenant.id, period_start: period, ...(status ? { status } : {}) },
+      });
+
+    // A draft, issued from the portal -- which nothing could do before.
+    const draft = (await run('2033-02-01', 'draft')).body.data.created[0];
+    assert.equal(draft.status, 'draft');
+    const issued = await api('/billing/invoices/issue', { token: tokens.northwind, method: 'POST', body: { ids: [draft.id] } });
+    assert.deepEqual(issued.body.data.issued, [draft.number]);
+    assert.equal((await api(`/billing/invoices/${draft.id}`, { token: tokens.northwind })).body.data.status, 'open');
+
+    // Deleting is for whoever bills the account: not the account, and not
+    // another reseller, who is told it does not exist.
+    assert.equal((await api(`/billing/invoices/${draft.id}`, { token: tokens.acme, method: 'DELETE' })).status, 403);
+    assert.equal((await api(`/billing/invoices/${draft.id}`, { token: tokens.beacon, method: 'DELETE' })).status, 404);
+    const acrossBooks = await api('/billing/invoices/delete', { token: tokens.beacon, method: 'POST', body: { ids: [draft.id] } });
+    assert.deepEqual(acrossBooks.body.data.deleted, []);
+    assert.equal(acrossBooks.body.data.refused.length, 1);
+
+    // One with a payment on it stays, and does not stop the rest of the
+    // selection going.
+    const paid = (await run('2033-03-01')).body.data.created[0];
+    await api(`/billing/invoices/${paid.id}/pay`, { token: tokens.northwind, method: 'POST', body: {} });
+    const both = await api('/billing/invoices/delete', { token: tokens.northwind, method: 'POST', body: { ids: [draft.id, paid.id] } });
+    assert.deepEqual(both.body.data.deleted, [draft.number]);
+    assert.match(both.body.data.refused[0].reason, /Void it instead/);
+    assert.equal((await api(`/billing/invoices/${paid.id}`, { token: tokens.northwind, method: 'DELETE' })).status, 409);
+    assert.equal((await api(`/billing/invoices/${draft.id}`, { token: tokens.northwind })).status, 404);
+
+    // What was deleted is in the audit log, with what it was for.
+    const log = (await api('/system/audit?action=invoice.deleted', { token: tokens.super })).body.data;
+    const entry = (log.rows ?? log).find((r) => String(r.entity_id) === String(draft.id));
+    assert.ok(entry, 'the deletion was not recorded');
+    assert.match(JSON.stringify(entry.detail), new RegExp(draft.number));
+
+    // The period is free again, under the same number.
+    const again = (await run('2033-02-01')).body.data.created[0];
+    assert.equal(again.number, draft.number);
+    assert.equal((await api(`/billing/invoices/${again.id}`, { token: tokens.northwind, method: 'DELETE' })).status, 200);
+  });
+
+  test('a run for every account bills the ones in service', async () => {
+    // Suspended and trial accounts are not swept up with the rest: they are
+    // billed when somebody chooses them, as with the automatic run.
+    const book = (await api('/tenants', { token: tokens.beacon })).body.data;
+    const parked = book.filter((t) => t.status !== 'active');
+    assert.ok(parked.length, 'the demo book has a suspended or trial account');
+    const run = await api('/billing/invoices/generate', { token: tokens.beacon, method: 'POST', body: { period_start: '2033-06-01' } });
+    const { created, skipped } = run.body.data;
+    assert.ok(created.length);
+    assert.ok(created.every((i) => i.tenant_name && !parked.some((t) => t.id === i.tenant_id)));
+    for (const t of parked) {
+      assert.match(skipped.find((x) => x.tenant_id === t.id).reason, /choose it by name/);
+    }
+    // Chosen by name, it is billed.
+    const one = await api('/billing/invoices/generate', {
+      token: tokens.beacon, method: 'POST', body: { tenant_id: parked[0].id, period_start: '2033-06-01' },
+    });
+    assert.equal(one.body.data.created.length, 1, JSON.stringify(one.body.data.skipped));
+    const ids = [...created, ...one.body.data.created].map((i) => i.id);
+    const gone = await api('/billing/invoices/delete', { token: tokens.beacon, method: 'POST', body: { ids } });
+    assert.equal(gone.body.data.deleted.length, ids.length);
+  });
+
+  test('the billing schedule is for those who bill, and an account\'s day can be set', async () => {
+    assert.equal((await api('/billing/schedule', { token: tokens.acme })).status, 403);
+    const tenant = (await api('/tenants', { token: tokens.northwind })).body.data[0];
+    const set = await api(`/tenants/${tenant.id}`, { token: tokens.northwind, method: 'PATCH', body: { service_start: '2025-06-17' } });
+    assert.equal(set.status, 200, JSON.stringify(set.body));
+    const mine = (await api('/billing/schedule', { token: tokens.northwind })).body.data;
+    const row = mine.find((r) => r.tenant_id === tenant.id);
+    assert.equal(row.billing_day, 17);
+    assert.equal(row.period.start.slice(8), '17');
+    // Only the accounts in the asker's book.
+    const theirs = (await api('/tenants', { token: tokens.beacon })).body.data.map((t) => t.id);
+    assert.ok(!mine.some((r) => theirs.includes(r.tenant_id)));
+    // Not a date, and not the account's own to set.
+    assert.equal((await api(`/tenants/${tenant.id}`, { token: tokens.northwind, method: 'PATCH', body: { service_start: '2025-02-31' } })).status, 422);
+    const acme = (await api('/tenants', { token: tokens.acme })).body.data[0];
+    const own = await api(`/tenants/${acme.id}`, { token: tokens.acme, method: 'PATCH', body: { service_start: '2020-01-01' } });
+    assert.notEqual((await api('/tenants', { token: tokens.acme })).body.data[0].service_start, '2020-01-01', JSON.stringify(own.body));
   });
 
   test('paying an invoice twice is refused', async () => {

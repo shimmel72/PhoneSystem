@@ -346,6 +346,62 @@ was taken on, so a rate changed later does not rewrite a bill already sent.
 
 ---
 
+## Billing runs on its own
+
+Each account is billed on **the day of the month its service began**, for the
+month that starts that day. An account whose first person was put on a plan
+on the 14th is billed on the 14th of every month, for the 14th to the 14th.
+
+- **The day sets itself** the first time service is assigned — somebody put
+  on a plan, or a priced number held. It is on the account form as *Service
+  began*, where whoever bills the account can correct it or move the billing
+  day. An account that began on the 29th–31st is billed on the last day of a
+  shorter month and goes back to its own day afterwards.
+- **The run is hourly** and decides from the data, by each account's own
+  timezone: the first run on the billing day makes the invoice, the rest find
+  it done, and a server that was down on the day bills when it comes back.
+  Invoices are issued as they are made.
+- **The first bill is made the morning after** service began, for a period
+  that starts on the day it began. An account is set up over an afternoon, one
+  person at a time, and a bill made an hour in charges for the three people on
+  it so far. To bill a new account the same day, use *Run billing now*.
+- **Only active accounts** are billed on their own. A suspended or trial
+  account is not; bill it by hand if it should be.
+
+**By hand.** *Invoices → Run billing now* bills one account or every active
+one, for the period each is in or for a month from a date you choose, as
+issued invoices or as drafts. A suspended or trial account is billed only
+when it is chosen by name. A period that already has an invoice is reported as
+already billed and left alone, so pressing it twice bills nobody twice.
+
+**Taking one back.** Tick invoices on the list and *Delete* — or *Delete* on
+the invoice itself. A deleted invoice is gone, with its lines; its number and
+its period are free to be billed again, and what it was goes to the activity
+log. Two rules:
+
+- An invoice with a payment recorded against it cannot be deleted. It is
+  evidence of what the money was for; *Void* is what takes back a real bill.
+- The automatic run does not remake an invoice that was deleted. If it should
+  exist after all, run billing by hand.
+
+**Settings**, in `server/.env`:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `BILLING_AUTO` | `true` | `false` turns the automatic run off; overdue marking keeps running |
+| `BILLING_AUTO_STATUS` | `open` | `draft` makes drafts for a person to issue from the Invoices page |
+| `BILLING_SWEEP_MINUTES` | `60` | how often the run looks |
+
+**Coming from the calendar month.** Accounts that were already in service are
+given the day their first subscriber was added. The month they were last
+billed for is not billed again from the middle of it: the account's first
+bill on its own day is the first one that starts after that invoice's month
+has ended, and the days between the two — the 1st to its billing day, once —
+are not charged. Drafts the old hourly job left behind are still on the Invoices
+page: issue the ones that are right and delete the rest.
+
+---
+
 ## The Tax Tool: the year's money, laid out for a return
 
 For the platform operator only, under Invoices: **Tax Tool** opens the year in

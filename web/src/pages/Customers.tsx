@@ -6,7 +6,7 @@ import { useAuth } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
 import { useReseller } from '../lib/reseller';
 import { del, patch, post, useAction } from '../lib/hooks';
-import { money, number, phone } from '../lib/format';
+import { money, number, ordinal, phone } from '../lib/format';
 import { TaxPlaceFields } from '../components/tax-surcharges';
 import {
   Badge, Button, Card, Column, cx, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
@@ -39,6 +39,8 @@ type Tenant = {
   billing_state?: string;
   billing_county?: string;
   billing_city?: string;
+  /** The day service began, YYYY-MM-DD. Its day of the month is the billing day. */
+  service_start?: string | null;
   max_channels: number;
   telnyx_connection_id?: string;
   /** Whether this account's calls may carry protected health information. */
@@ -675,6 +677,27 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
           city={form.billing_city ?? ''}
           onChange={(p) => set(p)}
         />
+
+        {/* The billing day. An account is billed each month on the day its
+            service began; the date sets itself the first time somebody is
+            put on a plan, and is here to be corrected or moved. */}
+        <Field
+          label="Service began"
+          hint={
+            form.service_start
+              ? `Billed on the ${ordinal(Number(String(form.service_start).slice(8, 10)))} of each month, on its own${
+                  Number(String(form.service_start).slice(8, 10)) > 28 ? ' — or the last day of a shorter month' : ''
+                }. Change the date to move the billing day.`
+              : 'Not in service yet. Sets itself the day the first person is put on a plan, and that day of the month becomes the billing day.'
+          }
+        >
+          <Input
+            type="date"
+            className="sm:max-w-[240px]"
+            value={form.service_start ?? ''}
+            onChange={(e) => set({ service_start: e.target.value })}
+          />
+        </Field>
 
         {!tenant && (
           <div className="space-y-4 border-t border-slate-200 pt-4 dark:border-neutral-800">

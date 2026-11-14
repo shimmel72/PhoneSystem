@@ -87,10 +87,25 @@ export function setViewerZone(zone: string | null | undefined) {
 export const currentZone = () =>
   viewerZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
 
+/**
+ * A value that is a day and nothing else -- a billing period, a due date --
+ * is that day everywhere. Read as a moment it is midnight in Greenwich,
+ * which is the evening before in every American zone: a period that began
+ * on the 14th was shown as beginning on the 13th.
+ */
+const DAY_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** "the 14th", for a day of the month. */
+export const ordinal = (n: number) => {
+  const tens = n % 100;
+  const suffix = tens >= 11 && tens <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th');
+  return `${n}${suffix}`;
+};
+
 export const date = (value: string | null | undefined) =>
   value
     ? moment(value).toLocaleDateString('en-US', {
-        timeZone: viewerZone,
+        timeZone: DAY_ONLY.test(value) ? 'UTC' : viewerZone,
         month: 'short',
         day: 'numeric',
         year: 'numeric',

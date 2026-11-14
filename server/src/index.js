@@ -20,7 +20,7 @@ import { forwardedScheme } from './middleware/forwarded-scheme.js';
 import { scriptProbes } from './middleware/script-probes.js';
 import { asterisk, driverKind } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
-import { markOverdueInvoices, runMonthlyBilling } from './services/billing.js';
+import { markOverdueInvoices, runAutomaticBilling } from './services/billing.js';
 import { sweepExpired as sweepVoicemail, expireTempGreetings } from './services/voicemail.js';
 import { scanSpool } from './services/voicemail-store.js';
 import { sweepDeliveries as sweepVoicemailDeliveries } from './services/voicemail-delivery.js';
@@ -798,25 +798,39 @@ numberTimer.unref?.();
  *
  * Two jobs, hourly, both cheap and both idempotent:
  *
- *   drafts    this month's invoices for every active account. Drafts, so the
- *             queue fills without anybody being sent a demand for money that
- *             no human has looked at. generateInvoice returns the existing
- *             invoice for a (tenant, period), so running hourly creates each
- *             one once and then does nothing.
+ *   billing   each account is billed on the day of the month its service
+ *             began, for the month that starts that day. The run looks at
+ *             every account, by that account's own clock, and makes the
+ *             invoice for any whose day has come and whose period nothing
+ *             bills yet -- so the first run of the day bills it and the
+ *             other twenty-three find it done. See runAutomaticBilling for
+ *             the two things it will not do: bill an account on the very
+ *             day it is being set up, and remake an invoice somebody
+ *             deleted.
  *
  *   overdue   issued invoices past their due date. Nothing did this, so no
  *             invoice ever became overdue however long it went unpaid.
  *
- * Hourly rather than monthly because a monthly timer in a process that
- * restarts is a timer that may never fire. Both jobs decide from the data what
- * needs doing, so the frequency only controls how soon it happens.
+ * Hourly rather than daily because a daily timer in a process that restarts
+ * is a timer that may never fire. Both jobs decide from the data what needs
+ * doing, so the frequency only controls how soon it happens.
  *
- * BILLING_AUTO_DRAFT=false turns the drafting off for a deployment that bills
- * from somewhere else. Overdue marking keeps running -- it reports on invoices
- * that already exist and is wrong to skip whoever issued them.
+ * It used to make drafts, on the first of the month, and nothing in the
+ * portal could issue one -- so the queue filled and nobody was billed.
+ * Invoices are now issued as they are made. BILLING_AUTO_STATUS=draft puts
+ * them back in a queue for a person to issue, from the Invoices page;
+ * BILLING_AUTO=false (or the older BILLING_AUTO_DRAFT=false) turns the run
+ * off for a deployment that bills from somewhere else. Overdue marking keeps
+ * running -- it reports on invoices that already exist and is wrong to skip
+ * whoever issued them.
  */
 const BILLING_SWEEP_MS = Number(process.env.BILLING_SWEEP_MINUTES || 60) * 60_000;
-const BILLING_AUTO_DRAFT = String(process.env.BILLING_AUTO_DRAFT ?? 'true').toLowerCase() !== 'false';
+const off = (v) => String(v ?? 'true').toLowerCase() === 'false';
+const BILLING_AUTO = !off(process.env.BILLING_AUTO) && !off(process.env.BILLING_AUTO_DRAFT);
+const BILLING_AUTO_STATUS = String(process.env.BILLING_AUTO_STATUS || 'open').toLowerCase() === 'draft' ? 'draft' : 'open';
+// An account that cannot be billed is skipped every hour until somebody
+// fixes it. Said once per account and reason, not twenty-four times a day.
+const billingComplaints = new Set();
 
 function runBillingSweep() {
   try {
@@ -825,25 +839,28 @@ function runBillingSweep() {
   } catch (err) {
     console.error(`[billing] overdue sweep failed: ${err.message}`);
   }
-  if (!BILLING_AUTO_DRAFT) return;
+  if (!BILLING_AUTO) return;
   try {
-    const { period, created, skipped } = runMonthlyBilling();
-    if (created.length) {
-      console.log(`[billing] drafted ${created.length} invoice(s) for ${period}`);
+    const { created, skipped } = runAutomaticBilling({ status: BILLING_AUTO_STATUS });
+    for (const c of created) {
+      console.log(`[billing] ${BILLING_AUTO_STATUS === 'draft' ? 'drafted' : 'issued'} ${c.number} for ${c.name}, ${c.period.start} to ${c.period.end}`);
     }
-    // Only worth a line when something was actually drafted alongside it --
-    // an account with nobody on a plan is skipped every hour forever, and
-    // logging that hourly is noise that buries the real entries.
-    if (created.length && skipped.length) {
-      console.log(`[billing] skipped ${skipped.length}: ${skipped.map((s) => s.name).join(', ')}`);
+    for (const s of skipped) {
+      const key = `${s.tenant_id}|${s.reason}`;
+      if (billingComplaints.has(key)) continue;
+      billingComplaints.add(key);
+      console.log(`[billing] did not bill ${s.name}: ${s.reason}`);
     }
   } catch (err) {
-    console.error(`[billing] drafting failed: ${err.message}`);
+    console.error(`[billing] automatic run failed: ${err.message}`);
   }
 }
 
 const billingTimer = setInterval(leaderOnly('runBillingSweep', runBillingSweep), BILLING_SWEEP_MS);
 billingTimer.unref?.();
+// And once soon after starting, so a server that was down on somebody's
+// billing day bills them when it comes back rather than an hour later.
+setTimeout(leaderOnly('runBillingSweep', runBillingSweep), 60_000).unref?.();
 
 /**
  * Handsets the vendor's cloud has not been told about.

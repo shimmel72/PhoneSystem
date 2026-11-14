@@ -7,6 +7,7 @@ import { randomPin, sipSecret } from '../lib/slug.js';
 import { PIN_DIGITS } from '../lib/pins.js';
 import { encrypt, decrypt } from '../lib/secrets.js';
 import { mailer } from '../services/mailer.js';
+import { noteServiceStarted } from '../services/billing.js';
 import { phoneReadyEmail } from '../services/email-templates.js';
 import { brandForTenant } from '../services/branding.js';
 import { assertSubscriptionAvailable, assertTenantServed, subscriptionsHeld } from '../lib/service.js';
@@ -250,6 +251,7 @@ router.post(
           .get(user.tenant_id);
         assertPlanUsable(body.plan_id, account?.reseller_id);
         db.prepare('UPDATE users SET plan_id = ? WHERE id = ?').run(Number(body.plan_id), user.id);
+        noteServiceStarted(user.tenant_id);
         audit(req, {
           action: 'user.plan_changed',
           entity: 'user',
@@ -422,6 +424,9 @@ router.post(
     // back -- see the delete below.
     if (plan_id !== (user.plan_id ?? null)) {
       db.prepare('UPDATE users SET plan_id = ? WHERE id = ?').run(plan_id, user.id);
+      // The first person put on a plan is the day the account's service
+      // began, and so the day of the month it is billed on from now on.
+      if (plan_id) noteServiceStarted(user.tenant_id);
     }
 
     // The number as it now stands, not as it was requested: a did_id that
@@ -501,6 +506,7 @@ router.post(
       // on the same seat went dark with the first.
       db.prepare("UPDATE extensions SET status = 'active' WHERE user_id = ? AND status <> 'active'").run(user.id);
     })();
+    noteServiceStarted(user.tenant_id);
 
     audit(req, {
       action: user.plan_id ? 'user.plan_changed' : 'user.subscription_added',

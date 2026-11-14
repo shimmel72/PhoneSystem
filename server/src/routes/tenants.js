@@ -13,6 +13,7 @@ import { assertPlanUsable } from '../lib/plans.js';
 import { ensureTenantTrunk } from '../services/trunk-provider.js';
 import { countiesOf } from '../services/tax-surcharges.js';
 import { applyTenantTax } from '../services/tenant-tax.js';
+import { noteServiceStarted } from '../services/billing.js';
 import { checkDestination, describeDestination } from '../lib/destinations.js';
 import { createDefaultOrbit } from '../lib/parking.js';
 import { asterisk, NOTIFY_TARGET } from '../services/asterisk.js';
@@ -222,6 +223,18 @@ const tenantSchema = z.object({
   // one county.
   billing_county: z.string().trim().max(60).optional(),
   billing_city: z.string().trim().max(60).optional(),
+  // The day the account's service began, which is the day of the month it
+  // is billed on. Set by itself when service is first assigned; here so
+  // whoever bills the account can correct it or move the billing day.
+  // Empty clears it, and the account gets a new day when it next has
+  // service to bill.
+  service_start: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'A date, as YYYY-MM-DD')
+    .refine((v) => !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v, 'That is not a date')
+    .or(z.literal(''))
+    .nullable()
+    .optional(),
   timezone: z.string().optional(),
   status: z.enum(['active', 'suspended', 'trial']).optional(),
   // Kari's Law: who on site is alerted when 911 is dialled. An account
@@ -381,6 +394,8 @@ router.post(
     });
 
     const id = create();
+    // An account made with its first login on a plan is in service from today.
+    noteServiceStarted(id);
     audit(req, { action: 'tenant.created', entity: 'tenant', entityId: id, tenantId: id, detail: { name: body.name } });
 
     // The account's own carrier trunk, created with the account.
@@ -492,7 +507,7 @@ router.patch(
       // max_subscriptions is upstream-only for the same reason as the rest of
       // the commercial fields: it is what the account bought, and the party
       // that bought it does not get to raise it.
-      : ['name', 'billing_email', 'phone', 'address', 'billing_state', 'billing_county', 'billing_city', 'timezone', 'status',
+      : ['name', 'billing_email', 'phone', 'address', 'billing_state', 'billing_county', 'billing_city', 'service_start', 'timezone', 'status',
          'max_channels', 'max_subscriptions', 'plan_id', 'emergency_notify', 'phi_mode',
          'telnyx_connection_id',
          'international_enabled', 'premium_enabled',
@@ -542,6 +557,8 @@ router.patch(
       if (body.billing_county !== undefined) body.billing_county = checkedCounty(state, body.billing_county);
       else if (body.billing_state !== undefined && state !== String(tenant.billing_state ?? '').toUpperCase()) body.billing_county = '';
     }
+
+    if (body.service_start === '') body.service_start = null;
 
     const sets = [];
     const params = [];

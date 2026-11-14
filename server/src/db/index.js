@@ -694,6 +694,12 @@ export const ADDED_COLUMNS = [
   ['quotes', 'billing_city', "TEXT NOT NULL DEFAULT ''"],
   ['invoices', 'tax_county', "TEXT NOT NULL DEFAULT ''"],
   ['invoices', 'tax_city', "TEXT NOT NULL DEFAULT ''"],
+  // Billing on the day of the month an account's service began rather than
+  // on the first: the day service was first assigned, which is the account's
+  // billing day from then on, and the last period the automatic run dealt
+  // with -- so an invoice deleted on purpose is not made again an hour later.
+  ['tenants', 'service_start', 'TEXT'],
+  ['tenants', 'billing_auto_through', 'TEXT'],
   // What a paged leg leaves behind: which group paged it, where its audio
   // was being sent, where its SIP came from, and whether the audio was
   // encrypted. The first three are the diagnosis of a silent page.
@@ -1643,6 +1649,23 @@ export function migrate() {
       )
       .run();
     if (changes) console.log(`[db] subscribed ${changes} existing user(s) to their account's plan`);
+  }
+
+  // Accounts already in service get the day they began, as near as the data
+  // knows it: the day the first of their people who is on a plan was added.
+  // An account with nobody on a plan is left empty and gets its day when
+  // service is assigned.
+  if (added.has('tenants.service_start')) {
+    const { changes } = db
+      .prepare(
+        `UPDATE tenants
+            SET service_start = (SELECT date(min(u.created_at)) FROM users u
+                                  WHERE u.tenant_id = tenants.id AND u.plan_id IS NOT NULL)
+          WHERE service_start IS NULL`,
+      )
+      .run();
+    const dated = db.prepare('SELECT count(*) AS n FROM tenants WHERE service_start IS NOT NULL').get().n;
+    if (changes && dated) console.log(`[db] ${dated} account(s) given the billing day their service began on`);
   }
 
   // Devices took over the SIP credential from extensions. Every existing

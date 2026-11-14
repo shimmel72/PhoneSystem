@@ -209,11 +209,136 @@ export function monthStart(date = new Date()) {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-01`;
 }
 
+const pad = (n) => String(n).padStart(2, '0');
+/** How many days month `m` (1-12) of year `y` has. */
+const daysIn = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+/** Day `day` of a month, or its last day where the month is shorter. */
+function dayOfMonth(y, m, day) {
+  const dt = new Date(Date.UTC(y, m - 1, 1));
+  const yy = dt.getUTCFullYear();
+  const mm = dt.getUTCMonth() + 1;
+  return `${yy}-${pad(mm)}-${pad(Math.min(day, daysIn(yy, mm)))}`;
+}
+
+/**
+ * The same day `n` months on. The 31st of January plus a month is the 28th
+ * of February, not the 3rd of March -- which is where a bare Date lands it,
+ * and a billing period that ends three days into the next one bills those
+ * days twice.
+ */
 export function addMonths(isoDate, n) {
   const [y, m, d] = isoDate.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1 + n, d));
-  return dt.toISOString().slice(0, 10);
+  return dayOfMonth(y, m + n, d);
 }
+
+// ------------------------------------------------------------ billing day ---
+
+/**
+ * Today's date where the account is. Billing happens on a day, and the day
+ * turns over at the customer's midnight rather than at Greenwich's -- or an
+ * account in Ohio is billed for the 14th at seven in the evening of the 13th.
+ */
+export function localDate(timezone, now = new Date()) {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: timezone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+  } catch {
+    return now.toISOString().slice(0, 10);
+  }
+}
+
+/** The day of the month an account is billed on: the day its service began. */
+export function billingDay(tenant) {
+  const m = /^\d{4}-\d{2}-(\d{2})/.exec(tenant?.service_start ?? '');
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * The billing period that `onDate` falls in, for an account billed on `day`.
+ *
+ * It starts on the most recent `day` and runs to the next one. An account
+ * that began on the 31st is billed on the last day of a shorter month, and
+ * goes back to the 31st when there is one -- the period is worked from the
+ * day each time, never from the previous period's end, or one February
+ * would move it to the 28th for good.
+ */
+export function cycleFor(day, onDate) {
+  const [y, m] = onDate.split('-').map(Number);
+  let start = dayOfMonth(y, m, day);
+  let month = m;
+  if (start > onDate) {
+    month = m - 1;
+    start = dayOfMonth(y, month, day);
+  }
+  return { start, end: dayOfMonth(y, month + 1, day) };
+}
+
+/** Whether there is anything at the account that a bill would be made of. */
+function hasService(tenantId) {
+  return subscriptions(tenantId).some((p) => p.monthly_price_cents) || numberLines(tenantId).length > 0;
+}
+
+/**
+ * Gives an account its billing day the first time service is assigned to it.
+ *
+ * Called wherever somebody is put on a plan, and by the automatic run for
+ * anything those miss (a priced number with nobody on a plan). An account
+ * that already has a day keeps it: the day is when service *began*, and a
+ * second person joining in the middle of the month does not move the bill.
+ */
+export function noteServiceStarted(tenantId, now = new Date()) {
+  const tenant = db.prepare('SELECT id, timezone, service_start FROM tenants WHERE id = ?').get(tenantId);
+  if (!tenant || tenant.service_start) return tenant?.service_start ?? null;
+  if (!hasService(tenantId)) return null;
+  const today = localDate(tenant.timezone, now);
+  db.prepare('UPDATE tenants SET service_start = ? WHERE id = ? AND service_start IS NULL').run(today, tenantId);
+  return today;
+}
+
+/**
+ * The invoice that already bills `date` for an account, if one does. Not a
+ * voided one: voiding takes a bill back, and the period then needs another.
+ */
+export function invoiceCovering(tenantId, date) {
+  return db
+    .prepare(
+      `SELECT * FROM invoices
+        WHERE tenant_id = ? AND status != 'void' AND period_start <= ? AND period_end > ?
+        ORDER BY period_start DESC, id DESC LIMIT 1`,
+    )
+    .get(tenantId, date, date);
+}
+
+/**
+ * When an account is billed, for the schedule the operator reads: its day,
+ * the period it is in, whether that period has been billed, and when the
+ * automatic run next has something to do.
+ */
+export function billingSchedule(tenant, now = new Date()) {
+  const day = billingDay(tenant);
+  if (!day) return { tenant_id: tenant.id, billing_day: null, service_start: null, period: null, billed: null, next_bill_on: null };
+  const today = localDate(tenant.timezone, now);
+  if (today < tenant.service_start) {
+    return { tenant_id: tenant.id, billing_day: day, service_start: tenant.service_start, period: null, billed: null, next_bill_on: tenant.service_start };
+  }
+  const period = cycleFor(day, today);
+  const billed = invoiceCovering(tenant.id, period.start) ?? null;
+  const handled = billed || (tenant.billing_auto_through ?? '') >= period.start;
+  return {
+    tenant_id: tenant.id,
+    billing_day: day,
+    service_start: tenant.service_start,
+    period,
+    billed: billed ? { id: billed.id, number: billed.number, status: billed.status } : null,
+    // Unbilled and not yet dealt with: the next automatic run takes it,
+    // which for a first period is the morning after service began.
+    next_bill_on: handled ? period.end : period.start === today && tenant.service_start === today ? addDays(today, 1) : today,
+  };
+}
+
+const addDays = (isoDate, n) => {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+};
 
 /**
  * Builds an invoice for one tenant + period: one recurring line per plan the
@@ -223,10 +348,15 @@ export function addMonths(isoDate, n) {
  * Numbers are the one thing outside the seat, because a number is a monthly
  * cost whether or not anyone is on a plan to answer it.
  *
- * Idempotent per (tenant, period).
+ * Idempotent per (tenant, period): a period that already has an invoice
+ * gets that invoice back, and so does one that starts inside a period
+ * already billed -- the account billed for the calendar month is not billed
+ * again from the 14th of it.
+ *
+ * `periodEnd` is given by the caller that knows the account's billing day;
+ * without one the period is a month from its start.
  */
-export function generateInvoice(tenantId, periodStart, { status = 'open' } = {}) {
-  const periodEnd = addMonths(periodStart, 1);
+export function generateInvoice(tenantId, periodStart, { status = 'open', periodEnd = addMonths(periodStart, 1) } = {}) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
   if (!tenant) throw new HttpError(404, 'Tenant not found');
 
@@ -235,9 +365,10 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
   // before the numbers were billed, say -- and the period then needs a new
   // invoice, which used to be impossible because the void row was found here
   // and returned as if it were the bill.
-  const existing = db
-    .prepare(`SELECT * FROM invoices WHERE tenant_id = ? AND period_start = ? AND status != 'void'`)
-    .get(tenantId, periodStart);
+  const existing =
+    db
+      .prepare(`SELECT * FROM invoices WHERE tenant_id = ? AND period_start = ? AND status != 'void'`)
+      .get(tenantId, periodStart) ?? invoiceCovering(tenantId, periodStart);
   if (existing) return existing;
 
   const plans = subscriptions(tenantId);
@@ -312,11 +443,16 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
   // Numbered for the period and the account. A period that has had an invoice
   // voided gets the next number in its sequence -- INV-202609-0001-2 -- so the
   // void stays on record under the number it went out with.
+  //
+  // The first number in that sequence nobody holds, rather than a count of
+  // the voids: two periods can begin in one month now that an account is
+  // billed from its own day, and a deleted invoice gives its number back.
   const base = `INV-${periodStart.slice(0, 7).replace('-', '')}-${String(tenantId).padStart(4, '0')}`;
-  const voided = db
-    .prepare(`SELECT count(*) AS n FROM invoices WHERE tenant_id = ? AND period_start = ? AND status = 'void'`)
-    .get(tenantId, periodStart).n;
-  const number = voided ? `${base}-${voided + 1}` : base;
+  const taken = new Set(
+    db.prepare(`SELECT number FROM invoices WHERE number = ? OR number LIKE ?`).all(base, `${base}-%`).map((r) => r.number),
+  );
+  let number = base;
+  for (let n = 2; taken.has(number); n++) number = `${base}-${n}`;
 
   const create = db.transaction(() => {
     const info = db
@@ -336,7 +472,7 @@ export function generateInvoice(tenantId, periodStart, { status = 'open' } = {})
         subtotal,
         tax,
         subtotal + tax,
-        addMonths(periodStart, 1),
+        periodEnd,
         // The split the tax tool reports: which state, and how much of the
         // tax was the flat per-line 911 fee rather than the percentage. Kept
         // with the invoice because both the state and the rates move.
@@ -597,13 +733,10 @@ export function markOverdueInvoices(today = new Date().toISOString().slice(0, 10
 }
 
 /**
- * Creates this month's invoices, as drafts, for every account that has any.
- *
- * Drafts on purpose. Losing a month's revenue to a forgotten button is a real
- * failure and this fixes it, but a job that issues and sends real demands for
- * money with nobody looking is a different thing entirely: a wrong seat count
- * or a plan changed mid-month goes out to a customer before any human sees it.
- * So this fills the queue and a person presses Issue.
+ * Creates the invoices for one named period, as drafts, for every account
+ * that has anything to bill. A batch for a period somebody chose; what runs
+ * on its own, account by account on each one's billing day, is
+ * runAutomaticBilling below.
  *
  * Idempotent through generateInvoice, which returns the existing invoice for a
  * (tenant, period) rather than making a second -- so running twice, or running
@@ -630,6 +763,130 @@ export function runMonthlyBilling({ period = monthStart(), status = 'draft' } = 
     }
   }
   return { period, created, skipped };
+}
+
+/**
+ * Bills one account: for a period somebody named, or for the period it is in.
+ *
+ * The by-hand run and the automatic one both come through here, so they
+ * agree about what a period is. With no period named it is the one today
+ * falls in for the account's billing day; an account that has never been
+ * given a day gets one now, if it has service, and is billed from today.
+ *
+ * Returns the invoice and whether this call made it -- an invoice that was
+ * already there is not a new one, and a run that reports it as generated
+ * hides exactly the accident the report is read to catch.
+ */
+export function billAccount(tenantId, { periodStart, status = 'open', now = new Date() } = {}) {
+  const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
+  if (!tenant) throw new HttpError(404, 'Tenant not found');
+
+  let period;
+  if (periodStart) {
+    period = { start: periodStart, end: addMonths(periodStart, 1) };
+  } else {
+    const began = tenant.service_start ?? noteServiceStarted(tenantId, now);
+    if (!began) {
+      throw new HttpError(400, `Nothing to bill at ${tenant.name}: nobody is on a plan and it holds no priced number`);
+    }
+    const today = localDate(tenant.timezone, now);
+    if (today < began) throw new HttpError(400, `${tenant.name} is not in service until ${began}`);
+    period = cycleFor(Number(began.slice(8, 10)), today);
+  }
+
+  const before = invoiceCovering(tenantId, period.start);
+  if (before) return { invoice: before, created: false, period };
+  const invoice = generateInvoice(tenantId, period.start, { status, periodEnd: period.end });
+  return { invoice, created: true, period };
+}
+
+/**
+ * The automatic run: bills every account whose billing day has come.
+ *
+ * An account is billed on the day of the month its service began, for the
+ * month that starts that day. This looks at each account, works out the
+ * period it is in by its own clock, and makes the invoice if nothing bills
+ * that period yet. It decides from the data, so it can run every hour: an
+ * account is billed by the first run of its day and left alone by the rest,
+ * and a server that was down on the day bills when it comes back.
+ *
+ * Two things it deliberately does not do.
+ *
+ *   It does not bill an account on the very day service began. The first
+ *   bill is made the next morning, for a period that starts on the day --
+ *   because an account is set up over an afternoon, one person at a time,
+ *   and a bill made an hour in charges for three of the ten people who will
+ *   be on it by evening. Every bill after the first is made on the day.
+ *
+ *   It does not bill a period twice. `billing_auto_through` remembers the
+ *   last period it dealt with, so an invoice that somebody deleted stays
+ *   deleted instead of reappearing within the hour. Run billing by hand to
+ *   put it back.
+ *
+ * An account with nothing to bill, or one that cannot be billed for some
+ * other reason, is reported and skipped, never allowed to stop the run.
+ */
+export function runAutomaticBilling({ now = new Date(), status = 'open' } = {}) {
+  const tenants = db.prepare(`SELECT * FROM tenants WHERE status = 'active' ORDER BY id`).all();
+  const created = [];
+  const skipped = [];
+  const through = db.prepare('UPDATE tenants SET billing_auto_through = ? WHERE id = ?');
+  for (const t of tenants) {
+    try {
+      const began = t.service_start ?? noteServiceStarted(t.id, now);
+      if (!began) continue;
+      const today = localDate(t.timezone, now);
+      if (today <= began) continue;
+      const period = cycleFor(Number(began.slice(8, 10)), today);
+      if ((t.billing_auto_through ?? '') >= period.start) continue;
+
+      const run = billAccount(t.id, { status, now });
+      through.run(period.start, t.id);
+      if (run.created) created.push({ tenant_id: t.id, name: t.name, invoice_id: run.invoice.id, number: run.invoice.number, period: run.period });
+    } catch (err) {
+      skipped.push({ tenant_id: t.id, name: t.name, reason: err.message });
+    }
+  }
+  return { created, skipped };
+}
+
+/**
+ * Issues a draft: it becomes a bill the account owes, dated today.
+ */
+export function issueInvoice(invoiceId) {
+  const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
+  if (!invoice) throw new HttpError(404, 'Invoice not found');
+  if (invoice.status !== 'draft') throw new HttpError(409, `${invoice.number} is ${invoice.status}, not a draft`);
+  db.prepare(`UPDATE invoices SET status = 'open', issued_at = date('now') WHERE id = ?`).run(invoiceId);
+  return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
+}
+
+/**
+ * Deletes an invoice that should not exist -- a run made by accident.
+ *
+ * Gone, with its lines, and its number and its period free to be billed
+ * again. That is right for a mistake and wrong for money: an invoice with a
+ * payment recorded against it is evidence of what the payment was for, so
+ * it is refused, and voiding is what takes back a bill that was real.
+ *
+ * Returns the invoice as it was, which is what the audit log keeps.
+ */
+export function deleteInvoice(invoiceId) {
+  const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
+  if (!invoice) throw new HttpError(404, 'Invoice not found');
+  const payments = db.prepare('SELECT count(*) AS n FROM payments WHERE invoice_id = ?').get(invoiceId).n;
+  if (invoice.status === 'paid' || payments) {
+    throw new HttpError(
+      409,
+      `${invoice.number} has ${payments === 1 ? 'a payment' : 'payments'} recorded against it, so it cannot be deleted. Void it instead.`,
+    );
+  }
+  db.transaction(() => {
+    db.prepare('DELETE FROM invoice_surcharges WHERE invoice_id = ?').run(invoiceId);
+    db.prepare('DELETE FROM invoice_items WHERE invoice_id = ?').run(invoiceId);
+    db.prepare('DELETE FROM invoices WHERE id = ?').run(invoiceId);
+  })();
+  return invoice;
 }
 
 /** Applies a payment and flips the invoice to paid when fully covered. */

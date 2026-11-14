@@ -251,7 +251,25 @@ export function InvoiceDetail({
     onDone: onClose,
   });
 
+  const issue = useAction({
+    request: () => post('/billing/invoices/issue', { ids: [invoiceId] }),
+    invalidate: [['invoices'], ['invoice', invoiceId], ['dashboard'], ['billing-schedule']],
+    success: 'Invoice issued',
+    onDone: onClose,
+  });
+
+  // For an invoice that should not exist -- a run made by accident. One
+  // with money against it is kept: the server refuses, and Void is what
+  // takes back a bill that was real.
+  const remove = useAction({
+    request: () => del(`/billing/invoices/${invoiceId}`),
+    invalidate: [['invoices'], ['dashboard'], ['usage'], ['billing-schedule']],
+    success: 'Invoice deleted',
+    onDone: onClose,
+  });
+
   const payable = invoice && (invoice.status === 'open' || invoice.status === 'overdue');
+  const deletable = invoice && invoice.status !== 'paid' && !invoice.payments?.length;
   const paid = invoice?.payments?.reduce((s: number, p: any) => s + p.amount_cents, 0) ?? 0;
 
   return (
@@ -264,6 +282,25 @@ export function InvoiceDetail({
       footer={
         <>
           <Button onClick={onClose}>Close</Button>
+          {adminView && deletable && (
+            <Button
+              variant="danger"
+              disabled={remove.isPending}
+              onClick={() =>
+                confirm(
+                  `Delete ${invoice.number}? It is removed altogether, and the period can be billed again. ` +
+                    'Billing will not remake it on its own — run billing by hand if it should exist.',
+                ) && remove.mutate(undefined)
+              }
+            >
+              Delete
+            </Button>
+          )}
+          {adminView && invoice?.status === 'draft' && (
+            <Button variant="primary" disabled={issue.isPending} onClick={() => issue.mutate(undefined)}>
+              {issue.isPending ? 'Issuing…' : 'Issue'}
+            </Button>
+          )}
           {adminView && payable && (
             <Button onClick={() => voidIt.mutate(undefined)} disabled={voidIt.isPending}>
               Void

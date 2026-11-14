@@ -12,6 +12,10 @@ import {
   monthStart,
   addMonths,
   invoiceSurcharges,
+  billAccount,
+  billingSchedule,
+  deleteInvoice,
+  issueInvoice,
 } from '../services/billing.js';
 import { requireCustomerAdmin } from './extensions.js';
 
@@ -483,7 +487,18 @@ router.get(
   }),
 );
 
-/** Runs the monthly billing job for one tenant or the whole visible book. */
+/**
+ * Billing by hand, for one account or the whole visible book.
+ *
+ * With no period named, each account is billed for the period it is in --
+ * the one its own billing day began. That is what the automatic run does on
+ * the day; this does it now, for an account whose first bill should not wait
+ * until morning, or to put back an invoice that was deleted. With a period
+ * named, every account is billed for a month from that date.
+ *
+ * An account whose period already has an invoice is reported as already
+ * billed, not as generated.
+ */
 router.post(
   '/invoices/generate',
   requireRole('reseller_admin'),
@@ -492,29 +507,146 @@ router.post(
       z.object({
         tenant_id: z.coerce.number().optional(),
         period_start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        status: z.enum(['open', 'draft']).optional(),
       }),
       req.body ?? {},
     );
-    const period = body.period_start ?? monthStart();
+    if (body.period_start && Number.isNaN(Date.parse(`${body.period_start}T00:00:00Z`))) {
+      throw new HttpError(422, 'That is not a date', { period_start: 'Not a date' });
+    }
     const targets = body.tenant_id ? [req.scope.assertTenant(body.tenant_id).id] : req.scope.tenantIds();
+    const account = db.prepare('SELECT name, status FROM tenants WHERE id = ?');
 
     const created = [];
+    const existing = [];
     const skipped = [];
     for (const id of targets) {
+      const { name = '', status = '' } = account.get(id) ?? {};
+      // "Every account" means every account in service, as it does for the
+      // automatic run: a suspended account or one on trial is billed when
+      // somebody chooses it, not swept up with the rest.
+      if (!body.tenant_id && status !== 'active') {
+        skipped.push({ tenant_id: id, name, reason: `${name} is ${status === 'trial' ? 'on trial' : status} — choose it by name to bill it` });
+        continue;
+      }
       try {
-        created.push(generateInvoice(id, period));
+        const run = billAccount(id, { periodStart: body.period_start, status: body.status ?? 'open' });
+        (run.created ? created : existing).push({ ...run.invoice, tenant_name: name });
       } catch (err) {
-        skipped.push({ tenant_id: id, reason: err.message });
+        skipped.push({ tenant_id: id, name, reason: err.message });
       }
     }
     audit(req, {
       action: 'invoice.batch_generated',
       entity: 'invoice',
-      detail: { period, created: created.length, skipped: skipped.length },
+      tenantId: body.tenant_id ?? null,
+      detail: {
+        period: body.period_start ?? "each account's current period",
+        created: created.map((i) => i.number),
+        already_billed: existing.length,
+        skipped: skipped.length,
+      },
     });
-    res.json({ data: { period, created, skipped } });
+    res.json({ data: { period: body.period_start ?? null, created, existing, skipped } });
   }),
 );
+
+/**
+ * When each account is billed: its day, the period it is in, whether that
+ * period has an invoice, and when the automatic run next acts on it.
+ */
+router.get(
+  '/schedule',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const { sql, params } = req.scope.tenantFilter('t.id');
+    const rows = db.prepare(`SELECT t.* FROM tenants t WHERE ${sql} ORDER BY t.name`).all(...params);
+    res.json({
+      data: rows.map((t) => ({ name: t.name, status: t.status, ...billingSchedule(t) })),
+    });
+  }),
+);
+
+/** Issues a draft, or several: each becomes a bill its account owes. */
+router.post(
+  '/invoices/issue',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const { ids } = parse(z.object({ ids: z.array(z.coerce.number().int()).min(1).max(500) }), req.body);
+    const issued = [];
+    const refused = [];
+    for (const id of ids) {
+      try {
+        const invoice = loadInvoiceById(req, id);
+        const now = issueInvoice(invoice.id);
+        issued.push(now.number);
+        audit(req, { action: 'invoice.issued', entity: 'invoice', entityId: invoice.id, tenantId: invoice.tenant_id, detail: { number: invoice.number } });
+      } catch (err) {
+        refused.push({ id, reason: err.message });
+      }
+    }
+    res.json({ data: { issued, refused } });
+  }),
+);
+
+/**
+ * Deletes invoices made by accident -- one, or a whole mistaken run.
+ *
+ * Each is refused on its own if it has a payment against it, so one settled
+ * invoice in a selection does not stop the rest. What was deleted goes to
+ * the audit log in full: number, account, period and amount are the only
+ * record left that it existed.
+ */
+router.post(
+  '/invoices/delete',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const { ids } = parse(z.object({ ids: z.array(z.coerce.number().int()).min(1).max(500) }), req.body);
+    const deleted = [];
+    const refused = [];
+    for (const id of ids) {
+      try {
+        const invoice = loadInvoiceById(req, id);
+        deleteInvoice(invoice.id);
+        deleted.push(invoice.number);
+        auditDeleted(req, invoice);
+      } catch (err) {
+        refused.push({ id, reason: err.message });
+      }
+    }
+    res.json({ data: { deleted, refused } });
+  }),
+);
+
+router.delete(
+  '/invoices/:id',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const invoice = loadInvoice(req);
+    deleteInvoice(invoice.id);
+    auditDeleted(req, invoice);
+    res.json({ ok: true });
+  }),
+);
+
+function auditDeleted(req, invoice) {
+  audit(req, {
+    action: 'invoice.deleted',
+    entity: 'invoice',
+    entityId: invoice.id,
+    tenantId: invoice.tenant_id,
+    detail: {
+      number: invoice.number,
+      status: invoice.status,
+      period_start: invoice.period_start,
+      period_end: invoice.period_end,
+      subtotal_cents: invoice.subtotal_cents,
+      tax_cents: invoice.tax_cents,
+      total_cents: invoice.total_cents,
+      issued_at: invoice.issued_at,
+    },
+  });
+}
 
 const paymentSchema = z.object({
   amount_cents: z.coerce.number().min(1).optional(),
@@ -586,7 +718,11 @@ router.post(
 );
 
 function loadInvoice(req) {
-  const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(Number(req.params.id));
+  return loadInvoiceById(req, Number(req.params.id));
+}
+
+function loadInvoiceById(req, id) {
+  const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(id);
   if (!invoice) throw new HttpError(404, 'Invoice not found');
   req.scope.assertTenant(invoice.tenant_id);
   return invoice;
@@ -599,8 +735,12 @@ router.get(
   '/usage',
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
-    const start = req.query.period_start ?? monthStart();
-    res.json({ data: usageSummary(tenant.id, start, addMonths(start, 1)) });
+    // The period the account is billed for -- from its own billing day --
+    // so "this period so far" on the screen is the period on the next bill.
+    const cycle = billingSchedule(tenant).period;
+    const start = req.query.period_start ?? cycle?.start ?? monthStart();
+    const end = !req.query.period_start && cycle ? cycle.end : addMonths(start, 1);
+    res.json({ data: usageSummary(tenant.id, start, end) });
   }),
 );
 
