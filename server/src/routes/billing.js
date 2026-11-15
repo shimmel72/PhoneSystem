@@ -18,6 +18,19 @@ import {
   issueInvoice,
 } from '../services/billing.js';
 import { requireCustomerAdmin } from './extensions.js';
+import {
+  cardOnFile,
+  chargeInvoice,
+  confirmCheckout,
+  processorStatus,
+  refundPayment,
+  removeCard,
+  sendInvoice,
+  setAutopay,
+  startCardSetup,
+  startInvoiceCheckout,
+} from '../services/payments.js';
+import { ProcessorError } from '../services/payment-processor.js';
 
 export const router = Router();
 
@@ -648,6 +661,195 @@ function auditDeleted(req, invoice) {
   });
 }
 
+// ---------------------------------------------------------- card payments ---
+
+/** The portal's own address, for the page a processor sends people back to. */
+const originOf = (req) => `${req.protocol}://${req.get('host')}`;
+
+/** A refusal from the processor, as something a screen can show. */
+function asHttp(err, what) {
+  if (err instanceof ProcessorError) {
+    return new HttpError(err.retryable ? 502 : 409, `${what}: ${err.message}`);
+  }
+  return err;
+}
+
+/**
+ * Whether cards can be taken, and how this account pays: its card on file
+ * and whether it is on autopay. What is misconfigured is the operator's to
+ * read, not a customer's.
+ */
+router.get(
+  '/card-payments',
+  wrap(async (req, res) => {
+    const status = processorStatus();
+    const hasAccount = req.scope.isCustomer || req.query.tenantId;
+    const tenant = hasAccount ? req.scope.resolveTenant(req) : null;
+    const card = tenant ? cardOnFile(tenant.id) : null;
+    res.json({
+      data: {
+        enabled: status.enabled,
+        test_mode: status.test_mode,
+        retry_days: status.retry_days,
+        ...(req.scope.isSuper ? { provider: status.provider, webhook: status.webhook, problems: status.problems } : {}),
+        ...(tenant
+          ? {
+              autopay: Boolean(tenant.autopay),
+              autopay_since: tenant.autopay_since ?? null,
+              card: card ? { id: card.id, brand: card.brand, last4: card.last4, exp_month: card.exp_month, exp_year: card.exp_year } : null,
+            }
+          : {}),
+      },
+    });
+  }),
+);
+
+/**
+ * Opens the processor's page to pay an invoice. The account's own
+ * administrators can, as well as whoever bills them: unlike recording a
+ * payment, this moves money, so there is nothing for anybody to claim.
+ */
+router.post(
+  '/invoices/:id/checkout',
+  wrap(async (req, res) => {
+    const invoice = loadInvoice(req);
+    if (req.scope.isCustomer) requireCustomerAdmin(req);
+    const { return_path } = parse(z.object({ return_path: z.string().max(300).optional() }), req.body ?? {});
+    try {
+      const page = await startInvoiceCheckout(invoice.id, { base: originOf(req), returnPath: return_path });
+      audit(req, { action: 'invoice.payment_started', entity: 'invoice', entityId: invoice.id, tenantId: invoice.tenant_id, detail: { number: invoice.number, amount_cents: page.amount_cents } });
+      res.json({ data: page });
+    } catch (err) {
+      throw asHttp(err, 'The payment page could not be opened');
+    }
+  }),
+);
+
+/** Opens the processor's page to save a card. Nothing is charged. */
+router.post(
+  '/payment-methods/setup',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    if (req.scope.isCustomer) requireCustomerAdmin(req);
+    const body = parse(z.object({ return_path: z.string().max(300).optional(), autopay: z.coerce.boolean().optional() }), req.body ?? {});
+    try {
+      const page = await startCardSetup(tenant.id, { base: originOf(req), returnPath: body.return_path, autopay: Boolean(body.autopay) });
+      audit(req, { action: 'payment_method.setup_started', entity: 'payment_method', tenantId: tenant.id, detail: { autopay: Boolean(body.autopay) } });
+      res.json({ data: page });
+    } catch (err) {
+      throw asHttp(err, 'The card page could not be opened');
+    }
+  }),
+);
+
+/**
+ * The customer is back from the processor's page: record what happened
+ * there. The account it was for is read from the processor, and whoever is
+ * asking must be allowed to act for that account -- a session id from
+ * another account's payment tells its asker nothing.
+ */
+router.post(
+  '/checkout/confirm',
+  wrap(async (req, res) => {
+    const { session_id } = parse(z.object({ session_id: z.string().min(8).max(200) }), req.body);
+    try {
+      const outcome = await confirmCheckout(session_id, { allow: (tenantId) => req.scope.assertTenant(tenantId) });
+      if (outcome.done && outcome.kind === 'payment' && outcome.applied) {
+        audit(req, { action: 'invoice.paid', entity: 'invoice', entityId: outcome.invoice_id ?? '', tenantId: outcome.tenant_id, detail: { number: outcome.number, amount_cents: outcome.amount_cents, by: 'card, on the payment page' } });
+      } else if (outcome.done && outcome.kind === 'card') {
+        audit(req, { action: 'payment_method.added', entity: 'payment_method', tenantId: outcome.tenant_id, detail: { brand: outcome.brand, last4: outcome.last4, autopay: outcome.autopay } });
+      } else {
+        req.audited = true; // Nothing changed: there is nothing to record.
+      }
+      res.json({ data: outcome });
+    } catch (err) {
+      throw asHttp(err, 'The payment could not be confirmed');
+    }
+  }),
+);
+
+/**
+ * Autopay: the account's consent to have its card charged for each invoice.
+ * Theirs to give or withdraw, and their provider's to set with it.
+ */
+router.put(
+  '/autopay',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    if (req.scope.isCustomer) requireCustomerAdmin(req);
+    const { enabled } = parse(z.object({ enabled: z.coerce.boolean() }), req.body);
+    const now = setAutopay(tenant.id, enabled);
+    audit(req, { action: enabled ? 'autopay.enabled' : 'autopay.disabled', entity: 'tenant', entityId: tenant.id, tenantId: tenant.id });
+    res.json({ data: now });
+  }),
+);
+
+/** Charges the card on file for an invoice, now. Whoever bills the account. */
+router.post(
+  '/invoices/:id/charge',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const invoice = loadInvoice(req);
+    let result;
+    try {
+      result = await chargeInvoice(invoice.id);
+    } catch (err) {
+      throw asHttp(err, 'The card was not charged');
+    }
+    audit(req, {
+      action: result.ok ? 'invoice.paid' : 'invoice.charge_failed',
+      entity: 'invoice',
+      entityId: invoice.id,
+      tenantId: invoice.tenant_id,
+      detail: { number: invoice.number, by: 'card on file', ...(result.ok ? { amount_cents: result.amount_cents } : { error: result.error }) },
+    });
+    if (!result.ok) throw new HttpError(result.transient ? 502 : 409, `The card was not charged: ${result.error}`);
+    res.json({ data: result.invoice });
+  }),
+);
+
+/** Emails an invoice to its account, now rather than with the next run. */
+router.post(
+  '/invoices/:id/send',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const invoice = loadInvoice(req);
+    if (invoice.status === 'draft' || invoice.status === 'void') {
+      throw new HttpError(409, `${invoice.number} is ${invoice.status === 'draft' ? 'a draft — issue it first' : 'void'}`);
+    }
+    const result = await sendInvoice(invoice.id, { paid: invoice.status === 'paid' });
+    audit(req, { action: 'invoice.emailed', entity: 'invoice', entityId: invoice.id, tenantId: invoice.tenant_id, detail: { number: invoice.number, sent: result.sent, reason: result.reason ?? '' } });
+    if (!result.sent) {
+      throw new HttpError(409, result.reason === 'no billing address' ? 'The account has no billing email to send it to' : `It was not sent: ${result.reason}`);
+    }
+    res.json({ data: { sent: true } });
+  }),
+);
+
+/**
+ * Refunds a card payment, in full or in part. The platform's alone: the
+ * money comes out of the platform's account at the processor.
+ */
+router.post(
+  '/payments/:id/refund',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const payment = db.prepare('SELECT * FROM payments WHERE id = ?').get(Number(req.params.id));
+    if (!payment) throw new HttpError(404, 'Payment not found');
+    req.scope.assertTenant(payment.tenant_id);
+    const { amount_cents } = parse(z.object({ amount_cents: z.coerce.number().int().min(1).optional() }), req.body ?? {});
+    const done = await refundPayment(payment.id, { amountCents: amount_cents });
+    audit(req, {
+      action: 'payment.refunded',
+      entity: 'payment',
+      entityId: payment.id,
+      tenantId: payment.tenant_id,
+      detail: { amount_cents: done.amount_cents, invoice_id: payment.invoice_id, refund: done.refund_id },
+    });
+    res.json({ data: done });
+  }),
+);
+
 const paymentSchema = z.object({
   amount_cents: z.coerce.number().min(1).optional(),
   method: z.enum(['card', 'ach', 'check', 'credit']).optional(),
@@ -753,7 +955,11 @@ router.get(
     res.json({
       data: db
         .prepare('SELECT * FROM payment_methods WHERE tenant_id = ? ORDER BY is_default DESC, id')
-        .all(tenant.id),
+        .all(tenant.id)
+        // Whether the processor holds it, not the processor's id for it: a
+        // card typed in before cards could be charged is a note of a card,
+        // and the screen should say so rather than list it as one.
+        .map(({ processor_id, ...card }) => ({ ...card, chargeable: Boolean(processor_id) })),
     });
   }),
 );
@@ -774,6 +980,12 @@ router.post(
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
     if (req.scope.isCustomer) requireCustomerAdmin(req);
+    // With a processor, a card is added on the processor's page and its
+    // details are the processor's. A brand and four digits typed in here
+    // would be a card on file that nothing could ever charge.
+    if (processorStatus().enabled) {
+      throw new HttpError(409, 'Cards are added on the secure card page. Use "Add card".');
+    }
     const body = parse(cardSchema, req.body);
 
     const save = db.transaction(() => {
@@ -809,7 +1021,11 @@ router.delete(
     if (!pm) throw new HttpError(404, 'Payment method not found');
     req.scope.assertTenant(pm.tenant_id);
     if (req.scope.isCustomer) requireCustomerAdmin(req);
-    db.prepare('DELETE FROM payment_methods WHERE id = ?').run(pm.id);
+    try {
+      await removeCard(pm);
+    } catch (err) {
+      throw asHttp(err, 'The card was not removed');
+    }
     audit(req, { action: 'payment_method.removed', entity: 'payment_method', entityId: pm.id, tenantId: pm.tenant_id });
     res.json({ ok: true });
   }),

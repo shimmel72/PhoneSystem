@@ -21,6 +21,7 @@ import { scriptProbes } from './middleware/script-probes.js';
 import { asterisk, driverKind } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
 import { markOverdueInvoices, runAutomaticBilling } from './services/billing.js';
+import { runCollections } from './services/payments.js';
 import { sweepExpired as sweepVoicemail, expireTempGreetings } from './services/voicemail.js';
 import { scanSpool } from './services/voicemail-store.js';
 import { sweepDeliveries as sweepVoicemailDeliveries } from './services/voicemail-delivery.js';
@@ -839,21 +840,34 @@ function runBillingSweep() {
   } catch (err) {
     console.error(`[billing] overdue sweep failed: ${err.message}`);
   }
-  if (!BILLING_AUTO) return;
-  try {
-    const { created, skipped } = runAutomaticBilling({ status: BILLING_AUTO_STATUS });
-    for (const c of created) {
-      console.log(`[billing] ${BILLING_AUTO_STATUS === 'draft' ? 'drafted' : 'issued'} ${c.number} for ${c.name}, ${c.period.start} to ${c.period.end}`);
+  if (BILLING_AUTO) {
+    try {
+      const { created, skipped } = runAutomaticBilling({ status: BILLING_AUTO_STATUS });
+      for (const c of created) {
+        console.log(`[billing] ${BILLING_AUTO_STATUS === 'draft' ? 'drafted' : 'issued'} ${c.number} for ${c.name}, ${c.period.start} to ${c.period.end}`);
+      }
+      for (const s of skipped) {
+        const key = `${s.tenant_id}|${s.reason}`;
+        if (billingComplaints.has(key)) continue;
+        billingComplaints.add(key);
+        console.log(`[billing] did not bill ${s.name}: ${s.reason}`);
+      }
+    } catch (err) {
+      console.error(`[billing] automatic run failed: ${err.message}`);
     }
-    for (const s of skipped) {
-      const key = `${s.tenant_id}|${s.reason}`;
-      if (billingComplaints.has(key)) continue;
-      billingComplaints.add(key);
-      console.log(`[billing] did not bill ${s.name}: ${s.reason}`);
-    }
-  } catch (err) {
-    console.error(`[billing] automatic run failed: ${err.message}`);
   }
+  // Then collect: email each account its invoice, and charge the ones on
+  // autopay. After the billing run so an invoice made a moment ago is
+  // collected in the same pass; not awaited, because it talks to the card
+  // processor and a mail server and nothing here waits on either.
+  runCollections()
+    .then(({ charged, failed, emailed, errors }) => {
+      for (const c of charged) console.log(`[payments] charged the card on file for ${c.number}`);
+      for (const f of failed) console.log(`[payments] the card was refused for ${f.number}: ${f.error}${f.retry_on ? ` -- trying again ${f.retry_on.slice(0, 10)}` : ' -- not trying again'}`);
+      if (emailed.length) console.log(`[billing] emailed ${emailed.length} invoice(s)`);
+      for (const e of errors) console.error(`[payments] ${e.number}: ${e.error}`);
+    })
+    .catch((err) => console.error(`[payments] collection run failed: ${err.message}`));
 }
 
 const billingTimer = setInterval(leaderOnly('runBillingSweep', runBillingSweep), BILLING_SWEEP_MS);

@@ -5,6 +5,8 @@ import { verifyTelnyxSignature } from '../lib/telnyx-signature.js';
 import { applyStatus, recordEvent, fromTelnyxStatus, isFinal } from '../services/porting.js';
 import { reconcileForCarrierEvent } from '../services/number-sync.js';
 import { recordReceipt, fromTelnyxDeliveryStatus } from '../services/sms.js';
+import { paymentProcessor, ProcessorError } from '../services/payment-processor.js';
+import { handleProcessorEvent } from '../services/payments.js';
 
 export const router = Router();
 
@@ -85,6 +87,49 @@ router.post(
       console.error(`[webhook] handler failed for ${event}: ${err.message}`);
     }
 
+    res.json({ ok: true });
+  }),
+);
+
+/**
+ * The card processor's notices: a payment made on its page, a refund or a
+ * dispute raised in its dashboard.
+ *
+ * Signed with the endpoint's secret over the bytes as sent, which is why
+ * this is mounted before the JSON parser like the carrier's. Nothing in the
+ * body is acted on directly: a finished payment page is read back from the
+ * processor by its id, and a payment is recorded once by the processor's id
+ * for it however many times the notice arrives.
+ *
+ * A failure to reach the processor while handling a notice answers 503, so
+ * it is sent again later -- the one case where a retry is wanted, because
+ * the handlers are safe to run twice and the alternative is a payment the
+ * portal never hears about. Anything else that goes wrong is logged and
+ * answered 200, as for the carrier.
+ */
+router.post(
+  '/stripe',
+  wrap(async (req, res) => {
+    const driver = paymentProcessor();
+    if (!driver) return res.status(404).json({ error: 'Card payments are not set up' });
+
+    const check = driver.verifyWebhook({ rawBody: req.body, header: req.get('stripe-signature') });
+    if (!check.ok) {
+      console.warn(`[webhook] rejected processor delivery: ${check.reason}`);
+      return res.status(401).json({ error: 'Invalid signature' });
+    }
+    try {
+      const outcome = await handleProcessorEvent(check.event);
+      if (outcome.handled && outcome.applied) {
+        console.log(`[payments] recorded ${check.event.type} ${check.event.id}`);
+      }
+    } catch (err) {
+      if (err instanceof ProcessorError && err.retryable) {
+        console.warn(`[webhook] processor unreachable while handling ${check.event?.type}; asking for it again`);
+        return res.status(503).json({ error: 'Try again' });
+      }
+      console.error(`[webhook] handler failed for ${check.event?.type}: ${err.message}`);
+    }
     res.json({ ok: true });
   }),
 );

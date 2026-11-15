@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { del, post, useAction } from '../lib/hooks';
@@ -7,8 +8,34 @@ import { date, money, number } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
-  PageHeader, Select, StatusDot, statusTone,
+  PageHeader, Select, StatusDot, statusTone, Toggle, useToast,
 } from '../components/ui';
+
+/** What the portal can do about cards, and how the account being looked at pays. */
+export type CardPayments = {
+  enabled: boolean;
+  test_mode: boolean;
+  retry_days: number[];
+  autopay?: boolean;
+  autopay_since?: string | null;
+  card?: { id: number; brand: string; last4: string; exp_month: number; exp_year: number } | null;
+  provider?: string;
+  webhook?: boolean;
+  problems?: string[];
+};
+
+/**
+ * Sends the browser to a page the card processor hosts. The card is typed
+ * there, never here; the processor sends the browser back to `returnPath`
+ * when it is done.
+ */
+export async function goToProcessor(path: string, body: Record<string, unknown>) {
+  const page = await api<{ url: string }>(path, { method: 'POST', body });
+  window.location.assign(page.url);
+  // The page is leaving. Never resolving keeps the button saying
+  // "Opening…" rather than flickering back before the redirect lands.
+  return new Promise<never>(() => {});
+}
 import { taxLineLabel, type TaxLine } from '../components/tax-surcharges';
 
 /** Customer-facing billing: what you owe, what you used, how you pay. */
@@ -24,11 +51,63 @@ export function Billing() {
     queryFn: () => api<any[]>('/billing/payment-methods'),
   });
 
+  const { data: cardPayments } = useQuery({
+    queryKey: ['card-payments'],
+    queryFn: () => api<CardPayments>('/billing/card-payments'),
+  });
+  const taking = Boolean(cardPayments?.enabled);
+  // Back to this page, in this tab -- which is still inside the same
+  // account when the processor returns it, for a customer and for staff.
+  const returnPath = '/billing';
+
   const removeCard = useAction({
     request: (c: any) => del(`/billing/payment-methods/${c.id}`),
-    invalidate: [['payment-methods']],
+    invalidate: [['payment-methods'], ['card-payments']],
     success: 'Payment method removed',
   });
+
+  const addCard = useAction({
+    request: () => goToProcessor('/billing/payment-methods/setup', { return_path: returnPath }),
+  });
+
+  const autopay = useAction({
+    request: (enabled: boolean) => api('/billing/autopay', { method: 'PUT', body: { enabled } }),
+    invalidate: [['card-payments']],
+    success: (_d: unknown, enabled: boolean) =>
+      enabled ? 'Autopay is on — each new invoice is charged to the card on file' : 'Autopay is off',
+  });
+
+  // Back from the processor's page: `checkout` is the finished page's id,
+  // or "cancelled". Told to the server once, then taken out of the address
+  // so a reload does not ask again. `invoice` is the link in an invoice
+  // email, and opens that invoice.
+  const [params, setParams] = useSearchParams();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const handled = useRef('');
+  useEffect(() => {
+    const checkout = params.get('checkout');
+    const wanted = params.get('invoice');
+    if (wanted && /^\d+$/.test(wanted)) setOpenInvoice(Number(wanted));
+    if (!checkout && !wanted) return;
+    const next = new URLSearchParams(params);
+    next.delete('checkout');
+    next.delete('invoice');
+    setParams(next, { replace: true });
+    if (!checkout || handled.current === checkout) return;
+    handled.current = checkout;
+    if (checkout === 'cancelled') return toast('Nothing was charged — the payment page was closed', 'warning');
+    api<any>('/billing/checkout/confirm', { method: 'POST', body: { session_id: checkout } })
+      .then((r) => {
+        if (!r.done) toast('That payment has not completed yet. It will show here when it does.', 'warning');
+        else if (r.kind === 'card') toast(`${String(r.brand).toUpperCase()} ending ${r.last4} saved${r.autopay ? ' — autopay is on' : ''}`, 'good');
+        else toast(`Payment of ${money(r.amount_cents)} received${r.number ? ` for ${r.number}` : ''}. Thank you.`, 'good');
+        for (const key of ['invoices', 'invoice', 'payment-methods', 'card-payments', 'usage', 'dashboard']) {
+          qc.invalidateQueries({ queryKey: [key] });
+        }
+      })
+      .catch((err) => toast(err?.message ?? 'The payment could not be confirmed', 'critical'));
+  }, [params, setParams, qc, toast]);
 
   if (isLoading || !usage) return <LoadingBlock label="Loading billing" />;
 
@@ -164,7 +243,9 @@ export function Billing() {
                   // card run through a terminal. Somebody who pressed a button
                   // labelled Pay and saw the invoice go green would believe
                   // money had moved.
-                  <Button size="sm" onClick={() => setOpenInvoice(i.id)}>View</Button>
+                  <Button size="sm" variant={taking && canEdit && (i.status === 'open' || i.status === 'overdue') ? 'primary' : 'secondary'} onClick={() => setOpenInvoice(i.id)}>
+                    {taking && canEdit && (i.status === 'open' || i.status === 'overdue') ? 'View & pay' : 'View'}
+                  </Button>
                 ),
               },
             ]}
@@ -175,9 +256,44 @@ export function Billing() {
       <Card>
         <CardHeader
           title="Payment methods"
-          subtitle="Cards on file. The portal records payments; it does not charge them."
-          action={canEdit && <Button size="sm" onClick={() => setAddingCard(true)}>Add card</Button>}
+          subtitle={
+            taking
+              ? 'Cards are saved on our card processor’s secure page. The portal keeps only the brand and the last four digits.'
+              : 'Cards on file. The portal records payments; it does not charge them.'
+          }
+          action={
+            canEdit &&
+            (taking ? (
+              <Button size="sm" disabled={addCard.isPending} onClick={() => addCard.mutate(undefined)}>
+                {addCard.isPending ? 'Opening…' : 'Add card'}
+              </Button>
+            ) : (
+              <Button size="sm" onClick={() => setAddingCard(true)}>Add card</Button>
+            ))
+          }
         />
+        {/* Autopay is the account's say-so to be charged, so it is a switch
+            they can see and turn off, with what it will do spelled out. */}
+        {taking && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3 dark:border-neutral-800">
+            <div className="min-w-0">
+              <Toggle
+                label="Pay each invoice automatically"
+                checked={Boolean(cardPayments?.autopay)}
+                disabled={!canEdit || autopay.isPending || (!cardPayments?.card && !cardPayments?.autopay)}
+                onChange={(v) => autopay.mutate(v)}
+              />
+              <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">
+                {cardPayments?.autopay && cardPayments.card
+                  ? `On. Each new invoice is charged to the ${cardPayments.card.brand.toUpperCase()} ending ${cardPayments.card.last4} when it is issued, and you are emailed either way.`
+                  : cardPayments?.card
+                    ? 'Off. Invoices are paid from this page with “Pay now”.'
+                    : 'Add a card to turn this on.'}
+              </p>
+            </div>
+            <ErrorNote error={autopay.error ?? addCard.error} />
+          </div>
+        )}
         <DataTable
           rows={cards}
           rowKey={(c: any) => c.id}
@@ -193,6 +309,11 @@ export function Billing() {
                   </span>
                   <span className="tnum">•••• {c.last4}</span>
                   {c.is_default ? <Badge tone="good">default</Badge> : null}
+                  {taking && !c.chargeable ? (
+                    <Badge tone="neutral" title="Noted before the portal could take cards. It cannot be charged — add the card again to use it.">
+                      not chargeable
+                    </Badge>
+                  ) : null}
                 </span>
               ),
             },
@@ -268,6 +389,46 @@ export function InvoiceDetail({
     onDone: onClose,
   });
 
+  const { isSuper } = useAuth();
+  const { data: cardPayments } = useQuery({
+    queryKey: ['card-payments', adminView ? invoice?.tenant_id : 'own'],
+    queryFn: () => api<CardPayments>(`/billing/card-payments${adminView ? `?tenantId=${invoice.tenant_id}` : ''}`),
+    enabled: !!invoice,
+  });
+  const taking = Boolean(cardPayments?.enabled);
+  const fresh: any[] = [['invoices'], ['invoice', invoiceId], ['dashboard'], ['usage'], ['billing-schedule']];
+
+  // The account pays on the processor's page, and comes back to Billing.
+  const payNow = useAction({
+    request: () => goToProcessor(`/billing/invoices/${invoiceId}/checkout`, { return_path: '/billing' }),
+  });
+  const chargeCard = useAction({
+    request: () => post(`/billing/invoices/${invoiceId}/charge`),
+    invalidate: fresh,
+    success: 'The card on file was charged',
+    onDone: onClose,
+  });
+  const emailIt = useAction({
+    request: () => post(`/billing/invoices/${invoiceId}/send`),
+    invalidate: [['invoice', invoiceId]],
+    success: 'Invoice emailed to the account',
+  });
+  const refund = useAction({
+    request: (p: { id: number; amount_cents?: number }) => post(`/billing/payments/${p.id}/refund`, p.amount_cents ? { amount_cents: p.amount_cents } : {}),
+    invalidate: fresh,
+    success: 'Refund sent to the card',
+  });
+  const refundedOf = (p: any) =>
+    -(invoice?.payments ?? []).filter((r: any) => r.refunds_payment_id === p.id).reduce((t: number, r: any) => t + r.amount_cents, 0);
+  const askRefund = (p: any) => {
+    const left = p.amount_cents - refundedOf(p);
+    const typed = prompt(`Refund how much of this payment to the card? Up to ${money(left)}.`, (left / 100).toFixed(2));
+    if (typed === null) return;
+    const cents = Math.round(Number(typed.replace(/[$,\s]/g, '')) * 100);
+    if (!Number.isFinite(cents) || cents <= 0 || cents > left) return alert(`Enter an amount between $0.01 and ${money(left)}.`);
+    if (confirm(`Send ${money(cents)} back to the card? This cannot be undone from the portal.`)) refund.mutate({ id: p.id, amount_cents: cents });
+  };
+
   const payable = invoice && (invoice.status === 'open' || invoice.status === 'overdue');
   const deletable = invoice && invoice.status !== 'paid' && !invoice.payments?.length;
   const paid = invoice?.payments?.reduce((s: number, p: any) => s + p.amount_cents, 0) ?? 0;
@@ -315,8 +476,32 @@ export function InvoiceDetail({
             conversation with their provider.
           */}
           {payable && adminView && (
-            <Button variant="primary" disabled={pay.isPending} onClick={() => pay.mutate(undefined)}>
+            <Button variant={taking ? 'secondary' : 'primary'} disabled={pay.isPending} onClick={() => pay.mutate(undefined)}>
               {pay.isPending ? 'Recording…' : `Record payment of ${money(invoice.total_cents - paid)}`}
+            </Button>
+          )}
+          {adminView && invoice && invoice.status !== 'draft' && invoice.status !== 'void' && (
+            <Button disabled={emailIt.isPending} onClick={() => emailIt.mutate(undefined)}>
+              {emailIt.isPending ? 'Sending…' : 'Email invoice'}
+            </Button>
+          )}
+          {/* Money actually moves here, so it is offered to the account as
+              well as to whoever bills it -- unlike recording a payment. */}
+          {payable && adminView && taking && cardPayments?.card && (
+            <Button
+              variant="primary"
+              disabled={chargeCard.isPending}
+              onClick={() =>
+                confirm(`Charge ${money(invoice.total_cents - paid)} to the ${cardPayments.card!.brand.toUpperCase()} ending ${cardPayments.card!.last4} now?`) &&
+                chargeCard.mutate(undefined)
+              }
+            >
+              {chargeCard.isPending ? 'Charging…' : `Charge card ending ${cardPayments.card.last4}`}
+            </Button>
+          )}
+          {payable && !adminView && taking && canEdit && (
+            <Button variant="primary" disabled={payNow.isPending} onClick={() => payNow.mutate(undefined)}>
+              {payNow.isPending ? 'Opening…' : `Pay ${money(invoice.total_cents - paid)} now`}
             </Button>
           )}
         </>
@@ -395,18 +580,41 @@ export function InvoiceDetail({
               </p>
               <ul className="space-y-1 text-sm">
                 {invoice.payments.map((p: any) => (
-                  <li key={p.id} className="flex justify-between text-slate-600 dark:text-neutral-300">
-                    <span>
-                      {date(p.created_at)} · {p.method} {p.reference && `· ${p.reference}`}
+                  <li key={p.id} className="flex items-center justify-between gap-3 text-slate-600 dark:text-neutral-300">
+                    <span className="min-w-0 truncate">
+                      {date(p.created_at)} · {p.method === 'refund' ? 'refund to card' : p.method}
+                      {p.reference && p.method !== 'refund' && !/^pi_/.test(p.reference) ? ` · ${p.reference}` : ''}
                     </span>
-                    <span className="tnum">{money(p.amount_cents)}</span>
+                    <span className="flex items-center gap-3">
+                      {/* The platform's alone: the money comes out of its
+                          account at the processor. */}
+                      {adminView && isSuper && taking && p.method === 'card' && p.processor_id && p.amount_cents - refundedOf(p) > 0 && (
+                        <Button size="sm" variant="ghost" disabled={refund.isPending} onClick={() => askRefund(p)}>
+                          Refund
+                        </Button>
+                      )}
+                      <span className={p.amount_cents < 0 ? 'tnum text-amber-700 dark:text-amber-400' : 'tnum'}>{money(p.amount_cents)}</span>
+                    </span>
                   </li>
                 ))}
               </ul>
             </div>
           )}
 
-          <ErrorNote error={pay.error ?? voidIt.error} />
+          {/* Why it is still unpaid, when a card was tried: what the bank
+              said, and whether autopay will try again. */}
+          {payable && invoice.pay_error && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+              <span className="font-medium">The last card payment did not go through.</span> {invoice.pay_error}
+              {invoice.pay_next_at
+                ? ` Autopay will try again on ${date(invoice.pay_next_at)}.`
+                : invoice.pay_attempts > 0
+                  ? ' Autopay will not try this invoice again.'
+                  : ''}
+            </div>
+          )}
+
+          <ErrorNote error={pay.error ?? voidIt.error ?? payNow.error ?? chargeCard.error ?? emailIt.error ?? refund.error ?? issue.error ?? remove.error} />
         </div>
       )}
     </Modal>

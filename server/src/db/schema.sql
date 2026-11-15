@@ -2226,6 +2226,15 @@ CREATE TABLE IF NOT EXISTS payments (
   created_at   TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Notices from the card processor that have been acted on, by the
+-- processor's own id for each. It sends a notice again when it is not sure
+-- the first arrived, and a payment must not be recorded twice for it.
+CREATE TABLE IF NOT EXISTS processor_events (
+  id          TEXT PRIMARY KEY,
+  type        TEXT NOT NULL DEFAULT '',
+  received_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- -------------------------------------------------------------- tax rates
 --
 -- Sales/communications tax by US state, as a rate and a per-line fee.

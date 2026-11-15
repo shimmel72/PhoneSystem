@@ -700,6 +700,26 @@ export const ADDED_COLUMNS = [
   // with -- so an invoice deleted on purpose is not made again an hour later.
   ['tenants', 'service_start', 'TEXT'],
   ['tenants', 'billing_auto_through', 'TEXT'],
+  // Card payments through a processor (services/payments.js). The card
+  // itself is never here: an account has the processor's id for it, and a
+  // saved card and a payment each carry the processor's id for themselves.
+  // Autopay is the account's consent to be charged, with the day it was
+  // given -- an invoice from before that day is not charged on the strength
+  // of it. An invoice remembers how it came to be (the automatic run or a
+  // person), whether its account has been told about it, and how trying to
+  // collect it has gone.
+  ['tenants', 'processor_customer_id', "TEXT NOT NULL DEFAULT ''"],
+  ['tenants', 'autopay', 'INTEGER NOT NULL DEFAULT 0'],
+  ['tenants', 'autopay_since', 'TEXT'],
+  ['payment_methods', 'processor_id', "TEXT NOT NULL DEFAULT ''"],
+  ['payments', 'processor_id', 'TEXT'],
+  ['payments', 'refunds_payment_id', 'INTEGER'],
+  ['invoices', 'origin', "TEXT NOT NULL DEFAULT ''"],
+  ['invoices', 'notified_at', 'TEXT'],
+  ['invoices', 'pay_attempts', 'INTEGER NOT NULL DEFAULT 0'],
+  ['invoices', 'pay_error', "TEXT NOT NULL DEFAULT ''"],
+  ['invoices', 'pay_attempted_at', 'TEXT'],
+  ['invoices', 'pay_next_at', 'TEXT'],
   // What a paged leg leaves behind: which group paged it, where its audio
   // was being sent, where its SIP came from, and whether the audio was
   // encrypted. The first three are the diagnosis of a silent page.
@@ -1650,6 +1670,11 @@ export function migrate() {
       .run();
     if (changes) console.log(`[db] subscribed ${changes} existing user(s) to their account's plan`);
   }
+
+  // One row per payment the processor knows about, whichever of the page the
+  // customer returned to and the processor's own notice reports it first.
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_processor
+             ON payments(processor_id) WHERE processor_id IS NOT NULL`);
 
   // Accounts already in service get the day they began, as near as the data
   // knows it: the day the first of their people who is on a plan was added.

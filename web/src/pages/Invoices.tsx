@@ -8,7 +8,7 @@ import {
   Badge, Button, Card, CardHeader, Column, DataTable, Field, Input, LoadingBlock, Modal, PageHeader, Select,
   StatusDot, statusTone,
 } from '../components/ui';
-import { InvoiceDetail } from './Billing';
+import { InvoiceDetail, type CardPayments } from './Billing';
 
 type Invoice = {
   id: number;
@@ -195,6 +195,7 @@ export function Invoices() {
         ))}
       </div>
 
+      <CardPaymentStatus />
       <BillingSchedule onOpen={setOpen} />
 
       <Card>
@@ -242,6 +243,48 @@ export function Invoices() {
       {open && <InvoiceDetail invoiceId={open} onClose={() => setOpen(null)} adminView />}
       {running && <RunBilling onClose={() => setRunning(false)} />}
     </>
+  );
+}
+
+/**
+ * Whether the portal is taking cards, said where the invoices are. Off is
+ * an ordinary state and says how to turn it on; on in test mode says that
+ * no real money is moving; anything half-configured says what is missing.
+ * The detail is the platform's to read -- the keys are in its server's
+ * environment and nowhere on this page.
+ */
+function CardPaymentStatus() {
+  const { isSuper } = useAuth();
+  const { data } = useQuery({ queryKey: ['card-payments', 'status'], queryFn: () => api<CardPayments>('/billing/card-payments') });
+  if (!data) return null;
+  const problems = data.problems ?? [];
+  if (data.enabled && !data.test_mode && !problems.length) return null;
+  if (!data.enabled && !isSuper) return null;
+  return (
+    <Card className="mb-6 px-5 py-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-sm font-semibold text-slate-900 dark:text-neutral-100">Card payments</h3>
+        {data.enabled ? (
+          <Badge tone={data.test_mode ? 'warning' : 'good'}>{data.test_mode ? 'on — test mode' : 'on'}</Badge>
+        ) : (
+          <Badge tone="neutral">off</Badge>
+        )}
+      </div>
+      <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+        {data.enabled
+          ? data.test_mode
+            ? 'The portal is using the processor’s test key: payment pages work with test cards and no real money moves. Switch to the live key when you are ready to charge.'
+            : 'Customers can pay invoices by card, save a card and turn on autopay from their Billing page.'
+          : 'Payments are recorded by hand. To take cards, set STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in server/.env and restart — docs/payments.md has the steps.'}
+      </p>
+      {problems.length > 0 && (
+        <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-amber-800 dark:text-amber-300">
+          {problems.map((p) => (
+            <li key={p}>{p}</li>
+          ))}
+        </ul>
+      )}
+    </Card>
   );
 }
 

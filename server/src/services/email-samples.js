@@ -9,6 +9,8 @@ import {
   quoteReminderEmail,
   quoteDecisionEmail,
   ceilingAlertEmail,
+  invoiceEmail,
+  paymentFailedEmail,
   testEmail,
 } from './email-templates.js';
 
@@ -114,6 +116,24 @@ export const SAMPLE_TEMPLATES = [
     title: 'Outbound ceiling hit',
     audience: 'The reseller’s support address and the platform alert address',
     when: 'An account is refused outbound calls at its ceiling. Fraud or a ceiling set too low; the email helps tell which.',
+  },
+  {
+    slug: 'invoice',
+    title: 'Invoice issued',
+    audience: 'The account’s billing contact',
+    when: 'An invoice is issued to an account that is not on autopay. Sent with the next hourly run for one made automatically, the next morning for one made by hand.',
+  },
+  {
+    slug: 'invoice-paid',
+    title: 'Invoice paid by autopay',
+    audience: 'The account’s billing contact',
+    when: 'An invoice was issued and the card on file was charged for it.',
+  },
+  {
+    slug: 'payment-failed',
+    title: 'Card payment failed',
+    audience: 'The account’s billing contact',
+    when: 'Autopay tried the card on file and the bank refused it. Sent for each attempt; the last one says there will be no more.',
   },
   {
     slug: 'mail-test',
@@ -287,6 +307,26 @@ export function renderSample(slug, { brand = SKYWAY, reseller = null } = {}) {
           cooldownMinutes: 60,
         }),
       };
+    case 'invoice':
+    case 'invoice-paid':
+    case 'payment-failed': {
+      const invoice = {
+        number: 'INV-202611-0014',
+        period_start: '2026-11-14',
+        period_end: '2026-12-14',
+        due_date: '2026-12-14',
+        tax_cents: 5184,
+        total_cents: 20159,
+        items: [
+          { description: 'Business - 5 users, all inclusive', amount_cents: 14975 },
+        ],
+      };
+      const opts = { tenant, brand: customerBrand, payUrl: `${base()}/billing?invoice=214`, card: { brand: 'visa', last4: '4242' } };
+      if (slug === 'payment-failed') {
+        return { to: 'billing@lakeshore.example', ...paymentFailedEmail(invoice, { ...opts, reason: 'Your card has insufficient funds.', retryOn: '2026-11-17' }) };
+      }
+      return { to: 'billing@lakeshore.example', ...invoiceEmail(invoice, { ...opts, paid: slug === 'invoice-paid', card: slug === 'invoice-paid' ? opts.card : null }) };
+    }
     case 'mail-test':
       return { to: 'you@example.com', ...testEmail({ describe: 'SES us-east-1', sentAt: '2026-10-05T14:30:00.000Z', driver: 'ses' }) };
     default:

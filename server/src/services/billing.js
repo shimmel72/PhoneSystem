@@ -356,7 +356,7 @@ const addDays = (isoDate, n) => {
  * `periodEnd` is given by the caller that knows the account's billing day;
  * without one the period is a month from its start.
  */
-export function generateInvoice(tenantId, periodStart, { status = 'open', periodEnd = addMonths(periodStart, 1) } = {}) {
+export function generateInvoice(tenantId, periodStart, { status = 'open', periodEnd = addMonths(periodStart, 1), origin = 'manual' } = {}) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
   if (!tenant) throw new HttpError(404, 'Tenant not found');
 
@@ -459,8 +459,8 @@ export function generateInvoice(tenantId, periodStart, { status = 'open', period
       .prepare(
         `INSERT INTO invoices (tenant_id, reseller_id, number, period_start, period_end,
                                status, subtotal_cents, tax_cents, total_cents, due_date,
-                               tax_state, e911_cents, seats, tax_county, tax_city)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                               tax_state, e911_cents, seats, tax_county, tax_city, origin)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         tenantId,
@@ -481,6 +481,10 @@ export function generateInvoice(tenantId, periodStart, { status = 'open', period
         seats,
         rated.known && rated.itemised ? place.county : '',
         rated.known && rated.itemised ? place.city : '',
+        // Whether the automatic run made it or a person did. What a person
+        // makes waits a day before anybody is emailed or charged for it,
+        // which is the time there is to delete a run made by accident.
+        origin,
       );
     const surcharge = db.prepare(
       `INSERT INTO invoice_surcharges (invoice_id, code, level, state, jurisdiction, name, kind, rate,
@@ -777,7 +781,7 @@ export function runMonthlyBilling({ period = monthStart(), status = 'draft' } = 
  * already there is not a new one, and a run that reports it as generated
  * hides exactly the accident the report is read to catch.
  */
-export function billAccount(tenantId, { periodStart, status = 'open', now = new Date() } = {}) {
+export function billAccount(tenantId, { periodStart, status = 'open', now = new Date(), origin = 'manual' } = {}) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
   if (!tenant) throw new HttpError(404, 'Tenant not found');
 
@@ -796,7 +800,7 @@ export function billAccount(tenantId, { periodStart, status = 'open', now = new 
 
   const before = invoiceCovering(tenantId, period.start);
   if (before) return { invoice: before, created: false, period };
-  const invoice = generateInvoice(tenantId, period.start, { status, periodEnd: period.end });
+  const invoice = generateInvoice(tenantId, period.start, { status, periodEnd: period.end, origin });
   return { invoice, created: true, period };
 }
 
@@ -840,7 +844,7 @@ export function runAutomaticBilling({ now = new Date(), status = 'open' } = {}) 
       const period = cycleFor(Number(began.slice(8, 10)), today);
       if ((t.billing_auto_through ?? '') >= period.start) continue;
 
-      const run = billAccount(t.id, { status, now });
+      const run = billAccount(t.id, { status, now, origin: 'auto' });
       through.run(period.start, t.id);
       if (run.created) created.push({ tenant_id: t.id, name: t.name, invoice_id: run.invoice.id, number: run.invoice.number, period: run.period });
     } catch (err) {
@@ -857,7 +861,9 @@ export function issueInvoice(invoiceId) {
   const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
   if (!invoice) throw new HttpError(404, 'Invoice not found');
   if (invoice.status !== 'draft') throw new HttpError(409, `${invoice.number} is ${invoice.status}, not a draft`);
-  db.prepare(`UPDATE invoices SET status = 'open', issued_at = date('now') WHERE id = ?`).run(invoiceId);
+  // Issued by a person, whatever made the draft: it is their look at it
+  // that makes it a bill, so it waits the day a hand-made invoice waits.
+  db.prepare(`UPDATE invoices SET status = 'open', issued_at = date('now'), origin = 'manual' WHERE id = ?`).run(invoiceId);
   return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
 }
 

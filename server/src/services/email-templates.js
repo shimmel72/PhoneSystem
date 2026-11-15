@@ -790,6 +790,139 @@ export function ceilingAlertEmail({ name, tenantId, window, cap, cooldownMinutes
 
 // ------------------------------------------------------------------- test ---
 
+// ------------------------------------------------------------- invoices ---
+
+const day = (iso) =>
+  iso
+    ? new Date(`${String(iso).slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric', year: 'numeric' })
+    : '';
+
+/**
+ * An invoice has been issued. Two versions of one message:
+ *
+ *   due        nothing is set to pay it; here is the amount and where to pay
+ *   paid       the card on file was charged; this is what it was for
+ *
+ * `invoice` is the row with its `items`; `card` is { brand, last4 } or null.
+ * `payUrl` is the invoice in the portal, where it is paid from.
+ */
+export function invoiceEmail(invoice, { tenant, brand = SKYWAY, payUrl = '', paid = false, card = null, canPay = true } = {}) {
+  const total = dollars(invoice.total_cents);
+  const cardName = card ? `${String(card.brand || 'card').toUpperCase()} ending ${card.last4}` : '';
+  const headline = paid
+    ? `Invoice ${invoice.number} for ${total} has been paid${cardName ? ` with the ${cardName}` : ''}.`
+    : `Invoice ${invoice.number} for ${total} is due ${day(invoice.due_date)}.`;
+  const period = `${day(invoice.period_start)} to ${day(invoice.period_end)}`;
+  const lines = [
+    `Hello ${tenant?.name ?? ''},`.replace(' ,', ','),
+    '',
+    headline,
+    '',
+    `Service period: ${period}`,
+    ...(invoice.items ?? []).map((i) => `  ${i.description}: ${dollars(i.amount_cents)}`),
+    `  Taxes and surcharges: ${dollars(invoice.tax_cents)}`,
+    `Total: ${total}`,
+    '',
+  ];
+  // Only where a card can in fact be taken. A portal that records payments
+  // made some other way must not tell its customers to pay it by card.
+  const how = canPay ? 'You can pay it by card from the invoice in the portal.' : 'The invoice is in the portal.';
+  if (paid) lines.push('Nothing further is needed. The invoice is in the portal if you want a copy.');
+  else lines.push(how);
+  if (payUrl) lines.push('', payUrl);
+
+  const body = [
+    greeting(tenant?.name),
+    p(`${badge(paid ? 'good' : 'neutral', paid ? 'Paid' : 'Due')}&nbsp;&nbsp;${escapeHtml(headline)}`),
+    dataTable(
+      [{ label: 'For', align: 'left' }, { label: 'Amount', align: 'right' }],
+      [
+        ...(invoice.items ?? []).map((i) => [escapeHtml(i.description), dollars(i.amount_cents)]),
+        ['Taxes and surcharges', dollars(invoice.tax_cents)],
+        [`<strong>Total</strong>`, `<strong>${total}</strong>`],
+      ],
+    ),
+    facts([
+      ['Invoice', invoice.number],
+      ['Service period', period],
+      [paid ? 'Paid with' : 'Due', paid ? cardName || 'card on file' : day(invoice.due_date)],
+    ]),
+    paid
+      ? p('Nothing further is needed.', { size: 14 })
+      : p(how, { size: 14 }),
+    payUrl ? button(payUrl, paid || !canPay ? 'View the invoice' : 'View and pay') : '',
+  ].join('');
+
+  const subject = paid ? `Paid: invoice ${invoice.number} — ${total}` : `Invoice ${invoice.number} — ${total} due ${day(invoice.due_date)}`;
+  return {
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: headline,
+      eyebrow: paid ? 'Payment received' : 'Invoice',
+      title: paid ? `${total} paid` : `${total} due ${day(invoice.due_date)}`,
+      context: invoice.number,
+      body,
+      tone: paid ? 'good' : null,
+      footer: `Sent to the billing contact for ${escapeHtml(tenant?.name ?? 'your account')}.`,
+    }),
+  };
+}
+
+/**
+ * The card on file was refused for an invoice. Says what was tried, what
+ * the bank said, and whether it will be tried again -- and that paying from
+ * the invoice settles it either way.
+ */
+export function paymentFailedEmail(invoice, { tenant, brand = SKYWAY, payUrl = '', card = null, reason = '', retryOn = '' } = {}) {
+  const total = dollars(invoice.total_cents);
+  const cardName = card ? `${String(card.brand || 'card').toUpperCase()} ending ${card.last4}` : 'card on file';
+  const next = retryOn
+    ? `We will try the card again on ${day(retryOn)}.`
+    : 'We will not try this card again for this invoice.';
+  const lines = [
+    `Hello ${tenant?.name ?? ''},`.replace(' ,', ','),
+    '',
+    `We could not charge the ${cardName} for invoice ${invoice.number} (${total}).`,
+    ...(reason ? ['', `The card's bank said: ${reason}`] : []),
+    '',
+    next,
+    'You can pay the invoice with any card, or replace the card on file, from Billing in the portal.',
+    ...(payUrl ? ['', payUrl] : []),
+  ];
+  const body = [
+    greeting(tenant?.name),
+    p(`${badge('critical', 'Payment failed')}&nbsp;&nbsp;We could not charge the <strong>${escapeHtml(cardName)}</strong> for invoice <span style="white-space:nowrap">${escapeHtml(invoice.number)}</span>.`),
+    facts([
+      ['Invoice', invoice.number],
+      ['Amount', total],
+      ['Due', day(invoice.due_date)],
+      ...(reason ? [['The bank said', reason]] : []),
+    ]),
+    callout(retryOn ? 'neutral' : 'critical', escapeHtml(next)),
+    p('You can pay the invoice with any card, or replace the card on file, from Billing in the portal.', { size: 14 }),
+    payUrl ? button(payUrl, 'Pay the invoice') : '',
+  ].join('');
+  const subject = `Payment failed: invoice ${invoice.number} — ${total}`;
+  return {
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: `We could not charge the ${cardName}.`,
+      eyebrow: 'Billing',
+      title: 'Your payment did not go through',
+      context: invoice.number,
+      body,
+      tone: 'critical',
+      footer: `Sent to the billing contact for ${escapeHtml(tenant?.name ?? 'your account')}.`,
+    }),
+  };
+}
+
 /** The message behind the "send a test" button. */
 export function testEmail({ describe, sentAt, driver = '' }) {
   const text =
