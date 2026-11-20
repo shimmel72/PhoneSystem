@@ -103,11 +103,9 @@ const userSchema = z.object({
    * and its own page.
    */
   role: z.enum(['customer_admin', 'customer_user'], {
-    errorMap: () => ({
-      message:
-        'A platform or reseller login is not a customer account and cannot hold an extension. ' +
-        'Create it under Staff instead.',
-    }),
+    message:
+      'A platform or reseller login is not a customer account and cannot hold an extension. ' +
+      'Create it under Staff instead.',
   }),
   // Accepted and ignored. Pricing is a technician's grant, and a technician
   // is staff -- so no row in this table can carry it. Kept in the schema so

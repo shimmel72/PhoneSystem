@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { textProblems } from './config-safe.js';
 
 export class HttpError extends Error {
   constructor(status, message, details) {
@@ -66,8 +67,18 @@ export function parse(schema, body) {
   const result = schema.safeParse(body);
   if (!result.success) {
     const details = {};
-    for (const issue of result.error.issues) details[issue.path.join('.')] = issue.message;
+    for (const issue of result.error.issues) {
+      // A field that was left out is "Required", in those words. The
+      // validation library's own sentence for it -- "Invalid input: expected
+      // string, received undefined" -- is true and is not something to show
+      // somebody filling in a form.
+      details[issue.path.join('.')] = /received undefined$/.test(issue.message) ? 'Required' : issue.message;
+    }
     throw new HttpError(422, 'Validation failed', details);
   }
+  // A name is one line. Checked here, for every request, rather than left
+  // to each schema to remember -- see textProblems in lib/config-safe.js.
+  const text = textProblems(result.data);
+  if (Object.keys(text).length) throw new HttpError(422, 'Validation failed', text);
   return result.data;
 }

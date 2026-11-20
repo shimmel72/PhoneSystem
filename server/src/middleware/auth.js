@@ -69,6 +69,35 @@ export function signToken(user, audience = 'portal', { req = null, mfaOk = true 
  */
 export const asActor = (row) => (row ? { ...row, tenant_id: null, is_staff: true } : row);
 
+/**
+ * The account a media link was minted for, read from the table the link
+ * names. Null when it no longer exists.
+ */
+export function mediaViewer(claims) {
+  if (!claims) return null;
+  return claims.staff
+    ? asActor(db.prepare('SELECT * FROM staff WHERE id = ?').get(claims.userId)) ?? null
+    : db.prepare('SELECT * FROM users WHERE id = ?').get(claims.userId) ?? null;
+}
+
+/**
+ * Whether an account may reach a customer's media, for the routes that sit
+ * outside the scoping middleware because a browser's audio element cannot
+ * send a session with its request. The same rule the middleware applies:
+ * the platform everywhere, a reseller's staff -- administrators and
+ * technicians alike -- within their reseller, a customer within itself.
+ */
+export function withinTenancy(viewer, tenantId) {
+  if (!viewer) return false;
+  if (viewer.is_staff) {
+    if (viewer.role === 'super_admin') return true;
+    if (!viewer.reseller_id) return false;
+    const t = db.prepare('SELECT reseller_id FROM tenants WHERE id = ?').get(tenantId);
+    return Boolean(t) && t.reseller_id === viewer.reseller_id;
+  }
+  return viewer.tenant_id === tenantId;
+}
+
 /** Populates req.user from the bearer token. 401s when absent or stale. */
 export function authenticate(req, _res, next) {
   const header = req.headers.authorization || '';

@@ -454,8 +454,12 @@ const dollars = (c) => (cents(c) / 100).toFixed(2);
 
 function csv(rows, columns) {
   const escape = (v) => {
-    const s = v === null || v === undefined ? '' : String(v);
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    const raw = v === null || v === undefined ? '' : String(v);
+    // An account can be named "=HYPERLINK(...)", and a spreadsheet runs a
+    // cell that starts like that. Text is written as text. A negative
+    // amount is a number and stays one.
+    const s = /^[=+@\t\r]/.test(raw) || (/^-/.test(raw) && !/^-\d+(\.\d+)?$/.test(raw)) ? `'${raw}` : raw;
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const head = columns.map((c) => escape(c.header)).join(',');
   const body = rows.map((r) => columns.map((c) => escape(c.value(r))).join(','));

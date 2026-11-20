@@ -35,13 +35,22 @@ const keyFor = (kind) =>
 
 const b64 = (buf) => Buffer.from(buf).toString('base64url');
 
-export function mediaToken(kind, id, userId, ttlSeconds = TTL_SECONDS) {
-  const payload = `${Number(id)}.${Number(userId)}.${Math.floor(Date.now() / 1000) + ttlSeconds}`;
+/**
+ * `viewer` is who asked: the signed-in account (req.user), or a bare id for
+ * a link nobody in particular holds. The account's *table* goes into the
+ * token with its id, because staff and customers are numbered separately --
+ * staff 3 and user 3 are different people -- and a link minted for one was
+ * being checked, when it was used, against whichever customer happened to
+ * share the number.
+ */
+export function mediaToken(kind, id, viewer, ttlSeconds = TTL_SECONDS) {
+  const who = viewer && typeof viewer === 'object' ? `${viewer.is_staff ? 's' : 'u'}${Number(viewer.id)}` : `u${Number(viewer)}`;
+  const payload = `${Number(id)}.${who}.${Math.floor(Date.now() / 1000) + ttlSeconds}`;
   const sig = crypto.createHmac('sha256', keyFor(kind)).update(payload).digest();
   return `${b64(payload)}.${b64(sig)}`;
 }
 
-/** Returns { id, userId } or null. Never throws on malformed input. */
+/** Returns { id, userId, staff } or null. Never throws on malformed input. */
 export function verifyMediaToken(kind, token, expectedId) {
   try {
     const [body, sig] = String(token ?? '').split('.');
@@ -52,13 +61,18 @@ export function verifyMediaToken(kind, token, expectedId) {
     if (given.length !== expected.length) return null;
     if (!crypto.timingSafeEqual(given, expected)) return null;
 
-    const [id, userId, exp] = payload.split('.').map(Number);
-    if (!Number.isFinite(id) || !Number.isFinite(userId) || !Number.isFinite(exp)) return null;
+    const [rawId, who, rawExp] = payload.split('.');
+    const m = /^([su])(\d+)$/.exec(who ?? '');
+    const id = Number(rawId);
+    const exp = Number(rawExp);
+    // A link from before the table was recorded has no letter. It is two
+    // minutes old at most, and is refused rather than guessed at.
+    if (!m || !Number.isFinite(id) || !Number.isFinite(exp)) return null;
     if (exp < Math.floor(Date.now() / 1000)) return null;
     // A valid signature for a *different* item is still a no: the token is a
     // key to one door.
     if (Number(expectedId) !== id) return null;
-    return { id, userId };
+    return { id, userId: Number(m[2]), staff: m[1] === 's' };
   } catch {
     return null;
   }

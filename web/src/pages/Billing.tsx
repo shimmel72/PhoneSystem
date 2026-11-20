@@ -31,6 +31,9 @@ export type CardPayments = {
  */
 export async function goToProcessor(path: string, body: Record<string, unknown>) {
   const page = await api<{ url: string }>(path, { method: 'POST', body });
+  // Somewhere on the web, over https, and nothing else: an address is about
+  // to be followed, and "javascript:" is an address too.
+  if (!/^https:\/\//i.test(page.url)) throw new Error('The payment page address was not one that can be opened.');
   window.location.assign(page.url);
   // The page is leaving. Never resolving keeps the button saying
   // "Opening…" rather than flickering back before the redirect lands.

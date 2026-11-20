@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
@@ -60,6 +61,18 @@ const loginSchema = z.object({
  * and a limiter that cannot be raised there is one that gets worked around
  * instead, usually by making the tests sign in less and cover less.
  */
+/**
+ * Whether a password is this account's -- taking as long to say no for an
+ * account that does not exist as for one that does. The stand-in is a real
+ * hash of nothing anybody can type, made once at the same cost as the real
+ * ones.
+ */
+const NOBODY = bcrypt.hashSync(crypto.randomBytes(24).toString('base64'), 10);
+function passwordMatches(password, account) {
+  const matched = bcrypt.compareSync(String(password ?? ''), account?.password_hash || NOBODY);
+  return Boolean(account) && matched;
+}
+
 const perAccount = throttle({
   name: 'login-account',
   limit: Number(process.env.LOGIN_ACCOUNT_RATE_LIMIT || 10),
@@ -78,8 +91,11 @@ router.post(
     // a customer, and those are different people's accounts.
     const staff = asActor(db.prepare('SELECT * FROM staff WHERE lower(email) = lower(?)').get(email));
     const user = staff ?? db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(email);
-    // Constant-ish response: never reveal whether the address exists.
-    if (!user || !bcrypt.compareSync(password, user.password_hash)) {
+    // The same answer, in the same time, whether or not the address exists.
+    // The comparison is the slow part, on purpose, and skipping it for an
+    // address nobody has made that answer arrive measurably sooner -- which
+    // tells somebody with a list of addresses which of them are accounts.
+    if (!passwordMatches(password, user)) {
       throw new HttpError(401, 'Email or password is incorrect');
     }
     if (user.status !== 'active') throw new HttpError(403, 'This account is disabled');
@@ -786,7 +802,7 @@ router.post(
   wrap(async (req, res) => {
     const { email, password } = parse(loginSchema, req.body);
     const user = db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(email);
-    if (!user || !bcrypt.compareSync(password, user.password_hash)) {
+    if (!passwordMatches(password, user)) {
       throw new HttpError(401, 'Email or password is incorrect');
     }
     if (user.status !== 'active') throw new HttpError(403, 'This account is disabled');
@@ -871,7 +887,7 @@ router.post(
     );
     const user =
       person && bcrypt.compareSync(body.password, person.password_hash) ? person : (staff ?? person);
-    if (!user || !bcrypt.compareSync(body.password, user.password_hash)) {
+    if (!passwordMatches(body.password, user)) {
       throw new HttpError(401, 'Email or password is incorrect');
     }
     if (user.status !== 'active') throw new HttpError(403, 'This account is disabled');

@@ -23,7 +23,8 @@ export const router = Router();
 const receiptSchema = z.object({
   install_id: z.string().min(1).max(200),
   call_id: z.string().min(1).max(64),
-  report: z.unknown(),
+  // Optional in so many words: a receipt with no report is still a receipt.
+  report: z.unknown().optional(),
 });
 
 router.post(

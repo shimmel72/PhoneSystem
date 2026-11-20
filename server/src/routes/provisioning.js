@@ -24,8 +24,7 @@ import {
   fileName,
 } from '../services/provisioning.js';
 import {
-  redirectDriver, redirectDriverOverride, redirectFailure,
-} from '../services/redirect-provider.js';
+  redirectDriver, redirectDriverOverride, redirectFailure, vendorUrlProblem } from '../services/redirect-provider.js';
 // Minting a phone's provisioning credentials lives beside the automatic
 // registration that also needs it, so both cannot disagree about what the
 // phone was told. See services/device-redirect.js.
@@ -848,6 +847,11 @@ router.put(
         `SELECT * FROM redirect_accounts WHERE vendor = ? AND ${resellerId === null ? 'reseller_id IS NULL' : 'reseller_id = ?'}`,
       )
       .get(...(resellerId === null ? [vendor] : [vendor, resellerId]));
+
+    // The portal sends requests to this address from inside its own network,
+    // so it has to be the vendor's. See vendorUrlProblem.
+    const wrongAddress = vendorUrlProblem(vendor, body.base_url);
+    if (wrongAddress) throw new HttpError(422, wrongAddress, { base_url: wrongAddress });
 
     // A blank secret on save means "leave the one you have" -- the field comes
     // back masked, so echoing it would overwrite a real key with the mask.

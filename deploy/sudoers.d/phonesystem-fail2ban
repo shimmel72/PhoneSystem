@@ -4,11 +4,36 @@
 # file directly. Changing it does: unbanning goes through fail2ban-client and
 # the control socket is root-owned, mode 0700.
 #
-# So this grants one command with its arguments pinned. `set * unbanip *`
-# cannot ban, cannot stop a jail, cannot reload, and cannot reach any other
-# binary. A blanket NOPASSWD on fail2ban-client would have let the portal
-# disable the jail protecting the switch, which is a strictly worse thing to
-# hand an application than the ability to unban one address.
+# So this grants one command with its arguments pinned: a jail's name, the
+# word unbanip, one address. It cannot ban, cannot stop a jail, cannot reload,
+# and cannot reach any other binary. A blanket NOPASSWD on fail2ban-client
+# would have let the portal disable the jail protecting the switch, which is
+# a strictly worse thing to hand an application than the ability to unban one
+# address.
+#
+# The arguments are a pattern, anchored at both ends (the ^ and the $), and
+# that is not a matter of style. This rule used to read
+#
+#     /usr/bin/fail2ban-client set * unbanip *
+#
+# and in sudoers a `*` matches anything at all, spaces included. So it also
+# matched
+#
+#     fail2ban-client set sshd action iptables actionban "<a command> unbanip 1"
+#
+# which replaces the command fail2ban runs -- as root -- the next time it bans
+# somebody, and
+#
+#     fail2ban-client set sshd addignoreip "0.0.0.0/0 unbanip 1"
+#
+# which switches the jail off for the whole internet. Anything that could run
+# a command as the portal could become root. IF YOU INSTALLED THE OLD RULE,
+# INSTALL THIS ONE OVER IT.
+#
+# Patterns need sudo 1.9.10 or newer (`sudo -V`; RHEL 9 and 10, Debian 12 and
+# Ubuntu 22.04 onwards have it). On anything older, `visudo -c` rejects this
+# file: do not fall back to the wildcard -- use the unban helper described
+# below instead, which needs no sudo at all.
 #
 # BEFORE YOU INSTALL THIS: check whether the portal's unit can use sudo at all.
 #
@@ -36,4 +61,4 @@
 #
 # Adjust the user if the portal does not run as `phonesystem`, and the path if
 # fail2ban-client is not in /usr/bin (RHEL puts it there; Debian too).
-phonesystem ALL=(root) NOPASSWD: /usr/bin/fail2ban-client set * unbanip *
+phonesystem ALL=(root) NOPASSWD: /usr/bin/fail2ban-client ^set [A-Za-z0-9_.-]+ unbanip [0-9A-Fa-f.\:]+$

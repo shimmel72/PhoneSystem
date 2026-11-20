@@ -1686,9 +1686,57 @@ export function cloudForBaseUrl(baseUrl) {
   return /(^|\.)ymcs\.yealink\.com$/i.test(host) ? 'ymcs' : 'yealink';
 }
 
+/**
+ * Whether a vendor API address is one the portal will send requests to.
+ *
+ * The address is typed by whoever sets up the vendor account -- a reseller's
+ * administrator, for their own -- and every request to it is made by this
+ * server, from inside its network, with the answer shown back on the screen.
+ * An address that can be anything is therefore a way to make the portal
+ * fetch anything: its own loopback services, the switch's management port,
+ * a cloud provider's metadata address. So it has to be the vendor's own
+ * service: https, on a hostname under the vendor's domain, with no login in
+ * it and no unusual port.
+ *
+ * VENDOR_API_HOSTS names any others, comma-separated, for a deployment that
+ * reaches the vendor through a proxy of its own. That is the operator's to
+ * set, in the environment, not something a form accepts.
+ *
+ * Returns '' when the address is acceptable (or absent, which means the
+ * vendor's default), otherwise what is wrong with it.
+ */
+const VENDOR_DOMAINS = { yealink: ['yealink.com'], ymcs: ['yealink.com'], fanvil: ['fanvil.com'] };
+
+export function vendorUrlProblem(vendor, raw) {
+  const value = String(raw ?? '').trim();
+  if (!value) return '';
+  const kind = String(vendor || 'yealink').toLowerCase();
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return 'That is not an address. Leave it empty to use the vendor\'s own.';
+  }
+  if (url.protocol !== 'https:') return 'The address has to start with https://';
+  if (url.username || url.password) return 'The address cannot carry a username or password';
+  if (url.port && url.port !== '443') return 'The address cannot name a port';
+  const host = url.hostname.toLowerCase();
+  const extra = String(process.env.VENDOR_API_HOSTS ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+  const domains = VENDOR_DOMAINS[kind] ?? [];
+  const allowed = extra.includes(host) || domains.some((d) => host === d || host.endsWith(`.${d}`));
+  if (!allowed) {
+    return `That is not one of ${kind === 'fanvil' ? 'Fanvil' : 'Yealink'}'s addresses. It has to be on ${domains.join(' or ') || 'the vendor\'s own domain'} -- leave it empty to use the default.`;
+  }
+  return '';
+}
+
 /** Builds the driver for a vendor and a set of credentials. */
 export function redirectDriver({ vendor, keyId, secret, baseUrl } = {}) {
   let kind = (vendor || 'yealink').toLowerCase();
+  // Checked where the address is saved, and again here where it is about to
+  // be used: a row written before the check existed is not exempt from it.
+  const wrong = kind === 'simulated' ? '' : vendorUrlProblem(kind, baseUrl);
+  if (wrong) throw new HttpError(422, `The saved vendor API address cannot be used. ${wrong}`);
   // A yealink account whose base URL is a YMCS host is a YMCS account. This is
   // inferred rather than refused because the URL is the thing the operator was
   // given by Yealink, and it is unambiguous.

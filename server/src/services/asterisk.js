@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { decrypt } from '../lib/secrets.js';
 import { db } from '../db/index.js';
+import { whileGenerating } from '../lib/config-safe.js';
 import { blockPatterns, describeBlock } from '../lib/call-blocks.js';
 import { FEATURE_CODES } from '../lib/feature-codes.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
@@ -2082,7 +2083,7 @@ const tenantIdFromAccount = (code) => {
  */
 const pickupGroupName = (g) => `t${g.tenant_id}-pickup-${g.id}`;
 
-export function renderPjsipConf(tenantId) {
+function renderPjsipConfUnguarded(tenantId) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
   if (!tenant) return '';
   const devices = db
@@ -4079,7 +4080,7 @@ export const parkSlotDevice = (lot, slot) => `park:${slot}@tenant-${lot.tenant_i
  * `module reload res_parking.so`, which scripts/sync-asterisk.mjs issues
  * whenever this output changes.
  */
-export function renderParkingConf() {
+function renderParkingConfUnguarded() {
   const lots = db
     .prepare(
       `SELECT p.*, t.name AS tenant_name, t.slug
@@ -4215,7 +4216,7 @@ export const trunkId = (trunk) => `trunk-${trunk.id}`;
  *                 401 the carrier does not expect, and every inbound call
  *                 fails while the trunk looks perfectly healthy.
  */
-export function renderTrunks() {
+function renderTrunksUnguarded() {
   const trunks = db.prepare(`SELECT * FROM trunks WHERE status != 'disabled' ORDER BY id`).all();
 
   const L = [
@@ -4620,7 +4621,7 @@ const zoneName = (tz) => String(tz || 'America/New_York').toLowerCase().replace(
  *   they set it. Writing it beside the mailbox instead survives regeneration;
  *   scripts/voicemail-pins.mjs reads those back so the portal agrees.
  */
-export function renderVoicemailConf() {
+function renderVoicemailConfUnguarded() {
   const tenants = db
     .prepare("SELECT id, name, slug FROM tenants WHERE status != 'cancelled' ORDER BY id")
     .all();
@@ -4825,7 +4826,7 @@ const vmField = (value) => sanitize(value).replace(/[,|=]/g, ' ').replace(/\s+/g
  * The accounts using a different code are listed as comments, so an operator
  * looking at this file can see at a glance what is actually in use.
  */
-export function renderFeatures() {
+function renderFeaturesUnguarded() {
   const code = platformTouchCode();
   const overrides = db
     .prepare(
@@ -7023,7 +7024,7 @@ function renderOutboundForTenant(tenant) {
  * Platform-wide like from-pstn, because one context cannot live in each
  * tenant's file while every tenant's file jumps to it.
  */
-export function renderOutbound() {
+function renderOutboundUnguarded() {
   const tenants = db
     // Whole rows, not id and name.
     //
@@ -7100,7 +7101,7 @@ export function renderOutbound() {
  * through the trunk, and bill the account for it. That is toll fraud with the
  * front door held open.
  */
-export function renderFromPstn() {
+function renderFromPstnUnguarded() {
   const dids = db
     .prepare(
       `SELECT d.e164, d.label, d.tenant_id, t.name AS tenant_name
@@ -7172,7 +7173,7 @@ function didForms(e164) {
 }
 
 /** Renders the tenant's dialplan context: extensions, groups, queues, IVRs, DIDs. */
-export function renderDialplan(tenantId) {
+function renderDialplanUnguarded(tenantId) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
   if (!tenant) return '';
   // The holder's login status rides along, because service is derived, not
@@ -7479,7 +7480,7 @@ export function renderDialplan(tenantId) {
     const menu = announced && options.length > 0;
 
     L.push(
-      `exten => ${g.number},1,NoOp(Ring group ${g.name})`,
+      `exten => ${g.number},1,NoOp(Ring group ${sanitize(g.name)})`,
       // Counted here rather than in the fallback: reaching a group at all is
       // the hop. A group that rings and is answered has not looped.
       countHop(tenant),
@@ -8135,3 +8136,19 @@ export function asterisk() {
   }
   return driver;
 }
+
+// ------------------------------------------------- the generators, guarded --
+//
+// Every file the switch is configured from is generated through one of
+// these, and while one runs nothing read from the database can carry a line
+// break or a dialplan expression: lib/config-safe.js. The functions above
+// are the unguarded bodies and are not exported, so there is no way to
+// generate a file around the guard.
+export const renderPjsipConf = whileGenerating(renderPjsipConfUnguarded);
+export const renderParkingConf = whileGenerating(renderParkingConfUnguarded);
+export const renderTrunks = whileGenerating(renderTrunksUnguarded);
+export const renderVoicemailConf = whileGenerating(renderVoicemailConfUnguarded);
+export const renderFeatures = whileGenerating(renderFeaturesUnguarded);
+export const renderOutbound = whileGenerating(renderOutboundUnguarded);
+export const renderFromPstn = whileGenerating(renderFromPstnUnguarded);
+export const renderDialplan = whileGenerating(renderDialplanUnguarded);

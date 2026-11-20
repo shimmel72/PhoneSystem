@@ -42,7 +42,11 @@ describe('a customer opens in a tab of its own', () => {
     // And the URL it opens is the landing route, with only a same-portal path
     // as its destination.
     assert.match(tenant, /`\/open\/\$\{id\}/);
-    assert.match(tenant, /raw\.startsWith\('\/\/'\)/, 'a protocol-relative "path" is another site');
+    // The rule for that path lives in a file of its own now (lib/landing.ts),
+    // where it can be tested by running it: hardening.test.js does.
+    const landing = fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'web', 'src', 'lib', 'landing.ts'), 'utf8');
+    assert.match(landing, /raw\.startsWith\('\/\/'\)/, 'a protocol-relative "path" is another site');
+    assert.match(tenant, /import \{ landingPath \} from '\.\/landing'/);
     assert.match(app, /path="\/open\/:id" element=\{<OpenAccount \/>\}/);
   });
 
