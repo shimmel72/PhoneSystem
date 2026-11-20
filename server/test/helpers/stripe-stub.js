@@ -19,6 +19,10 @@ export async function startStripeStub() {
     intents: new Map(),
     refunds: [],
     detached: [],
+    webhooks: [],
+    deletedWebhooks: [],
+    // Whether the account behind the key may charge yet.
+    chargesEnabled: true,
     idempotent: new Map(),
     // What the next POST /v1/payment_intents does: 'succeed', 'decline',
     // 'requires_action', or 'down' (a 500).
@@ -57,7 +61,12 @@ export async function startStripeStub() {
       };
       const fail = (status, error) => send(status, { error });
 
-      if (req.headers.authorization !== 'Bearer sk_test_stubkey') return fail(401, { type: 'invalid_request_error', message: 'Invalid API Key provided' });
+      // Three keys are known: the sandbox one, a live one, and a restricted
+      // one that may take payments but not read the account or its webhooks.
+      const keys = { 'Bearer sk_test_stubkey': 'test', 'Bearer sk_live_stubkey': 'live', 'Bearer rk_test_stubkey': 'restricted' };
+      const who = keys[req.headers.authorization];
+      if (!who) return fail(401, { type: 'invalid_request_error', message: 'Invalid API Key provided' });
+      const livemode = who === 'live';
 
       // The same key, the same answer -- which is the processor's promise.
       const key = req.headers['idempotency-key'];
@@ -72,6 +81,43 @@ export async function startStripeStub() {
 
       const p = url.pathname;
       let m;
+      if (req.method === 'GET' && p === '/v1/balance') {
+        return send(200, { object: 'balance', available: [{ amount: 0, currency: 'usd' }], pending: [], livemode });
+      }
+      if (who === 'restricted' && (p === '/v1/account' || p.startsWith('/v1/webhook_endpoints'))) {
+        return fail(403, { type: 'invalid_request_error', message: 'The provided key does not have the required permissions for this endpoint.' });
+      }
+      if (req.method === 'GET' && p === '/v1/account') {
+        return send(200, { id: 'acct_stub', object: 'account', charges_enabled: state.chargesEnabled, details_submitted: true, business_profile: { name: 'Skyway Voice' } });
+      }
+      if (req.method === 'GET' && p === '/v1/webhook_endpoints') {
+        return send(200, { object: 'list', data: state.webhooks.map(({ secret, ...shown }) => shown), has_more: false });
+      }
+      if (req.method === 'POST' && p === '/v1/webhook_endpoints') {
+        if (!/^https:\/\//.test(body.url ?? '')) return fail(400, { type: 'invalid_request_error', message: 'Invalid URL: URL must be HTTPS' });
+        const e = {
+          id: id('we'), object: 'webhook_endpoint', url: body.url, status: 'enabled', enabled_events: body.enabled_events ?? [],
+          api_version: body.api_version ?? null, description: body.description ?? null, livemode,
+          // Shown once, here, and never again -- as at the processor.
+          secret: `whsec_made${String(state.n).padStart(4, '0')}`,
+        };
+        state.webhooks.push(e);
+        return send(200, e);
+      }
+      if ((m = /^\/v1\/webhook_endpoints\/([^/]+)$/.exec(p))) {
+        const at = state.webhooks.findIndex((e) => e.id === m[1]);
+        if (at === -1) return fail(404, { type: 'invalid_request_error', code: 'resource_missing', message: 'No such webhook endpoint' });
+        if (req.method === 'DELETE') {
+          state.deletedWebhooks.push(m[1]);
+          state.webhooks.splice(at, 1);
+          return send(200, { id: m[1], object: 'webhook_endpoint', deleted: true });
+        }
+        if (req.method === 'POST') {
+          if (body.enabled_events) state.webhooks[at].enabled_events = body.enabled_events;
+          const { secret, ...shown } = state.webhooks[at];
+          return send(200, shown);
+        }
+      }
       if (req.method === 'POST' && p === '/v1/customers') {
         const c = { id: id('cus'), object: 'customer', name: body.name, email: body.email ?? null, metadata: body.metadata ?? {} };
         state.customers.set(c.id, c);
@@ -152,6 +198,12 @@ export async function startStripeStub() {
     state,
     close: () => new Promise((resolve) => server.close(resolve)),
     requestsTo: (path) => state.requests.filter((r) => r.path === path),
+    /** A webhook somebody made by hand in the dashboard. */
+    addWebhook({ url, events = ['*'], status = 'enabled' }) {
+      const e = { id: id('we'), object: 'webhook_endpoint', url, status, enabled_events: events, api_version: null, livemode: false, secret: 'whsec_byhand' };
+      state.webhooks.push(e);
+      return e;
+    },
     last: (path) => state.requests.filter((r) => r.path === path).at(-1),
     /** The customer finished the payment page. */
     completePayment(sessionId) {

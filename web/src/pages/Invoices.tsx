@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { post, useAction } from '../lib/hooks';
-import { date, money, number, ordinal } from '../lib/format';
+import { date, dateTime, money, number, ordinal } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, Field, Input, LoadingBlock, Modal, PageHeader, Select,
   StatusDot, statusTone,
@@ -253,21 +253,49 @@ export function Invoices() {
  * The detail is the platform's to read -- the keys are in its server's
  * environment and nowhere on this page.
  */
+type SetupCheck = {
+  key: { present: boolean; kind: string; mode: 'live' | 'test' | null; accepted: boolean | null };
+  account: { name: string; charges_enabled: boolean } | null;
+  base: { value: string; ok: boolean };
+  webhook: {
+    url: string;
+    secret_present: boolean;
+    checked: boolean;
+    endpoint: { status: string; api_version: string | null } | null;
+    missing_events: string[];
+  };
+  problems: string[];
+  warnings: string[];
+  last_notice: { type: string; received_at: string } | null;
+};
+
 function CardPaymentStatus() {
   const { isSuper } = useAuth();
   const { data } = useQuery({ queryKey: ['card-payments', 'status'], queryFn: () => api<CardPayments>('/billing/card-payments') });
+  // Asks the processor, rather than reading the settings: that it takes the
+  // key, that the account may charge, that it has a webhook for this portal.
+  const check = useAction<void, SetupCheck>({
+    request: () => post('/billing/card-payments/check', {}) as Promise<SetupCheck>,
+  });
   if (!data) return null;
   const problems = data.problems ?? [];
-  if (data.enabled && !data.test_mode && !problems.length) return null;
+  // The platform always sees it: it is where the connection is checked.
+  if (!isSuper && data.enabled && !data.test_mode && !problems.length) return null;
   if (!data.enabled && !isSuper) return null;
+  const found = check.data;
   return (
     <Card className="mb-6 px-5 py-4">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-sm font-semibold text-slate-900 dark:text-neutral-100">Card payments</h3>
         {data.enabled ? (
-          <Badge tone={data.test_mode ? 'warning' : 'good'}>{data.test_mode ? 'on — test mode' : 'on'}</Badge>
+          <Badge tone={data.test_mode ? 'warning' : 'good'}>{data.test_mode ? 'on — test mode' : 'on — live'}</Badge>
         ) : (
           <Badge tone="neutral">off</Badge>
+        )}
+        {isSuper && (
+          <Button size="sm" className="ml-auto" disabled={check.isPending} onClick={() => check.mutate(undefined)}>
+            {check.isPending ? 'Asking Stripe…' : 'Check connection'}
+          </Button>
         )}
       </div>
       <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
@@ -275,14 +303,72 @@ function CardPaymentStatus() {
           ? data.test_mode
             ? 'The portal is using the processor’s test key: payment pages work with test cards and no real money moves. Switch to the live key when you are ready to charge.'
             : 'Customers can pay invoices by card, save a card and turn on autopay from their Billing page.'
-          : 'Payments are recorded by hand. To take cards, set STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in server/.env and restart — docs/payments.md has the steps.'}
+          : 'Payments are recorded by hand. To take cards, run  sudo npm run stripe-setup  on the server and restart the portal — docs/payments.md has the steps.'}
       </p>
-      {problems.length > 0 && (
+      {!found && problems.length > 0 && (
         <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-amber-800 dark:text-amber-300">
           {problems.map((p) => (
             <li key={p}>{p}</li>
           ))}
         </ul>
+      )}
+      {check.error ? <p className="mt-2 text-xs text-red-700 dark:text-red-400">{String((check.error as Error).message ?? check.error)}</p> : null}
+      {/* What the processor said. Kinds and states only -- the key and the
+          signing secret are never sent to a browser. */}
+      {found && (
+        <div className="mt-3 border-t border-slate-200 pt-3 dark:border-neutral-800">
+          <dl className="grid gap-x-6 gap-y-1.5 text-xs sm:grid-cols-[auto_1fr]">
+            <dt className="text-slate-500 dark:text-neutral-400">Key</dt>
+            <dd>
+              {!found.key.present
+                ? 'not set'
+                : `${found.key.kind} key, ${found.key.mode === 'live' ? 'live mode' : 'test mode'} — ${
+                    found.key.accepted === true ? 'accepted by Stripe' : found.key.accepted === false ? 'refused by Stripe' : 'not checked'
+                  }`}
+            </dd>
+            {found.account && (
+              <>
+                <dt className="text-slate-500 dark:text-neutral-400">Account</dt>
+                <dd>{found.account.name || 'found'} — {found.account.charges_enabled ? 'charges enabled' : 'charges not enabled yet'}</dd>
+              </>
+            )}
+            <dt className="text-slate-500 dark:text-neutral-400">Webhook</dt>
+            <dd>
+              {!found.webhook.url
+                ? 'no address to send to'
+                : !found.webhook.checked
+                  ? 'not checked at Stripe'
+                  : found.webhook.endpoint
+                    ? `${found.webhook.endpoint.status} at Stripe${found.webhook.missing_events.length ? `, missing ${found.webhook.missing_events.length} event(s)` : ', all events'}`
+                    : 'none at Stripe'}
+              {found.webhook.url ? ` · signing secret ${found.webhook.secret_present ? 'saved' : 'not saved'}` : ''}
+            </dd>
+            <dt className="text-slate-500 dark:text-neutral-400">Last notice received</dt>
+            <dd>
+              {found.last_notice
+                ? `${dateTime(found.last_notice.received_at)} (${found.last_notice.type})`
+                : 'none yet — the first test payment proves the signing secret is the right one'}
+            </dd>
+          </dl>
+          {found.problems.length === 0 ? (
+            <p className="mt-2 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+              Stripe confirms it: the key works and the webhook is in place.
+            </p>
+          ) : (
+            <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-amber-800 dark:text-amber-300">
+              {found.problems.map((p) => (
+                <li key={p}>{p}</li>
+              ))}
+            </ul>
+          )}
+          {found.warnings.length > 0 && (
+            <ul className="mt-1 list-disc space-y-1 pl-5 text-xs text-slate-500 dark:text-neutral-400">
+              {found.warnings.map((w) => (
+                <li key={w}>{w}</li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
     </Card>
   );

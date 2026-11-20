@@ -6,6 +6,8 @@ import { db } from '../db/index.js';
 import { parseRegistrarHost, isEncrypted, switchHasTls } from './sip.js';
 import { ENV_FILE, envFileProblems } from './env.js';
 import { sharedStorageProblems } from './shared-storage.js';
+import { processorConfig } from '../services/payment-processor.js';
+import { baseAddress } from '../services/stripe-setup.js';
 
 /**
  * What is wrong with this deployment, checked at boot.
@@ -404,6 +406,15 @@ export function preflight(env = process.env) {
   // calls.
   if (isProduction(env) && driverKind(env) !== 'ami') {
     incomplete.push('ASTERISK_DRIVER is not "ami", so this is a simulated switch. No real call will be placed.');
+  }
+
+  // Card payments half set up. Off is an ordinary state and says nothing;
+  // a key with something wrong beside it is cards that look on and are not.
+  const cards = processorConfig(env);
+  for (const problem of cards.problems) incomplete.push(problem);
+  if (cards.enabled) {
+    const address = baseAddress(env);
+    if (!address.ok) incomplete.push(`Card payments: ${address.problem}`);
   }
 
   // Media that more than one node must be able to read. Only ever a fault

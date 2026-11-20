@@ -40,6 +40,11 @@ const PATTERNS = [
   { name: 'Telnyx API key', re: new RegExp(`${K}[0-9A-F]{16,}_[A-Za-z0-9]{16,}`) },
   // OpenAI and friends.
   { name: 'sk- style API key', re: new RegExp(`\\b${SK}-[A-Za-z0-9_-]{20,}`) },
+  // Stripe: a secret or restricted key, for the sandbox or for real money,
+  // and a webhook signing secret. Long enough to be the real thing; the
+  // stand-ins the payment tests use (sk_test_stubkey) are not.
+  { name: 'Stripe API key', re: new RegExp(`\\b(${SK}|rk)_(live|test)_[A-Za-z0-9]{16,}`) },
+  { name: 'Stripe webhook signing secret', re: new RegExp(`\\bwh${'sec'}_[A-Za-z0-9]{20,}`) },
   // AWS access key id.
   { name: 'AWS access key', re: new RegExp(`\\b${AKIA}[0-9A-Z]{16}\\b`) },
   // Any PEM private key.

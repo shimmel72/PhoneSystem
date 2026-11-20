@@ -264,6 +264,45 @@ describe('card payments over the API', () => {
     assert.equal((await api('/billing/card-payments', { token: tokens.acme })).body.data.autopay, false);
   });
 
+  test('asking the processor whether it is all set up is the platform\'s alone', async () => {
+    for (const token of [tokens.acme, tokens.r1]) {
+      assert.equal((await api('/billing/card-payments/check', { token, method: 'POST', body: {} })).status, 403);
+    }
+    const res = await api('/billing/card-payments/check', { token: tokens.super, method: 'POST', body: {} });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const r = res.body.data;
+    assert.deepEqual({ accepted: r.key.accepted, mode: r.key.mode, kind: r.key.kind }, { accepted: true, mode: 'test', kind: 'secret' });
+    // No webhook exists at the stand-in for this address, and it says so.
+    assert.match(r.problems.join(' '), /has no webhook for https:\/\/portal\.test\/api\/webhooks\/stripe/);
+    // A notice was accepted earlier in this file, which is the proof that
+    // the signing secret here is the processor's.
+    assert.ok(r.last_notice?.received_at);
+  });
+
+  test('no response and no log line ever carries the key or the signing secret', async () => {
+    const seen = [];
+    for (const [path, opts] of [
+      ['/billing/card-payments?tenantId=1', { token: tokens.super }],
+      ['/billing/card-payments/check', { token: tokens.super, method: 'POST', body: {} }],
+      ['/billing/payment-methods?tenantId=1', { token: tokens.super }],
+      [`/billing/invoices/${acmeInvoices[0]}`, { token: tokens.super }],
+      ['/system/audit', { token: tokens.super }],
+      ['/health', {}],
+    ]) {
+      seen.push(JSON.stringify((await api(path, opts)).body));
+    }
+    // A refusal from the processor is passed on in its own words: make one.
+    stub.state.nextCharge.push('down');
+    seen.push(JSON.stringify((await api(`/billing/invoices/${otherInvoice}/checkout`, { token: tokens.other, method: 'POST', body: {} })).body));
+    seen.push(proc.output.join('\n'));
+    const all = seen.join('\n');
+    for (const secret of ['sk_test_stubkey', 'whsec_stubsecret', 'stubkey', 'stubsecret']) {
+      assert.ok(!all.includes(secret), `"${secret}" appeared in a response or the log`);
+    }
+    // The log does say that cards are on, and in which mode.
+    assert.match(proc.output.join('\n'), /card payments are on \(stripe, test mode/);
+  });
+
   test('emailing an invoice now is for whoever bills the account', async () => {
     const fourth = acmeInvoices[3];
     assert.equal((await api(`/billing/invoices/${fourth}/send`, { token: tokens.acme, method: 'POST', body: {} })).status, 403);

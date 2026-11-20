@@ -35,10 +35,40 @@ const DEFAULT_API = 'https://api.stripe.com';
 const API_VERSION = '2026-10-28.endive';
 const env = (name) => String(process.env[name] ?? '').trim();
 
+/** Where the processor's notices are sent: this path, on the portal's own address. */
+export const WEBHOOK_PATH = '/api/webhooks/stripe';
+
+/**
+ * The notices the portal acts on. An endpoint is created with exactly
+ * these, and one that somebody made by hand is checked against them: a
+ * missing one is a thing that happens at the processor and is never heard
+ * of here -- a refund, a dispute, a customer who paid and closed the tab.
+ */
+export const WEBHOOK_EVENTS = [
+  'checkout.session.completed',
+  'checkout.session.async_payment_succeeded',
+  'payment_intent.succeeded',
+  'payment_intent.payment_failed',
+  'charge.refunded',
+  'charge.dispute.created',
+];
+
+/** What kind of key a string is, from its prefix alone. Never logs it. */
+export function keyKind(key) {
+  const m = /^(sk|rk|pk)_(test|live)_[A-Za-z0-9]{6,}$/.exec(String(key ?? '').trim());
+  if (!m) return { kind: 'unknown', mode: null, usable: false };
+  return {
+    kind: { sk: 'secret', rk: 'restricted', pk: 'publishable' }[m[1]],
+    mode: m[2],
+    usable: m[1] !== 'pk',
+  };
+}
+
 /** Which processor is configured, and what is missing if it half is. */
-export function processorConfig() {
-  const named = env('PAYMENT_PROVIDER').toLowerCase();
-  const key = env('STRIPE_SECRET_KEY');
+export function processorConfig(from = process.env) {
+  const read = (name) => String(from[name] ?? '').trim();
+  const named = read('PAYMENT_PROVIDER').toLowerCase();
+  const key = read('STRIPE_SECRET_KEY');
   if (/^(none|off|false|0)$/.test(named)) return { provider: 'none', enabled: false, test_mode: false, webhook: false, problems: [] };
 
   const problems = [];
@@ -48,7 +78,7 @@ export function processorConfig() {
   }
   if (named === 'stripe' && !key) problems.push('PAYMENT_PROVIDER is stripe but STRIPE_SECRET_KEY is not set.');
   const enabled = Boolean(key) && !problems.length && (named === 'stripe' || !named);
-  if (enabled && !env('STRIPE_WEBHOOK_SECRET')) {
+  if (enabled && !read('STRIPE_WEBHOOK_SECRET')) {
     problems.push(
       'STRIPE_WEBHOOK_SECRET is not set. Payments made on the payment page are still recorded when the customer comes back to the portal, ' +
         'but one who closes the tab first, a refund made in the Stripe dashboard, and a dispute are not heard about.',
@@ -58,7 +88,7 @@ export function processorConfig() {
     provider: enabled ? 'stripe' : 'none',
     enabled,
     test_mode: enabled && /_test_/.test(key),
-    webhook: enabled && Boolean(env('STRIPE_WEBHOOK_SECRET')),
+    webhook: enabled && Boolean(read('STRIPE_WEBHOOK_SECRET')),
     problems,
   };
 }
@@ -109,7 +139,7 @@ class StripeDriver {
     };
     let url = `${this.apiUrl}${path}`;
     const init = { method, headers, signal: AbortSignal.timeout(30_000) };
-    if (method === 'GET') {
+    if (method === 'GET' || method === 'DELETE') {
       const q = formEncode(params);
       if (q) url += `?${q}`;
     } else {
@@ -276,6 +306,63 @@ class StripeDriver {
     await this.request('POST', `/v1/payment_methods/${encodeURIComponent(paymentMethodId)}/detach`);
   }
 
+  // ---- setting up, and checking that it is set up ----
+
+  /** Asks the processor whether it knows this key. The cheapest call there is. */
+  async checkKey() {
+    const b = await this.request('GET', '/v1/balance');
+    return { livemode: Boolean(b.livemode) };
+  }
+
+  /** Whether the account behind the key may take payments yet. */
+  async account() {
+    const a = await this.request('GET', '/v1/account');
+    return {
+      id: a.id ?? '',
+      name: a.business_profile?.name || a.settings?.dashboard?.display_name || '',
+      charges_enabled: Boolean(a.charges_enabled),
+      details_submitted: Boolean(a.details_submitted),
+    };
+  }
+
+  async listWebhooks() {
+    const list = await this.request('GET', '/v1/webhook_endpoints', { limit: 100 });
+    return (list.data ?? []).map((e) => ({
+      id: e.id,
+      url: e.url,
+      status: e.status,
+      events: e.enabled_events ?? [],
+      api_version: e.api_version ?? null,
+      livemode: Boolean(e.livemode),
+    }));
+  }
+
+  /**
+   * Makes the endpoint the processor sends notices to. The signing secret
+   * is in the answer to this call and never obtainable again, which is why
+   * the caller writes it straight to the environment file.
+   */
+  async createWebhook({ url, events = WEBHOOK_EVENTS }) {
+    const e = await this.request('POST', '/v1/webhook_endpoints', {
+      url,
+      enabled_events: events,
+      // Notices in the shape this code was written against, whatever the
+      // account's own default version is.
+      api_version: this.version,
+      description: 'Phone system portal: invoices and card payments',
+    });
+    return { id: e.id, secret: e.secret ?? '', status: e.status };
+  }
+
+  async updateWebhook(id, { events }) {
+    const e = await this.request('POST', `/v1/webhook_endpoints/${encodeURIComponent(id)}`, { enabled_events: events });
+    return { id: e.id, events: e.enabled_events ?? events };
+  }
+
+  async deleteWebhook(id) {
+    await this.request('DELETE', `/v1/webhook_endpoints/${encodeURIComponent(id)}`);
+  }
+
   /**
    * Checks that an event came from the processor, and returns it.
    *
@@ -362,4 +449,4 @@ export function paymentProcessor() {
   return processorConfig().enabled ? new StripeDriver() : null;
 }
 
-export { StripeDriver };
+export { StripeDriver, API_VERSION };

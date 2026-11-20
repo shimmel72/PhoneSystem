@@ -22,6 +22,7 @@ import { asterisk, driverKind } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
 import { markOverdueInvoices, runAutomaticBilling } from './services/billing.js';
 import { runCollections } from './services/payments.js';
+import { processorConfig } from './services/payment-processor.js';
 import { sweepExpired as sweepVoicemail, expireTempGreetings } from './services/voicemail.js';
 import { scanSpool } from './services/voicemail-store.js';
 import { sweepDeliveries as sweepVoicemailDeliveries } from './services/voicemail-delivery.js';
@@ -868,6 +869,18 @@ function runBillingSweep() {
       for (const e of errors) console.error(`[payments] ${e.number}: ${e.error}`);
     })
     .catch((err) => console.error(`[payments] collection run failed: ${err.message}`));
+}
+
+// Said once at start, so the log answers "are cards on, and for real money?"
+// without anybody opening the settings file. The mode and nothing else:
+// the key is never written to a log.
+{
+  const cards = processorConfig();
+  console.log(
+    cards.enabled
+      ? `[payments] card payments are on (${cards.provider}, ${cards.test_mode ? 'test mode -- no real money moves' : 'LIVE'})${cards.webhook ? '' : ', with no webhook signing secret'}`
+      : '[payments] card payments are off -- payments are recorded by hand',
+  );
 }
 
 const billingTimer = setInterval(leaderOnly('runBillingSweep', runBillingSweep), BILLING_SWEEP_MS);
