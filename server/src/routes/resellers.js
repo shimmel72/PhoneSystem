@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
-import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
+import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { uniqueSlug } from '../lib/slug.js';
 import { sendWelcome } from '../services/user-welcome.js';
@@ -116,7 +116,7 @@ router.post(
   '/',
   requireRole('super_admin'),
   wrap(async (req, res) => {
-    const body = parse(resellerSchema, req.body);
+    const body = parse(resellerSchema, req.body, signInPassword);
     // Generated from the name and made unique by counting; nobody is asked
     // to invent one.
     const slug = uniqueSlug(body.name, (s) => db.prepare('SELECT 1 FROM resellers WHERE slug = ?').get(s), {

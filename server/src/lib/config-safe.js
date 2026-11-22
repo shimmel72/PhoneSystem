@@ -45,12 +45,32 @@ export function inert(value) {
   return value.replace(BREAKS, ' ').replace(EXPRESSION, '$ ');
 }
 
-function settle(value) {
-  if (typeof value === 'string') return inert(value);
-  if (Array.isArray(value)) return value.map(settle);
+/**
+ * Columns that are something to dial, and are written as the *name* of a
+ * line of dialplan: `exten => 1001,1,...`.
+ *
+ * That position is the one place where being a single line is not enough.
+ * Everything up to the first comma is the extension and what follows it is
+ * the priority and the application, so a number stored as
+ * "1001,1,System(...)" is a line that runs a command -- with no line break
+ * and no "${" in it. The portal has never let one be saved (they are
+ * validated as digits, or made by the portal itself); this is for a row
+ * that arrived some other way -- an import, a restored backup, a list saved
+ * before its members were checked. A number keeps what a number is made of.
+ */
+const DIALABLE = new Set(['number', 'e164', 'sip_username', 'digit', 'mailbox']);
+const UNDIALABLE = /[^A-Za-z0-9+*#_.@-]+/g;
+
+function settle(value, key) {
+  if (typeof value === 'string') {
+    const text = inert(value);
+    return DIALABLE.has(key) ? text.replace(UNDIALABLE, '') : text;
+  }
+  // A list is judged as what it is a list of: members are numbers.
+  if (Array.isArray(value)) return value.map((v) => settle(v, key));
   // Rows are plain objects. A Buffer (a blob column) is left as it is.
   if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
-    for (const key of Object.keys(value)) value[key] = settle(value[key]);
+    for (const k of Object.keys(value)) value[k] = settle(value[k], k);
   }
   return value;
 }
@@ -82,6 +102,41 @@ export function guardConfigReads(db) {
 }
 
 /**
+ * A value that was decoded from what a row held, rather than read from it.
+ *
+ * The guard above works on what comes out of the database, and two kinds of
+ * column are not yet what they will be when they come out. A list kept as
+ * JSON holds a line break as the two characters backslash and n, which is no
+ * line break until JSON.parse makes it one -- after the guard has looked.
+ * A stored credential is ciphertext until it is decrypted. Both are written
+ * into the files: a ring group's members are extensions in the dialplan, a
+ * trunk's password is a line of pjsip.conf. So the decoding goes through
+ * here, and while a file is being generated what comes back is as inert as
+ * a row is.
+ */
+export function decodedJson(value, as) {
+  return generating ? settle(value, as) : value;
+}
+
+/**
+ * A decrypted credential, on one line. Only the line breaks: a password is
+ * never written where the switch evaluates anything, and pulling "${" apart
+ * in one would make it a different password from the one the phone holds.
+ */
+export function decodedSecret(value) {
+  return generating && typeof value === 'string' ? value.replace(BREAKS, ' ') : value;
+}
+
+/**
+ * JSON.parse for a column, for anything a generator might call. `as` says
+ * what a bare list is a list of -- 'number' for a group's members, which
+ * have no key of their own to be recognised by.
+ */
+export function storedJson(text, as) {
+  return decodedJson(JSON.parse(text), as);
+}
+
+/**
  * Marks a function as one that generates configuration. The generators are
  * synchronous, which is what makes a counter enough: nothing else runs
  * between the first read and the last.
@@ -108,12 +163,23 @@ export function whileGenerating(fn) {
  * line break is, in the few fields that are prose -- a note, a prompt, a
  * template, an address -- and those are named here. Everything else is one
  * line.
+ *
+ * Two things are outside it altogether. An opaque payload (OPAQUE, below) is
+ * not looked into. And a sign-in password is whatever its owner typed: it is
+ * hashed, never written anywhere, and one that was valid yesterday has to
+ * sign in today -- see `signInPassword` in lib/http.js, which is asked for by
+ * name where a password is taken, because "password" is also what a trunk
+ * calls the line it writes into pjsip.conf.
  */
 const PROSE = new Set([
   'address', 'body', 'certificate', 'comments', 'content', 'csv', 'data', 'description', 'detail', 'document',
   'audio', 'file', 'greeting', 'html', 'instructions', 'key', 'message', 'note', 'notes', 'numbers', 'pem',
-  'prompt', 'reason', 'report', 'schema', 'sdp', 'signature', 'template', 'terms', 'text',
+  'prompt', 'reason', 'schema', 'sdp', 'signature', 'template', 'terms', 'text',
 ]);
+// A payload nobody here reads the inside of: kept whole, as a string, for a
+// person to look at later. A handset's account of a failed wake is a stack
+// trace, and a stack trace is lines.
+const OPAQUE = new Set(['report']);
 const NEVER = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 const LINE_BREAK = /[\r\n\u0085\u2028\u2029]/;
 
@@ -128,7 +194,9 @@ export function textProblems(value, path = [], found = {}) {
   } else if (Array.isArray(value)) {
     value.forEach((v, i) => textProblems(v, [...path, i], found));
   } else if (value && typeof value === 'object') {
-    for (const [k, v] of Object.entries(value)) textProblems(v, [...path, k], found);
+    for (const [k, v] of Object.entries(value)) {
+      if (!OPAQUE.has(k)) textProblems(v, [...path, k], found);
+    }
   }
   return found;
 }

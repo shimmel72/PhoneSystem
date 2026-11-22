@@ -163,6 +163,274 @@ describe('the generated configuration', () => {
   });
 });
 
+/**
+ * The same, for values that are not yet themselves when they are read.
+ *
+ * The guard looks at what comes out of the database. A list kept as JSON
+ * holds a line break as a backslash and an n, and a stored credential is
+ * ciphertext: neither has anything in it to take out until it is decoded,
+ * which is after the guard has looked. A ring group's members were written
+ * into the dialplan as extensions that way.
+ */
+describe('what is decoded after it is read', () => {
+  const LINES = /\r\n|\n|\r|\u2028|\u2029|\u0085/;
+  const BREAKING = `Front desk\n[${MARK}]\nexten => 666,1,NoOp(${MARK})\n;`;
+  const EVALUATED = 'x${CURL(http://zzfn.example/)}$[1+1]${SHELL(id)}y';
+  const broke = (text) => text.split(LINES).some((l) => l.trim().startsWith(`[${MARK}]`) || /^\s*exten => 666,/.test(l));
+  const evaluated = (text) => text.includes('${CURL(http://zzfn.example/)}') || text.includes('${SHELL(id)}') || text.includes('$[1+1]');
+
+  /** A JSON value with every string in it replaced. */
+  const poisoned = (value, hostile) => {
+    if (typeof value === 'string') return hostile;
+    if (Array.isArray(value)) return value.length ? value.map((v) => poisoned(v, hostile)) : [hostile];
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, poisoned(v, hostile)]));
+    return value;
+  };
+
+  /** Every (table, column) with a row whose value is a JSON list or object. */
+  function jsonColumns() {
+    const found = [];
+    for (const [table, column] of textColumns()) {
+      const rows = db.prepare(`SELECT rowid AS r, ${column} AS v FROM ${table} WHERE ${column} LIKE '[%' OR ${column} LIKE '{%'`).all();
+      const held = rows.filter((row) => {
+        try {
+          return typeof JSON.parse(row.v) === 'object';
+        } catch {
+          return false;
+        }
+      });
+      if (held.length) found.push([table, column, held]);
+    }
+    return found;
+  }
+
+  /** Runs `look` on the files generated with every string inside one JSON column replaced. */
+  function withJson(table, column, rows, hostile, look) {
+    db.exec('SAVEPOINT probe');
+    try {
+      const put = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`);
+      try {
+        for (const row of rows) put.run(JSON.stringify(poisoned(JSON.parse(row.v), hostile)), row.r);
+      } catch {
+        return;
+      }
+      let files;
+      try {
+        files = generateAll();
+      } catch {
+        return;
+      }
+      look(files);
+    } finally {
+      db.exec('ROLLBACK TO probe; RELEASE probe');
+    }
+  }
+
+  test('there are lists to try, and a ring group\'s members are among them', () => {
+    const columns = jsonColumns().map(([t, c]) => `${t}.${c}`);
+    assert.ok(columns.includes('ring_groups.members'), columns.join(', '));
+    assert.ok(columns.includes('ring_groups.options') && columns.includes('ivrs.options'), columns.join(', '));
+  });
+
+  test('nothing inside a stored list can start a new line', () => {
+    const leaks = [];
+    for (const [table, column, rows] of jsonColumns()) {
+      withJson(table, column, rows, BREAKING, (files) => {
+        for (const [file, text] of Object.entries(files)) {
+          if (broke(text)) leaks.push(`${table}.${column} -> ${file.replace(/-\d+$/, '')}`);
+        }
+      });
+    }
+    assert.deepEqual([...new Set(leaks)], []);
+  });
+
+  test('nothing inside a stored list survives as an expression', () => {
+    const leaks = [];
+    for (const [table, column, rows] of jsonColumns()) {
+      withJson(table, column, rows, EVALUATED, (files) => {
+        for (const [file, text] of Object.entries(files)) {
+          if (evaluated(text)) leaks.push(`${table}.${column} -> ${file.replace(/-\d+$/, '')}`);
+        }
+      });
+    }
+    assert.deepEqual([...new Set(leaks)], []);
+  });
+
+  test('a hostile list in any column at all gets nowhere', () => {
+    // Most columns that hold a list are empty in the demo data -- a pickup
+    // group's members, a paging group's, where a menu goes on a timeout --
+    // so the lists above never reach them. This puts one in every column,
+    // in the shapes the generator reads: numbers, and keys with somewhere
+    // to go.
+    const BOTH = `${BREAKING}${EVALUATED}`;
+    const entry = { digit: BOTH, label: BOTH, dest_type: 'external', dest_id: BOTH, number: BOTH };
+    const leaks = [];
+    for (const [table, column] of textColumns()) {
+      for (const value of [JSON.stringify([BOTH, entry]), JSON.stringify(entry)]) {
+        withValue(table, column, value, (files) => {
+          for (const [file, text] of Object.entries(files)) {
+            if (broke(text) || evaluated(text)) leaks.push(`${table}.${column} -> ${file.replace(/-\d+$/, '')}`);
+          }
+        });
+      }
+    }
+    assert.deepEqual([...new Set(leaks)], []);
+  });
+
+  test('a list written as JSON escapes is no different', () => {
+    // What JSON.stringify would never write and a restored backup might
+    // hold: the dollar sign as an escape too, so the stored text has
+    // neither a line break nor "${" in it for the guard to find.
+    const escaped = (hostile) => JSON.stringify([hostile]).replace(/\$/g, '\\u0024');
+    const leaks = [];
+    for (const [table, column] of jsonColumns()) {
+      for (const [kind, hostile, found] of [['line', BREAKING, broke], ['expression', EVALUATED, evaluated]]) {
+        withValue(table, column, escaped(hostile), (files) => {
+          for (const [file, text] of Object.entries(files)) {
+            if (found(text)) leaks.push(`${table}.${column} -> ${file.replace(/-\d+$/, '')} (${kind})`);
+          }
+        });
+      }
+    }
+    assert.deepEqual([...new Set(leaks)], []);
+  });
+
+  test('a stored credential cannot start a new line either', async () => {
+    // Encrypted, so the row holds nothing but ciphertext; the line break
+    // only exists once the generator has decrypted it.
+    const { encrypt } = await import('../src/lib/secrets.js');
+    const secrets = [];
+    for (const { name: table } of db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all()) {
+      if (!db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n) continue;
+      for (const col of db.prepare(`SELECT name, type FROM pragma_table_info('${table}')`).all()) {
+        if (/TEXT|CHAR|^$/i.test(col.type) && /password|secret|pin|key|token/.test(col.name) && !/_hash$/.test(col.name)) secrets.push([table, col.name]);
+      }
+    }
+    assert.ok(secrets.some(([t, c]) => t === 'devices' && c === 'sip_password'), 'the handsets\' SIP passwords should be among them');
+    const leaks = [];
+    for (const [table, column] of secrets) {
+      withValue(table, column, encrypt(BREAKING), (files) => {
+        for (const [file, text] of Object.entries(files)) {
+          if (broke(text)) leaks.push(`${table}.${column} -> ${file.replace(/-\d+$/, '')}`);
+        }
+      });
+    }
+    assert.deepEqual([...new Set(leaks)], []);
+  });
+
+  test('a credential is otherwise exactly what was stored, in the file and out of it', async () => {
+    const { encrypt, decrypt } = await import('../src/lib/secrets.js');
+    // Not pulled apart: the phone holds this password too.
+    const password = 'p${a}ss$[w]ord';
+    assert.equal(decrypt(encrypt(password)), password);
+    assert.equal(decrypt(encrypt('two\nlines')), 'two\nlines');
+    const device = db.prepare("SELECT id, tenant_id FROM devices WHERE sip_password != '' LIMIT 1").get();
+    db.exec('SAVEPOINT three');
+    db.prepare('UPDATE devices SET sip_password = ? WHERE id = ?').run(encrypt(password), device.id);
+    const text = A.renderPjsipConf(device.tenant_id);
+    db.exec('ROLLBACK TO three; RELEASE three');
+    assert.ok(text.includes(`password=${password}`), 'the password is written as it is');
+  });
+
+  test('a list read outside generation is as it was stored', async () => {
+    const { storedJson } = await import('../src/lib/config-safe.js');
+    assert.deepEqual(storedJson('["a\\nb","${x}"]'), ['a\nb', '${x}']);
+  });
+
+  test('the generator decodes nothing without the guard', () => {
+    // The property is only as wide as its use: a JSON.parse added to these
+    // files next year is the same hole again.
+    for (const file of ['asterisk.js', 'ring-groups.js', 'ivrs.js', 'ai-receptionist.js']) {
+      const source = fs.readFileSync(path.join(SERVER, 'src/services', file), 'utf8');
+      assert.doesNotMatch(source, /JSON\.parse\(/, `${file} should read stored JSON with storedJson()`);
+    }
+  });
+});
+
+/**
+ * And the one place where being a single line is not enough.
+ *
+ * `exten => 1001,1,Dial(...)`: everything before the first comma is the
+ * extension, and what follows is the priority and the application. A number
+ * stored as "1001,1,System(...)" is a line that runs a command, with no line
+ * break in it and nothing the switch has to evaluate. The portal validates
+ * every such number as digits, so this is about rows that arrived another
+ * way; a list of members was the one a person could once have typed.
+ */
+describe('a number is only ever a number', () => {
+  const HOSTILE = `9zzq,1,System(${MARK})`;
+  const TAKEN_OVER = /^\s*exten\s*=>[^,\n]*zzq,1,System\(/m;
+
+  /**
+   * Like withValue, but for a column that has to be unique -- every
+   * extension's number, every group's -- where writing one value into every
+   * row is refused and the column would otherwise never be tried at all.
+   */
+  function tryColumn(table, column, value, look) {
+    const all = (v) => db.prepare(`UPDATE ${table} SET ${column} = ?`).run(v);
+    const rows = db.prepare(`SELECT rowid AS r FROM ${table} LIMIT 6`).all();
+    const one = rows.map(({ r }) => (v) => db.prepare(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`).run(v, r));
+    for (const write of [all, ...one]) {
+      db.exec('SAVEPOINT probe');
+      try {
+        try {
+          write(value);
+        } catch {
+          continue;
+        }
+        let files;
+        try {
+          files = generateAll();
+        } catch {
+          continue;
+        }
+        look(files);
+        if (write === all) return;
+      } finally {
+        db.exec('ROLLBACK TO probe; RELEASE probe');
+      }
+    }
+  }
+
+  test('no stored value can be the extension, the priority and the application of a line', () => {
+    const entry = { digit: HOSTILE, label: HOSTILE, dest_type: 'external', dest_id: HOSTILE, number: HOSTILE };
+    const leaks = [];
+    for (const [table, column] of textColumns()) {
+      for (const [shape, value] of [['as it is', HOSTILE], ['in a list', JSON.stringify([HOSTILE, entry])]]) {
+        tryColumn(table, column, value, (files) => {
+          for (const [file, text] of Object.entries(files)) {
+            if (TAKEN_OVER.test(text)) leaks.push(`${table}.${column} ${shape} -> ${file.replace(/-\d+$/, '')}`);
+          }
+        });
+      }
+    }
+    assert.deepEqual([...new Set(leaks)], []);
+  });
+
+  test('the numbers that are written as extensions were among what was tried', () => {
+    const tried = new Set(textColumns().map(([t, c]) => `${t}.${c}`));
+    for (const column of ['extensions.number', 'ring_groups.number', 'ring_groups.members', 'queues.number', 'ivrs.number', 'ivrs.options', 'dids.e164', 'devices.sip_username']) {
+      assert.ok(tried.has(column), `${column} was not tried`);
+    }
+  });
+
+  test('a number that is a number is written exactly as it was', () => {
+    const ext = db.prepare("SELECT number, tenant_id FROM extensions WHERE status = 'active' LIMIT 1").get();
+    const did = db.prepare('SELECT e164 FROM dids LIMIT 1').get();
+    const text = A.renderDialplan(ext.tenant_id) + A.renderFromPstn();
+    assert.match(text, new RegExp(`^exten => ${ext.number},1,`, 'm'));
+    assert.ok(text.includes(`exten => ${did.e164},1,`), `${did.e164} is not an extension in the files`);
+  });
+
+  test('and outside generation it is whatever the row holds', () => {
+    const ext = db.prepare('SELECT id FROM extensions LIMIT 1').get();
+    db.exec('SAVEPOINT four');
+    db.prepare('UPDATE extensions SET number = ? WHERE id = ?').run(HOSTILE, ext.id);
+    assert.equal(db.prepare('SELECT number FROM extensions WHERE id = ?').get(ext.id).number, HOSTILE);
+    db.exec('ROLLBACK TO four; RELEASE four');
+  });
+});
+
 describe('text in a request', () => {
   let parse;
   let z;
@@ -198,6 +466,41 @@ describe('text in a request', () => {
     assert.deepEqual(fails(schema, { name: 'a\u0000b', note: 'x' }), { name: 'Contains a character that cannot be used here' });
     assert.deepEqual(fails(schema, { name: 'a', note: 'x\u001b[31m' }), { note: 'Contains a character that cannot be used here' });
     assert.equal(fails(schema, { name: 'a\tb', note: 'x\ty' }), null);
+  });
+
+  test('a payload nobody reads the inside of is taken whole', () => {
+    // A handset's account of a wake that failed. The stack is lines.
+    const schema = z.object({ call_id: z.string(), report: z.unknown().optional() });
+    const report = { outcome: 'failed', stack: 'Error: failed\n    at wake (app.js:1:1)', log: ['a\nb'], nested: { why: 'x\r\ny' } };
+    assert.equal(fails(schema, { call_id: 'abc', report }), null);
+    assert.equal(fails(schema, { call_id: 'abc', report: 'one\ntwo' }), null);
+    // Its neighbours are still one line.
+    assert.deepEqual(fails(schema, { call_id: 'a\nb', report }), { call_id: 'Cannot contain a line break' });
+  });
+
+  test('a sign-in password is whatever was typed, where the route says it is one', async () => {
+    const { signInPassword } = await import('../src/lib/http.js');
+    const schema = z.object({ email: z.string(), password: z.string().min(1) });
+    const body = { email: 'dana@acme.example', password: 'correct\nhorse9' };
+    assert.deepEqual(parse(schema, body, signInPassword), body);
+    assert.deepEqual(parse(schema, { ...body, password: 'tab\there\u0001' }, signInPassword), { ...body, password: 'tab\there\u0001' });
+    for (const field of ['new_password', 'current_password', 'admin_password']) {
+      const s = z.object({ [field]: z.string() });
+      assert.deepEqual(parse(s, { [field]: 'a\r\nb' }, signInPassword), { [field]: 'a\r\nb' });
+    }
+    // Only the password. The address beside it is still one line.
+    try {
+      parse(schema, { email: 'dana@acme.example\nx', password: 'ok' }, signInPassword);
+      assert.fail('a line break in the address was accepted');
+    } catch (err) {
+      assert.deepEqual(err.details, { email: 'Cannot contain a line break' });
+    }
+  });
+
+  test('and nowhere else: a trunk\'s password is a line of pjsip.conf', () => {
+    // Why the exemption is asked for by the route and not read off the name.
+    const trunk = z.object({ name: z.string(), password: z.string().optional() });
+    assert.deepEqual(fails(trunk, { name: 'Carrier', password: 'x\ntype=identify' }), { password: 'Cannot contain a line break' });
   });
 
   test('a field that was left out is still "Required"', () => {

@@ -222,6 +222,38 @@ describe('provisioning a phone', () => {
     assert.ok(Array.isArray(res.body.problems));
   });
 
+  test('an account whose saved address cannot be used is named, and the console still opens', async () => {
+    // An address saved before addresses were checked. It is refused where
+    // it would be fetched from, and that used to be by throwing before the
+    // console's own "never throws" could see it: one such row and nobody
+    // could open the screen for any account on the platform.
+    const Database = (await import('better-sqlite3')).default;
+    const write = (sql) => {
+      const d = new Database(path.join(dir, 'test.db'));
+      d.prepare(sql).run();
+      d.close();
+    };
+    write(`INSERT INTO redirect_accounts (reseller_id,vendor,access_key_id,access_key,base_url,status)
+           VALUES (NULL,'yealink','AK-old','key-old','https://169.254.169.254/latest','ok')`);
+    try {
+      const res = await api('/provisioning/vendor-console?vendor=yealink', { token: superToken });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      const said = res.body.problems.find((p) => p.startsWith('the platform:'));
+      assert.match(said ?? '', /The saved vendor API address cannot be used/, res.body.problems.join(' | '));
+      // Nothing was asked of that account, so nothing may be claimed about
+      // what the vendor holds for it -- not even one MAC at a time.
+      assert.doesNotMatch(said, /one MAC at a time/);
+
+      // And the Test connection button says the same, as an answer.
+      const tested = await api('/provisioning/redirect-account/test', { method: 'POST', token: superToken, body: { vendor: 'yealink' } });
+      assert.equal(tested.status, 200, JSON.stringify(tested.body));
+      assert.equal(tested.body.data.ok, false);
+      assert.match(tested.body.data.detail, /cannot be used/);
+    } finally {
+      write("DELETE FROM redirect_accounts WHERE access_key_id = 'AK-old'");
+    }
+  });
+
   test('a make with no redirection service is refused rather than answered emptily', async () => {
     const res = await api('/provisioning/vendor-console?vendor=polycom', { token: superToken });
     assert.equal(res.status, 422);
@@ -1319,6 +1351,39 @@ describe('registering a phone with the vendor, so it never has to be touched', (
     // Device 2 has no MAC, so it is not in the active-with-mac set at all --
     // bulk only visits phones it could plausibly register.
     assert.ok(!res.body.data.registered.some((r) => r.device_id === 2));
+  });
+
+  test('an address that cannot be used fails each phone by name, not the whole request', async () => {
+    const Database = (await import('better-sqlite3')).default;
+    const write = (sql) => {
+      const d = new Database(dbPath4);
+      d.prepare(sql).run();
+      d.close();
+    };
+    write("UPDATE redirect_accounts SET base_url = 'https://169.254.169.254/latest' WHERE vendor = 'yealink'");
+    try {
+      const res = await api4('/provisioning/redirect/bulk', { method: 'POST' });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.deepEqual(res.body.data.registered, []);
+      const failed = res.body.data.failed.find((f) => f.device_id === 1);
+      assert.ok(failed, 'the phone that could not be registered was not named');
+      assert.match(failed.error, /saved vendor API address cannot be used/);
+
+      // One phone says why, in the vendor-refusal shape the screen expects.
+      const one = await api4('/provisioning/devices/1/redirect', { method: 'POST' });
+      assert.equal(one.status, 422);
+      assert.match(one.body.error, /would not register .*cannot be used/);
+
+      // Taking a phone off is the portal's own business, and still works.
+      const off = await api4('/provisioning/devices/1/redirect', { method: 'DELETE' });
+      assert.equal(off.status, 200, JSON.stringify(off.body));
+      assert.equal(off.body.data.redirect_status, '');
+    } finally {
+      write("UPDATE redirect_accounts SET base_url = '' WHERE vendor = 'yealink'");
+    }
+    // Put right, it registers again -- nothing was left behind by the failure.
+    const again = await api4('/provisioning/redirect/bulk', { method: 'POST' });
+    assert.ok(again.body.data.registered.some((r) => r.device_id === 1));
   });
 
   test('the status view says which vendors can be registered automatically', async () => {

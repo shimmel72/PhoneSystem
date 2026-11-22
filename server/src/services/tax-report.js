@@ -458,7 +458,7 @@ function csv(rows, columns) {
     // An account can be named "=HYPERLINK(...)", and a spreadsheet runs a
     // cell that starts like that. Text is written as text. A negative
     // amount is a number and stays one.
-    const s = /^[=+@\t\r]/.test(raw) || (/^-/.test(raw) && !/^-\d+(\.\d+)?$/.test(raw)) ? `'${raw}` : raw;
+    const s = /^[=+@\t\r\n]/.test(raw) || (/^-/.test(raw) && !/^-\d+(\.\d+)?$/.test(raw)) ? `'${raw}` : raw;
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const head = columns.map((c) => escape(c.header)).join(',');

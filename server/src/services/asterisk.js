@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { decrypt } from '../lib/secrets.js';
 import { db } from '../db/index.js';
-import { whileGenerating } from '../lib/config-safe.js';
+import { storedJson, whileGenerating } from '../lib/config-safe.js';
 import { blockPatterns, describeBlock } from '../lib/call-blocks.js';
 import { FEATURE_CODES } from '../lib/feature-codes.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
@@ -2122,7 +2122,7 @@ function renderPjsipConfUnguarded(tenantId) {
   for (const g of db.prepare('SELECT * FROM pickup_groups WHERE tenant_id = ?').all(tenantId)) {
     let members = [];
     try {
-      members = JSON.parse(g.members || '[]');
+      members = storedJson(g.members || '[]', 'number');
     } catch {
       members = [];
     }
@@ -3284,7 +3284,7 @@ function renderMobileWake(tenant, { lines, groups, queues, queueMembers }) {
    * unique or the account had a bigger problem than push.
    */
   for (const g of groups) {
-    const members = appsAmong(lines, JSON.parse(g.members || '[]'));
+    const members = appsAmong(lines, storedJson(g.members || '[]', 'number'));
     if (!members.length) continue;
     L.push(...wakeEntry(tenant, g.number, members, `in ${sanitize(g.name)}`, { waiting: true }));
   }
@@ -3450,7 +3450,7 @@ function renderPickup(tenant) {
     if (!code) continue;
     let members = [];
     try {
-      members = JSON.parse(g.members || '[]');
+      members = storedJson(g.members || '[]', 'number');
     } catch {
       members = [];
     }
@@ -3753,7 +3753,7 @@ function renderPaging(tenant) {
   for (const g of groups) {
     let members = [];
     try {
-      members = JSON.parse(g.members || '[]');
+      members = storedJson(g.members || '[]', 'number');
     } catch {
       members = [];
     }
@@ -5293,7 +5293,7 @@ function renderVoicemail(tenant) {
           // only for a group that somehow has no mailbox of its own.
           boxes.find((b) => b.extension_id === null && String(b.mailbox) === String(g.number)) ??
           boxByExtension.get(
-            exts.find((e) => JSON.parse(g.members || '[]').includes(e.number))?.id,
+            exts.find((e) => storedJson(g.members || '[]', 'number').includes(e.number))?.id,
           )
         : null;
 
@@ -5375,7 +5375,7 @@ function renderVoicemail(tenant) {
 function renderRingGroupContexts(tenant, groups) {
   const L = [];
   for (const g of groups) {
-    const memberNumbers = JSON.parse(g.members || '[]').map(String);
+    const memberNumbers = storedJson(g.members || '[]', 'number').map(String);
     const options = safeJson(g.options).filter((o) => o && o.digit !== undefined && o.digit !== '');
     const ownBox = groupMailbox(g);
     const wrapUp = Number(g.wrap_up_seconds) || 0;
@@ -5929,7 +5929,7 @@ function renderAiReceptionists(tenant, bots) {
 /** The timeout/invalid destination on an IVR row, which is a JSON object or nothing. */
 function ivrDest(text) {
   try {
-    const parsed = JSON.parse(text || 'null');
+    const parsed = storedJson(text || 'null');
     return parsed && typeof parsed === 'object' && parsed.dest_type ? parsed : null;
   } catch {
     return null;
@@ -6019,7 +6019,7 @@ function destinationLines(tenant, dest, where) {
 
 function safeJson(text) {
   try {
-    const parsed = JSON.parse(text || '[]');
+    const parsed = storedJson(text || '[]');
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
@@ -7470,7 +7470,7 @@ function renderDialplanUnguarded(tenantId) {
   }
 
   for (const g of groups) {
-    const memberNumbers = JSON.parse(g.members || '[]').map(String);
+    const memberNumbers = storedJson(g.members || '[]', 'number').map(String);
     const options = safeJson(g.options).filter((o) => o && o.digit !== undefined && o.digit !== '');
     // The mailbox numbered like the group. Its name recording is the
     // announcement, and everything below that plays to the caller before the

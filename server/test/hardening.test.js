@@ -76,8 +76,14 @@ describe('a vendor API address is the vendor\'s', () => {
     }
   });
 
-  test('an address saved before the check existed is not used either', () => {
-    assert.throws(() => redirectDriver({ vendor: 'yealink', keyId: 'k', secret: 's', baseUrl: 'https://169.254.169.254' }), /cannot be used/);
+  test('an address saved before the check existed is not used either', async () => {
+    // Refused by a driver that fails every call, so nothing is fetched and
+    // nothing that asks a vendor a question has a new way to fall over --
+    // see "an account whose saved address is not the vendor's".
+    const refused = redirectDriver({ vendor: 'yealink', keyId: 'k', secret: 's', baseUrl: 'https://169.254.169.254' });
+    assert.equal(refused.constructor.name, 'RefusedRedirect');
+    await assert.rejects(() => refused.test(), /cannot be used/);
+    await assert.rejects(() => refused.register({ mac: '001565000001' }), /cannot be used/);
     assert.ok(redirectDriver({ vendor: 'yealink', keyId: 'k', secret: 's', baseUrl: 'https://dm.yealink.com' }));
   });
 
@@ -167,6 +173,17 @@ describe('the tax spreadsheet', () => {
   });
 });
 
+describe('the tax spreadsheet, again', () => {
+  test('a cell that starts on a new line is text too', async () => {
+    // A spreadsheet skips the line break and runs what follows it.
+    const { taxReportCsv } = await import('../src/services/tax-report.js');
+    const row = (jurisdiction) => ({ quarter: '2030-Q1', level: 'city', state: 'OH', jurisdiction, name: 'Tax', rates: '1%', invoices: 1, kind: 'percent', base_cents: 500, lines: 0, amount_cents: 5, paid_cents: 0 });
+    const text = taxReportCsv({ year: 2030, by_surcharge: [row('\n=HYPERLINK("http://evil.example")'), row('\r=1+1')] }, 'surcharges');
+    assert.ok(text.includes(`"'\n=HYPERLINK(""http://evil.example"")"`), text);
+    assert.ok(text.includes(`"'\r=1+1"`), text);
+  });
+});
+
 describe('a link into the portal stays in the portal', () => {
   test('a landing path is a path here, with no backslash and no control character', async () => {
     const { landingPath } = await import('../../web/src/lib/landing.ts');
@@ -187,6 +204,27 @@ describe('the sudo rule for lifting a ban', () => {
     assert.equal(rule.length, 1);
     const m = /^phonesystem ALL=\(root\) NOPASSWD: \/usr\/bin\/fail2ban-client (\^.*\$)$/.exec(rule[0]);
     assert.ok(m, `not an anchored pattern: ${rule[0]}`);
+  });
+
+  test('says how to tell whether this sudo understands it, and promises nothing visudo cannot deliver', () => {
+    // A sudo older than 1.9.10 accepts the file and matches nothing with it:
+    // the syntax check passes and every unban is denied. The header used to
+    // name a distribution that ships such a sudo as supported, and say the
+    // syntax check would catch it.
+    const header = fs
+      .readFileSync(path.join(ROOT, 'deploy/sudoers.d/phonesystem-fail2ban'), 'utf8')
+      .split('\n')
+      .filter((l) => l.startsWith('#'))
+      .join(' ')
+      .replace(/# ?/g, '')
+      .replace(/ +/g, ' ');
+    assert.match(header, /sudo -V/);
+    assert.match(header, /1[.]9[.]10 or newer/);
+    assert.match(header, /Ubuntu 22[.]04 [(]1[.]9[.]9[)]/);
+    assert.match(header, /do not[.]/, 'the old distributions should be listed as ones that do not have it');
+    assert.match(header, /`visudo -c` passes it/);
+    assert.doesNotMatch(header, /visudo -c` rejects/);
+    assert.match(header, /sudo -l -U phonesystem/);
   });
 
   test('has no wildcard in it: in sudoers a * also matches spaces, and so matches other commands', () => {

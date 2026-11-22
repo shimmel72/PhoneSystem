@@ -30,12 +30,24 @@
 # a command as the portal could become root. IF YOU INSTALLED THE OLD RULE,
 # INSTALL THIS ONE OVER IT.
 #
-# Patterns need sudo 1.9.10 or newer (`sudo -V`; RHEL 9 and 10, Debian 12 and
-# Ubuntu 22.04 onwards have it). On anything older, `visudo -c` rejects this
-# file: do not fall back to the wildcard -- use the unban helper described
-# below instead, which needs no sudo at all.
+# BEFORE YOU INSTALL THIS: check that this server's sudo knows what a pattern
+# is.
 #
-# BEFORE YOU INSTALL THIS: check whether the portal's unit can use sudo at all.
+#   sudo -V | head -1
+#
+# It has to say 1.9.10 or newer. Go by that line, not by the name of the
+# distribution: Debian 12, Ubuntu 24.04 and RHEL 10 ship one that is new
+# enough; Ubuntu 22.04 (1.9.9), Debian 11 and RHEL 9 (both 1.9.5) do not.
+#
+# An older sudo does not refuse this file, and that is what makes the check
+# necessary. `visudo -c` passes it. The ^ and the $ are then read as ordinary
+# characters in an ordinary wildcard, which no real unban can match, so every
+# unban is denied -- it fails shut, and the only sign is the portal saying it
+# is not allowed to run the command. On such a server do not install this
+# file and DO NOT FALL BACK TO THE WILDCARD: use the unban helper described
+# below, which needs no sudo at all.
+#
+# THEN: check whether the portal's unit can use sudo at all.
 #
 #   systemctl show phonesystem -p NoNewPrivileges
 #
@@ -53,7 +65,11 @@
 # Install:
 #   sudo install -m 0440 -o root -g root \
 #     deploy/sudoers.d/phonesystem-fail2ban /etc/sudoers.d/phonesystem-fail2ban
-#   sudo visudo -c            # check before trusting it
+#   sudo visudo -c            # the syntax -- not whether the pattern is
+#                             # understood; that is the version check above
+#   sudo -l -U phonesystem /usr/bin/fail2ban-client set sshd unbanip 192.0.2.1
+#                             # prints the command if the rule matches it,
+#                             # and nothing if this sudo is too old
 #
 # The mode matters: sudo ignores a file in sudoers.d that is group- or
 # world-writable, silently, and you find out when the portal reports it cannot

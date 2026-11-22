@@ -4,6 +4,7 @@ import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { telnyxRequest } from './telnyx.js';
 import { libraryTemplate, libraryTemplates, librarySource } from './telnyx-library.js';
+import { storedJson } from '../lib/config-safe.js';
 
 /**
  * The receptionist a caller talks to instead of pressing their way through a
@@ -577,7 +578,7 @@ const filled = (o) => o && typeof o === 'object' && Object.keys(o).length > 0;
 
 const safeJson = (text, fallback) => {
   try {
-    const parsed = JSON.parse(text || 'null');
+    const parsed = storedJson(text || 'null');
     return parsed ?? fallback;
   } catch {
     return fallback;

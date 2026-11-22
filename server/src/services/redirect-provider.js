@@ -1730,13 +1730,77 @@ export function vendorUrlProblem(vendor, raw) {
   return '';
 }
 
+/**
+ * The driver for an account whose saved address is not the vendor's.
+ *
+ * It sends nothing anywhere, which is the point of refusing the address, and
+ * answers every call the way a vendor that cannot be reached does: with an
+ * error that says why. So the address is never fetched from, and whoever
+ * asked finds out in the place they already look for a vendor's refusal.
+ */
+export class RefusedRedirect {
+  constructor(vendor, why) {
+    this.kind = vendor;
+    this.why = why;
+  }
+
+  get vendor() {
+    return this.kind;
+  }
+
+  async refuse() {
+    // Marked the way "could not reach the vendor" is, because that is what
+    // happened: nothing was asked. Without it the console would fall back to
+    // asking about one MAC at a time, be refused each time, and report every
+    // phone on the account as missing at the vendor.
+    throw new HttpError(422, this.why, { retry: true });
+  }
+
+  register() {
+    return this.refuse();
+  }
+
+  unregister() {
+    return this.refuse();
+  }
+
+  checkMac() {
+    return this.refuse();
+  }
+
+  listDevices() {
+    return this.refuse();
+  }
+
+  listServers() {
+    return this.refuse();
+  }
+
+  listGroups() {
+    return this.refuse();
+  }
+
+  test() {
+    return this.refuse();
+  }
+}
+
 /** Builds the driver for a vendor and a set of credentials. */
 export function redirectDriver({ vendor, keyId, secret, baseUrl } = {}) {
   let kind = (vendor || 'yealink').toLowerCase();
   // Checked where the address is saved, and again here where it is about to
   // be used: a row written before the check existed is not exempt from it.
+  //
+  // Refused by a driver that fails every call, not by throwing from here.
+  // Everything that asks a vendor for something already expects the vendor
+  // to say no -- the console lists the account as unreadable and goes on to
+  // the next, a bulk registration marks that phone failed, the sweep records
+  // it on the row, a deletion queues the forget and deletes -- and none of
+  // them expects *making* the driver to fail. One bad row would have blanked
+  // the console for every reseller and stopped the sweep at the same device
+  // every quarter hour.
   const wrong = kind === 'simulated' ? '' : vendorUrlProblem(kind, baseUrl);
-  if (wrong) throw new HttpError(422, `The saved vendor API address cannot be used. ${wrong}`);
+  if (wrong) return new RefusedRedirect(kind, `The saved vendor API address cannot be used. ${wrong}`);
   // A yealink account whose base URL is a YMCS host is a YMCS account. This is
   // inferred rather than refused because the URL is the thing the operator was
   // given by Yealink, and it is unambiguous.

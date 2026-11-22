@@ -24,7 +24,7 @@ import {
 } from '../lib/mfa-sms.js';
 import { toE164 } from '../services/sms.js';
 import { carriesPhi } from '../lib/phi.js';
-import { HttpError, wrap, parse } from '../lib/http.js';
+import { HttpError, wrap, parse, signInPassword } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { throttle } from '../middleware/throttle.js';
 import { verifySetupToken } from '../lib/setup-token.js';
@@ -84,7 +84,7 @@ router.post(
   '/login',
   perAccount,
   wrap(async (req, res) => {
-    const { email, password } = parse(loginSchema, req.body);
+    const { email, password } = parse(loginSchema, req.body, signInPassword);
     // Staff first, then the customer side. One sign-in box, two populations:
     // the address decides which, and the two namespaces are separate on
     // purpose -- the same address can be a reseller here and a phone user at
@@ -595,7 +595,7 @@ router.post(
   authenticate,
   requireMfaComplete,
   wrap(async (req, res) => {
-    const { password } = parse(z.object({ password: z.string().min(1) }), req.body);
+    const { password } = parse(z.object({ password: z.string().min(1) }), req.body, signInPassword);
     if (!bcrypt.compareSync(password, req.user.password_hash)) {
       throw new HttpError(401, 'That password is not right.');
     }
@@ -694,7 +694,7 @@ router.post(
   authenticate,
   requireMfaComplete,
   wrap(async (req, res) => {
-    const { password } = parse(z.object({ password: z.string().min(1) }), req.body);
+    const { password } = parse(z.object({ password: z.string().min(1) }), req.body, signInPassword);
     if (!bcrypt.compareSync(password, req.user.password_hash)) {
       throw new HttpError(401, 'That password is not right.');
     }
@@ -800,7 +800,7 @@ router.post(
   '/app/login',
   perAccount,
   wrap(async (req, res) => {
-    const { email, password } = parse(loginSchema, req.body);
+    const { email, password } = parse(loginSchema, req.body, signInPassword);
     const user = db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(email);
     if (!passwordMatches(password, user)) {
       throw new HttpError(401, 'Email or password is incorrect');
@@ -872,7 +872,7 @@ router.post(
   '/mobile/login',
   perAccount,
   wrap(async (req, res) => {
-    const body = parse(mobileLoginSchema, req.body);
+    const body = parse(mobileLoginSchema, req.body, signInPassword);
     // Staff live in their own table and are refused below, but the lookup has
     // to find them: answering "no such address" for a reseller admin typing
     // their own password would send them looking for a broken account.
@@ -885,9 +885,16 @@ router.post(
     const staff = asActor(
       db.prepare('SELECT * FROM staff WHERE lower(email) = lower(?)').get(body.email),
     );
-    const user =
-      person && bcrypt.compareSync(body.password, person.password_hash) ? person : (staff ?? person);
-    if (!passwordMatches(body.password, user)) {
+    //
+    // Two comparisons, always: one against the person, one against the staff
+    // login, each against the stand-in when there is no such account. This
+    // used to compare once for an address nobody has and twice for a person
+    // who typed the wrong password, so the wait said which addresses were
+    // accounts -- the thing passwordMatches exists not to say.
+    const asPerson = passwordMatches(body.password, person);
+    const asStaff = passwordMatches(body.password, staff);
+    const user = asPerson ? person : asStaff ? staff : null;
+    if (!user) {
       throw new HttpError(401, 'Email or password is incorrect');
     }
     if (user.status !== 'active') throw new HttpError(403, 'This account is disabled');
@@ -1094,7 +1101,7 @@ router.post(
   '/set-password',
   setupThrottle,
   wrap(async (req, res) => {
-    const body = parse(setPasswordSchema, req.body);
+    const body = parse(setPasswordSchema, req.body, signInPassword);
     const check = verifySetupToken(body.token);
     // 410 rather than 401: the link was real, and what is wrong with it is
     // that it is finished. A 401 reads as "you are not allowed", which sends
@@ -1211,7 +1218,7 @@ router.post(
   '/change-password',
   authenticate,
   wrap(async (req, res) => {
-    const { current_password, new_password } = parse(passwordSchema, req.body);
+    const { current_password, new_password } = parse(passwordSchema, req.body, signInPassword);
     if (!bcrypt.compareSync(current_password, req.user.password_hash)) {
       throw new HttpError(400, 'Current password is incorrect');
     }

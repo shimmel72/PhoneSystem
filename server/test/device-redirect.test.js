@@ -673,3 +673,100 @@ describe('MACs that could not be forgotten yet', () => {
     assert.ok(pending('001565ff0004'), 'the deleted handset was left pointing here forever');
   });
 });
+
+/**
+ * A vendor API address saved before addresses were checked.
+ *
+ * It is refused where it would be used -- the portal fetches from that
+ * address with the account's key -- and the first way of refusing it was to
+ * throw while the driver was being made. Nothing here expects that: the
+ * functions below promise not to throw, and the sweep stopped at the same
+ * device every quarter hour. It is refused by a driver that fails each call
+ * instead, which is the failure all of this already knows how to record.
+ */
+describe('an account whose saved address is not the vendor\'s', () => {
+  let provider;
+  let asked;
+  let realFetch;
+
+  before(async () => {
+    provider = await import('../src/services/redirect-provider.js');
+  });
+
+  beforeEach(() => {
+    provider.__setRedirectDriver(null);
+    db.prepare("UPDATE redirect_accounts SET base_url = 'https://169.254.169.254/latest/meta-data' WHERE vendor = 'yealink'").run();
+    asked = [];
+    realFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      asked.push(String(url));
+      throw new Error('nothing should have been fetched');
+    };
+  });
+
+  const restore = () => {
+    globalThis.fetch = realFetch;
+    db.prepare("UPDATE redirect_accounts SET base_url = '' WHERE vendor = 'yealink'").run();
+    provider.__setRedirectDriver(stub);
+  };
+
+  test('the driver is made, and refuses everything it is asked', async () => {
+    try {
+      const driver = provider.redirectDriver({ vendor: 'yealink', keyId: 'k', secret: 's', baseUrl: 'https://169.254.169.254' });
+      assert.ok(driver instanceof provider.RefusedRedirect);
+      assert.equal(driver.vendor, 'yealink');
+      for (const call of ['register', 'unregister', 'checkMac', 'listDevices', 'listServers', 'listGroups', 'test']) {
+        await assert.rejects(() => driver[call]({ mac: '001565aa0001' }), /cannot be used/, call);
+      }
+      assert.deepEqual(asked, []);
+    } finally {
+      restore();
+    }
+  });
+
+  test('registering a phone fails on its row, in words that say why, and does not throw', async () => {
+    try {
+      const id = makeDevice({ mac: '001565ee0001' });
+      const res = await svc.syncDeviceRedirect(id);
+      assert.equal(res.attempted, true);
+      assert.equal(res.ok, false);
+      const row = rowOf(id);
+      assert.equal(row.redirect_status, 'failed');
+      assert.match(row.redirect_error, /saved vendor API address cannot be used/);
+      assert.deepEqual(asked, [], 'the address was fetched from');
+    } finally {
+      restore();
+    }
+  });
+
+  test('the sweep gets past it to every other device', async () => {
+    try {
+      const first = makeDevice({ mac: '001565ee0002' });
+      const second = makeDevice({ mac: '001565ee0003' });
+      const res = await svc.sweepDeviceRedirects({ limit: 500 });
+      assert.ok(res.failed >= 2, `only ${res.failed} failed`);
+      assert.equal(rowOf(first).redirect_status, 'failed');
+      assert.equal(rowOf(second).redirect_status, 'failed');
+      assert.deepEqual(asked, []);
+    } finally {
+      restore();
+    }
+    // And once the address is put right, the same sweep registers them.
+    await svc.sweepDeviceRedirects({ limit: 500 });
+    assert.ok(stub.registered('001565ee0002').length >= 1);
+  });
+
+  test('a deleted handset is still forgotten here, and queued for the vendor', async () => {
+    try {
+      const res = await svc.forgetDeviceRedirect({ tenantId: 1, vendor: 'yealink', mac: '001565ee0004' });
+      assert.equal(res.attempted, true);
+      assert.equal(res.ok, false);
+      const queued = db.prepare("SELECT * FROM redirect_orphans WHERE mac = '001565ee0004'").get();
+      assert.ok(queued, 'the MAC was not kept for later');
+      assert.match(queued.last_error, /cannot be used/);
+      assert.deepEqual(asked, []);
+    } finally {
+      restore();
+    }
+  });
+});
