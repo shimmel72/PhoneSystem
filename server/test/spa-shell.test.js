@@ -30,7 +30,8 @@ describe('serving the interface', () => {
     // is a 503 two tests down that reads like a broken server.
     assert.ok(
       fs.existsSync(path.join(ROOT, '..', 'web', 'dist', 'index.html')),
-      'The interface is not built, so there is nothing to serve. Run `npm run build` first (CI does, before `npm test`).',
+      'The interface is not built, so there is nothing to serve. Run `npm run build` in the repository root first '
+        + '(not in server/, which has no build of its own). CI does, before `npm test`.',
     );
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-'));
     const dbPath = path.join(dir, 'test.db');

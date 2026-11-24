@@ -44,8 +44,16 @@
 # characters in an ordinary wildcard, which no real unban can match, so every
 # unban is denied -- it fails shut, and the only sign is the portal saying it
 # is not allowed to run the command. On such a server do not install this
-# file and DO NOT FALL BACK TO THE WILDCARD: use the unban helper described
-# below, which needs no sudo at all.
+# file -- and IF AN EARLIER VERSION OF IT IS ALREADY INSTALLED THERE, REMOVE
+# IT:
+#
+#   sudo rm /etc/sudoers.d/phonesystem-fail2ban
+#
+# Not installing the new rule leaves the old one in force, and the old one is
+# the wildcard described above: the way to root is still open until that file
+# is gone. Installing the unban helper does not remove it. DO NOT FALL BACK TO
+# THE WILDCARD either: use the unban helper described below, which needs no
+# sudo at all.
 #
 # THEN: check whether the portal's unit can use sudo at all.
 #

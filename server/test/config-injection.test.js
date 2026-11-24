@@ -39,22 +39,39 @@ before(async () => {
   tenants = db.prepare('SELECT id FROM tenants').all().map((t) => t.id);
 });
 
-function generateAll() {
-  const out = {};
-  const add = (name, fn) => {
-    out[name] = fn();
-  };
+/** The renderers, by the name of the file each one makes. */
+function renderers() {
+  const list = [];
   for (const id of tenants) {
-    add(`pjsip-${id}`, () => A.renderPjsipConf(id));
-    add(`dialplan-${id}`, () => A.renderDialplan(id));
+    list.push([`pjsip-${id}`, () => A.renderPjsipConf(id)]);
+    list.push([`dialplan-${id}`, () => A.renderDialplan(id)]);
   }
-  add('from-pstn', A.renderFromPstn);
-  add('outbound', A.renderOutbound);
-  add('trunks', A.renderTrunks);
-  add('features', A.renderFeatures);
-  add('voicemail', A.renderVoicemailConf);
-  add('parking', A.renderParkingConf);
-  return out;
+  list.push(
+    ['from-pstn', A.renderFromPstn],
+    ['outbound', A.renderOutbound],
+    ['trunks', A.renderTrunks],
+    ['features', A.renderFeatures],
+    ['voicemail', A.renderVoicemailConf],
+    ['parking', A.renderParkingConf],
+  );
+  return list;
+}
+
+/**
+ * Every file, each made on its own. One that throws is named in `failed`,
+ * with why, and does not take the files made before or after it with it.
+ */
+function renderAll() {
+  const files = {};
+  const failed = {};
+  for (const [name, render] of renderers()) {
+    try {
+      files[name] = render();
+    } catch (err) {
+      failed[name] = String(err?.message ?? err);
+    }
+  }
+  return { files, failed };
 }
 
 const MARK = 'zzinjected';
@@ -72,30 +89,72 @@ function textColumns() {
   return found;
 }
 
-/** Writes `value` into one column of every row, generates, and puts it back. */
-function withValue(table, column, value, look) {
+/**
+ * What became of every probe.
+ *
+ * "Nothing leaked" is only worth something if something was looked at, and
+ * there are two ways for a probe to look at nothing: the database refuses
+ * the value, or a renderer throws on it. Both used to end the probe in
+ * silence, and a renderer that threw took the files of every other renderer
+ * with it, so a hole in the dialplan could hide behind an error in the
+ * mailboxes. Now each is written down, and the last suite in this file
+ * reads the ledger back: every column was either refused or inspected, and
+ * no renderer failed on anything it was given.
+ */
+const ledger = { tried: new Set(), refused: new Set(), inspected: new Map(), failed: new Map() };
+
+/** Makes one change, renders every file, shows them to `look`, and undoes the change. */
+function probe(key, write, look) {
+  ledger.tried.add(key);
   db.exec('SAVEPOINT probe');
   try {
     try {
-      db.prepare(`UPDATE ${table} SET ${column} = ?`).run(value);
+      write();
     } catch {
-      return; // a constraint would not have let it be stored at all
+      ledger.refused.add(key); // a constraint would not have let it be stored at all
+      return false;
     }
-    let files;
-    try {
-      files = generateAll();
-    } catch {
-      return; // a value the generator refuses outright is not written anywhere
-    }
+    const { files, failed } = renderAll();
+    for (const [name, why] of Object.entries(failed)) ledger.failed.set(`${key} -> ${name.replace(/-\d+$/, '')}`, why);
+    ledger.inspected.set(key, Math.max(ledger.inspected.get(key) ?? 0, Object.keys(files).length));
     look(files);
+    return true;
   } finally {
     db.exec('ROLLBACK TO probe; RELEASE probe');
   }
 }
 
+/**
+ * Writes `value` into one column, renders, and puts it back.
+ *
+ * Into every row at once where that is allowed. Where it is not -- a column
+ * that has to be unique, which is every extension's number and every
+ * group's -- into one row at a time, or the columns most worth trying would
+ * be the ones never tried.
+ */
+function withValue(table, column, value, look) {
+  const key = `${table}.${column}`;
+  if (probe(key, () => db.prepare(`UPDATE ${table} SET ${column} = ?`).run(value), look)) return;
+  const put = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`);
+  for (const { r } of db.prepare(`SELECT rowid AS r FROM ${table} LIMIT 6`).all()) {
+    probe(key, () => put.run(value, r), look);
+  }
+}
+
+/** Makes a change that is undone whether what follows passes or throws. */
+function undone(fn) {
+  db.exec('SAVEPOINT scratch');
+  try {
+    return fn();
+  } finally {
+    db.exec('ROLLBACK TO scratch; RELEASE scratch');
+  }
+}
+
 describe('the generated configuration', () => {
   test('every file is generated from the demo data, and there is a lot to try', () => {
-    const files = generateAll();
+    const { files, failed } = renderAll();
+    assert.deepEqual(failed, {});
     assert.ok(Object.keys(files).length >= 8);
     for (const [name, text] of Object.entries(files)) assert.equal(typeof text, 'string', name);
     assert.ok(textColumns().length > 200, `only ${textColumns().length} text columns found`);
@@ -142,10 +201,10 @@ describe('the generated configuration', () => {
 
   test('a name that was hostile is written as a harmless one, on one line', () => {
     const group = db.prepare('SELECT * FROM ring_groups LIMIT 1').get();
-    db.exec('SAVEPOINT one');
-    db.prepare('UPDATE ring_groups SET name = ? WHERE id = ?').run('Sales\nexten => 999,1,Dial(PJSIP/x)\n${SHELL(id)}', group.id);
-    const text = A.renderDialplan(group.tenant_id);
-    db.exec('ROLLBACK TO one; RELEASE one');
+    const text = undone(() => {
+      db.prepare('UPDATE ring_groups SET name = ? WHERE id = ?').run('Sales\nexten => 999,1,Dial(PJSIP/x)\n${SHELL(id)}', group.id);
+      return A.renderDialplan(group.tenant_id);
+    });
     const line = text.split('\n').find((l) => l.includes('NoOp(Ring group Sales'));
     assert.ok(line, 'the ring group line is still there');
     assert.doesNotMatch(text, /^exten => 999,/m);
@@ -154,12 +213,12 @@ describe('the generated configuration', () => {
 
   test('reads outside generation are as they were stored', () => {
     // A note is allowed its line breaks everywhere else.
-    db.exec('SAVEPOINT two');
     const t = tenants[0];
-    db.prepare('UPDATE tenants SET address = ? WHERE id = ?').run('1 Main St\nSuite ${x}', t);
-    assert.equal(db.prepare('SELECT address FROM tenants WHERE id = ?').get(t).address, '1 Main St\nSuite ${x}');
-    assert.equal(db.prepare('SELECT address FROM tenants WHERE id = ?').all(t)[0].address, '1 Main St\nSuite ${x}');
-    db.exec('ROLLBACK TO two; RELEASE two');
+    undone(() => {
+      db.prepare('UPDATE tenants SET address = ? WHERE id = ?').run('1 Main St\nSuite ${x}', t);
+      assert.equal(db.prepare('SELECT address FROM tenants WHERE id = ?').get(t).address, '1 Main St\nSuite ${x}');
+      assert.equal(db.prepare('SELECT address FROM tenants WHERE id = ?').all(t)[0].address, '1 Main St\nSuite ${x}');
+    });
   });
 });
 
@@ -206,24 +265,14 @@ describe('what is decoded after it is read', () => {
 
   /** Runs `look` on the files generated with every string inside one JSON column replaced. */
   function withJson(table, column, rows, hostile, look) {
-    db.exec('SAVEPOINT probe');
-    try {
-      const put = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`);
-      try {
+    const put = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`);
+    probe(
+      `${table}.${column}`,
+      () => {
         for (const row of rows) put.run(JSON.stringify(poisoned(JSON.parse(row.v), hostile)), row.r);
-      } catch {
-        return;
-      }
-      let files;
-      try {
-        files = generateAll();
-      } catch {
-        return;
-      }
-      look(files);
-    } finally {
-      db.exec('ROLLBACK TO probe; RELEASE probe');
-    }
+      },
+      look,
+    );
   }
 
   test('there are lists to try, and a ring group\'s members are among them', () => {
@@ -325,11 +374,25 @@ describe('what is decoded after it is read', () => {
     assert.equal(decrypt(encrypt(password)), password);
     assert.equal(decrypt(encrypt('two\nlines')), 'two\nlines');
     const device = db.prepare("SELECT id, tenant_id FROM devices WHERE sip_password != '' LIMIT 1").get();
-    db.exec('SAVEPOINT three');
-    db.prepare('UPDATE devices SET sip_password = ? WHERE id = ?').run(encrypt(password), device.id);
-    const text = A.renderPjsipConf(device.tenant_id);
-    db.exec('ROLLBACK TO three; RELEASE three');
+    const text = undone(() => {
+      db.prepare('UPDATE devices SET sip_password = ? WHERE id = ?').run(encrypt(password), device.id);
+      return A.renderPjsipConf(device.tenant_id);
+    });
     assert.ok(text.includes(`password=${password}`), 'the password is written as it is');
+  });
+
+  test('a tab in a trunk\'s password is written as a tab', async () => {
+    // It can be saved (a tab is not a line break), so it has to be the
+    // password the switch is given: one that differed by a space would be a
+    // trunk that cannot register and a saved form that says it should.
+    const { encrypt } = await import('../src/lib/secrets.js');
+    const trunk = db.prepare("SELECT id FROM trunks WHERE username != '' LIMIT 1").get();
+    assert.ok(trunk, 'the demo data should have a trunk that signs in');
+    const text = undone(() => {
+      db.prepare('UPDATE trunks SET password = ? WHERE id = ?').run(encrypt('pa\tss word'), trunk.id);
+      return A.renderTrunks();
+    });
+    assert.ok(text.includes('password=pa\tss word'), 'the password is not the one that was saved');
   });
 
   test('a list read outside generation is as it was stored', async () => {
@@ -361,43 +424,16 @@ describe('a number is only ever a number', () => {
   const HOSTILE = `9zzq,1,System(${MARK})`;
   const TAKEN_OVER = /^\s*exten\s*=>[^,\n]*zzq,1,System\(/m;
 
-  /**
-   * Like withValue, but for a column that has to be unique -- every
-   * extension's number, every group's -- where writing one value into every
-   * row is refused and the column would otherwise never be tried at all.
-   */
-  function tryColumn(table, column, value, look) {
-    const all = (v) => db.prepare(`UPDATE ${table} SET ${column} = ?`).run(v);
-    const rows = db.prepare(`SELECT rowid AS r FROM ${table} LIMIT 6`).all();
-    const one = rows.map(({ r }) => (v) => db.prepare(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`).run(v, r));
-    for (const write of [all, ...one]) {
-      db.exec('SAVEPOINT probe');
-      try {
-        try {
-          write(value);
-        } catch {
-          continue;
-        }
-        let files;
-        try {
-          files = generateAll();
-        } catch {
-          continue;
-        }
-        look(files);
-        if (write === all) return;
-      } finally {
-        db.exec('ROLLBACK TO probe; RELEASE probe');
-      }
-    }
-  }
-
   test('no stored value can be the extension, the priority and the application of a line', () => {
     const entry = { digit: HOSTILE, label: HOSTILE, dest_type: 'external', dest_id: HOSTILE, number: HOSTILE };
+    // The same line, spelt as a list: String() of a list joins it with
+    // commas, so the pieces arrive clean and are put together on the way out.
+    const pieces = ['9zzq', '1', `System(${MARK})`];
+    const inPieces = { ...entry, digit: pieces, number: pieces };
     const leaks = [];
     for (const [table, column] of textColumns()) {
-      for (const [shape, value] of [['as it is', HOSTILE], ['in a list', JSON.stringify([HOSTILE, entry])]]) {
-        tryColumn(table, column, value, (files) => {
+      for (const [shape, value] of [['as it is', HOSTILE], ['in a list', JSON.stringify([HOSTILE, pieces, entry, inPieces])]]) {
+        withValue(table, column, value, (files) => {
           for (const [file, text] of Object.entries(files)) {
             if (TAKEN_OVER.test(text)) leaks.push(`${table}.${column} ${shape} -> ${file.replace(/-\d+$/, '')}`);
           }
@@ -422,12 +458,82 @@ describe('a number is only ever a number', () => {
     assert.ok(text.includes(`exten => ${did.e164},1,`), `${did.e164} is not an extension in the files`);
   });
 
+  test('a list of members is the numbers in it, as they were stored, and nothing else', async () => {
+    const { storedNumbers } = await import('../src/lib/config-safe.js');
+    // Kept exactly: a leading zero is part of the number.
+    assert.deepEqual(storedNumbers('["1001","0101",1002,"*72"]'), ['1001', '0101', '1002', '*72']);
+    // Left out, not repaired: "10 01" is not extension 1001.
+    assert.deepEqual(storedNumbers('["10 01","1001,1,System(x)",["600","1"],{"a":1},null,true,1.5,"","_X.","1001"]'), ['1001']);
+    // And a list, or nothing.
+    for (const notAList of ['{"0":"1001"}', '"1001"', '1001', 'null', 'not json', '', null, undefined]) {
+      assert.deepEqual(storedNumbers(notAList), [], String(notAList));
+    }
+  });
+
+  test('a number that is not one is not repaired into somebody else\'s', () => {
+    // "10 01" with the space taken out is 1001, and 1001 is a person.
+    const [mine, other] = db.prepare("SELECT id, number, tenant_id FROM extensions WHERE status = 'active' AND tenant_id = (SELECT tenant_id FROM extensions LIMIT 1) LIMIT 2").all();
+    const spaced = `${mine.number.slice(0, 2)} ${mine.number.slice(2)}`;
+    const defines = (text, number) => text.split('\n').filter((l) => l.startsWith(`exten => ${number},1,`)).length;
+    const before = A.renderDialplan(mine.tenant_id);
+    const after = undone(() => {
+      db.prepare('UPDATE extensions SET number = ? WHERE id = ?').run(spaced, other.id);
+      return A.renderDialplan(mine.tenant_id);
+    });
+    assert.ok(defines(before, mine.number) >= 1);
+    assert.equal(defines(after, mine.number), defines(before, mine.number), `${mine.number} was defined a second time`);
+    assert.equal(defines(after, other.number), 0);
+    assert.match(after, /^exten => invalid[0-9a-f]{10},1,/m, 'the row should be written as a name nothing dials');
+    assert.ok(!after.includes(spaced));
+  });
+
+  test('a member that is not a number is left out of the group, and the rest of it still rings', () => {
+    const group = db.prepare("SELECT id, tenant_id, number, members FROM ring_groups WHERE members LIKE '[%' LIMIT 1").get();
+    const real = JSON.parse(group.members).map(String);
+    assert.ok(real.length >= 1);
+    const toggle = (text) => text.split('\n').filter((l) => /^exten => \*\d+\*/.test(l) && l.includes(`${group.number}*`));
+    const before = toggle(A.renderDialplan(group.tenant_id));
+    const after = toggle(undone(() => {
+      db.prepare('UPDATE ring_groups SET members = ? WHERE id = ?').run(JSON.stringify([...real, [real[0], '1'], `${real[0]} 9`, { n: 1 }]), group.id);
+      return A.renderDialplan(group.tenant_id);
+    }));
+    assert.ok(before.length >= real.length);
+    assert.deepEqual(after, before);
+  });
+
   test('and outside generation it is whatever the row holds', () => {
     const ext = db.prepare('SELECT id FROM extensions LIMIT 1').get();
-    db.exec('SAVEPOINT four');
-    db.prepare('UPDATE extensions SET number = ? WHERE id = ?').run(HOSTILE, ext.id);
-    assert.equal(db.prepare('SELECT number FROM extensions WHERE id = ?').get(ext.id).number, HOSTILE);
-    db.exec('ROLLBACK TO four; RELEASE four');
+    undone(() => {
+      db.prepare('UPDATE extensions SET number = ? WHERE id = ?').run(HOSTILE, ext.id);
+      assert.equal(db.prepare('SELECT number FROM extensions WHERE id = ?').get(ext.id).number, HOSTILE);
+    });
+  });
+});
+
+/**
+ * The ledger, read back. See `ledger`, above: this is what makes the suites
+ * before it mean what they say.
+ */
+describe('nothing passed by not being looked at', () => {
+  test('every column tried was either refused by the database or had its files read', () => {
+    assert.ok(ledger.tried.size > 200, `only ${ledger.tried.size} columns were tried`);
+    const neither = [...ledger.tried].filter((key) => !ledger.refused.has(key) && !(ledger.inspected.get(key) > 0));
+    assert.deepEqual(neither, []);
+  });
+
+  test('no renderer failed on anything it was given', () => {
+    // A renderer that throws on a hostile value has written nothing, which
+    // is safe -- and is also a file nobody checked, and a switch that cannot
+    // be configured until somebody finds the row. The guard makes every
+    // value something that can be written, so nothing should throw.
+    assert.deepEqual(Object.fromEntries(ledger.failed), {});
+  });
+
+  test('the columns that are written into the files were read with every file made', () => {
+    const every = renderers().length;
+    for (const column of ['extensions.number', 'ring_groups.number', 'ring_groups.members', 'ring_groups.name', 'queues.number', 'ivrs.number', 'ivrs.options', 'dids.e164', 'devices.sip_username', 'devices.label']) {
+      assert.equal(ledger.inspected.get(column), every, `${column}: ${ledger.inspected.get(column) ?? 0} of ${every} files were read`);
+    }
   });
 });
 

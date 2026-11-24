@@ -33,6 +33,8 @@
  * dialplan somebody adds is covered without their knowing this exists.
  */
 
+import crypto from 'node:crypto';
+
 let generating = 0;
 
 // C0 controls, DEL, and the three other characters something downstream may
@@ -53,21 +55,51 @@ export function inert(value) {
  * Everything up to the first comma is the extension and what follows it is
  * the priority and the application, so a number stored as
  * "1001,1,System(...)" is a line that runs a command -- with no line break
- * and no "${" in it. The portal has never let one be saved (they are
- * validated as digits, or made by the portal itself); this is for a row
- * that arrived some other way -- an import, a restored backup, a list saved
- * before its members were checked. A number keeps what a number is made of.
+ * and no "${" in it -- and one stored as "_X." is a pattern that answers
+ * for every number on the account. The portal has never let either be
+ * saved (they are validated as digits, or made by the portal itself); this
+ * is for a row that arrived some other way -- an import, a restored backup.
+ *
+ * A value that is what its column holds is passed exactly as it is. One
+ * that is not is not repaired: taking the space out of "10 01" would make
+ * it 1001, which is somebody else's extension. It becomes a name nothing
+ * dials and nothing else has (see undialable), so the row it is on
+ * generates as a dead entry instead of as a neighbour's.
  */
-const DIALABLE = new Set(['number', 'e164', 'sip_username', 'digit', 'mailbox']);
-const UNDIALABLE = /[^A-Za-z0-9+*#_.@-]+/g;
+const DIALABLE = {
+  number: /^[0-9*#]+$/,
+  digit: /^[0-9*#]+$/,
+  mailbox: /^[0-9*#]+$/,
+  e164: /^\+?[0-9]+$/,
+  // What the portal mints, and never a leading underscore: that is how the
+  // switch spells "this is a pattern".
+  sip_username: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/,
+};
+
+/**
+ * A stand-in for a value that cannot be dialled: letters and digits only,
+ * the same for the same value, different for different ones.
+ */
+function undialable(value) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value) ?? '';
+  return `invalid${crypto.createHash('sha256').update(text).digest('hex').slice(0, 10)}`;
+}
+
+/** Whether `value` is what the column called `key` holds. Empty is "not set", and is left. */
+function dials(value, key) {
+  return value === '' || DIALABLE[key].test(value);
+}
 
 function settle(value, key) {
+  const dialable = Object.hasOwn(DIALABLE, key ?? '');
   if (typeof value === 'string') {
     const text = inert(value);
-    return DIALABLE.has(key) ? text.replace(UNDIALABLE, '') : text;
+    return dialable && !dials(text, key) ? undialable(value) : text;
   }
-  // A list is judged as what it is a list of: members are numbers.
-  if (Array.isArray(value)) return value.map((v) => settle(v, key));
+  // A number is one thing. A list or an object where one belongs would be
+  // written with String(), and String() of a list puts commas in it.
+  if (dialable && value !== null && typeof value === 'object') return undialable(value);
+  if (Array.isArray(value)) return value.map((v) => settle(v));
   // Rows are plain objects. A Buffer (a blob column) is left as it is.
   if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
     for (const k of Object.keys(value)) value[k] = settle(value[k], k);
@@ -114,26 +146,52 @@ export function guardConfigReads(db) {
  * here, and while a file is being generated what comes back is as inert as
  * a row is.
  */
-export function decodedJson(value, as) {
-  return generating ? settle(value, as) : value;
+export function decodedJson(value) {
+  return generating ? settle(value) : value;
 }
 
 /**
  * A decrypted credential, on one line. Only the line breaks: a password is
  * never written where the switch evaluates anything, and pulling "${" apart
  * in one would make it a different password from the one the phone holds.
+ *
+ * Only the line breaks means exactly the characters a password is refused
+ * for when it is saved (LINE_BREAK, below) and no others. A tab is allowed
+ * in a trunk's password, so a tab is written: what was saved and what the
+ * switch is given have to be the same password.
  */
 export function decodedSecret(value) {
-  return generating && typeof value === 'string' ? value.replace(BREAKS, ' ') : value;
+  return generating && typeof value === 'string' ? value.replace(LINE_BREAKS, ' ') : value;
+}
+
+/** JSON.parse for a column, for anything a generator might call. */
+export function storedJson(text) {
+  return decodedJson(JSON.parse(text));
 }
 
 /**
- * JSON.parse for a column, for anything a generator might call. `as` says
- * what a bare list is a list of -- 'number' for a group's members, which
- * have no key of their own to be recognised by.
+ * A stored list of extension numbers -- a group's members -- as the numbers
+ * in it, and nothing else.
+ *
+ * That it parsed says nothing about what it is. A list of numbers can come
+ * back as an object, as a list with a list inside it (which String() writes
+ * with a comma), or with a member that is a sentence. So: a list, or
+ * nothing; of strings and whole numbers that are numbers to dial, as they
+ * were stored -- 0101 keeps its zero -- and every other entry left out,
+ * which is what an entry that names no extension amounted to anyway.
  */
-export function storedJson(text, as) {
-  return decodedJson(JSON.parse(text), as);
+export function storedNumbers(text) {
+  let list;
+  try {
+    list = JSON.parse(text || '[]');
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((m) => typeof m === 'string' || Number.isSafeInteger(m))
+    .map(String)
+    .filter((m) => m !== '' && DIALABLE.number.test(m));
 }
 
 /**
@@ -182,6 +240,7 @@ const PROSE = new Set([
 const OPAQUE = new Set(['report']);
 const NEVER = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 const LINE_BREAK = /[\r\n\u0085\u2028\u2029]/;
+const LINE_BREAKS = new RegExp(`${LINE_BREAK.source}+`, 'g');
 
 /** { path: message } for every string in `value` that is not what its field allows. */
 export function textProblems(value, path = [], found = {}) {

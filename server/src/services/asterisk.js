@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { decrypt } from '../lib/secrets.js';
 import { db } from '../db/index.js';
-import { storedJson, whileGenerating } from '../lib/config-safe.js';
+import { storedJson, storedNumbers, whileGenerating } from '../lib/config-safe.js';
 import { blockPatterns, describeBlock } from '../lib/call-blocks.js';
 import { FEATURE_CODES } from '../lib/feature-codes.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
@@ -2120,12 +2120,7 @@ function renderPjsipConfUnguarded(tenantId) {
   // as "*8 does nothing" and is impossible to diagnose from the handset.
   const pickupByExtension = new Map();
   for (const g of db.prepare('SELECT * FROM pickup_groups WHERE tenant_id = ?').all(tenantId)) {
-    let members = [];
-    try {
-      members = storedJson(g.members || '[]', 'number');
-    } catch {
-      members = [];
-    }
+    const members = storedNumbers(g.members);
     for (const number of members) {
       if (!pickupByExtension.has(String(number))) pickupByExtension.set(String(number), []);
       pickupByExtension.get(String(number)).push(pickupGroupName(g));
@@ -3284,7 +3279,7 @@ function renderMobileWake(tenant, { lines, groups, queues, queueMembers }) {
    * unique or the account had a bigger problem than push.
    */
   for (const g of groups) {
-    const members = appsAmong(lines, storedJson(g.members || '[]', 'number'));
+    const members = appsAmong(lines, storedNumbers(g.members));
     if (!members.length) continue;
     L.push(...wakeEntry(tenant, g.number, members, `in ${sanitize(g.name)}`, { waiting: true }));
   }
@@ -3448,12 +3443,7 @@ function renderPickup(tenant) {
   for (const g of groups) {
     const code = String(g.number ?? '').trim();
     if (!code) continue;
-    let members = [];
-    try {
-      members = storedJson(g.members || '[]', 'number');
-    } catch {
-      members = [];
-    }
+    const members = storedNumbers(g.members);
     const chans = members.map((n) => chanFor.get(String(n))).filter(Boolean).join('&');
     L.push(
       `exten => ${FEATURE_CODES.pickup_group}${sanitize(code)},1,NoOp(pickup: ${sanitize(g.name)})`,
@@ -3751,12 +3741,7 @@ function renderPaging(tenant) {
 
   const L = ['; ---- paging groups ----'];
   for (const g of groups) {
-    let members = [];
-    try {
-      members = storedJson(g.members || '[]', 'number');
-    } catch {
-      members = [];
-    }
+    const members = storedNumbers(g.members);
     // Every handset on every member line -- see lineDevices. A member with
     // no handset contributes nothing, and is named so nobody wonders why the
     // warehouse did not hear the page.
@@ -5293,7 +5278,7 @@ function renderVoicemail(tenant) {
           // only for a group that somehow has no mailbox of its own.
           boxes.find((b) => b.extension_id === null && String(b.mailbox) === String(g.number)) ??
           boxByExtension.get(
-            exts.find((e) => storedJson(g.members || '[]', 'number').includes(e.number))?.id,
+            exts.find((e) => storedNumbers(g.members).includes(e.number))?.id,
           )
         : null;
 
@@ -5375,7 +5360,7 @@ function renderVoicemail(tenant) {
 function renderRingGroupContexts(tenant, groups) {
   const L = [];
   for (const g of groups) {
-    const memberNumbers = storedJson(g.members || '[]', 'number').map(String);
+    const memberNumbers = storedNumbers(g.members);
     const options = safeJson(g.options).filter((o) => o && o.digit !== undefined && o.digit !== '');
     const ownBox = groupMailbox(g);
     const wrapUp = Number(g.wrap_up_seconds) || 0;
@@ -7470,7 +7455,7 @@ function renderDialplanUnguarded(tenantId) {
   }
 
   for (const g of groups) {
-    const memberNumbers = storedJson(g.members || '[]', 'number').map(String);
+    const memberNumbers = storedNumbers(g.members);
     const options = safeJson(g.options).filter((o) => o && o.digit !== undefined && o.digit !== '');
     // The mailbox numbered like the group. Its name recording is the
     // announcement, and everything below that plays to the caller before the

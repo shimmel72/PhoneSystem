@@ -184,6 +184,23 @@ describe('the tax spreadsheet, again', () => {
   });
 });
 
+describe('the tax spreadsheet, and spaces', () => {
+  test('a formula behind leading spaces is text too, and a real negative amount is still a number', async () => {
+    // An import that trims spaces is left holding the formula.
+    const { taxReportCsv } = await import('../src/services/tax-report.js');
+    const row = (jurisdiction, base_cents = 500) => ({ quarter: '2030-Q1', level: 'city', state: 'OH', jurisdiction, name: 'Tax', rates: '1%', invoices: 1, kind: 'percent', base_cents, lines: 0, amount_cents: 5, paid_cents: 0 });
+    const text = taxReportCsv({ year: 2030, by_surcharge: [row(' =1+1'), row('   @SUM(A1)'), row(' +1'), row('  -2+3'), row('Lima', -1250), row(' Lima')] }, 'surcharges');
+    const [, a, b, c, d, e, f] = text.trim().split('\n');
+    assert.ok(a.includes(",' =1+1,"), a);
+    assert.ok(b.includes(",'   @SUM(A1),"), b);
+    assert.ok(c.includes(",' +1,"), c);
+    assert.ok(d.includes(",'  -2+3,"), d);
+    assert.match(e, /,-12\.50,/);
+    // An ordinary name with a space in front of it is left alone.
+    assert.ok(f.includes(', Lima,'), f);
+  });
+});
+
 describe('a link into the portal stays in the portal', () => {
   test('a landing path is a path here, with no backslash and no control character', async () => {
     const { landingPath } = await import('../../web/src/lib/landing.ts');
@@ -225,6 +242,10 @@ describe('the sudo rule for lifting a ban', () => {
     assert.match(header, /`visudo -c` passes it/);
     assert.doesNotMatch(header, /visudo -c` rejects/);
     assert.match(header, /sudo -l -U phonesystem/);
+    // Not installing the new rule leaves the old wildcard in force, and
+    // the helper does not remove it. Taking it away has to be said.
+    assert.match(header, /ALREADY INSTALLED THERE, REMOVE IT/);
+    assert.match(header, /sudo rm \/etc\/sudoers[.]d\/phonesystem-fail2ban/);
   });
 
   test('has no wildcard in it: in sudoers a * also matches spaces, and so matches other commands', () => {
