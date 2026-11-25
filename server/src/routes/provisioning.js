@@ -31,6 +31,7 @@ import {
 import {
   REDIRECT_VENDORS, ensureDeviceCredentials, ensureTenantCredentials, modelNeedsSerial,
   reconcileVendorDevices, vendorDevicesFor, vendorOfDevice,
+  removeAtVendor,
 } from '../services/device-redirect.js';
 
 export const router = Router();
@@ -1213,7 +1214,27 @@ router.delete(
     const vendor = vendorOf(device);
     const { driver } = driverForDevice(tenant, vendor);
     if (driver && device.mac_address) {
-      await driver.unregister({ mac: device.mac_address }).catch(() => {});
+      // The vendor's failure used to be swallowed here: the row was cleared,
+      // "removed" was written to the log and the caller was told it had
+      // worked, while the vendor went on sending the handset to this
+      // account. Whoever asked for a phone to stop being pointed here has
+      // to be told when it still is.
+      const why = await removeAtVendor(driver, device.mac_address);
+      if (why) {
+        db.prepare('UPDATE devices SET redirect_error = ? WHERE id = ?')
+          .run(`Could not be removed at ${vendor}: ${why}`.slice(0, 500), device.id);
+        audit(req, {
+          action: 'provisioning.redirect_remove_failed',
+          entity: 'device',
+          entityId: device.id,
+          tenantId: device.tenant_id,
+          detail: { vendor, error: why },
+        });
+        throw new HttpError(
+          502,
+          `${vendor} was not told to stop sending ${device.label} here, so it still will: ${why}`,
+        );
+      }
     }
     db.prepare(`UPDATE devices SET redirect_status='', redirect_error='', redirect_at=NULL WHERE id=?`).run(device.id);
     audit(req, {

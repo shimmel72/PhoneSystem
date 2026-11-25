@@ -741,7 +741,43 @@ export async function forgetDeviceRedirect({ tenantId, vendor, mac }) {
         WHERE tenant_id = ? AND vendor = ? AND mac = ?`,
     ).run(String(err.message).slice(0, 500), tenantId, vendor, mac);
     console.error(`[redirect] ${mac} could not be unregistered: ${err.message}`);
-    return { attempted: true, ok: false, error: err.message };
+    // `unreachable` is "the vendor was never asked" -- its cloud did not
+    // answer, or the account's address is one the portal will not fetch from.
+    // It is true of the account, not of this MAC, which is what lets the
+    // drain stop asking for the rest of that account's MACs.
+    return { attempted: true, ok: false, error: err.message, unreachable: Boolean(err.details?.retry) };
+  }
+}
+
+/** Counts an attempt that was not made, because its account cannot be asked. */
+function markForgetFailed({ tenantId, vendor, mac }, why) {
+  db.prepare(
+    `UPDATE redirect_orphans SET attempts = attempts + 1, last_error = ?
+      WHERE tenant_id = ? AND vendor = ? AND mac = ?`,
+  ).run(String(why).slice(0, 500), tenantId, vendor, mac);
+}
+
+/**
+ * Whether the vendor has stopped pointing a MAC here. '' when it has, and
+ * otherwise why not.
+ *
+ * A vendor refusing to delete a MAC it does not have is the commonest
+ * refusal there is -- the phone was never registered, or was removed in
+ * their console -- and it means the job is done. So a refusal is followed
+ * by the question that settles it: do you hold this MAC? Only when the
+ * vendor could not be asked at all, or says it still holds the MAC, has
+ * the removal not happened.
+ */
+export async function removeAtVendor(driver, mac) {
+  try {
+    await driver.unregister({ mac });
+    return '';
+  } catch (err) {
+    if (!err.details?.retry && typeof driver.checkMac === 'function') {
+      const held = await driver.checkMac(mac).catch(() => null);
+      if (held && held.known === false) return '';
+    }
+    return String(err.message || 'the vendor did not answer');
   }
 }
 
@@ -753,14 +789,29 @@ export async function forgetDeviceRedirect({ tenantId, vendor, mac }) {
  * otherwise be unregistered by the drain moments after being registered by the
  * sync, and the phone would come up blank with every screen here saying it was
  * fine.
+ *
+ * Least-tried first, then oldest. Oldest first alone took the same fifty rows
+ * every time, and a row that fails stays the oldest: fifty MACs on an account
+ * whose vendor will not answer were the whole of every pass, and nothing
+ * queued after them -- on any account, with any vendor -- was ever reached.
+ * A row that has failed now waits behind everything that has been tried
+ * fewer times, so one account's trouble is its own.
+ *
+ * And an account that cannot be asked is asked once. When a vendor's cloud
+ * does not answer, or the saved address is one the portal will not fetch
+ * from, the next MAC on that account would fail the same way after the same
+ * wait. The rest of that account's rows in this pass are counted as tried,
+ * with the reason, and not sent.
  */
 export async function drainForgotten({ limit = 50 } = {}) {
   const rows = db
-    .prepare('SELECT * FROM redirect_orphans ORDER BY created_at LIMIT ?')
+    .prepare('SELECT * FROM redirect_orphans ORDER BY attempts, created_at, id LIMIT ?')
     .all(limit);
 
   let forgotten = 0;
   let failed = 0;
+  // account id -> why it could not be asked, for the length of this pass.
+  const unreachable = new Map();
   for (const row of rows) {
     // The stored row spells it tenant_id and everything that acts on a MAC
     // takes tenantId. Translated once, here: passing the row straight through
@@ -785,9 +836,18 @@ export async function drainForgotten({ limit = 50 } = {}) {
       unqueueForget(item);
       continue;
     }
+    const account = accountFor(tenant, row.vendor)?.id;
+    if (unreachable.has(account)) {
+      markForgetFailed(item, unreachable.get(account));
+      failed += 1;
+      continue;
+    }
     const res = await forgetDeviceRedirect(item);
     if (res.ok) forgotten += 1;
-    else failed += 1;
+    else {
+      failed += 1;
+      if (res.unreachable) unreachable.set(account, res.error);
+    }
   }
   return { considered: rows.length, forgotten, failed };
 }
