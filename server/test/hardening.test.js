@@ -153,51 +153,110 @@ describe('a media link is checked against the account it was made for', () => {
   });
 });
 
-describe('the tax spreadsheet', () => {
-  test('a name that is a formula is written as text, and a negative amount stays a number', async () => {
-    const { taxReportCsv } = await import('../src/services/tax-report.js');
-    const report = {
-      year: 2030,
-      by_surcharge: [
-        { quarter: '2030-Q1', level: 'county', state: 'OH', jurisdiction: '=HYPERLINK("http://evil.example","x")', name: '@SUM(1+1)', rates: '+1', invoices: 1, kind: 'percent', base_cents: -1250, lines: 0, amount_cents: 100, paid_cents: 0 },
-        { quarter: '2030-Q1', level: 'city', state: 'OH', jurisdiction: 'Lima', name: '-2+3', rates: '1%', invoices: 1, kind: 'percent', base_cents: 500, lines: 0, amount_cents: 5, paid_cents: 0 },
-      ],
-    };
-    const [, first, second] = taxReportCsv(report, 'surcharges').trim().split('\n');
-    assert.match(first, /"'=HYPERLINK\(""http:\/\/evil\.example"",""x""\)"/);
-    assert.match(first, /,'@SUM\(1\+1\),/);
-    assert.match(first, /,'\+1,/);
-    assert.match(first, /,-12\.50,/); // a real negative amount, still a number
-    assert.match(second, /,'-2\+3,/); // text that only looks like one
-    for (const line of [first, second]) assert.doesNotMatch(line, /(^|,)[=+@]/);
-  });
-});
+/**
+ * The two exports a person opens in a spreadsheet: the tax report, and the
+ * activity log. An account's name is its reseller's to choose and the person
+ * opening the file is the platform's operator, so a name that is a formula
+ * has to arrive as text -- and go on being text after the file has been
+ * edited and saved, which is where an apostrophe on its own stops working.
+ */
+describe('what a spreadsheet is given', () => {
+  /** A CSV, read back the way a spreadsheet reads it: rows of fields, quotes undone. */
+  const cells = (text) => {
+    const rows = [[]];
+    let field = '';
+    let quoted = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (quoted) {
+        if (c === '"' && text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else if (c === '"') quoted = false;
+        else field += c;
+      } else if (c === '"') quoted = true;
+      else if (c === ',') {
+        rows.at(-1).push(field);
+        field = '';
+      } else if (c === '\n' || (c === '\r' && text[i + 1] === '\n')) {
+        if (c === '\r') i++;
+        rows.at(-1).push(field);
+        field = '';
+        rows.push([]);
+      } else field += c;
+    }
+    if (field || rows.at(-1).length) rows.at(-1).push(field);
+    return rows.filter((r) => r.length);
+  };
+  const FORMULAS = ['=HYPERLINK("http://evil.example","x")', '@SUM(1+1)', '+1', '-2+3', '-cmd|x', ' =1+1', '   @SUM(A1)', ' +1', '  -2+3', '\t=1+1', '\n=1+1', '\r=1+1', '\r\n=1+1'];
+  const PLAIN = ['Acme', ' Lima', 'a=b', 'x@y.example', '1+1', '', '-12.50', '-7', 'Smith, Jones & Co', 'say "hi"'];
 
-describe('the tax spreadsheet, again', () => {
-  test('a cell that starts on a new line is text too', async () => {
-    // A spreadsheet skips the line break and runs what follows it.
-    const { taxReportCsv } = await import('../src/services/tax-report.js');
-    const row = (jurisdiction) => ({ quarter: '2030-Q1', level: 'city', state: 'OH', jurisdiction, name: 'Tax', rates: '1%', invoices: 1, kind: 'percent', base_cents: 500, lines: 0, amount_cents: 5, paid_cents: 0 });
-    const text = taxReportCsv({ year: 2030, by_surcharge: [row('\n=HYPERLINK("http://evil.example")'), row('\r=1+1')] }, 'surcharges');
-    assert.ok(text.includes(`"'\n=HYPERLINK(""http://evil.example"")"`), text);
-    assert.ok(text.includes(`"'\r=1+1"`), text);
+  test('text that could be run as a formula has a tab and an apostrophe in front of it, in quotes', async () => {
+    const { csvCell, looksLikeFormula } = await import('../src/lib/csv.js');
+    for (const raw of FORMULAS) {
+      assert.equal(looksLikeFormula(raw), true, JSON.stringify(raw));
+      const cell = csvCell(raw);
+      // Quoted, or the tab would be loose in the line.
+      assert.ok(cell.startsWith('"\t\'') && cell.endsWith('"'), JSON.stringify(cell));
+      assert.deepEqual(cells(`${cell}\n`), [[`\t'${raw}`]]);
+    }
   });
-});
 
-describe('the tax spreadsheet, and spaces', () => {
-  test('a formula behind leading spaces is text too, and a real negative amount is still a number', async () => {
-    // An import that trims spaces is left holding the formula.
+  test('whichever of the two a spreadsheet takes away, the other is still in front of the formula', async () => {
+    const { csvCell } = await import('../src/lib/csv.js');
+    const starts = /^\s*[=+\-@]/;
+    for (const raw of FORMULAS) {
+      const [[held]] = cells(`${csvCell(raw)}\n`);
+      // Excel, when the cell is edited: a leading apostrophe is its own
+      // mark for "text" and is not saved. There is none leading here.
+      assert.notEqual(held[0], "'");
+      // An import that trims whitespace takes the tab, and the apostrophe is next.
+      assert.doesNotMatch(held.trim(), starts, JSON.stringify(raw));
+      assert.equal(held.trim()[0], "'");
+    }
+  });
+
+  test('everything else is written as it is, and a negative amount stays a number', async () => {
+    const { csvCell, csvRow, looksLikeFormula } = await import('../src/lib/csv.js');
+    for (const raw of PLAIN) {
+      assert.equal(looksLikeFormula(raw), false, JSON.stringify(raw));
+      assert.deepEqual(cells(`${csvCell(raw)}\n`), raw === '' ? [['']] : [[raw]]);
+    }
+    assert.equal(csvCell('-12.50'), '-12.50');
+    assert.equal(csvCell(-7), '-7');
+    assert.equal(csvCell(null), '');
+    assert.equal(csvCell(undefined), '');
+    assert.equal(csvRow(['a', 'b,c', 3]), 'a,"b,c",3');
+  });
+
+  test('the tax report writes every cell that way', async () => {
     const { taxReportCsv } = await import('../src/services/tax-report.js');
-    const row = (jurisdiction, base_cents = 500) => ({ quarter: '2030-Q1', level: 'city', state: 'OH', jurisdiction, name: 'Tax', rates: '1%', invoices: 1, kind: 'percent', base_cents, lines: 0, amount_cents: 5, paid_cents: 0 });
-    const text = taxReportCsv({ year: 2030, by_surcharge: [row(' =1+1'), row('   @SUM(A1)'), row(' +1'), row('  -2+3'), row('Lima', -1250), row(' Lima')] }, 'surcharges');
-    const [, a, b, c, d, e, f] = text.trim().split('\n');
-    assert.ok(a.includes(",' =1+1,"), a);
-    assert.ok(b.includes(",'   @SUM(A1),"), b);
-    assert.ok(c.includes(",' +1,"), c);
-    assert.ok(d.includes(",'  -2+3,"), d);
-    assert.match(e, /,-12\.50,/);
-    // An ordinary name with a space in front of it is left alone.
-    assert.ok(f.includes(', Lima,'), f);
+    const row = (jurisdiction, name = 'Tax', base_cents = 500) => ({ quarter: '2030-Q1', level: 'city', state: 'OH', jurisdiction, name, rates: '1%', invoices: 1, kind: 'percent', base_cents, lines: 0, amount_cents: 5, paid_cents: 0 });
+    const report = { year: 2030, by_surcharge: [...FORMULAS.map((f) => row(f, f)), row('Lima', 'County tax', -1250)] };
+    const [head, ...rows] = cells(taxReportCsv(report, 'surcharges'));
+    assert.equal(rows.length, FORMULAS.length + 1);
+    for (const [i, raw] of FORMULAS.entries()) {
+      assert.ok(rows[i].includes(`\t'${raw}`), `${JSON.stringify(raw)} -> ${JSON.stringify(rows[i])}`);
+      assert.equal(rows[i].filter((c) => c === raw).length, 0, `${JSON.stringify(raw)} was written bare`);
+      assert.equal(rows[i].length, head.length, 'a formula changed how many columns the row has');
+    }
+    // The money is still money.
+    assert.ok(rows.at(-1).includes('-12.50'), JSON.stringify(rows.at(-1)));
+    assert.ok(rows.at(-1).includes('Lima'));
+  });
+
+  test('there is one place a cell is written, and both exports use it', () => {
+    // Two copies of this drifted once already: the activity log's knew
+    // nothing of leading spaces or line breaks while the tax report's did.
+    const SERVER = path.join(ROOT, 'server');
+    const sources = (dir) => fs.readdirSync(path.join(SERVER, 'src', dir)).filter((f) => f.endsWith('.js')).map((f) => path.join('src', dir, f));
+    const quoting = [...sources('routes'), ...sources('services'), ...sources('lib')].filter((file) =>
+      /replace\(\/"\/g, *'""'\)/.test(fs.readFileSync(path.join(SERVER, file), 'utf8')),
+    );
+    assert.deepEqual(quoting, [path.join('src', 'lib', 'csv.js')]);
+    for (const file of ['src/services/tax-report.js', 'src/routes/system.js']) {
+      assert.match(fs.readFileSync(path.join(SERVER, file), 'utf8'), /import \{ csvRow \} from '\.\.\/lib\/csv\.js'/, file);
+    }
   });
 });
 
