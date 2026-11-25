@@ -356,6 +356,87 @@ describe('the app asks for a code too', () => {
     assert.equal(done.status, 200, JSON.stringify(done.body));
     assert.ok(done.body.config?.sip?.password);
   });
+
+  /**
+   * What the password step says, and how long it takes to say it.
+   *
+   * The app's door looks an address up twice -- as a person on a customer
+   * account, and as staff -- and used to compare once for an address nobody
+   * has and twice for a person who typed the wrong password. The wait said
+   * which addresses were accounts. It compares twice now, whoever it finds.
+   */
+  describe('the password step at the app door', () => {
+    before(() => {
+      sql(`const { db } = await import('./src/db/index.js');
+           const bcrypt = (await import('bcryptjs')).default;
+           // The same address twice: a person with a line, and a staff login.
+           db.prepare(\`INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id,
+                                          plan_id,account_kind)
+                       VALUES (20,'pat@acme.com','Pat Both',?,'customer_user',1,1,1,'phone')\`)
+             .run(bcrypt.hashSync('the-person-password', 4));
+           db.prepare(\`INSERT INTO staff (email,name,password_hash,role,reseller_id)
+                       VALUES ('pat@acme.com','Pat Both',?,'reseller_admin',1)\`)
+             .run(bcrypt.hashSync('the-staff-password', 4));
+           // Staff and nothing else.
+           db.prepare(\`INSERT INTO staff (email,name,password_hash,role,reseller_id)
+                       VALUES ('staffonly@acme.com','Sam Staff',?,'reseller_admin',1)\`)
+             .run(bcrypt.hashSync('the-staff-password', 4));
+           // A password with a line break in it, set when that was allowed.
+           db.prepare(\`INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id,
+                                          plan_id,account_kind)
+                       VALUES (21,'lee@acme.com','Lee Lines',?,'customer_user',1,1,1,'phone')\`)
+             .run(bcrypt.hashSync('correct\\nhorse9', 4));
+           db.prepare('INSERT INTO endpoint_users (tenant_id,user_id) VALUES (1,20),(1,21)').run();
+           db.prepare(\`INSERT INTO extensions (id,tenant_id,user_id,number,display_name)
+                       VALUES (20,1,20,'1020','Pat Both'),(21,1,21,'1021','Lee Lines')\`).run();`);
+    });
+
+    const signIn = (email, password) => api('/auth/mobile/login', { method: 'POST', body: { email, password, install_id: 'pw-step' } });
+
+    test('a wrong password and an address nobody has get the same answer', async () => {
+      const wrong = await signIn('pat@acme.com', 'not-the-password');
+      const nobody = await signIn('nobody-at-all@acme.com', 'not-the-password');
+      const staffWrong = await signIn('staffonly@acme.com', 'not-the-password');
+      for (const res of [wrong, nobody, staffWrong]) {
+        assert.equal(res.status, 401);
+        assert.deepEqual(res.body, wrong.body);
+      }
+    });
+
+    test('where a person and a staff login share an address, the person\'s password signs the person in', async () => {
+      const res = await signIn('pat@acme.com', 'the-person-password');
+      assert.equal(res.status, 200);
+      // Past the password: asked to enrol a factor, as a phone account is.
+      assert.equal(res.body.mfa, 'enrol');
+    });
+
+    test('and the staff password is recognised, and told it has no line', async () => {
+      for (const email of ['pat@acme.com', 'staffonly@acme.com']) {
+        const res = await signIn(email, 'the-staff-password');
+        assert.equal(res.status, 403, email);
+        assert.match(res.body.error, /staff login/);
+      }
+    });
+
+    test('a password with a line break in it still signs in', async () => {
+      // It was a valid password when it was set. The one-line rule is for
+      // names, and must not reach a field that is only ever hashed.
+      const res = await signIn('lee@acme.com', 'correct\nhorse9');
+      assert.equal(res.status, 200);
+      assert.equal(res.body.mfa, 'enrol');
+      const wrong = await signIn('lee@acme.com', 'correct horse9');
+      assert.equal(wrong.status, 401);
+    });
+
+    test('the door compares twice whoever it finds, and nowhere else', () => {
+      const source = fs.readFileSync(path.join(ROOT, 'src/routes/auth.js'), 'utf8');
+      const from = source.indexOf("'/mobile/login'");
+      const door = source.slice(from, source.indexOf('router.post(', from));
+      assert.ok(from > 0 && door.length > 200);
+      assert.equal((door.match(/passwordMatches\(/g) ?? []).length, 2);
+      assert.doesNotMatch(door, /bcrypt\.compare/);
+    });
+  });
 });
 
 // ===========================================================================

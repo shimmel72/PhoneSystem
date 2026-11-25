@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import { guardConfigReads } from '../lib/config-safe.js';
 import { encrypt } from '../lib/secrets.js';
 import { randomPin } from '../lib/slug.js';
 import { PIN_DIGITS } from '../lib/pins.js';
@@ -27,6 +28,9 @@ const DB_PATH = process.env.DB_PATH
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 
 export const db = new Database(DB_PATH);
+// While the switch's configuration is being generated, nothing read from
+// here can carry a line break or a dialplan expression. See lib/config-safe.js.
+guardConfigReads(db);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
@@ -629,6 +633,9 @@ export const ADDED_COLUMNS = [
   // itself shipped one commit earlier -- CREATE TABLE IF NOT EXISTS will not
   // add columns to a table that already exists.
   ['ai_receptionists', 'managed_assistant_id', "TEXT NOT NULL DEFAULT ''"],
+  // When a MAC waiting to be forgotten at its vendor was last tried, so the
+  // drain can give a share of each pass to what has waited longest.
+  ['redirect_orphans', 'tried_at', 'TEXT'],
   ['ai_receptionists', 'agent_sync', "TEXT NOT NULL DEFAULT ''"],
   ['ai_receptionists', 'agent_sync_error', "TEXT NOT NULL DEFAULT ''"],
   ['ai_receptionists', 'agent_synced_at', 'TEXT'],

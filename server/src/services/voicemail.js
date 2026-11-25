@@ -1002,7 +1002,7 @@ export const playbackToken = (messageId, userId) => mediaToken('voicemail', mess
 
 export function verifyPlaybackToken(token, expectedId) {
   const claims = verifyMediaToken('voicemail', token, expectedId);
-  return claims && { messageId: claims.id, userId: claims.userId };
+  return claims && { messageId: claims.id, userId: claims.userId, staff: claims.staff };
 }
 
 /**
@@ -1021,5 +1021,5 @@ export const greetingToken = (boxId, kind, userId) =>
 export function verifyGreetingToken(token, boxId, kind) {
   if (!Object.hasOwn(GREETINGS, kind)) return null;
   const claims = verifyMediaToken(greetingKind(kind), token, boxId);
-  return claims && { boxId: claims.id, kind, userId: claims.userId };
+  return claims && { boxId: claims.id, kind, userId: claims.userId, staff: claims.staff };
 }

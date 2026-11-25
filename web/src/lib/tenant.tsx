@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { landingPath } from './landing';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, WORKING_IN_KEY, forgetTenantSelection } from './api';
@@ -42,14 +43,7 @@ type TenantValue = {
   leave: () => void;
 };
 
-/**
- * Where an opened account lands, if the link said. Only a path on this
- * portal: a `to` that names another site is somebody else's link.
- */
-export function landingPath(raw: string | null | undefined): string {
-  if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/open/')) return '/';
-  return raw;
-}
+export { landingPath };
 
 /** The URL a new tab is given to open an account. */
 export const openUrl = (id: number, to = '/') =>

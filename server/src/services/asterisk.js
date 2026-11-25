@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { decrypt } from '../lib/secrets.js';
 import { db } from '../db/index.js';
+import { storedJson, storedNumbers, whileGenerating } from '../lib/config-safe.js';
 import { blockPatterns, describeBlock } from '../lib/call-blocks.js';
 import { FEATURE_CODES } from '../lib/feature-codes.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
@@ -2082,7 +2083,7 @@ const tenantIdFromAccount = (code) => {
  */
 const pickupGroupName = (g) => `t${g.tenant_id}-pickup-${g.id}`;
 
-export function renderPjsipConf(tenantId) {
+function renderPjsipConfUnguarded(tenantId) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
   if (!tenant) return '';
   const devices = db
@@ -2119,12 +2120,7 @@ export function renderPjsipConf(tenantId) {
   // as "*8 does nothing" and is impossible to diagnose from the handset.
   const pickupByExtension = new Map();
   for (const g of db.prepare('SELECT * FROM pickup_groups WHERE tenant_id = ?').all(tenantId)) {
-    let members = [];
-    try {
-      members = JSON.parse(g.members || '[]');
-    } catch {
-      members = [];
-    }
+    const members = storedNumbers(g.members);
     for (const number of members) {
       if (!pickupByExtension.has(String(number))) pickupByExtension.set(String(number), []);
       pickupByExtension.get(String(number)).push(pickupGroupName(g));
@@ -3283,7 +3279,7 @@ function renderMobileWake(tenant, { lines, groups, queues, queueMembers }) {
    * unique or the account had a bigger problem than push.
    */
   for (const g of groups) {
-    const members = appsAmong(lines, JSON.parse(g.members || '[]'));
+    const members = appsAmong(lines, storedNumbers(g.members));
     if (!members.length) continue;
     L.push(...wakeEntry(tenant, g.number, members, `in ${sanitize(g.name)}`, { waiting: true }));
   }
@@ -3447,12 +3443,7 @@ function renderPickup(tenant) {
   for (const g of groups) {
     const code = String(g.number ?? '').trim();
     if (!code) continue;
-    let members = [];
-    try {
-      members = JSON.parse(g.members || '[]');
-    } catch {
-      members = [];
-    }
+    const members = storedNumbers(g.members);
     const chans = members.map((n) => chanFor.get(String(n))).filter(Boolean).join('&');
     L.push(
       `exten => ${FEATURE_CODES.pickup_group}${sanitize(code)},1,NoOp(pickup: ${sanitize(g.name)})`,
@@ -3750,12 +3741,7 @@ function renderPaging(tenant) {
 
   const L = ['; ---- paging groups ----'];
   for (const g of groups) {
-    let members = [];
-    try {
-      members = JSON.parse(g.members || '[]');
-    } catch {
-      members = [];
-    }
+    const members = storedNumbers(g.members);
     // Every handset on every member line -- see lineDevices. A member with
     // no handset contributes nothing, and is named so nobody wonders why the
     // warehouse did not hear the page.
@@ -4079,7 +4065,7 @@ export const parkSlotDevice = (lot, slot) => `park:${slot}@tenant-${lot.tenant_i
  * `module reload res_parking.so`, which scripts/sync-asterisk.mjs issues
  * whenever this output changes.
  */
-export function renderParkingConf() {
+function renderParkingConfUnguarded() {
   const lots = db
     .prepare(
       `SELECT p.*, t.name AS tenant_name, t.slug
@@ -4215,7 +4201,7 @@ export const trunkId = (trunk) => `trunk-${trunk.id}`;
  *                 401 the carrier does not expect, and every inbound call
  *                 fails while the trunk looks perfectly healthy.
  */
-export function renderTrunks() {
+function renderTrunksUnguarded() {
   const trunks = db.prepare(`SELECT * FROM trunks WHERE status != 'disabled' ORDER BY id`).all();
 
   const L = [
@@ -4620,7 +4606,7 @@ const zoneName = (tz) => String(tz || 'America/New_York').toLowerCase().replace(
  *   they set it. Writing it beside the mailbox instead survives regeneration;
  *   scripts/voicemail-pins.mjs reads those back so the portal agrees.
  */
-export function renderVoicemailConf() {
+function renderVoicemailConfUnguarded() {
   const tenants = db
     .prepare("SELECT id, name, slug FROM tenants WHERE status != 'cancelled' ORDER BY id")
     .all();
@@ -4825,7 +4811,7 @@ const vmField = (value) => sanitize(value).replace(/[,|=]/g, ' ').replace(/\s+/g
  * The accounts using a different code are listed as comments, so an operator
  * looking at this file can see at a glance what is actually in use.
  */
-export function renderFeatures() {
+function renderFeaturesUnguarded() {
   const code = platformTouchCode();
   const overrides = db
     .prepare(
@@ -5292,7 +5278,7 @@ function renderVoicemail(tenant) {
           // only for a group that somehow has no mailbox of its own.
           boxes.find((b) => b.extension_id === null && String(b.mailbox) === String(g.number)) ??
           boxByExtension.get(
-            exts.find((e) => JSON.parse(g.members || '[]').includes(e.number))?.id,
+            exts.find((e) => storedNumbers(g.members).includes(e.number))?.id,
           )
         : null;
 
@@ -5374,7 +5360,7 @@ function renderVoicemail(tenant) {
 function renderRingGroupContexts(tenant, groups) {
   const L = [];
   for (const g of groups) {
-    const memberNumbers = JSON.parse(g.members || '[]').map(String);
+    const memberNumbers = storedNumbers(g.members);
     const options = safeJson(g.options).filter((o) => o && o.digit !== undefined && o.digit !== '');
     const ownBox = groupMailbox(g);
     const wrapUp = Number(g.wrap_up_seconds) || 0;
@@ -5928,7 +5914,7 @@ function renderAiReceptionists(tenant, bots) {
 /** The timeout/invalid destination on an IVR row, which is a JSON object or nothing. */
 function ivrDest(text) {
   try {
-    const parsed = JSON.parse(text || 'null');
+    const parsed = storedJson(text || 'null');
     return parsed && typeof parsed === 'object' && parsed.dest_type ? parsed : null;
   } catch {
     return null;
@@ -6018,7 +6004,7 @@ function destinationLines(tenant, dest, where) {
 
 function safeJson(text) {
   try {
-    const parsed = JSON.parse(text || '[]');
+    const parsed = storedJson(text || '[]');
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
@@ -7023,7 +7009,7 @@ function renderOutboundForTenant(tenant) {
  * Platform-wide like from-pstn, because one context cannot live in each
  * tenant's file while every tenant's file jumps to it.
  */
-export function renderOutbound() {
+function renderOutboundUnguarded() {
   const tenants = db
     // Whole rows, not id and name.
     //
@@ -7100,7 +7086,7 @@ export function renderOutbound() {
  * through the trunk, and bill the account for it. That is toll fraud with the
  * front door held open.
  */
-export function renderFromPstn() {
+function renderFromPstnUnguarded() {
   const dids = db
     .prepare(
       `SELECT d.e164, d.label, d.tenant_id, t.name AS tenant_name
@@ -7172,7 +7158,7 @@ function didForms(e164) {
 }
 
 /** Renders the tenant's dialplan context: extensions, groups, queues, IVRs, DIDs. */
-export function renderDialplan(tenantId) {
+function renderDialplanUnguarded(tenantId) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
   if (!tenant) return '';
   // The holder's login status rides along, because service is derived, not
@@ -7469,7 +7455,7 @@ export function renderDialplan(tenantId) {
   }
 
   for (const g of groups) {
-    const memberNumbers = JSON.parse(g.members || '[]').map(String);
+    const memberNumbers = storedNumbers(g.members);
     const options = safeJson(g.options).filter((o) => o && o.digit !== undefined && o.digit !== '');
     // The mailbox numbered like the group. Its name recording is the
     // announcement, and everything below that plays to the caller before the
@@ -7479,7 +7465,7 @@ export function renderDialplan(tenantId) {
     const menu = announced && options.length > 0;
 
     L.push(
-      `exten => ${g.number},1,NoOp(Ring group ${g.name})`,
+      `exten => ${g.number},1,NoOp(Ring group ${sanitize(g.name)})`,
       // Counted here rather than in the fallback: reaching a group at all is
       // the hop. A group that rings and is answered has not looped.
       countHop(tenant),
@@ -8135,3 +8121,19 @@ export function asterisk() {
   }
   return driver;
 }
+
+// ------------------------------------------------- the generators, guarded --
+//
+// Every file the switch is configured from is generated through one of
+// these, and while one runs nothing read from the database can carry a line
+// break or a dialplan expression: lib/config-safe.js. The functions above
+// are the unguarded bodies and are not exported, so there is no way to
+// generate a file around the guard.
+export const renderPjsipConf = whileGenerating(renderPjsipConfUnguarded);
+export const renderParkingConf = whileGenerating(renderParkingConfUnguarded);
+export const renderTrunks = whileGenerating(renderTrunksUnguarded);
+export const renderVoicemailConf = whileGenerating(renderVoicemailConfUnguarded);
+export const renderFeatures = whileGenerating(renderFeaturesUnguarded);
+export const renderOutbound = whileGenerating(renderOutboundUnguarded);
+export const renderFromPstn = whileGenerating(renderFromPstnUnguarded);
+export const renderDialplan = whileGenerating(renderDialplanUnguarded);

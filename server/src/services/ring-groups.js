@@ -1,5 +1,6 @@
 import { db } from '../db/index.js';
 import { numberedMailbox, ensureNumberedBox, renumberNumberedBox } from './numbered-mailbox.js';
+import { storedJson } from '../lib/config-safe.js';
 
 /**
  * What a ring group owns beyond its list of members.
@@ -317,7 +318,7 @@ export function hourlyVolume(groupId, { days = 7 } = {}) {
 
 function safeJson(text) {
   try {
-    const v = JSON.parse(text || '[]');
+    const v = storedJson(text || '[]');
     return Array.isArray(v) ? v : [];
   } catch {
     return [];

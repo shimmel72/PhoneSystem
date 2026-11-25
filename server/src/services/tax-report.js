@@ -1,6 +1,7 @@
 import { db } from '../db/index.js';
 import { earningsOn, resellerAgreement } from './billing.js';
 import { rateFor } from './tax.js';
+import { csvRow } from '../lib/csv.js';
 
 /**
  * Everything monetary that went through the portal in a year, laid out for
@@ -453,12 +454,10 @@ export function taxReport(year) {
 const dollars = (c) => (cents(c) / 100).toFixed(2);
 
 function csv(rows, columns) {
-  const escape = (v) => {
-    const s = v === null || v === undefined ? '' : String(v);
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
-  const head = columns.map((c) => escape(c.header)).join(',');
-  const body = rows.map((r) => columns.map((c) => escape(c.value(r))).join(','));
+  // Every cell goes through csvCell: a name that is a formula is written as
+  // text, and a negative amount stays a number. See lib/csv.js.
+  const head = csvRow(columns.map((c) => c.header));
+  const body = rows.map((r) => csvRow(columns.map((c) => c.value(r))));
   return [head, ...body].join('\n') + '\n';
 }
 

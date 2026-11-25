@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
+import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { sendWelcome } from '../services/user-welcome.js';
 import { encrypt } from '../lib/secrets.js';
@@ -103,11 +103,9 @@ const userSchema = z.object({
    * and its own page.
    */
   role: z.enum(['customer_admin', 'customer_user'], {
-    errorMap: () => ({
-      message:
-        'A platform or reseller login is not a customer account and cannot hold an extension. ' +
-        'Create it under Staff instead.',
-    }),
+    message:
+      'A platform or reseller login is not a customer account and cannot hold an extension. ' +
+      'Create it under Staff instead.',
   }),
   // Accepted and ignored. Pricing is a technician's grant, and a technician
   // is staff -- so no row in this table can carry it. Kept in the schema so
@@ -148,7 +146,7 @@ router.post(
     if (!can(req.user, 'manage_staff') && !s.isCustomer) {
       throw new HttpError(403, 'Only an administrator can create logins');
     }
-    const body = parse(userSchema, req.body);
+    const body = parse(userSchema, req.body, signInPassword);
 
     // Nobody may mint a login more powerful than their own.
     if (RANK[body.role] > RANK[req.user.role]) {
@@ -392,7 +390,7 @@ router.post(
   '/:id/reset-password',
   wrap(async (req, res) => {
     const target = assertManageable(req, req.params.id);
-    const { password } = parse(z.object({ password: z.string().min(8) }), req.body);
+    const { password } = parse(z.object({ password: z.string().min(8) }), req.body, signInPassword);
     db.prepare(
       // Stamped so every session the person already had stops working --
       // an administrator resetting somebody's password is usually doing it

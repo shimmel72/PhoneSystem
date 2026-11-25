@@ -854,6 +854,10 @@ CREATE TABLE IF NOT EXISTS redirect_orphans (
   mac        TEXT    NOT NULL,
   attempts   INTEGER NOT NULL DEFAULT 0,
   last_error TEXT    NOT NULL DEFAULT '',
+  -- When it was last tried and refused. What gives a row that has failed its
+  -- turn again: the drain keeps part of each pass for whatever has waited
+  -- longest since it was last looked at.
+  tried_at   TEXT,
   created_at TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 -- One pending forget per MAC. A phone deleted, re-added and deleted again is

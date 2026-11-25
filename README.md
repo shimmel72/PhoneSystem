@@ -1542,6 +1542,7 @@ it is the record of what those people were actually sold.
 ## Tests
 
 ```bash
+npm run build        # once, and after changing web/: some tests serve the built interface
 npm test
 ```
 

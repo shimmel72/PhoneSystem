@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { decodedSecret } from './config-safe.js';
 
 /**
  * Encryption at rest for the credentials that cannot be hashed.
@@ -164,6 +165,12 @@ export function encrypt(plain) {
  * on upgrade rather than migrating it.
  */
 export function decrypt(stored) {
+  // One line, when it is on its way into the switch's configuration -- see
+  // decodedSecret. Everywhere else it is exactly what was stored.
+  return decodedSecret(reveal(stored));
+}
+
+function reveal(stored) {
   if (!isEncrypted(stored)) return stored ?? '';
   const [ivB64, tagB64, ctB64] = stored.slice(PREFIX.length).split(':');
   try {

@@ -673,3 +673,365 @@ describe('MACs that could not be forgotten yet', () => {
     assert.ok(pending('001565ff0004'), 'the deleted handset was left pointing here forever');
   });
 });
+
+/**
+ * A vendor API address saved before addresses were checked.
+ *
+ * It is refused where it would be used -- the portal fetches from that
+ * address with the account's key -- and the first way of refusing it was to
+ * throw while the driver was being made. Nothing here expects that: the
+ * functions below promise not to throw, and the sweep stopped at the same
+ * device every quarter hour. It is refused by a driver that fails each call
+ * instead, which is the failure all of this already knows how to record.
+ */
+describe('an account whose saved address is not the vendor\'s', () => {
+  let provider;
+  let asked;
+  let realFetch;
+
+  before(async () => {
+    provider = await import('../src/services/redirect-provider.js');
+  });
+
+  beforeEach(() => {
+    provider.__setRedirectDriver(null);
+    db.prepare("UPDATE redirect_accounts SET base_url = 'https://169.254.169.254/latest/meta-data' WHERE vendor = 'yealink'").run();
+    asked = [];
+    realFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      asked.push(String(url));
+      throw new Error('nothing should have been fetched');
+    };
+  });
+
+  const restore = () => {
+    globalThis.fetch = realFetch;
+    db.prepare("UPDATE redirect_accounts SET base_url = '' WHERE vendor = 'yealink'").run();
+    provider.__setRedirectDriver(stub);
+  };
+
+  test('the driver is made, and refuses everything it is asked', async () => {
+    try {
+      const driver = provider.redirectDriver({ vendor: 'yealink', keyId: 'k', secret: 's', baseUrl: 'https://169.254.169.254' });
+      assert.ok(driver instanceof provider.RefusedRedirect);
+      assert.equal(driver.vendor, 'yealink');
+      for (const call of ['register', 'unregister', 'checkMac', 'listDevices', 'listServers', 'listGroups', 'test']) {
+        await assert.rejects(() => driver[call]({ mac: '001565aa0001' }), /cannot be used/, call);
+      }
+      assert.deepEqual(asked, []);
+    } finally {
+      restore();
+    }
+  });
+
+  test('registering a phone fails on its row, in words that say why, and does not throw', async () => {
+    try {
+      const id = makeDevice({ mac: '001565ee0001' });
+      const res = await svc.syncDeviceRedirect(id);
+      assert.equal(res.attempted, true);
+      assert.equal(res.ok, false);
+      const row = rowOf(id);
+      assert.equal(row.redirect_status, 'failed');
+      assert.match(row.redirect_error, /saved vendor API address cannot be used/);
+      assert.deepEqual(asked, [], 'the address was fetched from');
+    } finally {
+      restore();
+    }
+  });
+
+  test('the sweep gets past it to every other device', async () => {
+    try {
+      const first = makeDevice({ mac: '001565ee0002' });
+      const second = makeDevice({ mac: '001565ee0003' });
+      const res = await svc.sweepDeviceRedirects({ limit: 500 });
+      assert.ok(res.failed >= 2, `only ${res.failed} failed`);
+      assert.equal(rowOf(first).redirect_status, 'failed');
+      assert.equal(rowOf(second).redirect_status, 'failed');
+      assert.deepEqual(asked, []);
+    } finally {
+      restore();
+    }
+    // And once the address is put right, the same sweep registers them.
+    await svc.sweepDeviceRedirects({ limit: 500 });
+    assert.ok(stub.registered('001565ee0002').length >= 1);
+  });
+
+  test('a deleted handset is still forgotten here, and queued for the vendor', async () => {
+    try {
+      const res = await svc.forgetDeviceRedirect({ tenantId: 1, vendor: 'yealink', mac: '001565ee0004' });
+      assert.equal(res.attempted, true);
+      assert.equal(res.ok, false);
+      const queued = db.prepare("SELECT * FROM redirect_orphans WHERE mac = '001565ee0004'").get();
+      assert.ok(queued, 'the MAC was not kept for later');
+      assert.match(queued.last_error, /cannot be used/);
+      assert.deepEqual(asked, []);
+    } finally {
+      restore();
+    }
+  });
+});
+
+/**
+ * The queue of MACs waiting to be forgotten is shared by every account, and
+ * worked fifty at a time.
+ */
+describe('a queue that some of cannot be forgotten', () => {
+  const queued = (mac) => db.prepare('SELECT * FROM redirect_orphans WHERE mac = ?').get(mac) ?? null;
+  const queue = (mac, age) =>
+    db.prepare("INSERT INTO redirect_orphans (tenant_id, vendor, mac, created_at) VALUES (1, 'yealink', ?, datetime('now', ?))").run(mac, `-${age} minutes`);
+  let unregister;
+
+  beforeEach(() => {
+    db.prepare('DELETE FROM redirect_orphans').run();
+    unregister = stub.unregister;
+  });
+
+  const restore = () => {
+    stub.unregister = unregister;
+    db.prepare('DELETE FROM redirect_orphans').run();
+  };
+
+  test('the ones that fail do not keep the rest from ever being reached', async () => {
+    // Oldest first, fifty at a time, took the same fifty every pass: a row
+    // that fails stays the oldest. Anything queued after them waited for ever.
+    try {
+      for (let i = 0; i < 55; i++) queue(`0015650a${String(i).padStart(4, '0')}`, 1000 - i);
+      queue('0015650b0001', 1);
+      stub.unregister = async function refuse(args) {
+        this.calls.push({ op: 'unregister', ...args });
+        if (args.mac.startsWith('0015650a')) throw new Error('the vendor refuses this one');
+        return { ok: true };
+      };
+
+      const first = await svc.drainForgotten();
+      assert.equal(first.considered, 50);
+      assert.equal(first.failed, 50);
+      assert.ok(queued('0015650b0001'), 'not reached yet: fifty older ones were ahead of it');
+
+      const second = await svc.drainForgotten();
+      assert.equal(queued('0015650b0001'), null, 'the newer MAC was never reached');
+      assert.equal(second.forgotten, 1);
+      // And the five the first pass did not get to have had their turn too.
+      assert.equal(db.prepare('SELECT count(*) AS n FROM redirect_orphans WHERE attempts = 0').get().n, 0);
+    } finally {
+      restore();
+    }
+  });
+
+  test('a vendor that cannot be reached is asked once in a pass, not once for every MAC', async () => {
+    // Each of these would wait out the same timeout to learn the same thing.
+    try {
+      for (let i = 0; i < 6; i++) queue(`0015650c${String(i).padStart(4, '0')}`, 100 - i);
+      stub.unregister = async function down(args) {
+        this.calls.push({ op: 'unregister', ...args });
+        throw Object.assign(new Error('Could not reach Yealink: timed out'), { details: { retry: true } });
+      };
+      const res = await svc.drainForgotten();
+      assert.equal(res.failed, 6);
+      assert.equal(stub.calls.filter((c) => c.op === 'unregister').length, 1);
+      // Every one of them is counted as tried, with the reason, so they take
+      // their place behind what has been tried less.
+      const rows = db.prepare("SELECT attempts, last_error FROM redirect_orphans WHERE mac LIKE '0015650c%'").all();
+      assert.equal(rows.length, 6);
+      for (const row of rows) {
+        assert.equal(row.attempts, 1);
+        assert.match(row.last_error, /Could not reach Yealink/);
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  test('a vendor that answers no about one MAC is still asked about the next', async () => {
+    try {
+      queue('0015650d0001', 10);
+      queue('0015650d0002', 9);
+      stub.unregister = async function picky(args) {
+        this.calls.push({ op: 'unregister', ...args });
+        if (args.mac === '0015650d0001') throw new Error('no such device');
+        return { ok: true };
+      };
+      const res = await svc.drainForgotten();
+      assert.equal(res.failed, 1);
+      assert.equal(res.forgotten, 1);
+      assert.equal(queued('0015650d0002'), null);
+    } finally {
+      restore();
+    }
+  });
+
+  test('an address that cannot be used is the account\'s trouble and nobody else\'s', async () => {
+    // The refusing driver, for real: nothing is fetched, each of its MACs is
+    // counted as tried, and the pass goes on.
+    const provider = await import('../src/services/redirect-provider.js');
+    const realFetch = globalThis.fetch;
+    const asked = [];
+    try {
+      for (let i = 0; i < 4; i++) queue(`0015650e${String(i).padStart(4, '0')}`, 50 - i);
+      provider.__setRedirectDriver(null);
+      db.prepare("UPDATE redirect_accounts SET base_url = 'https://169.254.169.254/latest' WHERE vendor = 'yealink'").run();
+      globalThis.fetch = async (url) => {
+        asked.push(String(url));
+        throw new Error('nothing should have been fetched');
+      };
+      const res = await svc.drainForgotten();
+      assert.equal(res.failed, 4);
+      assert.deepEqual(asked, []);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM redirect_orphans WHERE attempts = 1 AND last_error LIKE '%cannot be used%'").get().n, 4);
+    } finally {
+      globalThis.fetch = realFetch;
+      db.prepare("UPDATE redirect_accounts SET base_url = '' WHERE vendor = 'yealink'").run();
+      provider.__setRedirectDriver(stub);
+      restore();
+    }
+  });
+});
+
+describe('a failed forget gets its turn again, whatever else is waiting', () => {
+  // Least-tried first on its own starves the opposite end: while new rows
+  // keep arriving a pass at a time, one that failed while its vendor was
+  // down is never at the front again. Part of each pass is kept for whatever
+  // has waited longest since it was last tried.
+  const queued = (mac) => db.prepare('SELECT * FROM redirect_orphans WHERE mac = ?').get(mac) ?? null;
+  const fresh = (mac) =>
+    db.prepare("INSERT INTO redirect_orphans (tenant_id, vendor, mac) VALUES (1, 'yealink', ?)").run(mac);
+  const failedBefore = (mac, attempts, minutesAgo) =>
+    db.prepare(
+      `INSERT INTO redirect_orphans (tenant_id, vendor, mac, attempts, last_error, tried_at, created_at)
+       VALUES (1, 'yealink', ?, ?, 'the vendor was down', datetime('now', ?), datetime('now', '-3 days'))`,
+    ).run(mac, attempts, `-${minutesAgo} minutes`);
+  let unregister;
+
+  beforeEach(() => {
+    db.prepare('DELETE FROM redirect_orphans').run();
+    unregister = stub.unregister;
+  });
+  const restore = () => {
+    stub.unregister = unregister;
+    db.prepare('DELETE FROM redirect_orphans').run();
+  };
+
+  test('an old one is reached while newer ones fill every pass', async () => {
+    try {
+      failedBefore('0015650f0001', 4, 600);
+      // Enough new ones, every pass, to fill it several times over.
+      let n = 0;
+      const arrive = (count) => {
+        for (let i = 0; i < count; i++) fresh(`0015651a${String(n++).padStart(4, '0')}`);
+      };
+      arrive(30);
+      const first = await svc.drainForgotten({ limit: 10 });
+      assert.equal(first.considered, 10);
+      assert.equal(queued('0015650f0001'), null, 'the one that had failed never got another turn');
+      // And it was a share of the pass, not the pass: the rest went to new ones.
+      assert.equal(first.forgotten, 10);
+    } finally {
+      restore();
+    }
+  });
+
+  test('the share goes round, not to the same ones each time', async () => {
+    try {
+      // Three that will go on failing, last tried at different times, behind
+      // a steady arrival of new ones that work.
+      failedBefore('0015650f0011', 9, 300);
+      failedBefore('0015650f0012', 9, 200);
+      failedBefore('0015650f0013', 9, 100);
+      stub.unregister = async function stuck(args) {
+        this.calls.push({ op: 'unregister', ...args });
+        if (args.mac.startsWith('0015650f')) throw new Error('still refused');
+        return { ok: true };
+      };
+      let n = 0;
+      const tried = [];
+      for (let pass = 0; pass < 3; pass++) {
+        for (let i = 0; i < 12; i++) fresh(`0015651b${String(n++).padStart(4, '0')}`);
+        const before = stub.calls.length;
+        await svc.drainForgotten({ limit: 5 });
+        tried.push(...stub.calls.slice(before).filter((c) => c.mac.startsWith('0015650f')).map((c) => c.mac));
+        // SQLite's clock has one-second steps; what was tried in this pass has
+        // to be later than what was tried in the last for the order to show.
+        db.prepare("UPDATE redirect_orphans SET tried_at = datetime(tried_at, '-1 minute') WHERE tried_at IS NOT NULL").run();
+      }
+      // One of five each pass, and a different one each time, longest-waiting first.
+      assert.deepEqual(tried, ['0015650f0011', '0015650f0012', '0015650f0013']);
+      for (const mac of ['0015650f0011', '0015650f0012', '0015650f0013']) {
+        assert.equal(queued(mac).attempts, 10);
+        assert.ok(queued(mac).tried_at);
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  test('a pass of one is still a pass', async () => {
+    try {
+      fresh('0015651c0001');
+      const res = await svc.drainForgotten({ limit: 1 });
+      assert.equal(res.forgotten, 1);
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe('asking a vendor to stop pointing a MAC here', () => {
+  const vendor = ({ unregister, checkMac }) => ({ unregister, ...(checkMac ? { checkMac } : {}) });
+  const refuses = (message, details) => async () => {
+    throw Object.assign(new Error(message), details ? { details } : {});
+  };
+
+  test('done is done', async () => {
+    assert.equal(await svc.removeAtVendor(vendor({ unregister: async () => ({ ok: true }) }), '001565000001'), '');
+  });
+
+  test('a vendor that refuses because it does not have the MAC has nothing left to do', async () => {
+    // The commonest refusal there is: the phone was never registered, or
+    // somebody removed it in the vendor's own console.
+    const asked = [];
+    const driver = vendor({
+      unregister: refuses('device not found in your account'),
+      checkMac: async (mac) => {
+        asked.push(mac);
+        return { known: false, absent: true };
+      },
+    });
+    assert.equal(await svc.removeAtVendor(driver, '001565000002'), '');
+    assert.deepEqual(asked, ['001565000002']);
+  });
+
+  test('an answer that does not say either way is not the vendor saying no', async () => {
+    // What a reply with the verdict missing comes out as: not known, and not
+    // confirmed gone. Taking it for "gone" reported a failed removal as done.
+    for (const answer of [{ known: false }, { known: false, absent: false }, { known: false, detail: {} }, {}]) {
+      const driver = vendor({ unregister: refuses('the delete failed'), checkMac: async () => answer });
+      assert.equal(await svc.removeAtVendor(driver, '001565000007'), 'the delete failed', JSON.stringify(answer));
+    }
+  });
+
+  test('one that refuses and still has it has not removed it, and the reason is the vendor\'s', async () => {
+    const driver = vendor({ unregister: refuses('insufficient permission'), checkMac: async () => ({ known: true }) });
+    assert.equal(await svc.removeAtVendor(driver, '001565000003'), 'insufficient permission');
+  });
+
+  test('one that cannot be reached is not asked a second question', async () => {
+    let asked = 0;
+    const driver = vendor({
+      unregister: refuses('Could not reach Yealink: timed out', { retry: true }),
+      checkMac: async () => {
+        asked += 1;
+        return { known: false };
+      },
+    });
+    assert.match(await svc.removeAtVendor(driver, '001565000004'), /Could not reach Yealink/);
+    assert.equal(asked, 0);
+  });
+
+  test('and a second question that fails settles nothing', async () => {
+    const driver = vendor({ unregister: refuses('server error'), checkMac: refuses('server error') });
+    assert.equal(await svc.removeAtVendor(driver, '001565000005'), 'server error');
+    // Nor does a vendor with no way of being asked.
+    assert.equal(await svc.removeAtVendor(vendor({ unregister: refuses('no') }), '001565000006'), 'no');
+  });
+});
+

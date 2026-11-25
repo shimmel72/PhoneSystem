@@ -9,6 +9,7 @@ import { mailer, mailAdvice } from '../services/mailer.js';
 import { testEmail } from '../services/email-templates.js';
 import { wrap, parse, HttpError } from '../lib/http.js';
 import { audit, auditLogState } from '../lib/audit.js';
+import { csvRow } from '../lib/csv.js';
 import { throttle } from '../middleware/throttle.js';
 import {
   asterisk, renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderOutbound,
@@ -473,13 +474,6 @@ function auditQuery(req) {
   return { where: where.length ? where.join(' AND ') : '1=1', params };
 }
 
-const csvCell = (v) => {
-  const t = String(v ?? '');
-  // A cell a spreadsheet would run as a formula is written as text.
-  const safe = /^[=+\-@\t\r]/.test(t) ? `'${t}` : t;
-  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
-};
-
 router.get(
   '/audit',
   wrap(async (req, res) => {
@@ -495,9 +489,9 @@ router.get(
       const head = ['when (UTC)', 'who', 'role', 'action', 'object', 'object id', 'account', 'ip', 'detail'];
       const lines = [head.join(',')].concat(
         rows.map((r) =>
-          [r.created_at, r.actor_email, r.actor_role, r.action, r.entity, r.entity_id, r.tenant_name ?? '', r.ip, r.detail]
-            .map(csvCell)
-            .join(','),
+          // The detail is whatever was sent to the route that was audited, and
+          // the account's name is its reseller's to choose: see lib/csv.js.
+          csvRow([r.created_at, r.actor_email, r.actor_role, r.action, r.entity, r.entity_id, r.tenant_name ?? '', r.ip, r.detail]),
         ),
       );
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
