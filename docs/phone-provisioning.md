@@ -409,6 +409,17 @@ wait for the next sweep. **Register all** does the account in one go.
 otherwise Yealink goes on pointing a handset you no longer control at this
 account's URL.
 
+**Deregister takes a phone out of all of that, and it stays out.** The row reads
+**removed**, and nothing automatic registers it again: not the sweep, and not
+editing the phone, its MAC or its serial number. It comes back only when
+somebody asks — **Register** on its row, **Register all** on the account, or
+`phone-doctor --register`. (It used to go back to "never attempted", which is
+exactly what the sweep registers, so a removal lasted a quarter of an hour.) If
+the vendor cannot be reached when you press it, the row reads **removed, not
+confirmed** and the portal keeps asking every fifteen minutes until the vendor
+agrees. Over the API this is `DELETE /provisioning/devices/:id/redirect`, and
+`redirect_status` is `removed`.
+
 > The direction is worth being clear about, because it is easy to get backwards:
 > **Yealink never fetches anything from this portal.** It holds one fact per MAC
 > — "when this handset asks, send it to `<url>`". The phone asks Yealink, is
@@ -864,6 +875,7 @@ drift is visible from one side alone:
 | **linked** | Both sides have the MAC. Nothing to do. |
 | **orphan at vendor** | The cloud still points this MAC here and no device on this portal has it. A phone deleted while the vendor was unreachable, a MAC corrected on a row, hardware moved between platforms. It keeps being redirected here and refused, and nothing else lists it. |
 | **not at vendor** | This portal says *registered* and the vendor has never heard of it. The row is wrong; the handset will boot, find nothing and come up blank, while every other screen reports it as fine. |
+| **removed here, still at vendor** | The phone was deregistered on this portal and the cloud still points its MAC here. Usually the vendor has not accepted the removal yet, which is retried every fifteen minutes; if it stays, the MAC was put back in the vendor's own console and has to be deleted there. |
 
 Sorted worst first. The serial column is the portal's own for every make —
 FDPS carries no serial at all — with the vendor's shown underneath only when

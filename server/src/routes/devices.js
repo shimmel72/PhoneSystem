@@ -19,7 +19,7 @@ import {
 import { assertEndpointUser, assertHoldsLine } from '../lib/endpoint-users.js';
 import { assertTenantServed } from '../lib/service.js';
 import {
-  forgetDeviceRedirect, modelNeedsSerial, syncDeviceRedirect, vendorOfDevice,
+  REDIRECT_REMOVED, forgetDeviceRedirect, modelNeedsSerial, syncDeviceRedirect, vendorOfDevice,
 } from '../services/device-redirect.js';
 import { asterisk } from '../services/asterisk.js';
 import { rebootEvent } from '../lib/reboot-event.js';
@@ -493,8 +493,22 @@ router.patch(
         // than left, so a MAC removed entirely stops the row claiming to be
         // registered -- which is exactly the row somebody reads when a phone
         // will not come up.
-        db.prepare("UPDATE devices SET redirect_status = '', redirect_error = '' WHERE id = ?").run(device.id);
+        //
+        // Except a redirect somebody removed on purpose. That is a decision
+        // about this phone, not an outcome for the old MAC, and resetting it
+        // to '' would hand the row straight back to the sweep. It stays
+        // removed until a person registers the phone again. Whatever the row
+        // said about the old MAC goes either way.
+        db.prepare(
+          `UPDATE devices
+              SET redirect_status = CASE WHEN redirect_status = ? THEN redirect_status ELSE '' END,
+                  redirect_error = ''
+            WHERE id = ?`,
+        ).run(REDIRECT_REMOVED, device.id);
       }
+      // Not `explicit`: an edit is the portal keeping the cloud in step, not
+      // somebody asking for this phone to be registered, so it does not undo
+      // a removal. The response says so when that is why nothing was sent.
       redirect = await syncDeviceRedirect(device.id, { reason: 'changed' });
     }
 

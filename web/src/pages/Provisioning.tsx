@@ -128,7 +128,13 @@ export function Provisioning() {
   const deregister = useAction({
     request: (p: Ready) => del(`/provisioning/devices/${p.device_id}/redirect${qs(params)}`),
     invalidate: invalidateStatus,
-    success: 'Removed from the vendor',
+    // It stays removed -- nothing registers it again by itself -- so say so,
+    // and say it differently when the vendor has not agreed yet: the row is
+    // marked either way and the portal goes on asking.
+    success: (res: any, p: Ready) =>
+      res?.redirect_error
+        ? `${p.label} is marked removed, but the vendor has not confirmed it yet — it is asked again automatically`
+        : `${p.label} removed from the vendor — it stays removed until you press Register`,
   });
   const bulkRegister = useAction({
     request: () => post(`/provisioning/redirect/bulk${qs(params)}`, {}),
@@ -316,6 +322,10 @@ export function Provisioning() {
       // progress rather than as chores: a failure is being retried, and a phone
       // that has not been attempted is waiting its turn. The Retry button stays
       // for the operator who does not want to wait a quarter of an hour.
+      //
+      // "removed" is the one that is not progress: somebody deregistered the
+      // phone, and it is left that way until Register is pressed again. It must
+      // not fall through to "queued", which would promise the opposite.
       key: 'redirect',
       header: 'Zero-touch',
       render: (p) =>
@@ -343,6 +353,16 @@ export function Provisioning() {
         ) : p.redirect_status === 'failed' ? (
           <Badge tone="critical" title={`${p.redirect_error} — retried automatically`}>
             failed
+          </Badge>
+        ) : p.redirect_status === 'removed' ? (
+          <Badge
+            tone={p.redirect_error ? 'warning' : 'neutral'}
+            title={
+              p.redirect_error ||
+              'Deregistered on purpose. It is not registered again automatically — press Register to point it here again.'
+            }
+          >
+            {p.redirect_error ? 'removed, not confirmed' : 'removed'}
           </Badge>
         ) : canAutoRegister(p.vendor) ? (
           <span className="text-xs text-slate-400" title="Registered automatically; this one has not been done yet">
@@ -759,7 +779,7 @@ type RedirectVendor = (typeof REDIRECT_VENDORS)[number];
  */
 type ConsoleRow = {
   mac: string;
-  state: 'linked' | 'vendor_only' | 'portal_only';
+  state: 'linked' | 'vendor_only' | 'portal_only' | 'removed_here';
   vendor_account: string;
   vendor_model: string;
   vendor_ip: string;
@@ -806,6 +826,14 @@ const STATE_COPY: Record<ConsoleRow['state'], { label: string; tone: 'good' | 'w
     hint:
       'This portal says the phone is registered and the vendor has never heard of it. The row is ' +
       'wrong: the handset will boot, find nothing, and come up blank. Press Register on it again.',
+  },
+  removed_here: {
+    label: 'removed here, still at vendor',
+    tone: 'warning',
+    hint:
+      'This phone was deregistered on this portal and the vendor is still pointing its MAC here. ' +
+      'Usually the vendor has not accepted the removal yet, which is retried automatically; if it ' +
+      'stays, the MAC was put back in the vendor’s own console and has to be deleted there.',
   },
 };
 

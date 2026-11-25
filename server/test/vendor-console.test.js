@@ -156,6 +156,31 @@ describe('what the vendor holds against what the portal believes', () => {
     assert.deepEqual(rows, []);
   });
 
+  test('a redirect removed here that the vendor still holds is a disagreement, not a link', () => {
+    // Both sides have the MAC, which used to be the whole definition of
+    // `linked` -- and linked means agreement and is hidden by default. This is
+    // the opposite: somebody asked for the handset to stop being pointed here
+    // and the vendor is still pointing it.
+    const rows = reconcileVendorDevices({
+      vendorDevices: [held()],
+      portalDevices: [portal({ redirect_status: 'removed' })],
+    });
+    assert.equal(rows[0].state, 'removed_here');
+    assert.equal(rows[0].redirect_status, 'removed');
+    assert.equal(rows[0].label, 'Dana desk');
+  });
+
+  test('a redirect removed here that the vendor has dropped is nothing to report', () => {
+    // The two sides agree, so it is not listed -- and above all it is not
+    // "missing at the vendor", which is a claim made only about rows that say
+    // registered.
+    const rows = reconcileVendorDevices({
+      vendorDevices: [],
+      portalDevices: [portal({ redirect_status: 'removed' })],
+    });
+    assert.deepEqual(rows, []);
+  });
+
   test('the serial always comes from the portal, and a vendor that disagrees is shown', () => {
     // FDPS returns no serial, so a console that took it from the vendor would
     // show the column empty for every Fanvil phone on the platform.

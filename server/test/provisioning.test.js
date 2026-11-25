@@ -1303,10 +1303,53 @@ describe('registering a phone with the vendor, so it never has to be touched', (
     assert.match(res.body.error, /no MAC/i);
   });
 
-  test('deregistering removes it from the vendor and clears the state', async () => {
+  test('deregistering removes it from the vendor and leaves it removed', async () => {
+    // Not back to '', which is "never attempted" -- the state the sweep
+    // registers. That is what made a removal last a quarter of an hour.
     const res = await api4('/provisioning/devices/1/redirect', { method: 'DELETE' });
     assert.equal(res.status, 200);
-    assert.equal(res.body.data.redirect_status, '');
+    assert.equal(res.body.data.redirect_status, 'removed');
+    // And whether the vendor actually agreed, rather than assuming it did.
+    assert.equal(res.body.removal.ok, true);
+
+    // The screen people read says the same thing.
+    const status = await api4('/provisioning/status');
+    assert.equal(status.body.data.ready.find((r) => r.device_id === 1).redirect_status, 'removed');
+  });
+
+  test('editing a deregistered phone does not register it again', async () => {
+    // A serial number is half of what identifies a handset to the vendor, so
+    // changing one goes back to the cloud for any other phone. For this one it
+    // is still an edit, not somebody asking for it to be registered.
+    const res = await api4('/devices/1', { method: 'PATCH', body: { serial_number: 'SN-EDITED-1' } });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.redirect?.attempted, false);
+    assert.equal(res.body.redirect?.removed, true);
+    assert.equal((await deviceRow(1)).redirect_status, 'removed');
+  });
+
+  test('correcting the MAC of a deregistered phone does not register it again', async () => {
+    // The MAC-change path clears the old MAC's outcome off the row, and used
+    // to do it by writing '' -- which would have handed a removed phone back
+    // to the sweep by a side door.
+    const before = (await deviceRow(1)).mac_address;
+    const res = await api4('/devices/1', { method: 'PATCH', body: { mac_address: '00:15:65:00:77:01' } });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.redirect?.removed, true);
+    assert.equal((await deviceRow(1)).redirect_status, 'removed');
+    // Put back, so the tests after this one find the phone they expect.
+    await api4('/devices/1', { method: 'PATCH', body: { mac_address: before } });
+    assert.equal((await deviceRow(1)).redirect_status, 'removed');
+  });
+
+  test('pressing Register on a deregistered phone is what brings it back', async () => {
+    const reg = await api4('/provisioning/devices/1/redirect', { method: 'POST' });
+    assert.equal(reg.status, 200);
+    assert.equal(reg.body.data.redirect_status, 'registered');
+
+    // Removed again, so the bulk register below starts from a removed phone.
+    const gone = await api4('/provisioning/devices/1/redirect', { method: 'DELETE' });
+    assert.equal(gone.body.data.redirect_status, 'removed');
   });
 
   test('bulk registers what it can and names what it cannot', async () => {
@@ -1316,6 +1359,9 @@ describe('registering a phone with the vendor, so it never has to be touched', (
       res.body.data.registered.some((r) => r.device_id === 1),
       'the phone with a MAC was not registered',
     );
+    // Device 1 arrived here deregistered. Registering everything is a person
+    // asking, so it is one of the things that ends a removal.
+    assert.equal((await deviceRow(1)).redirect_status, 'registered');
     // Device 2 has no MAC, so it is not in the active-with-mac set at all --
     // bulk only visits phones it could plausibly register.
     assert.ok(!res.body.data.registered.some((r) => r.device_id === 2));

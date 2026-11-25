@@ -236,7 +236,10 @@ async function registerNow(d) {
   console.log(note('--register: asking the vendor now. What is sent and what comes back:'));
   let res;
   try {
-    res = await syncDeviceRedirect(d.id, { reason: 'doctor' });
+    // `explicit`, because running this with --register *is* a person asking
+    // for the phone to be registered -- so it also ends a removal, exactly as
+    // the Register button does.
+    res = await syncDeviceRedirect(d.id, { reason: 'doctor', explicit: true });
   } catch (err) {
     res = { attempted: true, ok: false, error: err.message };
   }
@@ -323,6 +326,14 @@ for (const d of devices) {
       console.log(note('or run this with --register to do the same here and see the exchange.'));
     }
     problems++;
+  } else if (d.redirect_status === 'removed') {
+    // Somebody took it away on purpose, so it is not a fault and is not
+    // counted as one. Said plainly, though: a factory-reset phone will not
+    // find its way here, and nothing will register it again by itself.
+    console.log(note(`its redirect was removed on purpose${d.redirect_at ? ` at ${d.redirect_at}` : ''}, and it stays`));
+    console.log(note('removed until somebody registers it again: Phone provisioning → the device →'));
+    console.log(note('Register, or run this with --register.'));
+    if (d.redirect_error) console.log(note(d.redirect_error));
   } else if (d.redirect_status === 'blocked') {
     // Not this phone's fault and not fixable on it: the account or the
     // deployment cannot register anything, and the row says which setting.

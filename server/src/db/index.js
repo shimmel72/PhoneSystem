@@ -354,7 +354,9 @@ export const ADDED_COLUMNS = [
   // the failure -- a MAC the vendor does not recognise, a key for the wrong
   // region -- is the kind that is otherwise discovered only when a customer
   // plugs a phone in and it comes up blank.
-  ['devices', 'redirect_status', "TEXT NOT NULL DEFAULT ''"], // '' | registered | failed
+  // '' | pending | registered | failed | blocked | removed. `removed` is the
+  // one nothing automatic acts on -- see REDIRECT_REMOVED in device-redirect.js.
+  ['devices', 'redirect_status', "TEXT NOT NULL DEFAULT ''"],
   ['devices', 'redirect_error', "TEXT NOT NULL DEFAULT ''"],
   ['devices', 'redirect_at', 'TEXT'],
   // When this handset last asked for its file and was turned away, and why.

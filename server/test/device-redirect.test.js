@@ -673,3 +673,176 @@ describe('MACs that could not be forgotten yet', () => {
     assert.ok(pending('001565ff0004'), 'the deleted handset was left pointing here forever');
   });
 });
+
+describe('a redirect somebody removed on purpose', () => {
+  /**
+   * Removal used to put the row back to '' -- which is also the state of a
+   * phone nobody has registered yet, and the sweep exists to register exactly
+   * those. So "stop pointing this handset here" lasted until the next pass, a
+   * quarter of an hour at most, and then the vendor was sending it here again
+   * with nothing on any screen saying it had ever been asked not to.
+   *
+   * It is a state of its own now, and these pin the two halves of that: the
+   * automatic paths leave it alone, and a person asking is what ends it.
+   */
+  const pending = (mac) => db.prepare('SELECT * FROM redirect_orphans WHERE mac = ?').get(mac) ?? null;
+  const unregistered = (mac) => stub.calls.filter((c) => c.op === 'unregister' && c.mac === mac);
+
+  /** A phone that was registered and then had its redirect taken away. */
+  async function removed(mac) {
+    const id = makeDevice({ mac });
+    await svc.syncDeviceRedirect(id);
+    assert.equal(rowOf(id).redirect_status, 'registered');
+    stub.calls = [];
+    await svc.removeDeviceRedirect(id);
+    return id;
+  }
+
+  test('the vendor is told, and the row says removed rather than never attempted', async () => {
+    const id = await removed('001565ab0001');
+
+    assert.equal(unregistered('001565ab0001').length, 1, 'the vendor was not asked to stop');
+    const row = rowOf(id);
+    assert.equal(row.redirect_status, svc.REDIRECT_REMOVED);
+    assert.equal(row.redirect_error, '');
+    // When, because "removed" with no date is the first thing somebody asks.
+    assert.ok(row.redirect_at);
+    assert.equal(pending('001565ab0001'), null, 'a removal the vendor accepted left a forget queued');
+  });
+
+  test('the sweep leaves it alone, however many times it runs', async () => {
+    // The failure itself. With the row at '' this registered on the first pass.
+    const id = await removed('001565ab0002');
+    stub.calls = [];
+
+    await svc.sweepDeviceRedirects({ limit: 500 });
+    await svc.sweepDeviceRedirects({ limit: 500 });
+
+    assert.equal(stub.registered('001565ab0002').length, 0, 'the sweep registered a removed phone again');
+    assert.equal(rowOf(id).redirect_status, 'removed');
+  });
+
+  test('an edit does not put it back either', async () => {
+    // Every change to a device calls the sync. That is the portal keeping the
+    // cloud in step, not somebody asking for this phone to be registered.
+    const id = await removed('001565ab0003');
+    stub.calls = [];
+
+    const res = await svc.syncDeviceRedirect(id, { reason: 'changed' });
+
+    assert.equal(res.attempted, false);
+    assert.equal(res.removed, true);
+    assert.match(res.reason, /removed on purpose/);
+    assert.equal(stub.calls.length, 0);
+    assert.equal(rowOf(id).redirect_status, 'removed');
+  });
+
+  test('and is not turned into "blocked" on an account that cannot register', async () => {
+    // The quiet way back in. The eligibility check records `blocked` when the
+    // deployment cannot register anything, and blocked is a state the sweep
+    // retries -- so an edit on a half-configured portal would have put a
+    // removed phone back in the queue without registering anything at all.
+    const id = await removed('001565ab0004');
+    const base = process.env.PUBLIC_BASE_URL;
+    process.env.PUBLIC_BASE_URL = '';
+    try {
+      await svc.syncDeviceRedirect(id, { reason: 'changed' });
+    } finally {
+      process.env.PUBLIC_BASE_URL = base;
+    }
+    assert.equal(rowOf(id).redirect_status, 'removed');
+  });
+
+  test('a person asking for it again is what ends it', async () => {
+    const id = await removed('001565ab0005');
+    stub.calls = [];
+
+    const res = await svc.syncDeviceRedirect(id, { reason: 'requested', explicit: true });
+
+    assert.equal(res.ok, true);
+    assert.equal(stub.registered('001565ab0005').length, 1);
+    assert.equal(rowOf(id).redirect_status, 'registered');
+    // A plain add, not a replace: the vendor was told to drop this MAC, so
+    // there is no record of it there to replace.
+    assert.equal(stub.registered('001565ab0005')[0].replace, false);
+  });
+
+  test('a vendor that was down for the removal is asked again, and the row says so meanwhile', async () => {
+    // The unregister used to be attempted once with its failure swallowed, so
+    // a vendor that was unreachable at that moment went on pointing the phone
+    // here and the portal reported it as done.
+    const id = makeDevice({ mac: '001565ab0006' });
+    await svc.syncDeviceRedirect(id);
+    stub.fail = 'vendor unavailable';
+    const res = await svc.removeDeviceRedirect(id);
+
+    assert.equal(res.ok, false);
+    assert.equal(rowOf(id).redirect_status, 'removed', 'a refusal must not stop the removal being recorded');
+    assert.match(rowOf(id).redirect_error, /not confirmed the removal yet \(vendor unavailable\)/);
+    assert.ok(pending('001565ab0006'), 'nothing remembered to ask the vendor again');
+
+    // The drain drops a queued MAC that a live device still carries, on the
+    // assumption that a live device should be registered. Not this one.
+    stub.fail = null;
+    stub.calls = [];
+    await svc.drainForgotten({ limit: 500 });
+
+    assert.equal(unregistered('001565ab0006').length, 1, 'the drain dropped the forget instead of sending it');
+    assert.equal(pending('001565ab0006'), null);
+    assert.equal(rowOf(id).redirect_status, 'removed');
+    assert.equal(rowOf(id).redirect_error, '', 'the row still says the vendor has not confirmed it');
+
+    await svc.sweepDeviceRedirects({ limit: 500 });
+    assert.equal(stub.registered('001565ab0006').length, 0);
+  });
+
+  test('registering it again before the vendor was reached does not get it unregistered later', async () => {
+    // Removed while the vendor was down, so a forget is queued; then somebody
+    // changes their mind and presses Register. The Register route writes the
+    // row directly, which is what this imitates. The queued forget must not
+    // then take away the registration they just asked for.
+    const id = makeDevice({ mac: '001565ab0007' });
+    await svc.syncDeviceRedirect(id);
+    stub.fail = 'vendor unavailable';
+    await svc.removeDeviceRedirect(id);
+    assert.ok(pending('001565ab0007'));
+
+    stub.fail = null;
+    db.prepare("UPDATE devices SET redirect_status = 'registered', redirect_error = '' WHERE id = ?").run(id);
+    stub.calls = [];
+    await svc.drainForgotten({ limit: 500 });
+
+    assert.equal(unregistered('001565ab0007').length, 0, 'the drain unregistered a phone somebody registered again');
+    assert.equal(pending('001565ab0007'), null);
+  });
+
+  test('removing one that was never registered still stops the sweep registering it', async () => {
+    // Removal is a decision about the phone, not only an undo of a
+    // registration: a handset that is not to be pointed here must not be
+    // picked up as "never attempted" either.
+    const id = makeDevice({ mac: '001565ab0008' });
+    await svc.removeDeviceRedirect(id);
+    stub.calls = [];
+
+    await svc.sweepDeviceRedirects({ limit: 500 });
+
+    assert.equal(stub.registered('001565ab0008').length, 0);
+    assert.equal(rowOf(id).redirect_status, 'removed');
+  });
+
+  test('deleting a removed phone is still forgotten at the vendor', async () => {
+    // The deletion path is separate and must go on working: with the row gone
+    // there is no `removed` left to exempt the MAC from anything.
+    const id = await removed('001565ab0009');
+    stub.calls = [];
+    stub.fail = 'vendor unavailable';
+    await svc.forgetDeviceRedirect({ tenantId: 1, vendor: 'yealink', mac: '001565ab0009' });
+    db.prepare('DELETE FROM devices WHERE id = ?').run(id);
+    assert.ok(pending('001565ab0009'));
+
+    stub.fail = null;
+    await svc.drainForgotten({ limit: 500 });
+    assert.equal(pending('001565ab0009'), null);
+    assert.ok(unregistered('001565ab0009').length >= 2);
+  });
+});

@@ -31,7 +31,7 @@ import {
 // phone was told. See services/device-redirect.js.
 import {
   REDIRECT_VENDORS, ensureDeviceCredentials, ensureTenantCredentials, modelNeedsSerial,
-  reconcileVendorDevices, vendorDevicesFor, vendorOfDevice,
+  reconcileVendorDevices, removeDeviceRedirect, vendorDevicesFor, vendorOfDevice,
 } from '../services/device-redirect.js';
 
 export const router = Router();
@@ -1087,6 +1087,9 @@ router.get(
         linked: rows.filter((r) => r.state === 'linked').length,
         vendor_only: enumerated ? rows.filter((r) => r.state === 'vendor_only').length : null,
         portal_only: rows.filter((r) => r.state === 'portal_only').length,
+        // Removed here on purpose and still held there. A claim about what was
+        // seen, like `linked`, so it stands whether or not every account read.
+        removed_here: rows.filter((r) => r.state === 'removed_here').length,
         // How many rows the incomplete answer means we cannot speak for.
         unchecked: complete
           ? 0
@@ -1165,6 +1168,8 @@ router.post(
         // most of why somebody presses it. See YmcsRedirect.register.
         replace: device.redirect_status === 'registered',
       });
+      // Also what ends a removal: the row leaves `removed` here, on a person's
+      // say-so, and the automatic paths pick it up from then on as usual.
       db.prepare(`UPDATE devices SET redirect_status='registered', redirect_error='', redirect_at=datetime('now') WHERE id=?`)
         .run(device.id);
       audit(req, {
@@ -1199,27 +1204,51 @@ router.post(
   }),
 );
 
-/** Removes the MAC from the vendor, so it stops being pointed here. */
+/**
+ * Removes the MAC from the vendor, so it stops being pointed here -- and
+ * leaves it removed.
+ *
+ * The second half is the part that was missing. This used to put the row back
+ * to '', the state of a phone nobody has registered yet, and the sweep exists
+ * to register exactly those: so the removal lasted until its next pass, a
+ * quarter of an hour at most, with nothing anywhere saying it had been undone.
+ *
+ * The row now says `removed`, which nothing automatic acts on -- not the
+ * sweep, not the sync an edit triggers. It stays that way until a person asks
+ * for registration again: Register on this phone, or the bulk register.
+ *
+ * A vendor that could not be reached is not silently forgiven either. The MAC
+ * is queued and asked about again, and the row says the vendor has not
+ * confirmed it. See removeDeviceRedirect.
+ */
 router.delete(
   '/devices/:id/redirect',
   wrap(async (req, res) => {
     const device = loadDevice(req);
     requireCustomerAdmin(req);
-    const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(device.tenant_id);
-    const vendor = vendorOf(device);
-    const { driver } = driverForDevice(tenant, vendor);
-    if (driver && device.mac_address) {
-      await driver.unregister({ mac: device.mac_address }).catch(() => {});
-    }
-    db.prepare(`UPDATE devices SET redirect_status='', redirect_error='', redirect_at=NULL WHERE id=?`).run(device.id);
+    const removal = await removeDeviceRedirect(device.id);
     audit(req, {
       action: 'provisioning.redirect_removed',
       entity: 'device',
       entityId: device.id,
       tenantId: device.tenant_id,
-      detail: { vendor },
+      detail: {
+        vendor: removal.vendor,
+        // Whether the vendor actually agreed, which the screen's "removed"
+        // does not by itself say.
+        vendor_asked: Boolean(removal.attempted),
+        vendor_confirmed: Boolean(removal.ok),
+        ...(removal.error ? { error: removal.error } : {}),
+      },
     });
-    res.json({ data: publicState(device.id) });
+    res.json({
+      data: publicState(device.id),
+      removal: {
+        attempted: Boolean(removal.attempted),
+        ok: Boolean(removal.ok),
+        ...(removal.error ? { error: removal.error } : {}),
+      },
+    });
   }),
 );
 
@@ -1229,6 +1258,10 @@ router.delete(
  * The reason an account has more than a handful of phones is the reason this
  * exists -- and it reports per phone rather than a single count, so the three
  * that failed are named with why, not lost behind "17 of 20 registered".
+ *
+ * "Every phone" includes one whose redirect was removed on purpose. This is a
+ * person asking for registration, which is what ends a removal; it is the
+ * automatic paths that leave such a phone alone.
  */
 router.post(
   '/redirect/bulk',
@@ -1636,6 +1669,11 @@ function publicState(id) {
     // Whether the vendor's redirection service has been told where to send
     // this MAC. This is the half that makes a phone find its way here without
     // anybody touching it.
+    //
+    // '' never attempted, pending, registered, failed, blocked -- or removed,
+    // which is somebody having taken it away on purpose. That one is not
+    // waiting for anything: it stays until a person registers the phone again,
+    // and a screen should not draw it as queued.
     redirect_status: d.redirect_status || '',
     redirect_error: d.redirect_error || '',
     redirect_at: d.redirect_at,

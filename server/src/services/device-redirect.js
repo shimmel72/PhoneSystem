@@ -44,11 +44,31 @@ import {
  *   whose label changed does not churn the cloud.
  *
  *   It says what it did. `redirect_status` is '' (never attempted), pending,
- *   registered or failed, with the vendor's own words in `redirect_error` --
- *   because "the phone came up blank" has half a dozen causes and the portal
- *   should be able to rule this one in or out without anybody running a
- *   script.
+ *   registered, failed, blocked or removed, with the vendor's own words in
+ *   `redirect_error` -- because "the phone came up blank" has half a dozen
+ *   causes and the portal should be able to rule this one in or out without
+ *   anybody running a script.
+ *
+ * And one exception to "automatically", which is `removed`: somebody asked for
+ * this handset to stop being pointed here. Everything automatic -- the sweep,
+ * the sync an edit triggers -- leaves such a row alone, and it stays that way
+ * until a person asks for registration again. See REDIRECT_REMOVED.
  */
+
+/**
+ * The status of a redirect a person took away on purpose.
+ *
+ * It has to be its own value. Removal used to put the row back to '', which is
+ * also the state of a phone nobody has registered *yet* -- and the sweep
+ * exists to register exactly those. So a removal lasted until the next pass, a
+ * quarter of an hour at most, and the vendor was pointing the handset here
+ * again with nothing on any screen saying it had ever been asked not to.
+ *
+ * What sets it: removeDeviceRedirect, and nothing else.
+ * What clears it: a person asking for registration -- the Register button, the
+ * bulk register, or syncDeviceRedirect called with `explicit: true`.
+ */
+export const REDIRECT_REMOVED = 'removed';
 
 /**
  * Vendors with a redirection service the portal can talk to.
@@ -382,8 +402,30 @@ function mintTenantCredentials(tenant) {
  *
  * Returns what happened so a route can put it in its response, and records the
  * same on the row so a screen opened later says the same thing.
+ *
+ * `explicit` is for a caller acting on a person's request to register *this*
+ * phone. Everything else -- an edit, a create, the sweep -- is the portal
+ * keeping the cloud in step by itself, and that must not undo a removal
+ * somebody asked for.
  */
-export async function syncDeviceRedirect(deviceId, { reason = 'changed' } = {}) {
+export async function syncDeviceRedirect(deviceId, { reason = 'changed', explicit = false } = {}) {
+  // Before anything is looked up or recorded. The eligibility check below
+  // writes `blocked` on an account that cannot register, and `blocked` is a
+  // state the sweep retries -- so a removed phone that was merely edited on a
+  // half-configured account would have been quietly put back in the queue.
+  if (!explicit) {
+    const held = db.prepare('SELECT redirect_status FROM devices WHERE id = ?').get(Number(deviceId));
+    if (held?.redirect_status === REDIRECT_REMOVED) {
+      return {
+        attempted: false,
+        ok: false,
+        blocking: false,
+        removed: true,
+        reason: 'its redirect was removed on purpose, so it is left alone until somebody registers it again',
+      };
+    }
+  }
+
   const check = redirectEligibility(deviceId);
   if (!check.ok) {
     // A device with no MAC yet, or a Polycom, is in a perfectly ordinary
@@ -573,6 +615,15 @@ export async function vendorDevicesFor({ driver, owner = '', macs = [], limit = 
  *                  never heard of. The record here is simply wrong, and every
  *                  other screen reports the phone as fine.
  *
+ *   `removed_here` both sides have this MAC, and this portal's row says the
+ *                  redirect was removed on purpose. Not `linked`: that reads
+ *                  as agreement and is hidden by default, and this is the
+ *                  opposite -- the vendor is still sending a handset here
+ *                  that somebody asked it to stop sending. Usually an
+ *                  unregister the vendor has not accepted yet, which the drain
+ *                  goes on retrying; otherwise a MAC put back by hand in the
+ *                  vendor's own console.
+ *
  * The asymmetry in that last one is deliberate and is the part worth stating:
  * only devices *claiming* to be registered count. A handset that has never
  * been registered, or whose registration failed and says so on its row, is
@@ -617,7 +668,10 @@ export function reconcileVendorDevices({
 
   const line = (mac, vendorSide, portalSide) => ({
     mac,
-    state: vendorSide && portalSide ? 'linked' : vendorSide ? 'vendor_only' : 'portal_only',
+    state:
+      vendorSide && portalSide
+        ? portalSide.redirect_status === REDIRECT_REMOVED ? 'removed_here' : 'linked'
+        : vendorSide ? 'vendor_only' : 'portal_only',
     vendor_account: vendorSide?.account ?? '',
     vendor_model: vendorSide?.model ?? '',
     vendor_ip: vendorSide?.ip ?? '',
@@ -660,7 +714,7 @@ export function reconcileVendorDevices({
 
   // Worst first. A console somebody opens to find a problem should not make
   // them page through the phones that are fine to reach it.
-  const order = { portal_only: 0, vendor_only: 1, linked: 2 };
+  const order = { portal_only: 0, vendor_only: 1, removed_here: 2, linked: 3 };
   rows.sort((a, b) => order[a.state] - order[b.state] || a.mac.localeCompare(b.mac));
   return rows;
 }
@@ -729,6 +783,12 @@ export async function forgetDeviceRedirect({ tenantId, vendor, mac }) {
   try {
     await driver.unregister({ mac });
     unqueueForget({ tenantId, vendor, mac });
+    // A removed row may be carrying "the vendor has not confirmed this yet"
+    // from an attempt that failed. It has now, so the row stops saying so.
+    db.prepare(
+      `UPDATE devices SET redirect_error = ''
+        WHERE tenant_id = ? AND mac_address = ? AND redirect_status = ?`,
+    ).run(tenantId, mac, REDIRECT_REMOVED);
     console.log(`[redirect] ${mac} unregistered`);
     return { attempted: true, ok: true };
   } catch (err) {
@@ -746,6 +806,47 @@ export async function forgetDeviceRedirect({ tenantId, vendor, mac }) {
 }
 
 /**
+ * Takes a handset's redirect away because somebody asked, and keeps it away.
+ *
+ * Different from forgetting a deleted phone in one respect that decides
+ * everything else: the device row is still here. So the row has to *say* the
+ * redirect was removed, in a state nothing automatic will act on -- otherwise
+ * the sweep, whose whole job is to register rows that are not registered,
+ * registers it again on its next pass.
+ *
+ * Marked before the vendor is asked, so a sweep that runs while that call is
+ * in flight already sees a row it should leave alone.
+ *
+ * Goes through forgetDeviceRedirect, so a vendor that is down when this is
+ * pressed gets asked again by the drain rather than left pointing the phone
+ * here for ever. The row says so in the meantime: "removed" with nothing
+ * beside it would be a claim about the vendor that nobody has established.
+ *
+ * Never throws, like the rest of this file.
+ */
+export async function removeDeviceRedirect(deviceId) {
+  const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(Number(deviceId));
+  if (!device) return { attempted: false, ok: false, reason: 'no such device' };
+
+  db.prepare(
+    `UPDATE devices SET redirect_status = ?, redirect_error = '', redirect_at = datetime('now')
+      WHERE id = ?`,
+  ).run(REDIRECT_REMOVED, device.id);
+
+  const vendor = vendorOfDevice(device);
+  const res = await forgetDeviceRedirect({ tenantId: device.tenant_id, vendor, mac: device.mac_address });
+  if (res.attempted && !res.ok) {
+    db.prepare('UPDATE devices SET redirect_error = ? WHERE id = ? AND redirect_status = ?').run(
+      `The vendor has not confirmed the removal yet (${res.error}). It is asked again automatically.`
+        .slice(0, 500),
+      device.id,
+      REDIRECT_REMOVED,
+    );
+  }
+  return { ...res, vendor, mac: device.mac_address };
+}
+
+/**
  * Works through the MACs still waiting to be forgotten.
  *
  * A queued MAC that some live device now carries is dropped rather than sent:
@@ -753,6 +854,11 @@ export async function forgetDeviceRedirect({ tenantId, vendor, mac }) {
  * otherwise be unregistered by the drain moments after being registered by the
  * sync, and the phone would come up blank with every screen here saying it was
  * fine.
+ *
+ * Unless that device's redirect was removed on purpose. Then the MAC being
+ * live is not a reason to keep it at the vendor -- it is the very handset
+ * somebody asked to stop pointing here, and dropping the entry would abandon
+ * the one retry that removal has.
  */
 export async function drainForgotten({ limit = 50 } = {}) {
   const rows = db
@@ -771,8 +877,11 @@ export async function drainForgotten({ limit = 50 } = {}) {
     const item = { tenantId: row.tenant_id, vendor: row.vendor, mac: row.mac };
 
     const live = db
-      .prepare('SELECT id FROM devices WHERE tenant_id = ? AND mac_address = ?')
-      .get(row.tenant_id, row.mac);
+      .prepare(
+        `SELECT id FROM devices
+          WHERE tenant_id = ? AND mac_address = ? AND coalesce(redirect_status, '') != ?`,
+      )
+      .get(row.tenant_id, row.mac, REDIRECT_REMOVED);
     if (live) {
       unqueueForget(item);
       continue;
@@ -804,6 +913,11 @@ export async function drainForgotten({ limit = 50 } = {}) {
  * device that existed before this ran, and of any created by a path that does
  * not call the sync. Those are exactly the ones that used to sit unregistered
  * forever.
+ *
+ * `removed` is left out on purpose, and is the reason it is a status of its
+ * own: a redirect somebody took away is not one that "did not take". The list
+ * below names what is retried rather than what is not, so a status added later
+ * is left alone until somebody decides it should not be.
  */
 export async function sweepDeviceRedirects({ limit = 50 } = {}) {
   const rows = db
