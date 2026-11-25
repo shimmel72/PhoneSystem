@@ -98,6 +98,168 @@ describe('a vendor API address is the vendor\'s', () => {
   });
 });
 
+describe('a vendor cannot send the portal on to somewhere else', () => {
+  // The address check is on the address an account is saved with. `fetch`
+  // follows a redirect by itself, so without this an answer of "ask over
+  // there" from anywhere under the vendor's domain was fetched from, and the
+  // check was only on the first hop.
+  let vendorFetch;
+  let YealinkRedirect;
+  let realFetch;
+  let sent;
+  before(async () => {
+    ({ vendorFetch, YealinkRedirect } = await import('../src/services/redirect-provider.js'));
+  });
+
+  /** Stands in for `fetch`: answers from a table of url -> [status, location]. */
+  const answering = (table) => {
+    sent = [];
+    realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      sent.push({ url: String(url), ...init });
+      const [status, location] = table[String(url)] ?? [200];
+      return new Response(status === 200 ? '{"ok":true}' : null, { status, headers: location ? { location } : {} });
+    };
+  };
+  const restore = () => {
+    globalThis.fetch = realFetch;
+  };
+  const post = { method: 'POST', headers: { Authorization: 'Bearer t', 'Content-Type': 'application/json' }, body: '{"mac":"001565000001"}' };
+
+  test('an ordinary answer is handed back, and nothing is followed on its behalf', async () => {
+    answering({});
+    try {
+      const res = await vendorFetch('yealink', 'https://dm.yealink.com/api/x', post);
+      assert.equal(res.status, 200);
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0].redirect, 'manual');
+      assert.equal(sent[0].body, post.body);
+    } finally {
+      restore();
+    }
+  });
+
+  test('a redirect to anywhere that is not the vendor\'s is refused, and nothing is sent there', async () => {
+    for (const elsewhere of [
+      'http://169.254.169.254/latest/meta-data/', // a cloud's metadata address
+      'http://127.0.0.1:8088/ari/', // the switch, from inside
+      'https://evil.example/collect',
+      'https://yealink.com.evil.example/',
+      'https://dm.yealink.com:8443/', // the vendor's name, an unusual port
+      'http://dm.yealink.com/', // ...or without https
+      'file:///etc/passwd',
+      '//evil.example/x', // no scheme: takes the request's
+    ]) {
+      for (const status of [301, 302, 303, 307, 308]) {
+        answering({ 'https://dm.yealink.com/api/x': [status, elsewhere] });
+        try {
+          await assert.rejects(
+            () => vendorFetch('yealink', 'https://dm.yealink.com/api/x', post),
+            /not one of its addresses\. Nothing was sent there/,
+            `${status} to ${elsewhere} was followed`,
+          );
+          assert.equal(sent.length, 1, `${status} to ${elsewhere}: something was sent on`);
+        } finally {
+          restore();
+        }
+      }
+    }
+  });
+
+  test('one to another of the vendor\'s own addresses is followed, without the credential', async () => {
+    answering({ 'https://dm.yealink.com/api/x': [307, 'https://eu-api.ymcs.yealink.com/api/x'] });
+    try {
+      const res = await vendorFetch('yealink', 'https://dm.yealink.com/api/x', post);
+      assert.equal(res.status, 200);
+      assert.equal(sent.length, 2);
+      assert.equal(sent[1].url, 'https://eu-api.ymcs.yealink.com/api/x');
+      // A 307 is the same request again...
+      assert.equal(sent[1].method, 'POST');
+      assert.equal(sent[1].body, post.body);
+      assert.equal(sent[1].redirect, 'manual');
+      // ...but a credential for one host is not handed to another.
+      assert.equal(sent[1].headers.Authorization, undefined);
+      assert.equal(sent[1].headers['Content-Type'], 'application/json');
+    } finally {
+      restore();
+    }
+  });
+
+  test('one within the same address keeps the credential, and becomes a GET when that is what it means', async () => {
+    answering({ 'https://dm.yealink.com/api/x': [302, '/api/v2/x'] });
+    try {
+      await vendorFetch('yealink', 'https://dm.yealink.com/api/x', post);
+      assert.equal(sent[1].url, 'https://dm.yealink.com/api/v2/x');
+      assert.equal(sent[1].method, 'GET');
+      assert.equal(sent[1].body, undefined);
+      assert.equal(sent[1].headers.Authorization, 'Bearer t');
+      assert.equal(sent[1].headers['Content-Type'], undefined);
+    } finally {
+      restore();
+    }
+  });
+
+  test('the second hop is checked like the first', async () => {
+    answering({
+      'https://dm.yealink.com/api/x': [307, 'https://eu.yealink.com/api/x'],
+      'https://eu.yealink.com/api/x': [307, 'http://169.254.169.254/'],
+    });
+    try {
+      await assert.rejects(() => vendorFetch('yealink', 'https://dm.yealink.com/api/x', post), /not one of its addresses/);
+      assert.deepEqual(sent.map((r) => r.url), ['https://dm.yealink.com/api/x', 'https://eu.yealink.com/api/x']);
+    } finally {
+      restore();
+    }
+  });
+
+  test('and a vendor that only ever redirects is given up on', async () => {
+    answering({ 'https://dm.yealink.com/loop': [307, '/loop'] });
+    try {
+      await assert.rejects(() => vendorFetch('yealink', 'https://dm.yealink.com/loop', post), /kept redirecting/);
+      assert.equal(sent.length, 4);
+    } finally {
+      restore();
+    }
+  });
+
+  test('a driver asked to go elsewhere fails the way an unreachable vendor does', async () => {
+    // Through a real driver and a real server, not the stand-in above: the
+    // second server is where the request must never arrive.
+    const http = await import('node:http');
+    const listening = (handler) =>
+      new Promise((resolve) => {
+        const srv = http.createServer(handler);
+        srv.listen(0, '127.0.0.1', () => resolve(srv));
+      });
+    let arrived = 0;
+    const inside = await listening((req, res) => {
+      arrived += 1;
+      res.end('{"ret":0,"data":[{"secret":"internal"}]}');
+    });
+    const vendor = await listening((req, res) => {
+      res.writeHead(307, { location: `http://127.0.0.1:${inside.address().port}/internal` });
+      res.end();
+    });
+    try {
+      const driver = new YealinkRedirect({ keyId: 'k', secret: 's', baseUrl: `http://127.0.0.1:${vendor.address().port}` });
+      await assert.rejects(
+        () => driver.listServers(),
+        (err) => {
+          assert.match(err.message, /Could not reach Yealink .*not one of its addresses/);
+          // "The vendor was never asked", which is what the callers that
+          // decide whether to try again go by.
+          assert.equal(err.details?.retry, true);
+          return true;
+        },
+      );
+      assert.equal(arrived, 0, 'the request was sent on');
+    } finally {
+      vendor.close();
+      inside.close();
+    }
+  });
+});
+
 describe('a media link is checked against the account it was made for', () => {
   let mediaToken;
   let verifyMediaToken;

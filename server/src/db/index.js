@@ -633,6 +633,9 @@ export const ADDED_COLUMNS = [
   // itself shipped one commit earlier -- CREATE TABLE IF NOT EXISTS will not
   // add columns to a table that already exists.
   ['ai_receptionists', 'managed_assistant_id', "TEXT NOT NULL DEFAULT ''"],
+  // When a MAC waiting to be forgotten at its vendor was last tried, so the
+  // drain can give a share of each pass to what has waited longest.
+  ['redirect_orphans', 'tried_at', 'TEXT'],
   ['ai_receptionists', 'agent_sync', "TEXT NOT NULL DEFAULT ''"],
   ['ai_receptionists', 'agent_sync_error', "TEXT NOT NULL DEFAULT ''"],
   ['ai_receptionists', 'agent_synced_at', 'TEXT'],

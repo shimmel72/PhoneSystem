@@ -887,6 +887,94 @@ describe('a queue that some of cannot be forgotten', () => {
   });
 });
 
+describe('a failed forget gets its turn again, whatever else is waiting', () => {
+  // Least-tried first on its own starves the opposite end: while new rows
+  // keep arriving a pass at a time, one that failed while its vendor was
+  // down is never at the front again. Part of each pass is kept for whatever
+  // has waited longest since it was last tried.
+  const queued = (mac) => db.prepare('SELECT * FROM redirect_orphans WHERE mac = ?').get(mac) ?? null;
+  const fresh = (mac) =>
+    db.prepare("INSERT INTO redirect_orphans (tenant_id, vendor, mac) VALUES (1, 'yealink', ?)").run(mac);
+  const failedBefore = (mac, attempts, minutesAgo) =>
+    db.prepare(
+      `INSERT INTO redirect_orphans (tenant_id, vendor, mac, attempts, last_error, tried_at, created_at)
+       VALUES (1, 'yealink', ?, ?, 'the vendor was down', datetime('now', ?), datetime('now', '-3 days'))`,
+    ).run(mac, attempts, `-${minutesAgo} minutes`);
+  let unregister;
+
+  beforeEach(() => {
+    db.prepare('DELETE FROM redirect_orphans').run();
+    unregister = stub.unregister;
+  });
+  const restore = () => {
+    stub.unregister = unregister;
+    db.prepare('DELETE FROM redirect_orphans').run();
+  };
+
+  test('an old one is reached while newer ones fill every pass', async () => {
+    try {
+      failedBefore('0015650f0001', 4, 600);
+      // Enough new ones, every pass, to fill it several times over.
+      let n = 0;
+      const arrive = (count) => {
+        for (let i = 0; i < count; i++) fresh(`0015651a${String(n++).padStart(4, '0')}`);
+      };
+      arrive(30);
+      const first = await svc.drainForgotten({ limit: 10 });
+      assert.equal(first.considered, 10);
+      assert.equal(queued('0015650f0001'), null, 'the one that had failed never got another turn');
+      // And it was a share of the pass, not the pass: the rest went to new ones.
+      assert.equal(first.forgotten, 10);
+    } finally {
+      restore();
+    }
+  });
+
+  test('the share goes round, not to the same ones each time', async () => {
+    try {
+      // Three that will go on failing, last tried at different times, behind
+      // a steady arrival of new ones that work.
+      failedBefore('0015650f0011', 9, 300);
+      failedBefore('0015650f0012', 9, 200);
+      failedBefore('0015650f0013', 9, 100);
+      stub.unregister = async function stuck(args) {
+        this.calls.push({ op: 'unregister', ...args });
+        if (args.mac.startsWith('0015650f')) throw new Error('still refused');
+        return { ok: true };
+      };
+      let n = 0;
+      const tried = [];
+      for (let pass = 0; pass < 3; pass++) {
+        for (let i = 0; i < 12; i++) fresh(`0015651b${String(n++).padStart(4, '0')}`);
+        const before = stub.calls.length;
+        await svc.drainForgotten({ limit: 5 });
+        tried.push(...stub.calls.slice(before).filter((c) => c.mac.startsWith('0015650f')).map((c) => c.mac));
+        // SQLite's clock has one-second steps; what was tried in this pass has
+        // to be later than what was tried in the last for the order to show.
+        db.prepare("UPDATE redirect_orphans SET tried_at = datetime(tried_at, '-1 minute') WHERE tried_at IS NOT NULL").run();
+      }
+      // One of five each pass, and a different one each time, longest-waiting first.
+      assert.deepEqual(tried, ['0015650f0011', '0015650f0012', '0015650f0013']);
+      for (const mac of ['0015650f0011', '0015650f0012', '0015650f0013']) {
+        assert.equal(queued(mac).attempts, 10);
+        assert.ok(queued(mac).tried_at);
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  test('a pass of one is still a pass', async () => {
+    try {
+      fresh('0015651c0001');
+      const res = await svc.drainForgotten({ limit: 1 });
+      assert.equal(res.forgotten, 1);
+    } finally {
+      restore();
+    }
+  });
+});
+
 describe('asking a vendor to stop pointing a MAC here', () => {
   const vendor = ({ unregister, checkMac }) => ({ unregister, ...(checkMac ? { checkMac } : {}) });
   const refuses = (message, details) => async () => {
@@ -905,11 +993,20 @@ describe('asking a vendor to stop pointing a MAC here', () => {
       unregister: refuses('device not found in your account'),
       checkMac: async (mac) => {
         asked.push(mac);
-        return { known: false };
+        return { known: false, absent: true };
       },
     });
     assert.equal(await svc.removeAtVendor(driver, '001565000002'), '');
     assert.deepEqual(asked, ['001565000002']);
+  });
+
+  test('an answer that does not say either way is not the vendor saying no', async () => {
+    // What a reply with the verdict missing comes out as: not known, and not
+    // confirmed gone. Taking it for "gone" reported a failed removal as done.
+    for (const answer of [{ known: false }, { known: false, absent: false }, { known: false, detail: {} }, {}]) {
+      const driver = vendor({ unregister: refuses('the delete failed'), checkMac: async () => answer });
+      assert.equal(await svc.removeAtVendor(driver, '001565000007'), 'the delete failed', JSON.stringify(answer));
+    }
   });
 
   test('one that refuses and still has it has not removed it, and the reason is the vendor\'s', async () => {

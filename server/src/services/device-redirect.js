@@ -737,7 +737,8 @@ export async function forgetDeviceRedirect({ tenantId, vendor, mac }) {
     // portal unable to remove its own record, which is worse. It stays on the
     // queue, so unlike before, it is not lost.
     db.prepare(
-      `UPDATE redirect_orphans SET attempts = attempts + 1, last_error = ?
+      `UPDATE redirect_orphans
+          SET attempts = attempts + 1, last_error = ?, tried_at = datetime('now')
         WHERE tenant_id = ? AND vendor = ? AND mac = ?`,
     ).run(String(err.message).slice(0, 500), tenantId, vendor, mac);
     console.error(`[redirect] ${mac} could not be unregistered: ${err.message}`);
@@ -752,7 +753,8 @@ export async function forgetDeviceRedirect({ tenantId, vendor, mac }) {
 /** Counts an attempt that was not made, because its account cannot be asked. */
 function markForgetFailed({ tenantId, vendor, mac }, why) {
   db.prepare(
-    `UPDATE redirect_orphans SET attempts = attempts + 1, last_error = ?
+    `UPDATE redirect_orphans
+          SET attempts = attempts + 1, last_error = ?, tried_at = datetime('now')
       WHERE tenant_id = ? AND vendor = ? AND mac = ?`,
   ).run(String(why).slice(0, 500), tenantId, vendor, mac);
 }
@@ -764,9 +766,11 @@ function markForgetFailed({ tenantId, vendor, mac }, why) {
  * A vendor refusing to delete a MAC it does not have is the commonest
  * refusal there is -- the phone was never registered, or was removed in
  * their console -- and it means the job is done. So a refusal is followed
- * by the question that settles it: do you hold this MAC? Only when the
- * vendor could not be asked at all, or says it still holds the MAC, has
- * the removal not happened.
+ * by the question that settles it: do you hold this MAC? Only the vendor
+ * saying, in so many words, that it does not (`absent`) makes the removal
+ * done. A lookup that failed, or answered without a verdict, or said yes,
+ * leaves the refusal standing -- `known: false` is not enough, because it
+ * is also what an answer nobody could read comes out as.
  */
 export async function removeAtVendor(driver, mac) {
   try {
@@ -775,7 +779,7 @@ export async function removeAtVendor(driver, mac) {
   } catch (err) {
     if (!err.details?.retry && typeof driver.checkMac === 'function') {
       const held = await driver.checkMac(mac).catch(() => null);
-      if (held && held.known === false) return '';
+      if (held?.absent === true) return '';
     }
     return String(err.message || 'the vendor did not answer');
   }
@@ -797,6 +801,15 @@ export async function removeAtVendor(driver, mac) {
  * A row that has failed now waits behind everything that has been tried
  * fewer times, so one account's trouble is its own.
  *
+ * Least-tried first has the opposite hole, though, and it is not left open:
+ * while fresh rows keep arriving a pass at a time, a row that failed once
+ * while its vendor was down would never be at the front again, and a deleted
+ * handset would stay pointed here after the vendor came back. So a fifth of
+ * each pass is kept for whatever has waited longest since it was last looked
+ * at. Trying a row sends it to the back of that line, which makes it a
+ * rotation through the whole queue: every row gets a turn, however many
+ * newer ones there are and however often its neighbours fail.
+ *
  * And an account that cannot be asked is asked once. When a vendor's cloud
  * does not answer, or the saved address is one the portal will not fetch
  * from, the next MAC on that account would fail the same way after the same
@@ -804,9 +817,22 @@ export async function removeAtVendor(driver, mac) {
  * with the reason, and not sent.
  */
 export async function drainForgotten({ limit = 50 } = {}) {
+  const kept = limit > 1 ? Math.max(1, Math.floor(limit / 5)) : 0;
   const rows = db
     .prepare('SELECT * FROM redirect_orphans ORDER BY attempts, created_at, id LIMIT ?')
-    .all(limit);
+    .all(limit - kept);
+  if (kept) {
+    const taken = new Set(rows.map((row) => row.id));
+    // A pass's worth, so the ones already taken above can be passed over
+    // and the share still be filled.
+    const longest = db
+      .prepare('SELECT * FROM redirect_orphans ORDER BY COALESCE(tried_at, created_at), id LIMIT ?')
+      .all(limit);
+    for (const row of longest) {
+      if (rows.length >= limit) break;
+      if (!taken.has(row.id)) rows.push(row);
+    }
+  }
 
   let forgotten = 0;
   let failed = 0;
