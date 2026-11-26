@@ -4,13 +4,58 @@
 # file directly. Changing it does: unbanning goes through fail2ban-client and
 # the control socket is root-owned, mode 0700.
 #
-# So this grants one command with its arguments pinned. `set * unbanip *`
-# cannot ban, cannot stop a jail, cannot reload, and cannot reach any other
-# binary. A blanket NOPASSWD on fail2ban-client would have let the portal
-# disable the jail protecting the switch, which is a strictly worse thing to
-# hand an application than the ability to unban one address.
+# So this grants one command with its arguments pinned: a jail's name, the
+# word unbanip, one address. It cannot ban, cannot stop a jail, cannot reload,
+# and cannot reach any other binary. A blanket NOPASSWD on fail2ban-client
+# would have let the portal disable the jail protecting the switch, which is
+# a strictly worse thing to hand an application than the ability to unban one
+# address.
 #
-# BEFORE YOU INSTALL THIS: check whether the portal's unit can use sudo at all.
+# The arguments are a pattern, anchored at both ends (the ^ and the $), and
+# that is not a matter of style. This rule used to read
+#
+#     /usr/bin/fail2ban-client set * unbanip *
+#
+# and in sudoers a `*` matches anything at all, spaces included. So it also
+# matched
+#
+#     fail2ban-client set sshd action iptables actionban "<a command> unbanip 1"
+#
+# which replaces the command fail2ban runs -- as root -- the next time it bans
+# somebody, and
+#
+#     fail2ban-client set sshd addignoreip "0.0.0.0/0 unbanip 1"
+#
+# which switches the jail off for the whole internet. Anything that could run
+# a command as the portal could become root. IF YOU INSTALLED THE OLD RULE,
+# INSTALL THIS ONE OVER IT.
+#
+# BEFORE YOU INSTALL THIS: check that this server's sudo knows what a pattern
+# is.
+#
+#   sudo -V | head -1
+#
+# It has to say 1.9.10 or newer. Go by that line, not by the name of the
+# distribution: Debian 12, Ubuntu 24.04 and RHEL 10 ship one that is new
+# enough; Ubuntu 22.04 (1.9.9), Debian 11 and RHEL 9 (both 1.9.5) do not.
+#
+# An older sudo does not refuse this file, and that is what makes the check
+# necessary. `visudo -c` passes it. The ^ and the $ are then read as ordinary
+# characters in an ordinary wildcard, which no real unban can match, so every
+# unban is denied -- it fails shut, and the only sign is the portal saying it
+# is not allowed to run the command. On such a server do not install this
+# file -- and IF AN EARLIER VERSION OF IT IS ALREADY INSTALLED THERE, REMOVE
+# IT:
+#
+#   sudo rm /etc/sudoers.d/phonesystem-fail2ban
+#
+# Not installing the new rule leaves the old one in force, and the old one is
+# the wildcard described above: the way to root is still open until that file
+# is gone. Installing the unban helper does not remove it. DO NOT FALL BACK TO
+# THE WILDCARD either: use the unban helper described below, which needs no
+# sudo at all.
+#
+# THEN: check whether the portal's unit can use sudo at all.
 #
 #   systemctl show phonesystem -p NoNewPrivileges
 #
@@ -28,7 +73,11 @@
 # Install:
 #   sudo install -m 0440 -o root -g root \
 #     deploy/sudoers.d/phonesystem-fail2ban /etc/sudoers.d/phonesystem-fail2ban
-#   sudo visudo -c            # check before trusting it
+#   sudo visudo -c            # the syntax -- not whether the pattern is
+#                             # understood; that is the version check above
+#   sudo -l -U phonesystem /usr/bin/fail2ban-client set sshd unbanip 192.0.2.1
+#                             # prints the command if the rule matches it,
+#                             # and nothing if this sudo is too old
 #
 # The mode matters: sudo ignores a file in sudoers.d that is group- or
 # world-writable, silently, and you find out when the portal reports it cannot
@@ -36,4 +85,4 @@
 #
 # Adjust the user if the portal does not run as `phonesystem`, and the path if
 # fail2ban-client is not in /usr/bin (RHEL puts it there; Debian too).
-phonesystem ALL=(root) NOPASSWD: /usr/bin/fail2ban-client set * unbanip *
+phonesystem ALL=(root) NOPASSWD: /usr/bin/fail2ban-client ^set [A-Za-z0-9_.-]+ unbanip [0-9A-Fa-f.\:]+$

@@ -573,5 +573,5 @@ export const playbackToken = (recordingId, userId) => mediaToken('recording', re
 
 export function verifyPlaybackToken(token, expectedRecordingId) {
   const claims = verifyMediaToken('recording', token, expectedRecordingId);
-  return claims && { recordingId: claims.id, userId: claims.userId };
+  return claims && { recordingId: claims.id, userId: claims.userId, staff: claims.staff };
 }

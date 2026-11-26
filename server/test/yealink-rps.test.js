@@ -64,6 +64,8 @@ const handler = (req, res) => {
       return reply({ ret: 0, data: all.slice(sent.skip ?? 0, (sent.skip ?? 0) + (sent.limit ?? 500)) });
     }
     if (url.pathname === '/api/open/v1/device/checkMac' && req.method === 'GET') {
+      // One MAC it answers about without saying either way.
+      if (url.searchParams.get('mac') === '0000000000ff') return reply({ ret: 0, data: {} });
       return reply({ ret: 0, data: { exist: url.searchParams.get('mac') === '805ec0112233' } });
     }
     if (url.pathname === '/api/open/v1/refuse') {
@@ -213,6 +215,16 @@ describe('what goes on the wire to Yealink', () => {
 
     const stranger = await driver().checkMac('aabbccddeeff');
     assert.equal(stranger.known, false);
+  });
+
+  test('only an explicit no is the MAC being absent', async () => {
+    // A removal that failed is treated as done on the strength of this, so it
+    // cannot be what an answer with nothing in it comes out as.
+    assert.equal((await driver().checkMac('aabbccddeeff')).absent, true);
+    assert.equal((await driver().checkMac('805ec0112233')).absent, false);
+    const blank = await driver().checkMac('0000000000ff');
+    assert.equal(blank.known, false);
+    assert.equal(blank.absent, false);
   });
 
   test('a refusal carries Yealink’s own words, not ours', async () => {

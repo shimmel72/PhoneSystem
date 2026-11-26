@@ -143,6 +143,74 @@ export function redirectServerName({ url, user } = {}) {
 /** An AbortSignal that fires at the timeout, for a fetch that would otherwise hang. */
 const deadline = () => AbortSignal.timeout(REDIRECT_TIMEOUT_MS);
 
+const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
+const MAX_VENDOR_HOPS = 3;
+const VENDOR_NAMES = { yealink: 'Yealink', ymcs: 'YMCS', fanvil: 'Fanvil' };
+
+/**
+ * `fetch`, for a vendor's API, that does not go wherever it is told.
+ *
+ * The address an account is saved with is checked to be the vendor's own
+ * (vendorUrlProblem). That check is worth nothing if the answer from that
+ * address can be "ask over there instead" and the portal does: `fetch`
+ * follows a redirect on its own, to any address, and the reply comes back
+ * as though the vendor had sent it. One open redirect anywhere under the
+ * vendor's domain would be the same hole the address check closed.
+ *
+ * So a redirect is followed by hand, and only to somewhere the address
+ * itself would have been accepted: the same origin, or another address that
+ * passes the same check. Anywhere else nothing is sent and the call fails,
+ * naming where it was being sent.
+ *
+ * The rest is what `fetch` does for a redirect: a 303, or a POST answered
+ * with 301 or 302, is repeated as a GET with no body; a 307 or 308 is
+ * repeated as it was; and the Authorization header does not travel to a
+ * different origin.
+ */
+export async function vendorFetch(vendor, url, init = {}, hops = 0) {
+  const answer = await fetch(url, { ...init, redirect: 'manual' });
+  const location = REDIRECT_STATUS.has(answer.status) ? answer.headers.get('location') : null;
+  if (!location) return answer;
+
+  const name = VENDOR_NAMES[vendor] ?? 'The vendor';
+  const from = new URL(url);
+  let next;
+  try {
+    next = new URL(location, from);
+  } catch {
+    throw new Error(`${name} answered with a redirect that is not an address`);
+  }
+  const sameOrigin = next.origin === from.origin;
+  if (!sameOrigin && (!/^https?:$/.test(next.protocol) || vendorUrlProblem(vendor, next.origin))) {
+    throw new Error(
+      `${name} answered by sending the request on to ${next.host || next.protocol}, which is not one of `
+        + 'its addresses. Nothing was sent there.',
+    );
+  }
+  if (hops >= MAX_VENDOR_HOPS) throw new Error(`${name} kept redirecting the request and never answered it`);
+  // The body of a redirect is nothing anybody reads; leaving it unread holds
+  // the connection open.
+  await answer.body?.cancel().catch(() => {});
+
+  const method = String(init.method || 'GET').toUpperCase();
+  const asGet = answer.status === 303
+    ? method !== 'GET' && method !== 'HEAD'
+    : (answer.status === 301 || answer.status === 302) && method === 'POST';
+  const headers = { ...(init.headers ?? {}) };
+  const drop = (wanted) => {
+    for (const key of Object.keys(headers)) if (key.toLowerCase() === wanted) delete headers[key];
+  };
+  const onward = { ...init, headers };
+  if (asGet) {
+    onward.method = 'GET';
+    delete onward.body;
+    drop('content-type');
+    drop('content-md5');
+  }
+  if (!sameOrigin) drop('authorization');
+  return vendorFetch(vendor, next.href, onward, hops + 1);
+}
+
 /**
  * REDIRECT_TRACE=true writes every request to a vendor cloud, and its answer,
  * to the log -- with the credentials struck out.
@@ -402,7 +470,7 @@ export class YealinkRedirect {
 
     let res;
     try {
-      res = await fetch(url, {
+      res = await vendorFetch(this.vendor, url, {
         method,
         headers,
         signal: deadline(),
@@ -548,7 +616,13 @@ export class YealinkRedirect {
     // negative counts as known, and the raw answer is carried for the report.
     const known = found === true || found?.exist === true || found?.result === true ||
       (typeof found === 'object' && found !== null && Object.keys(found).length > 0 && found.exist !== false);
-    return { known, detail: found };
+    // `known: false` is "nothing here says they hold it", which is what the
+    // check after registering wants: anything short of a yes is a failure.
+    // It is not "they said they do not". An answer with no verdict in it is
+    // also not known, and a caller about to treat a failed removal as done
+    // needs the difference. `absent` is only ever their explicit no.
+    const absent = found === false || found?.exist === false || found?.result === false;
+    return { known, absent, detail: found };
   }
 
   /** The server entries Yealink holds, for the link check. */
@@ -687,7 +761,7 @@ export class YmcsRedirect {
 
     let res;
     try {
-      res = await fetch(url, {
+      res = await vendorFetch(this.vendor, url, {
         method: 'POST',
         headers: { ...this.#common(), Authorization: `Basic ${basic}` },
         signal: deadline(),
@@ -736,7 +810,7 @@ export class YmcsRedirect {
 
     let res;
     try {
-      res = await fetch(url, { method, headers, signal: deadline(), ...(payload ? { body: payload } : {}) });
+      res = await vendorFetch(this.vendor, url, { method, headers, signal: deadline(), ...(payload ? { body: payload } : {}) });
     } catch (err) {
       throw new HttpError(502, `Could not reach YMCS (${this.baseUrl}): ${err.message}`, { retry: true });
     }
@@ -936,8 +1010,11 @@ export class YmcsRedirect {
       limit: 1,
       autoCount: true,
     });
-    const rows = found?.data ?? [];
-    return { known: rows.length > 0, detail: found };
+    // An answer with no list in it says nothing either way: not known, and
+    // not confirmed absent. Only a list that came back empty is YMCS saying
+    // it does not hold the MAC.
+    const rows = Array.isArray(found?.data) ? found.data : null;
+    return { known: Boolean(rows?.length), absent: rows !== null && rows.length === 0, detail: found };
   }
 
   /**
@@ -1175,7 +1252,7 @@ export class FanvilRedirect {
 
     let res;
     try {
-      res = await fetch(url, {
+      res = await vendorFetch(this.vendor, url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: deadline(),
@@ -1217,7 +1294,7 @@ export class FanvilRedirect {
 
     let res;
     try {
-      res = await fetch(url, { method, headers, signal: deadline(), ...(payload ? { body: payload } : {}) });
+      res = await vendorFetch(this.vendor, url, { method, headers, signal: deadline(), ...(payload ? { body: payload } : {}) });
     } catch (err) {
       throw new HttpError(502, `Could not reach Fanvil (${this.baseUrl}): ${err.message}`, { retry: true });
     }
@@ -1487,7 +1564,10 @@ export class FanvilRedirect {
       found?.exists === true ||
       (typeof found === 'object' && found !== null && Object.keys(found).length > 0 &&
         found.exist !== false && found.exists !== false);
-    return { known, detail: found };
+    // Their explicit no, and nothing else: an empty answer is not one.
+    const absent =
+      found === false || found === 'false' || found?.exist === false || found?.exists === false;
+    return { known, absent, detail: found };
   }
 
   /**
@@ -1686,9 +1766,121 @@ export function cloudForBaseUrl(baseUrl) {
   return /(^|\.)ymcs\.yealink\.com$/i.test(host) ? 'ymcs' : 'yealink';
 }
 
+/**
+ * Whether a vendor API address is one the portal will send requests to.
+ *
+ * The address is typed by whoever sets up the vendor account -- a reseller's
+ * administrator, for their own -- and every request to it is made by this
+ * server, from inside its network, with the answer shown back on the screen.
+ * An address that can be anything is therefore a way to make the portal
+ * fetch anything: its own loopback services, the switch's management port,
+ * a cloud provider's metadata address. So it has to be the vendor's own
+ * service: https, on a hostname under the vendor's domain, with no login in
+ * it and no unusual port.
+ *
+ * VENDOR_API_HOSTS names any others, comma-separated, for a deployment that
+ * reaches the vendor through a proxy of its own. That is the operator's to
+ * set, in the environment, not something a form accepts.
+ *
+ * Returns '' when the address is acceptable (or absent, which means the
+ * vendor's default), otherwise what is wrong with it.
+ */
+const VENDOR_DOMAINS = { yealink: ['yealink.com'], ymcs: ['yealink.com'], fanvil: ['fanvil.com'] };
+
+export function vendorUrlProblem(vendor, raw) {
+  const value = String(raw ?? '').trim();
+  if (!value) return '';
+  const kind = String(vendor || 'yealink').toLowerCase();
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return 'That is not an address. Leave it empty to use the vendor\'s own.';
+  }
+  if (url.protocol !== 'https:') return 'The address has to start with https://';
+  if (url.username || url.password) return 'The address cannot carry a username or password';
+  if (url.port && url.port !== '443') return 'The address cannot name a port';
+  const host = url.hostname.toLowerCase();
+  const extra = String(process.env.VENDOR_API_HOSTS ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+  const domains = VENDOR_DOMAINS[kind] ?? [];
+  const allowed = extra.includes(host) || domains.some((d) => host === d || host.endsWith(`.${d}`));
+  if (!allowed) {
+    return `That is not one of ${kind === 'fanvil' ? 'Fanvil' : 'Yealink'}'s addresses. It has to be on ${domains.join(' or ') || 'the vendor\'s own domain'} -- leave it empty to use the default.`;
+  }
+  return '';
+}
+
+/**
+ * The driver for an account whose saved address is not the vendor's.
+ *
+ * It sends nothing anywhere, which is the point of refusing the address, and
+ * answers every call the way a vendor that cannot be reached does: with an
+ * error that says why. So the address is never fetched from, and whoever
+ * asked finds out in the place they already look for a vendor's refusal.
+ */
+export class RefusedRedirect {
+  constructor(vendor, why) {
+    this.kind = vendor;
+    this.why = why;
+  }
+
+  get vendor() {
+    return this.kind;
+  }
+
+  async refuse() {
+    // Marked the way "could not reach the vendor" is, because that is what
+    // happened: nothing was asked. Without it the console would fall back to
+    // asking about one MAC at a time, be refused each time, and report every
+    // phone on the account as missing at the vendor.
+    throw new HttpError(422, this.why, { retry: true });
+  }
+
+  register() {
+    return this.refuse();
+  }
+
+  unregister() {
+    return this.refuse();
+  }
+
+  checkMac() {
+    return this.refuse();
+  }
+
+  listDevices() {
+    return this.refuse();
+  }
+
+  listServers() {
+    return this.refuse();
+  }
+
+  listGroups() {
+    return this.refuse();
+  }
+
+  test() {
+    return this.refuse();
+  }
+}
+
 /** Builds the driver for a vendor and a set of credentials. */
 export function redirectDriver({ vendor, keyId, secret, baseUrl } = {}) {
   let kind = (vendor || 'yealink').toLowerCase();
+  // Checked where the address is saved, and again here where it is about to
+  // be used: a row written before the check existed is not exempt from it.
+  //
+  // Refused by a driver that fails every call, not by throwing from here.
+  // Everything that asks a vendor for something already expects the vendor
+  // to say no -- the console lists the account as unreadable and goes on to
+  // the next, a bulk registration marks that phone failed, the sweep records
+  // it on the row, a deletion queues the forget and deletes -- and none of
+  // them expects *making* the driver to fail. One bad row would have blanked
+  // the console for every reseller and stopped the sweep at the same device
+  // every quarter hour.
+  const wrong = kind === 'simulated' ? '' : vendorUrlProblem(kind, baseUrl);
+  if (wrong) return new RefusedRedirect(kind, `The saved vendor API address cannot be used. ${wrong}`);
   // A yealink account whose base URL is a YMCS host is a YMCS account. This is
   // inferred rather than refused because the URL is the thing the operator was
   // given by Yealink, and it is unambiguous.

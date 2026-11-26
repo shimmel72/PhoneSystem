@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { mediaViewer, withinTenancy } from '../middleware/auth.js';
 import { decrypt } from '../lib/secrets.js';
 import fs from 'node:fs';
 import { z } from 'zod';
@@ -333,7 +334,7 @@ router.post(
     if (!Object.hasOwn(GREETINGS, req.params.kind)) throw new HttpError(404, 'No such greeting');
     const full = resolveFile(greetingPath(box, req.params.kind));
     if (!full || !mediaExists(full)) throw new HttpError(404, 'That greeting has not been recorded');
-    res.json({ data: { token: greetingToken(box.id, req.params.kind, req.user.id) } });
+    res.json({ data: { token: greetingToken(box.id, req.params.kind, req.user) } });
   }),
 );
 
@@ -539,7 +540,7 @@ router.post(
       },
     });
 
-    res.json({ data: { token: playbackToken(message.id, req.user.id), expires_in: 120 } });
+    res.json({ data: { token: playbackToken(message.id, req.user), expires_in: 120 } });
   }),
 );
 
@@ -556,7 +557,7 @@ audioRouter.get(
 
     // The token says who asked; the permission is re-checked against current
     // state, so revoking access takes effect inside the token's lifetime.
-    const listener = db.prepare('SELECT * FROM users WHERE id = ?').get(claims.userId);
+    const listener = mediaViewer(claims);
     if (!listener || listener.status !== 'active') throw new HttpError(401, 'Session is no longer valid');
     if (!withinTenancy(listener, message.tenant_id)) throw new HttpError(404, 'Message not found');
     const denial = playbackDenial({ user: listener }, box, message, recordingSettingsFor(message.tenant_id));
@@ -633,7 +634,7 @@ audioRouter.get(
 
     // The token says who asked; the permission is re-checked against current
     // state, so revoking access takes effect inside the token's lifetime.
-    const listener = db.prepare('SELECT * FROM users WHERE id = ?').get(claims.userId);
+    const listener = mediaViewer(claims);
     if (!listener || listener.status !== 'active') throw new HttpError(401, 'Session is no longer valid');
     if (!withinTenancy(listener, box.tenant_id)) throw new HttpError(404, 'Mailbox not found');
     // A greeting is not a message: it is what the mailbox says to the world,
@@ -954,13 +955,6 @@ function listFilter(req) {
   return { where: where.join(' AND '), params: values };
 }
 
-const withinTenancy = (user, tenantId) => {
-  if (user.role === 'super_admin') return true;
-  if (user.role === 'reseller_admin') {
-    return db.prepare('SELECT reseller_id FROM tenants WHERE id=?').get(tenantId)?.reseller_id === user.reseller_id;
-  }
-  return user.tenant_id === tenantId;
-};
 
 /**
  * A mailbox the caller may act on. 404 rather than 403 across a boundary, as

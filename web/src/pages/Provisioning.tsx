@@ -128,13 +128,10 @@ export function Provisioning() {
   const deregister = useAction({
     request: (p: Ready) => del(`/provisioning/devices/${p.device_id}/redirect${qs(params)}`),
     invalidate: invalidateStatus,
-    // It stays removed -- nothing registers it again by itself -- so say so,
-    // and say it differently when the vendor has not agreed yet: the row is
-    // marked either way and the portal goes on asking.
-    success: (res: any, p: Ready) =>
-      res?.redirect_error
-        ? `${p.label} is marked removed, but the vendor has not confirmed it yet — it is asked again automatically`
-        : `${p.label} removed from the vendor — it stays removed until you press Register`,
+    // It stays removed -- nothing registers it again by itself -- so say so.
+    // A vendor that refuses is an error, not this: the row is left as it was.
+    success: (_res: any, p: Ready) =>
+      `${p.label} removed from the vendor — it stays removed until you press Register`,
   });
   const bulkRegister = useAction({
     request: () => post(`/provisioning/redirect/bulk${qs(params)}`, {}),
@@ -356,13 +353,13 @@ export function Provisioning() {
           </Badge>
         ) : p.redirect_status === 'removed' ? (
           <Badge
-            tone={p.redirect_error ? 'warning' : 'neutral'}
+            tone="neutral"
             title={
               p.redirect_error ||
               'Deregistered on purpose. It is not registered again automatically — press Register to point it here again.'
             }
           >
-            {p.redirect_error ? 'removed, not confirmed' : 'removed'}
+            removed
           </Badge>
         ) : canAutoRegister(p.vendor) ? (
           <span className="text-xs text-slate-400" title="Registered automatically; this one has not been done yet">
@@ -831,9 +828,10 @@ const STATE_COPY: Record<ConsoleRow['state'], { label: string; tone: 'good' | 'w
     label: 'removed here, still at vendor',
     tone: 'warning',
     hint:
-      'This phone was deregistered on this portal and the vendor is still pointing its MAC here. ' +
-      'Usually the vendor has not accepted the removal yet, which is retried automatically; if it ' +
-      'stays, the MAC was put back in the vendor’s own console and has to be deleted there.',
+      'This phone was deregistered on this portal and the vendor is pointing its MAC here again. ' +
+      'The vendor agreed to the removal at the time, so the MAC was put back afterwards — in the ' +
+      'vendor’s own console, or by another system on the same account. Delete it there, or press ' +
+      'Register here if the phone should be pointed here after all.',
   },
 };
 

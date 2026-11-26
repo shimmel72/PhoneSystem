@@ -136,7 +136,10 @@ const handler = (req, res) => {
       return reply(200, {});
     }
     if (url.pathname === '/v2/rps/listDevices') {
-      const known = JSON.parse(body || '{}').filter?.mac === '805ec0112233';
+      const asked = JSON.parse(body || '{}').filter?.mac;
+      // One MAC it answers about with no list at all.
+      if (asked === '0000000000ff') return reply(200, {});
+      const known = asked === '805ec0112233';
       return reply(200, { total: known ? 1 : 0, data: known ? [{ id: 9 }] : [] });
     }
     if (url.pathname === '/v2/rps/refuse') {
@@ -738,6 +741,15 @@ describe('what goes on the wire to YMCS', () => {
   test('the MAC check tells a known handset from an unknown one', async () => {
     assert.equal((await driver().checkMac('805ec0112233')).known, true);
     assert.equal((await driver().checkMac('001122334455')).known, false);
+  });
+
+  test('only a list that came back empty is the MAC being absent', async () => {
+    // A removal that failed is treated as done on the strength of this.
+    assert.equal((await driver().checkMac('001122334455')).absent, true);
+    assert.equal((await driver().checkMac('805ec0112233')).absent, false);
+    const blank = await driver().checkMac('0000000000ff');
+    assert.equal(blank.known, false);
+    assert.equal(blank.absent, false);
   });
 
   test('a refusal carries YMCS’s own words and the field it names', async () => {

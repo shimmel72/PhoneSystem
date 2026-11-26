@@ -5935,6 +5935,45 @@ describe('upload limits are the ones that were stated', () => {
 });
 
 describe('injection', () => {
+  test('a name with a line break in it is refused where it is typed', async () => {
+    // A line break in a name was a line of the switch's configuration. The
+    // generator can no longer be made to write one (config-injection.test.js);
+    // this is the half a person sees.
+    const hostile = 'Sales\n[other-context]\nexten => _X.,1,Dial(PJSIP/x)';
+    const group = (await api('/routing/ring-groups', { token: tokens.acme })).body.data[0];
+    const renamed = await api(`/routing/ring-groups/${group.id}`, { token: tokens.acme, method: 'PATCH', body: { name: hostile } });
+    assert.equal(renamed.status, 422, JSON.stringify(renamed.body));
+    assert.equal(renamed.body.details.name, 'Cannot contain a line break');
+
+    const ext = (await api('/extensions', { token: tokens.acme })).body.data[0];
+    const shown = await api(`/extensions/${ext.id}`, { token: tokens.acme, method: 'PATCH', body: { display_name: hostile } });
+    assert.equal(shown.status, 422, JSON.stringify(shown.body));
+
+    const tenant = (await api('/tenants', { token: tokens.northwind })).body.data[0];
+    const named = await api(`/tenants/${tenant.id}`, { token: tokens.northwind, method: 'PATCH', body: { name: hostile } });
+    assert.equal(named.status, 422, JSON.stringify(named.body));
+
+    // And the name it had is the name it has.
+    const after = (await api('/routing/ring-groups', { token: tokens.acme })).body.data.find((g) => g.id === group.id);
+    assert.equal(after.name, group.name);
+    // An address is prose, and may run over more than one line.
+    const moved = await api(`/tenants/${tenant.id}`, { token: tokens.northwind, method: 'PATCH', body: { address: '100 Market St\nSuite 4, Steubenville, OH 43952' } });
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    await api(`/tenants/${tenant.id}`, { token: tokens.northwind, method: 'PATCH', body: { address: tenant.address ?? '' } });
+  });
+
+  test('a vendor API address that is not the vendor\'s is refused', async () => {
+    // The portal sends requests to this address from inside its own network
+    // and shows what comes back, so one that can be anything is a way to
+    // make it fetch anything.
+    for (const base_url of ['https://169.254.169.254/latest/meta-data', 'http://127.0.0.1:8088', 'https://evil.example']) {
+      const res = await api('/provisioning/redirect-account', {
+        token: tokens.northwind, method: 'PUT', body: { vendor: 'yealink', access_key_id: 'k', access_key: 's', base_url },
+      });
+      assert.equal(res.status, 422, `${base_url}: ${JSON.stringify(res.body)}`);
+    }
+  });
+
   const SQL_PAYLOADS = [
     "'; DROP TABLE extensions; --",
     "' OR '1'='1",

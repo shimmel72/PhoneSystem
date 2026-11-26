@@ -129,7 +129,8 @@ const handler = (req, res) => {
     const one = /^\/oapi\/devices\/([0-9A-F:]{17})(\/exists)?$/.exec(url.pathname);
     if (one) {
       const [, mac, exists] = one;
-      if (exists) return ok(seen.held.has(mac));
+      // One MAC it answers about with no verdict.
+      if (exists) return ok(mac === '00:00:00:00:00:FF' ? null : seen.held.has(mac));
       if (req.method === 'DELETE') {
         seen.held.delete(mac);
         return ok(null);
@@ -665,6 +666,17 @@ describe('removing a phone', () => {
     await driver().register({ mac: '0c383e445566', url: URL_A, user: 'u', password: 'p' });
     await driver().unregister({ mac: '0c383e112233' });
     assert.deepEqual([...seen.held.keys()], ['0C:38:3E:44:55:66']);
+  });
+
+  test('only an explicit no is the MAC being absent', async () => {
+    // A removal that failed is treated as done on the strength of this, so it
+    // cannot be what an answer with nothing in it comes out as.
+    seen.held.set('0C:38:3E:AA:BB:CC', 3);
+    assert.equal((await driver().checkMac('0c383eaabbcc')).absent, false);
+    assert.equal((await driver().checkMac('0c383e000001')).absent, true);
+    const blank = await driver().checkMac('0000000000ff');
+    assert.equal(blank.known, false);
+    assert.equal(blank.absent, false);
   });
 });
 

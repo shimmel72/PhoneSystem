@@ -47,5 +47,12 @@ jobs:
       - name: Toolchain check
         run: npm run doctor -- --strict
 
-      - run: npm test
+      # The interface is built before the tests, not after. Part of what is
+      # tested is the server handing out the built interface -- the shell
+      # never cached, the bundles kept for a year (server/test/spa-shell) --
+      # and with nothing built there is nothing to hand out: those tests got
+      # a 503 and this job was red on every commit, which is how a red job
+      # stops meaning anything. It also means a build that fails says so in
+      # its own step instead of as two confusing test failures.
       - run: npm run build
+      - run: npm test

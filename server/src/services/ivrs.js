@@ -1,5 +1,6 @@
 import { db } from '../db/index.js';
 import { numberedMailbox, ensureNumberedBox, renumberNumberedBox } from './numbered-mailbox.js';
+import { storedJson } from '../lib/config-safe.js';
 
 /**
  * What an IVR menu owns beyond its keys.
@@ -85,7 +86,7 @@ export function stats(ivrId, { days = 7 } = {}) {
 
   let options = [];
   try {
-    options = JSON.parse(ivr.options || '[]');
+    options = storedJson(ivr.options || '[]');
   } catch {
     options = [];
   }

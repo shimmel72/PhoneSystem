@@ -24,14 +24,14 @@ import {
   fileName,
 } from '../services/provisioning.js';
 import {
-  redirectDriver, redirectDriverOverride, redirectFailure,
-} from '../services/redirect-provider.js';
+  redirectDriver, redirectDriverOverride, redirectFailure, vendorUrlProblem } from '../services/redirect-provider.js';
 // Minting a phone's provisioning credentials lives beside the automatic
 // registration that also needs it, so both cannot disagree about what the
 // phone was told. See services/device-redirect.js.
 import {
   REDIRECT_VENDORS, ensureDeviceCredentials, ensureTenantCredentials, modelNeedsSerial,
-  reconcileVendorDevices, removeDeviceRedirect, vendorDevicesFor, vendorOfDevice,
+  markRedirectRemoved, reconcileVendorDevices, vendorDevicesFor, vendorOfDevice,
+  removeAtVendor,
 } from '../services/device-redirect.js';
 
 export const router = Router();
@@ -849,6 +849,11 @@ router.put(
       )
       .get(...(resellerId === null ? [vendor] : [vendor, resellerId]));
 
+    // The portal sends requests to this address from inside its own network,
+    // so it has to be the vendor's. See vendorUrlProblem.
+    const wrongAddress = vendorUrlProblem(vendor, body.base_url);
+    if (wrongAddress) throw new HttpError(422, wrongAddress, { base_url: wrongAddress });
+
     // A blank secret on save means "leave the one you have" -- the field comes
     // back masked, so echoing it would overwrite a real key with the mask.
     const secret =
@@ -1217,38 +1222,52 @@ router.post(
  * sweep, not the sync an edit triggers. It stays that way until a person asks
  * for registration again: Register on this phone, or the bulk register.
  *
- * A vendor that could not be reached is not silently forgiven either. The MAC
- * is queued and asked about again, and the row says the vendor has not
- * confirmed it. See removeDeviceRedirect.
+ * Only once the vendor has agreed, though. A vendor that refuses, or cannot be
+ * asked, leaves the row as it was with the reason on it and answers 502: the
+ * handset is still being sent here, and a row saying `removed` would be the
+ * portal claiming otherwise.
  */
 router.delete(
   '/devices/:id/redirect',
   wrap(async (req, res) => {
     const device = loadDevice(req);
     requireCustomerAdmin(req);
-    const removal = await removeDeviceRedirect(device.id);
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(device.tenant_id);
+    const vendor = vendorOf(device);
+    const { driver } = driverForDevice(tenant, vendor);
+    if (driver && device.mac_address) {
+      // The vendor's failure used to be swallowed here: the row was cleared,
+      // "removed" was written to the log and the caller was told it had
+      // worked, while the vendor went on sending the handset to this
+      // account. Whoever asked for a phone to stop being pointed here has
+      // to be told when it still is.
+      const why = await removeAtVendor(driver, device.mac_address);
+      if (why) {
+        db.prepare('UPDATE devices SET redirect_error = ? WHERE id = ?')
+          .run(`Could not be removed at ${vendor}: ${why}`.slice(0, 500), device.id);
+        audit(req, {
+          action: 'provisioning.redirect_remove_failed',
+          entity: 'device',
+          entityId: device.id,
+          tenantId: device.tenant_id,
+          detail: { vendor, error: why },
+        });
+        throw new HttpError(
+          502,
+          `${vendor} was not told to stop sending ${device.label} here, so it still will: ${why}`,
+        );
+      }
+    }
+    // `removed`, not ''. See the comment above this route.
+    markRedirectRemoved(device.id);
     audit(req, {
       action: 'provisioning.redirect_removed',
       entity: 'device',
       entityId: device.id,
       tenantId: device.tenant_id,
-      detail: {
-        vendor: removal.vendor,
-        // Whether the vendor actually agreed, which the screen's "removed"
-        // does not by itself say.
-        vendor_asked: Boolean(removal.attempted),
-        vendor_confirmed: Boolean(removal.ok),
-        ...(removal.error ? { error: removal.error } : {}),
-      },
+      detail: { vendor },
     });
-    res.json({
-      data: publicState(device.id),
-      removal: {
-        attempted: Boolean(removal.attempted),
-        ok: Boolean(removal.ok),
-        ...(removal.error ? { error: removal.error } : {}),
-      },
-    });
+    res.json({ data: publicState(device.id) });
   }),
 );
 

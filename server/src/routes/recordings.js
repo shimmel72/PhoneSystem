@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { mediaViewer, withinTenancy } from '../middleware/auth.js';
 import fs from 'node:fs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
@@ -336,7 +337,7 @@ router.post(
     });
 
     res.json({
-      data: { token: playbackToken(rec.id, req.user.id), expires_in: 120, format: rec.format },
+      data: { token: playbackToken(rec.id, req.user), expires_in: 120, format: rec.format },
     });
   }),
 );
@@ -361,7 +362,7 @@ audioRouter.get(
     // The token proves who asked for it; the permission is re-checked against
     // the current state, so revoking access or deleting the recording takes
     // effect inside the token's lifetime rather than two minutes later.
-    const listener = db.prepare('SELECT * FROM users WHERE id = ?').get(claims.userId);
+    const listener = mediaViewer(claims);
     if (!listener || listener.status !== 'active') throw new HttpError(401, 'Session is no longer valid');
     // No req.scope on this route -- it is outside the scoping middleware --
     // so tenancy is checked directly against the listener the token names.
@@ -599,14 +600,6 @@ function listFilter(req, { byUser = true } = {}) {
   return { where: where.join(' AND '), params: values };
 }
 
-const withinTenancy = (user, tenantId) => {
-  if (user.role === 'super_admin') return true;
-  if (user.role === 'reseller_admin') {
-    const t = db.prepare('SELECT reseller_id FROM tenants WHERE id=?').get(tenantId);
-    return t?.reseller_id === user.reseller_id;
-  }
-  return user.tenant_id === tenantId;
-};
 
 /**
  * Loads a recording the caller is allowed to know exists.

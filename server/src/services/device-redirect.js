@@ -64,7 +64,7 @@ import {
  * quarter of an hour at most, and the vendor was pointing the handset here
  * again with nothing on any screen saying it had ever been asked not to.
  *
- * What sets it: removeDeviceRedirect, and nothing else.
+ * What sets it: markRedirectRemoved, and nothing else.
  * What clears it: a person asking for registration -- the Register button, the
  * bulk register, or syncDeviceRedirect called with `explicit: true`.
  */
@@ -619,10 +619,11 @@ export async function vendorDevicesFor({ driver, owner = '', macs = [], limit = 
  *                  redirect was removed on purpose. Not `linked`: that reads
  *                  as agreement and is hidden by default, and this is the
  *                  opposite -- the vendor is still sending a handset here
- *                  that somebody asked it to stop sending. Usually an
- *                  unregister the vendor has not accepted yet, which the drain
- *                  goes on retrying; otherwise a MAC put back by hand in the
- *                  vendor's own console.
+ *                  that somebody asked it to stop sending. The row is only
+ *                  marked once the vendor has agreed to drop the MAC, so this
+ *                  is one that came back afterwards: put there again by hand
+ *                  in the vendor's own console, or by another system using
+ *                  the same account.
  *
  * The asymmetry in that last one is deliberate and is the part worth stating:
  * only devices *claiming* to be registered count. A handset that has never
@@ -783,12 +784,6 @@ export async function forgetDeviceRedirect({ tenantId, vendor, mac }) {
   try {
     await driver.unregister({ mac });
     unqueueForget({ tenantId, vendor, mac });
-    // A removed row may be carrying "the vendor has not confirmed this yet"
-    // from an attempt that failed. It has now, so the row stops saying so.
-    db.prepare(
-      `UPDATE devices SET redirect_error = ''
-        WHERE tenant_id = ? AND mac_address = ? AND redirect_status = ?`,
-    ).run(tenantId, mac, REDIRECT_REMOVED);
     console.log(`[redirect] ${mac} unregistered`);
     return { attempted: true, ok: true };
   } catch (err) {
@@ -797,53 +792,84 @@ export async function forgetDeviceRedirect({ tenantId, vendor, mac }) {
     // portal unable to remove its own record, which is worse. It stays on the
     // queue, so unlike before, it is not lost.
     db.prepare(
-      `UPDATE redirect_orphans SET attempts = attempts + 1, last_error = ?
+      `UPDATE redirect_orphans
+          SET attempts = attempts + 1, last_error = ?, tried_at = datetime('now')
         WHERE tenant_id = ? AND vendor = ? AND mac = ?`,
     ).run(String(err.message).slice(0, 500), tenantId, vendor, mac);
     console.error(`[redirect] ${mac} could not be unregistered: ${err.message}`);
-    return { attempted: true, ok: false, error: err.message };
+    // `unreachable` is "the vendor was never asked" -- its cloud did not
+    // answer, or the account's address is one the portal will not fetch from.
+    // It is true of the account, not of this MAC, which is what lets the
+    // drain stop asking for the rest of that account's MACs.
+    return { attempted: true, ok: false, error: err.message, unreachable: Boolean(err.details?.retry) };
+  }
+}
+
+/** Counts an attempt that was not made, because its account cannot be asked. */
+function markForgetFailed({ tenantId, vendor, mac }, why) {
+  db.prepare(
+    `UPDATE redirect_orphans
+          SET attempts = attempts + 1, last_error = ?, tried_at = datetime('now')
+      WHERE tenant_id = ? AND vendor = ? AND mac = ?`,
+  ).run(String(why).slice(0, 500), tenantId, vendor, mac);
+}
+
+/**
+ * Whether the vendor has stopped pointing a MAC here. '' when it has, and
+ * otherwise why not.
+ *
+ * A vendor refusing to delete a MAC it does not have is the commonest
+ * refusal there is -- the phone was never registered, or was removed in
+ * their console -- and it means the job is done. So a refusal is followed
+ * by the question that settles it: do you hold this MAC? Only the vendor
+ * saying, in so many words, that it does not (`absent`) makes the removal
+ * done. A lookup that failed, or answered without a verdict, or said yes,
+ * leaves the refusal standing -- `known: false` is not enough, because it
+ * is also what an answer nobody could read comes out as.
+ */
+export async function removeAtVendor(driver, mac) {
+  try {
+    await driver.unregister({ mac });
+    return '';
+  } catch (err) {
+    if (!err.details?.retry && typeof driver.checkMac === 'function') {
+      const held = await driver.checkMac(mac).catch(() => null);
+      if (held?.absent === true) return '';
+    }
+    return String(err.message || 'the vendor did not answer');
   }
 }
 
 /**
- * Takes a handset's redirect away because somebody asked, and keeps it away.
+ * Records that a handset's redirect was taken away because somebody asked,
+ * in the one state nothing automatic acts on.
  *
- * Different from forgetting a deleted phone in one respect that decides
+ * Different from forgetting a deleted phone in the respect that decides
  * everything else: the device row is still here. So the row has to *say* the
- * redirect was removed, in a state nothing automatic will act on -- otherwise
- * the sweep, whose whole job is to register rows that are not registered,
- * registers it again on its next pass.
+ * redirect was removed -- otherwise the sweep, whose whole job is to register
+ * rows that are not registered, registers it again on its next pass.
  *
- * Marked before the vendor is asked, so a sweep that runs while that call is
- * in flight already sees a row it should leave alone.
+ * Only the record. Asking the vendor is the caller's job, with removeAtVendor,
+ * and this is for after the vendor has agreed: a row that says `removed` about
+ * a MAC the vendor is still pointing here would be the portal claiming a thing
+ * nobody established.
  *
- * Goes through forgetDeviceRedirect, so a vendor that is down when this is
- * pressed gets asked again by the drain rather than left pointing the phone
- * here for ever. The row says so in the meantime: "removed" with nothing
- * beside it would be a claim about the vendor that nobody has established.
- *
- * Never throws, like the rest of this file.
+ * Which is also why a forget still queued for this MAC is dropped. The vendor
+ * has just confirmed it is gone, so there is nothing left for the drain to do
+ * -- and a vendor asked to delete a MAC it no longer holds refuses, which
+ * would keep that row on the queue for ever.
  */
-export async function removeDeviceRedirect(deviceId) {
+export function markRedirectRemoved(deviceId) {
   const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(Number(deviceId));
-  if (!device) return { attempted: false, ok: false, reason: 'no such device' };
-
+  if (!device) return false;
   db.prepare(
     `UPDATE devices SET redirect_status = ?, redirect_error = '', redirect_at = datetime('now')
       WHERE id = ?`,
   ).run(REDIRECT_REMOVED, device.id);
-
-  const vendor = vendorOfDevice(device);
-  const res = await forgetDeviceRedirect({ tenantId: device.tenant_id, vendor, mac: device.mac_address });
-  if (res.attempted && !res.ok) {
-    db.prepare('UPDATE devices SET redirect_error = ? WHERE id = ? AND redirect_status = ?').run(
-      `The vendor has not confirmed the removal yet (${res.error}). It is asked again automatically.`
-        .slice(0, 500),
-      device.id,
-      REDIRECT_REMOVED,
-    );
+  if (device.mac_address) {
+    unqueueForget({ tenantId: device.tenant_id, vendor: vendorOfDevice(device), mac: device.mac_address });
   }
-  return { ...res, vendor, mac: device.mac_address };
+  return true;
 }
 
 /**
@@ -855,18 +881,50 @@ export async function removeDeviceRedirect(deviceId) {
  * sync, and the phone would come up blank with every screen here saying it was
  * fine.
  *
- * Unless that device's redirect was removed on purpose. Then the MAC being
- * live is not a reason to keep it at the vendor -- it is the very handset
- * somebody asked to stop pointing here, and dropping the entry would abandon
- * the one retry that removal has.
+ * Least-tried first, then oldest. Oldest first alone took the same fifty rows
+ * every time, and a row that fails stays the oldest: fifty MACs on an account
+ * whose vendor will not answer were the whole of every pass, and nothing
+ * queued after them -- on any account, with any vendor -- was ever reached.
+ * A row that has failed now waits behind everything that has been tried
+ * fewer times, so one account's trouble is its own.
+ *
+ * Least-tried first has the opposite hole, though, and it is not left open:
+ * while fresh rows keep arriving a pass at a time, a row that failed once
+ * while its vendor was down would never be at the front again, and a deleted
+ * handset would stay pointed here after the vendor came back. So a fifth of
+ * each pass is kept for whatever has waited longest since it was last looked
+ * at. Trying a row sends it to the back of that line, which makes it a
+ * rotation through the whole queue: every row gets a turn, however many
+ * newer ones there are and however often its neighbours fail.
+ *
+ * And an account that cannot be asked is asked once. When a vendor's cloud
+ * does not answer, or the saved address is one the portal will not fetch
+ * from, the next MAC on that account would fail the same way after the same
+ * wait. The rest of that account's rows in this pass are counted as tried,
+ * with the reason, and not sent.
  */
 export async function drainForgotten({ limit = 50 } = {}) {
+  const kept = limit > 1 ? Math.max(1, Math.floor(limit / 5)) : 0;
   const rows = db
-    .prepare('SELECT * FROM redirect_orphans ORDER BY created_at LIMIT ?')
-    .all(limit);
+    .prepare('SELECT * FROM redirect_orphans ORDER BY attempts, created_at, id LIMIT ?')
+    .all(limit - kept);
+  if (kept) {
+    const taken = new Set(rows.map((row) => row.id));
+    // A pass's worth, so the ones already taken above can be passed over
+    // and the share still be filled.
+    const longest = db
+      .prepare('SELECT * FROM redirect_orphans ORDER BY COALESCE(tried_at, created_at), id LIMIT ?')
+      .all(limit);
+    for (const row of longest) {
+      if (rows.length >= limit) break;
+      if (!taken.has(row.id)) rows.push(row);
+    }
+  }
 
   let forgotten = 0;
   let failed = 0;
+  // account id -> why it could not be asked, for the length of this pass.
+  const unreachable = new Map();
   for (const row of rows) {
     // The stored row spells it tenant_id and everything that acts on a MAC
     // takes tenantId. Translated once, here: passing the row straight through
@@ -877,11 +935,8 @@ export async function drainForgotten({ limit = 50 } = {}) {
     const item = { tenantId: row.tenant_id, vendor: row.vendor, mac: row.mac };
 
     const live = db
-      .prepare(
-        `SELECT id FROM devices
-          WHERE tenant_id = ? AND mac_address = ? AND coalesce(redirect_status, '') != ?`,
-      )
-      .get(row.tenant_id, row.mac, REDIRECT_REMOVED);
+      .prepare('SELECT id FROM devices WHERE tenant_id = ? AND mac_address = ?')
+      .get(row.tenant_id, row.mac);
     if (live) {
       unqueueForget(item);
       continue;
@@ -894,9 +949,18 @@ export async function drainForgotten({ limit = 50 } = {}) {
       unqueueForget(item);
       continue;
     }
+    const account = accountFor(tenant, row.vendor)?.id;
+    if (unreachable.has(account)) {
+      markForgetFailed(item, unreachable.get(account));
+      failed += 1;
+      continue;
+    }
     const res = await forgetDeviceRedirect(item);
     if (res.ok) forgotten += 1;
-    else failed += 1;
+    else {
+      failed += 1;
+      if (res.unreachable) unreachable.set(account, res.error);
+    }
   }
   return { considered: rows.length, forgotten, failed };
 }

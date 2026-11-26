@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
+import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { sendWelcome } from '../services/user-welcome.js';
 
@@ -91,7 +91,7 @@ router.post(
     if (req.user.role === 'reseller_tech') {
       throw new HttpError(403, 'A technician cannot create logins');
     }
-    const body = parse(staffSchema, req.body);
+    const body = parse(staffSchema, req.body, signInPassword);
     assertRank(req, body.role);
 
     // A reseller's people are theirs; only the platform operator places
@@ -221,7 +221,7 @@ router.post(
     requireStaff(req);
     if (req.user.role === 'reseller_tech') throw new HttpError(403, 'A technician cannot reset logins');
     const target = loadStaff(req);
-    const { password } = parse(z.object({ password: z.string().min(8) }), req.body);
+    const { password } = parse(z.object({ password: z.string().min(8) }), req.body, signInPassword);
     db.prepare(
       // Same reason as on a customer login: a reset ends the sessions that
       // were open under the old password.

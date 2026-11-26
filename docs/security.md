@@ -68,3 +68,37 @@ account, what was changed, and the address it came from.
 - **Bodies.** 1 MB, except the two routes that carry a file.
 - **Errors.** A server fault answers with a generic "something went wrong";
   the detail goes to the service log, not to the caller.
+
+## The vulnerability review
+
+A review of the whole portal — dependencies, every route, everything that
+turns stored text into configuration, the public endpoints, uploads, the
+browser side and the files installed on the host. What it found, most serious
+first, and what now stops each. Every one has a test that fails on the code as
+it was (`server/test/config-injection.test.js`, `server/test/hardening.test.js`).
+
+| | What | Who could do it | Now |
+|---|---|---|---|
+| **High** | **Configuration injection into the switch.** A line break in a name (a ring group, a device, an extension, a park group — nineteen fields in all) became a line of Asterisk configuration, and a ring group's name was written where Asterisk evaluates `${…}` on every call. | A customer's own administrator, through any of those fields | Nothing read from the database while configuration is generated can carry a line break or an expression (`lib/config-safe.js`), wherever it is written — including what is only itself once decoded: a list kept as JSON (a ring group's members, a menu's keys) and a stored credential. A number that is written as the name of a dialplan line — an extension, a group, a menu key, a member — has to be a number: one that is not — in a row that arrived some other way than the portal's own validated forms — is written as a name nothing dials, never repaired into somebody else's number and never as a command; and a line break in a single-line field is refused when it is typed. A sign-in password is the exception to that last rule: it is only ever hashed, so it is taken as typed |
+| **High** | **Root from the portal's account, through sudo.** The rule for lifting a fail2ban ban used `*`, which in sudoers also matches spaces — so it also allowed replacing the command fail2ban runs as root. | Anything able to run a command as the portal's service account, *where the sudoers file is installed* | The rule is an anchored pattern that matches one jail and one address. **Reinstall `deploy/sudoers.d/phonesystem-fail2ban` if you installed it** — after checking `sudo -V` says 1.9.10 or newer. An older sudo (Ubuntu 22.04, Debian 11, RHEL 9) accepts the file and matches nothing with it, so unbanning stops working; there, **remove the old file** (`sudo rm /etc/sudoers.d/phonesystem-fail2ban` — left in place, the old rule is still the way to root) and use the unban helper the file describes instead |
+| **High** | **Seven dependencies with published vulnerabilities**, one of them in the code that decides which proxy is believed about a visitor's address. | Anyone on the internet, for the denial-of-service ones | All updated; `npm audit` reports none. The fixed versions are pinned by a test |
+| **Medium** | **Server-side request forgery.** The address of a phone vendor's API was free text, and the portal fetched from it and showed the answer. | A reseller's administrator | The address has to be https on the vendor's own domain (`VENDOR_API_HOSTS` names any other, in the environment). One saved before the check is never fetched from: that account's phones show the reason on their rows, and every other account carries on. Taking a phone off such an account says it could not be done at the vendor, rather than reporting a removal that did not happen, and the MACs it leaves waiting to be removed no longer hold up other accounts', while part of every pass through that queue goes to whatever has waited longest, so one that failed is tried again however many newer ones arrive. A redirect in a vendor's answer is followed only to an address that would itself have been accepted; to anywhere else nothing is sent. A removal the vendor refuses counts as done only when the vendor then says outright that it does not hold the phone |
+| Low | **Open redirect** through a backslash in the link that opens an account's tab. | Anyone who could get a signed-in person to follow a link | The path is refused; the router is updated |
+| Low | **Media links checked against the wrong person.** A link to play a recording, voicemail or fax carried a numeric id only, and staff and customers are numbered separately. It could not grant more than its holder had — it mostly refused staff — but it was the wrong identity in a permission check. | — | The link says which kind of account it is for. (The same fix lets a carrier collect an outbound fax document, which it had never been able to) |
+| Low | **Account discovery by timing.** Sign-in answered faster for an address with no account. | Anyone on the internet, slowly | The same work is done either way, at all three sign-in doors |
+| Low | **Spreadsheet formulas in the exports.** An account named `=HYPERLINK(…)` was written as a formula in the tax export, and the activity-log export guarded against it with an older, weaker copy of the same check. | A reseller, aimed at whoever opens the export | Both exports write cells through one helper (`lib/csv.js`). Text that could run as a formula — including behind leading spaces or a line break — gets a tab and an apostrophe in front of it, inside quotes: Excel drops a lone apostrophe when the cell is edited and saved, and an import that trims whitespace drops a lone tab. Negative amounts stay numbers |
+
+**What was looked at and found sound:** SQL (every statement is
+parameterised, and the few interpolated fragments are fixed names); the
+boundary between accounts on all 339 routes; sessions, tokens and second
+factors; the public endpoints (provisioning, quote links, webhooks); uploads
+and the paths files are served from; the commands sent to the switch's control
+port; the security headers; and the error handler, which tells a caller
+nothing.
+
+**What it was not:** a penetration test against your live server. It was a
+review of the code and its tests in a sandbox. It cannot see how the host is
+configured — the firewall, who can reach port 4000 or the switch's ports
+directly, the permissions on `server/.env`, whether backups are encrypted.
+`sudo node scripts/asterisk-doctor.mjs` and `npm run stripe-setup -- --check`
+cover part of that from the server itself.

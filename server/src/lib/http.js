@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { textProblems } from './config-safe.js';
 
 export class HttpError extends Error {
   constructor(status, message, details) {
@@ -61,13 +62,49 @@ export const optionalId = () =>
     z.coerce.number().int().positive().nullable(),
   );
 
-/** Parses body with a zod schema, turning failures into a 422. */
-export function parse(schema, body) {
+/**
+ * For parse(), where what is being read is somebody's sign-in password.
+ *
+ * The one-line rule below is about text that is stored and shown, or written
+ * into the switch's configuration. A sign-in password is neither: it is
+ * compared with a hash, or hashed. Refusing a line break in one would lock
+ * out whoever already has one, at the sign-in form, with a message about a
+ * field they cannot see the contents of.
+ *
+ * Asked for by the route rather than decided by the field's name, because
+ * the name is not enough: a trunk's `password` is a line of pjsip.conf.
+ */
+export const signInPassword = Object.freeze({
+  verbatim: Object.freeze(['password', 'new_password', 'current_password', 'admin_password']),
+});
+
+/**
+ * Parses body with a zod schema, turning failures into a 422.
+ *
+ * `verbatim` names top-level fields taken exactly as sent -- see
+ * signInPassword above, which is the only reason to pass it.
+ */
+export function parse(schema, body, { verbatim = [] } = {}) {
   const result = schema.safeParse(body);
   if (!result.success) {
     const details = {};
-    for (const issue of result.error.issues) details[issue.path.join('.')] = issue.message;
+    for (const issue of result.error.issues) {
+      // A field that was left out is "Required", in those words. The
+      // validation library's own sentence for it -- "Invalid input: expected
+      // string, received undefined" -- is true and is not something to show
+      // somebody filling in a form.
+      details[issue.path.join('.')] = /received undefined$/.test(issue.message) ? 'Required' : issue.message;
+    }
     throw new HttpError(422, 'Validation failed', details);
   }
+  // A name is one line. Checked here, for every request, rather than left
+  // to each schema to remember -- see textProblems in lib/config-safe.js.
+  const data = result.data;
+  const judged =
+    verbatim.length && data && typeof data === 'object' && !Array.isArray(data)
+      ? Object.fromEntries(Object.entries(data).filter(([k]) => !verbatim.includes(k)))
+      : data;
+  const text = textProblems(judged);
+  if (Object.keys(text).length) throw new HttpError(422, 'Validation failed', text);
   return result.data;
 }

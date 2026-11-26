@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
 import { requireRole } from '../middleware/auth.js';
-import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
+import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { subscriptionsHeld } from '../lib/service.js';
 import { numberProvider } from '../services/number-provider.js';
@@ -327,7 +327,7 @@ router.post(
   '/',
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
-    const body = parse(tenantSchema, req.body);
+    const body = parse(tenantSchema, req.body, signInPassword);
 
     // Resellers always create inside their own book; only super admin picks.
     const resellerId = req.scope.isSuper ? (body.reseller_id ?? req.scope.resellerId) : req.scope.resellerId;
@@ -485,7 +485,7 @@ router.patch(
   '/:id',
   wrap(async (req, res) => {
     const tenant = req.scope.assertTenant(req.params.id);
-    const body = parse(tenantSchema.partial(), req.body);
+    const body = parse(tenantSchema.partial(), req.body, signInPassword);
 
     // Customers may correct their own contact details; commercial fields
     // (plan, status, channel cap, which reseller owns them) stay upstream.

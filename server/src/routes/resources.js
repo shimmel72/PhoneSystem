@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { mediaViewer, withinTenancy } from '../middleware/auth.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -487,7 +488,7 @@ router.post(
       tenantId: msg.tenant_id,
       detail: { direction: msg.direction, from: msg.from_number, to: msg.to_number },
     });
-    res.json({ data: { token: mediaToken('fax', msg.id, req.user.id), expires_in: 120 } });
+    res.json({ data: { token: mediaToken('fax', msg.id, req.user), expires_in: 120 } });
   }),
 );
 
@@ -507,9 +508,21 @@ documentRouter.get(
     // No req.scope out here, so tenancy is checked against the user the token
     // names -- and re-checked now, so revoking access takes effect inside the
     // token's lifetime rather than two minutes later.
-    const viewer = db.prepare('SELECT * FROM users WHERE id = ?').get(claims.userId);
-    if (!viewer || viewer.status !== 'active') throw new HttpError(401, 'Session is no longer valid');
-    if (!withinTenancy(viewer, msg.tenant_id)) throw new HttpError(404, 'Fax not found');
+    //
+    // One link is held by nobody: the one handed to the carrier, which
+    // fetches the document it has been asked to send and has no account
+    // here (services/fax-store.js, publicUrlFor). It names viewer 0. It was
+    // being looked up as a user like any other, found to be nobody, and
+    // refused -- so a carrier could never collect a fax. It is good for the
+    // one outbound document it was signed for and nothing else.
+    const forCarrier = claims.userId === 0 && !claims.staff;
+    if (forCarrier) {
+      if (msg.direction !== 'outbound') throw new HttpError(404, 'Fax not found');
+    } else {
+      const viewer = mediaViewer(claims);
+      if (!viewer || viewer.status !== 'active') throw new HttpError(401, 'Session is no longer valid');
+      if (!withinTenancy(viewer, msg.tenant_id)) throw new HttpError(404, 'Fax not found');
+    }
 
     const full = resolveFax(msg.path);
     if (!full || !mediaExists(full)) throw new HttpError(410, 'The document is no longer on disk');
@@ -524,14 +537,6 @@ documentRouter.get(
   }),
 );
 
-const withinTenancy = (user, tenantId) => {
-  if (user.role === 'super_admin') return true;
-  if (user.role === 'reseller_admin') {
-    const t = db.prepare('SELECT reseller_id FROM tenants WHERE id = ?').get(tenantId);
-    return t?.reseller_id === user.reseller_id;
-  }
-  return user.tenant_id === tenantId;
-};
 
 function loadMessage(req) {
   const msg = db.prepare('SELECT * FROM fax_messages WHERE id = ?').get(Number(req.params.id));

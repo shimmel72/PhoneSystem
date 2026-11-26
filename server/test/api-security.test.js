@@ -278,6 +278,27 @@ describe('the audit log', () => {
     assert.match(csv.text, /^when \(UTC\),who,role,action,object,object id,account,ip,detail\r\n/);
     assert.match(csv.text, /auth\.timezone\.updated/);
   });
+
+  test('an account whose name is a formula is exported as text', async () => {
+    // The name is a reseller's to choose; the export is opened by the
+    // platform's operator, in a spreadsheet. See lib/csv.js for why it is a
+    // tab and an apostrophe and not the apostrophe alone.
+    const accounts = await call('/tenants', { token: tokens.super });
+    const acme = accounts.body.data.find((t) => /acme/i.test(t.name));
+    assert.ok(acme, 'the demo account should be listed');
+    const formula = '=HYPERLINK("http://evil.example","x")';
+    const renamed = await call(`/tenants/${acme.id}`, { token: tokens.super, method: 'PATCH', body: { name: formula } });
+    assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+    try {
+      await call('/auth/timezone', { token: tokens.admin, method: 'PUT', body: { timezone: 'America/Denver' } });
+      const csv = await call('/system/audit?format=csv&action=auth.timezone', { token: tokens.super });
+      assert.equal(csv.status, 200);
+      assert.ok(csv.text.includes(`,"\t'=HYPERLINK(""http://evil.example"",""x"")",`), 'the name was not written as text');
+      assert.doesNotMatch(csv.text, /(^|,)=HYPERLINK/m);
+    } finally {
+      await call(`/tenants/${acme.id}`, { token: tokens.super, method: 'PATCH', body: { name: acme.name } });
+    }
+  });
 });
 
 describe('the audit log, in the library', () => {
