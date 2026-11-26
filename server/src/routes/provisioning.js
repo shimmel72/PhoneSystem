@@ -31,7 +31,7 @@ import {
 import {
   REDIRECT_VENDORS, ensureDeviceCredentials, ensureTenantCredentials, modelNeedsSerial,
   markRedirectRemoved, reconcileVendorDevices, vendorDevicesFor, vendorOfDevice,
-  removeAtVendor,
+  removeAtVendor, withRedirectMac,
 } from '../services/device-redirect.js';
 
 export const router = Router();
@@ -1107,6 +1107,18 @@ router.get(
   }),
 );
 
+function withProvisioningRedirect(req, operation) {
+  const { mac_address: mac } = loadDevice(req);
+  requireCustomerAdmin(req);
+  return withRedirectMac(mac, () => {
+    const device = loadDevice(req);
+    if (device.mac_address !== mac) {
+      throw new HttpError(409, 'The device MAC changed. Refresh and try again.');
+    }
+    return operation(device);
+  });
+}
+
 /**
  * Registers this handset's MAC with its vendor, pointing it here.
  *
@@ -1118,9 +1130,7 @@ router.get(
  */
 router.post(
   '/devices/:id/redirect',
-  wrap(async (req, res) => {
-    const device = loadDevice(req);
-    requireCustomerAdmin(req);
+  wrap((req, res) => withProvisioningRedirect(req, async (device) => {
     const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(device.tenant_id);
 
     if (!device.mac_address) {
@@ -1206,7 +1216,7 @@ router.post(
         `${vendor} would not register ${device.label}: ${redirectFailure(err.message, { serial: device.serial_number })}`,
       );
     }
-  }),
+  })),
 );
 
 /**
@@ -1229,9 +1239,7 @@ router.post(
  */
 router.delete(
   '/devices/:id/redirect',
-  wrap(async (req, res) => {
-    const device = loadDevice(req);
-    requireCustomerAdmin(req);
+  wrap((req, res) => withProvisioningRedirect(req, async (device) => {
     const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(device.tenant_id);
     const vendor = vendorOf(device);
     const { driver } = driverForDevice(tenant, vendor);
@@ -1268,7 +1276,7 @@ router.delete(
       detail: { vendor },
     });
     res.json({ data: publicState(device.id) });
-  }),
+  })),
 );
 
 /**
@@ -1303,44 +1311,50 @@ router.post(
 
     const registered = [];
     const failed = [];
-    for (const device of rows) {
-      const vendor = vendorOf(device);
-      const { driver } = REDIRECT_VENDORS.has(vendor) ? driverForDevice(tenant, vendor) : { driver: null };
-      const check = renderForDevice(device.id);
-      if (!driver || check.problems.length) {
-        // Only counts as a failure worth naming when this is a phone somebody
-        // meant to register -- a make with no driver and no template is just
-        // not part of this.
-        if (REDIRECT_VENDORS.has(vendor)) {
-          failed.push({ device_id: device.id, label: device.label, error: check.problems[0] || `no ${vendor} account` });
+    for (const row of rows) {
+      await withRedirectMac(row.mac_address, async () => {
+        const device = db.prepare(
+          "SELECT * FROM devices WHERE id = ? AND tenant_id = ? AND status = 'active' AND mac_address = ?",
+        ).get(row.id, tenant.id, row.mac_address);
+        if (!device) return;
+        const vendor = vendorOf(device);
+        const { driver } = REDIRECT_VENDORS.has(vendor) ? driverForDevice(tenant, vendor) : { driver: null };
+        const check = renderForDevice(device.id);
+        if (!driver || check.problems.length) {
+          // Only counts as a failure worth naming when this is a phone somebody
+          // meant to register -- a make with no driver and no template is just
+          // not part of this.
+          if (REDIRECT_VENDORS.has(vendor)) {
+            failed.push({ device_id: device.id, label: device.label, error: check.problems[0] || `no ${vendor} account` });
+          }
+          return;
         }
-        continue;
-      }
-      const deviceCreds = ensureDeviceCredentials(device);
-      const model = db.prepare('SELECT model FROM phone_models WHERE id=?').get(device.phone_model_id)?.model;
-      try {
-        await driver.register({
-          mac: device.mac_address,
-          url,
-          user: creds.user,
-          password: creds.password,
-          model,
-          serial: device.serial_number || '',
-          replace: device.redirect_status === 'registered',
-        });
-        db.prepare(`UPDATE devices SET redirect_status='registered', redirect_error='', redirect_at=datetime('now') WHERE id=?`)
-          .run(device.id);
-        registered.push({ device_id: device.id, label: device.label });
-      } catch (err) {
-        db.prepare(`UPDATE devices SET redirect_status='failed', redirect_error=? WHERE id=?`)
-          .run(String(err.message).slice(0, 500), device.id);
-        unmintCredentials(deviceCreds, 'devices', device.id);
-        failed.push({
-          device_id: device.id,
-          label: device.label,
-          error: redirectFailure(err.message, { serial: device.serial_number }),
-        });
-      }
+        const deviceCreds = ensureDeviceCredentials(device);
+        const model = db.prepare('SELECT model FROM phone_models WHERE id=?').get(device.phone_model_id)?.model;
+        try {
+          await driver.register({
+            mac: device.mac_address,
+            url,
+            user: creds.user,
+            password: creds.password,
+            model,
+            serial: device.serial_number || '',
+            replace: device.redirect_status === 'registered',
+          });
+          db.prepare(`UPDATE devices SET redirect_status='registered', redirect_error='', redirect_at=datetime('now') WHERE id=?`)
+            .run(device.id);
+          registered.push({ device_id: device.id, label: device.label });
+        } catch (err) {
+          db.prepare(`UPDATE devices SET redirect_status='failed', redirect_error=? WHERE id=?`)
+            .run(String(err.message).slice(0, 500), device.id);
+          unmintCredentials(deviceCreds, 'devices', device.id);
+          failed.push({
+            device_id: device.id,
+            label: device.label,
+            error: redirectFailure(err.message, { serial: device.serial_number }),
+          });
+        }
+      });
     }
     // The account's is hoisted out of the loop and so cannot be undone inside
     // it. If nothing registered at all, nothing is holding it either -- and

@@ -20,7 +20,7 @@ import { mediaToken, verifyMediaToken } from '../lib/media-token.js';
 import { throttle } from '../middleware/throttle.js';
 import { assertTenantServed } from '../lib/service.js';
 import { releaseNumbers } from '../lib/numbering.js';
-import { forgetDeviceRedirect, syncDeviceRedirect, vendorOfDevice } from '../services/device-redirect.js';
+import { forgetDeviceRedirect, queueForget, syncDeviceRedirect, vendorOfDevice } from '../services/device-redirect.js';
 
 export const router = Router();
 
@@ -279,19 +279,15 @@ router.delete(
     requireCustomerAdmin(req);
     // The extension and its adapter go with it: an ATA left registered to a
     // line nothing points at is a credential nobody is watching.
+    let items = [];
     if (line.extension_id) {
-      // Read before the delete: after it there is nothing left to say which
-      // MAC the vendor's cloud is still pointing at this account.
-      for (const gone of db
-        .prepare('SELECT * FROM devices WHERE extension_id = ?')
-        .all(line.extension_id)) {
-        await forgetDeviceRedirect({
-          tenantId: gone.tenant_id,
-          vendor: vendorOfDevice(gone),
-          mac: gone.mac_address,
-        });
-      }
-      db.prepare('DELETE FROM devices WHERE extension_id = ?').run(line.extension_id);
+      items = db.prepare('SELECT * FROM devices WHERE extension_id = ?').all(line.extension_id)
+        .map((device) => ({ tenantId: device.tenant_id, vendor: vendorOfDevice(device), mac: device.mac_address }));
+      // Make deletion visible before a registration waiting on a forget can run.
+      db.transaction(() => {
+        for (const item of items) queueForget(item);
+        db.prepare('DELETE FROM devices WHERE extension_id = ?').run(line.extension_id);
+      })();
       // This deletes an extension without going through the extensions route,
       // so it has to do what that route does: hand back the numbers pointing
       // at the line, and at the mailbox the cascade is about to take with it.
@@ -314,6 +310,7 @@ router.delete(
         .run(line.did_id);
     }
     db.prepare('DELETE FROM fax_lines WHERE id = ?').run(line.id);
+    await Promise.all(items.map(forgetDeviceRedirect));
     audit(req, {
       action: 'resource.fax_deleted',
       entity: 'fax_line',
