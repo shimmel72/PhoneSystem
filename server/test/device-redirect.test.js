@@ -1174,3 +1174,123 @@ describe('a redirect somebody removed on purpose', () => {
     assert.equal(unregistered('001565ab0009').length, 1);
   });
 });
+
+describe('a phone deregistered while the portal was mid-way through registering it', () => {
+  /**
+   * The check for `removed` at the top of the sync only covers a removal that
+   * had already happened. The sync then waits on the vendor, and whatever it
+   * wrote when it came back -- `registered`, or `failed` -- went over a
+   * removal that had landed in between. Either one puts the phone back among
+   * those the portal keeps registered, and nothing said so.
+   */
+  const unregistered = (mac) => stub.calls.filter((c) => c.op === 'unregister' && c.mac === mac);
+
+  /** Holds the vendor's answer to a registration until the test lets it go. */
+  function heldRegistration() {
+    let release;
+    let refuse;
+    const answer = new Promise((resolve, reject) => {
+      release = () => resolve({ ok: true });
+      refuse = (why) => reject(new Error(why));
+    });
+    stub.register = async (args) => {
+      stub.calls.push({ op: 'register', ...args });
+      return answer;
+    };
+    return { release, refuse };
+  }
+
+  beforeEach(() => {
+    // Back to the class's own, whatever the test before this one left.
+    delete stub.register;
+    delete stub.unregister;
+  });
+
+  test('the automatic sync does not write "registered" over it, and takes the MAC away again', async () => {
+    const id = makeDevice({ mac: '001565ac0001' });
+    const vendor = heldRegistration();
+    const sync = svc.syncDeviceRedirect(id, { reason: 'sweep' });
+    assert.equal(stub.registered('001565ac0001').length, 1, 'this asserts nothing unless the vendor was being asked');
+
+    svc.markRedirectRemoved(id);
+    vendor.release();
+    const res = await sync;
+
+    assert.equal(rowOf(id).redirect_status, 'removed', 'a registration already in flight undid the removal');
+    assert.equal(rowOf(id).redirect_error, '');
+    assert.equal(res.ok, false);
+    assert.equal(res.removed, true);
+    // The registration may have reached the vendor after the removal did.
+    assert.equal(unregistered('001565ac0001').length, 1, 'the vendor was left pointing a removed phone here');
+  });
+
+  test('nor "failed", which the sweep would retry', async () => {
+    const id = makeDevice({ mac: '001565ac0002' });
+    const vendor = heldRegistration();
+    const sync = svc.syncDeviceRedirect(id, { reason: 'sweep' });
+
+    svc.markRedirectRemoved(id);
+    vendor.refuse('the cloud is on fire');
+    const res = await sync;
+
+    assert.equal(rowOf(id).redirect_status, 'removed');
+    assert.equal(res.removed, true);
+    delete stub.register;
+    stub.calls = [];
+    await svc.sweepDeviceRedirects({ limit: 500 });
+    assert.equal(stub.registered('001565ac0002').length, 0);
+  });
+
+  test('a vendor that cannot be asked to undo it is named on the row', async () => {
+    const id = makeDevice({ mac: '001565ac0003' });
+    const vendor = heldRegistration();
+    const sync = svc.syncDeviceRedirect(id, { reason: 'sweep' });
+
+    svc.markRedirectRemoved(id);
+    stub.unregister = async (args) => {
+      stub.calls.push({ op: 'unregister', ...args });
+      throw new Error('vendor unavailable');
+    };
+    vendor.release();
+    const res = await sync;
+
+    const row = rowOf(id);
+    assert.equal(row.redirect_status, 'removed');
+    assert.match(row.redirect_error, /finished after this phone was deregistered/);
+    assert.match(row.redirect_error, /vendor unavailable/);
+    assert.equal(res.error, 'vendor unavailable');
+  });
+
+  test('a person registering it is not second-guessed', async () => {
+    // Explicit is somebody asking for this phone to be registered. If it is
+    // deregistered while that is under way, two people have asked for
+    // opposite things and the later answer from the vendor stands -- the
+    // portal does not pick one of them by quietly unregistering.
+    const id = makeDevice({ mac: '001565ac0004' });
+    const vendor = heldRegistration();
+    const sync = svc.syncDeviceRedirect(id, { reason: 'requested', explicit: true });
+
+    svc.markRedirectRemoved(id);
+    vendor.release();
+    const res = await sync;
+
+    assert.equal(res.ok, true);
+    assert.equal(rowOf(id).redirect_status, 'registered');
+    assert.equal(unregistered('001565ac0004').length, 0);
+  });
+
+  test('a removal the vendor could not be asked about says so on the row', async () => {
+    // No account to ask with: the row is still marked, because the portal has
+    // to stop registering the phone either way, but "removed" must not stand
+    // for a question nobody put.
+    const id = makeDevice({ mac: '001565ac0005' });
+    svc.markRedirectRemoved(id, { vendorAsked: false });
+    assert.equal(rowOf(id).redirect_status, 'removed');
+    assert.match(rowOf(id).redirect_error, /yealink was not asked to drop this MAC/);
+
+    // A make with no redirection service has nobody to ask, so nothing to say.
+    const other = makeDevice({ mac: '0004f20000c5', model: POLYCOM });
+    svc.markRedirectRemoved(other, { vendorAsked: false });
+    assert.equal(rowOf(other).redirect_error, '');
+  });
+});

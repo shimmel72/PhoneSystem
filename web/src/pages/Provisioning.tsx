@@ -130,8 +130,11 @@ export function Provisioning() {
     invalidate: invalidateStatus,
     // It stays removed -- nothing registers it again by itself -- so say so.
     // A vendor that refuses is an error, not this: the row is left as it was.
-    success: (_res: any, p: Ready) =>
-      `${p.label} removed from the vendor — it stays removed until you press Register`,
+    // The one caveat a success can carry is a vendor nobody could ask.
+    success: (res: any, p: Ready) =>
+      res?.redirect_error
+        ? `${p.label} is marked removed and will not be registered again. ${res.redirect_error}`
+        : `${p.label} removed from the vendor — it stays removed until you press Register`,
   });
   const bulkRegister = useAction({
     request: () => post(`/provisioning/redirect/bulk${qs(params)}`, {}),
@@ -353,7 +356,7 @@ export function Provisioning() {
           </Badge>
         ) : p.redirect_status === 'removed' ? (
           <Badge
-            tone="neutral"
+            tone={p.redirect_error ? 'warning' : 'neutral'}
             title={
               p.redirect_error ||
               'Deregistered on purpose. It is not registered again automatically — press Register to point it here again.'

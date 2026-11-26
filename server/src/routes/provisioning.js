@@ -1258,8 +1258,9 @@ router.delete(
         );
       }
     }
-    // `removed`, not ''. See the comment above this route.
-    markRedirectRemoved(device.id);
+    // `removed`, not ''. See the comment above this route. With no driver the
+    // vendor was never asked, and the row says so.
+    markRedirectRemoved(device.id, { vendorAsked: Boolean(driver && device.mac_address) });
     audit(req, {
       action: 'provisioning.redirect_removed',
       entity: 'device',

@@ -460,6 +460,21 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed', explici
     ? db.prepare('SELECT model FROM phone_models WHERE id = ?').get(device.phone_model_id)?.model
     : undefined;
 
+  // Whether the phone was deregistered while this call was away asking the
+  // vendor. The check at the top of this function only covers a removal that
+  // had already happened; one that lands during the await below would be
+  // overwritten by whatever this writes when it comes back -- `registered` or
+  // `failed`, both of which put the phone back among the ones the portal
+  // keeps registered. Read again after the await, and in the same turn as the
+  // write that follows, so nothing can come between the two.
+  //
+  // Not asked of an explicit call. That is a person registering the phone,
+  // and of two people's actions on one handset the later one stands.
+  const removedMeanwhile = () =>
+    !explicit
+    && db.prepare('SELECT redirect_status FROM devices WHERE id = ?').get(device.id)?.redirect_status
+      === REDIRECT_REMOVED;
+
   try {
     const outcome = await driver.register({
       mac: device.mac_address,
@@ -479,6 +494,30 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed', explici
       // without having to know the rule.
       replace: device.redirect_status === 'registered',
     });
+    if (removedMeanwhile()) {
+      // The row stays removed. But this registration may have reached the
+      // vendor after the removal did, in which case the vendor is pointing the
+      // handset here again -- so it is taken away once more. Harmless if the
+      // order was the other way round: a vendor that no longer holds the MAC
+      // is a removal that has happened. See removeAtVendor.
+      const why = await removeAtVendor(driver, device.mac_address);
+      if (why) {
+        db.prepare('UPDATE devices SET redirect_error = ? WHERE id = ? AND redirect_status = ?').run(
+          (`A registration that was already under way finished after this phone was deregistered, and `
+            + `${vendor} could not be asked to undo it: ${why}. Deregister it again.`).slice(0, 500),
+          device.id,
+          REDIRECT_REMOVED,
+        );
+      }
+      console.log(`[redirect] ${device.mac_address} was deregistered during a sync (${reason}); left removed`);
+      return {
+        attempted: true,
+        ok: false,
+        removed: true,
+        reason: 'it was deregistered while this was under way, so it is left removed',
+        ...(why ? { error: why } : {}),
+      };
+    }
     // Registered, but say so with the caveat when there is one. The phone will
     // be redirected either way, so this is not a failure -- but a handset that
     // needed its Machine ID and did not get it will refuse, and this row is
@@ -510,7 +549,13 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed', explici
     // The vendor's own words, kept. "Register failed" sends somebody to the
     // wrong place; "device not found in your account" is a conversation with
     // a supplier, and the two look identical once summarised.
-    record(deviceId, 'failed', err);
+    //
+    // Unless the phone was deregistered in the meantime. `failed` is a state
+    // the sweep retries, so recording it would undo the removal a quarter of
+    // an hour later; and a registration that did not happen is exactly what a
+    // removed phone wants.
+    const removed = removedMeanwhile();
+    if (!removed) record(deviceId, 'failed', err);
     // Give back the credentials this call invented. The vendor was never told
     // them, so nothing holds them -- but an account credential is one per
     // account and the endpoint offers it to every handset on it, so a
@@ -520,7 +565,7 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed', explici
     unmint(creds, 'tenants', tenant.id);
     unmint(deviceCreds, 'devices', device.id);
     console.error(`[redirect] ${device.mac_address} failed: ${err.message}`);
-    return { attempted: true, ok: false, error: err.message };
+    return { attempted: true, ok: false, error: err.message, ...(removed ? { removed: true } : {}) };
   }
 }
 
@@ -858,16 +903,34 @@ export async function removeAtVendor(driver, mac) {
  * has just confirmed it is gone, so there is nothing left for the drain to do
  * -- and a vendor asked to delete a MAC it no longer holds refuses, which
  * would keep that row on the queue for ever.
+ *
+ * `vendorAsked` is whether the caller actually put the question. There is one
+ * case where it could not: a make with a redirection service and no account
+ * set up to reach it -- the API key was never entered, or has been taken away
+ * since the phone was registered. The row is still marked, because the portal
+ * must stop registering the phone either way, but it says the vendor was not
+ * asked rather than letting "removed" stand for something nobody checked.
  */
-export function markRedirectRemoved(deviceId) {
+export function markRedirectRemoved(deviceId, { vendorAsked = true } = {}) {
   const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(Number(deviceId));
   if (!device) return false;
+  const vendor = vendorOfDevice(device);
+  const unasked = !vendorAsked && Boolean(device.mac_address) && REDIRECT_VENDORS.has(vendor);
   db.prepare(
-    `UPDATE devices SET redirect_status = ?, redirect_error = '', redirect_at = datetime('now')
+    `UPDATE devices SET redirect_status = ?, redirect_error = ?, redirect_at = datetime('now')
       WHERE id = ?`,
-  ).run(REDIRECT_REMOVED, device.id);
-  if (device.mac_address) {
-    unqueueForget({ tenantId: device.tenant_id, vendor: vendorOfDevice(device), mac: device.mac_address });
+  ).run(
+    REDIRECT_REMOVED,
+    unasked
+      ? `${vendor} was not asked to drop this MAC, because no ${vendor} account is set up to ask with. `
+        + 'If the MAC is in their console, delete it there.'
+      : '',
+    device.id,
+  );
+  // Only when the vendor confirmed it. An unasked removal leaves the queue as
+  // it is: the drain is what decides about a MAC nobody could ask about.
+  if (device.mac_address && !unasked) {
+    unqueueForget({ tenantId: device.tenant_id, vendor, mac: device.mac_address });
   }
   return true;
 }
