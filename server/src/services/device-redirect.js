@@ -664,11 +664,12 @@ export async function vendorDevicesFor({ driver, owner = '', macs = [], limit = 
  *                  redirect was removed on purpose. Not `linked`: that reads
  *                  as agreement and is hidden by default, and this is the
  *                  opposite -- the vendor is still sending a handset here
- *                  that somebody asked it to stop sending. The row is only
- *                  marked once the vendor has agreed to drop the MAC, so this
- *                  is one that came back afterwards: put there again by hand
- *                  in the vendor's own console, or by another system using
- *                  the same account.
+ *                  that somebody asked it to stop sending. Either the MAC
+ *                  came back after the vendor agreed to drop it -- put there
+ *                  again by hand in the vendor's own console, or by another
+ *                  system using the same account -- or the vendor could not
+ *                  be asked at the time, which the row then says. See
+ *                  markRedirectRemoved.
  *
  * The asymmetry in that last one is deliberate and is the part worth stating:
  * only devices *claiming* to be registered count. A handset that has never

@@ -831,10 +831,11 @@ const STATE_COPY: Record<ConsoleRow['state'], { label: string; tone: 'good' | 'w
     label: 'removed here, still at vendor',
     tone: 'warning',
     hint:
-      'This phone was deregistered on this portal and the vendor is pointing its MAC here again. ' +
-      'The vendor agreed to the removal at the time, so the MAC was put back afterwards — in the ' +
-      'vendor’s own console, or by another system on the same account. Delete it there, or press ' +
-      'Register here if the phone should be pointed here after all.',
+      'This phone was deregistered on this portal and the vendor is pointing its MAC here. Either ' +
+      'the MAC was put back at the vendor afterwards — in its own console, or by another system on ' +
+      'the same account — or the vendor could not be asked when the phone was deregistered, which ' +
+      'its row then says. Delete the MAC in the vendor’s console, or press Register here if the ' +
+      'phone should be pointed here after all.',
   },
 };
 

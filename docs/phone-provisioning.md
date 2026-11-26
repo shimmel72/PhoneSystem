@@ -876,7 +876,7 @@ drift is visible from one side alone:
 | **linked** | Both sides have the MAC. Nothing to do. |
 | **orphan at vendor** | The cloud still points this MAC here and no device on this portal has it. A phone deleted while the vendor was unreachable, a MAC corrected on a row, hardware moved between platforms. It keeps being redirected here and refused, and nothing else lists it. |
 | **not at vendor** | This portal says *registered* and the vendor has never heard of it. The row is wrong; the handset will boot, find nothing and come up blank, while every other screen reports it as fine. |
-| **removed here, still at vendor** | The phone was deregistered on this portal and the cloud is pointing its MAC here again. The vendor agreed to the removal at the time, so the MAC was put back afterwards — in the vendor's own console, or by another system on the same account. Delete it there, or press Register here if the phone should be pointed here after all. |
+| **removed here, still at vendor** | The phone was deregistered on this portal and the cloud is pointing its MAC here. Either the MAC was put back at the vendor afterwards — in its own console, or by another system on the same account — or the vendor could not be asked when the phone was deregistered, which its row then says. Delete the MAC in the vendor's console, or press Register here if the phone should be pointed here after all. |
 
 Sorted worst first. The serial column is the portal's own for every make —
 FDPS carries no serial at all — with the vendor's shown underneath only when
