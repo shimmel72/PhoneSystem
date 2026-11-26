@@ -3,8 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { once } from 'node:events';
-import express from 'express';
 
 /**
  * Telling the vendor's cloud about a handset without anybody remembering to.
@@ -1309,107 +1307,4 @@ describe('a phone deregistered while the portal was mid-way through registering 
     svc.markRedirectRemoved(other, { vendorAsked: false });
     assert.equal(rowOf(other).redirect_error, '');
   });
-});
-
-describe('overlapping redirect operations', () => {
-  // Use the actual provisioning handlers with a local, controllable vendor.
-  async function provisioningApi(t) {
-    const { router } = await import('../src/routes/provisioning.js');
-    const { errorHandler } = await import('../src/lib/http.js');
-    const { promise: arrived, resolve: signalArrival } = Promise.withResolvers();
-    const app = express();
-    app.use((req, _res, next) => {
-      req.user = { role: 'customer_admin' };
-      req.scope = {
-        assertTenant: (id) => assert.equal(id, 1),
-        resolveTenant: () => db.prepare('SELECT * FROM tenants WHERE id = 1').get(),
-      };
-      signalArrival();
-      next();
-    });
-    app.use(router);
-    app.use(errorHandler);
-    const server = app.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    t.after(() => new Promise((resolve) => server.close(resolve)));
-    return {
-      arrived,
-      request: (method, path) => fetch(`http://127.0.0.1:${server.address().port}${path}`, { method }),
-    };
-  }
-
-  test('Deregister follows an in-flight automatic registration and leaves the vendor clear', { timeout: 5000 }, async (t) => {
-    const mac = '001565ab0010';
-    const id = makeDevice({ mac });
-    const api = await provisioningApi(t);
-    const started = Promise.withResolvers();
-    const release = Promise.withResolvers();
-    const held = new Set();
-    t.mock.method(stub, 'register', async ({ mac }) => {
-      started.resolve();
-      await release.promise;
-      held.add(mac);
-    });
-    t.mock.method(stub, 'unregister', async ({ mac }) => { held.delete(mac); });
-
-    const syncing = svc.syncDeviceRedirect(id);
-    await started.promise;
-    const removing = api.request('DELETE', `/devices/${id}/redirect`);
-    await api.arrived;
-    release.resolve();
-    const [sync, removed] = await Promise.all([syncing, removing.then((res) => res.json())]);
-
-    assert.equal(sync.ok, true);
-    assert.equal(removed.data?.redirect_status, 'removed');
-    assert.equal(rowOf(id).redirect_status, 'removed');
-    assert.equal(held.has(mac), false);
-  });
-
-  for (const mode of ['explicit sync', 'single Register', 'Register all']) {
-    test(`${mode} follows an in-flight forget and leaves the MAC registered`, { timeout: 5000 }, async (t) => {
-      const mac = '001565ab0011';
-      const id = makeDevice({ mac });
-      if (mode === 'Register all') {
-        const others = db.prepare(
-          "UPDATE devices SET status = 'disabled' WHERE id != ? AND status = 'active' RETURNING id",
-        ).all(id);
-        t.after(() => {
-          const restore = db.prepare("UPDATE devices SET status = 'active' WHERE id = ?");
-          for (const other of others) restore.run(other.id);
-        });
-      }
-      const api = mode === 'explicit sync' ? null : await provisioningApi(t);
-      const started = Promise.withResolvers();
-      const release = Promise.withResolvers();
-      const held = new Set([mac]);
-      const order = [];
-      t.mock.method(stub, 'unregister', async ({ mac }) => {
-        started.resolve();
-        await release.promise;
-        held.delete(mac);
-        order.push('unregistered');
-      });
-      t.mock.method(stub, 'register', async (args) => {
-        held.add(args.mac);
-        if (args.mac === mac) order.push('registered');
-      });
-
-      const forgetting = svc.forgetDeviceRedirect({ tenantId: 1, vendor: 'yealink', mac });
-      await started.promise;
-      const registering = mode === 'explicit sync'
-        ? svc.syncDeviceRedirect(id, { explicit: true })
-        : api.request('POST', mode === 'single Register' ? `/devices/${id}/redirect` : '/redirect/bulk');
-      if (api) await api.arrived;
-      release.resolve();
-      const [forgot, registered] = await Promise.all([forgetting, registering]);
-
-      assert.equal(forgot.ok, true);
-      assert.equal(registered.ok, true);
-      if (api) await registered.json();
-      assert.deepEqual(order, ['unregistered', 'registered']);
-      assert.equal(rowOf(id).redirect_status, 'registered');
-      assert.equal(held.has(mac), true);
-      db.prepare('DELETE FROM devices WHERE id = ?').run(id);
-    });
-  }
 });

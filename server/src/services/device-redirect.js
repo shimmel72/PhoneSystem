@@ -397,27 +397,6 @@ function mintTenantCredentials(tenant) {
   return { user, password };
 }
 
-const redirectOperations = new Map();
-
-/**
- * Keep the whole vendor operation and its database writes in order per MAC.
- * Lock here, above the driver: some register implementations call unregister
- * themselves before adding the MAC again.
- */
-export async function withRedirectMac(mac, operation) {
-  if (!mac) return operation();
-  const key = mac.replace(/[:.\s-]/g, '').toLowerCase();
-  const previous = redirectOperations.get(key);
-  const result = (previous ?? Promise.resolve()).then(operation);
-  const tail = result.then(() => {}, () => {});
-  redirectOperations.set(key, tail);
-  try {
-    return await result;
-  } finally {
-    if (redirectOperations.get(key) === tail) redirectOperations.delete(key);
-  }
-}
-
 /**
  * Tells the vendor's cloud about this device. Never throws.
  *
@@ -429,18 +408,7 @@ export async function withRedirectMac(mac, operation) {
  * keeping the cloud in step by itself, and that must not undo a removal
  * somebody asked for.
  */
-export async function syncDeviceRedirect(deviceId, options = {}) {
-  const lookup = db.prepare('SELECT mac_address FROM devices WHERE id = ?');
-  const mac = lookup.get(Number(deviceId))?.mac_address;
-  return withRedirectMac(mac, () => {
-    if (lookup.get(Number(deviceId))?.mac_address !== mac) {
-      return { attempted: false, ok: false, reason: 'the device changed while waiting to register' };
-    }
-    return syncCurrentRedirect(deviceId, options);
-  });
-}
-
-async function syncCurrentRedirect(deviceId, { reason = 'changed', explicit = false }) {
+export async function syncDeviceRedirect(deviceId, { reason = 'changed', explicit = false } = {}) {
   // Before anything is looked up or recorded. The eligibility check below
   // writes `blocked` on an account that cannot register, and `blocked` is a
   // state the sweep retries -- so a removed phone that was merely edited on a
@@ -558,9 +526,7 @@ async function syncCurrentRedirect(deviceId, { reason = 'changed', explicit = fa
     // A MAC that is in service is not one to forget. Without this, a handset
     // deleted and re-added while the vendor was unreachable could be
     // unregistered by the drain right after being registered here.
-    if (db.prepare('SELECT 1 FROM devices WHERE id = ? AND mac_address = ?').get(device.id, device.mac_address)) {
-      unqueueForget({ tenantId: device.tenant_id, vendor, mac: device.mac_address });
-    }
+    unqueueForget({ tenantId: device.tenant_id, vendor, mac: device.mac_address });
     console.log(`[redirect] ${device.mac_address} -> ${tenant.name} (${reason})`);
     // The username, never the password. It is what the vendor's server entry
     // should show, so it is the one field that lets somebody compare the two
@@ -853,11 +819,7 @@ function driverFor(tenant, vendor) {
  * Queued first, then attempted. A vendor that refuses leaves the MAC on the
  * queue for the sweep; one that agrees clears it.
  */
-export async function forgetDeviceRedirect(item) {
-  return withRedirectMac(item.mac, () => forgetRedirect(item));
-}
-
-async function forgetRedirect({ tenantId, vendor, mac }) {
+export async function forgetDeviceRedirect({ tenantId, vendor, mac }) {
   if (!queueForget({ tenantId, vendor, mac })) return { attempted: false };
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
   if (!tenant) return { attempted: false };
@@ -1035,37 +997,33 @@ export async function drainForgotten({ limit = 50 } = {}) {
     // forever.
     const item = { tenantId: row.tenant_id, vendor: row.vendor, mac: row.mac };
 
-    await withRedirectMac(row.mac, async () => {
-      // A registration or removal may have cleared this entry while we waited.
-      if (!db.prepare('SELECT id FROM redirect_orphans WHERE id = ?').get(row.id)) return;
-      const live = db
-        .prepare('SELECT id FROM devices WHERE tenant_id = ? AND mac_address = ?')
-        .get(row.tenant_id, row.mac);
-      if (live) {
-        unqueueForget(item);
-        return;
-      }
-      const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(row.tenant_id);
-      // No tenant, or no account to ask any more: there is nothing this can ever
-      // do about it, and a row that can never be drained would be retried every
-      // quarter of an hour forever.
-      if (!tenant || !driverFor(tenant, row.vendor)) {
-        unqueueForget(item);
-        return;
-      }
-      const account = accountFor(tenant, row.vendor)?.id;
-      if (unreachable.has(account)) {
-        markForgetFailed(item, unreachable.get(account));
-        failed += 1;
-        return;
-      }
-      const res = await forgetRedirect(item);
-      if (res.ok) forgotten += 1;
-      else {
-        failed += 1;
-        if (res.unreachable) unreachable.set(account, res.error);
-      }
-    });
+    const live = db
+      .prepare('SELECT id FROM devices WHERE tenant_id = ? AND mac_address = ?')
+      .get(row.tenant_id, row.mac);
+    if (live) {
+      unqueueForget(item);
+      continue;
+    }
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(row.tenant_id);
+    // No tenant, or no account to ask any more: there is nothing this can ever
+    // do about it, and a row that can never be drained would be retried every
+    // quarter of an hour forever.
+    if (!tenant || !driverFor(tenant, row.vendor)) {
+      unqueueForget(item);
+      continue;
+    }
+    const account = accountFor(tenant, row.vendor)?.id;
+    if (unreachable.has(account)) {
+      markForgetFailed(item, unreachable.get(account));
+      failed += 1;
+      continue;
+    }
+    const res = await forgetDeviceRedirect(item);
+    if (res.ok) forgotten += 1;
+    else {
+      failed += 1;
+      if (res.unreachable) unreachable.set(account, res.error);
+    }
   }
   return { considered: rows.length, forgotten, failed };
 }

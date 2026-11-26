@@ -19,7 +19,7 @@ import {
 import { assertEndpointUser, assertHoldsLine } from '../lib/endpoint-users.js';
 import { assertTenantServed } from '../lib/service.js';
 import {
-  REDIRECT_REMOVED, forgetDeviceRedirect, modelNeedsSerial, queueForget, syncDeviceRedirect, vendorOfDevice,
+  REDIRECT_REMOVED, forgetDeviceRedirect, modelNeedsSerial, syncDeviceRedirect, vendorOfDevice,
 } from '../services/device-redirect.js';
 import { asterisk } from '../services/asterisk.js';
 import { rebootEvent } from '../lib/reboot-event.js';
@@ -596,13 +596,16 @@ router.delete(
   wrap(async (req, res) => {
     const device = loadDevice(req);
     requireCustomerAdmin(req);
-    const item = { tenantId: device.tenant_id, vendor: vendorOfDevice(device), mac: device.mac_address };
-    // Make deletion visible before a registration waiting on the forget can run.
-    db.transaction(() => {
-      queueForget(item);
-      db.prepare('DELETE FROM devices WHERE id = ?').run(device.id);
-    })();
-    await forgetDeviceRedirect(item);
+    // Before the row goes, while there is still something to read the MAC and
+    // the make off. A handset removed here and left pointing at us would be
+    // sent this account's configuration the next time it was plugged in
+    // anywhere in the world.
+    await forgetDeviceRedirect({
+      tenantId: device.tenant_id,
+      vendor: vendorOfDevice(device),
+      mac: device.mac_address,
+    });
+    db.prepare('DELETE FROM devices WHERE id = ?').run(device.id);
     audit(req, {
       action: 'device.deleted',
       entity: 'device',
