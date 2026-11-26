@@ -1293,6 +1293,58 @@ describe('a phone deregistered while the portal was mid-way through registering 
     assert.equal(unregistered('001565ac0004').length, 0);
   });
 
+  test('a Register pressed while the MAC was being taken away again is put back', async () => {
+    // Three things inside a few seconds: a sync is waiting on the vendor, the
+    // phone is deregistered, and then somebody registers it again while the
+    // sync is undoing its own late registration. That undo may reach the
+    // vendor after their Register did -- and the row would say registered
+    // about a MAC the vendor no longer holds.
+    const id = makeDevice({ mac: '001565ac0006' });
+    const vendor = heldRegistration();
+    const sync = svc.syncDeviceRedirect(id, { reason: 'sweep' });
+    await vendor.asked;
+    svc.markRedirectRemoved(id);
+
+    let undone;
+    const undoing = new Promise((resolve) => { undone = resolve; });
+    let undoStarted;
+    const undoAsked = new Promise((resolve) => { undoStarted = resolve; });
+    stub.unregister = async (args) => {
+      stub.calls.push({ op: 'unregister', ...args });
+      undoStarted();
+      await undoing;
+      return { ok: true };
+    };
+    vendor.release();
+    await undoAsked;
+    // What the Register route writes once the vendor has accepted the phone.
+    db.prepare("UPDATE devices SET redirect_status = 'registered', redirect_error = '' WHERE id = ?").run(id);
+    undone();
+    const res = await sync;
+
+    const ops = stub.calls.filter((c) => c.mac === '001565ac0006').map((c) => c.op);
+    assert.deepEqual(ops, ['register', 'unregister', 'register'], 'the vendor was left without a MAC the row calls registered');
+    assert.equal(res.ok, true);
+    assert.equal(rowOf(id).redirect_status, 'registered');
+  });
+
+  test('a removal is not recorded against a MAC the vendor was never asked about', async () => {
+    // The route asks the vendor about the MAC it read, and that takes time. A
+    // MAC corrected in the meantime has already been registered by the edit,
+    // so marking the row would call a handset removed that the vendor is
+    // still pointing here.
+    const id = makeDevice({ mac: '001565ac0007' });
+    await svc.syncDeviceRedirect(id);
+    db.prepare("UPDATE devices SET mac_address = '001565ac0077' WHERE id = ?").run(id);
+
+    assert.equal(svc.markRedirectRemoved(id, { mac: '001565ac0007', vendor: 'yealink' }), false);
+    assert.equal(rowOf(id).redirect_status, 'registered');
+
+    // Unchanged, it is recorded as before.
+    assert.equal(svc.markRedirectRemoved(id, { mac: '001565ac0077', vendor: 'yealink' }), true);
+    assert.equal(rowOf(id).redirect_status, 'removed');
+  });
+
   test('a removal the vendor could not be asked about says so on the row', async () => {
     // No account to ask with: the row is still marked, because the portal has
     // to stop registering the phone either way, but "removed" must not stand

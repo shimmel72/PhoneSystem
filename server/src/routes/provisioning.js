@@ -1260,7 +1260,20 @@ router.delete(
     }
     // `removed`, not ''. See the comment above this route. With no driver the
     // vendor was never asked, and the row says so.
-    markRedirectRemoved(device.id, { vendorAsked: Boolean(driver && device.mac_address) });
+    const marked = markRedirectRemoved(device.id, {
+      vendorAsked: Boolean(driver && device.mac_address),
+      mac: device.mac_address,
+      vendor,
+    });
+    if (!marked) {
+      // The phone was edited while the vendor was being asked. What was asked
+      // about is no longer what the row describes, so nothing is recorded.
+      throw new HttpError(
+        409,
+        `${device.label} was changed while ${vendor || 'the vendor'} was being asked, so nothing was `
+          + 'marked. Check the phone and deregister it again.',
+      );
+    }
     audit(req, {
       action: 'provisioning.redirect_removed',
       entity: 'device',

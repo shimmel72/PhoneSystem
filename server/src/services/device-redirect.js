@@ -501,6 +501,16 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed', explici
       // order was the other way round: a vendor that no longer holds the MAC
       // is a removal that has happened. See removeAtVendor.
       const why = await removeAtVendor(driver, device.mac_address);
+      // And one more look, because that took time too. If somebody pressed
+      // Register while the MAC was being taken away again, the row now says
+      // registered -- and the removal just sent may have reached the vendor
+      // after their registration did. Theirs is the later request and it is
+      // the one that stands, so it is sent again rather than left to chance.
+      // Explicit, so this cannot come back round to here.
+      const now = db.prepare('SELECT redirect_status FROM devices WHERE id = ?').get(device.id);
+      if (now?.redirect_status === 'registered') {
+        return syncDeviceRedirect(deviceId, { reason: 'registered again during a sync', explicit: true });
+      }
       if (why) {
         db.prepare('UPDATE devices SET redirect_error = ? WHERE id = ? AND redirect_status = ?').run(
           (`A registration that was already under way finished after this phone was deregistered, and `
@@ -911,11 +921,20 @@ export async function removeAtVendor(driver, mac) {
  * since the phone was registered. The row is still marked, because the portal
  * must stop registering the phone either way, but it says the vendor was not
  * asked rather than letting "removed" stand for something nobody checked.
+ *
+ * `mac` and `vendor` are what the caller asked the vendor about, when it
+ * asked. That took time, and the row is read afresh here: if the phone's MAC
+ * was corrected or its make changed in the meantime, the edit has already
+ * forgotten the old MAC and registered the new one, and marking the row now
+ * would say `removed` about a handset the vendor is still pointing here.
+ * Nothing is written and false comes back, as it does for a row that is gone.
  */
-export function markRedirectRemoved(deviceId, { vendorAsked = true } = {}) {
+export function markRedirectRemoved(deviceId, { vendorAsked = true, mac, vendor: askedVendor } = {}) {
   const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(Number(deviceId));
   if (!device) return false;
   const vendor = vendorOfDevice(device);
+  if (mac !== undefined && device.mac_address !== mac) return false;
+  if (askedVendor !== undefined && vendor !== askedVendor) return false;
   const unasked = !vendorAsked && Boolean(device.mac_address) && REDIRECT_VENDORS.has(vendor);
   db.prepare(
     `UPDATE devices SET redirect_status = ?, redirect_error = ?, redirect_at = datetime('now')

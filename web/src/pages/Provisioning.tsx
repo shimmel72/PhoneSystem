@@ -425,8 +425,11 @@ export function Provisioning() {
           {/* Register with the vendor, when the make supports it and the phone
               is not already registered. This is the button that means "ship
               it and forget it". */}
+          {/* Deregister does not depend on the vendor account being there. A
+              phone registered before the API key was taken away still has to
+              be something the portal can be told to stop registering; the row
+              then says the vendor was not asked. */}
           {server?.enabled &&
-            canAutoRegister(p.vendor) &&
             (p.redirect_status === 'registered' ? (
               <Button
                 size="sm"
@@ -436,7 +439,7 @@ export function Provisioning() {
               >
                 Deregister
               </Button>
-            ) : (
+            ) : !canAutoRegister(p.vendor) ? null : (
               <Button size="sm" variant="secondary" disabled={register.isPending} onClick={() => register.mutate(p)}>
                 {p.redirect_status === 'failed' ? 'Retry' : 'Register'}
               </Button>
