@@ -31,8 +31,9 @@ import {
 import {
   REDIRECT_VENDORS, ensureDeviceCredentials, ensureTenantCredentials, modelNeedsSerial,
   markRedirectRemoved, reconcileVendorDevices, vendorDevicesFor, vendorOfDevice,
-  removeAtVendor,
+  registerWithAccountCredentials, releaseTenantCredentials, removeAtVendor,
 } from '../services/device-redirect.js';
+import { withRedirectLock } from '../lib/redirect-lock.js';
 
 export const router = Router();
 
@@ -726,8 +727,10 @@ router.delete(
           WHERE tenant_id = ? AND status = 'active' AND redirect_status = 'registered'`,
       )
       .get(tenant.id).n;
-    db.prepare(`UPDATE tenants SET provisioning_user = '', provisioning_password = '' WHERE id = ?`)
-      .run(tenant.id);
+    db.prepare(
+      `UPDATE tenants SET provisioning_user = '', provisioning_password = '', provisioning_sent_at = NULL
+        WHERE id = ?`,
+    ).run(tenant.id);
     audit(req, {
       action: 'provisioning.account_credentials_cleared',
       entity: 'tenant',
@@ -1108,6 +1111,32 @@ router.get(
 );
 
 /**
+ * Runs a handler for one phone's registration once nothing else is part-way
+ * through with its MAC, and holds everything else off until it has finished.
+ *
+ * Register and Deregister each ask the vendor and then write down the answer.
+ * Overlapping -- with each other, with the sync an edit triggers, with the
+ * sweep -- is how the row and the vendor come to disagree. See
+ * lib/redirect-lock.js.
+ *
+ * The phone is read again once its turn comes, because that is the point of
+ * waiting: what was true when the button was pressed may not be now. A MAC
+ * that changed in the meantime is not what this turn was taken for, so the
+ * caller is told rather than carrying on about a different handset.
+ */
+function inTurnForDevice(req, handler) {
+  const asked = loadDevice(req);
+  requireCustomerAdmin(req);
+  return withRedirectLock(asked.mac_address, () => {
+    const device = loadDevice(req);
+    if (device.mac_address !== asked.mac_address) {
+      throw new HttpError(409, `${device.label} was changed while this was waiting its turn. Check the phone and try again.`);
+    }
+    return handler(device);
+  });
+}
+
+/**
  * Registers this handset's MAC with its vendor, pointing it here.
  *
  * The single action that turns a phone in a box into a phone that provisions
@@ -1118,9 +1147,7 @@ router.get(
  */
 router.post(
   '/devices/:id/redirect',
-  wrap(async (req, res) => {
-    const device = loadDevice(req);
-    requireCustomerAdmin(req);
+  wrap((req, res) => inTurnForDevice(req, async (device) => {
     const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(device.tenant_id);
 
     if (!device.mac_address) {
@@ -1161,11 +1188,9 @@ router.post(
     const model = db.prepare('SELECT model FROM phone_models WHERE id=?').get(device.phone_model_id)?.model;
 
     try {
-      await driver.register({
+      const sent = await registerWithAccountCredentials(driver, tenant.id, creds, {
         mac: device.mac_address,
         url,
-        user: creds.user,
-        password: creds.password,
         model,
         serial: device.serial_number || '',
         // Pressing Register on a phone that is already registered is a
@@ -1184,15 +1209,18 @@ router.post(
         tenantId: device.tenant_id,
         detail: { vendor, mac: device.mac_address },
       });
-      res.json({ data: publicState(device.id), vendor, credential_user: creds.user });
+      // What the vendor ended up holding, which is the account's own even if
+      // that changed while this was being sent.
+      res.json({ data: publicState(device.id), vendor, credential_user: sent.creds.user });
     } catch (err) {
       db.prepare(`UPDATE devices SET redirect_status='failed', redirect_error=? WHERE id=?`)
         .run(String(err.message).slice(0, 500), device.id);
       // Nothing at the vendor holds what this call just invented, and an
       // account credential left behind would change how every handset on the
       // account is served -- for a Register that failed. See
-      // ensureDeviceCredentials.
-      unmintCredentials(creds, 'tenants', tenant.id);
+      // ensureDeviceCredentials. Unless another registration has sent the
+      // account's in the meantime: see releaseTenantCredentials.
+      releaseTenantCredentials(creds, tenant.id);
       unmintCredentials(deviceCreds, 'devices', device.id);
       audit(req, {
         action: 'provisioning.redirect_failed',
@@ -1206,7 +1234,7 @@ router.post(
         `${vendor} would not register ${device.label}: ${redirectFailure(err.message, { serial: device.serial_number })}`,
       );
     }
-  }),
+  })),
 );
 
 /**
@@ -1229,9 +1257,7 @@ router.post(
  */
 router.delete(
   '/devices/:id/redirect',
-  wrap(async (req, res) => {
-    const device = loadDevice(req);
-    requireCustomerAdmin(req);
+  wrap((req, res) => inTurnForDevice(req, async (device) => {
     const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(device.tenant_id);
     const vendor = vendorOf(device);
     const { driver } = driverForDevice(tenant, vendor);
@@ -1282,7 +1308,7 @@ router.delete(
       detail: { vendor },
     });
     res.json({ data: publicState(device.id) });
-  }),
+  })),
 );
 
 /**
@@ -1313,11 +1339,14 @@ router.post(
     // One credential for the whole account, taken once outside the loop --
     // which is the point of it. Per handset, the last phone registered would
     // set the shared server entry's password and the rest would be refused.
-    const creds = ensureTenantCredentials(tenant);
+    const minted = ensureTenantCredentials(tenant);
+    // What is sent, which follows the account if its credential is replaced
+    // part-way through. See registerWithAccountCredentials.
+    let creds = minted;
 
     const registered = [];
     const failed = [];
-    for (const device of rows) {
+    const registerOne = async (device) => {
       const vendor = vendorOf(device);
       const { driver } = REDIRECT_VENDORS.has(vendor) ? driverForDevice(tenant, vendor) : { driver: null };
       const check = renderForDevice(device.id);
@@ -1328,20 +1357,19 @@ router.post(
         if (REDIRECT_VENDORS.has(vendor)) {
           failed.push({ device_id: device.id, label: device.label, error: check.problems[0] || `no ${vendor} account` });
         }
-        continue;
+        return;
       }
       const deviceCreds = ensureDeviceCredentials(device);
       const model = db.prepare('SELECT model FROM phone_models WHERE id=?').get(device.phone_model_id)?.model;
       try {
-        await driver.register({
+        const sent = await registerWithAccountCredentials(driver, tenant.id, creds, {
           mac: device.mac_address,
           url,
-          user: creds.user,
-          password: creds.password,
           model,
           serial: device.serial_number || '',
           replace: device.redirect_status === 'registered',
         });
+        creds = sent.creds;
         db.prepare(`UPDATE devices SET redirect_status='registered', redirect_error='', redirect_at=datetime('now') WHERE id=?`)
           .run(device.id);
         registered.push({ device_id: device.id, label: device.label });
@@ -1355,12 +1383,25 @@ router.post(
           error: redirectFailure(err.message, { serial: device.serial_number }),
         });
       }
+    };
+    for (const row of rows) {
+      // Each phone in its own turn, like a single Register -- see
+      // inTurnForDevice -- and read again when the turn comes. One that was
+      // deleted, switched off or given a different MAC while the phones before
+      // it were being done is no longer one of the phones this was asked for.
+      await withRedirectLock(row.mac_address, async () => {
+        const device = db
+          .prepare(`SELECT * FROM devices WHERE id = ? AND tenant_id = ? AND status = 'active' AND mac_address = ?`)
+          .get(row.id, tenant.id, row.mac_address);
+        if (device) await registerOne(device);
+      });
     }
     // The account's is hoisted out of the loop and so cannot be undone inside
-    // it. If nothing registered at all, nothing is holding it either -- and
+    // it. If nothing registered at all, nothing here is holding it -- and
     // keeping it would leave a whole account behind a password the vendor was
     // never given, off the back of a bulk register that achieved nothing.
-    if (!registered.length) unmintCredentials(creds, 'tenants', tenant.id);
+    // Kept all the same if some other registration has sent it meanwhile.
+    if (!registered.length) releaseTenantCredentials(minted, tenant.id);
     audit(req, {
       action: 'provisioning.redirect_bulk',
       entity: 'tenant',

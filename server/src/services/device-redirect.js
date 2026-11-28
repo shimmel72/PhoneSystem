@@ -1,6 +1,7 @@
 import { db } from '../db/index.js';
 import { decrypt, encrypt } from '../lib/secrets.js';
 import { randomText } from '../lib/slug.js';
+import { withRedirectLock } from '../lib/redirect-lock.js';
 import {
   normaliseVendorDevice, redirectDriver, redirectDriverOverride, redirectFailure,
 } from './redirect-provider.js';
@@ -275,7 +276,11 @@ export function ensureDeviceCredentials(device) {
   return { user, password, minted: true };
 }
 
-/** Undoes a credential this call minted, for a registration that then failed. */
+/**
+ * Undoes a handset's own credential that this call minted, for a registration
+ * that then failed. The account's is given back by releaseTenantCredentials,
+ * which has more to check.
+ */
 function unmint(creds, table, id) {
   if (!creds?.minted) return;
   db.prepare(`UPDATE ${table} SET provisioning_user = '', provisioning_password = '' WHERE id = ?`).run(id);
@@ -392,9 +397,118 @@ function otherRegistered(tenantId, exceptDeviceId) {
 function mintTenantCredentials(tenant) {
   const user = `prov-${tenant.slug}-${randomText(6)}`;
   const password = randomText(VENDOR_PASSWORD_MAX);
-  db.prepare('UPDATE tenants SET provisioning_user = ?, provisioning_password = ? WHERE id = ?')
-    .run(user, encrypt(password), tenant.id);
+  // A new credential is one no vendor has been handed yet, whatever was true
+  // of the one it replaces.
+  db.prepare(
+    `UPDATE tenants SET provisioning_user = ?, provisioning_password = ?, provisioning_sent_at = NULL
+      WHERE id = ?`,
+  ).run(user, encrypt(password), tenant.id);
   return { user, password };
+}
+
+/**
+ * Gives back an account credential this call minted, for a registration that
+ * then failed -- unless a vendor is holding it after all.
+ *
+ * The account's credential is one per account, so "this call minted it" does
+ * not mean "only this call used it". A second registration that began while
+ * this one was waiting on the vendor read the same credential and may have
+ * sent it; clearing it then leaves the vendor handing out a password the
+ * portal no longer has, on a row that says registered.
+ *
+ * So it is cleared only while it is still the one this call minted and
+ * nothing has recorded a vendor accepting it. The other order -- cleared
+ * here first, accepted by a vendor afterwards -- is settleTenantCredentials'
+ * to put right.
+ */
+export function releaseTenantCredentials(creds, tenantId) {
+  if (!creds?.minted) return false;
+  return db
+    .prepare(
+      `UPDATE tenants SET provisioning_user = '', provisioning_password = ''
+        WHERE id = ? AND provisioning_user = ? AND provisioning_sent_at IS NULL`,
+    )
+    .run(tenantId, creds.user).changes > 0;
+}
+
+/**
+ * Squares the account with what a vendor has just accepted.
+ *
+ * Called in the same turn as the vendor's answer, with the credential that
+ * was sent. Three things can be true of the account by then:
+ *
+ *   `held`        it still holds that credential. Noted as handed to a
+ *                 vendor, which is what stops a failure elsewhere clearing it.
+ *
+ *   `restored`    it holds none: a registration that minted this credential
+ *                 failed in the meantime and gave it back, not knowing it was
+ *                 on its way to a vendor. The vendor has it now, so the
+ *                 account has it again.
+ *
+ *   `superseded`  it holds a different one, minted since. Two cannot both be
+ *                 the account's, and the newer is the one every later phone
+ *                 will be sent -- so the caller registers this phone again
+ *                 with `current`.
+ */
+export function settleTenantCredentials(tenantId, sent) {
+  const row = db
+    .prepare('SELECT provisioning_user, provisioning_password FROM tenants WHERE id = ?')
+    .get(tenantId);
+  if (!row) return { state: 'held' };
+  if (row.provisioning_user === sent.user) {
+    db.prepare(
+      `UPDATE tenants SET provisioning_sent_at = coalesce(provisioning_sent_at, datetime('now')) WHERE id = ?`,
+    ).run(tenantId);
+    return { state: 'held' };
+  }
+  if (!row.provisioning_user) {
+    db.prepare(
+      `UPDATE tenants
+          SET provisioning_user = ?, provisioning_password = ?, provisioning_sent_at = datetime('now')
+        WHERE id = ?`,
+    ).run(sent.user, encrypt(sent.password), tenantId);
+    return { state: 'restored' };
+  }
+  return {
+    state: 'superseded',
+    current: { user: row.provisioning_user, password: decrypt(row.provisioning_password), minted: false },
+  };
+}
+
+/**
+ * Registers one MAC, and returns once the credential the vendor was given is
+ * the one the account holds.
+ *
+ * The one place the account credential is sent from, so that the register
+ * button, Register all and the automatic sync cannot come to different
+ * conclusions about what the vendor is holding.
+ *
+ * `args` is everything `driver.register` takes except the credential. Returns
+ * the vendor's answer and the credential that ended up at the vendor, which
+ * is not always the one passed in -- see `superseded` above. One further
+ * attempt is made for that, and a second replacement inside the same
+ * registration is thrown: something is minting credentials in a loop, and the
+ * caller's ordinary failure path records it for the sweep to retry.
+ */
+export async function registerWithAccountCredentials(driver, tenantId, creds, args) {
+  let using = creds;
+  for (let attempt = 0; ; attempt += 1) {
+    const outcome = await driver.register({
+      ...args,
+      user: using.user,
+      password: using.password,
+      // A second attempt is for a MAC the vendor accepted a moment ago.
+      ...(attempt ? { replace: true } : {}),
+    });
+    const settled = settleTenantCredentials(tenantId, using);
+    if (settled.state !== 'superseded') return { outcome, creds: using };
+    if (attempt) {
+      throw new Error(
+        'the account\'s provisioning credential was replaced twice while this phone was being registered',
+      );
+    }
+    using = settled.current;
+  }
 }
 
 /**
@@ -407,8 +521,35 @@ function mintTenantCredentials(tenant) {
  * phone. Everything else -- an edit, a create, the sweep -- is the portal
  * keeping the cloud in step by itself, and that must not undo a removal
  * somebody asked for.
+ *
+ * Takes its turn for the phone's MAC first -- see lib/redirect-lock.js -- so
+ * that it is never part-way through while a Register, a Deregister or a
+ * forget for the same MAC is. Everything it decides, it decides from the row
+ * as it stands once that turn has come.
  */
-export async function syncDeviceRedirect(deviceId, { reason = 'changed', explicit = false } = {}) {
+export async function syncDeviceRedirect(deviceId, options = {}) {
+  const macNow = () =>
+    db.prepare('SELECT mac_address FROM devices WHERE id = ?').get(Number(deviceId))?.mac_address ?? '';
+  // The turn is for a MAC, and the phone's MAC is what an edit changes. One
+  // that moved while this waited means the turn taken is for the wrong
+  // handset, so it is given up and taken again for the right one. Twice is
+  // enough: a phone being edited faster than that is left to the sweep.
+  for (let turn = 0; turn < 2; turn += 1) {
+    const mac = macNow();
+    const moved = Symbol('moved');
+    const res = await withRedirectLock(mac, () => (macNow() === mac ? syncInTurn(deviceId, options) : moved));
+    if (res !== moved) return res;
+  }
+  return {
+    attempted: false,
+    ok: false,
+    blocking: false,
+    reason: 'the phone was being changed while this waited its turn; the sweep picks it up',
+  };
+}
+
+/** The sync itself, for a caller that holds the turn for this phone's MAC. */
+async function syncInTurn(deviceId, { reason = 'changed', explicit = false } = {}) {
   // Before anything is looked up or recorded. The eligibility check below
   // writes `blocked` on an account that cannot register, and `blocked` is a
   // state the sweep retries -- so a removed phone that was merely edited on a
@@ -476,11 +617,9 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed', explici
       === REDIRECT_REMOVED;
 
   try {
-    const outcome = await driver.register({
+    const { outcome, creds: sent } = await registerWithAccountCredentials(driver, tenant.id, creds, {
       mac: device.mac_address,
       url,
-      user: creds.user,
-      password: creds.password,
       model,
       // The vendor's second identifier for the same handset. Sent when known
       // and left out when not, so a device recorded before this existed still
@@ -546,7 +685,7 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed', explici
       ok: true,
       mac: device.mac_address,
       url,
-      credential_user: creds.user,
+      credential_user: sent.user,
       // Set only when this call had to replace an account credential no cloud
       // would take. Nothing about this handset is wrong, but the *other*
       // registered phones now have cloud entries holding the old password, and
@@ -571,8 +710,9 @@ export async function syncDeviceRedirect(deviceId, { reason = 'changed', explici
     // account and the endpoint offers it to every handset on it, so a
     // registration that failed used to leave a password behind that changed
     // how the whole account was served. A credential that already existed is
-    // left alone: the cloud is holding that one.
-    unmint(creds, 'tenants', tenant.id);
+    // left alone: the cloud is holding that one. So is one this call minted
+    // that another registration has sent in the meantime.
+    releaseTenantCredentials(creds, tenant.id);
     unmint(deviceCreds, 'devices', device.id);
     console.error(`[redirect] ${device.mac_address} failed: ${err.message}`);
     return { attempted: true, ok: false, error: err.message, ...(removed ? { removed: true } : {}) };
@@ -829,8 +969,23 @@ function driverFor(tenant, vendor) {
  *
  * Queued first, then attempted. A vendor that refuses leaves the MAC on the
  * queue for the sweep; one that agrees clears it.
+ *
+ * Queued at once, before waiting for anything, so a process that dies while
+ * this waits its turn has still remembered the MAC. The vendor is then asked
+ * in turn for that MAC -- see lib/redirect-lock.js -- so an unregister is
+ * never in flight while a registration for the same handset is.
  */
-export async function forgetDeviceRedirect({ tenantId, vendor, mac }) {
+export async function forgetDeviceRedirect(item) {
+  if (!queueForget(item)) return { attempted: false };
+  return withRedirectLock(item.mac, () => forgetInTurn(item));
+}
+
+/** The forget itself, for a caller that holds the turn for this MAC. */
+async function forgetInTurn({ tenantId, vendor, mac }) {
+  // Again, now that the turn has come. A registration that finished while
+  // this waited takes the MAC off the queue, as it should for a MAC that is
+  // back in service -- but whoever called this has decided the MAC is to go,
+  // and if the vendor then refuses, something has to remember to ask again.
   if (!queueForget({ tenantId, vendor, mac })) return { attempted: false };
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
   if (!tenant) return { attempted: false };
@@ -1017,33 +1172,43 @@ export async function drainForgotten({ limit = 50 } = {}) {
     // forever.
     const item = { tenantId: row.tenant_id, vendor: row.vendor, mac: row.mac };
 
-    const live = db
-      .prepare('SELECT id FROM devices WHERE tenant_id = ? AND mac_address = ?')
-      .get(row.tenant_id, row.mac);
-    if (live) {
-      unqueueForget(item);
-      continue;
-    }
-    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(row.tenant_id);
-    // No tenant, or no account to ask any more: there is nothing this can ever
-    // do about it, and a row that can never be drained would be retried every
-    // quarter of an hour forever.
-    if (!tenant || !driverFor(tenant, row.vendor)) {
-      unqueueForget(item);
-      continue;
-    }
-    const account = accountFor(tenant, row.vendor)?.id;
-    if (unreachable.has(account)) {
-      markForgetFailed(item, unreachable.get(account));
-      failed += 1;
-      continue;
-    }
-    const res = await forgetDeviceRedirect(item);
-    if (res.ok) forgotten += 1;
-    else {
-      failed += 1;
-      if (res.unreachable) unreachable.set(account, res.error);
-    }
+    // Decided in turn for this MAC, from what is true once the turn has come.
+    // Looked at before waiting, a MAC that a registration was half-way
+    // through putting back in service would still read as nobody's, and the
+    // unregister sent for it would land on top of that registration.
+    await withRedirectLock(row.mac, async () => {
+      const queued = db.prepare('SELECT id FROM redirect_orphans WHERE id = ?').get(row.id);
+      // Forgotten or dropped by somebody else while this waited.
+      if (!queued) return;
+
+      const live = db
+        .prepare('SELECT id FROM devices WHERE tenant_id = ? AND mac_address = ?')
+        .get(row.tenant_id, row.mac);
+      if (live) {
+        unqueueForget(item);
+        return;
+      }
+      const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(row.tenant_id);
+      // No tenant, or no account to ask any more: there is nothing this can ever
+      // do about it, and a row that can never be drained would be retried every
+      // quarter of an hour forever.
+      if (!tenant || !driverFor(tenant, row.vendor)) {
+        unqueueForget(item);
+        return;
+      }
+      const account = accountFor(tenant, row.vendor)?.id;
+      if (unreachable.has(account)) {
+        markForgetFailed(item, unreachable.get(account));
+        failed += 1;
+        return;
+      }
+      const res = await forgetDeviceRedirect(item);
+      if (res.ok) forgotten += 1;
+      else {
+        failed += 1;
+        if (res.unreachable) unreachable.set(account, res.error);
+      }
+    });
   }
   return { considered: rows.length, forgotten, failed };
 }

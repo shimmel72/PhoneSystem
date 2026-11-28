@@ -21,6 +21,7 @@ import { assertTenantServed } from '../lib/service.js';
 import {
   REDIRECT_REMOVED, forgetDeviceRedirect, modelNeedsSerial, syncDeviceRedirect, vendorOfDevice,
 } from '../services/device-redirect.js';
+import { withRedirectLock } from '../lib/redirect-lock.js';
 import { asterisk } from '../services/asterisk.js';
 import { rebootEvent } from '../lib/reboot-event.js';
 
@@ -600,12 +601,20 @@ router.delete(
     // the make off. A handset removed here and left pointing at us would be
     // sent this account's configuration the next time it was plugged in
     // anywhere in the world.
-    await forgetDeviceRedirect({
-      tenantId: device.tenant_id,
-      vendor: vendorOfDevice(device),
-      mac: device.mac_address,
+    //
+    // The same two steps in the same order as ever, held together as one turn
+    // for this MAC -- see lib/redirect-lock.js. Apart, a sync or a Register
+    // that was waiting on the unregister could run in the moment between it
+    // finishing and the row going, and register a phone that was a line away
+    // from not existing, with nothing left to say the vendor should drop it.
+    await withRedirectLock(device.mac_address, async () => {
+      await forgetDeviceRedirect({
+        tenantId: device.tenant_id,
+        vendor: vendorOfDevice(device),
+        mac: device.mac_address,
+      });
+      db.prepare('DELETE FROM devices WHERE id = ?').run(device.id);
     });
-    db.prepare('DELETE FROM devices WHERE id = ?').run(device.id);
     audit(req, {
       action: 'device.deleted',
       entity: 'device',

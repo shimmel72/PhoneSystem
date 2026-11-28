@@ -352,6 +352,13 @@ export const ADDED_COLUMNS = [
   // hands out directly.
   ['tenants', 'provisioning_user', "TEXT NOT NULL DEFAULT ''"],
   ['tenants', 'provisioning_password', "TEXT NOT NULL DEFAULT ''"],
+  // When a vendor's cloud first accepted a registration carrying the
+  // credential above. NULL means nothing recorded it being handed to anybody,
+  // which is what lets a registration that failed give back a credential it
+  // minted -- and what stops it doing so once another registration has sent
+  // the same one. NULL on every account that predates this, which is right:
+  // only a credential a call minted itself is ever given back.
+  ['tenants', 'provisioning_sent_at', 'TEXT'],
   // Whether this handset's MAC has been registered with the vendor's
   // redirection service, so a phone shipped to a site nobody can reach still
   // finds its way here. '' means never attempted; the error is kept because

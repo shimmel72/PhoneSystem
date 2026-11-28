@@ -421,6 +421,20 @@ reason on it, and you press Deregister again once the vendor can be asked. Over
 the API this is `DELETE /provisioning/devices/:id/redirect`, which answers 502
 in that case, and `redirect_status` is `removed` once it has worked.
 
+**One thing at a time per phone.** Register, Deregister, Register all, the sync
+an edit triggers, the sweep and the forgetting of a deleted phone each ask the
+vendor something and then write down the answer. They take turns for the same
+MAC, so two of them are never part-way through at once — which is how a row
+used to end up saying *registered* about a MAC the vendor had just dropped, or
+*removed* about one it was pointing here again. A button pressed while
+something else is waiting on the vendor for that phone waits for it, then acts
+on the phone as it stands; if its MAC was changed in the meantime the request
+answers 409 and you press it again. With more than one node (`CLUSTER_ENABLED`)
+the turn is a lease in the database, good for `REDIRECT_LOCK_SECONDS` (90) if
+the node holding it dies. The one overlap this cannot order is a vendor that
+carries out a request *after* the portal stopped waiting for its answer; the
+vendor console is where that shows.
+
 > The direction is worth being clear about, because it is easy to get backwards:
 > **Yealink never fetches anything from this portal.** It holds one fact per MAC
 > — "when this handset asks, send it to `<url>`". The phone asks Yealink, is

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { once } from 'node:events';
+import express from 'express';
 
 /**
  * Telling the vendor's cloud about a handset without anybody remembering to.
@@ -1358,5 +1360,443 @@ describe('a phone deregistered while the portal was mid-way through registering 
     const other = makeDevice({ mac: '0004f20000c5', model: POLYCOM });
     svc.markRedirectRemoved(other, { vendorAsked: false });
     assert.equal(rowOf(other).redirect_error, '');
+  });
+});
+
+describe('an account credential a vendor has been handed', () => {
+  /**
+   * The account's provisioning credential is minted by the first registration
+   * that needs one, and given back if that registration fails -- nothing at
+   * the vendor holds it, and leaving it behind changes how the whole account
+   * is served.
+   *
+   * "Nothing holds it" was assumed, not checked. A second registration that
+   * started while the first was still waiting on the vendor read the same
+   * credential, sent it, and succeeded; the first then failed and cleared it.
+   * The vendor was left handing out a password this portal no longer had, the
+   * row said registered, and the phone was refused its file at zero-touch.
+   */
+  const accountRow = () => db.prepare('SELECT * FROM tenants WHERE id = 1').get();
+  const lastSent = (mac) => stub.registered(mac).at(-1);
+
+  /** Holds the vendor's answer for the MACs named; every other MAC is accepted at once. */
+  function vendorHolding(...macs) {
+    const gates = new Map(
+      macs.map((mac) => {
+        const gate = {};
+        gate.asked = new Promise((resolve) => { gate.reached = resolve; });
+        gate.answer = new Promise((resolve, reject) => {
+          gate.release = () => resolve({ ok: true });
+          gate.refuse = (why) => reject(new Error(why));
+        });
+        return [mac, gate];
+      }),
+    );
+    stub.register = async (args) => {
+      stub.calls.push({ op: 'register', ...args });
+      const gate = gates.get(args.mac);
+      if (!gate) return { ok: true };
+      gate.reached();
+      return gate.answer;
+    };
+    return (mac) => gates.get(mac);
+  }
+
+  beforeEach(() => {
+    delete stub.register;
+    delete stub.unregister;
+    // An account that has never had a credential, which is the only kind a
+    // registration mints one for.
+    db.prepare("UPDATE tenants SET provisioning_user = '', provisioning_password = '' WHERE id = 1").run();
+  });
+
+  test('a registration that fails does not clear the credential another one has already sent', async () => {
+    const first = makeDevice({ mac: '001565ad0001' });
+    const second = makeDevice({ mac: '001565ad0002' });
+    const gate = vendorHolding('001565ad0001');
+
+    const failing = svc.syncDeviceRedirect(first);
+    await gate('001565ad0001').asked;
+    // The first has minted the credential and is waiting. The second reads the
+    // same one, sends it, and the vendor takes it.
+    const other = await svc.syncDeviceRedirect(second);
+    assert.equal(other.ok, true);
+    const sent = lastSent('001565ad0002');
+    assert.ok(sent.user, 'this asserts nothing unless a credential went to the vendor');
+
+    gate('001565ad0001').refuse('the cloud is on fire');
+    await failing;
+
+    assert.equal(accountRow().provisioning_user, sent.user, 'the vendor is holding a credential the portal threw away');
+    assert.equal(svc.ensureTenantCredentials(accountRow()).password, sent.password);
+  });
+
+  test('nor one that is still on its way to the vendor', async () => {
+    // The other order. The failure lands while the second registration is
+    // still waiting, when nothing yet says the vendor has the credential; it
+    // is cleared, and then the vendor accepts it. It has to be put back.
+    const first = makeDevice({ mac: '001565ad0003' });
+    const second = makeDevice({ mac: '001565ad0004' });
+    const gate = vendorHolding('001565ad0003', '001565ad0004');
+
+    const failing = svc.syncDeviceRedirect(first);
+    await gate('001565ad0003').asked;
+    const succeeding = svc.syncDeviceRedirect(second);
+    await gate('001565ad0004').asked;
+    const sent = lastSent('001565ad0004');
+
+    gate('001565ad0003').refuse('the cloud is on fire');
+    await failing;
+    gate('001565ad0004').release();
+    assert.equal((await succeeding).ok, true);
+
+    assert.equal(accountRow().provisioning_user, sent.user, 'the vendor is holding a credential the portal threw away');
+    assert.equal(svc.ensureTenantCredentials(accountRow()).password, sent.password);
+  });
+
+  test('a phone registered with a credential the account has since replaced is registered again with the new one', async () => {
+    // And the third: between the failure clearing it and the slow registration
+    // being accepted, a different registration minted a new credential. Two
+    // cannot both be the account's, and a phone that was handed the old one
+    // would be refused -- so it is sent the one the account holds now.
+    const first = makeDevice({ mac: '001565ad0005' });
+    const slow = makeDevice({ mac: '001565ad0006' });
+    const third = makeDevice({ mac: '001565ad0007' });
+    const gate = vendorHolding('001565ad0005', '001565ad0006');
+
+    const failing = svc.syncDeviceRedirect(first);
+    await gate('001565ad0005').asked;
+    const late = svc.syncDeviceRedirect(slow);
+    await gate('001565ad0006').asked;
+    const old = lastSent('001565ad0006').user;
+
+    gate('001565ad0005').refuse('the cloud is on fire');
+    await failing;
+    assert.equal((await svc.syncDeviceRedirect(third)).ok, true);
+    const current = accountRow().provisioning_user;
+    assert.notEqual(current, old, 'this asserts nothing unless a new credential was minted');
+
+    // The held answer covers the second attempt as well; it has already been
+    // let go by then.
+    gate('001565ad0006').release();
+    const res = await late;
+
+    assert.equal(res.ok, true);
+    assert.equal(accountRow().provisioning_user, current, 'the newer credential was overwritten by the older one');
+    assert.equal(lastSent('001565ad0006').user, current, 'the phone was left holding a credential the account does not have');
+    assert.equal(res.credential_user, current);
+  });
+
+  test('a credential nobody was handed is still given back when its registration fails', async () => {
+    // The original rule, which this must not undo.
+    const id = makeDevice({ mac: '001565ad0008' });
+    stub.fail = 'the cloud is on fire';
+    await svc.syncDeviceRedirect(id);
+    assert.equal(accountRow().provisioning_user, '');
+  });
+
+  test('clearing the account credential forgets that a vendor was handed it', async () => {
+    // Otherwise the next credential minted would inherit "a vendor has this"
+    // from the one before it, and never be given back.
+    const id = makeDevice({ mac: '001565ad0009' });
+    await svc.syncDeviceRedirect(id);
+    assert.ok(accountRow().provisioning_sent_at, 'a registration the vendor accepted did not record that');
+
+    db.prepare("UPDATE tenants SET provisioning_user = '', provisioning_password = '' WHERE id = 1").run();
+    const again = makeDevice({ mac: '001565ad000a' });
+    stub.fail = 'the cloud is on fire';
+    await svc.syncDeviceRedirect(again);
+    assert.equal(accountRow().provisioning_user, '');
+  });
+});
+
+describe('two things at once for the same handset', () => {
+  /**
+   * Register, Deregister, Register all, the sync an edit triggers, the sweep
+   * and the queue of MACs to forget each ask the vendor something and then
+   * write down the answer. Part-way through at the same time for one MAC, the
+   * vendor keeps whichever request it applied last and the row keeps whichever
+   * answer came back last -- which need not be the same one. They take turns
+   * now; see lib/redirect-lock.js.
+   *
+   * The vendor here keeps a set of the MACs it holds, and changes it only
+   * when a call is *answered*. That is what makes an overlap visible: a call
+   * held open is one the vendor has not applied yet, so anything that slips
+   * in ahead of it is undone or overwritten when it lands.
+   */
+  const tick = (ms = 25) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+  /** The real routes, on a server of their own, as an administrator of Acme. */
+  async function portal(t) {
+    const { router: provisioning } = await import('../src/routes/provisioning.js');
+    const { router: devices } = await import('../src/routes/devices.js');
+    const { errorHandler } = await import('../src/lib/http.js');
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      req.user = { id: 1, role: 'customer_admin', tenant_id: 1, reseller_id: 1, email: 'admin@a.x' };
+      req.scope = {
+        assertTenant: (id) => assert.equal(id, 1),
+        resolveTenant: () => db.prepare('SELECT * FROM tenants WHERE id = 1').get(),
+      };
+      next();
+    });
+    app.use('/provisioning', provisioning);
+    app.use('/devices', devices);
+    app.use(errorHandler);
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    // Whatever is still open goes with it. A test that fails with a request
+    // waiting on the vendor would otherwise wait here for ever instead of
+    // saying what it failed on.
+    t.after(() => new Promise((resolve) => {
+      server.closeAllConnections();
+      server.close(resolve);
+    }));
+    return async (method, path) => {
+      const res = await fetch(`http://127.0.0.1:${server.address().port}${path}`, { method });
+      return { status: res.status, body: await res.json().catch(() => ({})) };
+    };
+  }
+
+  /**
+   * A vendor whose answer to one kind of call for one MAC can be held open.
+   * Everything else is answered at once.
+   */
+  function vendor(t, { holding, mac, starts = [] }) {
+    const held = new Set(starts);
+    const ops = [];
+    let reached;
+    const asked = new Promise((resolve) => { reached = resolve; });
+    let release;
+    const answer = new Promise((resolve) => { release = resolve; });
+    let used = false;
+    const call = (op, apply) => async (args) => {
+      stub.calls.push({ op, ...args });
+      if (op === holding && args.mac === mac && !used) {
+        used = true;
+        reached();
+        await answer;
+      }
+      apply(args.mac);
+      if (args.mac === mac) ops.push(op);
+      return { ok: true };
+    };
+    t.mock.method(stub, 'register', call('register', (m) => held.add(m)));
+    t.mock.method(stub, 'unregister', call('unregister', (m) => held.delete(m)));
+    // Let go of on the way out as well, for the same reason.
+    t.after(() => release());
+    // What was sent before this vendor stood in is not what a test is about.
+    stub.calls = [];
+    return { held, ops, asked, release };
+  }
+
+  const rowNow = (id) => db.prepare('SELECT * FROM devices WHERE id = ?').get(id);
+
+  beforeEach(() => {
+    delete stub.register;
+    delete stub.unregister;
+  });
+
+  test('Deregister pressed while a sync is asking the vendor waits, then leaves the vendor clear', async (t) => {
+    const mac = '001565ae0001';
+    const id = makeDevice({ mac });
+    const api = await portal(t);
+    const cloud = vendor(t, { holding: 'register', mac });
+
+    const syncing = svc.syncDeviceRedirect(id, { reason: 'sweep' });
+    await cloud.asked;
+    const removing = api('DELETE', `/provisioning/devices/${id}/redirect`);
+    await tick();
+    assert.equal(
+      stub.calls.filter((c) => c.op === 'unregister' && c.mac === mac).length, 0,
+      'the removal was sent while the registration was still on its way',
+    );
+
+    cloud.release();
+    const [sync, removed] = await Promise.all([syncing, removing]);
+
+    assert.equal(sync.ok, true);
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    assert.deepEqual(cloud.ops, ['register', 'unregister']);
+    assert.equal(rowNow(id).redirect_status, 'removed');
+    assert.equal(cloud.held.has(mac), false, 'the row says removed and the vendor is pointing the phone here');
+  });
+
+  test('a sync that arrives while a Deregister is waiting on the vendor does not register it again', async (t) => {
+    // The other way round, and the one no re-check could settle: the vendor
+    // has the removal and has not answered, an edit starts a sync, and
+    // whichever the vendor applied last used to win.
+    const mac = '001565ae0002';
+    const id = makeDevice({ mac });
+    await svc.syncDeviceRedirect(id);
+    const api = await portal(t);
+    const cloud = vendor(t, { holding: 'unregister', mac, starts: [mac] });
+
+    const removing = api('DELETE', `/provisioning/devices/${id}/redirect`);
+    await cloud.asked;
+    const syncing = svc.syncDeviceRedirect(id, { reason: 'changed' });
+    await tick();
+
+    cloud.release();
+    const [removed, sync] = await Promise.all([removing, syncing]);
+
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    assert.equal(sync.attempted, false);
+    assert.equal(sync.removed, true);
+    assert.deepEqual(cloud.ops, ['unregister'], 'the sync went to the vendor about a phone being deregistered');
+    assert.equal(rowNow(id).redirect_status, 'removed');
+    assert.equal(cloud.held.has(mac), false);
+  });
+
+  for (const how of ['Register', 'Register all', 'an explicit sync']) {
+    test(`${how} while a forget for the same MAC is in flight waits, and the phone ends registered`, async (t) => {
+      // A handset deleted and put back: the unregister for the old row is
+      // still on its way when the new one is registered. Sent at once, the
+      // registration landed first and the unregister took it away again --
+      // with the row saying registered and the phone coming up blank.
+      const mac = `001565ae01${String(['Register', 'Register all', 'an explicit sync'].indexOf(how)).padStart(2, '0')}`;
+      const api = await portal(t);
+      const cloud = vendor(t, { holding: 'unregister', mac, starts: [mac] });
+
+      const forgetting = svc.forgetDeviceRedirect({ tenantId: 1, vendor: 'yealink', mac });
+      await cloud.asked;
+      const id = makeDevice({ mac });
+      const registering =
+        how === 'an explicit sync'
+          ? svc.syncDeviceRedirect(id, { reason: 'requested', explicit: true })
+          : api('POST', how === 'Register' ? `/provisioning/devices/${id}/redirect` : '/provisioning/redirect/bulk');
+      await tick(how === 'Register all' ? 400 : 25);
+      assert.equal(stub.registered(mac).length, 0, 'the registration was sent while the unregister was still on its way');
+
+      cloud.release();
+      const [forgot, registered] = await Promise.all([forgetting, registering]);
+
+      assert.equal(forgot.ok, true);
+      if (how === 'an explicit sync') assert.equal(registered.ok, true);
+      else assert.equal(registered.status, 200, JSON.stringify(registered.body));
+      assert.deepEqual(cloud.ops, ['unregister', 'register']);
+      assert.equal(rowNow(id).redirect_status, 'registered');
+      assert.equal(cloud.held.has(mac), true, 'the row says registered and the vendor has dropped the phone');
+    });
+  }
+
+  test('Register pressed while a Deregister is waiting on the vendor is the one that stands', async (t) => {
+    // Two people, or one who changed their mind. The later request wins at
+    // the vendor and on the row alike, rather than one winning each.
+    const mac = '001565ae0003';
+    const id = makeDevice({ mac });
+    await svc.syncDeviceRedirect(id);
+    const api = await portal(t);
+    const cloud = vendor(t, { holding: 'unregister', mac, starts: [mac] });
+
+    const removing = api('DELETE', `/provisioning/devices/${id}/redirect`);
+    await cloud.asked;
+    const registering = api('POST', `/provisioning/devices/${id}/redirect`);
+    await tick();
+    assert.equal(stub.registered(mac).length, 0);
+
+    cloud.release();
+    const [removed, registered] = await Promise.all([removing, registering]);
+
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    assert.equal(registered.status, 200, JSON.stringify(registered.body));
+    assert.deepEqual(cloud.ops, ['unregister', 'register']);
+    assert.equal(rowNow(id).redirect_status, 'registered');
+    assert.equal(cloud.held.has(mac), true);
+  });
+
+  test('a sync waiting on a phone that is being deleted finds it gone, and registers nothing', async (t) => {
+    // Deleting asks the vendor to forget the MAC and then removes the row. A
+    // sync that had been waiting for the forget used to be able to run in the
+    // moment between the two, and register a phone that no longer existed.
+    const mac = '001565ae0004';
+    const id = makeDevice({ mac });
+    await svc.syncDeviceRedirect(id);
+    db.prepare("UPDATE devices SET redirect_status = 'failed' WHERE id = ?").run(id);
+    const api = await portal(t);
+    const cloud = vendor(t, { holding: 'unregister', mac, starts: [mac] });
+
+    const deleting = api('DELETE', `/devices/${id}`);
+    await cloud.asked;
+    const syncing = svc.syncDeviceRedirect(id, { reason: 'sweep' });
+    await tick();
+
+    cloud.release();
+    const [deleted, sync] = await Promise.all([deleting, syncing]);
+
+    assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
+    assert.equal(rowNow(id), undefined);
+    assert.equal(sync.attempted, false);
+    assert.deepEqual(cloud.ops, ['unregister']);
+    assert.equal(cloud.held.has(mac), false, 'the vendor is pointing a deleted phone here');
+    assert.equal(db.prepare('SELECT * FROM redirect_orphans WHERE mac = ?').get(mac), undefined);
+  });
+
+  test('a MAC corrected while a Register waited its turn is answered, not registered under the old one', async (t) => {
+    const mac = '001565ae0005';
+    const id = makeDevice({ mac });
+    const api = await portal(t);
+    const cloud = vendor(t, { holding: 'register', mac });
+
+    const syncing = svc.syncDeviceRedirect(id, { reason: 'sweep' });
+    await cloud.asked;
+    const registering = api('POST', `/provisioning/devices/${id}/redirect`);
+    await tick();
+    db.prepare("UPDATE devices SET mac_address = '001565ae0055' WHERE id = ?").run(id);
+
+    cloud.release();
+    const [, registered] = await Promise.all([syncing, registering]);
+
+    assert.equal(registered.status, 409, JSON.stringify(registered.body));
+    assert.match(registered.body.error, /changed while this was waiting its turn/);
+    assert.equal(stub.registered(mac).length, 1, 'the old MAC was registered a second time');
+  });
+
+  test('a failed Register does not clear the account credential a Register all has sent', async (t) => {
+    // The same overlap as "an account credential a vendor has been handed",
+    // through the two routes it was reported against.
+    db.prepare(
+      "UPDATE tenants SET provisioning_user = '', provisioning_password = '', provisioning_sent_at = NULL WHERE id = 1",
+    ).run();
+    const mac = '001565ae0006';
+    const id = makeDevice({ mac });
+    const api = await portal(t);
+    let refuse;
+    const answer = new Promise((_resolve, reject) => { refuse = () => reject(new Error('the cloud is on fire')); });
+    let reached;
+    const asked = new Promise((resolve) => { reached = resolve; });
+    let first = true;
+    t.mock.method(stub, 'register', async (args) => {
+      stub.calls.push({ op: 'register', ...args });
+      if (args.mac === mac && first) {
+        first = false;
+        reached();
+        return answer;
+      }
+      return { ok: true };
+    });
+
+    const single = api('POST', `/provisioning/devices/${id}/redirect`);
+    await asked;
+    const minted = db.prepare('SELECT provisioning_user FROM tenants WHERE id = 1').get().provisioning_user;
+    assert.ok(minted, 'this asserts nothing unless the single Register minted the credential');
+    const all = api('POST', '/provisioning/redirect/bulk');
+    await tick(400);
+    assert.ok(
+      stub.calls.some((c) => c.op === 'register' && c.mac !== mac && c.user === minted),
+      'this asserts nothing unless Register all sent the same credential for another phone',
+    );
+
+    refuse();
+    const [one, bulk] = await Promise.all([single, all]);
+
+    assert.equal(one.status, 502, JSON.stringify(one.body));
+    assert.equal(bulk.status, 200, JSON.stringify(bulk.body));
+    assert.equal(
+      db.prepare('SELECT provisioning_user FROM tenants WHERE id = 1').get().provisioning_user,
+      minted,
+      'the vendor is holding a credential the portal threw away',
+    );
   });
 });
