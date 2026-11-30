@@ -729,6 +729,12 @@ export const ADDED_COLUMNS = [
   ['tenants', 'autopay_since', 'TEXT'],
   ['payment_methods', 'processor_id', "TEXT NOT NULL DEFAULT ''"],
   ['payments', 'processor_id', 'TEXT'],
+  // Which processor each of those ids belongs to. An id is only good at the
+  // company that issued it, so when the processor changes, what the old one
+  // holds is kept as a record and not used.
+  ['tenants', 'processor_customer_of', "TEXT NOT NULL DEFAULT ''"],
+  ['payment_methods', 'processor', "TEXT NOT NULL DEFAULT ''"],
+  ['payments', 'processor', "TEXT NOT NULL DEFAULT ''"],
   ['payments', 'refunds_payment_id', 'INTEGER'],
   ['invoices', 'origin', "TEXT NOT NULL DEFAULT ''"],
   ['invoices', 'notified_at', 'TEXT'],
@@ -1691,6 +1697,28 @@ export function migrate() {
   // customer returned to and the processor's own notice reports it first.
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_processor
              ON payments(processor_id) WHERE processor_id IS NOT NULL`);
+
+  // Cards, payments and customer records from before each remembered its
+  // processor are all from the one processor the portal ever had. The portal
+  // is no longer connected to it, so they are labelled as its own: payments
+  // stay on their invoices, and the saved cards are kept but can no longer be
+  // charged from here. Autopay goes off with them -- it is consent to charge
+  // the card on file, and there is not one any more.
+  if (added.has('payment_methods.processor') || added.has('payments.processor') || added.has('tenants.processor_customer_of')) {
+    const FORMER = 'stripe';
+    const cards = db.prepare("UPDATE payment_methods SET processor = ? WHERE processor = '' AND processor_id != ''").run(FORMER).changes;
+    const paid = db.prepare("UPDATE payments SET processor = ? WHERE processor = '' AND processor_id IS NOT NULL").run(FORMER).changes;
+    const accounts = db
+      .prepare("UPDATE tenants SET processor_customer_of = ? WHERE processor_customer_of = '' AND processor_customer_id != ''")
+      .run(FORMER).changes;
+    const autopay = db.prepare('UPDATE tenants SET autopay = 0 WHERE autopay = 1').run().changes;
+    if (cards || paid || accounts || autopay) {
+      console.log(
+        `[db] card payments: ${paid} payment(s), ${cards} saved card(s) and ${accounts} account(s) labelled as ${FORMER}'s; `
+          + `autopay turned off on ${autopay} account(s), which have no card the portal can charge`,
+      );
+    }
+  }
 
   // Accounts already in service get the day they began, as near as the data
   // knows it: the day the first of their people who is on a plan was added.

@@ -110,9 +110,10 @@ Handing somebody a phone that configures itself:
 the file each vendor asks for, and how to serve them without publishing every
 SIP password on the account.
 
-Taking card payments — Pay now, cards on file, autopay, refunds — is
-[docs/payments.md](docs/payments.md): what to set up at Stripe, and what the
-portal will and will not charge.
+Card payments — Pay now, cards on file, autopay, refunds — are
+[docs/payments.md](docs/payments.md). No card processor is built in at the
+moment, so they are off and payments are recorded by hand; that page says what
+connecting one involves.
 
 Selling to a medical practice makes you a Business Associate, and this platform
 stores voicemail, recordings and faxes — so the conduit exception does not

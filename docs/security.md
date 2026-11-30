@@ -100,5 +100,5 @@ nothing.
 review of the code and its tests in a sandbox. It cannot see how the host is
 configured — the firewall, who can reach port 4000 or the switch's ports
 directly, the permissions on `server/.env`, whether backups are encrypted.
-`sudo node scripts/asterisk-doctor.mjs` and `npm run stripe-setup -- --check`
-cover part of that from the server itself.
+`sudo node scripts/asterisk-doctor.mjs` covers part of that from the server
+itself.
