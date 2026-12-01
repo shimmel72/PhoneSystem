@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { failedBans, failedBansSinceStart, rotationCovers, size, unbannableSettings } from '../../scripts/lib/switch-logs.mjs';
+import { asteriskJails, failedBans, failedBansSinceStart, rotationCovers, size, unbannableSettings } from '../../scripts/lib/switch-logs.mjs';
 
 /**
  * A ban that never reaches the firewall, and a log that nothing trims.
@@ -66,6 +66,32 @@ describe('a ban the firewall refused', () => {
     assert.deepEqual(failedBansSinceStart(after), []);
     // And with no restart in what was read, all of it counts.
     assert.equal(failedBansSinceStart(REFUSED)[0].count, 2);
+  });
+});
+
+describe('which jail is asked', () => {
+  // A server had fail2ban's own `asterisk` jail on beside this repository's.
+  // The stock one reads the journal and bans nobody; it came first in the
+  // list, was the one asked, and the report said "nobody is banned right
+  // now" about a server with 144 bans in the other.
+  const status = (list) => `Status\n|- Number of jail:\t4\n\`- Jail list:\t${list}\n`;
+
+  test('this repository\'s jail, when it is there, before any other', () => {
+    assert.deepEqual(asteriskJails(status('asterisk, phonesystem-asterisk, recidive, sshd')), ['phonesystem-asterisk', 'asterisk']);
+    assert.deepEqual(asteriskJails(status('phonesystem-asterisk, asterisk-tcp, sshd')), ['phonesystem-asterisk', 'asterisk-tcp']);
+  });
+
+  test('whatever Asterisk jail there is, when ours is not', () => {
+    assert.deepEqual(asteriskJails(status('asterisk, sshd')), ['asterisk']);
+    assert.deepEqual(asteriskJails(status('sshd, recidive')), []);
+    assert.deepEqual(asteriskJails(''), []);
+    assert.deepEqual(asteriskJails(undefined), []);
+  });
+
+  test('the doctor asks through it, in every place it picks a jail', () => {
+    const doctor = read('scripts', 'asterisk-doctor.mjs');
+    assert.doesNotMatch(doctor, /match\(\/\[\\w\.-\]\*asterisk/);
+    assert.ok(doctor.split('asteriskJails(').length - 1 >= 3);
   });
 });
 

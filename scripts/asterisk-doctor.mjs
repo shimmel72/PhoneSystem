@@ -44,7 +44,7 @@ import '../server/src/lib/env.js';
 import { srtpRequired } from '../server/src/lib/sip.js';
 import { repeatMinutes } from '../server/src/lib/auto-provision.js';
 import { pageVerdict } from '../server/src/services/call-quality.js';
-import { failedBansSinceStart, rotationCovers, size as sizeOf, unbannableSettings } from './lib/switch-logs.mjs';
+import { asteriskJails, failedBansSinceStart, rotationCovers, size as sizeOf, unbannableSettings } from './lib/switch-logs.mjs';
 
 /**
  * Whether systemd is here *and answering*.
@@ -710,10 +710,25 @@ if (sorcery.text) {
     // never go. It reports itself active and healthy while matching nothing,
     // forever. So ask what it has actually matched, and compare that to
     // whether there is anything in the log to match.
-    const name = (jails.match(/[\w.-]*asterisk[\w.-]*/i) || [])[0];
+    // The jail to ask is this repository's, when it is there: a server often
+    // has fail2ban's own `asterisk` jail switched on beside it, and that one
+    // answering for both is how "nobody is banned" gets said about a server
+    // with a hundred bans in the jail next to it.
+    const all = asteriskJails(jails);
+    const name = all[0];
     const detail = name ? fail2banStatus(name) : '';
     const failed = Number((detail.match(/Total failed:\s*(\d+)/) || [])[1] ?? -1);
     const usesJournal = /Journal matches:/i.test(detail);
+    // Another Asterisk jail that reads the journal does nothing at all. Not
+    // a fault while the first one works -- but it is a jail somebody believes
+    // in, and it counts for nothing.
+    const idle = all.slice(1).filter((j) => /Journal matches:/i.test(fail2banStatus(j)));
+    if (idle.length && !usesJournal) {
+      warn('fail2ban', `the ${idle.join(', ')} jail is also on, and reads the systemd journal, where Asterisk writes nothing -- ` +
+        `it matches nothing and bans nobody. ${name} is the one doing the work`,
+        `Turn it off so it is not mistaken for protection: printf '[${idle[0]}]\\nenabled = false\\n' | ` +
+          `sudo tee /etc/fail2ban/jail.d/zz-${idle[0]}-off.conf && sudo systemctl restart fail2ban`);
+    }
     const logHasEvents = (() => {
       for (const f of ['/var/log/asterisk/security', '/var/log/asterisk/messages']) {
         const read = readConf(f);
@@ -751,24 +766,24 @@ if (sorcery.text) {
 // Checked against what the portal already knows: the hosts its trunks point
 // at, and the addresses phones fetched their configuration from.
 {
-  const jailName = (() => {
+  const banJails = (() => {
     try {
-      const out = execFileSync('fail2ban-client', ['status'], {
+      return asteriskJails(execFileSync('fail2ban-client', ['status'], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
-      });
-      return (out.match(/[\w.-]*asterisk[\w.-]*/i) || [])[0] ?? '';
+      }));
     } catch {
-      return '';
+      return [];
     }
   })();
+  const jailName = banJails[0] ?? '';
 
-  const banned = (() => {
-    if (!jailName) return [];
-    const detail = fail2banStatus(jailName);
-    const line = (detail.match(/Banned IP list:\s*(.*)/) || [])[1] ?? '';
+  // Everybody any of them has banned: a carrier's address is as banned in
+  // one jail as in another.
+  const banned = [...new Set(banJails.flatMap((jail) => {
+    const line = (fail2banStatus(jail).match(/Banned IP list:\s*(.*)/) || [])[1] ?? '';
     return line.trim().split(/\s+/).filter(Boolean);
-  })();
+  }))];
 
   if (!jailName) {
     // The check above already said the jail is missing.
@@ -856,7 +871,7 @@ if (sorcery.text) {
   const jails = (() => {
     try {
       const out = execFileSync('fail2ban-client', ['status'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-      return ((out.match(/Jail list:\s*(.*)/) || [])[1] ?? '').split(/[,\s]+/).filter((j) => /asterisk/i.test(j));
+      return asteriskJails(out);
     } catch {
       return [];
     }

@@ -107,3 +107,22 @@ export function size(bytes) {
   const MB = 1024 ** 2;
   return bytes >= GB ? `${(bytes / GB).toFixed(1)} GB` : `${Math.round(bytes / MB)} MB`;
 }
+
+/**
+ * The jails that are about Asterisk, from `fail2ban-client status`, with
+ * this repository's own first.
+ *
+ * There is often more than one. fail2ban ships a jail called `asterisk`,
+ * and a server that turned it on before installing ours has both -- and
+ * "the first jail with asterisk in its name" is then the stock one, which
+ * on RHEL-family systems reads the journal, matches nothing and bans
+ * nobody. Asking that jail how things are going gets "nobody is banned"
+ * about a server with a hundred and fifty bans in the jail beside it.
+ */
+export function asteriskJails(statusText) {
+  const line = (/Jail list:\s*(.*)/.exec(String(statusText ?? '')) || [])[1] ?? '';
+  const jails = line.split(/[,\s]+/).filter((j) => /asterisk/i.test(j));
+  const ours = (j) => (/^phonesystem-/.test(j) ? 0 : 1);
+  return jails.sort((a, b) => ours(a) - ours(b));
+}
+
