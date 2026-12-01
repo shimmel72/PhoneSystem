@@ -96,8 +96,15 @@ describe('settings under which no ban can be made', () => {
   test('the jail this repo ships is not one of them', () => {
     const jail = settings(read('deploy', 'fail2ban', 'jail.d', 'phonesystem-asterisk.conf'));
     assert.match(jail, /^protocol\s*=\s*udp,tcp$/m);
-    assert.match(jail, /^banaction\s*=\s*nftables-multiport$/m);
+    // On every port: the switch answers SIP on more than the two listed
+    // (UDP 5080, the WebSocket port), and a ban on a list of ports left
+    // banned addresses being answered on the others.
+    assert.match(jail, /^banaction\s*=\s*nftables-allports$/m);
     assert.equal(unbannableSettings(jail), null);
+    const transports = read('deploy', 'asterisk', 'pjsip-transports.conf');
+    const listening = [...transports.matchAll(/^bind\s*=\s*[\d.]+:(\d+)/gm)].map((m) => m[1]).filter((p) => p !== '0');
+    const listed = /^port\s*=\s*(.*)$/m.exec(jail)[1].split(',').map((p) => p.trim());
+    assert.ok(listening.some((p) => !listed.includes(p)), 'every SIP port is in the list, so the reason for all-ports is gone');
     // With the system default a RHEL-family install supplies, and without
     // the line, it is -- which is how it shipped.
     const asShipped = `banaction = firewallcmd-rich-rules[actiontype=<multiport>]\n${jail.replace(/^banaction.*$/m, '')}`;

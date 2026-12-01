@@ -992,9 +992,11 @@ firewall refuses the command the count goes up all the same. The jail in this
 repository once asked for both protocols in a single rule, which firewalld
 refuses (`INVALID_PROTOCOL: udp,tcp`) — so `fail2ban-client status` showed
 thousands of bans and none of them existed. The jail now uses
-`banaction = nftables-multiport`, which makes a rule per protocol and also
-cuts off a flood that is already under way. Check it with an address nobody
-uses:
+`banaction = nftables-allports`, which handles both protocols, cuts off a
+flood that is already under way, and refuses a banned address on every port —
+the switch answers SIP on more than 5060 and 5061 (UDP 5080, the WebSocket
+port), and a ban on a list of ports is answered on the rest. Check it with an
+address nobody uses:
 
 ```bash
 sudo fail2ban-client set phonesystem-asterisk banip 192.0.2.1

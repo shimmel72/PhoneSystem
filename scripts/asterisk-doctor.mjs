@@ -864,7 +864,7 @@ if (sorcery.text) {
 
   if (jails.length) {
     const fixIt =
-      `printf '[%s]\\nbanaction = nftables-multiport\\n' ${jails[0]} | sudo tee ${F2B_ETC}/jail.d/zz-${jails[0]}-banaction.conf ` +
+      `printf '[%s]\\nbanaction = nftables-allports\\n' ${jails[0]} | sudo tee ${F2B_ETC}/jail.d/zz-${jails[0]}-banaction.conf ` +
       '&& sudo systemctl restart fail2ban';
     const refused = failedBansSinceStart(tail(F2B_LOG, 4 * 1024 * 1024)).filter((f) => /asterisk/i.test(f.jail));
 
