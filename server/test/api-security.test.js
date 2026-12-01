@@ -118,7 +118,7 @@ describe('what answers without a session', () => {
     'POST /api/quotes/public/:token/answer': "a prospect's quote link: the random token is the credential",
     'POST /api/mobile/wake-receipt': "a handset's wake receipt, authenticated by the wake's own id",
     'POST /api/webhooks/telnyx': "the carrier's signature on the exact bytes",
-    'POST /api/webhooks/stripe': "the card processor's signature on the exact bytes; 404 when no processor is configured",
+    'POST /api/webhooks/payments': "the card processor's signature on the exact bytes; 404 when no processor is connected, which is how the portal ships",
     'GET /prov/_check': "echoes the caller's own request headers, for setting up a proxy",
     'GET /prov/:token/:file': 'phone provisioning: token, an owned MAC and a time window',
   };
@@ -180,10 +180,10 @@ describe('what answers without a session', () => {
     assert.equal(link.body.data.email, undefined);
     const hook = await call('/webhooks/telnyx', { method: 'POST', body: { data: { event_type: 'x' } } });
     assert.ok(hook.status >= 400 && hook.status < 500, `an unsigned webhook answered ${hook.status}`);
-    // The processor's door: closed with no processor configured, and with
+    // The processor's door: closed with no processor connected, and with
     // one it takes a signature this request does not have.
-    const pay = await call('/webhooks/stripe', { method: 'POST', body: { type: 'payment_intent.succeeded' } });
-    assert.ok(pay.status >= 400 && pay.status < 500, `an unsigned payment notice answered ${pay.status}`);
+    const pay = await call('/webhooks/payments', { method: 'POST', body: { type: 'payment_succeeded' } });
+    assert.equal(pay.status, 404, `an unsigned payment notice answered ${pay.status}`);
   });
 });
 

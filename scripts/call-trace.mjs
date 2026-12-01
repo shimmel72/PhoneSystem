@@ -100,14 +100,29 @@ const stop = () => {
   rx(`logger remove channel ${channel}`);
 };
 process.on('exit', stop);
-process.on('SIGINT', () => {
-  stop();
-  try {
-    fs.rmSync(rawFile, { force: true });
-  } catch {}
-  console.log('\n  Trace turned off.\n');
-  process.exit(130);
-});
+// Every way this can be ended early, not only Ctrl-C. What is turned on
+// here writes a line for every SIP message and every packet of audio, and
+// left on it is gigabytes of log a day until the disk is full. A dropped
+// SSH session is a hangup and a `kill` is a terminate; both used to leave
+// it running with nobody there to notice.
+for (const [signal, code] of [['SIGINT', 130], ['SIGHUP', 129], ['SIGTERM', 143], ['SIGQUIT', 131]]) {
+  process.on(signal, () => {
+    stop();
+    try {
+      fs.rmSync(rawFile, { force: true });
+    } catch {}
+    // A hangup has no terminal left to write to.
+    if (signal !== 'SIGHUP') console.log('\n  Trace turned off.\n');
+    process.exit(code);
+  });
+}
+for (const event of ['uncaughtException', 'unhandledRejection']) {
+  process.on(event, (err) => {
+    stop();
+    console.error(`\n  The trace stopped on an error, and was turned off: ${err?.message ?? err}\n`);
+    process.exit(1);
+  });
+}
 
 const added = rx(`logger add channel ${channel} notice,warning,error,verbose(3),dtmf`);
 if (added.startsWith('!!') || /fail|unable|invalid/i.test(added)) {

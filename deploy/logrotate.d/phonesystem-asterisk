@@ -1,0 +1,70 @@
+# Keeps Asterisk's logs from filling the disk.
+#
+# Install:
+#   sudo cp deploy/logrotate.d/phonesystem-asterisk /etc/logrotate.d/
+#   sudo logrotate --debug /etc/logrotate.d/phonesystem-asterisk     # a dry run
+#
+# scripts/update.sh installs it for you when nothing under /etc/logrotate.d
+# already covers /var/log/asterisk.
+#
+# WHY THIS EXISTS
+#
+# Nothing trims these files unless something is told to. A switch on a public
+# address is sent registration guesses continuously, each one a line in
+# `messages` and another in `security`, and on one server that came to 48 GB
+# in eleven weeks. A full disk is not a slow portal: the portal cannot write
+# a sign-in, Asterisk cannot save a registration, and every phone drops at
+# once with nothing to say why.
+#
+# WHAT IT KEEPS
+#
+# A week, compressed, rotated daily -- and sooner than daily if a file passes
+# 500 MB, where logrotate is run more often than that (see the end).
+#
+# copytruncate, DELIBERATELY
+#
+# The usual recipe moves the file and tells Asterisk to reopen its logs
+# (`asterisk -rx "logger reload"`). When that command does not get through --
+# SELinux refusing logrotate the control socket, Asterisk not running at that
+# minute -- Asterisk goes on writing to the file that was moved, under its new
+# name, which nothing will rotate again. That is this file's whole purpose
+# failing silently. Copying and then emptying the file in place needs nothing
+# from Asterisk: it writes in append mode, so it carries on at the start of
+# the emptied file. The cost is that a line written in the instant between
+# the copy and the emptying is lost, and for these logs that is the right
+# trade.
+#
+# fail2ban reads `security` and notices a file that has become shorter: it
+# starts again from the top of it, which after a rotation is the present.
+#
+# THE su LINE
+#
+# logrotate will not touch a directory that a group other than root can write
+# to unless it is told which user to work as, and /var/log/asterisk usually
+# belongs to the asterisk user. update.sh fills the line in from whoever owns
+# the directory. Installing by hand, check with `stat -c '%U %G' /var/log/asterisk`
+# and, if that is not "root root", replace the commented line below with e.g.
+#     su asterisk asterisk
+
+/var/log/asterisk/messages
+/var/log/asterisk/security
+/var/log/asterisk/full
+/var/log/asterisk/debug
+/var/log/asterisk/queue_log
+{
+    daily
+    maxsize 500M
+    rotate 7
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+    # su OWNER GROUP
+}
+
+# To hold a file to the size above within the hour, not the day, run this
+# one file hourly as well -- logrotate only acts when it is run:
+#
+#   printf '#!/bin/sh\n/usr/sbin/logrotate /etc/logrotate.d/phonesystem-asterisk\n' \
+#     | sudo tee /etc/cron.hourly/phonesystem-asterisk-logs && sudo chmod 755 /etc/cron.hourly/phonesystem-asterisk-logs

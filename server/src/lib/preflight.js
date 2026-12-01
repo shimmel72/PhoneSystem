@@ -6,8 +6,7 @@ import { db } from '../db/index.js';
 import { parseRegistrarHost, isEncrypted, switchHasTls } from './sip.js';
 import { ENV_FILE, envFileProblems } from './env.js';
 import { sharedStorageProblems } from './shared-storage.js';
-import { processorConfig } from '../services/payment-processor.js';
-import { baseAddress } from '../services/stripe-setup.js';
+import { baseAddress, processorConfig } from '../services/payment-processor.js';
 
 /**
  * What is wrong with this deployment, checked at boot.

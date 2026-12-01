@@ -1,0 +1,109 @@
+/**
+ * Two things about a switch on a public address that look fine and are not:
+ * a ban that never reaches the firewall, and a log that nothing trims.
+ *
+ * They were found together. A server's disk filled with 48 GB of Asterisk
+ * logs; the portal could not write a sign-in and Asterisk could not save a
+ * registration, so the portal refused every login and every phone dropped.
+ * The logs were registration guessing -- 83 million refused attempts -- from
+ * addresses fail2ban listed as banned. Not one of those bans was in the
+ * firewall: the jail asked for both protocols in one rule, the firewall
+ * refused the rule, and fail2ban counted the ban anyway.
+ *
+ * `fail2ban-client status` showed a healthy jail with thousands of bans the
+ * whole time, which is why these are checked from what actually happened --
+ * the firewall's refusals in fail2ban's own log, and the size of the files --
+ * and not from what is configured.
+ *
+ * Kept apart from asterisk-doctor.mjs so it can be tested: nothing here
+ * reads a file or runs a command.
+ */
+
+/**
+ * Bans fail2ban could not carry out, from the text of its log.
+ *
+ * A failed ban is logged as an ERROR naming the jail and the action, and
+ * just before it, the firewall's own words on stderr. Returned per jail and
+ * action, with the firewall's reason and how many times.
+ */
+export function failedBans(logText) {
+  const found = new Map();
+  let reason = '';
+  for (const line of String(logText ?? '').split('\n')) {
+    const said = /\bERROR\b.*--\s*stderr:\s*'?(.*?)'?\s*$/.exec(line);
+    if (said) {
+      reason = said[1].replace(/^Error:\s*/i, '').trim();
+      continue;
+    }
+    const failed = /\bERROR\b\s+Failed to execute ban jail '([^']+)' action '([^']+)'/.exec(line);
+    if (!failed) continue;
+    const key = `${failed[1]}\n${failed[2]}`;
+    const entry = found.get(key) ?? { jail: failed[1], action: failed[2], reason: '', count: 0, last: '' };
+    entry.count += 1;
+    if (reason) entry.reason = reason;
+    entry.last = (/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/.exec(line) || [])[1] ?? entry.last;
+    found.set(key, entry);
+    reason = '';
+  }
+  return [...found.values()];
+}
+
+/**
+ * Failed bans since fail2ban last started, which is what says whether it is
+ * failing *now*. A fix is a changed setting and a restart, and the errors
+ * from before the restart stay in the log for weeks.
+ */
+export function failedBansSinceStart(logText) {
+  const text = String(logText ?? '');
+  // "Starting Fail2ban v1.0.2" is the first thing a start writes.
+  const at = text.lastIndexOf('Starting Fail2ban');
+  return failedBans(at === -1 ? text : text.slice(at));
+}
+
+/**
+ * Whether a jail's settings ask a firewalld rich rule for two protocols at
+ * once, which firewalld refuses (INVALID_PROTOCOL) -- so no ban is ever
+ * made. `settings` is the jail's effective options, as text of the form
+ * fail2ban's files use (`key = value` lines, later ones winning).
+ */
+export function unbannableSettings(settings) {
+  const value = (key) => {
+    const all = [...String(settings ?? '').matchAll(new RegExp(`^\\s*${key}\\s*=\\s*(.*?)\\s*$`, 'gm'))];
+    return all.length ? all.at(-1)[1] : '';
+  };
+  const protocol = value('protocol');
+  const banaction = value('banaction');
+  const several = protocol.split(',').map((p) => p.trim()).filter(Boolean).length > 1;
+  // The actions that take a list of protocols: fail2ban's nftables ones
+  // loop over it. Everything built on one iptables or firewalld rule does not.
+  const loops = /^nftables/.test(banaction);
+  return several && !loops ? { protocol, banaction } : null;
+}
+
+/**
+ * Whether anything trims the switch's logs: a logrotate file that names the
+ * directory or a file in it. `configs` is the text of each file under
+ * /etc/logrotate.d.
+ */
+export function rotationCovers(configs, logDir, file) {
+  const dir = String(logDir).replace(/\/+$/, '');
+  const target = `${dir}/${file}`;
+  for (const text of configs ?? []) {
+    // The paths before each "{", which may be several and may be globs.
+    for (const head of String(text).split('{').slice(0, -1)) {
+      const paths = head.split('}').at(-1).split(/\s+/).filter((p) => p.startsWith('/'));
+      for (const p of paths) {
+        const pattern = new RegExp(`^${p.replace(/[.+^$()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]')}$`);
+        if (pattern.test(target)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Sizes as a person reads them. */
+export function size(bytes) {
+  const GB = 1024 ** 3;
+  const MB = 1024 ** 2;
+  return bytes >= GB ? `${(bytes / GB).toFixed(1)} GB` : `${Math.round(bytes / MB)} MB`;
+}

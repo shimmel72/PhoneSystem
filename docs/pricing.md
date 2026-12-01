@@ -384,8 +384,9 @@ log. Two rules:
 - The automatic run does not remake an invoice that was deleted. If it should
   exist after all, run billing by hand.
 
-**Being paid.** With a card processor set up, each account is emailed its
-invoice and can pay it by card, and one on autopay is charged for it —
+**Being paid.** Payments are recorded by hand. No card processor is built in
+at the moment; with one connected, each account is emailed its invoice and can
+pay it by card, and one on autopay is charged for it —
 [payments.md](payments.md).
 
 **Settings**, in `server/.env`:

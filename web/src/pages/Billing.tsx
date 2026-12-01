@@ -313,7 +313,7 @@ export function Billing() {
                   <span className="tnum">•••• {c.last4}</span>
                   {c.is_default ? <Badge tone="good">default</Badge> : null}
                   {taking && !c.chargeable ? (
-                    <Badge tone="neutral" title="Noted before the portal could take cards. It cannot be charged — add the card again to use it.">
+                    <Badge tone="neutral" title="A note of a card, not one the portal can charge: it was typed in by hand, or saved with a card processor the portal no longer uses. Add the card again to use it.">
                       not chargeable
                     </Badge>
                   ) : null}
@@ -591,7 +591,7 @@ export function InvoiceDetail({
                     <span className="flex items-center gap-3">
                       {/* The platform's alone: the money comes out of its
                           account at the processor. */}
-                      {adminView && isSuper && taking && p.method === 'card' && p.processor_id && p.amount_cents - refundedOf(p) > 0 && (
+                      {adminView && isSuper && taking && p.method === 'card' && p.processor_id && (!p.processor || p.processor === cardPayments?.provider) && p.amount_cents - refundedOf(p) > 0 && (
                         <Button size="sm" variant="ghost" disabled={refund.isPending} onClick={() => askRefund(p)}>
                           Refund
                         </Button>

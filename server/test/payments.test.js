@@ -3,17 +3,19 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { startStripeStub } from './helpers/stripe-stub.js';
+import { execFileSync } from 'node:child_process';
+import { startFakeProcessor } from './helpers/fake-processor.js';
 import { allMail } from './helpers/mail.js';
 
 /**
  * Card payments.
  *
- * Against a stand-in for the processor (helpers/stripe-stub.js), so what is
- * proved is the portal's half: that it asks for the right thing, records
- * money once however the news arrives, never charges what nobody agreed to
- * have charged, and never has a card number to lose. That a real account
- * accepts these requests is checked in the processor's test mode, not here.
+ * No processor is built into the portal, so these run against one that does
+ * not exist (helpers/fake-processor.js), registered the way a real driver
+ * would be. What is proved is the portal's half: that it asks for the right
+ * thing, records money once however the news arrives, never charges what
+ * nobody agreed to have charged, and never has a card number to lose. A
+ * real driver's own calls are that driver's to test.
  */
 
 let stub;
@@ -47,7 +49,7 @@ function account({ seats = 2, email = true } = {}) {
 /** A card on file, saved the way a customer saves one: through the card page. */
 async function withCard(tenantId, { autopay = false } = {}) {
   const page = await pay.startCardSetup(tenantId, { base: 'https://portal.test', returnPath: '/billing', autopay });
-  const session = stub.state.sessions.get([...stub.state.sessions.keys()].at(-1));
+  const session = stub.lastSession();
   assert.equal(page.url, session.url);
   stub.completeSetup(session.id);
   return pay.confirmCheckout(session.id);
@@ -55,14 +57,13 @@ async function withCard(tenantId, { autopay = false } = {}) {
 const issuedOn = (invoiceId, date) => db.prepare('UPDATE invoices SET issued_at = ? WHERE id = ?').run(date, invoiceId);
 
 before(async () => {
-  stub = await startStripeStub();
+  stub = await startFakeProcessor();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'payments-'));
   outbox = path.join(dir, 'outbox');
   Object.assign(process.env, {
     DB_PATH: path.join(dir, 'test.db'),
-    STRIPE_SECRET_KEY: 'sk_test_stubkey',
-    STRIPE_WEBHOOK_SECRET: 'whsec_stubsecret',
-    STRIPE_API_URL: stub.url,
+    FAKE_PROCESSOR_URL: stub.url,
+    FAKE_PROCESSOR_SECRET: 'fake-signing-secret',
     PUBLIC_BASE_URL: 'https://portal.test',
     MAIL_DRIVER: 'file',
     MAIL_OUTBOX: outbox,
@@ -75,6 +76,7 @@ before(async () => {
   b = await import('../src/services/billing.js');
   pay = await import('../src/services/payments.js');
   proc = await import('../src/services/payment-processor.js');
+  await import('./helpers/register-fake-processor.js');
 
   db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'NW','nw')").run();
   db.prepare(
@@ -105,81 +107,95 @@ describe('configuration', () => {
     }
   };
 
-  test('no key means the portal only records payments', () => {
-    withEnv({ STRIPE_SECRET_KEY: undefined }, () => {
+  test('nothing is built in: with no processor registered there is nothing to turn on', () => {
+    // What the portal is as installed. Asked of a fresh copy of the module,
+    // since this process has registered the fake one.
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const p = await import('./src/services/payment-processor.js');
+         const none = p.processorConfig({});
+         const named = p.processorConfig({ PAYMENT_PROVIDER: 'stripe', STRIPE_SECRET_KEY: 'sk_live_whatever' });
+         const keyOnly = p.processorConfig({ STRIPE_SECRET_KEY: 'sk_live_whatever' });
+         console.log(JSON.stringify({ names: p.processorNames(), none, named, keyOnly, driver: p.paymentProcessor() }));`,
+      ],
+      { cwd: path.join(import.meta.dirname, '..'), env: { PATH: process.env.PATH } },
+    ).toString();
+    const got = JSON.parse(out.trim().split('\n').at(-1));
+    assert.deepEqual(got.names, []);
+    assert.deepEqual(got.none, { provider: 'none', enabled: false, test_mode: false, webhook: false, problems: [] });
+    assert.equal(got.driver, null);
+    // A setting left over from a processor that is gone is said, not obeyed.
+    assert.equal(got.named.enabled, false);
+    assert.match(got.named.problems.join(' '), /no card processor built in/);
+    // And a key for one, on its own, turns nothing on.
+    assert.deepEqual(got.keyOnly, got.none);
+  });
+
+  test('without its credentials a registered processor is off, and the portal only records payments', () => {
+    withEnv({ FAKE_PROCESSOR_URL: undefined }, () => {
       const c = proc.processorConfig();
       assert.equal(c.enabled, false);
+      assert.deepEqual(c.problems, []);
       assert.equal(proc.paymentProcessor(), null);
     });
   });
 
-  test('a publishable key is refused, and said to be the wrong key', () => {
-    withEnv({ STRIPE_SECRET_KEY: 'pk_live_abc' }, () => {
+  test('named and missing its credentials, it says so', () => {
+    withEnv({ PAYMENT_PROVIDER: 'fake', FAKE_PROCESSOR_URL: undefined }, () => {
       const c = proc.processorConfig();
       assert.equal(c.enabled, false);
-      assert.match(c.problems.join(' '), /publishable key/);
+      assert.match(c.problems.join(' '), /credentials are not set/);
     });
   });
 
-  test('a test key is called a test key, and a missing webhook secret is said', () => {
-    assert.equal(proc.processorConfig().test_mode, true);
-    withEnv({ STRIPE_SECRET_KEY: 'sk_live_abc', STRIPE_WEBHOOK_SECRET: undefined }, () => {
+  test('credentials the driver cannot use keep it off, with the reason', () => {
+    withEnv({ FAKE_PROCESSOR_URL: 'https://somewhere.example' }, () => {
+      const c = proc.processorConfig();
+      assert.equal(c.enabled, false);
+      assert.match(c.problems.join(' '), /not the address of a fake processor/);
+    });
+  });
+
+  test('test mode is called test mode, and a missing signing secret is said without turning it off', () => {
+    assert.deepEqual(
+      { provider: proc.processorConfig().provider, test: proc.processorConfig().test_mode, webhook: proc.processorConfig().webhook },
+      { provider: 'fake', test: true, webhook: true },
+    );
+    withEnv({ FAKE_PROCESSOR_MODE: 'live', FAKE_PROCESSOR_SECRET: undefined }, () => {
       const c = proc.processorConfig();
       assert.equal(c.enabled, true);
       assert.equal(c.test_mode, false);
       assert.equal(c.webhook, false);
-      assert.match(c.problems.join(' '), /STRIPE_WEBHOOK_SECRET/);
+      assert.match(c.problems.join(' '), /FAKE_PROCESSOR_SECRET/);
     });
   });
 
-  test('it can be switched off with the key still in place', () => {
+  test('a processor the portal does not know is refused by name', () => {
+    withEnv({ PAYMENT_PROVIDER: 'squarepay' }, () => {
+      const c = proc.processorConfig();
+      assert.equal(c.enabled, false);
+      assert.match(c.problems.join(' '), /"squarepay", which is not a card processor this portal knows\. It knows: fake/);
+    });
+  });
+
+  test('it can be switched off with the credentials still in place', () => {
     withEnv({ PAYMENT_PROVIDER: 'none' }, () => assert.equal(proc.processorConfig().enabled, false));
   });
 
-  test('nested parameters are encoded the way the processor reads them', () => {
-    const q = decodeURIComponent(proc.formEncode({ a: 1, b: { c: ['x', 'y'], d: { e: true } }, skip: undefined, none: null }));
-    assert.equal(q, 'a=1&b[c][0]=x&b[c][1]=y&b[d][e]=true');
-  });
-});
-
-describe('a notice is only believed with the processor\'s signature', () => {
-  const event = { id: 'evt_1', type: 'payment_intent.succeeded', data: { object: { id: 'pi_1' } } };
-  const verify = (args) => new proc.StripeDriver().verifyWebhook(args);
-
-  test('a good signature is accepted', () => {
-    const { body, header } = stub.sign(event);
-    const got = verify({ rawBody: Buffer.from(body), header });
-    assert.equal(got.ok, true);
-    assert.equal(got.event.id, 'evt_1');
+  test('a driver is registered under a plain name, with both halves', () => {
+    assert.throws(() => proc.registerProcessor('Not A Name!', { configure() {}, create() {} }), /not a name/);
+    assert.throws(() => proc.registerProcessor('half', { configure() {} }), /needs configure\(\) and create\(\)/);
   });
 
-  test('a body changed after signing is refused', () => {
-    const { body, header } = stub.sign(event);
-    assert.equal(verify({ rawBody: Buffer.from(body.replace('pi_1', 'pi_2')), header }).ok, false);
-  });
-
-  test('another secret is refused', () => {
-    const { body, header } = stub.sign(event, { secret: 'whsec_somebodyelse' });
-    assert.equal(verify({ rawBody: Buffer.from(body), header }).ok, false);
-  });
-
-  test('an old delivery replayed is refused', () => {
-    const { body, header } = stub.sign(event, { at: Math.floor(Date.now() / 1000) - 3600 });
-    assert.match(verify({ rawBody: Buffer.from(body), header }).reason, /too old/);
-  });
-
-  test('either of two signatures is enough, while a secret is being rolled', () => {
-    const { body, header } = stub.sign(event);
-    const [t, v1] = header.split(',');
-    assert.equal(verify({ rawBody: Buffer.from(body), header: `${t},v1=${'0'.repeat(64)},${v1}` }).ok, true);
-  });
-
-  test('no header, a malformed one and no secret are all refused', () => {
-    const { body } = stub.sign(event);
-    for (const header of [undefined, '', 'nonsense', 't=abc,v1=zz', `t=${Math.floor(Date.now() / 1000)}`]) {
-      assert.equal(verify({ rawBody: Buffer.from(body), header }).ok, false, String(header));
+  test('the portal\'s own address has to be one a processor can send people back to', () => {
+    assert.equal(proc.baseAddress({ PUBLIC_BASE_URL: 'https://portal.example/' }).ok, true);
+    assert.equal(proc.baseAddress({ PUBLIC_BASE_URL: 'http://localhost:4000' }).ok, true);
+    for (const bad of ['', 'not an address', 'http://portal.example', 'https://portal.example/app']) {
+      assert.equal(proc.baseAddress({ PUBLIC_BASE_URL: bad }).ok, false, bad);
     }
-    assert.equal(verify({ rawBody: Buffer.from(body), header: stub.sign(event).header, secret: '' }).ok, false);
   });
 });
 
@@ -196,38 +212,42 @@ describe('paying an invoice on the payment page', () => {
   test('the page is for what is outstanding, and comes back to the portal', async () => {
     const page = await pay.startInvoiceCheckout(invoice.id, { base: 'https://ignored.example', returnPath: '/open/7/billing' });
     assert.equal(page.amount_cents, invoice.total_cents);
-    const sent = stub.last('/v1/checkout/sessions').body;
-    assert.equal(sent.mode, 'payment');
-    assert.equal(sent.line_items[0].price_data.unit_amount, String(invoice.total_cents));
-    assert.equal(sent.line_items[0].price_data.currency, 'usd');
-    assert.deepEqual(sent.allowed_payment_method_types, ['card']);
-    assert.equal(sent.metadata.invoice_id, String(invoice.id));
-    assert.equal(sent.payment_intent_data.metadata.tenant_id, String(tenantId));
-    // The portal's own configured address, not one a request supplied.
-    assert.equal(sent.success_url, 'https://portal.test/open/7/billing?checkout={CHECKOUT_SESSION_ID}');
-    assert.equal(sent.cancel_url, 'https://portal.test/open/7/billing?checkout=cancelled');
-    session = stub.state.sessions.get([...stub.state.sessions.keys()].at(-1));
+    const sent = stub.last('createPaymentCheckout');
+    assert.equal(sent.amountCents, invoice.total_cents);
+    assert.equal(sent.invoiceId, invoice.id);
+    assert.equal(sent.tenantId, tenantId);
+    assert.equal(sent.description, `Invoice ${invoice.number}`);
+    assert.equal(sent.receiptEmail, `billing@a${tenantId}.x`);
+    // The portal's own configured address, not one a request supplied, with
+    // the place for the driver to put the page's id.
+    assert.equal(sent.successUrl, `https://portal.test/open/7/billing?checkout=${proc.CHECKOUT_PLACEHOLDER}`);
+    assert.equal(sent.cancelUrl, 'https://portal.test/open/7/billing?checkout=cancelled');
+    session = stub.lastSession();
     assert.equal(page.url, session.url);
   });
 
-  test('every request carries the key, the pinned version, and no card data', () => {
-    for (const r of stub.state.requests) {
-      assert.equal(r.headers.authorization, 'Bearer sk_test_stubkey');
-      assert.match(r.headers['stripe-version'], /^\d{4}-\d{2}-\d{2}/);
-      assert.doesNotMatch(r.raw, /card\[number\]|cvc|4242424242424242/);
+  test('nothing the portal hands a driver is a card number', () => {
+    // It has none to hand over: the page is the processor's.
+    for (const call of stub.state.calls) {
+      assert.doesNotMatch(JSON.stringify(call.args), /cvc|cvv|\b\d{13,19}\b/);
     }
   });
 
   test('the account is made at the processor once, and remembered', async () => {
     await pay.startInvoiceCheckout(invoice.id, { returnPath: '/billing' });
-    assert.equal(stub.requestsTo('/v1/customers').filter((r) => r.body.metadata.tenant_id === String(tenantId)).length, 1);
-    assert.match(tenantRow(tenantId).processor_customer_id, /^cus_/);
+    // Asked each time, and given the id it already has: only the first
+    // makes one.
+    const asked = stub.calls('ensureCustomer').filter((c) => c.tenantId === tenantId);
+    assert.equal(asked.filter((c) => !c.existingId).length, 1);
+    assert.equal([...stub.state.customers.values()].filter((c) => c.tenantId === tenantId).length, 1);
+    assert.match(tenantRow(tenantId).processor_customer_id, /^cust_/);
+    assert.equal(tenantRow(tenantId).processor_customer_of, 'fake');
   });
 
   test('a return address outside the portal is not used', async () => {
     for (const path of ['//evil.example/x', 'https://evil.example', '/billing\nLocation: x', '/a b']) {
       await pay.startInvoiceCheckout(invoice.id, { returnPath: path });
-      assert.equal(stub.last('/v1/checkout/sessions').body.success_url, 'https://portal.test/billing?checkout={CHECKOUT_SESSION_ID}', path);
+      assert.equal(stub.last('createPaymentCheckout').successUrl, `https://portal.test/billing?checkout=${proc.CHECKOUT_PLACEHOLDER}`, path);
     }
   });
 
@@ -253,20 +273,20 @@ describe('paying an invoice on the payment page', () => {
     const [p] = paymentsOn(invoice.id);
     assert.equal(p.amount_cents, invoice.total_cents);
     assert.equal(p.method, 'card');
-    assert.match(p.processor_id, /^pi_/);
+    assert.match(p.processor_id, /^pay_/);
+    assert.equal(p.processor, 'fake');
     assert.equal(invoiceOf(invoice.id).status, 'paid');
   });
 
   test('the same payment arriving again -- the page, then the notice -- is recorded once', async () => {
     const again = await pay.confirmCheckout(session.id);
     assert.equal(again.applied, false);
-    const pi = stub.state.sessions.get(session.id).payment_intent;
-    const notice = stub.event('payment_intent.succeeded', { id: pi, amount_received: invoice.total_cents, metadata: { invoice_id: String(invoice.id), tenant_id: String(tenantId) } });
+    const paymentId = stub.state.sessions.get(session.id).paymentId;
+    const notice = stub.event('payment_succeeded', { paymentId, amountCents: invoice.total_cents, invoiceId: invoice.id, tenantId });
     const first = await pay.handleProcessorEvent(notice);
     assert.equal(first.applied, false);
     assert.equal((await pay.handleProcessorEvent(notice)).reason, 'already handled');
-    const { _pi_meta, ...shown } = stub.state.sessions.get(session.id);
-    await pay.handleProcessorEvent(stub.event('checkout.session.completed', shown));
+    await pay.handleProcessorEvent(stub.event('checkout', { checkout: { id: session.id } }));
     assert.equal(paymentsOn(invoice.id).length, 1);
   });
 
@@ -279,10 +299,12 @@ describe('paying an invoice on the payment page', () => {
   test('a customer who closes the tab is still recorded, from the notice alone', async () => {
     const inv = b.generateInvoice(tenantId, '2027-04-05');
     await pay.startInvoiceCheckout(inv.id, { returnPath: '/billing' });
-    const id = [...stub.state.sessions.keys()].at(-1);
+    const id = stub.lastSession().id;
     stub.completePayment(id);
-    const { _pi_meta, ...shown } = stub.state.sessions.get(id);
-    const got = await pay.handleProcessorEvent(stub.event('checkout.session.completed', shown));
+    // The notice says which page; what happened on it is read back from the
+    // processor, so a notice cannot make a payment up.
+    const got = await pay.handleProcessorEvent(stub.event('checkout', { checkout: { id, paid: true, amountCents: 1 } }));
+    assert.equal(paymentsOn(inv.id)[0].amount_cents, inv.total_cents);
     assert.equal(got.applied, true);
     assert.equal(invoiceOf(inv.id).status, 'paid');
   });
@@ -290,10 +312,12 @@ describe('paying an invoice on the payment page', () => {
   test('a notice naming an account this portal does not have records nothing', async () => {
     const before = db.prepare('SELECT count(*) AS n FROM payments').get().n;
     await assert.rejects(
-      pay.handleProcessorEvent(stub.event('payment_intent.succeeded', { id: 'pi_stranger', amount_received: 100, metadata: { tenant_id: '999999' } })),
+      pay.handleProcessorEvent(stub.event('payment_succeeded', { paymentId: 'pay_stranger', amountCents: 100, tenantId: 999999 })),
       /not for an account/,
     );
-    await pay.handleProcessorEvent(stub.event('payment_intent.succeeded', { id: 'pi_other_product', amount_received: 100, metadata: {} }));
+    await pay.handleProcessorEvent(stub.event('payment_succeeded', { paymentId: 'pay_other_product', amountCents: 100 }));
+    // One the driver does not recognise is not acted on at all.
+    assert.equal((await pay.handleProcessorEvent(stub.event('customer.updated', { paymentId: 'pay_x' }))).handled, false);
     assert.equal(db.prepare('SELECT count(*) AS n FROM payments').get().n, before);
   });
 });
@@ -311,12 +335,14 @@ describe('a card on file', () => {
   test('is saved on the card page: the portal keeps the brand, the last four and an id', async () => {
     const got = await withCard(tenantId);
     assert.deepEqual({ kind: got.kind, done: got.done, last4: got.last4, autopay: got.autopay }, { kind: 'card', done: true, last4: '4242', autopay: false });
-    const sent = stub.last('/v1/checkout/sessions').body;
-    assert.equal(sent.mode, 'setup');
-    assert.deepEqual(sent.allowed_payment_method_types, ['card']);
-    assert.equal(sent.line_items, undefined);
+    const sent = stub.last('createSetupCheckout');
+    assert.equal(sent.tenantId, tenantId);
+    assert.equal(sent.autopay, false);
+    // A page that saves a card asks for no money.
+    assert.equal(sent.amountCents, undefined);
     const card = pay.cardOnFile(tenantId);
-    assert.match(card.processor_id, /^pm_/);
+    assert.match(card.processor_id, /^card_for_/);
+    assert.equal(card.processor, 'fake');
     assert.equal(card.brand, 'visa');
     assert.equal(card.is_default, 1);
     // Nothing that is a card number is in the table at all.
@@ -325,8 +351,7 @@ describe('a card on file', () => {
   });
 
   test('confirming the same card page twice keeps one card', async () => {
-    const id = [...stub.state.sessions.keys()].at(-1);
-    await pay.confirmCheckout(id);
+    await pay.confirmCheckout(stub.lastSession().id);
     assert.equal(db.prepare('SELECT count(*) AS n FROM payment_methods WHERE tenant_id = ?').get(tenantId).n, 1);
   });
 
@@ -372,12 +397,11 @@ describe('charging the card on file', () => {
     b.payInvoice(inv.id, { amountCents: 1000, method: 'check' });
     const got = await pay.chargeInvoice(inv.id);
     assert.equal(got.ok, true);
-    const sent = stub.last('/v1/payment_intents').body;
-    assert.equal(sent.amount, String(inv.total_cents - 1000));
-    assert.equal(sent.off_session, 'true');
-    assert.equal(sent.confirm, 'true');
-    assert.equal(sent.payment_method, pay.cardOnFile(tenantId).processor_id);
-    assert.deepEqual(sent.automatic_payment_methods, { enabled: 'true', allow_redirects: 'never' });
+    const sent = stub.last('charge');
+    assert.equal(sent.amountCents, inv.total_cents - 1000);
+    assert.equal(sent.paymentMethodId, pay.cardOnFile(tenantId).processor_id);
+    assert.equal(sent.customerId, tenantRow(tenantId).processor_customer_id);
+    assert.equal(sent.invoiceId, inv.id);
     assert.equal(invoiceOf(inv.id).status, 'paid');
   });
 
@@ -398,10 +422,10 @@ describe('charging the card on file', () => {
 
   test('a card whose bank wants the cardholder there is a refusal, not a charge', async () => {
     const inv = b.generateInvoice(tenantId, '2027-04-05');
-    stub.state.nextCharge.push('requires_action');
+    stub.state.nextCharge.push('needs_cardholder');
     const got = await pay.chargeInvoice(inv.id);
     assert.equal(got.ok, false);
-    assert.match(got.error, /requires authentication/);
+    assert.match(got.error, /cardholder to confirm/);
     assert.equal(paymentsOn(inv.id).length, 0);
   });
 
@@ -411,19 +435,20 @@ describe('charging the card on file', () => {
     const first = await pay.chargeInvoice(inv.id);
     assert.deepEqual({ ok: first.ok, transient: first.transient }, { ok: false, transient: true });
     assert.equal(invoiceOf(inv.id).pay_attempts, 0);
-    const key1 = stub.last('/v1/payment_intents').headers['idempotency-key'];
+    const key1 = stub.last('charge').idempotencyKey;
+    assert.ok(key1);
     const second = await pay.chargeInvoice(inv.id);
     assert.equal(second.ok, true);
-    assert.equal(stub.last('/v1/payment_intents').headers['idempotency-key'], key1);
+    assert.equal(stub.last('charge').idempotencyKey, key1);
     assert.equal(paymentsOn(inv.id).length, 1);
   });
 
   test('an account with no card, and a paid invoice, are refused before anything is asked', async () => {
     const bare = account();
     const inv = b.generateInvoice(bare, '2027-02-05');
-    const before = stub.requestsTo('/v1/payment_intents').length;
+    const before = stub.calls('charge').length;
     await assert.rejects(pay.chargeInvoice(inv.id), /no card on file/);
-    assert.equal(stub.requestsTo('/v1/payment_intents').length, before);
+    assert.equal(stub.calls('charge').length, before);
   });
 });
 
@@ -536,9 +561,9 @@ describe('the collection run', () => {
     const [p] = paymentsOn(inv.id);
     await pay.refundPayment(p.id);
     assert.equal(invoiceOf(inv.id).status, 'open');
-    const charges = stub.requestsTo('/v1/payment_intents').length;
+    const charges = stub.calls('charge').length;
     await run('2030-06-12T15:00:00Z');
-    assert.equal(stub.requestsTo('/v1/payment_intents').length, charges);
+    assert.equal(stub.calls('charge').length, charges);
   });
 
   test('invoices from before any of this are left alone, and so is a draft', async () => {
@@ -575,8 +600,8 @@ describe('refunds', () => {
   test('part of a payment goes back, and the invoice is owed that much again', async () => {
     const got = await pay.refundPayment(payment.id, { amountCents: 1000 });
     assert.equal(got.amount_cents, 1000);
-    assert.equal(stub.last('/v1/refunds').body.payment_intent, payment.processor_id);
-    assert.equal(stub.last('/v1/refunds').body.amount, '1000');
+    assert.equal(stub.last('refund').paymentId, payment.processor_id);
+    assert.equal(stub.last('refund').amountCents, 1000);
     const rows = paymentsOn(inv.id);
     assert.deepEqual(rows.map((r) => r.amount_cents), [inv.total_cents, -1000]);
     assert.equal(rows[1].method, 'refund');
@@ -585,9 +610,9 @@ describe('refunds', () => {
   });
 
   test('more than is left of it is refused, before the processor is asked', async () => {
-    const asked = stub.requestsTo('/v1/refunds').length;
+    const asked = stub.calls('refund').length;
     await assert.rejects(pay.refundPayment(payment.id, { amountCents: inv.total_cents }), /what is left of that payment/);
-    assert.equal(stub.requestsTo('/v1/refunds').length, asked);
+    assert.equal(stub.calls('refund').length, asked);
   });
 
   test('the rest goes back, and then there is nothing left to refund', async () => {
@@ -599,7 +624,7 @@ describe('refunds', () => {
 
   test('the processor\'s own notice of those refunds adds nothing', async () => {
     const n = paymentsOn(inv.id).length;
-    await pay.handleProcessorEvent(stub.event('charge.refunded', { id: 'ch_1', payment_intent: payment.processor_id, amount_refunded: inv.total_cents }));
+    await pay.handleProcessorEvent(stub.event('refunded', { paymentId: payment.processor_id, refundedCents: inv.total_cents }));
     assert.equal(paymentsOn(inv.id).length, n);
   });
 
@@ -607,7 +632,7 @@ describe('refunds', () => {
     const inv2 = b.generateInvoice(tenantId, '2027-03-05');
     await pay.chargeInvoice(inv2.id);
     const [p2] = paymentsOn(inv2.id);
-    const notice = stub.event('charge.refunded', { id: 'ch_2', payment_intent: p2.processor_id, amount_refunded: 500 });
+    const notice = stub.event('refunded', { paymentId: p2.processor_id, refundedCents: 500 });
     await pay.handleProcessorEvent(notice);
     await pay.handleProcessorEvent(notice);
     assert.deepEqual(paymentsOn(inv2.id).map((r) => r.amount_cents), [inv2.total_cents, -500]);
@@ -630,16 +655,144 @@ describe('refunds', () => {
     const inv4 = b.generateInvoice(tenantId, '2027-05-05');
     await pay.chargeInvoice(inv4.id);
     const [p4] = paymentsOn(inv4.id);
-    await pay.handleProcessorEvent(stub.event('charge.dispute.created', { id: 'dp_1', payment_intent: p4.processor_id, amount: 100, reason: 'product_not_received' }));
+    await pay.handleProcessorEvent(stub.event('dispute', { paymentId: p4.processor_id, amountCents: 100, reason: 'product_not_received' }));
     assert.match(invoiceOf(inv4.id).pay_error, /Disputed.*product not received/);
     assert.ok(db.prepare("SELECT 1 FROM audit_log WHERE action = 'payment.disputed' AND entity_id = ?").get(String(p4.id)));
   });
 });
 
+describe('what a processor the portal no longer uses left behind', () => {
+  // A saved card, a customer record and a payment are each only good at the
+  // company that issued them. When the processor changes they are kept, as
+  // the record of what happened, and never handed to the new one.
+  let tenantId;
+  let inv;
+  let oldCard;
+  let oldPayment;
+  before(() => {
+    tenantId = account();
+    db.prepare(
+      `INSERT INTO payment_methods (tenant_id, brand, last4, exp_month, exp_year, is_default, processor_id, processor)
+       VALUES (?,'visa','1111',1,2031,1,'pm_old','stripe')`,
+    ).run(tenantId);
+    db.prepare("UPDATE tenants SET processor_customer_id = 'cus_old', processor_customer_of = 'stripe' WHERE id = ?").run(tenantId);
+    inv = b.generateInvoice(tenantId, '2027-02-05');
+    db.prepare(
+      `INSERT INTO payments (tenant_id, invoice_id, amount_cents, method, reference, processor_id, processor)
+       VALUES (?,?,?,'card','visa ****1111','pi_old','stripe')`,
+    ).run(tenantId, inv.id, 1000);
+    oldCard = db.prepare("SELECT * FROM payment_methods WHERE processor_id = 'pm_old'").get();
+    oldPayment = db.prepare("SELECT * FROM payments WHERE processor_id = 'pi_old'").get();
+  });
+
+  test('its saved card is not a card on file, so it is never charged', async () => {
+    assert.equal(pay.cardOnFile(tenantId), undefined);
+    assert.throws(() => pay.setAutopay(tenantId, true), /Add a card first/);
+    const charges = stub.calls('charge').length;
+    await assert.rejects(pay.chargeInvoice(inv.id), /no card on file/);
+    // Nor by the collection run, however the account's autopay flag reads.
+    db.prepare("UPDATE tenants SET autopay = 1, autopay_since = '2020-01-01' WHERE id = ?").run(tenantId);
+    db.prepare("UPDATE invoices SET origin = 'auto' WHERE id = ?").run(inv.id);
+    const out = await pay.runCollections({ now: at('2027-02-10T15:00:00Z') });
+    assert.ok(!out.charged.some((c) => c.invoice_id === inv.id));
+    assert.equal(stub.calls('charge').length, charges);
+    db.prepare('UPDATE tenants SET autopay = 0 WHERE id = ?').run(tenantId);
+  });
+
+  test('its payment stays on the invoice, and is refunded where it was taken', async () => {
+    assert.equal(b.outstandingOnInvoice(inv.id), inv.total_cents - 1000);
+    const asked = stub.calls('refund').length;
+    await assert.rejects(pay.refundPayment(oldPayment.id), /taken through stripe, which this portal is no longer connected to/);
+    assert.equal(stub.calls('refund').length, asked);
+    assert.equal(paymentsOn(inv.id).length, 1);
+  });
+
+  test('and says the same with no processor connected at all', async () => {
+    const url = process.env.FAKE_PROCESSOR_URL;
+    delete process.env.FAKE_PROCESSOR_URL;
+    try {
+      await assert.rejects(pay.refundPayment(oldPayment.id), /taken through stripe/);
+      // One of the connected processor's own, with nothing connected, is
+      // simply "not set up".
+      db.prepare("UPDATE payments SET processor = '' WHERE id = ?").run(oldPayment.id);
+      await assert.rejects(pay.refundPayment(oldPayment.id), /not set up/);
+    } finally {
+      db.prepare("UPDATE payments SET processor = 'stripe' WHERE id = ?").run(oldPayment.id);
+      process.env.FAKE_PROCESSOR_URL = url;
+    }
+  });
+
+  test('its record of the account is not handed to the new processor', async () => {
+    await pay.startCardSetup(tenantId, { returnPath: '/billing' });
+    const asked = stub.calls('ensureCustomer').filter((c) => c.tenantId === tenantId).at(-1);
+    assert.equal(asked.existingId, '');
+    const row = tenantRow(tenantId);
+    assert.match(row.processor_customer_id, /^cust_/);
+    assert.equal(row.processor_customer_of, 'fake');
+  });
+
+  test('forgetting its card asks nobody, and a new card is the one on file', async () => {
+    stub.completeSetup(stub.lastSession().id);
+    await pay.confirmCheckout(stub.lastSession().id);
+    assert.equal(pay.cardOnFile(tenantId).processor, 'fake');
+    const detached = stub.state.detached.length;
+    await pay.removeCard(oldCard);
+    assert.equal(stub.state.detached.length, detached);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM payment_methods WHERE tenant_id = ?').get(tenantId).n, 1);
+  });
+
+  test('a database from when there was one processor is labelled as its, once, and autopay goes off', () => {
+    // The upgrade: the columns that say whose a card is do not exist yet.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'payments-upgrade-'));
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+         db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain,processor_customer_id,autopay,autopay_since)
+                     VALUES (1,1,'Had a card','a','a.x','cus_1',1,'2027-01-01'), (2,1,'Never did','b','b.x','',0,NULL)\`).run();
+         db.prepare(\`INSERT INTO payment_methods (tenant_id,brand,last4,exp_month,exp_year,is_default,processor_id)
+                     VALUES (1,'visa','4242',1,2031,1,'pm_1'), (2,'visa','0000',1,2031,1,'')\`).run();
+         db.prepare(\`INSERT INTO payments (tenant_id,amount_cents,method,processor_id)
+                     VALUES (1,5000,'card','pi_1'), (2,700,'check',NULL)\`).run();
+         db.exec('ALTER TABLE payment_methods DROP COLUMN processor; ALTER TABLE payments DROP COLUMN processor; ALTER TABLE tenants DROP COLUMN processor_customer_of');
+         migrate();
+         const read = () => ({
+           cards: db.prepare('SELECT processor FROM payment_methods ORDER BY id').all().map((r) => r.processor),
+           payments: db.prepare('SELECT processor FROM payments ORDER BY id').all().map((r) => r.processor),
+           tenants: db.prepare('SELECT processor_customer_of AS of, autopay, autopay_since FROM tenants ORDER BY id').all(),
+         });
+         const first = read();
+         // Later: another processor, a card saved with it, autopay agreed to again.
+         db.prepare("UPDATE tenants SET autopay = 1 WHERE id = 1").run();
+         db.prepare(\`INSERT INTO payment_methods (tenant_id,brand,last4,exp_month,exp_year,is_default,processor_id,processor)
+                     VALUES (1,'visa','9999',1,2032,1,'card_new','other')\`).run();
+         migrate();
+         console.log(JSON.stringify({ first, second: read() }));`,
+      ],
+      { cwd: path.join(import.meta.dirname, '..'), env: { PATH: process.env.PATH, DB_PATH: path.join(dir, 'old.db'), AUDIT_LOG_FILE: 'off' } },
+    ).toString();
+    const { first, second } = JSON.parse(out.trim().split('\n').at(-1));
+    // What a processor held is its; what was only ever noted by hand is nobody's.
+    assert.deepEqual(first.cards, ['stripe', '']);
+    assert.deepEqual(first.payments, ['stripe', '']);
+    assert.deepEqual(first.tenants, [
+      { of: 'stripe', autopay: 0, autopay_since: '2027-01-01' },
+      { of: '', autopay: 0, autopay_since: null },
+    ]);
+    // And it is not done again: consent given afterwards is left alone.
+    assert.equal(second.tenants[0].autopay, 1);
+    assert.deepEqual(second.cards, ['stripe', '', 'other']);
+  });
+});
+
 describe('with no processor configured', () => {
   test('nothing can be charged, and nobody starts being emailed invoices', async () => {
-    const key = process.env.STRIPE_SECRET_KEY;
-    delete process.env.STRIPE_SECRET_KEY;
+    const key = process.env.FAKE_PROCESSOR_URL;
+    delete process.env.FAKE_PROCESSOR_URL;
     try {
       const t = account();
       const inv = b.generateInvoice(t, '2027-02-05', { origin: 'auto' });
@@ -662,7 +815,7 @@ describe('with no processor configured', () => {
       assert.doesNotMatch(mail.text, /by card/);
     } finally {
       delete process.env.INVOICE_EMAILS;
-      process.env.STRIPE_SECRET_KEY = key;
+      process.env.FAKE_PROCESSOR_URL = key;
     }
   });
 

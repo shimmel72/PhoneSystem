@@ -1,7 +1,7 @@
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
-import { paymentProcessor, processorConfig, ProcessorError } from './payment-processor.js';
+import { CHECKOUT_PLACEHOLDER, paymentProcessor, processorConfig, ProcessorError } from './payment-processor.js';
 import { localDate, outstandingOnInvoice } from './billing.js';
 import { mailer } from './mailer.js';
 import { invoiceEmail, paymentFailedEmail } from './email-templates.js';
@@ -39,6 +39,15 @@ import { brandForTenant } from './branding.js';
  * A refund is a payment of a negative amount against the same invoice, so
  * every figure that sums payments -- what is outstanding, what was
  * collected in the year -- is right without knowing refunds exist.
+ *
+ * Which processor it is belongs to services/payment-processor.js, and none
+ * is built in at the moment: until one is, every function here that would
+ * move money refuses, and the portal records payments made some other way.
+ * A saved card, the processor's record of an account and a payment each
+ * remember which processor they belong to. One that belongs to a processor
+ * the portal is not connected to is kept, as a record, and never used: it
+ * is not shown as a card on file, not charged, and a refund of it is made
+ * where the payment was taken.
  */
 
 /** The smallest card charge the processor accepts, in cents. */
@@ -104,21 +113,23 @@ function returnUrls(base, returnPath) {
   }
   const sep = path.includes('?') ? '&' : '?';
   return {
-    // The processor fills the braces in with the session's id.
-    success: `${base}${path}${sep}checkout={CHECKOUT_SESSION_ID}`,
+    // The driver sees to it that the page's id is here when they come back.
+    success: `${base}${path}${sep}checkout=${CHECKOUT_PLACEHOLDER}`,
     cancel: `${base}${path}${sep}checkout=cancelled`,
   };
 }
 
 async function customerFor(d, tenant) {
+  // Another processor's id for this account means nothing to this one.
+  const existingId = tenant.processor_customer_of === d.name ? tenant.processor_customer_id : '';
   const id = await d.ensureCustomer({
-    existingId: tenant.processor_customer_id,
+    existingId,
     name: tenant.name,
     email: tenant.billing_email,
     tenantId: tenant.id,
   });
-  if (id !== tenant.processor_customer_id) {
-    db.prepare('UPDATE tenants SET processor_customer_id = ? WHERE id = ?').run(id, tenant.id);
+  if (id !== existingId) {
+    db.prepare('UPDATE tenants SET processor_customer_id = ?, processor_customer_of = ? WHERE id = ?').run(id, d.name, tenant.id);
   }
   return id;
 }
@@ -126,14 +137,21 @@ async function customerFor(d, tenant) {
 const tenantOf = (id) => db.prepare('SELECT * FROM tenants WHERE id = ?').get(id);
 const invoiceOf = (id) => db.prepare('SELECT * FROM invoices WHERE id = ?').get(id);
 
-/** The card an account is charged on: its default, among those the processor holds. */
+/**
+ * The card an account is charged on: its default, among those the connected
+ * processor holds. A card saved with a processor the portal no longer talks
+ * to cannot be charged, so it is not one -- and with no processor at all
+ * there is no card on file.
+ */
 export function cardOnFile(tenantId) {
+  const provider = processorConfig().provider;
+  if (provider === 'none') return undefined;
   return db
     .prepare(
-      `SELECT * FROM payment_methods WHERE tenant_id = ? AND processor_id != ''
+      `SELECT * FROM payment_methods WHERE tenant_id = ? AND processor_id != '' AND processor = ?
         ORDER BY is_default DESC, id DESC LIMIT 1`,
     )
-    .get(tenantId);
+    .get(tenantId, provider);
 }
 
 // ------------------------------------------------------------- pay now ---
@@ -190,7 +208,7 @@ export async function startCardSetup(tenantId, { base, returnPath, autopay = fal
  * against it, as more than was owed, for a person to refund -- dropping it
  * would leave the customer charged and the portal with no trace of it.
  */
-export function applyPayment({ invoiceId, tenantId, amountCents, processorId, reference = '' }) {
+export function applyPayment({ invoiceId, tenantId, amountCents, processorId, processor = '', reference = '' }) {
   return db.transaction(() => {
     const seen = db.prepare('SELECT * FROM payments WHERE processor_id = ?').get(processorId);
     const invoice = invoiceId ? invoiceOf(invoiceId) : null;
@@ -200,10 +218,10 @@ export function applyPayment({ invoiceId, tenantId, amountCents, processorId, re
     if (!owner || !tenantOf(owner)) throw new HttpError(404, 'That payment is not for an account on this portal');
     const info = db
       .prepare(
-        `INSERT INTO payments (tenant_id, invoice_id, amount_cents, method, reference, processor_id)
-         VALUES (?,?,?,?,?,?)`,
+        `INSERT INTO payments (tenant_id, invoice_id, amount_cents, method, reference, processor_id, processor)
+         VALUES (?,?,?,?,?,?,?)`,
       )
-      .run(owner, invoice?.id ?? null, amountCents, 'card', reference || processorId, processorId);
+      .run(owner, invoice?.id ?? null, amountCents, 'card', reference || processorId, processorId, processor);
 
     if (invoice && (invoice.status === 'open' || invoice.status === 'overdue') && outstandingOnInvoice(invoice.id) <= 0) {
       db.prepare(`UPDATE invoices SET status = 'paid', paid_at = datetime('now'), pay_error = '', pay_next_at = NULL WHERE id = ?`).run(invoice.id);
@@ -219,7 +237,7 @@ export function applyPayment({ invoiceId, tenantId, amountCents, processorId, re
 /** Keeps what may be kept of a card the processor saved: its id, brand and last four. */
 export async function saveCard(tenantId, paymentMethodId, { autopay = false } = {}) {
   const d = driver();
-  const have = db.prepare('SELECT * FROM payment_methods WHERE processor_id = ?').get(paymentMethodId);
+  const have = db.prepare('SELECT * FROM payment_methods WHERE processor_id = ? AND processor = ?').get(paymentMethodId, d.name);
   if (!have) {
     const card = await d.getCard(paymentMethodId);
     db.transaction(() => {
@@ -227,13 +245,13 @@ export async function saveCard(tenantId, paymentMethodId, { autopay = false } = 
       // that expired far more often than to sit beside it.
       db.prepare('UPDATE payment_methods SET is_default = 0 WHERE tenant_id = ?').run(tenantId);
       db.prepare(
-        `INSERT INTO payment_methods (tenant_id, brand, last4, exp_month, exp_year, holder, is_default, processor_id)
-         VALUES (?,?,?,?,?,?,1,?)`,
-      ).run(tenantId, card.brand, card.last4, card.exp_month, card.exp_year, card.holder ?? '', card.id);
+        `INSERT INTO payment_methods (tenant_id, brand, last4, exp_month, exp_year, holder, is_default, processor_id, processor)
+         VALUES (?,?,?,?,?,?,1,?,?)`,
+      ).run(tenantId, card.brand, card.last4, card.exp_month, card.exp_year, card.holder ?? '', card.id, d.name);
     })();
   }
   if (autopay) setAutopay(tenantId, true);
-  return db.prepare('SELECT * FROM payment_methods WHERE processor_id = ?').get(paymentMethodId);
+  return db.prepare('SELECT * FROM payment_methods WHERE processor_id = ? AND processor = ?').get(paymentMethodId, d.name);
 }
 
 /**
@@ -262,6 +280,7 @@ async function settleCheckout(d, session, allow = () => {}) {
       tenantId,
       amountCents: session.amountCents,
       processorId: session.paymentId,
+      processor: d.name,
     });
     return { kind: 'payment', done: true, applied, invoice_id: invoice?.id ?? null, number: invoice?.number ?? '', amount_cents: session.amountCents, tenant_id: tenantId };
   }
@@ -339,6 +358,7 @@ export async function chargeInvoice(invoiceId, { now = new Date() } = {}) {
       tenantId: tenant.id,
       amountCents: paid.amountCents,
       processorId: paid.paymentId,
+      processor: d.name,
       reference: `${card.brand} ****${card.last4}`,
     });
     db.prepare('UPDATE invoices SET pay_attempts = ?, pay_attempted_at = ? WHERE id = ?').run(attempt, now.toISOString(), invoice.id);
@@ -493,9 +513,9 @@ const refundedOn = (paymentId) =>
  */
 function recordRefund(payment, { amountCents, processorId }) {
   db.prepare(
-    `INSERT INTO payments (tenant_id, invoice_id, amount_cents, method, reference, processor_id, refunds_payment_id)
-     VALUES (?,?,?,?,?,?,?)`,
-  ).run(payment.tenant_id, payment.invoice_id, -amountCents, 'refund', processorId, processorId, payment.id);
+    `INSERT INTO payments (tenant_id, invoice_id, amount_cents, method, reference, processor_id, processor, refunds_payment_id)
+     VALUES (?,?,?,?,?,?,?,?)`,
+  ).run(payment.tenant_id, payment.invoice_id, -amountCents, 'refund', processorId, processorId, payment.processor ?? '', payment.id);
   if (payment.invoice_id) {
     const invoice = invoiceOf(payment.invoice_id);
     if (invoice?.status === 'paid' && outstandingOnInvoice(invoice.id) > 0) {
@@ -506,12 +526,22 @@ function recordRefund(payment, { amountCents, processorId }) {
 
 /** Sends money back to the card a payment was made with: all of it, or part. */
 export async function refundPayment(paymentId, { amountCents } = {}) {
-  const d = driver();
   const payment = db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId);
   if (!payment) throw new HttpError(404, 'Payment not found');
   if (!payment.processor_id || payment.amount_cents <= 0 || payment.method !== 'card') {
     throw new HttpError(409, 'Only a card payment taken through the portal can be refunded from here.');
   }
+  // The money is wherever it was taken. A processor the portal is no longer
+  // connected to still has it, and is the only place it can be sent back from.
+  const d = paymentProcessor();
+  if (payment.processor && payment.processor !== d?.name) {
+    throw new HttpError(
+      409,
+      `That payment was taken through ${payment.processor}, which this portal is no longer connected to. `
+        + `Refund it in ${payment.processor}'s own dashboard; the invoice here is not changed by that, so adjust it by hand.`,
+    );
+  }
+  if (!d) driver();
   const already = refundedOn(payment.id);
   const left = payment.amount_cents - already;
   const amount = amountCents ?? left;
@@ -541,12 +571,14 @@ export async function refundPayment(paymentId, { amountCents } = {}) {
 /** Forgets a card, here and at the processor. The last one takes autopay with it. */
 export async function removeCard(card) {
   const d = paymentProcessor();
-  if (card.processor_id && d) {
+  // Only the processor that holds a card can be asked to forget it. One
+  // saved with a processor the portal no longer talks to is forgotten here.
+  if (card.processor_id && d && card.processor === d.name) {
     try {
       await d.detachCard(card.processor_id);
     } catch (err) {
       // Already gone at the processor is the outcome that was wanted.
-      if (!(err instanceof ProcessorError) || (err.code !== 'resource_missing' && err.status !== 404 && err.status !== 400)) throw err;
+      if (!(err instanceof ProcessorError) || !err.missing) throw err;
     }
   }
   db.transaction(() => {
@@ -585,7 +617,7 @@ export async function handleProcessorEvent(event) {
     }
     case 'payment_succeeded': {
       if (!e.invoiceId && !e.tenantId) break;
-      const { applied } = applyPayment({ invoiceId: e.invoiceId, tenantId: e.tenantId, amountCents: e.amountCents, processorId: e.paymentId });
+      const { applied } = applyPayment({ invoiceId: e.invoiceId, tenantId: e.tenantId, amountCents: e.amountCents, processorId: e.paymentId, processor: d.name });
       result.applied = applied;
       break;
     }

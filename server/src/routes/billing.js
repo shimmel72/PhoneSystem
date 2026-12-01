@@ -31,7 +31,6 @@ import {
   startInvoiceCheckout,
 } from '../services/payments.js';
 import { ProcessorError } from '../services/payment-processor.js';
-import { inspectSetup } from '../services/stripe-setup.js';
 
 export const router = Router();
 
@@ -706,27 +705,6 @@ router.get(
 );
 
 /**
- * Asks the processor whether card payments are really set up: that it
- * accepts the key, that the account may charge, that it has a webhook for
- * this portal with the right events. The settings page can only say what
- * was typed into server/.env; this says whether it works.
- *
- * The platform's alone, and it returns what kind of key is in place and
- * whether it is accepted -- never the key or the signing secret, which no
- * route in the portal reads back out.
- */
-router.post(
-  '/card-payments/check',
-  requireRole('super_admin'),
-  wrap(async (req, res) => {
-    req.audited = true; // A look, not a change.
-    const report = await inspectSetup();
-    const last = db.prepare('SELECT type, received_at FROM processor_events ORDER BY received_at DESC LIMIT 1').get();
-    res.json({ data: { ...report, last_notice: last ?? null } });
-  }),
-);
-
-/**
  * Opens the processor's page to pay an invoice. The account's own
  * administrators can, as well as whoever bills them: unlike recording a
  * payment, this moves money, so there is nothing for anybody to claim.
@@ -978,10 +956,14 @@ router.get(
       data: db
         .prepare('SELECT * FROM payment_methods WHERE tenant_id = ? ORDER BY is_default DESC, id')
         .all(tenant.id)
-        // Whether the processor holds it, not the processor's id for it: a
-        // card typed in before cards could be charged is a note of a card,
-        // and the screen should say so rather than list it as one.
-        .map(({ processor_id, ...card }) => ({ ...card, chargeable: Boolean(processor_id) })),
+        // Whether the connected processor holds it, not its id for it: a card
+        // typed in when cards could not be charged, or saved with a processor
+        // the portal no longer talks to, is a note of a card, and the screen
+        // should say so rather than list it as one.
+        .map(({ processor_id, processor, ...card }) => ({
+          ...card,
+          chargeable: Boolean(processor_id) && processor === processorStatus().provider,
+        })),
     });
   }),
 );

@@ -44,6 +44,7 @@ import '../server/src/lib/env.js';
 import { srtpRequired } from '../server/src/lib/sip.js';
 import { repeatMinutes } from '../server/src/lib/auto-provision.js';
 import { pageVerdict } from '../server/src/services/call-quality.js';
+import { failedBansSinceStart, rotationCovers, size as sizeOf, unbannableSettings } from './lib/switch-logs.mjs';
 
 /**
  * Whether systemd is here *and answering*.
@@ -820,6 +821,201 @@ if (sorcery.text) {
     if (!carrierBanned.length && !officeBanned.length) {
       ok('fail2ban bans',
         `${banned.length} banned, none of them a carrier address or a site a phone provisioned from`);
+    }
+  }
+}
+
+// Whether a ban reaches the firewall, which nothing above can tell.
+//
+// fail2ban counts a ban when it decides on one. Carrying it out is a command
+// to the firewall, and when the firewall refuses that command the count goes
+// up all the same: the jail reports thousands of bans, the list is full of
+// addresses, and every one of them is still being answered. The jail this
+// repo shipped did exactly that -- it asked for two protocols in one rule --
+// and the only place it showed was fail2ban's own log.
+//
+// So: read that log for refusals since fail2ban last started, read the
+// jail's settings for the combination that is always refused, and where
+// there is a ban list and an nftables ruleset, look for a banned address in
+// it.
+{
+  const F2B_LOG = process.env.FAIL2BAN_LOG || '/var/log/fail2ban.log';
+  const F2B_ETC = process.env.FAIL2BAN_ETC || '/etc/fail2ban';
+  const tail = (file, bytes) => {
+    try {
+      const { size } = fs.statSync(file);
+      const fd = fs.openSync(file, 'r');
+      const buf = Buffer.alloc(Math.min(size, bytes));
+      fs.readSync(fd, buf, 0, buf.length, size - buf.length);
+      fs.closeSync(fd);
+      return buf.toString('utf8');
+    } catch {
+      return '';
+    }
+  };
+  const jails = (() => {
+    try {
+      const out = execFileSync('fail2ban-client', ['status'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      return ((out.match(/Jail list:\s*(.*)/) || [])[1] ?? '').split(/[,\s]+/).filter((j) => /asterisk/i.test(j));
+    } catch {
+      return [];
+    }
+  })();
+
+  if (jails.length) {
+    const fixIt =
+      `printf '[%s]\\nbanaction = nftables-allports\\n' ${jails[0]} | sudo tee ${F2B_ETC}/jail.d/zz-${jails[0]}-banaction.conf ` +
+      '&& sudo systemctl restart fail2ban';
+    const refused = failedBansSinceStart(tail(F2B_LOG, 4 * 1024 * 1024)).filter((f) => /asterisk/i.test(f.jail));
+
+    // The settings, for a server where nobody has been banned since the
+    // restart and the log is therefore silent. Every file that can set them,
+    // in the order fail2ban reads them.
+    const settings = (jail) => {
+      const files = ['jail.conf', 'jail.local'].map((f) => path.join(F2B_ETC, f));
+      try {
+        files.splice(1, 0, ...fs.readdirSync(path.join(F2B_ETC, 'jail.d')).sort().map((f) => path.join(F2B_ETC, 'jail.d', f)));
+      } catch {}
+      let found = '';
+      for (const file of files) {
+        let text = '';
+        try {
+          text = fs.readFileSync(file, 'utf8');
+        } catch {
+          continue;
+        }
+        for (const section of ['DEFAULT', jail]) {
+          const at = text.search(new RegExp(`^\\[${section.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]\\s*$`, 'm'));
+          if (at === -1) continue;
+          const body = text.slice(at).split('\n').slice(1);
+          const end = body.findIndex((l) => /^\[/.test(l));
+          found += `${(end === -1 ? body : body.slice(0, end)).join('\n')}\n`;
+        }
+      }
+      return found;
+    };
+    const unbannable = jails.map((jail) => ({ jail, ...unbannableSettings(settings(jail)) })).filter((j) => j.protocol);
+
+    // And the thing itself: is somebody fail2ban says is banned in the
+    // firewall's rules? Only answerable where the rules can be listed.
+    const absent = (() => {
+      const detail = fail2banStatus(jails[0]);
+      const banned = ((detail.match(/Banned IP list:\s*(.*)/) || [])[1] ?? '').trim().split(/\s+/).filter(Boolean);
+      if (!banned.length) return null;
+      let rules = '';
+      try {
+        rules = execFileSync('nft', ['list', 'ruleset'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
+      } catch {
+        return null;
+      }
+      if (!rules.trim()) return null;
+      const sample = banned.slice(0, 5);
+      const missing = sample.filter((ip) => !rules.includes(ip));
+      return { banned: banned.length, sample: sample.length, missing };
+    })();
+
+    if (refused.length) {
+      const worst = refused.sort((a, b) => b.count - a.count)[0];
+      bad('fail2ban enforcement',
+        `the firewall has refused ${worst.count} ban(s) from the ${worst.jail} jail since fail2ban started` +
+          `${worst.reason ? ` ("${worst.reason}")` : ''} -- the jail counts them as banned and every one is still being answered`,
+        /INVALID_PROTOCOL|multiport|protocol/i.test(worst.reason) || unbannable.length
+          ? fixIt
+          : `sudo grep " ERROR " ${F2B_LOG} | tail -5 -- the line above each failure is the firewall's reason`);
+    } else if (absent && absent.missing.length === absent.sample) {
+      bad('fail2ban enforcement',
+        `${absent.banned} address(es) are listed as banned and none of the ${absent.sample} looked for is in the firewall's rules ` +
+          `(${absent.missing.slice(0, 3).join(', ')}) -- they are still being answered`,
+        unbannable.length ? fixIt : `sudo grep " ERROR " ${F2B_LOG} | tail -5 -- then: sudo systemctl restart fail2ban`);
+    } else if (unbannable.length) {
+      bad('fail2ban enforcement',
+        `the ${unbannable[0].jail} jail asks for protocol "${unbannable[0].protocol}" in one rule` +
+          `${unbannable[0].banaction ? ` with ${unbannable[0].banaction}` : ''}, which the firewall refuses -- ` +
+          'its next ban will be counted and not made',
+        fixIt);
+    } else if (absent) {
+      ok('fail2ban enforcement', `${absent.banned} banned, and the firewall's rules hold the ones looked for`);
+    } else {
+      ok('fail2ban enforcement', 'no ban has been refused by the firewall since fail2ban started');
+    }
+  }
+}
+
+// Whether the switch's logs can fill the disk.
+//
+// They did: 48 GB, on a server whose only symptoms were that nobody could
+// sign in and no phone was registered. The security log was already checked
+// for what its size does to fail2ban; this is every file in the directory,
+// for what their size does to everything, and whether anything is trimming
+// them.
+{
+  const files = (() => {
+    try {
+      return fs
+        .readdirSync(LOG_DIR)
+        .map((name) => {
+          try {
+            const st = fs.statSync(path.join(LOG_DIR, name));
+            return st.isFile() ? { name, size: st.size } : null;
+          } catch {
+            return null;
+          }
+        })
+        .filter(Boolean);
+    } catch {
+      return [];
+    }
+  })();
+  if (files.length) {
+    const total = files.reduce((n, f) => n + f.size, 0);
+    const rotate = (() => {
+      try {
+        return fs.readdirSync('/etc/logrotate.d').map((f) => {
+          try {
+            return fs.readFileSync(path.join('/etc/logrotate.d', f), 'utf8');
+          } catch {
+            return '';
+          }
+        });
+      } catch {
+        return null;
+      }
+    })();
+    // The ones Asterisk is writing to now: not what a rotation left behind.
+    const live = files.filter((f) => !/\.(\d+|gz|bz2|xz|zst)$/.test(f.name) && !/-\d{8}$/.test(f.name) && f.size > 0);
+    const untrimmed = rotate ? live.filter((f) => !rotationCovers(rotate, LOG_DIR, f.name)).sort((a, b) => b.size - a.size) : [];
+    const install =
+      `sudo cp ${path.join(import.meta.dirname, '..', 'deploy', 'logrotate.d', 'phonesystem-asterisk')} /etc/logrotate.d/ ` +
+      `-- see the note about "su" at the top of that file (scripts/update.sh does both)`;
+    const free = (() => {
+      try {
+        const st = fs.statfsSync(LOG_DIR);
+        return { free: st.bavail * st.bsize, total: st.blocks * st.bsize };
+      } catch {
+        return null;
+      }
+    })();
+    const GB = 1024 ** 3;
+
+    if (free && free.free < Math.max(GB, free.total * 0.05)) {
+      bad('Disk space',
+        `${sizeOf(free.free)} is left on the disk ${LOG_DIR} is on (${sizeOf(total)} of it is Asterisk's logs) -- ` +
+          'when it is full the portal cannot write a sign-in and Asterisk cannot save a registration',
+        `sudo ls -lhS ${LOG_DIR} | head -5 -- and empty the largest with truncate, not rm: ` +
+          `sudo truncate -s 0 ${path.join(LOG_DIR, (files.sort((a, b) => b.size - a.size)[0]).name)}`);
+    }
+    if (untrimmed.length && total > 2 * GB) {
+      bad('Log rotation',
+        `${LOG_DIR} holds ${sizeOf(total)} and nothing rotates ${untrimmed.slice(0, 3).map((f) => `${f.name} (${sizeOf(f.size)})`).join(', ')} ` +
+          '-- they grow until the disk is full',
+        install);
+    } else if (untrimmed.length) {
+      warn('Log rotation',
+        `nothing rotates ${untrimmed.slice(0, 4).map((f) => f.name).join(', ')} in ${LOG_DIR} (${sizeOf(total)} so far) -- ` +
+          'on a public address they grow without limit',
+        install);
+    } else if (rotate) {
+      ok('Log rotation', `${LOG_DIR} holds ${sizeOf(total)} and every log in it is rotated`);
     }
   }
 }

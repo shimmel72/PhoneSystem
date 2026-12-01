@@ -93,9 +93,10 @@ router.post(
 
 /**
  * The card processor's notices: a payment made on its page, a refund or a
- * dispute raised in its dashboard.
+ * dispute raised in its dashboard. With no processor connected -- which is
+ * how the portal ships -- this answers 404 and nothing more.
  *
- * Signed with the endpoint's secret over the bytes as sent, which is why
+ * Signed by the processor over the bytes as sent, which is why
  * this is mounted before the JSON parser like the carrier's. Nothing in the
  * body is acted on directly: a finished payment page is read back from the
  * processor by its id, and a payment is recorded once by the processor's id
@@ -108,27 +109,26 @@ router.post(
  * answered 200, as for the carrier.
  */
 router.post(
-  '/stripe',
+  '/payments',
   wrap(async (req, res) => {
     const driver = paymentProcessor();
     if (!driver) return res.status(404).json({ error: 'Card payments are not set up' });
 
-    const check = driver.verifyWebhook({ rawBody: req.body, header: req.get('stripe-signature') });
+    // Which header carries the signature is the processor's business.
+    const check = driver.verifyWebhook({ rawBody: req.body, headers: req.headers });
     if (!check.ok) {
       console.warn(`[webhook] rejected processor delivery: ${check.reason}`);
       return res.status(401).json({ error: 'Invalid signature' });
     }
     try {
       const outcome = await handleProcessorEvent(check.event);
-      if (outcome.handled && outcome.applied) {
-        console.log(`[payments] recorded ${check.event.type} ${check.event.id}`);
-      }
+      if (outcome.handled && outcome.applied) console.log(`[payments] recorded a ${outcome.type} notice`);
     } catch (err) {
       if (err instanceof ProcessorError && err.retryable) {
-        console.warn(`[webhook] processor unreachable while handling ${check.event?.type}; asking for it again`);
+        console.warn('[webhook] processor unreachable while handling a notice; asking for it again');
         return res.status(503).json({ error: 'Try again' });
       }
-      console.error(`[webhook] handler failed for ${check.event?.type}: ${err.message}`);
+      console.error(`[webhook] handler failed for a processor notice: ${err.message}`);
     }
     res.json({ ok: true });
   }),

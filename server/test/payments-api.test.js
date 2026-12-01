@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { startServer } from './helpers/server.js';
-import { startStripeStub } from './helpers/stripe-stub.js';
+import { startFakeProcessor } from './helpers/fake-processor.js';
 
 /**
  * Card payments over the API: who may do what, and the processor's notices
@@ -18,6 +19,10 @@ import { startStripeStub } from './helpers/stripe-stub.js';
  *   refunding             the platform alone
  *   a notice              believed with the processor's signature, and not
  *                         without it
+ *
+ * No processor is built into the portal, so the one here does not exist
+ * (helpers/fake-processor.js). It is loaded into the portal's process with
+ * `node --import`, which is the only way one gets in.
  */
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -38,7 +43,7 @@ const api = async (p, { token, method = 'GET', body, raw, headers = {} } = {}) =
   });
   return { status: res.status, body: await res.json().catch(() => ({})) };
 };
-const lastSession = () => stub.state.sessions.get([...stub.state.sessions.keys()].at(-1));
+const lastSession = () => stub.lastSession();
 const invoice = async (id, token = tokens.super) => (await api(`/billing/invoices/${id}`, { token })).body.data;
 
 describe('card payments over the API', () => {
@@ -46,7 +51,7 @@ describe('card payments over the API', () => {
   let otherInvoice;
 
   before(async () => {
-    stub = await startStripeStub();
+    stub = await startFakeProcessor();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'payapi-'));
     const dbPath = path.join(dir, 'test.db');
     const env = {
@@ -56,9 +61,9 @@ describe('card payments over the API', () => {
       DEMO_MODE: 'false',
       SKIP_WEB_BUILD: '1',
       MFA_REQUIRED: 'false',
-      STRIPE_SECRET_KEY: 'sk_test_stubkey',
-      STRIPE_WEBHOOK_SECRET: 'whsec_stubsecret',
-      STRIPE_API_URL: stub.url,
+      FAKE_PROCESSOR_URL: stub.url,
+      FAKE_PROCESSOR_SECRET: 'fake-signing-secret',
+      NODE_OPTIONS: `--import=${pathToFileURL(path.join(ROOT, 'test', 'helpers', 'register-fake-processor.js')).href}`,
       PUBLIC_BASE_URL: 'https://portal.test',
       MAIL_DRIVER: 'file',
       MAIL_OUTBOX: path.join(dir, 'outbox'),
@@ -124,7 +129,7 @@ describe('card payments over the API', () => {
     assert.equal(mine.problems, undefined);
     assert.equal(mine.provider, undefined);
     const ops = (await api('/billing/card-payments?tenantId=1', { token: tokens.super })).body.data;
-    assert.equal(ops.provider, 'stripe');
+    assert.equal(ops.provider, 'fake');
     assert.equal(ops.webhook, true);
     // Another reseller's account is not theirs to look at.
     assert.equal((await api('/billing/card-payments?tenantId=1', { token: tokens.r2 })).status, 404);
@@ -138,7 +143,7 @@ describe('card payments over the API', () => {
     const page = await api(`/billing/invoices/${first}/checkout`, { token: tokens.acme, method: 'POST', body: { return_path: '/billing' } });
     assert.equal(page.status, 200, JSON.stringify(page.body));
     assert.equal(page.body.data.url, lastSession().url);
-    assert.equal(lastSession().success_url, 'https://portal.test/billing?checkout={CHECKOUT_SESSION_ID}');
+    assert.equal(stub.last('createPaymentCheckout').successUrl, 'https://portal.test/billing?checkout={CHECKOUT_ID}');
   });
 
   test('a finished payment page is recorded for its own account, and tells another nothing', async () => {
@@ -163,10 +168,10 @@ describe('card payments over the API', () => {
   });
 
   test('a session id that is not one is refused before the processor is asked', async () => {
-    const asked = stub.state.requests.length;
+    const asked = stub.state.calls.length;
     const res = await api('/billing/checkout/confirm', { token: tokens.acme, method: 'POST', body: { session_id: '../../v1/customers' } });
     assert.equal(res.status, 400);
-    assert.equal(stub.state.requests.length, asked);
+    assert.equal(stub.state.calls.length, asked);
   });
 
   test('a card is added on the card page, never typed into the portal', async () => {
@@ -226,12 +231,16 @@ describe('card payments over the API', () => {
 
   test('a notice without the processor\'s signature is refused', async () => {
     const third = acmeInvoices[2];
-    const event = stub.event('payment_intent.succeeded', { id: 'pi_forged', amount_received: 999999, metadata: { invoice_id: String(third), tenant_id: '1' } });
+    const event = stub.event('payment_succeeded', { paymentId: 'pay_forged', amountCents: 999999, invoiceId: third, tenantId: 1 });
     const body = JSON.stringify(event);
-    for (const headers of [{}, { 'stripe-signature': 't=1,v1=' + 'a'.repeat(64) }, { 'stripe-signature': stub.sign(event, { secret: 'whsec_wrong' }).header }]) {
-      const res = await api('/webhooks/stripe', { method: 'POST', raw: body, headers: { 'content-type': 'application/json', ...headers } });
+    for (const headers of [{}, { 'x-fake-signature': 'a'.repeat(64) }, stub.sign(event, { secret: 'somebody-elses' }).headers]) {
+      const res = await api('/webhooks/payments', { method: 'POST', raw: body, headers: { 'content-type': 'application/json', ...headers } });
       assert.equal(res.status, 401);
     }
+    // A good signature on a body changed afterwards is no better.
+    const signed = stub.sign(event);
+    const changed = await api('/webhooks/payments', { method: 'POST', raw: signed.body.replace('999999', '999998'), headers: { 'content-type': 'application/json', ...signed.headers } });
+    assert.equal(changed.status, 401);
     assert.equal((await invoice(third)).status, 'open');
   });
 
@@ -240,9 +249,8 @@ describe('card payments over the API', () => {
     await api(`/billing/invoices/${third}/checkout`, { token: tokens.acme, method: 'POST', body: {} });
     const session = lastSession();
     stub.completePayment(session.id);
-    const { _pi_meta, ...shown } = session;
-    const signed = stub.sign(stub.event('checkout.session.completed', shown));
-    const send = () => api('/webhooks/stripe', { method: 'POST', raw: signed.body, headers: { 'content-type': 'application/json', 'stripe-signature': signed.header } });
+    const signed = stub.sign(stub.event('checkout', { checkout: { id: session.id } }));
+    const send = () => api('/webhooks/payments', { method: 'POST', raw: signed.body, headers: { 'content-type': 'application/json', ...signed.headers } });
     assert.equal((await send()).status, 200);
     assert.equal((await send()).status, 200);
     const paid = await invoice(third);
@@ -251,8 +259,8 @@ describe('card payments over the API', () => {
   });
 
   test('a signed notice the portal has no use for is answered 200 and changes nothing', async () => {
-    const signed = stub.sign(stub.event('customer.updated', { id: 'cus_x' }));
-    const res = await api('/webhooks/stripe', { method: 'POST', raw: signed.body, headers: { 'content-type': 'application/json', 'stripe-signature': signed.header } });
+    const signed = stub.sign(stub.event('customer.updated', { customer: 'cust_x' }));
+    const res = await api('/webhooks/payments', { method: 'POST', raw: signed.body, headers: { 'content-type': 'application/json', ...signed.headers } });
     assert.equal(res.status, 200);
   });
 
@@ -264,26 +272,16 @@ describe('card payments over the API', () => {
     assert.equal((await api('/billing/card-payments', { token: tokens.acme })).body.data.autopay, false);
   });
 
-  test('asking the processor whether it is all set up is the platform\'s alone', async () => {
-    for (const token of [tokens.acme, tokens.r1]) {
-      assert.equal((await api('/billing/card-payments/check', { token, method: 'POST', body: {} })).status, 403);
-    }
-    const res = await api('/billing/card-payments/check', { token: tokens.super, method: 'POST', body: {} });
-    assert.equal(res.status, 200, JSON.stringify(res.body));
-    const r = res.body.data;
-    assert.deepEqual({ accepted: r.key.accepted, mode: r.key.mode, kind: r.key.kind }, { accepted: true, mode: 'test', kind: 'secret' });
-    // No webhook exists at the stand-in for this address, and it says so.
-    assert.match(r.problems.join(' '), /has no webhook for https:\/\/portal\.test\/api\/webhooks\/stripe/);
-    // A notice was accepted earlier in this file, which is the proof that
-    // the signing secret here is the processor's.
-    assert.ok(r.last_notice?.received_at);
+  test('the old door for one processor\'s notices, and its setup check, are gone', async () => {
+    // Signed in, so that what answers is the missing route and not the door.
+    assert.equal((await api('/webhooks/stripe', { token: tokens.super, method: 'POST', raw: '{}', headers: { 'content-type': 'application/json' } })).status, 404);
+    assert.equal((await api('/billing/card-payments/check', { token: tokens.super, method: 'POST', body: {} })).status, 404);
   });
 
-  test('no response and no log line ever carries the key or the signing secret', async () => {
+  test('no response and no log line ever carries the signing secret', async () => {
     const seen = [];
     for (const [path, opts] of [
       ['/billing/card-payments?tenantId=1', { token: tokens.super }],
-      ['/billing/card-payments/check', { token: tokens.super, method: 'POST', body: {} }],
       ['/billing/payment-methods?tenantId=1', { token: tokens.super }],
       [`/billing/invoices/${acmeInvoices[0]}`, { token: tokens.super }],
       ['/system/audit', { token: tokens.super }],
@@ -296,11 +294,11 @@ describe('card payments over the API', () => {
     seen.push(JSON.stringify((await api(`/billing/invoices/${otherInvoice}/checkout`, { token: tokens.other, method: 'POST', body: {} })).body));
     seen.push(proc.output.join('\n'));
     const all = seen.join('\n');
-    for (const secret of ['sk_test_stubkey', 'whsec_stubsecret', 'stubkey', 'stubsecret']) {
+    for (const secret of ['fake-signing-secret', 'signing-secret']) {
       assert.ok(!all.includes(secret), `"${secret}" appeared in a response or the log`);
     }
     // The log does say that cards are on, and in which mode.
-    assert.match(proc.output.join('\n'), /card payments are on \(stripe, test mode/);
+    assert.match(proc.output.join('\n'), /card payments are on \(fake, test mode/);
   });
 
   test('emailing an invoice now is for whoever bills the account', async () => {
