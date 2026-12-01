@@ -960,32 +960,50 @@ then `sudo asterisk -rx "logger reload"`. Route them to **one** file and point
 the jail at that one: security events in both `security` and `messages`, with
 a jail reading both, counts every attempt twice and silently halves `maxretry`.
 
-**And rotate it.** A switch on a public address writes a security event per
-scan attempt, continuously, and nothing rotates that file on its own —
-Asterisk holds the descriptor, so logrotate cannot simply move it. Left alone
-it reaches a gigabyte in weeks, and at that size fail2ban stops working in a
-way that looks like nothing at all: it reads a log from a stored position and
-from the *beginning* when it has none — a fresh install, a lost database, a
-renamed jail — so it spends its time running the failregex over months of
-history while the attack in front of it goes unanswered. `fail2ban-client
-status` shows a healthy jail throughout.
+**And rotate the logs.** A switch on a public address writes a line per scan
+attempt, continuously, to `messages` and to `security`, and nothing trims
+either file unless something is told to. On one server they reached 48 GB in
+eleven weeks and filled the disk — and a full disk is not a slow portal: the
+portal cannot write a sign-in, Asterisk cannot save a registration, and every
+phone drops at once with nothing to say why. Long before that, a security log
+measured in gigabytes stops fail2ban working in a way that looks like nothing
+at all: it reads a log from the *beginning* whenever it has no stored position
+— a fresh install, a lost database, a renamed jail — so it spends its time on
+months of history while the attack in front of it goes unanswered.
 
-In `/etc/asterisk/logger.conf`, above `[logfiles]`:
-
-```ini
-[general]
-rotatestrategy = rotate
-```
-
-Asterisk then rotates on `logger rotate`. Drive it nightly:
+`sudo ./scripts/update.sh` installs the rotation for you
+(`deploy/logrotate.d/phonesystem-asterisk`: daily, a week kept, compressed)
+unless something under `/etc/logrotate.d` already covers `/var/log/asterisk`.
+By hand:
 
 ```bash
-printf '/var/log/asterisk/security {\n  daily\n  rotate 14\n  missingok\n  notifempty\n  sharedscripts\n  postrotate\n    /usr/sbin/asterisk -rx "logger rotate" > /dev/null 2>&1 || true\n  endscript\n}\n' \
-  | sudo tee /etc/logrotate.d/asterisk-security
+sudo cp deploy/logrotate.d/phonesystem-asterisk /etc/logrotate.d/
+stat -c '%U %G' /var/log/asterisk     # if not "root root", set the su line in the file to it
+sudo logrotate --debug /etc/logrotate.d/phonesystem-asterisk
 ```
 
-`asterisk-doctor.mjs` fails on a security log over 500 MB for exactly this
-reason.
+If you set up `/etc/logrotate.d/asterisk-security` from an earlier version of
+this guide, remove it first: it covers the security log alone, and two files
+naming the same log is an error to logrotate.
+
+**Then prove a ban reaches the firewall.** fail2ban counts a ban when it
+decides on one; carrying it out is a command to the firewall, and if the
+firewall refuses the command the count goes up all the same. The jail in this
+repository once asked for both protocols in a single rule, which firewalld
+refuses (`INVALID_PROTOCOL: udp,tcp`) — so `fail2ban-client status` showed
+thousands of bans and none of them existed. The jail now uses
+`banaction = nftables-multiport`, which makes a rule per protocol and also
+cuts off a flood that is already under way. Check it with an address nobody
+uses:
+
+```bash
+sudo fail2ban-client set phonesystem-asterisk banip 192.0.2.1
+sudo nft list table inet f2b-table | grep -c 192.0.2.1     # must print 1
+sudo fail2ban-client set phonesystem-asterisk unbanip 192.0.2.1
+```
+
+`asterisk-doctor.mjs` fails on a ban the firewall refused, on logs nothing
+rotates, and on a disk that is nearly full.
 
 Check the filter matches your log before trusting it — a filter that matches
 nothing bans nothing and looks identical to one that works:
@@ -1050,9 +1068,10 @@ sudo node scripts/asterisk-doctor.mjs
 ```
 
 It reports whether fail2ban is running with an Asterisk jail, whether the jail
-is reading the file Asterisk actually writes security events to, whether the
-unban helper is installed, and whether any handset is still on an unencrypted
-transport.
+is reading the file Asterisk actually writes security events to, whether its
+bans reach the firewall, whether the switch's logs are being rotated and the
+disk has room, whether the unban helper is installed, and whether any handset
+is still on an unencrypted transport.
 
 ---
 

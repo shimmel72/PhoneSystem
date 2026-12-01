@@ -103,6 +103,39 @@ if systemctl list-unit-files phonesystem.service >/dev/null 2>&1; then
   say ""
 fi
 
+# ---- keep the switch's logs from filling the disk
+#
+# Nothing trims /var/log/asterisk unless something is told to, and a full
+# disk takes the portal's sign-in and every phone's registration with it
+# (see deploy/logrotate.d/phonesystem-asterisk). So the rotation is put in
+# place here, where it cannot be a step somebody skipped -- unless a
+# rotation for that directory is already there, which is somebody's
+# decision and is left alone.
+LOG_DIR=/var/log/asterisk
+ROTATE_SRC="$APP/deploy/logrotate.d/phonesystem-asterisk"
+ROTATE_DST=/etc/logrotate.d/phonesystem-asterisk
+if [ -d "$LOG_DIR" ] && [ -d /etc/logrotate.d ] && [ -f "$ROTATE_SRC" ] && command -v logrotate >/dev/null 2>&1; then
+  if [ ! -f "$ROTATE_DST" ] && grep -rlqs "$LOG_DIR" /etc/logrotate.d; then
+    say "Log rotation for $LOG_DIR is already set up by another file in /etc/logrotate.d; left as it is."
+    say "  sudo node $APP/scripts/asterisk-doctor.mjs says whether it covers every log."
+  else
+    ROTATE_TMP="$(mktemp)"
+    LOG_OWNER="$(stat -c '%U %G' "$LOG_DIR" 2>/dev/null || true)"
+    # Rotate as whoever owns the directory, which logrotate insists on when
+    # that is not root.
+    if printf '%s' "$LOG_OWNER" | grep -Eq '^[A-Za-z0-9_.-]+ [A-Za-z0-9_.-]+$' && [ "$LOG_OWNER" != "root root" ]; then
+      sed "s|^    # su OWNER GROUP\$|    su $LOG_OWNER|" "$ROTATE_SRC" > "$ROTATE_TMP"
+    else
+      cp "$ROTATE_SRC" "$ROTATE_TMP"
+    fi
+    if ! cmp -s "$ROTATE_TMP" "$ROTATE_DST" 2>/dev/null; then
+      install -m 0644 -o root -g root "$ROTATE_TMP" "$ROTATE_DST"
+      say "Installed log rotation for $LOG_DIR (a week kept, compressed): $ROTATE_DST"
+    fi
+    rm -f "$ROTATE_TMP"
+  fi
+fi
+
 # ---- push to the switch
 #
 # The last step, and the one that makes any of the above visible on a phone.
