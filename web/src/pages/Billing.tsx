@@ -348,9 +348,13 @@ export function Billing() {
 }
 
 export function InvoiceDetail({
-  invoiceId, onClose, adminView,
-}: { invoiceId: number; onClose: () => void; adminView?: boolean }) {
+  invoiceId, onClose, adminView, readOnly,
+}: { invoiceId: number; onClose: () => void; adminView?: boolean; readOnly?: boolean }) {
   const { canEdit } = useAuth();
+  // Looking at an account's invoice from outside it, and allowed to act on
+  // it. A Co-Op reseller looks and does not act: the platform bills their
+  // customers, and the server would refuse every button left on show.
+  const manage = Boolean(adminView) && !readOnly;
   const { data: invoice, isLoading } = useQuery({
     queryKey: ['invoice', invoiceId],
     queryFn: () => api<any>(`/billing/invoices/${invoiceId}`),
@@ -446,7 +450,7 @@ export function InvoiceDetail({
       footer={
         <>
           <Button onClick={onClose}>Close</Button>
-          {adminView && deletable && (
+          {manage && deletable && (
             <Button
               variant="danger"
               disabled={remove.isPending}
@@ -460,12 +464,12 @@ export function InvoiceDetail({
               Delete
             </Button>
           )}
-          {adminView && invoice?.status === 'draft' && (
+          {manage && invoice?.status === 'draft' && (
             <Button variant="primary" disabled={issue.isPending} onClick={() => issue.mutate(undefined)}>
               {issue.isPending ? 'Issuing…' : 'Issue'}
             </Button>
           )}
-          {adminView && payable && (
+          {manage && payable && (
             <Button onClick={() => voidIt.mutate(undefined)} disabled={voidIt.isPending}>
               Void
             </Button>
@@ -478,19 +482,19 @@ export function InvoiceDetail({
             it. They see the invoice and what is outstanding; paying is a
             conversation with their provider.
           */}
-          {payable && adminView && (
+          {payable && manage && (
             <Button variant={taking ? 'secondary' : 'primary'} disabled={pay.isPending} onClick={() => pay.mutate(undefined)}>
               {pay.isPending ? 'Recording…' : `Record payment of ${money(invoice.total_cents - paid)}`}
             </Button>
           )}
-          {adminView && invoice && invoice.status !== 'draft' && invoice.status !== 'void' && (
+          {manage && invoice && invoice.status !== 'draft' && invoice.status !== 'void' && (
             <Button disabled={emailIt.isPending} onClick={() => emailIt.mutate(undefined)}>
               {emailIt.isPending ? 'Sending…' : 'Email invoice'}
             </Button>
           )}
           {/* Money actually moves here, so it is offered to the account as
               well as to whoever bills it -- unlike recording a payment. */}
-          {payable && adminView && taking && cardPayments?.card && (
+          {payable && manage && taking && cardPayments?.card && (
             <Button
               variant="primary"
               disabled={chargeCard.isPending}

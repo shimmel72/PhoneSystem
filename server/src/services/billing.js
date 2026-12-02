@@ -552,6 +552,11 @@ export function resellerAgreement(reseller) {
 /**
  * What an earning model pays on a given book of business.
  *
+ *   coop         retail is theirs to set; they are paid retail - buy price,
+ *                and the platform is the one who bills (the arithmetic is
+ *                markup's; what differs is who the customer's provider is,
+ *                and that it is paid from a ledger of money collected --
+ *                services/reseller-payouts.js)
  *   markup       retail is theirs to set; they keep retail - wholesale
  *   discount     they pay list minus rate%, so they keep rate% of retail
  *   fixed_margin a flat rate cents per subscribed user
@@ -567,6 +572,7 @@ export function resellerAgreement(reseller) {
 export function earningsOn(agreement, { retailCents = 0, wholesaleCents = 0, seats = 0, collectedCents = 0 }) {
   let earnings;
   switch (agreement.model) {
+    case 'coop':
     case 'markup':
       earnings = retailCents - wholesaleCents;
       break;

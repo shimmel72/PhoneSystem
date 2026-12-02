@@ -22,6 +22,7 @@ import { asterisk, driverKind } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
 import { markOverdueInvoices, runAutomaticBilling } from './services/billing.js';
 import { runCollections } from './services/payments.js';
+import { cutStatements, reconcileEarnings } from './services/reseller-payouts.js';
 import { processorConfig } from './services/payment-processor.js';
 import { sweepExpired as sweepVoicemail, expireTempGreetings } from './services/voicemail.js';
 import { scanSpool } from './services/voicemail-store.js';
@@ -856,6 +857,23 @@ function runBillingSweep() {
     } catch (err) {
       console.error(`[billing] automatic run failed: ${err.message}`);
     }
+  }
+  // What Co-Op resellers have earned on money collected since the last
+  // pass, and -- on the last day of the month -- the statements that pay it.
+  // Each in its own try: a ledger that cannot be written must not stop the
+  // month's statements for everybody whose ledger can.
+  try {
+    const lines = reconcileEarnings();
+    if (lines.length) console.log(`[payouts] ${lines.length} earning line(s) written for Co-Op resellers`);
+  } catch (err) {
+    console.error(`[payouts] earnings could not be brought up to date: ${err.message}`);
+  }
+  try {
+    for (const s of cutStatements()) {
+      console.log(`[payouts] statement ${s.number} cut for $${(s.total_cents / 100).toFixed(2)}, due today`);
+    }
+  } catch (err) {
+    console.error(`[payouts] statements could not be cut: ${err.message}`);
   }
   // Then collect: email each account its invoice, and charge the ones on
   // autopay. After the billing run so an invoice made a moment ago is

@@ -31,6 +31,10 @@ import {
   startInvoiceCheckout,
 } from '../services/payments.js';
 import { ProcessorError } from '../services/payment-processor.js';
+import {
+  assertAtOrAboveBuyPrice, assertMayBill, cutStatements, markStatementPaid, payoutsFor, payoutsOverview,
+  statementWithLines,
+} from '../services/reseller-payouts.js';
 
 export const router = Router();
 
@@ -193,6 +197,7 @@ router.post(
       req.body,
     );
     const source = sourcePlanFor(Number(req.params.id));
+    assertAtOrAboveBuyPrice(resellerId, body.monthly_price_cents, source.wholesale_price_cents, source.name);
 
     const existing = db
       .prepare('SELECT * FROM plans WHERE reseller_id = ? AND source_plan_id = ?')
@@ -321,6 +326,13 @@ router.patch(
       }
     }
 
+    // A reseller's own price for it, held to what it costs them under Co-Op.
+    // Against the plan it is being moved onto, when that is changing too.
+    if (!req.scope.isSuper && plan.reseller_id && body.monthly_price_cents !== undefined) {
+      const buy = body.source_plan_id !== undefined ? sourcePlanFor(body.source_plan_id).wholesale_price_cents : plan.wholesale_price_cents;
+      assertAtOrAboveBuyPrice(plan.reseller_id, body.monthly_price_cents, buy, plan.name);
+    }
+
     // Dropped silently below, which is safe and says nothing. A reseller who
     // sent only this got "no updatable fields were provided" -- true of the
     // request and useless about the reason, when the reason is that wholesale
@@ -413,10 +425,11 @@ router.get(
         `SELECT rp.*, (SELECT count(*) FROM resellers r WHERE r.reseller_plan_id = rp.id) AS reseller_count
            FROM reseller_plans rp
           -- A deliberate order, because the first is what a new reseller
-          -- defaults to. Revenue share is the only one that is a complete
-          -- offer on its own; flat margin needs a figure agreed with the
-          -- reseller, so it is the worst thing to land on by accident.
+          -- defaults to: Co-Op, which is how the platform sells through
+          -- resellers. Flat margin needs a figure agreed with the reseller,
+          -- so it is the worst thing to land on by accident.
           ORDER BY CASE rp.model
+                     WHEN 'coop' THEN 0
                      WHEN 'revshare' THEN 1
                      WHEN 'markup' THEN 2
                      WHEN 'fixed_margin' THEN 3
@@ -528,6 +541,10 @@ router.post(
       throw new HttpError(422, 'That is not a date', { period_start: 'Not a date' });
     }
     const targets = body.tenant_id ? [req.scope.assertTenant(body.tenant_id).id] : req.scope.tenantIds();
+    // Under Co-Op the platform bills. One account asked for by name is
+    // refused outright; a run of the whole book by a reseller whose book is
+    // Co-Op is refused the same way, not quietly turned into a run of nothing.
+    for (const id of body.tenant_id ? targets : targets.slice(0, 1)) assertMayBill(req, id);
     const account = db.prepare('SELECT name, status FROM tenants WHERE id = ?');
 
     const created = [];
@@ -591,6 +608,7 @@ router.post(
     for (const id of ids) {
       try {
         const invoice = loadInvoiceById(req, id);
+        assertMayBill(req, invoice.tenant_id);
         const now = issueInvoice(invoice.id);
         issued.push(now.number);
         audit(req, { action: 'invoice.issued', entity: 'invoice', entityId: invoice.id, tenantId: invoice.tenant_id, detail: { number: invoice.number } });
@@ -620,6 +638,7 @@ router.post(
     for (const id of ids) {
       try {
         const invoice = loadInvoiceById(req, id);
+        assertMayBill(req, invoice.tenant_id);
         deleteInvoice(invoice.id);
         deleted.push(invoice.number);
         auditDeleted(req, invoice);
@@ -636,6 +655,7 @@ router.delete(
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
     const invoice = loadInvoice(req);
+    assertMayBill(req, invoice.tenant_id);
     deleteInvoice(invoice.id);
     auditDeleted(req, invoice);
     res.json({ ok: true });
@@ -660,6 +680,81 @@ function auditDeleted(req, invoice) {
     },
   });
 }
+
+// ------------------------------------------------------- reseller payouts ---
+
+/**
+ * What a Co-Op reseller has earned and been paid.
+ *
+ * A reseller sees their own. The platform sees one reseller's when it is
+ * inside that reseller (or names one), and otherwise everybody's: who is
+ * owed what, and which statements are waiting to be paid.
+ */
+router.get(
+  '/payouts',
+  requireCapability('pricing'),
+  wrap(async (req, res) => {
+    const asked = optionalId().parse(req.query.resellerId);
+    if (req.scope.isSuper && !asked && !req.scope.resellerId) {
+      return res.json({ data: { overview: payoutsOverview() } });
+    }
+    const reseller = req.scope.assertReseller(req.scope.isSuper ? (asked ?? req.scope.resellerId) : req.scope.resellerId);
+    res.json({ data: payoutsFor(reseller.id) });
+  }),
+);
+
+router.get(
+  '/payouts/statements/:id',
+  requireCapability('pricing'),
+  wrap(async (req, res) => {
+    const statement = statementWithLines(req.params.id);
+    // Not found, not forbidden: whether another reseller has a statement
+    // with this number is theirs to know.
+    try {
+      req.scope.assertReseller(statement.reseller_id);
+    } catch {
+      throw new HttpError(404, 'Statement not found');
+    }
+    res.json({ data: statement });
+  }),
+);
+
+/**
+ * Cuts statements now, for the operator who is paying somebody before the
+ * end of the month. The automatic run does this on the last day; this is
+ * the same thing on another day, and it still pays nothing under the
+ * minimum.
+ */
+router.post(
+  '/payouts/run',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const { reseller_id } = parse(z.object({ reseller_id: optionalId() }), req.body ?? {});
+    if (reseller_id) req.scope.assertReseller(reseller_id);
+    const cut = cutStatements({ force: true, resellerId: reseller_id });
+    for (const s of cut) {
+      audit(req, { action: 'payout.statement_cut', entity: 'reseller_statement', entityId: s.id, detail: { number: s.number, reseller_id: s.reseller_id, total_cents: s.total_cents, by: 'hand' } });
+    }
+    res.json({ data: { cut } });
+  }),
+);
+
+/** Records that a statement was paid. The money itself moved at the bank. */
+router.post(
+  '/payouts/statements/:id/paid',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const { reference } = parse(z.object({ reference: z.string().max(200).optional() }), req.body ?? {});
+    const statement = markStatementPaid(req.params.id, { reference: reference ?? '', by: req.user.name || req.user.email });
+    audit(req, {
+      action: 'payout.statement_paid',
+      entity: 'reseller_statement',
+      entityId: statement.id,
+      detail: { number: statement.number, reseller_id: statement.reseller_id, total_cents: statement.total_cents, reference: statement.paid_reference },
+    });
+    res.json({ data: statement });
+  }),
+);
 
 // ---------------------------------------------------------- card payments ---
 
@@ -790,6 +885,7 @@ router.post(
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
     const invoice = loadInvoice(req);
+    assertMayBill(req, invoice.tenant_id);
     let result;
     try {
       result = await chargeInvoice(invoice.id);
@@ -814,6 +910,7 @@ router.post(
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
     const invoice = loadInvoice(req);
+    assertMayBill(req, invoice.tenant_id);
     if (invoice.status === 'draft' || invoice.status === 'void') {
       throw new HttpError(409, `${invoice.number} is ${invoice.status === 'draft' ? 'a draft — issue it first' : 'void'}`);
     }
@@ -880,6 +977,7 @@ router.post(
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
     const invoice = loadInvoice(req);
+    assertMayBill(req, invoice.tenant_id);
     const body = parse(paymentSchema, req.body ?? {});
 
     let reference = '';
@@ -912,6 +1010,7 @@ router.post(
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
     const invoice = loadInvoice(req);
+    assertMayBill(req, invoice.tenant_id);
     if (invoice.status === 'paid') throw new HttpError(409, 'A paid invoice cannot be voided');
     db.prepare(`UPDATE invoices SET status='void' WHERE id = ?`).run(invoice.id);
     audit(req, { action: 'invoice.voided', entity: 'invoice', entityId: invoice.id, tenantId: invoice.tenant_id });

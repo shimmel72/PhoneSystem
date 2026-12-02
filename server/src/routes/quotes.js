@@ -272,6 +272,7 @@ router.post(
       notes: body.notes ?? '',
       createdBy: req.user.email,
       items: body.items ?? [],
+      byPlatform: req.scope.isSuper,
     });
 
     audit(req, {
@@ -292,7 +293,7 @@ router.patch(
     const body = parse(quoteSchema.partial({ prospect_name: true }), req.body);
     if (body.tenant_id) req.scope.assertTenant(body.tenant_id);
 
-    const quote = updateQuote(existing.id, body, body.items);
+    const quote = updateQuote(existing.id, body, body.items, { byPlatform: req.scope.isSuper });
     audit(req, {
       action: 'quote.updated',
       entity: 'quote',

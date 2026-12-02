@@ -35,7 +35,7 @@ describe('the reseller agreements', () => {
   });
   after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  test('a fresh database has exactly the two offered models', () => {
+  test('a fresh database has exactly the three offered models', () => {
     const rows = JSON.parse(
       run(
         `const { db } = await import('./src/db/index.js');
@@ -44,8 +44,11 @@ describe('the reseller agreements', () => {
     );
     assert.deepEqual(
       rows.map((r) => r.model),
-      ['markup', 'revshare'],
+      ['coop', 'markup', 'revshare'],
     );
+    // Co-Op carries no rate: the reseller's price and the plan's buy price
+    // are the terms, and the pay is the difference.
+    assert.equal(rows.find((r) => r.model === 'coop').rate, 0);
     // The commission the platform offers. A rate that drifted here would
     // change what every revenue-share reseller is paid.
     assert.equal(rows.find((r) => r.model === 'revshare').rate, 3);
@@ -59,7 +62,7 @@ describe('the reseller agreements', () => {
       `const { db } = await import('./src/db/index.js');
        console.log(db.prepare('SELECT count(*) AS n FROM reseller_plans').get().n);`,
     );
-    assert.equal(n, '2');
+    assert.equal(n, '3');
   });
 
   test('a withdrawn agreement nobody is on is removed', () => {

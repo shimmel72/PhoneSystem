@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { isCoop } from '../services/reseller-payouts.js';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
@@ -1329,6 +1330,10 @@ export function publicUser(u) {
     role: u.role,
     reseller_id: u.reseller_id,
     can_price: u.can_price ?? 0,
+    // Whether the platform, not this person's reseller, bills their
+    // customers (the Co-Op agreement). The screens use it to leave out the
+    // billing buttons the server would refuse, not to decide anything.
+    platform_bills: Boolean(u.is_staff && u.reseller_id && isCoop(db.prepare('SELECT * FROM resellers WHERE id = ?').get(u.reseller_id))),
     account_kind: u.account_kind ?? 'portal',
     // Which portal this login belongs in: staff get the reseller/platform
     // console, everyone else the PBX for their account.

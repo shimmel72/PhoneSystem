@@ -1371,6 +1371,11 @@ for (const t of tenants) {
     const period = addMonths(thisMonth, offset);
     try {
       const invoice = generateInvoice(t.id, period, { status: offset === 0 ? 'draft' : 'open' });
+      // A closed month's invoice went out in that month, not on the day the
+      // demo was seeded -- which is what the generator stamps, and which
+      // makes anything that asks "issued since when" see four months of
+      // invoices all issued this morning.
+      if (offset < 0) db.prepare('UPDATE invoices SET issued_at = ? WHERE id = ?').run(period, invoice.id);
       // Older months are always settled. Whether last month is still owed is
       // declared per tenant rather than drawn from the shared PRNG stream --
       // call volume varies with the calendar, which would otherwise shift the

@@ -451,6 +451,7 @@ function Periods({ report, onSave }: { report: Report; onSave: (s: string) => vo
 }
 
 const MODEL_LABEL: Record<string, string> = {
+  coop: 'paid the customer price less their buy price',
   markup: 'keeps retail less wholesale',
   discount: 'keeps a percentage of retail',
   fixed_margin: 'a flat amount per seat',
@@ -467,7 +468,7 @@ function Resellers({ report, onSave }: { report: Report; onSave: (s: string) => 
           <p className="text-xs text-slate-500 dark:text-neutral-400">
             {r.agreement}
             {r.model ? ` — ${MODEL_LABEL[r.model] ?? r.model}` : ''}
-            {r.rate != null && r.model !== 'markup' ? ` (${r.model === 'fixed_margin' ? money(r.rate) : `${r.rate}%`})` : ''}
+            {r.rate != null && r.model !== 'markup' && r.model !== 'coop' ? ` (${r.model === 'fixed_margin' ? money(r.rate) : `${r.rate}%`})` : ''}
           </p>
         </div>
       ),

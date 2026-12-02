@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
+import { assertAtOrAboveBuyPrice } from '../services/reseller-payouts.js';
 import { audit } from '../lib/audit.js';
 import { assertTenantServed } from '../lib/service.js';
 import { checkDidDestination, didDestinationLabel } from '../lib/did-destination.js';
@@ -268,6 +269,10 @@ router.post(
     if (db.prepare('SELECT 1 FROM dids WHERE e164 = ?').get(e164)) {
       throw new HttpError(409, `${e164} is already in the inventory`);
     }
+
+    // A number costs a reseller what the platform charges for it, and under
+    // Co-Op they cannot sell it for less.
+    if (!req.scope.isSuper) assertAtOrAboveBuyPrice(resellerId, body.monthly_price_cents, 100, e164);
 
     const info = db
       .prepare(
@@ -569,6 +574,9 @@ router.patch(
     // difference, and setting the flag alone would show "CNAM" against a
     // number nothing has been published for. PUT /caller-id/numbers/:didId
     // owns it, and publishes.
+    if (!req.scope.isSuper) {
+      assertAtOrAboveBuyPrice(did.reseller_id, body.monthly_price_cents, did.wholesale_price_cents, did.e164);
+    }
     const fields = [
       'destination_type', 'destination_id', 'label',
       'tenant_id', 'monthly_price_cents', 'wholesale_price_cents', 'status',

@@ -5,6 +5,7 @@ import { assertPlanUsable } from '../lib/plans.js';
 import { createDefaultOrbit } from '../lib/parking.js';
 import { uniqueSlug } from '../lib/slug.js';
 import { earningsOn, resellerAgreement } from './billing.js';
+import { isCoop } from './reseller-payouts.js';
 import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
 import { taxOn } from './tax.js';
 import { quoteEmail, quoteReminderEmail, quoteDecisionEmail } from './email-templates.js';
@@ -348,7 +349,35 @@ function nextReference() {
   return `QUO-${year}-${String(n).padStart(4, '0')}`;
 }
 
-export function createQuote({ resellerId, prospectName, prospectContact = '', prospectEmail = '', tenantId = null, validUntil = null, termMonths = 12, discountPct = 0, billingState = '', billingCounty = '', billingCity = '', notes = '', createdBy = '', items = [] }) {
+/**
+ * Refuses a Co-Op deal priced below what it costs the reseller.
+ *
+ * The whole monthly bill against the whole monthly cost, after the
+ * discount: a line given away is the reseller's to give as long as the deal
+ * still covers what they owe on it. Called inside the write, so a refusal
+ * leaves the quote as it was. The platform itself may quote as it likes.
+ */
+function refuseBelowBuyPrice(quoteId, { byPlatform = false } = {}) {
+  if (byPlatform) return;
+  const quote = db.prepare('SELECT * FROM quotes WHERE id = ?').get(Number(quoteId));
+  if (!quote || !isCoop(db.prepare('SELECT * FROM resellers WHERE id = ?').get(quote.reseller_id))) return;
+  const totals = totalsFor(itemsOf(quote.id), {
+    discountPct: quote.discount_pct,
+    billingState: quote.billing_state,
+    billingCounty: quote.billing_county,
+    billingCity: quote.billing_city,
+  });
+  if (totals.monthly_cents >= totals.wholesale_monthly_cents) return;
+  const money = (c) => `$${(c / 100).toFixed(2)}`;
+  throw new HttpError(
+    422,
+    `This quote comes to ${money(totals.monthly_cents)} a month and costs you ${money(totals.wholesale_monthly_cents)}. ` +
+      'Under the Co-Op agreement a deal can be priced anywhere at or above your buy price: raise a price or lower the discount.',
+    { discount_pct: 'Takes the deal below your buy price' },
+  );
+}
+
+export function createQuote({ resellerId, prospectName, prospectContact = '', prospectEmail = '', tenantId = null, validUntil = null, termMonths = 12, discountPct = 0, billingState = '', billingCounty = '', billingCity = '', notes = '', createdBy = '', items = [], byPlatform = false }) {
   const reseller = db.prepare('SELECT id FROM resellers WHERE id = ?').get(Number(resellerId));
   if (!reseller) throw new HttpError(422, 'That reseller does not exist');
 
@@ -379,6 +408,7 @@ export function createQuote({ resellerId, prospectName, prospectContact = '', pr
         ).lastInsertRowid,
     );
     replaceItems(id, items, Number(resellerId));
+    refuseBelowBuyPrice(id, { byPlatform });
     return id;
   });
 
@@ -439,7 +469,7 @@ export function replaceItems(quoteId, items, resellerId) {
 
 const touch = (id) => db.prepare(`UPDATE quotes SET updated_at = datetime('now') WHERE id = ?`).run(id);
 
-export function updateQuote(id, fields, items) {
+export function updateQuote(id, fields, items, { byPlatform = false } = {}) {
   const quote = db.prepare('SELECT * FROM quotes WHERE id = ?').get(Number(id));
   if (!quote) throw new HttpError(404, 'Quote not found');
   // Once somebody has answered, the offer they answered is the record of what
@@ -461,6 +491,7 @@ export function updateQuote(id, fields, items) {
   db.transaction(() => {
     if (sets.length) db.prepare(`UPDATE quotes SET ${sets.join(', ')} WHERE id = ?`).run(...params, quote.id);
     if (items) replaceItems(quote.id, items, quote.reseller_id);
+    refuseBelowBuyPrice(quote.id, { byPlatform });
     // Changing a quote somebody is already holding a link to invalidates the
     // link. Otherwise a prospect could open it, see terms that had silently
     // changed, and accept something they were never sent -- which is the

@@ -17,6 +17,8 @@ import { resellerAgreement } from './billing.js';
  * Which terms a reseller is on decides it, not whether they typed a brand
  * name: a revenue-share reseller with a brand name is still introducing
  * customers to the platform, and the customer's provider is the platform.
+ * The same is true under Co-Op, where the platform holds the customer's
+ * contract and sends the bill: its name is the one on it.
  */
 
 const RESELLER_FOR_TENANT = `SELECT r.*, t.id AS tenant_id, t.name AS tenant_name
@@ -24,17 +26,20 @@ const RESELLER_FOR_TENANT = `SELECT r.*, t.id AS tenant_id, t.name AS tenant_nam
     WHERE t.id = ?`;
 const RESELLER_BY_ID = `SELECT * FROM resellers WHERE id = ?`;
 
+/** The agreements under which the platform, not the reseller, is the customer's provider. */
+const PLATFORM_IS_PROVIDER = new Set(['revshare', 'coop']);
+
 /**
  * Whether a reseller is its customers' provider.
  *
- * Revenue share is the one agreement under which the platform is the
- * provider. Every other model -- markup, and the legacy discount terms a
- * reseller with no agreement is read as -- has the reseller buying at
- * wholesale and selling as its own.
+ * Under revenue share and Co-Op the platform is the provider. Every other
+ * model -- markup, and the legacy discount terms a reseller with no
+ * agreement is read as -- has the reseller buying at wholesale and selling
+ * as its own.
  */
 export function isWholesale(reseller) {
   if (!reseller) return false;
-  return resellerAgreement(reseller).model !== 'revshare';
+  return !PLATFORM_IS_PROVIDER.has(resellerAgreement(reseller).model);
 }
 
 /** The brand a customer account's people see, and the account's name for the corner of the page. */

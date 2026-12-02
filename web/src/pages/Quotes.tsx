@@ -126,6 +126,7 @@ const STATUS_TONE: Record<string, any> = {
 
 /** How each earning model reads, so a margin figure explains itself. */
 const MODEL_LABEL: Record<string, (rate: number) => string> = {
+  coop: () => 'customer price − your buy price',
   markup: () => 'retail − wholesale',
   discount: (r) => `${r}% of retail`,
   fixed_margin: (r) => `${money(r)} per seat`,
@@ -724,6 +725,11 @@ function MarginPanel({ quote }: { quote: Quote }) {
           // closed, so this figure assumes the customer pays in full.
           <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
             Revenue share pays on what is collected — this assumes they pay in full.
+          </p>
+        )}
+        {mine.model === 'coop' && (
+          <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
+            Paid to you each month on what the customer has actually paid — this assumes they pay in full.
           </p>
         )}
       </div>

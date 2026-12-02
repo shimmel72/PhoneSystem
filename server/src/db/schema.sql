@@ -53,6 +53,67 @@ CREATE TABLE IF NOT EXISTS resellers (
   created_at            TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
+-- ------------------------------------------------------- reseller payouts
+--
+-- What a Co-Op reseller has earned, and what they have been paid.
+--
+-- Under Co-Op the platform holds the customer's contract, bills them and
+-- collects; the reseller sets the price and is paid the difference between
+-- what the customer paid and the reseller's buy price. That is money the
+-- platform owes somebody, so it is a ledger and not a figure worked out on
+-- a dashboard each time it is looked at.
+--
+-- A line is written when money is collected on an invoice, for the
+-- reseller's share of that money, and a line the other way when money goes
+-- back (a refund). Lines are only ever added. The total for an invoice is
+-- the sum of its lines, which is what lets the same check run any number of
+-- times and write nothing the second time.
+--
+-- The invoice and the account are named on the line as well as pointed at:
+-- an account that closes takes its invoices with it, and a statement paid
+-- last spring still has to say what it was for.
+CREATE TABLE IF NOT EXISTS reseller_statements (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  reseller_id    INTEGER NOT NULL REFERENCES resellers(id) ON DELETE CASCADE,
+  number         TEXT    NOT NULL UNIQUE,
+  -- The month it was cut in, YYYY-MM.
+  period         TEXT    NOT NULL,
+  total_cents    INTEGER NOT NULL,
+  status         TEXT    NOT NULL DEFAULT 'due',   -- due | paid
+  issued_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+  due_date       TEXT    NOT NULL,
+  paid_at        TEXT,
+  -- How it was paid: a transfer's reference, a cheque number. The money
+  -- moves outside the portal, and this is the link to where.
+  paid_reference TEXT    NOT NULL DEFAULT '',
+  paid_by        TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_reseller_statements_reseller ON reseller_statements(reseller_id, id);
+
+CREATE TABLE IF NOT EXISTS reseller_earnings (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  reseller_id     INTEGER NOT NULL REFERENCES resellers(id) ON DELETE CASCADE,
+  -- Not foreign keys, on purpose: see above.
+  tenant_id       INTEGER,
+  invoice_id      INTEGER,
+  tenant_name     TEXT    NOT NULL DEFAULT '',
+  invoice_number  TEXT    NOT NULL DEFAULT '',
+  kind            TEXT    NOT NULL DEFAULT 'margin',  -- margin | reversal
+  -- What the line was worked out from, as it stood: the invoice before tax,
+  -- what that cost the reseller, the invoice in full and how much of it had
+  -- been collected.
+  retail_cents    INTEGER NOT NULL DEFAULT 0,
+  wholesale_cents INTEGER NOT NULL DEFAULT 0,
+  total_cents     INTEGER NOT NULL DEFAULT 0,
+  collected_cents INTEGER NOT NULL DEFAULT 0,
+  amount_cents    INTEGER NOT NULL,
+  -- NULL until a statement takes it: that is what "not yet paid out" is.
+  statement_id    INTEGER REFERENCES reseller_statements(id) ON DELETE SET NULL,
+  created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_reseller_earnings_invoice ON reseller_earnings(invoice_id);
+CREATE INDEX IF NOT EXISTS idx_reseller_earnings_open ON reseller_earnings(reseller_id, statement_id);
+
 -- -------------------------------------------------------------------- plans
 -- A subscription one *user* holds -- not an account-wide package. It is
 -- all-inclusive: the monthly price covers that person, every line they hold

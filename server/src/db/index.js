@@ -245,6 +245,10 @@ export const ADDED_COLUMNS = [
   // -- one platform-wide figure would make the agreement unusable for
   // everybody it was not set for.
   ['resellers', 'margin_cents', 'INTEGER NOT NULL DEFAULT 0'],
+  // The day a reseller went onto Co-Op. Invoices issued before it were
+  // billed under whatever came before, when the reseller may have collected
+  // the money themselves, and earn nothing here.
+  ['resellers', 'coop_since', 'TEXT'],
   // The platform plan a reseller's own plan is built on, and therefore what
   // they pay the platform for it. Without this a reseller-created plan had a
   // wholesale of zero, so on a markup agreement -- retail minus wholesale --
@@ -2131,6 +2135,19 @@ function surchargeSeed() {
  */
 const AGREEMENTS = [
   {
+    // The platform holds the customer's contract, bills and collects. The
+    // reseller sells, sets the price and gives first-line support, and is
+    // paid the difference between what the customer paid and their buy
+    // price (services/reseller-payouts.js). No rate: the price is the
+    // reseller's and the buy price is the plan's.
+    name: 'Co-Op',
+    model: 'coop',
+    rate: 0,
+    description:
+      'The platform is the customer’s provider: it holds the contract, bills and collects. The reseller sets ' +
+      'the price and is paid what the customer paid less their buy price, on money actually collected.',
+  },
+  {
     name: 'Revenue share',
     model: 'revshare',
     rate: 3,
@@ -2180,14 +2197,39 @@ function agreementSeed() {
   // existing agreement dangling.
   const existing = db.prepare('SELECT model FROM reseller_plans WHERE model = ?');
   let added = 0;
+  let coopArrived = false;
   db.transaction(() => {
     for (const a of AGREEMENTS) {
       if (existing.get(a.model)) continue;
       insert.run(a.name, a.model, a.description, a.rate);
       added++;
+      if (a.model === 'coop') coopArrived = true;
     }
   })();
   if (added) console.log(`[db] added ${added} reseller agreement(s)`);
+
+  // The day Co-Op arrives on a deployment, every reseller goes onto it.
+  //
+  // That is the operator's decision, made when Co-Op was built: selling at
+  // wholesale to resellers who then bill their own customers was the wrong
+  // arrangement, and the platform is to be the provider for all of them.
+  // Once, and only then -- after it, which agreement a reseller is on is set
+  // on the Resellers page like anything else, and a start must not put it
+  // back. The date is kept because it is the line between invoices the
+  // reseller may have collected on themselves and ones the platform
+  // collects and pays a share of.
+  if (coopArrived) {
+    const coop = db.prepare("SELECT id FROM reseller_plans WHERE model = 'coop'").get();
+    const moved = db
+      .prepare("UPDATE resellers SET reseller_plan_id = ?, coop_since = date('now')")
+      .run(coop.id).changes;
+    if (moved) {
+      console.log(
+        `[db] moved ${moved} reseller(s) onto the Co-Op agreement: the platform now bills and collects from ` +
+          'their customers under its own name, and pays each reseller their margin (Payouts)',
+      );
+    }
+  }
   retireAgreement('fixed_margin');
 }
 

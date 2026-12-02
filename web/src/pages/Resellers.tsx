@@ -38,6 +38,8 @@ type Agreement = { id: number; name: string; model: string; rate: number; descri
 function rateSummary(model: string | null, rate: number | null) {
   if (rate === null || model === null) return '—';
   if (model === 'markup') return 'retail − wholesale';
+  // The platform bills the customer and pays the difference out monthly.
+  if (model === 'coop') return 'customer price − buy price, paid monthly';
   // Kept for any reseller still on a withdrawn agreement: the offer is gone,
   // the rows that reference it are not.
   if (model === 'fixed_margin') return `${money(rate)}/user`;

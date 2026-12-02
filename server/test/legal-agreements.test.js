@@ -75,13 +75,14 @@ describe('the agreements', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  test('the platform operator sees all four, each present on disk', async () => {
+  test('the platform operator sees every one, each present on disk', async () => {
     const r = await api('/platform/agreements', { token: tokens.super });
     assert.equal(r.status, 200, r.text);
     const slugs = r.body.data.map((a) => a.slug);
     assert.deepEqual(slugs, [
       'master-service-agreement',
       'customer-service-agreement',
+      'reseller-agreement-co-op',
       'reseller-agreement-revenue-share',
       'reseller-agreement-wholesale',
     ]);

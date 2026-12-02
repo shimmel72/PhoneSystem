@@ -28,6 +28,8 @@ export type User = {
   reseller_id: number | null;
   tenant_id: number | null;
   can_price?: number;
+  /** The platform, not this person's reseller, bills their customers (Co-Op). */
+  platform_bills?: boolean;
   /** A platform or reseller login: their own console, never a customer directory. */
   is_staff?: boolean;
   reseller?: {

@@ -8,7 +8,7 @@ import { Markdown } from '../lib/markdown';
 /**
  * The agreements, for the platform operator.
  *
- * The four documents in docs/legal, read from the server's own checkout so
+ * The documents in docs/legal, read from the server's own checkout so
  * what is shown is what is deployed: the master service agreement, the
  * customer service agreement, and the two reseller agreements. Each is
  * shown on screen, prints as a document, and downloads as the Markdown

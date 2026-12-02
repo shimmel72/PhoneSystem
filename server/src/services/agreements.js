@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
  * The portal reads them from disk on each request, so an edit pulled by
  * update.sh is live without a restart.
  *
- * Only the four named documents are served, by a fixed slug. The route
+ * Only the named documents are served, by a fixed slug. The route
  * takes a slug, not a path, so nothing outside this list can be read
  * through it.
  */
@@ -34,6 +34,14 @@ export const AGREEMENTS = [
     summary:
       'The terms an end customer accepts with an order or a quote. The 911 notice and acknowledgement, ' +
       'acceptable use, recording consent and data terms. Applies through the MSA as its service schedule.',
+  },
+  {
+    slug: 'reseller-agreement-co-op',
+    title: 'Reseller Agreement: Co-Op',
+    audience: 'Reseller',
+    summary:
+      'The platform is the customer’s provider and bills the customer. The reseller sets the price, at or ' +
+      'above its buy price, and is paid the difference on what is collected: monthly, once the minimum is owed.',
   },
   {
     slug: 'reseller-agreement-revenue-share',

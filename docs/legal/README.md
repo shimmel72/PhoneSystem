@@ -1,12 +1,13 @@
 # Agreements
 
-Four agreements: one for each relationship the platform has, and a master
+Five agreements: one for each relationship the platform has, and a master
 agreement for customers who need a signed contract above their orders.
 
 | Document | Who signs | Who is the customer's provider |
 |---|---|---|
 | [Master Service Agreement](master-service-agreement.md) | The provider and a customer that wants a negotiated master contract: multi-site, professional services, or purchasing rules that need one | Whoever is the provider under it. Orders, Statements of Work and a Service Level Agreement sit under it; the Customer Service Agreement applies through it as the hosted phone system's Service Schedule |
 | [Customer Service Agreement](customer-service-agreement.md) | The provider and the end customer, on its own for a click-through or quote-accepted account, or as Schedule 1 of the MSA | Whoever is the provider under it: the Operator directly, or a wholesale reseller under its own name |
+| [Reseller Agreement, Co-Op](reseller-agreement-co-op.md) | The Operator and a reseller | **The Operator.** The reseller sells at a price it sets, at or above its buy price; the Operator contracts with, bills, supports and is the regulated provider to every customer, and pays the reseller the difference on what is collected. **This is the agreement every reseller is on by default** |
 | [Reseller Agreement, revenue share](reseller-agreement-revenue-share.md) | The Operator and a reseller | **The Operator.** The reseller sells; the Operator contracts with, bills, supports and is the regulated provider to every customer, and pays the reseller a share |
 | [Reseller Agreement, wholesale](reseller-agreement-wholesale.md) | The Operator and a reseller | **The reseller.** The reseller contracts with, bills, supports and is the regulated provider to its customers, buys the service from the Operator at wholesale, and carries the FCC and state compliance obligations that come with being the provider |
 
@@ -16,16 +17,19 @@ and the Universal Service, TRS and numbering contributions that go with it, CPNI
 rules and the annual certification, the Robocall Mitigation Database filing and
 STIR/SHAKEN, Kari's Law and RAY BAUM's Act on 911, the 911 notices customers
 must acknowledge, state 911 surcharges and telecom taxes, state registrations,
-outage reporting and lawful-intercept capability. Under the revenue-share
-agreement all of that is the Operator's. Under the wholesale agreement it is the
+outage reporting and lawful-intercept capability. Under the Co-Op and
+revenue-share agreements all of that is the Operator's. Under the wholesale agreement it is the
 reseller's, and the agreement says so in a table on its first page and again in
 its own article, because a reseller who did not understand that they had become
 a carrier is the failure both documents exist to prevent.
 
 ## How the documents line up with the portal
 
-- **Reseller plans.** The portal offers two reseller plan models, and each
-  agreement is one of them. `revshare` is the revenue-share agreement's
+- **Reseller plans.** The portal offers three reseller plan models, and each
+  agreement is one of them. `coop` is the Co-Op agreement's Schedule 1: the
+  Operator bills the customer at the reseller's price and collects, and pays
+  the reseller that price less the buy price, on the last day of a month in
+  which at least the payout minimum is owed (see `docs/co-op.md`). `revshare` is the revenue-share agreement's
   Schedule 1: the Operator collects, and pays the reseller a percentage of
   what was collected, at the rate on the plan. `markup` is the wholesale
   agreement's Schedule 1: the reseller sets its own retail and pays the

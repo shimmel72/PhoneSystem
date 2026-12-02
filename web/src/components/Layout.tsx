@@ -96,6 +96,10 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       { to: '/quotes', label: 'Quotes', icon: 'quote', needs: 'pricing', roles: ['super_admin', 'reseller_admin', 'reseller_tech'], insideReseller: true },
       { to: '/plans', label: 'Plans', icon: 'layers', roles: ['super_admin', 'reseller_admin', 'reseller_tech'], insideReseller: true },
       { to: '/invoices', label: 'Invoices', icon: 'receipt', needs: 'pricing' },
+      // What a Co-Op reseller has earned on what the platform collected from
+      // their customers, and what they have been paid. For the operator it
+      // is the list of who to pay.
+      { to: '/payouts', label: 'Payouts', icon: 'card', needs: 'pricing', roles: ['super_admin', 'reseller_admin', 'reseller_tech'] },
     ],
   },
   {

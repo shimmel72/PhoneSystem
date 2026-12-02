@@ -126,12 +126,17 @@ router.post(
     const create = db.transaction(() => {
       let staffId = null;
       if (body.reseller_plan_id) assertAgreementExists(body.reseller_plan_id);
+      // Co-Op unless another agreement is named. With none, a reseller used
+      // to land on the legacy discount terms by saying nothing -- a 30% cut
+      // of retail that nobody had agreed to.
+      const planId = body.reseller_plan_id ?? db.prepare("SELECT id FROM reseller_plans WHERE model = 'coop'").get()?.id ?? null;
+      const onCoop = planId != null && db.prepare('SELECT model FROM reseller_plans WHERE id = ?').get(planId)?.model === 'coop';
       const info = db
         .prepare(
           `INSERT INTO resellers (name, slug, brand_name, brand_color, support_email,
                                   support_phone, reseller_plan_id, wholesale_discount_pct,
-                                  margin_cents, status)
-           VALUES (?,?,?,?,?,?,?,?,?,?)`,
+                                  margin_cents, status, coop_since)
+           VALUES (?,?,?,?,?,?,?,?,?,?, CASE WHEN ? THEN date('now') ELSE NULL END)`,
         )
         .run(
           body.name,
@@ -140,10 +145,11 @@ router.post(
           body.brand_color ?? '#4f46e5',
           body.support_email ?? '',
           body.support_phone ?? '',
-          body.reseller_plan_id ?? null,
+          planId,
           body.wholesale_discount_pct ?? 30,
           body.margin_cents ?? 0,
           body.status ?? 'active',
+          onCoop ? 1 : 0,
         );
       const id = info.lastInsertRowid;
       if (body.admin_email) {
@@ -214,6 +220,13 @@ router.patch(
       if (body[key] !== undefined) (sets.push(`${key} = ?`), params.push(body[key]));
     }
     if (!sets.length) throw new HttpError(400, 'Nothing to change');
+    // Going onto Co-Op starts the clock: invoices from this day are the
+    // platform's to collect and the reseller's to be paid a margin on.
+    // Ones from before were billed under the old terms and stay out of it.
+    if (req.scope.isSuper && body.reseller_plan_id && body.reseller_plan_id !== reseller.reseller_plan_id) {
+      const model = db.prepare('SELECT model FROM reseller_plans WHERE id = ?').get(body.reseller_plan_id)?.model;
+      if (model === 'coop') sets.push("coop_since = date('now')");
+    }
     params.push(reseller.id);
     db.prepare(`UPDATE resellers SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 

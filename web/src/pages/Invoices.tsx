@@ -51,7 +51,11 @@ export function Invoices() {
   const [open, setOpen] = useState<number | null>(null);
   const [running, setRunning] = useState(false);
   const [picked, setPicked] = useState<Set<number>>(new Set());
-  const { isSuper } = useAuth();
+  const { isSuper, user } = useAuth();
+  // Under Co-Op the platform bills this reseller's customers. They read the
+  // invoices here and are paid from Payouts; the buttons that change an
+  // invoice are the platform's, and are not offered.
+  const bills = !user?.platform_bills;
 
   const { data: invoices = [], isLoading } = useQuery({
     queryKey: ['invoices', status],
@@ -97,7 +101,8 @@ export function Invoices() {
   );
 
   const columns: Column<Invoice>[] = [
-    {
+    // Ticks are for the bulk actions, and a Co-Op reseller has none.
+    ...(bills ? [{
       key: 'pick',
       header: (
         <input
@@ -112,7 +117,7 @@ export function Invoices() {
       render: (i) => (
         <input type="checkbox" aria-label={`Select ${i.number}`} checked={picked.has(i.id)} onChange={() => toggle(i.id)} />
       ),
-    },
+    } as Column<Invoice>] : []),
     { key: 'number', header: 'Invoice', mobile: 'title', render: (i) => <span className="tnum font-medium text-slate-900 dark:text-neutral-100">{i.number}</span> },
     { key: 'tenant', header: 'Account', render: (i) => <div><p>{i.tenant_name}</p><p className="text-xs text-slate-500 dark:text-neutral-400">{i.reseller_name}</p></div> },
     { key: 'period', header: 'Period', render: (i) => <span className="text-xs">{date(i.period_start)} – {date(i.period_end)}</span> },
@@ -166,9 +171,11 @@ export function Invoices() {
               <option value="paid">Paid</option>
               <option value="void">Void</option>
             </Select>
-            <Button variant="primary" onClick={() => setRunning(true)}>
-              Run billing now
-            </Button>
+            {bills && (
+              <Button variant="primary" onClick={() => setRunning(true)}>
+                Run billing now
+              </Button>
+            )}
             {/* The year's money, laid out for a return. A new tab, because it
                 is read beside a return rather than instead of this list, and
                 the operator's alone: it shows every reseller's earnings. */}
@@ -195,6 +202,16 @@ export function Invoices() {
         ))}
       </div>
 
+      {!bills && (
+        <Card className="mb-6 px-5 py-4">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-neutral-100">Billed for you</h3>
+          <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+            Under your Co-Op agreement your customers are invoiced and collected from for you. These are their
+            invoices, to read. What you earn on each one, once it is paid, is under{' '}
+            <a href="/payouts" className="font-medium text-indigo-600 underline dark:text-indigo-400">Payouts</a>.
+          </p>
+        </Card>
+      )}
       <CardPaymentStatus />
       <BillingSchedule onOpen={setOpen} />
 
@@ -202,7 +219,7 @@ export function Invoices() {
         {/* What to do with the ticked invoices. Deleting is for a run made
             by accident, so it says how many of the selection it can take:
             one with a payment against it is kept, and voided instead. */}
-        {chosen.length > 0 && (
+        {bills && chosen.length > 0 && (
           <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-4 py-3 text-sm dark:border-neutral-800">
             <span className="font-medium text-slate-900 dark:text-neutral-100">{chosen.length} selected</span>
             {drafts.length > 0 && (
@@ -240,7 +257,7 @@ export function Invoices() {
         {isLoading ? <LoadingBlock /> : <DataTable columns={columns} rows={invoices} rowKey={(i) => i.id} empty="No invoices yet — each account is billed on its own billing day, or run billing now" paginate="invoices" />}
       </Card>
 
-      {open && <InvoiceDetail invoiceId={open} onClose={() => setOpen(null)} adminView />}
+      {open && <InvoiceDetail invoiceId={open} onClose={() => setOpen(null)} adminView readOnly={!bills} />}
       {running && <RunBilling onClose={() => setRunning(false)} />}
     </>
   );
