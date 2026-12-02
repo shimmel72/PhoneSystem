@@ -217,3 +217,56 @@ describe('the operator inside a reseller', () => {
     assert.equal(r.body.data.length, 4);
   });
 });
+
+/**
+ * The way back out, from the customers list.
+ *
+ * "Show all resellers" linked to the customers page without its filter. The
+ * operator who pressed it was still inside the reseller, so the server went
+ * on narrowing the list to it and the page that came back was the one they
+ * were on: a button that did nothing anybody could see.
+ */
+describe('leaving a reseller from its customers list', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const page = readFileSync(join(import.meta.dirname, '..', '..', 'web', 'src', 'pages', 'Customers.tsx'), 'utf8');
+  // The whole opening tag, on its line: its click handler has a ">" in it.
+  const button = /<Link ([^\n]*)>\s*<Button>Show all resellers<\/Button>/.exec(page);
+
+  test('the button goes to the list of resellers, and leaves the one it was in', () => {
+    assert.ok(button, 'the button is gone, or no longer a link');
+    assert.match(button[1], /to="\/resellers"/);
+    assert.match(button[1], /onClick=\{\(\) => viewing\.leave\(\)\}/);
+    // Not back to the page it is on.
+    assert.doesNotMatch(button[1], /to="\/customers"/);
+  });
+
+  test('it is offered whenever the operator is inside a reseller, however they got to the page', () => {
+    // From the sidebar there is no filter in the address at all.
+    assert.match(page, /isSuper && \(resellerFilter !== null \|\| viewing\.viewing\) && \(\s*<Link to="\/resellers"/);
+  });
+
+  test('and the page says whose accounts it is showing', () => {
+    // "Every account on the platform" over one reseller's list was the same
+    // mistake from the other side.
+    assert.match(page, /resellerFilter === null\s*\? \(viewing\.current\?\.name \?\? null\)/);
+  });
+});
+
+describe('a reseller\'s own page counts its own plans', async () => {
+  const { readFileSync, readdirSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const pages = join(import.meta.dirname, '..', '..', 'web', 'src', 'pages');
+
+  test('plans are asked for where the server keeps them', () => {
+    // The page asked /plans, which is the address of a screen and not of the
+    // API: a 404 every time, read as "no plans", so every reseller's card
+    // said "sells platform plans only" whatever they sold.
+    for (const file of readdirSync(pages).filter((f) => f.endsWith('.tsx'))) {
+      const text = readFileSync(join(pages, file), 'utf8');
+      assert.doesNotMatch(text, /api(<[^>]*>)?\(\s*['"`]\/plans['"`?]/, `${file} fetches /plans, which is not an API route`);
+    }
+    assert.match(readFileSync(join(pages, 'ResellerHome.tsx'), 'utf8'), /queryKey: \['plans'\], queryFn: \(\) => api<any\[\]>\('\/billing\/plans'\)/);
+  });
+});
+

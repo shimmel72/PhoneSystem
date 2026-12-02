@@ -44,7 +44,7 @@ export function ResellerHome() {
     queryKey: ['tenants'],
     queryFn: () => api<any[]>('/tenants'),
   });
-  const { data: plans = [] } = useQuery({ queryKey: ['plans'], queryFn: () => api<any[]>('/plans') });
+  const { data: plans = [] } = useQuery({ queryKey: ['plans'], queryFn: () => api<any[]>('/billing/plans') });
   const { data: quotes = [] } = useQuery({ queryKey: ['quotes'], queryFn: () => api<any[]>('/quotes') });
 
   const theirs = tenants.filter((t) => t.reseller_id === resellerId);

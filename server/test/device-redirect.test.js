@@ -1800,3 +1800,113 @@ describe('two things at once for the same handset', () => {
     );
   });
 });
+
+/**
+ * The rule, in the order it is lived: a phone that is deleted is taken away
+ * at the vendor, and the same phone added back is registered there again, so
+ * it sets itself up from the box as it did the first time.
+ *
+ * Each step is the pair the routes run -- DELETE /devices/:id forgets the
+ * MAC and then removes the row; POST /devices writes the row and then syncs
+ * it -- so this is the behaviour somebody pressing the buttons gets.
+ */
+describe('a phone that is deleted, and then added back', () => {
+  const ops = (mac) => stub.calls.filter((c) => c.mac === mac).map((c) => c.op);
+  const queued = (mac) => db.prepare('SELECT * FROM redirect_orphans WHERE mac = ?').get(mac) ?? null;
+  const add = async (mac) => {
+    const id = makeDevice({ mac });
+    const redirect = await svc.syncDeviceRedirect(id, { reason: 'created' });
+    return { id, redirect };
+  };
+  const remove = async (id) => {
+    const row = rowOf(id);
+    const res = await svc.forgetDeviceRedirect({ tenantId: row.tenant_id, vendor: svc.vendorOfDevice(row), mac: row.mac_address });
+    db.prepare('DELETE FROM devices WHERE id = ?').run(id);
+    return res;
+  };
+
+  beforeEach(() => {
+    stub.calls = [];
+    stub.fail = null;
+    db.prepare('DELETE FROM redirect_orphans').run();
+  });
+
+  test('deleting it removes it at the vendor; adding it back registers it again', async () => {
+    const mac = '001565de0001';
+    const first = await add(mac);
+    assert.equal(first.redirect.ok, true);
+    assert.equal(rowOf(first.id).redirect_status, 'registered');
+
+    const gone = await remove(first.id);
+    assert.equal(gone.ok, true);
+    assert.deepEqual(ops(mac), ['register', 'unregister']);
+    // Nothing is left waiting: the vendor agreed.
+    assert.equal(queued(mac), null);
+
+    const again = await add(mac);
+    assert.equal(again.redirect.ok, true);
+    assert.equal(rowOf(again.id).redirect_status, 'registered');
+    assert.deepEqual(ops(mac), ['register', 'unregister', 'register']);
+    // And it points where the first one did: this account's own address.
+    const [one, , three] = stub.calls.filter((c) => c.mac === mac);
+    assert.equal(three.url, one.url);
+    db.prepare('DELETE FROM devices WHERE id = ?').run(again.id);
+  });
+
+  test('deleted while the vendor was down, it is still removed there once the vendor answers', async () => {
+    const mac = '001565de0002';
+    const { id } = await add(mac);
+    stub.fail = 'vendor unavailable';
+    const gone = await remove(id);
+    // The phone is gone from the portal either way...
+    assert.equal(rowOf(id), undefined);
+    assert.equal(gone.ok, false);
+    // ...and the vendor is owed a removal, which is remembered.
+    assert.ok(queued(mac));
+
+    stub.fail = null;
+    stub.calls = [];
+    await svc.drainForgotten({ limit: 500 });
+    assert.deepEqual(ops(mac), ['unregister']);
+    assert.equal(queued(mac), null);
+  });
+
+  test('added back before the vendor heard of the deletion, it is registered and not then taken away', async () => {
+    // The removal that was owed is for a phone that is in service again.
+    // Sending it would blank a handset the portal had just registered.
+    const mac = '001565de0003';
+    const { id } = await add(mac);
+    stub.fail = 'vendor unavailable';
+    await remove(id);
+    assert.ok(queued(mac));
+
+    stub.fail = null;
+    stub.calls = [];
+    const again = await add(mac);
+    assert.equal(rowOf(again.id).redirect_status, 'registered');
+    await svc.drainForgotten({ limit: 500 });
+    assert.deepEqual(ops(mac), ['register']);
+    assert.equal(queued(mac), null);
+    db.prepare('DELETE FROM devices WHERE id = ?').run(again.id);
+  });
+
+  test('one that had been deregistered on purpose, then deleted, registers again when added back', async () => {
+    // "Removed" is a decision about that phone's record, and the record is
+    // gone. A new one for the same handset is somebody adding a phone.
+    const mac = '001565de0004';
+    const { id } = await add(mac);
+    db.prepare('UPDATE devices SET redirect_status = ? WHERE id = ?').run(svc.REDIRECT_REMOVED, id);
+    await remove(id);
+
+    stub.calls = [];
+    const again = await add(mac);
+    assert.equal(again.redirect.ok, true);
+    assert.equal(rowOf(again.id).redirect_status, 'registered');
+    assert.deepEqual(ops(mac), ['register']);
+    // And the sweep leaves it registered.
+    await svc.sweepDeviceRedirects();
+    assert.equal(rowOf(again.id).redirect_status, 'registered');
+    db.prepare('DELETE FROM devices WHERE id = ?').run(again.id);
+  });
+});
+

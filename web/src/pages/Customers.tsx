@@ -60,6 +60,9 @@ export function Customers() {
   // does what it looks like it does.
   const [params] = useSearchParams();
   const resellerFilter = params.get('reseller') ? Number(params.get('reseller')) : null;
+  // The operator inside a reseller sees that reseller's accounts whatever the
+  // address says: the server narrows every list while they are in there.
+  const viewing = useReseller();
 
   const { data: tenants = [], isLoading } = useQuery({
     queryKey: ['tenants'],
@@ -74,8 +77,8 @@ export function Customers() {
 
   const resellerName =
     resellerFilter === null
-      ? null
-      : (tenants.find((t) => t.reseller_id === resellerFilter)?.reseller_name ?? null);
+      ? (viewing.current?.name ?? null)
+      : (tenants.find((t) => t.reseller_id === resellerFilter)?.reseller_name ?? viewing.current?.name ?? null);
 
   const columns: Column<Tenant>[] = [
     {
@@ -190,8 +193,14 @@ export function Customers() {
         }
         actions={
           <>
-            {resellerFilter !== null && (
-              <Link to="/customers">
+            {/* Out of this reseller and back to the list of all of them. It
+                used to link to this same page without the filter -- but the
+                operator is still inside the reseller then, the server still
+                narrows the list to it, and the button did nothing anybody
+                could see. Leaving is what makes the rest of the platform
+                visible, and the list of resellers is where that starts. */}
+            {isSuper && (resellerFilter !== null || viewing.viewing) && (
+              <Link to="/resellers" onClick={() => viewing.leave()}>
                 <Button>Show all resellers</Button>
               </Link>
             )}
