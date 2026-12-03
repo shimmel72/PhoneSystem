@@ -1007,6 +1007,38 @@ sudo fail2ban-client set phonesystem-asterisk unbanip 192.0.2.1
 `asterisk-doctor.mjs` fails on a ban the firewall refused, on logs nothing
 rotates, and on a disk that is nearly full.
 
+**The third ban is for good.** The SIP jail bans a guessing address for a day,
+then for a week, and a week is as long as it goes. A scanner that waits that
+out and starts again would be answered every eighth day for ever, so a second
+jail, `phonesystem-repeat`, reads fail2ban's own log and counts bans: an
+address banned **three times in four weeks**, by any jail, is banned with no
+end date, on every port. The ban is kept in fail2ban's database and put back
+into the firewall after a restart or a reboot.
+
+`scripts/update.sh` installs it on a server that already runs the SIP jail,
+copying that jail's `ignoreip` list, and never overwrites a copy that is
+there. By hand:
+
+```bash
+sudo cp deploy/fail2ban/filter.d/phonesystem-repeat.conf /etc/fail2ban/filter.d/
+sudo cp deploy/fail2ban/jail.d/phonesystem-repeat.conf   /etc/fail2ban/jail.d/
+sudo fail2ban-client -t && sudo fail2ban-client reload
+sudo fail2ban-client status phonesystem-repeat
+```
+
+To change the number of chances, edit `maxretry` in
+`/etc/fail2ban/jail.d/phonesystem-repeat.conf` and reload. Four weeks is the
+window because that is how much of its own log fail2ban keeps by default, and
+so how far back the count can be rebuilt after a restart.
+
+A permanent ban does not expire, so a wrong one has to be lifted by somebody:
+an office whose handset sat on a stale password three times in a month is out
+until it is. The portal's **Security** page lists it, marked permanent, with
+**Unban**; from the shell it is `sudo fail2ban-client unban 203.0.113.7`. Then
+add the site's address to `ignoreip` in **both** jail files, so it cannot
+happen again. The doctor fails if a carrier's address, or one a phone
+provisioned from, is in either jail.
+
 Check the filter matches your log before trusting it — a filter that matches
 nothing bans nothing and looks identical to one that works:
 

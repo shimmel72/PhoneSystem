@@ -136,6 +136,65 @@ if [ -d "$LOG_DIR" ] && [ -d /etc/logrotate.d ] && [ -f "$ROTATE_SRC" ] && comma
   fi
 fi
 
+# ---- the third ban is for good
+#
+# deploy/fail2ban/jail.d/phonesystem-repeat.conf: an address the other jails
+# have banned three times in four weeks is banned with no end date. Put in
+# place here on a server that already runs this repository's SIP jail, for
+# the same reason as the rotation above -- and only when it is not there
+# yet. A copy that is there is somebody's, with their own addresses and
+# their own number of chances in it, and is left alone.
+F2B_ETC=/etc/fail2ban
+REPEAT_JAIL="$F2B_ETC/jail.d/phonesystem-repeat.conf"
+REPEAT_FILTER="$F2B_ETC/filter.d/phonesystem-repeat.conf"
+SIP_JAIL="$F2B_ETC/jail.d/phonesystem-asterisk.conf"
+if command -v fail2ban-client >/dev/null 2>&1 && [ -f "$SIP_JAIL" ] && [ ! -f "$REPEAT_JAIL" ] \
+   && [ -f "$APP/deploy/fail2ban/jail.d/phonesystem-repeat.conf" ]; then
+  REPEAT_TMP="$(mktemp)"
+  # The addresses the SIP jail never bans are never banned here either: its
+  # ignoreip line, and any lines it continues onto, replace the shipped one.
+  IGNORE="$(awk '
+    /^[[:space:]]*#/ { next }
+    /^ignoreip[[:space:]]*=/ { keep = 1; text = $0; next }
+    keep && /^[[:space:]]+[^[:space:]#]/ { text = text "\n" $0; next }
+    { keep = 0 }
+    END { print text }
+  ' "$SIP_JAIL")"
+  if [ -n "$IGNORE" ]; then
+    # Through the environment, not -v: the list can run over several lines,
+    # and awk reads a -v value for escapes.
+    IGNORE="$IGNORE" awk '/^ignoreip[[:space:]]*=/ { print ENVIRON["IGNORE"]; next } { print }' \
+      "$APP/deploy/fail2ban/jail.d/phonesystem-repeat.conf" > "$REPEAT_TMP"
+  else
+    cp "$APP/deploy/fail2ban/jail.d/phonesystem-repeat.conf" "$REPEAT_TMP"
+  fi
+  install -m 0644 -o root -g root "$APP/deploy/fail2ban/filter.d/phonesystem-repeat.conf" "$REPEAT_FILTER"
+  install -m 0644 -o root -g root "$REPEAT_TMP" "$REPEAT_JAIL"
+  rm -f "$REPEAT_TMP"
+  # fail2ban checks the whole configuration before it is asked to take it.
+  # One it refuses is taken back out, so a mistake here cannot leave the
+  # server with no jails at its next restart.
+  if fail2ban-client -t >/dev/null 2>&1; then
+    if systemctl is-active --quiet fail2ban 2>/dev/null; then
+      if fail2ban-client reload >/dev/null 2>&1; then
+        say "Installed the repeat-offender jail: an address banned three times in four weeks is banned for good."
+        say "  sudo fail2ban-client status phonesystem-repeat"
+      else
+        say "Installed the repeat-offender jail, but fail2ban did not reload. Check: sudo systemctl status fail2ban"
+      fi
+    else
+      say "Installed the repeat-offender jail. fail2ban is not running, so nothing is being banned at all:"
+      say "  sudo systemctl enable --now fail2ban"
+    fi
+  else
+    rm -f "$REPEAT_JAIL" "$REPEAT_FILTER"
+    say "The repeat-offender jail was NOT installed: fail2ban refused the configuration with it in place."
+    say "  sudo fail2ban-client -t    shows what it objects to, with the files copied in by hand from"
+    say "  $APP/deploy/fail2ban"
+  fi
+  say ""
+fi
+
 # ---- push to the switch
 #
 # The last step, and the one that makes any of the above visible on a phone.

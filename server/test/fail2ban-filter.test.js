@@ -98,3 +98,104 @@ describe('the shipped fail2ban filter', () => {
     assert.match(fs.readFileSync(FILTER, 'utf8'), /^datepattern\s*=/m);
   });
 });
+
+/**
+ * The second filter: bans, read from fail2ban's own log, for the jail that
+ * makes the third one permanent.
+ *
+ * What it must not count matters as much as what it must. A permanent ban
+ * is the one that nobody is watching expire, so a line counted twice, or a
+ * restart counted as an offence, takes an address out for good on less
+ * than it earned.
+ */
+describe('the repeat-offender filter', () => {
+  const REPEAT = path.join(ROOT, 'deploy/fail2ban/filter.d/phonesystem-repeat.conf');
+  const JAIL = path.join(ROOT, 'deploy/fail2ban/jail.d/phonesystem-repeat.conf');
+  const rx = () => {
+    const line = fs.readFileSync(REPEAT, 'utf8').split('\n').find((l) => l.startsWith('failregex ='));
+    assert.ok(line, 'the filter has no failregex');
+    return new RegExp(line.slice('failregex ='.length).trim().replace('<HOST>', '(?<host>[\\w\\-.:]+)'));
+  };
+  // fail2ban's log, as it writes it. The timestamp is removed before the
+  // pattern is applied, as fail2ban does.
+  const at = (rest) => `2026-12-02 10:15:01,123 ${rest}`;
+  const strip = (line) => line.replace(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}/, '');
+  const ban = (jail, what = 'Ban', ip = '185.243.5.164') =>
+    strip(at(`fail2ban.actions        [1234]: NOTICE  [${jail}] ${what} ${ip}`));
+
+  test('counts a ban by the SIP jail, and by any other', () => {
+    assert.equal(rx().exec(ban('phonesystem-asterisk')).groups.host, '185.243.5.164');
+    assert.equal(rx().exec(ban('sshd')).groups.host, '185.243.5.164');
+    assert.equal(rx().exec(ban('asterisk', 'Ban', '2001:db8::7')).groups.host, '2001:db8::7');
+  });
+
+  test('does not count its own bans, or the stock recidive jail\'s', () => {
+    assert.equal(rx().exec(ban('phonesystem-repeat')), null, 'it would be counting itself');
+    assert.equal(rx().exec(ban('recidive')), null, 'one offence, banned by both, would count twice');
+    // But a jail that merely starts with one of those names is another jail.
+    assert.ok(rx().exec(ban('recidive-web')));
+  });
+
+  test('does not count a restart, an unban, or an attempt that got through a ban', () => {
+    assert.equal(rx().exec(ban('phonesystem-asterisk', 'Restore Ban')), null, 'every restart would count against every banned address');
+    assert.equal(rx().exec(ban('phonesystem-asterisk', 'Unban')), null);
+    assert.equal(rx().exec(ban('phonesystem-asterisk', 'Increase Ban')), null);
+    assert.equal(
+      rx().exec(strip(at('fail2ban.actions        [1234]: NOTICE  [phonesystem-asterisk] 185.243.5.164 already banned'))),
+      null,
+    );
+    assert.equal(
+      rx().exec(strip(at('fail2ban.filter         [1234]: INFO    [phonesystem-asterisk] Found 185.243.5.164 - 2026-12-02 10:15:00'))),
+      null,
+    );
+    assert.equal(
+      rx().exec(strip(at("fail2ban.actions        [1234]: ERROR   Failed to execute ban jail 'phonesystem-asterisk' action 'firewallcmd-rich-rules'"))),
+      null,
+    );
+  });
+
+  test('takes the address from the end of the line and nothing after it', () => {
+    assert.equal(rx().exec(`${ban('phonesystem-asterisk')} and more`), null);
+    // And, like the other filter, it expects the date to be gone already.
+    assert.equal(rx().exec(at('fail2ban.actions        [1234]: NOTICE  [phonesystem-asterisk] Ban 185.243.5.164')), null);
+    assert.match(fs.readFileSync(REPEAT, 'utf8'), /^datepattern\s*=\s*\^\{DATE\}$/m);
+  });
+
+  test('the jail: the third ban, for good, on every port and both protocols', () => {
+    const conf = fs.readFileSync(JAIL, 'utf8').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+    const value = (key) => (new RegExp(`^${key.replace('.', '\\.')}\\s*=\\s*(.*)$`, 'm').exec(conf) || [])[1];
+    assert.match(conf, /^\[phonesystem-repeat\]$/m);
+    assert.equal(value('enabled'), 'true');
+    assert.equal(value('filter'), 'phonesystem-repeat');
+    assert.equal(value('maxretry'), '3');
+    assert.equal(value('bantime'), '-1', 'a ban with an end date is not what was asked for');
+    assert.equal(value('bantime.increment'), 'false');
+    // The log file, not the journal: on RHEL-family systems a jail inherits
+    // the systemd backend and then ignores logpath.
+    assert.equal(value('backend'), 'auto');
+    assert.match(conf, /^logpath\s*=\s*\/var\/log\/fail2ban\.log\n\s+\/var\/log\/fail2ban\.log-\?{8}$/m);
+    // The action that can carry out a ban on two protocols, and on all ports.
+    assert.equal(value('banaction'), 'nftables-allports');
+    assert.equal(value('protocol'), 'udp,tcp');
+    assert.doesNotMatch(conf, /^port\s*=/m);
+    // The window has to be longer than the two bans that come before the
+    // third: a day, then a week.
+    assert.equal(value('findtime'), '4w');
+  });
+
+  test('the update installs it once, with the SIP jail\'s own never-ban list, and backs out if fail2ban objects', () => {
+    const update = fs.readFileSync(path.join(ROOT, 'scripts/update.sh'), 'utf8');
+    assert.match(update, /deploy\/fail2ban\/jail\.d\/phonesystem-repeat\.conf/);
+    assert.match(update, /deploy\/fail2ban\/filter\.d\/phonesystem-repeat\.conf/);
+    // Only beside the SIP jail, and never over a copy that is already there.
+    assert.match(update, /\[ -f "\$SIP_JAIL" \] && \[ ! -f "\$REPEAT_JAIL" \]/);
+    assert.match(update, /\^ignoreip\[\[:space:\]\]\*=/);
+    // Checked before fail2ban is asked to take it, and removed if refused.
+    const test = update.indexOf('fail2ban-client -t');
+    const reload = update.indexOf('fail2ban-client reload');
+    assert.ok(test > 0 && reload > test, 'the configuration is reloaded before it is checked');
+    assert.match(update, /rm -f "\$REPEAT_JAIL" "\$REPEAT_FILTER"/);
+    // The line the update replaces has to be a line the shipped file has.
+    assert.match(fs.readFileSync(JAIL, 'utf8'), /^ignoreip = /m);
+  });
+});

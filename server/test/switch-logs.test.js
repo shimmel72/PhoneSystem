@@ -2,7 +2,9 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { asteriskJails, failedBans, failedBansSinceStart, rotationCovers, size, unbannableSettings } from '../../scripts/lib/switch-logs.mjs';
+import {
+  asteriskJails, currentlyBanned, failedBans, failedBansSinceStart, repeatJail, rotationCovers, size, unbannableSettings,
+} from '../../scripts/lib/switch-logs.mjs';
 
 /**
  * A ban that never reaches the firewall, and a log that nothing trims.
@@ -188,6 +190,21 @@ describe('whether anything trims a log', () => {
     assert.match(update, /# su OWNER GROUP/);
     // And it leaves alone a server where somebody already set rotation up.
     assert.match(update, /grep -rlqs "\$LOG_DIR" \/etc\/logrotate\.d/);
+  });
+
+  test('the jail that makes a third ban permanent is found by its own name', () => {
+    const status = 'Status\n|- Number of jail:\t4\n`- Jail list:\tphonesystem-asterisk, phonesystem-repeat, recidive, sshd\n';
+    assert.equal(repeatJail(status), 'phonesystem-repeat');
+    // The stock one is the same idea with a week's ban, and is not it.
+    assert.equal(repeatJail('`- Jail list:\tphonesystem-asterisk, recidive, sshd\n'), '');
+    assert.equal(repeatJail(''), '');
+    assert.equal(repeatJail(null), '');
+    // It is not one of the SIP jails, whose settings and matches are checked.
+    assert.deepEqual(asteriskJails(status), ['phonesystem-asterisk']);
+    assert.equal(currentlyBanned('   |- Currently banned:\t17\n   |- Total banned:\t40\n'), 17);
+    assert.equal(currentlyBanned(''), null);
+    // And its settings can be carried out: two protocols, through nftables.
+    assert.equal(unbannableSettings(read('deploy', 'fail2ban', 'jail.d', 'phonesystem-repeat.conf')), null);
   });
 
   test('sizes read the way a person says them', () => {

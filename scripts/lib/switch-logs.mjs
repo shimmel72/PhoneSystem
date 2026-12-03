@@ -126,3 +126,20 @@ export function asteriskJails(statusText) {
   return jails.sort((a, b) => ours(a) - ours(b));
 }
 
+/**
+ * The jail that makes a third ban permanent, if it is running: this
+ * repository's `phonesystem-repeat`. Named, not searched for by a word in
+ * it -- the stock `recidive` jail is the same idea with a week's ban, and
+ * on a firewalld system with a firewall action that cannot carry it out.
+ */
+export const REPEAT_JAIL = 'phonesystem-repeat';
+export function repeatJail(statusText) {
+  const line = (/Jail list:\s*(.*)/.exec(String(statusText ?? '')) || [])[1] ?? '';
+  return line.split(/[,\s]+/).includes(REPEAT_JAIL) ? REPEAT_JAIL : '';
+}
+
+/** How many addresses a jail holds, from `fail2ban-client status <jail>`. */
+export function currentlyBanned(jailStatusText) {
+  const n = (/Currently banned:\s*(\d+)/.exec(String(jailStatusText ?? '')) || [])[1];
+  return n === undefined ? null : Number(n);
+}

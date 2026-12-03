@@ -44,7 +44,9 @@ import '../server/src/lib/env.js';
 import { srtpRequired } from '../server/src/lib/sip.js';
 import { repeatMinutes } from '../server/src/lib/auto-provision.js';
 import { pageVerdict } from '../server/src/services/call-quality.js';
-import { asteriskJails, failedBansSinceStart, rotationCovers, size as sizeOf, unbannableSettings } from './lib/switch-logs.mjs';
+import {
+  asteriskJails, currentlyBanned, failedBansSinceStart, repeatJail, rotationCovers, size as sizeOf, unbannableSettings,
+} from './lib/switch-logs.mjs';
 
 /**
  * Whether systemd is here *and answering*.
@@ -766,17 +768,31 @@ if (sorcery.text) {
 // Checked against what the portal already knows: the hosts its trunks point
 // at, and the addresses phones fetched their configuration from.
 {
-  const banJails = (() => {
+  const jailList = (() => {
     try {
-      return asteriskJails(execFileSync('fail2ban-client', ['status'], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }));
+      return execFileSync('fail2ban-client', ['status'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
     } catch {
-      return [];
+      return '';
     }
   })();
-  const jailName = banJails[0] ?? '';
+  // The SIP jails, and the one that makes a third ban permanent: an address
+  // that should not be banned matters most in the jail that never lets go.
+  const repeat = repeatJail(jailList);
+  const banJails = [...asteriskJails(jailList), ...(repeat ? [repeat] : [])];
+  const jailName = asteriskJails(jailList)[0] ?? '';
+
+  // Whether a third ban is permanent. Without it the SIP jail's bans top out
+  // at a week, and a scanner that waits each one out is answered again
+  // every eighth day for as long as it likes.
+  if (jailName && repeat) {
+    const held = currentlyBanned(fail2banStatus(repeat));
+    ok('Repeat offenders', held === null
+      ? `${repeat} is running: a third ban in four weeks is permanent`
+      : `${repeat} is running: a third ban in four weeks is permanent, and ${held} address(es) are banned for good`);
+  } else if (jailName) {
+    warn('Repeat offenders', 'nothing makes a repeat offender\'s ban permanent: the longest ban is a week, and a scanner that waits it out starts again',
+      `sudo ${path.join(import.meta.dirname, 'update.sh')} installs the phonesystem-repeat jail (three bans in four weeks is for good)`);
+  }
 
   // Everybody any of them has banned: a carrier's address is as banned in
   // one jail as in another.
@@ -822,16 +838,18 @@ if (sorcery.text) {
       bad('fail2ban bans',
         `the carrier is banned: ${carrierBanned.map((ip) => `${ip} (${carrierIps.get(ip)})`).join(', ')} -- ` +
           'every inbound call is being dropped before it reaches the switch',
-        `sudo fail2ban-client set ${jailName} unbanip ${carrierBanned.join(' ')} && ` +
-          `add them to ignoreip in /etc/fail2ban/jail.d/${jailName}.conf so it cannot happen again`);
+        `sudo fail2ban-client unban ${carrierBanned.join(' ')} && ` +
+          `add them to ignoreip in /etc/fail2ban/jail.d/${jailName}.conf` +
+          `${repeat ? ` and ${repeat}.conf` : ''} so it cannot happen again`);
     }
     if (officeBanned.length) {
       bad('fail2ban bans',
         `${officeBanned.length} address(es) that phones provisioned from are banned: ${officeBanned.join(', ')} -- ` +
           'those handsets cannot register',
-        `sudo fail2ban-client set ${jailName} unbanip ${officeBanned.join(' ')} && ` +
+        `sudo fail2ban-client unban ${officeBanned.join(' ')} && ` +
           'add the site to ignoreip. A handset left on a stale password after a provisioning ' +
-          'change fails repeatedly and gets the whole office banned with it.');
+          'change fails repeatedly and gets the whole office banned with it' +
+          `${repeat ? ' -- and after the third time in four weeks, for good.' : '.'}`);
     }
     if (!carrierBanned.length && !officeBanned.length) {
       ok('fail2ban bans',
