@@ -35,6 +35,7 @@ import {
   assertAtOrAboveBuyPrice, assertMayBill, cutStatements, markStatementPaid, payoutsFor, payoutsOverview,
   statementWithLines,
 } from '../services/reseller-payouts.js';
+import { brandForTenant } from '../services/branding.js';
 
 export const router = Router();
 
@@ -509,7 +510,10 @@ router.get(
     // The taxes and surcharges as they were charged, line by line. Empty on
     // an invoice from before they were itemised, which shows its one figure.
     const surcharges = invoiceSurcharges(invoice.id);
-    res.json({ data: { ...invoice, items, surcharges, payments, tenant, reseller } });
+    // Whose invoice it is: the platform's, or a wholesale reseller's own --
+    // the same name its email carries.
+    const billed_by = brandForTenant(invoice.tenant_id).brand.name;
+    res.json({ data: { ...invoice, items, surcharges, payments, tenant, reseller, billed_by } });
   }),
 );
 

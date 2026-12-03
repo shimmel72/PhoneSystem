@@ -446,7 +446,11 @@ export function InvoiceDetail({
       onClose={onClose}
       wide
       title={invoice ? `Invoice ${invoice.number}` : 'Invoice'}
-      description={invoice ? `${invoice.tenant.name} · ${date(invoice.period_start)} – ${date(invoice.period_end)}` : undefined}
+      description={
+        invoice
+          ? `${invoice.billed_by ? `Billed by ${invoice.billed_by} to ` : ''}${invoice.tenant.name} · ${date(invoice.period_start)} – ${date(invoice.period_end)}`
+          : undefined
+      }
       footer={
         <>
           <Button onClick={onClose}>Close</Button>

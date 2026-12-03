@@ -52,7 +52,7 @@ describe('email branding follows the reseller agreement', () => {
 
   test("a revenue-share reseller's customer hears from the platform, brand name or not", () => {
     const { brand } = branding.brandForTenant(2);
-    assert.equal(brand, layout.SKYWAY);
+    assert.equal(brand, layout.PLATFORM_BRAND);
   });
 
   test('a wholesale reseller with no brand name goes out under its company name', () => {
@@ -67,12 +67,12 @@ describe('email branding follows the reseller agreement', () => {
 
   test("a reseller's own staff see the same thing their customers do", () => {
     assert.equal(branding.brandForReseller(1).name, 'Northwind Voice');
-    assert.equal(branding.brandForReseller(2), layout.SKYWAY);
-    assert.equal(branding.brandForReseller(null), layout.SKYWAY);
+    assert.equal(branding.brandForReseller(2), layout.PLATFORM_BRAND);
+    assert.equal(branding.brandForReseller(null), layout.PLATFORM_BRAND);
   });
 
   test('an account that does not exist is the platform', () => {
-    assert.equal(branding.brandForTenant(999).brand, layout.SKYWAY);
-    assert.equal(branding.brandForTenant(null).brand, layout.SKYWAY);
+    assert.equal(branding.brandForTenant(999).brand, layout.PLATFORM_BRAND);
+    assert.equal(branding.brandForTenant(null).brand, layout.PLATFORM_BRAND);
   });
 });

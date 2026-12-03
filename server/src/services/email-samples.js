@@ -1,4 +1,4 @@
-import { SKYWAY, brandFrom } from '../lib/email-layout.js';
+import { PLATFORM_BRAND, brandFrom } from '../lib/email-layout.js';
 import {
   welcomeEmail,
   phoneReadyEmail,
@@ -143,7 +143,7 @@ export const SAMPLE_TEMPLATES = [
   },
 ];
 
-export function renderSample(slug, { brand = SKYWAY, reseller = null } = {}) {
+export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } = {}) {
   const customerBrand = reseller ? brandFrom(reseller, { fallback: reseller.name }) : brand;
   const from = reseller ?? DEMO_RESELLER;
   const seller = {
@@ -281,9 +281,9 @@ export function renderSample(slug, { brand = SKYWAY, reseller = null } = {}) {
     case 'quote-reminder':
       return quoteReminderEmail(quoteRow, proposal, { when: 'tomorrow' });
     case 'quote-accepted':
-      return quoteDecisionEmail({ ...quoteRow, status: 'accepted' }, { brand: reseller ? brandFrom(reseller) : SKYWAY });
+      return quoteDecisionEmail({ ...quoteRow, status: 'accepted' }, { brand: reseller ? brandFrom(reseller) : PLATFORM_BRAND });
     case 'quote-declined':
-      return quoteDecisionEmail({ ...quoteRow, status: 'declined' }, { brand: reseller ? brandFrom(reseller) : SKYWAY });
+      return quoteDecisionEmail({ ...quoteRow, status: 'declined' }, { brand: reseller ? brandFrom(reseller) : PLATFORM_BRAND });
     case 'ceiling-alert':
       return {
         to: `${seller.email}, alerts@skyway.example`,

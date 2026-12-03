@@ -1,5 +1,5 @@
 import {
-  SKYWAY,
+  PLATFORM_BRAND,
   brandFrom,
   renderEmail,
   escapeHtml,
@@ -58,12 +58,12 @@ const nl = (lines) => `${lines.join('\n')}\n`;
  * voicemail PIN; see services/user-welcome.js. `linkDays` is how long the
  * link lasts, in days.
  */
-export function welcomeEmail(user, { tenant = null, invitedBy = '', link = null, linkDays = 7, password = '', brand = SKYWAY } = {}) {
+export function welcomeEmail(user, { tenant = null, invitedBy = '', link = null, linkDays = 7, password = '', brand = PLATFORM_BRAND } = {}) {
   const base = baseUrl();
-  const where = tenant?.name ? `${tenant.name}'s phone system` : 'the Skyway portal';
+  const where = tenant?.name ? `${tenant.name}'s phone system` : `the ${brand.name} portal`;
   const whereHtml = tenant?.name
     ? `${escapeHtml(tenant.name)}'s phone system`
-    : brand.platform ? 'the Skyway portal' : `the ${escapeHtml(brand.name)} portal`;
+    : `the ${escapeHtml(brand.name)} portal`;
 
   const lines = [
     `Hello ${user.name},`,
@@ -173,7 +173,7 @@ export function welcomeEmail(user, { tenant = null, invitedBy = '', link = null,
  * The phone is set up: what to sign in as, the extension, the number, the
  * voicemail PIN. Sent once, when service actually exists.
  */
-export function phoneReadyEmail(user, ext, pin, did, { tenant = null, brand = SKYWAY, password = '' } = {}) {
+export function phoneReadyEmail(user, ext, pin, did, { tenant = null, brand = PLATFORM_BRAND, password = '' } = {}) {
   const base = baseUrl();
   const text = [
     `Hello ${user.name},`,
@@ -243,7 +243,7 @@ export function phoneReadyEmail(user, ext, pin, did, { tenant = null, brand = SK
  */
 export function voicemailEmail(
   msg,
-  { who, length, received, attachable, attachment, reason, phi, tenant = null, brand = SKYWAY },
+  { who, length, received, attachable, attachment, reason, phi, tenant = null, brand = PLATFORM_BRAND },
 ) {
   const base = baseUrl();
   const boxName = msg.box_name || msg.mailbox;
@@ -334,7 +334,7 @@ export function voicemailEmail(
 /** Somebody forwarded a voicemail on, by hand, to an address of their choosing. */
 export function voicemailForwardEmail(
   msg,
-  { to, who, length, received, by, boxName, attachment, tenant = null, brand = SKYWAY },
+  { to, who, length, received, by, boxName, attachment, tenant = null, brand = PLATFORM_BRAND },
 ) {
   const lines = [
     `${by} has forwarded you a voicemail.`,
@@ -381,7 +381,7 @@ export function voicemailForwardEmail(
 // -------------------------------------------------------------------- fax ---
 
 /** A fax arrived. `received` is already worded. */
-export function faxEmail(msg, { received, attachable, attachment, bytes, tenant = null, brand = SKYWAY }) {
+export function faxEmail(msg, { received, attachable, attachment, bytes, tenant = null, brand = PLATFORM_BRAND }) {
   const base = baseUrl();
   const pages = msg.pages === 1 ? '1 page' : `${msg.pages || 0} pages`;
   const line = msg.line_name || msg.to_number || 'your fax line';
@@ -449,7 +449,7 @@ const sellerBrand = (from) =>
         { brand_name: from?.name, brand_color: from?.color, support_email: from?.email, support_phone: from?.phone },
         { fallback: from?.name || 'Your provider' },
       )
-    : SKYWAY;
+    : PLATFORM_BRAND;
 
 /**
  * The quote a prospect receives. Built from proposalFor(), so it cannot
@@ -625,7 +625,7 @@ export function quoteReminderEmail(quote, proposal, { when }) {
 }
 
 /** Tells the seller the prospect answered. `quote` is detailFor()'s shape. */
-export function quoteDecisionEmail(quote, { brand = SKYWAY } = {}) {
+export function quoteDecisionEmail(quote, { brand = PLATFORM_BRAND } = {}) {
   const base = baseUrl();
   const accepted = quote.status === 'accepted';
   const t = quote.totals;
@@ -775,7 +775,7 @@ export function ceilingAlertEmail({ name, tenantId, window, cap, cooldownMinutes
     subject: `${name}: ${window.hits} outbound call(s) refused at the ceiling`,
     text: nl(lines),
     html: renderEmail({
-      brand: SKYWAY,
+      brand: PLATFORM_BRAND,
       subject: `${name}: ${window.hits} outbound call(s) refused at the ceiling`,
       preheader: `${window.hits} refused in ${window.window_minutes} minutes against a ceiling of ${ceiling}.`,
       eyebrow: 'Outbound ceiling',
@@ -806,7 +806,7 @@ const day = (iso) =>
  * `invoice` is the row with its `items`; `card` is { brand, last4 } or null.
  * `payUrl` is the invoice in the portal, where it is paid from.
  */
-export function invoiceEmail(invoice, { tenant, brand = SKYWAY, payUrl = '', paid = false, card = null, canPay = true } = {}) {
+export function invoiceEmail(invoice, { tenant, brand = PLATFORM_BRAND, payUrl = '', paid = false, card = null, canPay = true } = {}) {
   const total = dollars(invoice.total_cents);
   const cardName = card ? `${String(card.brand || 'card').toUpperCase()} ending ${card.last4}` : '';
   const headline = paid
@@ -818,6 +818,9 @@ export function invoiceEmail(invoice, { tenant, brand = SKYWAY, payUrl = '', pai
     '',
     headline,
     '',
+    // An invoice names who is billing. The header does, as a logo; this is
+    // the same in words, for a copy that is printed, forwarded or filed.
+    `Billed by: ${brand.name}`,
     `Service period: ${period}`,
     ...(invoice.items ?? []).map((i) => `  ${i.description}: ${dollars(i.amount_cents)}`),
     `  Taxes and surcharges: ${dollars(invoice.tax_cents)}`,
@@ -844,6 +847,7 @@ export function invoiceEmail(invoice, { tenant, brand = SKYWAY, payUrl = '', pai
     ),
     facts([
       ['Invoice', invoice.number],
+      ['Billed by', brand.name],
       ['Service period', period],
       [paid ? 'Paid with' : 'Due', paid ? cardName || 'card on file' : day(invoice.due_date)],
     ]),
@@ -876,7 +880,7 @@ export function invoiceEmail(invoice, { tenant, brand = SKYWAY, payUrl = '', pai
  * the bank said, and whether it will be tried again -- and that paying from
  * the invoice settles it either way.
  */
-export function paymentFailedEmail(invoice, { tenant, brand = SKYWAY, payUrl = '', card = null, reason = '', retryOn = '' } = {}) {
+export function paymentFailedEmail(invoice, { tenant, brand = PLATFORM_BRAND, payUrl = '', card = null, reason = '', retryOn = '' } = {}) {
   const total = dollars(invoice.total_cents);
   const cardName = card ? `${String(card.brand || 'card').toUpperCase()} ending ${card.last4}` : 'card on file';
   const next = retryOn
@@ -926,11 +930,11 @@ export function paymentFailedEmail(invoice, { tenant, brand = SKYWAY, payUrl = '
 /** The message behind the "send a test" button. */
 export function testEmail({ describe, sentAt, driver = '' }) {
   const text =
-    `This is a test from the Skyway portal.\n\n` +
+    `This is a test from the ${PLATFORM_BRAND.name} portal.\n\n` +
     `If you are reading it, mail is working: ${describe}.\n` +
     `Sent ${sentAt}.\n`;
   const body = [
-    p('This is a test from the Skyway portal.'),
+    p(`This is a test from the ${escapeHtml(PLATFORM_BRAND.name)} portal.`),
     callout('good', `If you are reading it, mail is working.`),
     facts([
       ['Sent through', describe],
@@ -940,11 +944,11 @@ export function testEmail({ describe, sentAt, driver = '' }) {
     p('A server accepting a message is not the same as an inbox receiving it. If the text version arrived but this one looks wrong, the layout is the thing to look at; if neither arrived, the transport is.', { muted: true, size: 13 }),
   ].join('');
   return {
-    subject: 'Skyway test message',
+    subject: `${PLATFORM_BRAND.name} test message`,
     text,
     html: renderEmail({
-      brand: SKYWAY,
-      subject: 'Skyway test message',
+      brand: PLATFORM_BRAND,
+      subject: `${PLATFORM_BRAND.name} test message`,
       preheader: 'Mail from this portal is working.',
       eyebrow: 'Mail test',
       title: 'Mail is working',

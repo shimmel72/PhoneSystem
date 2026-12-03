@@ -1,7 +1,7 @@
 import { db } from '../db/index.js';
 import { mailer } from './mailer.js';
 import { setupLink, SETUP_TTL_SECONDS } from '../lib/setup-token.js';
-import { SKYWAY } from '../lib/email-layout.js';
+import { PLATFORM_BRAND } from '../lib/email-layout.js';
 import { welcomeEmail } from './email-templates.js';
 import { brandForTenant, brandForReseller } from './branding.js';
 
@@ -49,7 +49,7 @@ const linkDays = () => Math.max(1, Math.round(SETUP_TTL_SECONDS / 86400));
  * The message itself, separated so what it says can be tested without a mail
  * server -- and looked at, which is the more common reason.
  */
-export function composeWelcomeEmail(user, { tenant = null, invitedBy = '', link = null, password = '', brand = SKYWAY } = {}) {
+export function composeWelcomeEmail(user, { tenant = null, invitedBy = '', link = null, password = '', brand = PLATFORM_BRAND } = {}) {
   return welcomeEmail(user, { tenant, invitedBy, link, password, brand, linkDays: linkDays() });
 }
 
@@ -61,7 +61,7 @@ export function composeWelcomeEmail(user, { tenant = null, invitedBy = '', link 
 function brandForAccount(kind, account, tenant) {
   if (tenant?.id || account.tenant_id) return brandForTenant(tenant?.id ?? account.tenant_id).brand;
   if (kind === 'staff') return brandForReseller(account.reseller_id);
-  return SKYWAY;
+  return PLATFORM_BRAND;
 }
 
 /**

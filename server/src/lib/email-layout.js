@@ -64,9 +64,21 @@ export const escapeMultiline = (s) => escapeHtml(s).replace(/\r?\n/g, '<br>');
 
 // ----------------------------------------------------------------- brands ---
 
+/**
+ * What the platform is called to the people it bills and writes to.
+ *
+ * The operator's own company name: it heads every email the platform sends
+ * as itself, and is the "billed by" on an invoice. PLATFORM_NAME in
+ * server/.env changes it. Read when asked for, not once at start, so it
+ * does not matter whether this module loads before the environment does.
+ */
+export const platformName = () => String(process.env.PLATFORM_NAME ?? '').trim().slice(0, 60) || 'Cloud Pathway';
+
 /** The platform speaking as itself. */
-export const SKYWAY = Object.freeze({
-  name: 'Skyway',
+export const PLATFORM_BRAND = Object.freeze({
+  get name() {
+    return platformName();
+  },
   platform: true,
   color: COLORS.brand,
   support_email: '',
@@ -84,11 +96,12 @@ export const SKYWAY = Object.freeze({
  * itself -- the same rule the sidebar follows, so an email and the portal it
  * links to always agree about who sent it.
  */
-export function brandFrom(row, { fallback = 'Skyway' } = {}) {
+export function brandFrom(row, { fallback = platformName() } = {}) {
   const name = String(row?.brand_name ?? '').trim() || String(fallback ?? '').trim();
   // The platform's own name, however it got there -- the house reseller is
-  // often called Skyway -- is the platform's wordmark, not an S in a square.
-  if (!name || name.toLowerCase() === 'skyway') return SKYWAY;
+  // often called by it, or by the portal's -- is the platform's wordmark,
+  // not an initial in a square.
+  if (!name || name.toLowerCase() === 'skyway' || name.toLowerCase() === platformName().toLowerCase()) return PLATFORM_BRAND;
   return {
     name,
     platform: false,
@@ -253,7 +266,14 @@ export function signature({ name, email = '', phone = '' }) {
  */
 function wordmark(brand) {
   if (brand.platform) {
-    return `<span style="font-size:19px;font-weight:600;letter-spacing:.18em;white-space:nowrap"><span style="color:${COLORS.brand}">SKY</span><span style="color:${COLORS.accent}">WAY</span></span>`;
+    // Two colours, split where the name splits: between its words, or down
+    // the middle of a single one, the way SKY and WAY are in the logo.
+    const name = brand.name.trim().toUpperCase();
+    const space = name.indexOf(' ');
+    const cut = space > 0 ? space : Math.ceil(name.length / 2);
+    const first = escapeHtml(name.slice(0, cut));
+    const rest = escapeHtml(name.slice(cut));
+    return `<span style="font-size:19px;font-weight:600;letter-spacing:.18em;white-space:nowrap"><span style="color:${COLORS.brand}">${first}</span><span style="color:${COLORS.accent}">${rest}</span></span>`;
   }
   const initial = escapeHtml((brand.name.trim()[0] || '?').toUpperCase());
   return table(
@@ -293,7 +313,7 @@ function brandRule(brand) {
  * are receiving it; the brand's support contact follows automatically.
  */
 export function renderEmail({
-  brand = SKYWAY,
+  brand = PLATFORM_BRAND,
   subject = '',
   preheader = '',
   eyebrow = '',

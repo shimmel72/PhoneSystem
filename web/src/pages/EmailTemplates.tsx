@@ -60,7 +60,7 @@ export function EmailTemplates() {
           <label className="flex items-center gap-2 text-sm text-slate-600 dark:text-neutral-300">
             Show as
             <Select value={resellerId} onChange={(e) => setResellerId(e.target.value)}>
-              <option value="">Skyway (the platform)</option>
+              <option value="">The platform</option>
               {(resellers.data ?? []).map((r) => (
                 <option key={r.id} value={String(r.id)}>
                   {r.brand_name || r.name}
@@ -76,7 +76,7 @@ export function EmailTemplates() {
       {samples.data?.reseller && !samples.data.reseller.wholesale && (
         <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300">
           {samples.data.reseller.name} is on revenue share, so the platform is its customers&rsquo; provider and
-          their email carries the Skyway template. Only a wholesale reseller&rsquo;s customers see the
+          their email carries the platform&rsquo;s name. Only a wholesale reseller&rsquo;s customers see the
           reseller&rsquo;s own brand.
         </p>
       )}

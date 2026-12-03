@@ -88,7 +88,8 @@ puts on other terms stays there.
 From that start:
 
 - Their customers' invoices, emails and portal carry the platform's name, not
-  the reseller's.
+  the reseller's. That name is `PLATFORM_NAME` in `server/.env` (Cloud Pathway
+  unless set), and each invoice says "Billed by" it.
 - The reseller can no longer bill, and the platform does it: the automatic
   monthly run already invoices every account.
 - Earnings are counted **on invoices issued from that day on**. Older invoices

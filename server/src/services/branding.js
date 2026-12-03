@@ -1,5 +1,5 @@
 import { db } from '../db/index.js';
-import { SKYWAY, brandFrom } from '../lib/email-layout.js';
+import { PLATFORM_BRAND, brandFrom } from '../lib/email-layout.js';
 import { resellerAgreement } from './billing.js';
 
 /**
@@ -45,9 +45,9 @@ export function isWholesale(reseller) {
 /** The brand a customer account's people see, and the account's name for the corner of the page. */
 export function brandForTenant(tenantId) {
   const row = tenantId ? db.prepare(RESELLER_FOR_TENANT).get(Number(tenantId)) : null;
-  if (!row) return { brand: SKYWAY, tenant: null };
+  if (!row) return { brand: PLATFORM_BRAND, tenant: null };
   return {
-    brand: isWholesale(row) ? brandFrom(row, { fallback: row.name }) : SKYWAY,
+    brand: isWholesale(row) ? brandFrom(row, { fallback: row.name }) : PLATFORM_BRAND,
     tenant: { id: row.tenant_id, name: row.tenant_name },
   };
 }
@@ -55,5 +55,5 @@ export function brandForTenant(tenantId) {
 /** The brand a reseller's own staff see: theirs if they are wholesale, the platform's otherwise. */
 export function brandForReseller(resellerId) {
   const row = resellerId ? db.prepare(RESELLER_BY_ID).get(Number(resellerId)) : null;
-  return row && isWholesale(row) ? brandFrom(row, { fallback: row.name }) : SKYWAY;
+  return row && isWholesale(row) ? brandFrom(row, { fallback: row.name }) : PLATFORM_BRAND;
 }

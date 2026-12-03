@@ -48,7 +48,7 @@ describe('the HTML email templates', () => {
     for (const c of ['#3b82f6', '#22d3ee', '#f5871f']) assert.ok(html.includes(`background:${c}`), `missing ${c}`);
     assert.match(html, /'Inter'/);
     // The wordmark, split the way the sidebar splits it.
-    assert.match(html, />SKY<\/span><span[^>]*>WAY</);
+    assert.match(html, />CLOUD<\/span><span[^>]*> PATHWAY</);
     // Inline styles on tables, not a stylesheet: mail clients strip <style>.
     assert.doesNotMatch(html, /<style/i);
     assert.match(html, /role="presentation"/);
@@ -64,7 +64,7 @@ describe('the HTML email templates', () => {
     };
     for (const slug of ['welcome', 'phone-ready', 'voicemail', 'fax', 'quote', 'quote-reminder']) {
       const { html } = samples.renderSample(slug, { reseller });
-      assert.doesNotMatch(html, /Skyway|SKY<\/span>/, `${slug} named the platform`);
+      assert.doesNotMatch(html, /Skyway|Cloud Pathway|CLOUD<\/span>/, `${slug} named the platform`);
       assert.ok(html.includes('Northwind Voice'), `${slug} did not name the reseller`);
       assert.ok(html.includes('#0f766e'), `${slug} did not use the reseller's colour`);
       assert.ok(html.includes('help@northwind.example'), `${slug} has no way to reach support`);
@@ -75,10 +75,59 @@ describe('the HTML email templates', () => {
     const brand = layout.brandFrom({ name: 'Beacon Telecom', brand_name: '', brand_color: '' }, { fallback: 'Beacon Telecom' });
     assert.equal(brand.name, 'Beacon Telecom');
     assert.equal(brand.platform, false);
-    // But to their own staff, an unbranded reseller's portal is Skyway.
-    assert.equal(layout.brandFrom({ name: 'Beacon Telecom', brand_name: '' }), layout.SKYWAY);
-    // And a reseller that is literally called Skyway gets the wordmark.
-    assert.equal(layout.brandFrom({ name: 'Skyway Direct', brand_name: 'Skyway' }, { fallback: 'x' }), layout.SKYWAY);
+    // But to their own staff, an unbranded reseller's portal is the platform's.
+    assert.equal(layout.brandFrom({ name: 'Beacon Telecom', brand_name: '' }), layout.PLATFORM_BRAND);
+    // And a reseller that is literally called by the platform's name, or by
+    // the portal's, gets the wordmark.
+    assert.equal(layout.brandFrom({ name: 'Skyway Direct', brand_name: 'Skyway' }, { fallback: 'x' }), layout.PLATFORM_BRAND);
+    assert.equal(layout.brandFrom({ name: 'House', brand_name: 'cloud pathway' }, { fallback: 'x' }), layout.PLATFORM_BRAND);
+  });
+
+  test('the platform is called what its operator trades as, and that is a setting', () => {
+    // The name on an invoice is the company that sent it, not the name of
+    // the software it was sent from.
+    const before = process.env.PLATFORM_NAME;
+    try {
+      delete process.env.PLATFORM_NAME;
+      assert.equal(layout.platformName(), 'Cloud Pathway');
+      assert.equal(layout.PLATFORM_BRAND.name, 'Cloud Pathway');
+      assert.equal(layout.PLATFORM_BRAND.platform, true);
+      // Split between its words, in the logo's two colours.
+      assert.match(samples.renderSample('invoice').html, /color:#[0-9a-f]{6}">CLOUD<\/span><span style="color:#[0-9a-f]{6}"> PATHWAY<\/span>/i);
+
+      // Read when asked for, so a deployment's own name takes effect without
+      // this module having to load after the environment.
+      process.env.PLATFORM_NAME = 'Acme & Sons Telecom';
+      assert.equal(layout.PLATFORM_BRAND.name, 'Acme & Sons Telecom');
+      const html = samples.renderSample('invoice').html;
+      assert.match(html, />ACME<\/span><span[^>]*> &amp; SONS TELECOM<\/span>/);
+      assert.doesNotMatch(html, /CLOUD<\/span>|Cloud Pathway/);
+
+      // One word is split down the middle, which is what SKY and WAY are.
+      process.env.PLATFORM_NAME = 'Skyway';
+      assert.match(samples.renderSample('invoice').html, />SKY<\/span><span[^>]*>WAY<\/span>/);
+
+      // Blank is not a name.
+      process.env.PLATFORM_NAME = '   ';
+      assert.equal(layout.platformName(), 'Cloud Pathway');
+    } finally {
+      if (before === undefined) delete process.env.PLATFORM_NAME;
+      else process.env.PLATFORM_NAME = before;
+    }
+  });
+
+  test('an invoice says who it is from, in words', () => {
+    // The header says it as a logo. A copy that is printed, forwarded to
+    // accounts or filed has to say it as text.
+    for (const slug of ['invoice', 'invoice-paid']) {
+      const mail = samples.renderSample(slug);
+      assert.match(mail.text, /^Billed by: Cloud Pathway$/m, slug);
+      assert.match(mail.html, /Billed by<\/td>\s*<td[^>]*>Cloud Pathway<\/td>/, slug);
+    }
+    // A wholesale reseller's invoice is the reseller's.
+    const theirs = samples.renderSample('invoice', { reseller: { name: 'Northwind Communications', brand_name: 'Northwind Voice' } });
+    assert.match(theirs.text, /^Billed by: Northwind Voice$/m);
+    assert.doesNotMatch(theirs.html, /Cloud Pathway/);
   });
 
   test('a colour that is not a colour never reaches a style attribute', () => {
@@ -136,7 +185,7 @@ describe('the HTML email templates', () => {
 
   test("a quote from a revenue-share reseller goes out as the platform, signed by the reseller", () => {
     const s = samples.renderSample('quote');
-    assert.match(s.html, />SKY<\/span>/);
+    assert.match(s.html, />CLOUD<\/span>/);
     // The reseller is still who the prospect replies to and hears from.
     assert.ok(s.html.includes('Northwind Voice'));
     assert.equal(s.replyTo, 'support@northwindvoice.com');
@@ -156,7 +205,7 @@ describe('the HTML email templates', () => {
 
   test('the ceiling alert speaks as the platform and reads as critical', () => {
     const s = samples.renderSample('ceiling-alert');
-    assert.match(s.html, />SKY<\/span>/);
+    assert.match(s.html, />CLOUD<\/span>/);
     assert.ok(s.html.includes('#b91c1c'), 'no critical tone');
     assert.ok(s.html.includes('+2347012345678'));
     assert.match(s.html, /Fraud/);
@@ -250,14 +299,14 @@ describe('the samples route', () => {
     assert.ok(r.body.data.templates.length >= 12);
     assert.equal(r.body.data.reseller, null);
     const plain = r.body.data.templates.find((t) => t.slug === 'welcome');
-    assert.match(plain.html, />SKY<\/span>/);
+    assert.match(plain.html, />CLOUD<\/span>/);
 
     const branded = await api('/platform/email-templates?reseller=1', { token: tokens.super });
     assert.equal(branded.status, 200, branded.text);
     assert.equal(branded.body.data.reseller.name, 'Northwind Voice');
     const welcome = branded.body.data.templates.find((t) => t.slug === 'welcome');
     assert.ok(welcome.html.includes('Northwind Voice'));
-    assert.doesNotMatch(welcome.html, />SKY<\/span>/);
+    assert.doesNotMatch(welcome.html, />CLOUD<\/span>/);
     assert.ok(welcome.html.includes('help@nw.example'));
 
     // A revenue-share reseller's brand never goes out, whatever they typed:
@@ -266,7 +315,7 @@ describe('the samples route', () => {
     assert.equal(shared.status, 200, shared.text);
     assert.equal(shared.body.data.reseller.wholesale, false);
     const theirs = shared.body.data.templates.find((t) => t.slug === 'welcome');
-    assert.match(theirs.html, />SKY<\/span>/);
+    assert.match(theirs.html, />CLOUD<\/span>/);
     assert.doesNotMatch(theirs.html, /Beacon Cloud PBX/);
   });
 
